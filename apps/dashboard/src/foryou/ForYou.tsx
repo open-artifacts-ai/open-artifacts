@@ -342,6 +342,17 @@ function Title({ phone }: { phone: boolean }) {
   );
 }
 
+function OpenInboxFooter({ close }: { close: () => void }) {
+  const go = useGo(close);
+  return (
+    <div className="border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-center">
+      <a href="/inbox" className={LINK} onClick={(e) => go(e, "/inbox")}>
+        Open Inbox
+      </a>
+    </div>
+  );
+}
+
 function SettingsLink({ close }: { close: () => void }) {
   const go = useGo(close);
   return (
@@ -491,6 +502,7 @@ function ForYouPanel({
           When an agent asks you something or someone replies to you, it shows
           here.
         </div>
+        <OpenInboxFooter close={close} />
       </div>
     );
   const row = (x: InboxItem, put?: boolean) => (
@@ -589,6 +601,7 @@ function ForYouPanel({
           {showLater && later.map((x) => row(x, true))}
         </ul>
       </section>
+      <OpenInboxFooter close={close} />
     </div>
   );
 }

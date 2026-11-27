@@ -14,6 +14,7 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import type { AgentsTab } from "./bus/nav";
+import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Library } from "./library/Library";
@@ -135,6 +136,20 @@ function DiffRoute() {
   if (!ok(a) || !ok(b)) return <NotFound />;
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
 }
+
+const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
+const inbox = createRoute({
+  getParentRoute: () => root,
+  path: "/inbox",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(typeof s.tab === "string" &&
+      INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
+  }),
+  component: function InboxRoute() {
+    const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
+    return <InboxPage tab={tab} />;
+  },
+});
 
 const search = createRoute({
   getParentRoute: () => root,
@@ -287,6 +302,7 @@ const routeTree = root.addChildren([
   library("/mine", "mine"),
   library("/shared", "shared"),
   library("/team", "team"),
+  inbox,
   search,
   trash,
   agents("/agents"),

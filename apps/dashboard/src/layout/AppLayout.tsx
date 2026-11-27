@@ -79,6 +79,9 @@ const icon = (d: string) => (
   </svg>
 );
 const I = {
+  inbox: icon(
+    "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
+  ),
   lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
   share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
   trash: icon("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4"),
@@ -156,7 +159,7 @@ function Layout() {
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
-    ["/", "/mine", "/team"].includes(path);
+    ["/", "/inbox", "/mine", "/team"].includes(path);
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -385,12 +388,14 @@ function Link({
   active,
   icon,
   label,
+  count,
   attention,
 }: {
   to: string;
   active: boolean;
   icon: ReactNode;
   label: string;
+  count?: number;
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
 }) {
@@ -406,6 +411,14 @@ function Link({
         >
           {icon}
           <span>{label}</span>
+          {count !== undefined && count > 0 && (
+            <span
+              data-inbox-count=""
+              className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+            >
+              {count}
+            </span>
+          )}
           {typeof attention === "string" ? (
             <SyncDot tone={attention} className="ml-auto" />
           ) : (
@@ -458,6 +471,15 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                   />
                 ) : (
                   <>
+                    {me && (
+                      <Link
+                        to="/inbox"
+                        active={on("/inbox")}
+                        icon={I.inbox}
+                        label="Inbox"
+                        count={me.inbox?.needsYou}
+                      />
+                    )}
                     <Link
                       to="/"
                       // While a space is open, its Spaces link is current instead.
