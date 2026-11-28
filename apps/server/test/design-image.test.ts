@@ -1,6 +1,9 @@
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
-import { validateDesignImage } from "../src/services/design-image.js";
+import { expect, it, vi } from "vitest";
+import {
+  DESIGN_IMAGE_VALIDATION_TIMEOUT_MS,
+  validateDesignImage,
+} from "../src/services/design-image.js";
 
 const fixtures = {
   "image/png":
@@ -13,6 +16,48 @@ const fixtures = {
 };
 const bytes = (base64: string) =>
   Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+
+it("bounds an incomplete decoder response body and cancels the stream", async () => {
+  const started = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  const body = new ReadableStream<Uint8Array>({
+    pull: () => started.resolve(),
+    cancel: () => cancelled.resolve(),
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const result = validateDesignImage(
+      {
+        ...env,
+        IMAGES: {
+          info: async () => ({ format: "image/png", width: 1, height: 1 }),
+          input: () => ({
+            transform: () => ({
+              output: async () => ({
+                response: () =>
+                  new Response(body, {
+                    headers: { "content-type": "image/png" },
+                  }),
+              }),
+            }),
+          }),
+        } as unknown as typeof env.IMAGES,
+      },
+      bytes(fixtures["image/png"]),
+      "image/png",
+      "image",
+    );
+    const rejection = expect(result).rejects.toMatchObject({
+      details: { reason: "design_image_validation_unavailable" },
+    });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(DESIGN_IMAGE_VALIDATION_TIMEOUT_MS);
+    await rejection;
+    await cancelled.promise;
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(Object.entries(fixtures))(
   "decodes complete %s and rejects truncation",

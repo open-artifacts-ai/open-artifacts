@@ -5,9 +5,28 @@ import {
   LIMITS,
 } from "@oa/shared";
 import type { Env } from "../env.js";
-import { readCappedRequest } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { sniffPicture } from "./picture-image.js";
+
+// Match the existing five-second outbound service budget in release.ts.
+// Metadata, transformation and draining its result share this deadline.
+export const DESIGN_IMAGE_VALIDATION_TIMEOUT_MS = 5000;
+
+function decoderRejected(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, message } = error as { code?: number; message?: string };
+  return (
+    code === 9412 ||
+    code === 9520 ||
+    // Workerd wraps an offline Images/libvips decode error as generic 9523.
+    // A bare 9523 also covers service failure, so require the decoder diagnostic.
+    (code === 9523 &&
+      typeof message === "string" &&
+      message.startsWith(
+        "Unexpected error response 500: Error: vipspng: libpng read error",
+      ))
+  );
+}
 
 function stream(bytes: Uint8Array) {
   return new ReadableStream<Uint8Array>({
@@ -16,6 +35,31 @@ function stream(bytes: Uint8Array) {
       controller.close();
     },
   });
+}
+
+async function hasOutput(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+) {
+  const reader = body.getReader();
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return size > 0;
+      size += value.byteLength;
+      if (size > 64 * 1024) {
+        cancel();
+        return false;
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 /** Validate original bytes without replacing them with the decoder's output. */
@@ -45,10 +89,22 @@ export async function validateDesignImage(
   if (!hasCompleteDesignImage(bytes, type)) throw invalid();
   const images = env.IMAGES;
   if (!images) throw unavailable();
-  try {
+  const deadline = new AbortController();
+  const signal = deadline.signal;
+  const timeout = setTimeout(
+    () => deadline.abort(unavailable()),
+    DESIGN_IMAGE_VALIDATION_TIMEOUT_MS,
+  );
+  const expired = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), {
+      once: true,
+    });
+  });
+  const decode = async () => {
     const info = await images.info(stream(bytes));
-    if (info.format !== type || !("width" in info) || !("height" in info))
-      throw invalid();
+    signal.throwIfAborted();
+    if (info.format !== type) throw invalid();
+    if (!("width" in info) || !("height" in info)) throw unavailable();
     const { width, height } = info;
     if (
       width <= 0 ||
@@ -68,18 +124,28 @@ export async function validateDesignImage(
         .transform({ width: 32, height: 32, fit: "scale-down" })
         .output({ format: "image/png" })
     ).response();
-    if (!response.ok || response.headers.get("content-type") !== "image/png") {
-      await response.body?.cancel().catch(() => {});
-      if (response.status >= 500 || response.status === 429)
-        throw unavailable();
-      throw invalid();
+    if (
+      signal.aborted ||
+      !response.ok ||
+      response.headers.get("content-type") !== "image/png"
+    ) {
+      void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      const code = response.headers.get("cf-images-binding");
+      if (code === "err=9412" || code === "err=9520") throw invalid();
+      throw unavailable();
     }
-    if (!(await readCappedRequest(response, 64 * 1024)).length) throw invalid();
+    if (!response.body || !(await hasOutput(response.body, signal)))
+      throw unavailable();
+  };
+  try {
+    // The binding cannot take an abort signal. Late results stay inside this
+    // validation task and cannot resume the caller that publishes the version.
+    await Promise.race([expired, decode()]);
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    const code = (error as { code?: number } | null)?.code;
-    if (code !== undefined && ![9412, 9520, 9523].includes(code))
-      throw unavailable();
-    throw invalid();
+    throw decoderRejected(error) ? invalid() : unavailable();
+  } finally {
+    clearTimeout(timeout);
   }
 }

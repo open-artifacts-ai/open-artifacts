@@ -14,9 +14,10 @@ import {
   R,
   UploadCreatedSchema,
 } from "@oa/shared";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { DESIGN_IMAGE_VALIDATION_TIMEOUT_MS } from "../src/services/design-image.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";
 import { api, errOf, fetchAndWait, login } from "./helpers.js";
@@ -213,12 +214,70 @@ it("commits only valid Design image uploads and keeps bytes pinned through repla
   );
   const replacement = await slot(replacementBytes);
   expect((await put(replacement.url, replacementBytes)).status).toBe(204);
-  const replaced = await post(
-    path,
-    command(first, replacement.asset, replacement.uploadId),
-  );
+  const replace = command(first, replacement.asset, replacement.uploadId);
+  for (const error of [
+    Object.assign(new Error("processing timeout"), { code: 9529 }),
+    new Error("temporary transport timeout"),
+    Object.assign(new Error("generic service failure"), { code: 9523 }),
+  ]) {
+    const response = await postWithEnv(path, owner.cookie, replace, {
+      ...env,
+      IMAGES: { info: () => Promise.reject(error) },
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      error: {
+        message: expect.stringContaining("Try again later"),
+        details: { reason: "design_image_validation_unavailable" },
+      },
+    });
+    expect(await inspect()).toEqual(first);
+  }
+  const waiting = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<{
+    format: string;
+    width: number;
+    height: number;
+  }>();
+  const input = vi.fn();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const pending = postWithEnv(path, owner.cookie, replace, {
+      ...env,
+      IMAGES: {
+        info: () => {
+          waiting.resolve();
+          return late.promise;
+        },
+        input,
+      },
+    });
+    await waiting.promise;
+    await vi.advanceTimersByTimeAsync(DESIGN_IMAGE_VALIDATION_TIMEOUT_MS);
+    const failure = await pending;
+    expect(failure.status).toBe(500);
+    expect(await failure.json()).toMatchObject({
+      error: { details: { reason: "design_image_validation_unavailable" } },
+    });
+    late.resolve({ format: "image/png", width: 1, height: 1 });
+    await late.promise;
+    expect(input).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await inspect()).toEqual(first);
+  expect(
+    new Uint8Array(
+      await (await file(image.asset, first.version)).arrayBuffer(),
+    ),
+  ).toEqual(png);
+  const replaced = await post(path, replace);
   expect(replaced.status).toBe(200);
+  expect(await (await post(path, replace)).json()).toEqual(
+    await replaced.json(),
+  );
   const second = await inspect();
+  expect(second.version).toBe(first.version + 1);
   expect((await file(replacement.asset, first.version)).status).toBe(404);
   expect((await file(image.asset, second.version)).status).toBe(404);
   expect(
