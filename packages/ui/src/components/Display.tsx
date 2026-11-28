@@ -1,3 +1,4 @@
+import { Palette } from "lucide-react";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import type { Format, Visibility } from "../types";
 import { cx } from "./cx";
@@ -132,7 +133,7 @@ const glyph = (d: ReactNode, size: number, label?: string) => (
 );
 
 const page = "M4 1.5h5.5L13 5v9.5H4zM9.5 1.5V5H13";
-const formatPaths: Record<Format, ReactNode> = {
+const formatPaths: Record<Exclude<Format, "design">, ReactNode> = {
   html: <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />,
   markdown: (
     <>
@@ -144,7 +145,6 @@ const formatPaths: Record<Format, ReactNode> = {
   code: (
     <path d="M6 2.5c-1.5 0-2 .6-2 2v1.6c0 1-.5 1.6-1.5 1.9 1 .3 1.5.9 1.5 1.9v1.6c0 1.4.5 2 2 2M10 2.5c1.5 0 2 .6 2 2v1.6c0 1 .5 1.6 1.5 1.9-1 .3-1.5.9-1.5 1.9v1.6c0 1.4-.5 2-2 2" />
   ),
-  design: <path d="M2 2h5v12H2zM9 2h5v8H9z" />,
   pdf: <path d={`${page}M6 9h5M6 11.5h3.5`} />,
   // A framed landscape: a sun and a hill.
   image: (
@@ -177,10 +177,22 @@ export const FormatIcon = ({
   size?: number;
   decorative?: boolean;
 }) =>
-  glyph(
-    formatPaths[format],
-    size,
-    decorative ? undefined : formatLabels[format],
+  format === "design" ? (
+    <Palette
+      size={size}
+      strokeWidth={1.5}
+      className={s.icon}
+      style={{ strokeWidth: (1.5 * 24) / size }}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : formatLabels.design}
+      aria-hidden={decorative ? true : undefined}
+    />
+  ) : (
+    glyph(
+      formatPaths[format],
+      size,
+      decorative ? undefined : formatLabels[format],
+    )
   );
 
 const visibility: Record<Visibility, [string, ReactNode]> = {

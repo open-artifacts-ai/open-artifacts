@@ -67,6 +67,396 @@ test("the Library filters native Design separately from a nested HTML artifact",
   await expect(page.getByRole("button", { name: "Properties" })).toHaveCount(0);
 });
 
+test("Canvas saves desktop and touch Artboard moves and sizes through MCP", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  await page.goto("/");
+  const start = page.getByRole("button", { name: "New Design" });
+  await expect(start.locator("svg.lucide-palette")).toBeVisible();
+  const shot = process.env.OA_DESIGN_SCREENSHOTS;
+  await start.click();
+  await page.getByLabel("Name", { exact: true }).fill("Release Canvas");
+  await page.getByRole("button", { name: "Create Design" }).click();
+  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
+  const id = new URL(page.url()).pathname.split("/")[2];
+  const client = new Client({ name: "Canvas Playwright", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+      requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+    }),
+  );
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: { id, ...args } });
+  const inspect = async (version?: number) =>
+    DesignSnapshotSchema.parse(
+      (await call("design_inspect", version === undefined ? {} : { version }))
+        .structuredContent,
+    );
+  const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+  const add = page.getByLabel("Add Artboard");
+  const fit = page.getByRole("button", { name: "Fit all Artboards" });
+  const focusArtboard = async (name: string) => {
+    await page.getByRole("button", { name: "Artboards", exact: true }).click();
+    await page
+      .getByRole("list", { name: "Artboards" })
+      .getByRole("button", { name: new RegExp(`^${name} `) })
+      .click();
+  };
+  const desktop = canvas.getByRole("region", {
+    name: "Desktop Artboard 1",
+    exact: true,
+  });
+  const mobile = canvas.getByRole("region", {
+    name: "Mobile Artboard 2",
+    exact: true,
+  });
+  const zoom = page
+    .getByRole("group", { name: "Canvas controls" })
+    .locator("output");
+  const resize = (name: string) =>
+    page.getByRole("button", { name: `Resize ${name}`, exact: true });
+  const ready = async () => {
+    await expect(add).toBeEnabled();
+    await expect(page.getByText("Saving Canvas…")).toHaveCount(0);
+  };
+
+  try {
+    await page.getByRole("button", { name: "Properties", exact: true }).click();
+    await add.selectOption("desktop");
+    await ready();
+    await add.selectOption("mobile");
+    await ready();
+    await expect(desktop).toBeInViewport();
+    await expect(mobile).toBeInViewport();
+    const original = await inspect();
+    const base = original.native?.layout;
+    if (!base) throw new Error("Missing Canvas source");
+    const [layoutPage] = base.value;
+    const [first, second] = layoutPage.boards;
+    expect(first.position).toEqual({ x: 0, y: 0 });
+    expect(second.position?.x).toBeGreaterThan(0);
+
+    const handle = desktop
+      .getByRole("button", { name: /^Desktop Artboard 1/ })
+      .first();
+    const handleBox = await handle.boundingBox();
+    if (!handleBox) throw new Error("Missing Artboard handle");
+    const x = handleBox.x + handleBox.width / 2;
+    const y = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 52, y + 68, { steps: 6 });
+    await page.mouse.up();
+    await ready();
+    const afterDrag = await inspect();
+    const moved = afterDrag.native?.layout.value[0].boards[0];
+    expect(moved?.id).toBe(first.id);
+    expect(moved?.position?.y).toBeGreaterThan(0);
+    expect(
+      (await inspect(original.version)).native?.layout.value[0].boards[0]
+        .position,
+    ).toEqual(first.position);
+
+    await focusArtboard("Desktop Artboard 1");
+    const desktopResize = resize("Desktop Artboard 1");
+    await expect(desktopResize).toBeInViewport();
+    const input = await desktopResize.boundingBox();
+    const widthAtZoom = (await desktop.boundingBox())?.width;
+    if (!input || !widthAtZoom) throw new Error("Missing resize bounds");
+    const scale = widthAtZoom / 768;
+    const resizeX = input.x + input.width / 2;
+    const resizeY = input.y + input.height / 2;
+    await page.mouse.move(resizeX, resizeY);
+    await page.mouse.down();
+    await page.mouse.move(resizeX - 280 * scale, resizeY + 48 * scale, {
+      steps: 6,
+    });
+    await page.mouse.up();
+    await expect(desktop).toHaveAttribute("data-artboard-size", "488,480");
+    await ready();
+    await expect(desktop.getByRole("heading")).toHaveCSS("font-size", "24px");
+
+    const third = randomUUID();
+    const heading = randomUUID();
+    const afterResize = await inspect();
+    const latest = afterResize.native?.layout;
+    if (!latest) throw new Error("Missing updated Canvas source");
+    const newLayout = latest.value.map((entry) => ({
+      ...entry,
+      boards: [
+        ...entry.boards.map((artboard) =>
+          artboard.id === second.id
+            ? {
+                ...artboard,
+                position: { x: 880, y: 130 },
+                size: { width: 530, height: 550 },
+              }
+            : artboard,
+        ),
+        {
+          id: third,
+          name: "Release alternative",
+          device: "desktop",
+          position: { x: 0, y: 580 },
+          elements: [{ id: heading, kind: "heading" }],
+        },
+      ],
+    }));
+    const published = DesignCommitSchema.parse(
+      (
+        await call("design_apply", {
+          requestId: randomUUID(),
+          baseVersion: afterResize.version,
+          changes: [
+            { field: "layout", revision: latest.revision, value: newLayout },
+            {
+              field: designElementField(heading),
+              revision: null,
+              value: "Release alternative",
+            },
+          ],
+        })
+      ).structuredContent,
+    );
+    const alternative = canvas.getByRole("region", {
+      name: "Release alternative",
+      exact: true,
+    });
+    await expect(alternative).toBeAttached();
+    await expect(mobile).toHaveAttribute("data-artboard-position", "880,130");
+    await expect(mobile).toHaveAttribute("data-artboard-size", "530,550");
+    await expect(mobile.getByRole("heading")).toHaveCSS("font-size", "36px");
+    await fit.click();
+    await expect(alternative).toBeInViewport();
+    await expect(desktop).toBeInViewport();
+    await expect(mobile).toBeInViewport();
+    if (shot) await page.screenshot({ path: `${shot}/desktop.png` });
+
+    await page.goto(viewerPath(id, original.version));
+    await expect(add).toHaveCount(0);
+    await expect(alternative).toHaveCount(0);
+    await expect(desktop).toHaveAttribute("data-artboard-position", "0,0");
+    await expect(desktop).toHaveAttribute("data-artboard-size", "768,432");
+    await expect(resize("Desktop Artboard 1")).toHaveCount(0);
+    await focusArtboard("Desktop Artboard 1");
+    await page
+      .getByRole("button", { name: "Artboard properties", exact: true })
+      .click();
+    await expect(
+      page
+        .getByRole("group", { name: "Artboard", exact: true })
+        .getByLabel("Width", { exact: true }),
+    ).toBeDisabled();
+    await page.goto(viewerPath(id));
+    await expect(mobile).toHaveAttribute("data-artboard-position", "880,130");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fit.click();
+    await expect(desktop).toBeInViewport();
+    await expect(mobile).toBeInViewport();
+    await expect(alternative).toBeInViewport();
+    if (shot) await page.screenshot({ path: `${shot}/mobile.png` });
+    await focusArtboard("Mobile Artboard 2");
+    const initialZoom = await zoom.textContent();
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await expect(zoom).not.toHaveText(initialZoom ?? "");
+    const mobileHandle = mobile
+      .getByRole("button", { name: /^Mobile Artboard 2/ })
+      .first();
+    if (browserName === "chromium") {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      const touchDrag = async (
+        start: { x: number; y: number },
+        dx: number,
+        dy: number,
+      ) => {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [start],
+        });
+        for (const step of [0.5, 1]) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: start.x + dx * step, y: start.y + dy * step }],
+          });
+        }
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      };
+      await page.getByRole("button", { name: "Pan Canvas" }).click();
+      const beforePan = await mobile.boundingBox();
+      const bounds = await canvas.boundingBox();
+      if (!beforePan || !bounds) throw new Error("Missing Canvas bounds");
+      await touchDrag(
+        { x: bounds.x + 10, y: bounds.y + bounds.height / 2 },
+        36,
+        42,
+      );
+      await expect
+        .poll(async () => (await mobile.boundingBox())?.x)
+        .toBeGreaterThan(beforePan.x + 30);
+      await page.getByRole("button", { name: "Select", exact: true }).click();
+      await fit.click();
+      const overviewZoom = await zoom.textContent();
+      await focusArtboard("Mobile Artboard 2");
+      await expect(zoom).not.toHaveText(overviewZoom ?? "");
+      const touchHandle = await mobileHandle.boundingBox();
+      if (!touchHandle) throw new Error("Missing touch Artboard handle");
+      const touchCenter = {
+        x: touchHandle.x + touchHandle.width / 2,
+        y: touchHandle.y + touchHandle.height / 2,
+      };
+      expect(
+        await mobileHandle.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          touchCenter,
+        ),
+      ).toBe(true);
+      await touchDrag(touchCenter, -28, 56);
+      await expect(mobile).not.toHaveAttribute(
+        "data-artboard-position",
+        "880,130",
+      );
+      await ready();
+      await fit.click();
+      const overview = await zoom.textContent();
+      await focusArtboard("Mobile Artboard 2");
+      await expect(zoom).not.toHaveText(overview ?? "");
+      const touchResize = await resize("Mobile Artboard 2").boundingBox();
+      const screenWidth = (await mobile.boundingBox())?.width;
+      if (!touchResize || !screenWidth)
+        throw new Error("Missing touch resize handle");
+      const touchScale = screenWidth / 530;
+      await touchDrag(
+        {
+          x: touchResize.x + touchResize.width / 2,
+          y: touchResize.y + touchResize.height / 2,
+        },
+        -80 * touchScale,
+        44 * touchScale,
+      );
+      await expect(mobile).toHaveAttribute("data-artboard-size", "450,594");
+      await ready();
+      const persisted = await inspect();
+      expect(persisted.version).toBe(published.version + 2);
+      const position = persisted.native?.layout.value[0].boards[1].position;
+      expect(position?.y).toBeGreaterThan(130);
+      if (shot) await page.screenshot({ path: `${shot}/mobile-resize.png` });
+      await page.reload();
+      await expect(mobile).toHaveAttribute(
+        "data-artboard-position",
+        `${position?.x},${position?.y}`,
+      );
+      await expect(mobile).toHaveAttribute("data-artboard-size", "450,594");
+      await cdp.detach();
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await fit.click();
+    await desktop
+      .getByRole("button", { name: /^Desktop Artboard 1/ })
+      .first()
+      .click();
+    await page
+      .getByRole("button", { name: "Artboard properties", exact: true })
+      .click();
+    const properties = page.getByRole("group", {
+      name: "Artboard",
+      exact: true,
+    });
+    await expect(properties.getByLabel("Width", { exact: true })).toHaveValue(
+      "488",
+    );
+    await properties
+      .getByLabel("Name", { exact: true })
+      .fill("Release desktop");
+    await properties.getByLabel("Width", { exact: true }).fill("512");
+
+    await focusArtboard("Mobile Artboard 2");
+    await expect(properties.getByLabel("Name", { exact: true })).toHaveValue(
+      "Mobile Artboard 2",
+    );
+    await properties.getByLabel("X", { exact: true }).fill("920");
+    const current = await inspect();
+    const layout = current.native?.layout;
+    if (!layout) throw new Error("Missing layout");
+    const remoteY = 192;
+    const result = await call("design_apply", {
+      requestId: randomUUID(),
+      baseVersion: current.version,
+      changes: [
+        {
+          field: "layout",
+          revision: layout.revision,
+          value: layout.value.map((entry) => ({
+            ...entry,
+            boards: entry.boards.map((item) =>
+              item.id === second.id
+                ? {
+                    ...item,
+                    position: { x: item.position?.x ?? 880, y: remoteY },
+                  }
+                : item,
+            ),
+          })),
+        },
+      ],
+    });
+    expect(result.isError).toBeFalsy();
+    const save = page.getByRole("button", {
+      name: "Save properties",
+      exact: true,
+    });
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Canvas layout changed",
+    );
+    await expect(properties.getByLabel("X", { exact: true })).toHaveValue(
+      "920",
+    );
+    await expect(
+      page
+        .getByRole("group", { name: "Draft for Desktop Artboard 1" })
+        .getByLabel("Name", { exact: true }),
+    ).toHaveValue("Release desktop");
+    await page
+      .getByRole("button", { name: "Use current version as base" })
+      .click();
+    await expect(properties.getByLabel("Y", { exact: true })).toHaveValue(
+      String(remoteY),
+    );
+    await save.click();
+    const renamed = canvas.getByRole("region", {
+      name: "Release desktop",
+      exact: true,
+    });
+    await expect(renamed).toHaveAttribute("data-artboard-size", "512,480");
+    await expect(mobile).toHaveAttribute("data-artboard-position", "920,192");
+    if (shot) await page.screenshot({ path: `${shot}/properties.png` });
+
+    await page.goto("/");
+    const hide = page.getByRole("button", { name: "Hide", exact: true });
+    if (await hide.isVisible()) await hide.click();
+    const tile = page.getByRole("article").filter({
+      has: page.getByRole("link", { name: "Release Canvas", exact: true }),
+    });
+    await expect(
+      tile.getByRole("img", { name: "Design", exact: true }),
+    ).toHaveClass(/lucide-palette/);
+    if (shot) await page.screenshot({ path: `${shot}/library.png` });
+  } finally {
+    await client.close();
+  }
+});
+
 test("native MCP authoring and element handoff keep two open canvases in sync", async ({
   page,
   context,
@@ -211,6 +601,7 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     await draft.fill("Observer draft");
     await expect(other.getByText("Editing from v2")).toBeVisible();
 
+    await page.getByRole("button", { name: "Fit all Artboards" }).click();
     await page
       .getByRole("button", { name: "Release overview", exact: true })
       .click();
@@ -379,10 +770,10 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     ).toBeVisible();
     await other.getByRole("button", { name: "Home", exact: true }).click();
     await expect(
-      other.getByText("Checklist mobile", { exact: true }),
+      other.getByRole("region", { name: "Checklist mobile", exact: true }),
     ).toBeVisible();
     await expect(
-      other.getByText("Scratch desktop", { exact: true }),
+      other.getByRole("region", { name: "Scratch desktop", exact: true }),
     ).toHaveCount(0);
     expect(
       (await call("design_undo", { version: 4, requestId: randomUUID() }))
@@ -651,6 +1042,7 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
   await page.goto("/");
   await page.getByRole("button", { name: "New Design" }).press("Enter");
   await page.getByLabel("Name", { exact: true }).fill("Release Design");
+  await page.getByLabel("Template").selectOption("sample");
   let createRequest: string | undefined;
   let committedId: string | undefined;
   await page.route("**/api/v1/design", async (route) => {

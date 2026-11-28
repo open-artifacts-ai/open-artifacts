@@ -14,12 +14,12 @@ import {
   BusRoleProposeInputSchema,
   CreateUploadInputSchema,
   DATA_WRITERS_NOTE,
-  EditCommentInputSchema,
-  EditDocInputSchema,
   DesignApplySchema,
   DesignCreateSchema,
   DesignInspectSchema,
   DesignUndoSchema,
+  EditCommentInputSchema,
+  EditDocInputSchema,
   GetArtifactInputSchema,
   GetCommentPictureInputSchema,
   IdInputSchema,
@@ -74,7 +74,7 @@ export const TOOL_DEFS = [
       changes: [{ field: "token.spacing", revision: REQUEST, value: 24 }],
     },
     description:
-      "Open Artifacts: Atomically edit Design fields. Use the baseVersion and each revision returned by design_inspect. For a blank canvas edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text or button,targetBoardId?}. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Generate a UUID requestId and reuse it for a retry of the same command. Other fields may change independently. Field conflicts report current values and revisions.",
+      "Open Artifacts: Atomically edit Design fields. Use the baseVersion and each revision returned by design_inspect. For a native Design edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text or button,targetBoardId?}. Set an Artboard’s optional position: {x,y} to place or move it on the Canvas, keeping its id. Each coordinate is an integer from -100000 to 100000. Omit position for automatic placement. Set optional size: {width,height} to resize the Artboard viewport, using integers from 160 to 4096. Omit size for the Desktop or Mobile preset. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Generate a UUID requestId and reuse it for a retry of the same command. Other fields may change independently. Field conflicts report current values and revisions.",
   },
   {
     name: "design_undo",

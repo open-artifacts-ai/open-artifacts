@@ -64,6 +64,11 @@ import {
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
+import {
+  DesignCanvas,
+  type DesignSelection,
+  useDesignSnapshot,
+} from "./DesignCanvas";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { isDocArtifact, mockDocReadOnly } from "./doc/docMock";
 import { isFresh } from "./doc/fresh";
@@ -72,11 +77,6 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
-import {
-  DesignCanvas,
-  type DesignSelection,
-  useDesignSnapshot,
-} from "./DesignCanvas";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
@@ -326,7 +326,7 @@ function Viewer({
     const page = native?.layout.value.find(({ boards }) =>
       boards.some(({ elements }) => elements.some(({ id }) => id === element)),
     );
-    if (page) setSelection({ page: page.id, element });
+    if (page) setSelection({ page: page.id, element, focus: true });
   };
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
@@ -1109,10 +1109,17 @@ function Viewer({
           {!isDoc && native && snapshot.data ? (
             <div className="oa-vmain relative">
               <DesignCanvas
+                id={artifact.id}
+                onCommit={() => onAccessLost?.()}
                 source={snapshot.data}
                 native={native}
                 selection={selection}
                 onSelect={setSelection}
+                onProperties={
+                  authed && !chromeless
+                    ? () => setPanel(true, "properties")
+                    : undefined
+                }
                 onEdit={
                   authed && can.edit && !explicitVersion && !gone && !chromeless
                     ? () => setPanel(true, "properties")
@@ -1210,6 +1217,7 @@ function Viewer({
                     state={designState[0]}
                     setState={designState[1]}
                     selectedElement={selection.element}
+                    selectedArtboard={selection.artboard}
                     onCommit={() => onAccessLost?.()}
                   />
                 ) : undefined

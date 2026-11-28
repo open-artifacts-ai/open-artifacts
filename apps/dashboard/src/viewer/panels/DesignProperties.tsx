@@ -1,8 +1,13 @@
 import {
+  DESIGN_ARTBOARD_MAX_SIZE,
+  DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_FIELDS,
+  DESIGN_POSITION_LIMIT,
+  type DesignApplySchema,
   DesignCommitSchema,
   type DesignField,
   DesignLabelSchema,
+  DesignLayoutSchema,
   DesignSnapshotSchema,
   designElementField,
   designPath,
@@ -13,9 +18,22 @@ import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
 import { useDesignSnapshot } from "../DesignCanvas";
+import {
+  ARTBOARD_FIELDS,
+  type ArtboardField,
+  type ArtboardProperty,
+  applyArtboardDraft,
+  artboardField,
+  artboardFieldValue,
+  isArtboardField,
+  partsOf,
+} from "./designArtboardFields";
 
 type Snapshot = z.infer<typeof DesignSnapshotSchema>;
-type EditableField = DesignField | ReturnType<typeof designElementField>;
+type EditableField =
+  | DesignField
+  | ReturnType<typeof designElementField>
+  | ArtboardField;
 type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
@@ -57,17 +75,27 @@ const isElement = (
   field: EditableField,
 ): field is ReturnType<typeof designElementField> =>
   field.startsWith(elementPrefix);
-const fieldOf = (snapshot: Snapshot, field: EditableField) =>
-  isElement(field)
-    ? snapshot.native?.elements[elementIdOf(field)]
-    : snapshot.fields[field];
+const fieldOf = (snapshot: Snapshot, field: EditableField) => {
+  if (isArtboardField(field)) {
+    const layout = snapshot.native?.layout;
+    if (layout)
+      return {
+        value: artboardFieldValue(layout.value, field),
+        revision: layout.revision,
+      };
+  } else if (isElement(field)) {
+    return snapshot.native?.elements[elementIdOf(field)];
+  } else {
+    return snapshot.fields[field];
+  }
+};
 
 const conflictDetails = z.object({
   currentVersion: z.number(),
   fields: z.array(
     z.object({
       field: z.string(),
-      value: z.union([z.string(), z.number(), z.null()]),
+      value: z.unknown(),
     }),
   ),
 });
@@ -80,6 +108,7 @@ export function DesignProperties({
   setState,
   onCommit,
   selectedElement,
+  selectedArtboard,
 }: {
   id: string;
   version: number;
@@ -88,6 +117,7 @@ export function DesignProperties({
   setState: Dispatch<SetStateAction<DesignEditorState>>;
   onCommit: () => void;
   selectedElement?: string;
+  selectedArtboard?: string;
 }) {
   const path = designPath(id);
   const inspected = editable
@@ -125,30 +155,47 @@ export function DesignProperties({
   };
   const run = async (undo: boolean) => {
     if (lock.current || !editable) return;
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    if (!undo) {
+      const artboardChanges: [ArtboardField, string][] = [];
+      for (const [name, text] of Object.entries(state.draft)) {
+        if (text === undefined) continue;
+        const field = name as EditableField;
+        const original = fieldOf(base, field);
+        if (original?.value == null)
+          throw new Error("The selected item is missing");
+        if (isArtboardField(field)) {
+          artboardChanges.push([field, text]);
+          continue;
+        }
+        const value =
+          typeof original.value === "number" && text !== ""
+            ? Number(text)
+            : text;
+        changes.push({
+          field,
+          revision: original.revision,
+          value: (isElement(field)
+            ? DesignLabelSchema
+            : DESIGN_FIELDS[field]
+          ).parse(value),
+        });
+      }
+      if (artboardChanges.length && base.native) {
+        const layout = base.native.layout;
+        changes.push({
+          field: "layout",
+          revision: layout.revision,
+          value: DesignLayoutSchema.parse(
+            applyArtboardDraft(layout.value, artboardChanges),
+          ),
+        });
+      }
+    }
     const command =
       undo && state.saved
         ? { version: state.saved.version }
-        : {
-            baseVersion: base.version,
-            changes: Object.entries(state.draft).map(([name, text]) => {
-              const field = name as EditableField;
-              const original = fieldOf(base, field);
-              if (!original || original.value === null)
-                throw new Error("Element is missing");
-              const value =
-                typeof original.value === "number" && text !== ""
-                  ? Number(text)
-                  : text;
-              return {
-                field,
-                revision: original.revision,
-                value: (isElement(field)
-                  ? DesignLabelSchema
-                  : DESIGN_FIELDS[field]
-                ).parse(value),
-              };
-            }),
-          };
+        : { baseVersion: base.version, changes };
     const key = JSON.stringify(command);
     const request =
       state.request?.key === key
@@ -177,7 +224,7 @@ export function DesignProperties({
       const details = conflict ? conflictDetails.safeParse(e.details) : null;
       const current =
         details?.success && details.data.fields.length
-          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => `${field} = ${value}`).join(", ")}.`
+          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => (field === "layout" ? "Canvas layout changed" : `${field} = ${value}`)).join(", ")}.`
           : "";
       setState((s) => ({
         ...s,
@@ -208,7 +255,7 @@ export function DesignProperties({
           ...s,
           busy: false,
           error:
-            "A drafted element was removed. Discard the draft to continue editing.",
+            "A drafted item was removed. Discard the draft to continue editing.",
         }));
         return;
       }
@@ -234,7 +281,9 @@ export function DesignProperties({
   const elementFields = [
     ...new Set([
       ...(selectedElement ? [designElementField(selectedElement)] : []),
-      ...(Object.keys(state.draft) as EditableField[]).filter(isElement),
+      ...((editable ? Object.keys(state.draft) : []) as EditableField[]).filter(
+        isElement,
+      ),
     ]),
   ].flatMap((field) => {
     const value = fieldOf(base, field)?.value;
@@ -249,10 +298,32 @@ export function DesignProperties({
           ] as const,
         ];
   });
+  const artboardIds = [
+    ...new Set([
+      ...(selectedArtboard ? [selectedArtboard] : []),
+      ...((editable ? Object.keys(state.draft) : []) as EditableField[])
+        .filter(isArtboardField)
+        .map((field) => partsOf(field).id),
+    ]),
+  ];
+  const artboardGroups = artboardIds.flatMap((id) => {
+    const name = fieldOf(base, artboardField(id, "name"))?.value;
+    if (name == null) return [];
+    const selected = selectedArtboard === id;
+    return [
+      [
+        selected ? "Artboard" : `Draft for ${name}`,
+        (Object.entries(ARTBOARD_FIELDS) as [ArtboardProperty, string][]).map(
+          ([property, label]) => [artboardField(id, property), label] as const,
+        ),
+      ] as const,
+    ];
+  });
   const groups: ReadonlyArray<
     readonly [string, ReadonlyArray<readonly [EditableField, string]>]
   > = snapshot.native
     ? [
+        ...artboardGroups,
         ...(elementFields.length
           ? [["Selected elements", elementFields] as const]
           : []),
@@ -277,14 +348,16 @@ export function DesignProperties({
       <p className="text-sm text-muted-foreground">
         {editable ? "Editing from" : "Properties for"} v{base.version}
       </p>
-      {snapshot.native && elementFields.length === 0 && (
-        <p className="text-sm text-muted-foreground">
-          Select an element on the canvas to edit its text.
-        </p>
-      )}
+      {snapshot.native &&
+        elementFields.length === 0 &&
+        artboardGroups.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            Select an Artboard or element on the Canvas.
+          </p>
+        )}
       {groups.map(([group, fields]) => (
         <fieldset
-          key={group}
+          key={fields[0]?.[0] ?? group}
           disabled={!editable || state.busy}
           className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0"
         >
@@ -293,7 +366,17 @@ export function DesignProperties({
             const value =
               (editable ? state.draft[field] : undefined) ??
               String(fieldOf(base, field)?.value ?? "");
-            const bounds = field === "token.spacing" ? [4, 48] : [0, 32];
+            const artboardProperty = isArtboardField(field)
+              ? partsOf(field).property
+              : undefined;
+            const bounds =
+              artboardProperty === "x" || artboardProperty === "y"
+                ? [-DESIGN_POSITION_LIMIT, DESIGN_POSITION_LIMIT]
+                : artboardProperty === "width" || artboardProperty === "height"
+                  ? [DESIGN_ARTBOARD_MIN_SIZE, DESIGN_ARTBOARD_MAX_SIZE]
+                  : field === "token.spacing"
+                    ? [4, 48]
+                    : [0, 32];
             return (
               <label
                 key={field}
@@ -323,7 +406,11 @@ export function DesignProperties({
                     min={bounds[0]}
                     max={bounds[1]}
                     maxLength={
-                      isElement(field) || field.endsWith(".title") ? 160 : 80
+                      isElement(field) ||
+                      isArtboardField(field) ||
+                      field.endsWith(".title")
+                        ? 160
+                        : 80
                     }
                     value={value}
                     onChange={(e) => update(field, e.target.value)}

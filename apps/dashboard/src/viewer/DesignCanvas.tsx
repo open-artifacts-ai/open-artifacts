@@ -1,13 +1,47 @@
 import {
+  DESIGN_POSITION_LIMIT,
+  type DesignApplySchema,
+  DesignCommitSchema,
+  type DesignLayout,
   DesignSnapshotSchema,
   type DesignSource,
+  designElementField,
   designPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { type CSSProperties, useEffect, useRef } from "react";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { MoveDiagonal } from "lucide-react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import type { z } from "zod";
 import { api } from "../api/client";
+import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
+import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
+import {
+  type Artboard,
+  type ArtboardRect,
+  type ArtboardSize,
+  artboardRects,
+  type Camera,
+  type CanvasDrag,
+  clampPosition,
+  dragPoint,
+  dragSize,
+  fitArtboards,
+  type Point,
+  startDrag,
+} from "./designGeometry";
 
 export function useDesignSnapshot(
   id: string,
@@ -28,31 +62,54 @@ export function useDesignSnapshot(
   });
 }
 
-export type DesignSelection = { page?: string; element?: string };
+export type DesignSelection = {
+  page?: string;
+  element?: string;
+  artboard?: string;
+  focus?: boolean;
+};
 
 export function DesignCanvas({
+  id,
+  onCommit,
   source,
   native,
   selection,
   onSelect,
+  onProperties,
   onEdit,
   comments,
   version,
 }: {
+  id: string;
+  onCommit: () => void;
   source: DesignSource;
   native: NonNullable<DesignSource["native"]>;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
+  onProperties?: () => void;
   onEdit?: () => void;
   comments: CommentsApi;
   version: number;
 }) {
-  const pages = native.layout.value;
+  const queryClient = useQueryClient();
+  const [pending, setPending] = useState<{
+    layout: DesignLayout;
+    until?: number;
+  }>();
+  const writeLock = useRef(false);
+  const [error, setError] = useState("");
+  const pages =
+    pending && (pending.until === undefined || pending.until > version)
+      ? pending.layout
+      : native.layout.value;
   const selectedPage =
-    selection.element &&
+    (selection.element || selection.artboard) &&
     pages.find(({ boards }) =>
-      boards.some(({ elements }) =>
-        elements.some(({ id }) => id === selection.element),
+      boards.some(
+        ({ id, elements }) =>
+          id === selection.artboard ||
+          elements.some((item) => item.id === selection.element),
       ),
     );
   const page =
@@ -61,16 +118,356 @@ export function DesignCanvas({
     .flatMap(({ elements }) => elements)
     .find(({ id }) => id === selection.element);
   const label = element && native.elements[element.id]?.value;
-  const targets = useRef(new Map<string, HTMLButtonElement>());
   const canvas = useRef<HTMLDivElement>(null);
-  // A thread can locate the same element again after the reader scrolls away.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: selection changes on each locate request
+  const [camera, setCamera] = useState<Camera>();
+  const [hand, setHand] = useState(false);
+  const [preview, setPreview] = useState<{
+    id: string;
+    position?: Point;
+    size?: ArtboardSize;
+  }>();
+  const drag = useRef<CanvasDrag>(undefined);
+  const moveBase = useRef<string>(undefined);
+  const suppressClick = useRef(false);
+  const artboards = page?.boards ?? [];
+  const rects = artboardRects(artboards);
+  const viewport =
+    camera ??
+    (canvas.current
+      ? fitArtboards(canvas.current, rects)
+      : { x: 32, y: 48, scale: 1 });
+  const selectedArtboard =
+    selection.artboard ??
+    artboards.find((artboard) =>
+      artboard.elements.some((item) => item.id === selection.element),
+    )?.id;
+
+  // Keep an automatic overview centered as the viewport or visible layout changes.
+  const [, resize] = useState(0);
   useEffect(() => {
-    if (element)
-      targets.current
-        .get(element.id)
-        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [element, selection]);
+    if (!canvas.current) return;
+    const observer = new ResizeObserver(() => resize((value) => value + 1));
+    observer.observe(canvas.current);
+    return () => observer.disconnect();
+  }, []);
+  // A comment can locate the same element again after the reader pans away.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: selection identifies each locate request
+  useEffect(() => {
+    if (!selection.focus) return;
+    const index = artboards.findIndex(
+      (artboard) => artboard.id === selectedArtboard,
+    );
+    if (index >= 0 && canvas.current) {
+      const bounds = fitArtboards(canvas.current, [rects[index]]);
+      setCamera(bounds);
+      if (selection.element) {
+        const control = canvas.current.querySelector<HTMLElement>(
+          `[data-design-element="${selection.element}"]`,
+        );
+        const body = control?.closest<HTMLElement>("[data-artboard-content]");
+        if (control && body) {
+          const offset =
+            control.getBoundingClientRect().top -
+            body.getBoundingClientRect().top;
+          body.scrollTop += offset / viewport.scale - body.clientHeight / 2;
+        }
+      }
+    }
+  }, [selection]);
+
+  const saveLayout = async (
+    layout: DesignLayout,
+    extra: z.infer<typeof DesignApplySchema>["changes"] = [],
+  ) => {
+    if (!onEdit || writeLock.current || (pending?.until ?? 0) > version)
+      return false;
+    writeLock.current = true;
+    setError("");
+    setPending({ layout });
+    const path = designPath(id);
+    try {
+      const saved = await api.send(
+        "POST",
+        path,
+        {
+          requestId: crypto.randomUUID(),
+          baseVersion: version,
+          changes: [
+            {
+              field: "layout",
+              revision: native.layout.revision,
+              value: layout,
+            },
+            ...extra,
+          ],
+        },
+        DesignCommitSchema,
+      );
+      setPending({ layout, until: saved.version });
+      onCommit();
+      return true;
+    } catch (failure) {
+      setPending(undefined);
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Couldn't save the Canvas.",
+      );
+      void queryClient.invalidateQueries({ queryKey: ["design", id] });
+      onCommit();
+      return false;
+    } finally {
+      writeLock.current = false;
+    }
+  };
+  const saving =
+    pending !== undefined &&
+    (pending.until === undefined || pending.until > version);
+  const updateArtboard = (
+    id: string,
+    change: Pick<Artboard, "position" | "size">,
+  ) => {
+    void saveLayout(
+      pages.map((entry) =>
+        entry.id === page?.id
+          ? {
+              ...entry,
+              boards: entry.boards.map((artboard) =>
+                artboard.id === id ? { ...artboard, ...change } : artboard,
+              ),
+            }
+          : entry,
+      ),
+    );
+  };
+  const addArtboard = async (device: Artboard["device"]) => {
+    const current = page ?? {
+      id: crypto.randomUUID(),
+      name: "Page 1",
+      boards: [],
+    };
+    const right = Math.max(0, ...rects.map(({ x, width }) => x + width + 64));
+    const bottom = Math.max(
+      0,
+      ...rects.map(({ y, height }) => y + height + 64),
+    );
+    const position =
+      right <= DESIGN_POSITION_LIMIT
+        ? { x: right, y: 0 }
+        : { x: 0, y: clampPosition(bottom) };
+    const heading =
+      pages
+        .flatMap((entry) => entry.boards)
+        .reduce((count, entry) => count + entry.elements.length, 0) < 32
+        ? crypto.randomUUID()
+        : undefined;
+    const artboard: Artboard = {
+      id: crypto.randomUUID(),
+      device,
+      name: `${device === "desktop" ? "Desktop" : "Mobile"} Artboard ${current.boards.length + 1}`,
+      position,
+      elements: heading ? [{ id: heading, kind: "heading" }] : [],
+    };
+    const next = { ...current, boards: [...current.boards, artboard] };
+    if (
+      await saveLayout(
+        page
+          ? pages.map((entry) => (entry.id === page?.id ? next : entry))
+          : [next],
+        heading
+          ? [
+              {
+                field: designElementField(heading),
+                revision: null,
+                value: artboard.name,
+              },
+            ]
+          : [],
+      )
+    ) {
+      setCamera(undefined);
+      onSelect({ page: next.id });
+    }
+  };
+  const zoom = (factor: number, center?: Point) => {
+    const node = canvas.current;
+    if (!node) return;
+    setCamera((previous) => {
+      const view = previous ?? fitArtboards(node, rects);
+      const scale = Math.min(
+        2,
+        Math.max(Math.min(0.08, view.scale), view.scale * factor),
+      );
+      const pivot = center ?? {
+        x: node.clientWidth / 2,
+        y: node.clientHeight / 2,
+      };
+      return {
+        x: pivot.x - ((pivot.x - view.x) * scale) / view.scale,
+        y: pivot.y - ((pivot.y - view.y) * scale) / view.scale,
+        scale,
+      };
+    });
+  };
+  // React's wheel listener is passive. Keep the gesture inside the Canvas.
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    const wheel = (event: WheelEvent) => {
+      if (drag.current) {
+        event.preventDefault();
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && event.target instanceof Element) {
+        const body = event.target.closest("[data-artboard-content]");
+        if (body && body.scrollHeight > body.clientHeight) return;
+      }
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey) {
+        const bounds = node.getBoundingClientRect();
+        zoom(Math.exp(-event.deltaY * 0.01), {
+          x: event.clientX - bounds.left,
+          y: event.clientY - bounds.top,
+        });
+      } else {
+        setCamera((previous) => {
+          const view = previous ?? fitArtboards(node, rects);
+          const unit =
+            event.deltaMode === 1
+              ? 16
+              : event.deltaMode === 2
+                ? node.clientHeight
+                : 1;
+          return {
+            ...view,
+            x: view.x - event.deltaX * unit,
+            y: view.y - event.deltaY * unit,
+          };
+        });
+      }
+    };
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => node.removeEventListener("wheel", wheel);
+  });
+  const updateDrag = (event: PointerEvent<HTMLElement>) => {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    if (
+      Math.hypot(
+        event.clientX - active.start.x,
+        event.clientY - active.start.y,
+      ) < 4 &&
+      !suppressClick.current
+    )
+      return;
+    suppressClick.current = true;
+    const pos = dragPoint(event, active);
+    if (active.artboard && active.resize) {
+      setPreview({ id: active.artboard, size: dragSize(pos, active.resize) });
+    } else if (active.artboard) {
+      setPreview({
+        id: active.artboard,
+        position: { x: clampPosition(pos.x), y: clampPosition(pos.y) },
+      });
+    } else {
+      setCamera({ ...pos, scale: active.cameraScale });
+    }
+  };
+  const finishDrag = (event: PointerEvent<HTMLElement>) => {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    drag.current = undefined;
+    setPreview(undefined);
+    if (
+      event.type !== "pointerup" ||
+      !active.artboard ||
+      !suppressClick.current
+    )
+      return;
+    if (moveBase.current !== native.layout.revision) {
+      setError("The Canvas changed during this edit. Drag the Artboard again.");
+      return;
+    }
+    const pos = dragPoint(event, active);
+    if (active.resize) {
+      const size = dragSize(pos, active.resize);
+      if (
+        size.width !== active.resize.width ||
+        size.height !== active.resize.height
+      ) {
+        setCamera(viewport);
+        updateArtboard(active.artboard, { size });
+      }
+      return;
+    }
+    const position = { x: clampPosition(pos.x), y: clampPosition(pos.y) };
+    if (position.x !== active.origin.x || position.y !== active.origin.y) {
+      // Freeze the overview camera so moving an Artboard doesn't recenter the drop.
+      setCamera(viewport);
+      updateArtboard(active.artboard, { position });
+    }
+  };
+  const pan = (event: PointerEvent<HTMLDivElement>) => {
+    if (
+      event.button !== 0 ||
+      !event.isPrimary ||
+      (!hand &&
+        !(
+          event.target instanceof HTMLElement &&
+          event.target.hasAttribute("data-canvas-pan-surface")
+        ))
+    )
+      return;
+    suppressClick.current = false;
+    drag.current = startDrag(event, viewport, viewport.scale);
+  };
+  const nudgeArtboard = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    id: string,
+    rect: ArtboardRect,
+    resize = false,
+  ) => {
+    if (!onEdit || saving) return;
+    const step = event.shiftKey ? 32 : 8;
+    const offset = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    }[event.key];
+    if (!offset) return;
+    event.preventDefault();
+    setCamera(viewport);
+    const [x, y] = offset;
+    updateArtboard(
+      id,
+      resize
+        ? { size: dragSize({ x, y }, rect) }
+        : {
+            position: {
+              x: clampPosition(rect.x + x),
+              y: clampPosition(rect.y + y),
+            },
+          },
+    );
+  };
+  const beginArtboardDrag = (
+    event: PointerEvent<HTMLButtonElement>,
+    artboardId: string,
+    rect: ArtboardRect,
+    resize = false,
+  ) => {
+    suppressClick.current = false;
+    if (!onEdit || saving || !event.isPrimary || event.button !== 0) return;
+    moveBase.current = native.layout.revision;
+    drag.current = startDrag(
+      event,
+      resize ? { x: 0, y: 0 } : rect,
+      viewport.scale,
+      artboardId,
+      resize ? rect : undefined,
+    );
+  };
   const onPositions = comments.onPositions;
   useEffect(() => {
     onPositions(
@@ -97,10 +494,6 @@ export function DesignCanvas({
     "--oa-board-corner": `${source.fields["component.button.corner"].value}px`,
   } as CSSProperties;
 
-  if (!page)
-    return (
-      <div className="p-6 text-sm text-muted-foreground">No pages yet.</div>
-    );
   return (
     <div className="absolute inset-0 flex flex-col bg-muted/40" style={style}>
       <div className="border-b border-border bg-background px-4 py-2">
@@ -110,22 +503,64 @@ export function DesignCanvas({
               key={id}
               size="sm"
               className="max-w-full min-w-0"
-              variant={id === page.id ? "secondary" : "ghost"}
-              aria-current={id === page.id ? "page" : undefined}
-              onClick={() => onSelect({ page: id })}
+              variant={id === page?.id ? "secondary" : "ghost"}
+              aria-current={id === page?.id ? "page" : undefined}
+              onClick={() => {
+                setCamera(undefined);
+                onSelect({ page: id });
+              }}
             >
               <span className="truncate">{name}</span>
             </Button>
           ))}
         </nav>
+        <DesignCanvasToolbar
+          artboards={artboards}
+          selectedArtboard={selectedArtboard}
+          onFocusArtboard={(id) =>
+            onSelect({ page: page?.id, artboard: id, focus: true })
+          }
+          addArtboard={onEdit ? addArtboard : undefined}
+          addDisabled={
+            saving ||
+            pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12
+          }
+          hand={hand}
+          setHand={setHand}
+          scale={viewport.scale}
+          zoom={zoom}
+          onFit={() => {
+            setCamera(undefined);
+            onSelect({ page: page?.id });
+          }}
+          saving={saving}
+        />
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+
+        {selection.artboard &&
+          onProperties &&
+          artboards.some(({ id }) => id === selection.artboard) && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={onProperties}
+            >
+              Artboard properties
+            </Button>
+          )}
         {element && label && (
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
             <span className="min-w-0 break-words text-sm text-muted-foreground">
               {label}
             </span>
-            {onEdit && (
-              <Button size="sm" variant="outline" onClick={onEdit}>
-                Edit element
+            {onProperties && (
+              <Button size="sm" variant="outline" onClick={onProperties}>
+                {onEdit ? "Edit element" : "Element properties"}
               </Button>
             )}
             {comments.enabled && comments.canComment && (
@@ -151,89 +586,158 @@ export function DesignCanvas({
           </div>
         )}
       </div>
-      <div ref={canvas} className="min-h-0 flex-1 overflow-auto p-4 sm:p-6">
-        {page.boards.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            No artboards on this page.
-          </p>
-        )}
-        {page.boards.map((board) => (
-          <section
-            key={board.id}
-            id={`board-${board.id}`}
-            className={
-              board.device === "mobile"
-                ? "mb-6 max-w-[390px]"
-                : "mb-6 max-w-[1200px]"
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+        {/* The background captures touch panning while Artboard content remains scrollable. */}
+        <section
+          ref={canvas}
+          aria-label="Canvas"
+          className={`absolute inset-0 overflow-clip bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] bg-[length:16px_16px] ${hand ? "cursor-grab touch-none" : ""}`}
+          onFocusCapture={(event) => {
+            const target = event.target;
+            if (
+              !(target instanceof HTMLElement) ||
+              !target.matches(":focus-visible")
+            )
+              return;
+            const section = target.closest("[data-artboard-position]");
+            const index = artboards.findIndex(
+              ({ id }) => section?.id === `board-${id}`,
+            );
+            if (index < 0) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            const item = target.getBoundingClientRect();
+            if (
+              item.right <= bounds.left ||
+              item.left >= bounds.right ||
+              item.bottom <= bounds.top ||
+              item.top >= bounds.bottom
+            ) {
+              setCamera(fitArtboards(event.currentTarget, [rects[index]]));
             }
+          }}
+          onPointerDown={pan}
+          onPointerMove={updateDrag}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onLostPointerCapture={finishDrag}
+        >
+          {!artboards.length && (
+            <p className="pointer-events-none absolute left-6 top-6 text-sm text-muted-foreground">
+              {page ? "No Artboards on this page." : "No pages yet."}
+            </p>
+          )}
+          <div
+            data-canvas-pan-surface
+            className="absolute inset-0 touch-none"
+          />
+          <div
+            className="pointer-events-none absolute left-0 top-0 origin-top-left"
+            style={{
+              transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
+            }}
           >
-            <h2 className="mb-2 flex flex-wrap items-baseline gap-x-2 break-words text-sm font-semibold">
-              <span className="min-w-0">{board.name}</span>
-              <span className="font-normal capitalize text-muted-foreground">
-                {board.device}
-              </span>
-            </h2>
-            <div
-              className="grid content-center justify-items-start gap-[var(--oa-board-gap)] rounded-md border border-border bg-white px-5 py-7 text-zinc-900 sm:px-8"
-              style={{ minHeight: board.device === "mobile" ? 432 : 256 }}
-            >
-              {board.elements.map((item) => {
-                const text = native.elements[item.id]?.value;
-                const selected = element?.id === item.id;
-                const control = (
-                  <button
-                    type="button"
-                    ref={(node) => {
-                      if (node) targets.current.set(item.id, node);
-                      else targets.current.delete(item.id);
+            {artboards.map((artboard, index) => {
+              const rect = rects[index];
+              const transient =
+                preview?.id === artboard.id ? preview : undefined;
+              const position = transient?.position ?? rect;
+              const size = transient?.size ?? rect;
+              return (
+                <section
+                  key={artboard.id}
+                  id={`board-${artboard.id}`}
+                  aria-label={artboard.name}
+                  data-artboard-position={`${rect.x},${rect.y}`}
+                  data-artboard-size={`${rect.width},${rect.height}`}
+                  className={`absolute ${hand ? "" : "pointer-events-auto"} ${transient ? "z-20" : selectedArtboard === artboard.id ? "z-10" : ""}`}
+                  style={{
+                    left: position.x,
+                    top: position.y,
+                    width: size.width,
+                  }}
+                >
+                  <Button
+                    size="sm"
+                    variant={
+                      selectedArtboard === artboard.id ? "secondary" : "ghost"
+                    }
+                    className={`absolute bottom-full mb-1 max-w-full touch-none select-none justify-start ${onEdit ? "cursor-grab active:cursor-grabbing" : ""}`}
+                    style={{
+                      height: Math.max(40, 32 / viewport.scale),
+                      fontSize: Math.max(14, 11 / viewport.scale),
                     }}
-                    data-design-element={item.id}
-                    aria-pressed={selected}
-                    className={`max-w-full cursor-pointer break-words text-left outline-offset-4 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2 ${item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white outline-blue-600" : "rounded-sm border-0 bg-transparent p-0 outline-blue-600"}`}
-                    onClick={() =>
-                      onSelect({ page: page.id, element: item.id })
+                    aria-pressed={selection.artboard === artboard.id}
+                    onPointerDown={(event) =>
+                      beginArtboardDrag(event, artboard.id, rect)
+                    }
+                    onClick={(event) => {
+                      if (event.detail === 0 || !suppressClick.current)
+                        onSelect({ page: page?.id, artboard: artboard.id });
+                    }}
+                    onKeyDown={(event) =>
+                      nudgeArtboard(event, artboard.id, rect)
                     }
                   >
-                    {text}
-                  </button>
-                );
-                return (
-                  <div key={item.id} className="max-w-full min-w-0">
-                    {item.kind === "heading" ? (
-                      <h3 className="text-2xl font-semibold leading-tight sm:text-4xl">
-                        {control}
-                      </h3>
-                    ) : (
-                      control
+                    <span className="truncate">{artboard.name}</span>
+                    {viewport.scale >= 0.65 && (
+                      <span className="font-normal capitalize text-muted-foreground">
+                        {artboard.device}
+                      </span>
                     )}
-                    {selected && item.targetBoardId && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="ml-2"
-                        onClick={() => {
-                          const target = pages.find(({ boards }) =>
-                            boards.some(({ id }) => id === item.targetBoardId),
-                          );
-                          if (!target) return;
-                          onSelect({ page: target.id });
-                          const targetId = item.targetBoardId;
-                          requestAnimationFrame(() =>
-                            canvas.current
-                              ?.querySelector(`[id="board-${targetId}"]`)
-                              ?.scrollIntoView({ block: "nearest" }),
-                          );
-                        }}
-                      >
-                        Open linked artboard
-                      </Button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+                  </Button>
+                  <ArtboardContent
+                    outline={
+                      selectedArtboard === artboard.id
+                        ? 2 / viewport.scale
+                        : undefined
+                    }
+                    artboard={artboard}
+                    height={size.height}
+                    elements={native.elements}
+                    selectedElement={element?.id}
+                    onSelect={(element) =>
+                      onSelect({ page: page?.id, element })
+                    }
+                    onOpenArtboard={(artboardId) => {
+                      const target = pages.find(({ boards }) =>
+                        boards.some(({ id }) => id === artboardId),
+                      );
+                      if (target)
+                        onSelect({
+                          page: target.id,
+                          artboard: artboardId,
+                          focus: true,
+                        });
+                    }}
+                  />
+                  {onEdit && !hand && selection.artboard === artboard.id && (
+                    <Button
+                      size="icon"
+                      variant="outline"
+                      type="button"
+                      aria-label={`Resize ${artboard.name}`}
+                      title={`${size.width} × ${size.height}`}
+                      disabled={saving}
+                      className="absolute right-0 bottom-0 touch-none cursor-nwse-resize"
+                      style={{
+                        transform: `scale(${1 / viewport.scale})`,
+                        transformOrigin: "bottom right",
+                      }}
+                      onPointerDown={(event) =>
+                        beginArtboardDrag(event, artboard.id, rect, true)
+                      }
+                      onKeyDown={(event) =>
+                        nudgeArtboard(event, artboard.id, rect, true)
+                      }
+                    >
+                      <MoveDiagonal />
+                    </Button>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        </section>
       </div>
     </div>
   );

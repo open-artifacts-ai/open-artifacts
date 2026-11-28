@@ -1,4 +1,5 @@
 import { DESIGN_CREATE_PATH, DesignCommitSchema } from "@oa/shared";
+import { FormatIcon } from "@oa/ui";
 import {
   Button,
   Dialog,
@@ -20,6 +21,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [template, setTemplate] = useState<"blank" | "sample">("blank");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -27,6 +29,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
     title: string;
     spaceId?: string;
     requestId: string;
+    template: "blank" | "sample";
   }>(undefined);
   const create = async () => {
     if (pending.current || !title.trim()) return;
@@ -36,9 +39,11 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
     const name = title.trim();
     const previous = lastRequest.current;
     const request =
-      previous?.title === name && previous.spaceId === spaceId
+      previous?.title === name &&
+      previous.spaceId === spaceId &&
+      previous.template === template
         ? previous
-        : { title: name, spaceId, requestId: crypto.randomUUID() };
+        : { title: name, spaceId, template, requestId: crypto.randomUUID() };
     lastRequest.current = request;
     try {
       const { id } = await api.send(
@@ -70,14 +75,16 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">New Design</Button>
+        <Button variant="outline">
+          <FormatIcon format="design" decorative />
+          New Design
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New Design</DialogTitle>
           <DialogDescription>
-            Start with two boards that share a button component and a spacing
-            token.
+            Create a Canvas for your Artboards.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -100,6 +107,22 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
               disabled={busy}
               onChange={(event) => setTitle(event.target.value)}
             />
+          </label>
+          <label className="flex flex-col gap-1.5 text-sm">
+            Template
+            <select
+              className="h-9 rounded-md border border-input bg-background px-2"
+              value={template}
+              disabled={busy}
+              onChange={(event) =>
+                setTemplate(
+                  event.target.value === "sample" ? "sample" : "blank",
+                )
+              }
+            >
+              <option value="blank">Blank Canvas</option>
+              <option value="sample">Release sample</option>
+            </select>
           </label>
           {error && (
             <p role="alert" className="text-sm text-destructive">

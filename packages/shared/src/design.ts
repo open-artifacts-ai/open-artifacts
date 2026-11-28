@@ -34,16 +34,41 @@ const Element = z.strictObject({
   kind: z.enum(["heading", "text", "button"]),
   targetBoardId: Revision.optional(),
 });
-const Board = z.strictObject({
+export const DESIGN_POSITION_LIMIT = 100_000;
+const Coordinate = z
+  .number()
+  .int()
+  .min(-DESIGN_POSITION_LIMIT)
+  .max(DESIGN_POSITION_LIMIT);
+export const DESIGN_ARTBOARD_MIN_SIZE = 160;
+export const DESIGN_ARTBOARD_MAX_SIZE = 4096;
+const Dimension = z
+  .number()
+  .int()
+  .min(DESIGN_ARTBOARD_MIN_SIZE)
+  .max(DESIGN_ARTBOARD_MAX_SIZE);
+const Artboard = z.strictObject({
   id: Revision,
   name: Label,
   device: z.enum(["desktop", "mobile"]),
   elements: z.array(Element).max(32),
+  position: z
+    .strictObject({ x: Coordinate, y: Coordinate })
+    .optional()
+    .describe(
+      "Artboard position in Canvas units. Omit for automatic placement.",
+    ),
+  size: z
+    .strictObject({ width: Dimension, height: Dimension })
+    .optional()
+    .describe(
+      "Artboard viewport size in Canvas units. Omit for the device preset.",
+    ),
 });
 const Page = z.strictObject({
   id: Revision,
   name: Label,
-  boards: z.array(Board).max(12),
+  boards: z.array(Artboard).max(12),
 });
 export const DesignLayoutSchema = z
   .array(Page)

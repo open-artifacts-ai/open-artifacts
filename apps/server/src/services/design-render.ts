@@ -146,8 +146,12 @@ function renderNative(
   `;
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
+      const size = board.size;
+      const viewport = size
+        ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
+        : "";
       const renderBoard = (standalone: boolean) =>
-        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}">${board.elements
+        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${viewport}>${board.elements
           .map((element) => {
             const label = escapeHtml(native.elements[element.id]?.value ?? "");
             const attrs = `id="element-${element.id}" data-design-element="${element.id}"`;
