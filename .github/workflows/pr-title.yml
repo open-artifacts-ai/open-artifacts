@@ -1,10 +1,9 @@
 name: pr-title
 # Every PR title must follow Conventional Commits with one of the allowed
-# types (amannn/action-semantic-pull-request). PRs that change shipped code
-# (apps/**, packages/**) are additionally held to fix:, feat: or breaking
-# (type!:) by release-title.yml so release-please opens a release.
-# Also listens to merge_group so the check reports green in the merge queue
-# once required on main.
+# types (amannn/action-semantic-pull-request), and any PR that changes shipped
+# code (apps/**, packages/**, excluding tests/docs) must be titled fix:, feat:
+# or breaking (type!:) so release-please opens a release. Runs on every PR
+# with no path filter, and reports green on merge_group once required on main.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -19,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     steps:
       - if: github.event_name == 'pull_request'
@@ -37,6 +37,22 @@ jobs:
             perf
             build
             revert
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - if: github.event_name == 'pull_request'
+        name: a shipped change opens a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node --experimental-strip-types scripts/ci/release-title.ts --repo "$GITHUB_REPOSITORY"
       - if: github.event_name == 'merge_group'
         name: merge_group (checked on the pull request)
         run: echo "PR title already checked on pull_request"

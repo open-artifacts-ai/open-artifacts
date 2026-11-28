@@ -1,6 +1,6 @@
 // A PR that changes shipped code (apps/**, packages/**) must be titled fix: or
 // feat: (or a breaking type!:), so release-please opens a release for it.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -235,52 +235,6 @@ describe("changedFiles", () => {
   });
 });
 
-describe("the workflow", () => {
-  const wf = parse(
-    readFileSync(join(root, ".github/workflows/release-title.yml"), "utf8"),
-  );
-  const job = wf.jobs["release-title"];
-
-  it("runs on PRs into main when apps/** or packages/** changes, and again when the title is edited", () => {
-    expect(wf.on.pull_request.types).toEqual([
-      "opened",
-      "edited",
-      "synchronize",
-      "reopened",
-    ]);
-    expect(wf.on.pull_request.branches).toEqual(["main"]);
-    expect(wf.on.pull_request.paths).toEqual(["apps/**", "packages/**"]);
-    for (const p of wf.on.pull_request.paths as string[]) {
-      const sample = p.replace("**", "pkg/src/x.ts");
-      expect(isShipped(sample), p).toBe(true);
-    }
-  });
-
-  it("reads only, and takes the title through env, never an expression in the script", () => {
-    expect(wf.permissions).toEqual({});
-    expect(job.permissions).toEqual({
-      contents: "read",
-      "pull-requests": "read",
-    });
-    const step = job.steps.find((s: { run?: string }) =>
-      s.run?.includes("release-title.ts"),
-    );
-    expect(step.run).not.toContain("${{");
-    expect(step.env.PR_TITLE).toBe(
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
-      "${{ github.event.pull_request.title }}",
-    );
-  });
-
-  it("is the only workflow that reads PR titles directly from the event context", () => {
-    const dir = join(root, ".github/workflows");
-    const readers = readdirSync(dir).filter((f) =>
-      readFileSync(join(dir, f), "utf8").includes("pull_request.title"),
-    );
-    expect(readers).toEqual(["release-title.yml"]);
-  });
-});
-
 describe("pr-title.yml", () => {
   const raw = readFileSync(
     join(root, ".github/workflows/pr-title.yml"),
@@ -288,6 +242,12 @@ describe("pr-title.yml", () => {
   );
   const wf = parse(raw);
   const job = wf.jobs["pr-title"];
+
+  it("folds release-title into the one required pr-title workflow (no separate release-title.yml)", () => {
+    expect(existsSync(join(root, ".github/workflows/release-title.yml"))).toBe(
+      false,
+    );
+  });
 
   it("runs on every PR (no path filter), re-runs on title edit, and reports on merge_group", () => {
     expect(wf.name).toBe("pr-title");
@@ -307,8 +267,8 @@ describe("pr-title.yml", () => {
     );
   });
 
-  it("pins amannn/action-semantic-pull-request to a full SHA with the 10 allowed types", () => {
-    expect(job.steps).toHaveLength(2);
+  it("checks Conventional Commits (SHA-pinned, 10 types) and shipped release titles on pull_request, and passes on merge_group", () => {
+    expect(job.steps).toHaveLength(5);
     const prStep = job.steps[0];
     expect(prStep.if).toBe("github.event_name == 'pull_request'");
     expect(prStep.uses).toMatch(
@@ -332,18 +292,53 @@ describe("pr-title.yml", () => {
       "build",
       "revert",
     ]);
-    const mgStep = job.steps[1];
+
+    const checkout = job.steps[1];
+    expect(checkout.if).toBe("github.event_name == 'pull_request'");
+    expect(checkout.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+    expect(checkout.with).toEqual({
+      "sparse-checkout": "scripts/ci",
+      "persist-credentials": false,
+    });
+
+    const node = job.steps[2];
+    expect(node.if).toBe("github.event_name == 'pull_request'");
+    expect(node.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+
+    const shipped = job.steps[3];
+    expect(shipped.if).toBe("github.event_name == 'pull_request'");
+    expect(shipped.run).toContain("scripts/ci/release-title.ts");
+    expect(shipped.run).not.toContain("${{");
+    expect(shipped.env.PR_TITLE).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "${{ github.event.pull_request.title }}",
+    );
+    expect(shipped.env.GH_TOKEN).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "${{ github.token }}",
+    );
+
+    const mgStep = job.steps[4];
     expect(mgStep.if).toBe("github.event_name == 'merge_group'");
     expect(mgStep.run).toBeTruthy();
   });
 
-  it("grants only pull-requests: read and uses github.token (no secrets)", () => {
+  it("reads only, uses github.token (no secrets), and is the only workflow reading pull_request.title", () => {
     expect(wf.permissions).toEqual({});
-    expect(job.permissions).toEqual({ "pull-requests": "read" });
+    expect(job.permissions).toEqual({
+      contents: "read",
+      "pull-requests": "read",
+    });
     expect(job.steps[0].env.GITHUB_TOKEN).toBe(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       "${{ github.token }}",
     );
     expect(raw).not.toMatch(/secrets\./);
+
+    const dir = join(root, ".github/workflows");
+    const readers = readdirSync(dir).filter((f) =>
+      readFileSync(join(dir, f), "utf8").includes("pull_request.title"),
+    );
+    expect(readers).toEqual(["pr-title.yml"]);
   });
 });

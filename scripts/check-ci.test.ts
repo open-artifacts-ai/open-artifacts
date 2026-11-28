@@ -1896,7 +1896,6 @@ describe("release cadence", () => {
     }
     expect(others).toEqual({
       "landing-preview.yml": ["apps/landing/**"],
-      "release-title.yml": ["apps/**", "packages/**"],
     });
   });
 

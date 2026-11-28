@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-/** Top-level trees holding shipped code and assets (matched by release-title.yml `paths`). */
+/** Top-level trees holding shipped code and assets (checked by pr-title.yml). */
 export const SHIPPED_TREES: readonly RegExp[] = [/^apps\//, /^packages\//];
 
 /**
