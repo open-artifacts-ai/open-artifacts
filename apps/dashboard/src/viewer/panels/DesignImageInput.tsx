@@ -7,7 +7,7 @@ import {
   UploadCreatedSchema,
 } from "@oa/shared";
 import { Button, Input } from "@oa/ui/shadcn";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 
 const extensions: Readonly<Record<string, string>> = {
@@ -26,6 +26,7 @@ export function DesignImageInput({
   onBusy,
   onClear,
   saveError,
+  retryableSave,
   onClearSaveError,
 }: {
   artifactId: string;
@@ -37,9 +38,14 @@ export function DesignImageInput({
   onBusy: (busy: boolean) => void;
   onClear: () => void;
   saveError?: string;
+  retryableSave?: boolean;
   onClearSaveError: () => void;
 }) {
   const lock = useRef(false);
+  const retrySaveButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (retryableSave) retrySaveButton.current?.focus();
+  }, [retryableSave]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState<File>();
@@ -136,7 +142,7 @@ export function DesignImageInput({
             type="file"
             accept="image/png,image/jpeg,image/webp"
             aria-describedby={`${id}-hint${message ? ` ${id}-error` : ""}`}
-            aria-invalid={!!message}
+            aria-invalid={!!error || (!!saveError && !retryableSave)}
             disabled={busy}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -153,6 +159,17 @@ export function DesignImageInput({
               {message}
             </p>
           )}
+          {retryableSave && !error && (
+            <Button
+              ref={retrySaveButton}
+              type="submit"
+              size="sm"
+              variant="outline"
+              aria-describedby={`${id}-error`}
+            >
+              Retry save
+            </Button>
+          )}
           {retry && (
             <Button
               type="button"
@@ -166,7 +183,7 @@ export function DesignImageInput({
           <span role="status" className="break-all text-muted-foreground">
             {busy
               ? "Uploading image…"
-              : value && filename && !message
+              : value && filename && (!message || retryableSave)
                 ? `${filename} selected`
                 : ""}
           </span>

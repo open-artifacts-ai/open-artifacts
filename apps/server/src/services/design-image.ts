@@ -78,7 +78,7 @@ export async function validateDesignImage(
   const unavailable = () =>
     new ApiError(
       "internal",
-      "Design image validation is unavailable. Try again later.",
+      "Design image validation is unavailable. Try saving again with the same upload. If it still fails, choose another image.",
       { path, reason: "design_image_validation_unavailable" },
     );
   if (bytes.length > LIMITS.fileBytes)

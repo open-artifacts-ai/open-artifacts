@@ -103,7 +103,7 @@ export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
   uploads?: Record<string, string>;
-  imageError?: { field: EditableField; message: string };
+  imageError?: { field: EditableField; message: string; retryable?: boolean };
   request?: { key: string; id: string };
   busy?: boolean;
   error?: string;
@@ -337,6 +337,7 @@ export function DesignProperties({
       busy: true,
       request,
       error: undefined,
+      imageError: undefined,
       conflict: false,
     }));
     try {
@@ -357,6 +358,7 @@ export function DesignProperties({
                 reason: z.enum([
                   "design_image_invalid",
                   "design_image_dimensions",
+                  "design_image_validation_unavailable",
                 ]),
               })
               .safeParse(e.details)
@@ -369,6 +371,14 @@ export function DesignProperties({
             state.draft[field] === rejected.data.path,
         );
         if (field) {
+          if (rejected.data.reason === "design_image_validation_unavailable") {
+            setState((s) => ({
+              ...s,
+              busy: false,
+              imageError: { field, message: e.message, retryable: true },
+            }));
+            return;
+          }
           setState((s) => {
             const draft = { ...s.draft };
             delete draft[field];
@@ -601,6 +611,10 @@ export function DesignProperties({
                       setUploading(uploadingCount.current > 0);
                     }}
                     onClear={() => update(field, "")}
+                    retryableSave={
+                      state.imageError?.field === field &&
+                      state.imageError.retryable
+                    }
                     saveError={
                       state.imageError?.field === field
                         ? state.imageError.message

@@ -285,7 +285,46 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     });
     await page.getByRole("button", { name: "Retry upload" }).click();
     await expect(save).toBeEnabled();
+    const pendingImage = await inspect();
+    let failedSave: unknown;
+    const saveRoute = `**${designPath(id)}`;
+    await page.route(
+      saveRoute,
+      async (route) => {
+        failedSave = route.request().postDataJSON();
+        await route.fulfill({
+          status: 500,
+          json: {
+            error: {
+              code: "internal",
+              message:
+                "Design image validation is unavailable. Try saving again with the same upload. If it still fails, choose another image.",
+              details: {
+                path: photoPath,
+                reason: "design_image_validation_unavailable",
+              },
+            },
+          },
+        });
+      },
+      { times: 1 },
+    );
     await save.click();
+    const retrySave = page.getByRole("button", { name: "Retry save" });
+    await expect(retrySave).toBeFocused();
+    await expect(upload).toHaveAttribute("aria-invalid", "false");
+    await expect(upload).toHaveAccessibleDescription(
+      /If it still fails, choose another image/,
+    );
+    await expect(page.getByText("workspace-photo.png selected")).toBeVisible();
+    expect(await inspect()).toEqual(pendingImage);
+    const retriedSave = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === designPath(id),
+    );
+    await retrySave.press("Enter");
+    expect((await retriedSave).postDataJSON()).toEqual(failedSave);
     const expectImage = async (
       layerId: string,
       suffix: string,
@@ -318,14 +357,52 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expectImage(mark, photoPath, imageWidth);
     expect(await inspect()).toEqual(uploaded);
     // Complete PNG chunks and CRCs, with a deliberately invalid zlib stream.
-    await upload.setInputFiles({
+    const invalidPixels = {
       name: "invalid-pixels.png",
       mimeType: "image/png",
       buffer: Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAFElEQVRpbnZhbGlkIHpsaWIgcGF5bG9hZNnlkwYAAAAASUVORK5CYII=",
         "base64",
       ),
+    };
+    await upload.setInputFiles(invalidPixels);
+    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
+    const invalidPath = `design/assets/${createHash("sha256").update(invalidPixels.buffer).digest("hex")}.png`;
+    await page.route(
+      saveRoute,
+      (route) =>
+        route.fulfill({
+          status: 500,
+          json: {
+            error: {
+              code: "internal",
+              message:
+                "Design image validation is unavailable. Try saving again with the same upload. If it still fails, choose another image.",
+              details: {
+                path: invalidPath,
+                reason: "design_image_validation_unavailable",
+              },
+            },
+          },
+        }),
+      { times: 2 },
+    );
+    await save.click();
+    await expect(retrySave).toBeFocused();
+    await retrySave.press("Enter");
+    await expect(retrySave).toBeFocused();
+    await retrySave.press("Shift+Tab");
+    await expect(upload).toBeFocused();
+    await upload.setInputFiles({
+      name: "another-image.png",
+      mimeType: "image/png",
+      buffer: photo,
     });
+    await expect(page.getByText("another-image.png selected")).toBeVisible();
+    await expect(retrySave).toHaveCount(0);
+    await expect(field("Image description")).toHaveValue("Keep this draft");
+    expect(await inspect()).toEqual(uploaded);
+    await upload.setInputFiles(invalidPixels);
     await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
     await save.click();
     await expect(upload).toHaveAttribute("aria-invalid", "true");

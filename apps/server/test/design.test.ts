@@ -227,7 +227,9 @@ it("commits only valid Design image uploads and keeps bytes pinned through repla
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({
       error: {
-        message: expect.stringContaining("Try again later"),
+        message: expect.stringContaining(
+          "If it still fails, choose another image.",
+        ),
         details: { reason: "design_image_validation_unavailable" },
       },
     });
