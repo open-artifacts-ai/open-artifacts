@@ -317,6 +317,21 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await expectImage(mark, photoPath, imageWidth);
     expect(await inspect()).toEqual(uploaded);
+    // Complete PNG chunks and CRCs, with a deliberately invalid zlib stream.
+    await upload.setInputFiles({
+      name: "invalid-pixels.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAFElEQVRpbnZhbGlkIHpsaWIgcGF5bG9hZNnlkwYAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
+    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
+    await save.click();
+    await expect(upload).toHaveAttribute("aria-invalid", "true");
+    await expect(field("Image description")).toHaveValue("Keep this draft");
+    await expectImage(mark, photoPath, imageWidth);
+    expect(await inspect()).toEqual(uploaded);
     if (screenshotDir)
       await page.screenshot({ path: `${screenshotDir}/image-rejected.png` });
     await page.getByRole("button", { name: "Discard draft" }).click();

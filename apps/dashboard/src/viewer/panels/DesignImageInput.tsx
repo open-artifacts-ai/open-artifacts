@@ -1,7 +1,6 @@
 import {
   checkEntry,
-  DESIGN_IMAGE_MAX_PIXELS,
-  DESIGN_IMAGE_MAX_SIDE,
+  hasCompleteDesignImage,
   LIMITS,
   R,
   SNIFF_BYTES,
@@ -84,19 +83,7 @@ export function DesignImageInput({
         );
         return;
       }
-      try {
-        const preview = await createImageBitmap(file);
-        const { width, height } = preview;
-        preview.close();
-        if (
-          width > DESIGN_IMAGE_MAX_SIDE ||
-          height > DESIGN_IMAGE_MAX_SIDE ||
-          width * height > DESIGN_IMAGE_MAX_PIXELS
-        ) {
-          setError("The image exceeds 8,192 px per side or 32 megapixels.");
-          return;
-        }
-      } catch {
+      if (!hasCompleteDesignImage(new Uint8Array(bytes), file.type)) {
         setError(
           "This image is incomplete or could not be decoded. Choose another file.",
         );
