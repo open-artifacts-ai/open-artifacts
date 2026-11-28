@@ -378,6 +378,7 @@ export const artifacts = sqliteTable(
     /** Failed purge runs so far; each failure defers the next try (cron backoff). */
     purgeAttempts: integer("purge_attempts").notNull().default(0),
     /** Not retried by the purge cron before this time (ms); null = due. */
+    archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
   },
   (t) => [

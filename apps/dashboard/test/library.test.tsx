@@ -34,7 +34,7 @@ describe("Library", () => {
       const router = mount(`/?view=${view}`);
       const select = await screen.findByRole("button", { name: "Select" });
       fireEvent.click(select);
-      expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Archive" })).toBeDisabled();
       const checkboxes = (await screen.findAllByRole(
         "checkbox",
       )) as HTMLInputElement[];
@@ -63,7 +63,7 @@ describe("Library", () => {
     });
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     await screen.findByRole("menuitem", { name: "Share…" });
-    expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
     expect(
       screen.queryByRole("menuitem", { name: "Move to folder…" }),
     ).toBeNull();
@@ -73,6 +73,25 @@ describe("Library", () => {
       panel: "open",
       tab: "share",
     });
+  });
+
+  it("moves a row to Workspace Archived and unarchives it", async () => {
+    const router = mount("/");
+    fireEvent.keyDown(
+      await screen.findByRole("button", { name: "Actions for Landing page" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull(),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "Archived" }));
+    await link("Landing page");
+    expect(router.state.location.pathname).toBe("/archived");
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive" }));
+    await screen.findByText("No archived artifacts.");
+    await router.navigate({ to: "/" });
+    await link("Landing page");
   });
 
   it("opens a confirmation before deleting from the menu", async () => {
@@ -122,15 +141,15 @@ describe("Library", () => {
     expect(
       await screen.findByRole("alertdialog", { name: "Delete 2 artifacts?" }),
     ).toHaveTextContent("Trash for 30 days");
-    expect(
-      await screen.findByText(/1 directly shared recipient loses access/),
-    ).toHaveTextContent("1 public link stops working");
+    expect(await screen.findByText(/1 person loses access/)).toHaveTextContent(
+      "1 public link stops working",
+    );
     expect(screen.getByText(`/a/${report.id}`)).toBeVisible();
     expect(attempts).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Delete 2" }));
     expect(await screen.findByText(/Couldn’t delete Q4 report/)).toBeVisible();
     const retry = screen.getByRole("button", { name: "Delete 1" });
-    await screen.findByText(/1 directly shared recipient loses access/);
+    await screen.findByText(/1 person loses access/);
     fireEvent.click(retry);
     await screen.findByRole("button", { name: "Select" });
     expect(attempts.filter((x) => x === report.id)).toHaveLength(2);

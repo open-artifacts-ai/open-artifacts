@@ -769,6 +769,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     const owner = q.get("owner");
     const via = q.get("agentVia");
     return (
+      Boolean(a.archived) === (q.get("archived") === "true") &&
       (q.get("includeDeleted") === "true" || a.deletedAt === null) &&
       (scope === "all" ||
         (scope === "mine" && a.owner.id === me.user.id) ||
@@ -1274,7 +1275,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
         if (r.error) return r.error;
-        if (r.data.visibility !== undefined && !full(a)) return notFound();
+        if (
+          (r.data.archived !== undefined || r.data.visibility !== undefined) &&
+          !full(a)
+        )
+          return notFound();
         const noPublic = h?.refusePublic(
           a.space,
           r.data.visibility,

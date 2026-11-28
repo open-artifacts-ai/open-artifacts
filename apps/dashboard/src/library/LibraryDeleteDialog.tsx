@@ -128,7 +128,7 @@ export function LibraryDeleteDialog({
               <p>
                 {shared.length} {shared.length === 1 ? "is" : "are"} shared.{" "}
                 {people > 0 &&
-                  `${people} directly shared ${people === 1 ? "recipient loses" : "recipients lose"} access. `}
+                  `${people} ${people === 1 ? "person loses" : "people lose"} access. `}
                 {publicLinks > 0 &&
                   `${publicLinks} public ${publicLinks === 1 ? "link stops" : "links stop"} working.`}
               </p>
