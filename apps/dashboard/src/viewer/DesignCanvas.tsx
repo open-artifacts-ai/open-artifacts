@@ -151,6 +151,18 @@ export function DesignCanvas({
   const selectedBoardName = artboards.find(
     ({ id }) => id === selectedArtboard,
   )?.name;
+  const selectionPath = [];
+  const selectedLayers = artboards.find(
+    ({ id }) => id === selectedArtboard,
+  )?.elements;
+  for (let layer = element; layer; ) {
+    selectionPath.unshift(native.elements[layer.id]?.value ?? layer.kind);
+    const parentId = layer.parentId;
+    layer = parentId
+      ? selectedLayers?.find(({ id }) => id === parentId)
+      : undefined;
+  }
+  if (selectedBoardName && element) selectionPath.unshift(selectedBoardName);
 
   // Keep an automatic overview centered as the viewport or visible layout changes.
   const [, resize] = useState(0);
@@ -659,14 +671,18 @@ export function DesignCanvas({
           <p
             className="min-w-0 flex-1 truncate text-sm"
             aria-live="polite"
-            title={label || selectedBoardName}
+            title={
+              selectionPath.length
+                ? selectionPath.join(" / ")
+                : selectedBoardName
+            }
           >
             {label ? (
               <>
                 <span className="capitalize text-muted-foreground">
                   {element?.kind}
                 </span>{" "}
-                · {label}
+                · {selectionPath.join(" / ")}
               </>
             ) : selectedBoardName ? (
               <>

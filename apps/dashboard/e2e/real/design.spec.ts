@@ -12,6 +12,7 @@ import {
   DesignHandoffSchema,
   type DesignLayout,
   DesignSnapshotSchema,
+  designAppearanceField,
   designBoardPath,
   designElementField,
   designPath,
@@ -31,6 +32,326 @@ import {
   publishViaApi,
   test,
 } from "./fixtures";
+
+test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", async ({
+  page,
+  member,
+}) => {
+  test.setTimeout(180_000);
+  page.setDefaultTimeout(12_000);
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Design" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Workspace settings");
+  await page.getByRole("button", { name: "Create Design" }).click();
+  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
+  const id = new URL(page.url()).pathname.split("/")[2];
+  const client = new Client({ name: "Design authoring", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+      requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+    }),
+  );
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: { id, ...args } });
+  const inspect = async (version?: number) =>
+    DesignSnapshotSchema.parse(
+      (await call("design_inspect", { version })).structuredContent,
+    );
+  const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+  const desktop = canvas.getByRole("region", { name: "Desktop Artboard 1" });
+  const mobile = canvas.getByRole("region", { name: "Mobile Artboard 2" });
+  const add = page.getByLabel("Add Artboard");
+  const insert = page.getByLabel("Add element");
+  const properties = page.getByRole("button", {
+    name: "Properties",
+    exact: true,
+  });
+  const screenshotDir = process.env.OA_DESIGN_SCREENSHOTS;
+  const save = page.getByRole("button", {
+    name: "Save properties",
+    exact: true,
+  });
+  const field = (label: string) => page.getByLabel(label, { exact: true });
+  const layer = (id: string) => canvas.locator(`[data-design-element="${id}"]`);
+  const selected = canvas.locator('[data-design-element][aria-pressed="true"]');
+  const addLayer = async (
+    kind: string,
+    label?: string,
+    style: Record<string, string> = {},
+  ) => {
+    await insert.selectOption(kind);
+    await expect(insert).toBeEnabled();
+    if (label !== undefined) {
+      const control =
+        kind === "image"
+          ? "Image description"
+          : ["container", "ellipse", "rectangle"].includes(kind)
+            ? "Layer name"
+            : "Element text";
+      await field(control).fill(label);
+    }
+    for (const [name, value] of Object.entries(style)) {
+      const control = field(name);
+      if (await control.evaluate((node) => node.tagName === "SELECT"))
+        await control.selectOption(value);
+      else await control.fill(value);
+    }
+    if (label !== undefined || Object.keys(style).length) {
+      await save.click();
+      await expect(save).toBeDisabled();
+      await expect(page.getByText(/Editing from v\d+ · .*unsaved/)).toHaveCount(
+        0,
+      );
+    }
+    const layerId = await selected.getAttribute("data-design-element");
+    if (!layerId) throw new Error("No selected layer");
+    return layerId;
+  };
+  const selectBoard = async (name: string) => {
+    const picker = page.getByRole("button", { name: "Artboards", exact: true });
+    await picker.click();
+    await page
+      .getByRole("list", { name: "Artboards" })
+      .getByRole("button", { name: new RegExp(name) })
+      .click();
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
+  };
+  try {
+    await add.selectOption("desktop");
+    await expect(desktop.locator("[data-design-element]")).toHaveCount(0);
+    await expect(insert).toBeEnabled();
+    await expect(properties).toHaveAttribute("aria-expanded", "true");
+    const breadcrumb = await addLayer("text", "Settings / Workspace", {
+      "Text color (hex)": "#475569",
+    });
+    const title = await addLayer("heading", "Workspace settings");
+    const action = await addLayer("container", "Action bar", {
+      "Layout direction": "row",
+      "Gap (px)": "12",
+      "Padding (px)": "10",
+      "Fill (hex)": "#e9eff8",
+      "Corner radius (px)": "8",
+    });
+    await addLayer("button", "Save settings", { "Fill (hex)": "#2547a9" });
+    await addLayer("button", "Cancel", { "Fill (hex)": "#45556d" });
+    const initial = await inspect();
+    const initialNative = initial.native;
+    if (!initialNative) throw new Error("Missing native source");
+    expect(
+      initialNative.layout.value[0].boards[0].elements.find(
+        ({ id }) => id === action,
+      )?.kind,
+    ).toBe("container");
+    expect(
+      initialNative.layout.value[0].boards[0].elements.filter(
+        ({ parentId }) => parentId === action,
+      ),
+    ).toHaveLength(2);
+    await layer(title).click();
+    await field("Element text").fill("Workspace preferences");
+    const commit = (
+      base: typeof initial,
+      changes: z.infer<typeof DesignApplySchema>["changes"],
+    ) =>
+      call("design_apply", {
+        requestId: randomUUID(),
+        baseVersion: base.version,
+        changes,
+      });
+    const external = await commit(initial, [
+      {
+        field: designAppearanceField(breadcrumb),
+        revision: initialNative.appearance?.[breadcrumb]?.revision ?? null,
+        value: { color: "#2547a9", fontSize: 14 },
+      },
+    ]);
+    expect(external.isError).toBeFalsy();
+    await save.click();
+    await expect(layer(title)).toHaveText("Workspace preferences");
+    const concurrent = await inspect();
+    expect(concurrent.native?.appearance?.[breadcrumb]?.value).toEqual({
+      color: "#2547a9",
+      fontSize: 14,
+    });
+    expect(concurrent.native?.elements[breadcrumb]).toEqual(
+      initialNative.elements[breadcrumb],
+    );
+    expect(concurrent.native?.layout).toEqual(initialNative.layout);
+
+    await field("Element text").fill("Manage workspace");
+    expect(
+      (
+        await commit(concurrent, [
+          {
+            field: designElementField(title),
+            revision: concurrent.native?.elements[title]?.revision ?? null,
+            value: "Workspace profile",
+          },
+        ])
+      ).isError,
+    ).toBeFalsy();
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Another edit changed a field in your draft",
+    );
+    await expect(field("Element text")).toHaveValue("Manage workspace");
+    if (screenshotDir)
+      await page.screenshot({
+        path: `${screenshotDir}/authoring-conflict.png`,
+      });
+    await page
+      .getByRole("button", { name: "Use current version as base" })
+      .click();
+    await save.click();
+    await expect(layer(title)).toHaveText("Manage workspace");
+    const changed = await inspect();
+    await page
+      .getByRole("button", { name: `Undo v${changed.version}` })
+      .click();
+    await expect(layer(title)).toHaveText("Workspace profile");
+
+    await selectBoard("Desktop Artboard 1");
+    await addLayer("container", "Workspace settings layout", {
+      "Layout direction": "row",
+      "Gap (px)": "16",
+      "Padding (px)": "0",
+    });
+    await addLayer("container", "Settings navigation", {
+      "Width (px)": "146",
+      "Padding (px)": "12",
+      "Fill (hex)": "#e9eff8",
+      "Corner radius (px)": "10",
+    });
+    await addLayer("text", "Workspace");
+    await addLayer("text", "Members");
+    await addLayer("text", "Notifications");
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    await page
+      .getByRole("region", { name: "Desktop Artboard 1 layers" })
+      .getByRole("button", { name: /Workspace settings layout/ })
+      .click();
+    await page.keyboard.press("Escape");
+    await addLayer("container", "Details card", {
+      "Width (px)": "350",
+      "Padding (px)": "16",
+      "Gap (px)": "9",
+      "Fill (hex)": "#f0f4f9",
+      "Corner radius (px)": "12",
+    });
+    const mark = await addLayer("image", "Workspace mark", {
+      "Image asset": "moon",
+      "Width (px)": "36",
+    });
+    await field("Upload image").setInputFiles({
+      name: "workspace-mark.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    });
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(layer(mark).locator("img")).toHaveAttribute(
+      "src",
+      /^data:image\/png;base64,/,
+    );
+    await expect
+      .poll(() =>
+        layer(mark)
+          .locator("img")
+          .evaluate((image) => (image as HTMLImageElement).naturalWidth),
+      )
+      .toBe(1);
+    const uploaded = await inspect();
+    await page.getByRole("button", { name: "Clear image" }).click();
+    await save.click();
+    await expect(layer(mark).locator("img")).toHaveAttribute(
+      "src",
+      /^data:image\/svg\+xml,/,
+    );
+    expect(
+      (await inspect(uploaded.version)).native?.appearance?.[mark]?.value
+        ?.image,
+    ).toMatch(/^data:image\/png;base64,/);
+    await addLayer("text", "General information", { "Text size (px)": "20" });
+    await addLayer("input", "Workspace name", { "Width (px)": "312" });
+    await addLayer("input", "Contact email", { "Width (px)": "312" });
+    await addLayer("rectangle", "Section divider", {
+      "Width (px)": "312",
+      "Height (px)": "2",
+      "Fill (hex)": "#c4d1e5",
+    });
+
+    await add.selectOption("mobile");
+    await expect(mobile.locator("[data-design-element]")).toHaveCount(0);
+    const mobileHeader = await addLayer("heading", "Workspace");
+    await addLayer("container", "Mobile settings", {
+      "Layout direction": "column",
+      "Gap (px)": "12",
+      "Padding (px)": "16",
+      "Fill (hex)": "#f0f4f9",
+      "Corner radius (px)": "12",
+    });
+    await addLayer("ellipse", "Status marker", {
+      "Width (px)": "14",
+      "Height (px)": "14",
+      "Fill (hex)": "#307458",
+    });
+    await addLayer("text", "General information");
+    await addLayer("input", "Workspace name", { "Width (px)": "260" });
+    await addLayer("input", "Contact email", { "Width (px)": "260" });
+    const mobileAction = await addLayer("button", "Save settings", {
+      "Fill (hex)": "#2547a9",
+    });
+
+    const beforeHandoff = await inspect();
+    const handoff = await commit(beforeHandoff, [
+      {
+        field: designElementField(mobileAction),
+        revision:
+          beforeHandoff.native?.elements[mobileAction]?.revision ?? null,
+        value: "Save changes",
+      },
+    ]);
+    expect(handoff.isError).toBeFalsy();
+    const current = await inspect();
+    expect(current.native?.elements[mobileHeader]?.value).toBe("Workspace");
+    expect(current.native?.layout).toEqual(beforeHandoff.native?.layout);
+    expect(current.native?.appearance).toEqual(
+      beforeHandoff.native?.appearance,
+    );
+    expect(current.native?.elements).toEqual({
+      ...beforeHandoff.native?.elements,
+      [mobileAction]: { revision: expect.any(String), value: "Save changes" },
+    });
+    await page.reload();
+    await selectBoard("Desktop Artboard 1");
+    await expect(layer(title)).toHaveText("Workspace profile");
+    await expect(
+      desktop.getByRole("button", { name: "Contact email" }),
+    ).toBeVisible();
+    await properties.click();
+    await selectBoard("Desktop Artboard 1");
+    if (screenshotDir)
+      await page.screenshot({ path: `${screenshotDir}/authoring-desktop.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await selectBoard("Mobile Artboard 2");
+    await expect(layer(mobileHeader)).toBeVisible();
+    await expect(
+      mobile.getByRole("button", { name: "Save changes" }),
+    ).toBeVisible();
+    if (screenshotDir)
+      await page.screenshot({ path: `${screenshotDir}/authoring-mobile.png` });
+    await page.goto(viewerPath(id, initial.version));
+    await expect(insert).toHaveCount(0);
+    await expect(layer(title)).toHaveText("Workspace settings");
+    expect(await inspect(initial.version)).toEqual(initial);
+  } finally {
+    await client.close();
+  }
+});
 
 test("the Library filters native Design separately from a nested HTML artifact", async ({
   page,
@@ -129,9 +450,14 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
 
   try {
     await page.getByRole("button", { name: "Properties", exact: true }).click();
+    const insert = page.getByLabel("Add element");
     await add.selectOption("desktop");
     await ready();
+    await insert.selectOption("heading");
+    await ready();
     await add.selectOption("mobile");
+    await ready();
+    await insert.selectOption("heading");
     await ready();
     await expect(desktop).toBeInViewport();
     await expect(mobile).toBeInViewport();

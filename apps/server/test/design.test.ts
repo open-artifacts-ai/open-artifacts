@@ -8,6 +8,7 @@ import {
   DESIGN_SOURCE,
   DesignCommitSchema,
   DesignSnapshotSchema,
+  designAppearanceField,
   designElementField,
   designPath,
   R,
@@ -23,6 +24,121 @@ import { connect, textOf, tool } from "./mcp-helpers.js";
 const app = createApp();
 const reqId = () => crypto.randomUUID();
 const email = (tag: string) => `${tag}-${reqId()}@x.com`;
+
+it("keeps authored layer appearance independently versioned and protects a legacy creation undo", async () => {
+  const owner = await login(email("layer-appearance"));
+  const post = (path: string, body: unknown) =>
+    api(app, path, owner.cookie, { method: "POST", body });
+  const { id } = DesignCommitSchema.parse(
+    await (
+      await post(DESIGN_CREATE_PATH, {
+        requestId: reqId(),
+        title: "Layer appearance",
+        template: "blank",
+      })
+    ).json(),
+  );
+  const path = designPath(id);
+  const inspect = async (version?: number) =>
+    DesignSnapshotSchema.parse(
+      await (
+        await api(
+          app,
+          version ? `${path}?version=${version}` : path,
+          owner.cookie,
+        )
+      ).json(),
+    );
+  const base = await inspect();
+  const parent = reqId();
+  const child = reqId();
+  const board = reqId();
+  const layout = [
+    {
+      id: reqId(),
+      name: "Page",
+      boards: [
+        {
+          id: board,
+          name: "Artboard",
+          device: "desktop",
+          mode: "authoring",
+          elements: [
+            { id: parent, kind: "container" },
+            { id: child, kind: "text", parentId: parent },
+          ],
+        },
+      ],
+    },
+  ];
+  const created = await post(path, {
+    requestId: reqId(),
+    baseVersion: base.version,
+    changes: [
+      {
+        field: "layout",
+        revision: base.native?.layout.revision,
+        value: layout,
+      },
+      { field: designElementField(parent), revision: null, value: "Card" },
+      { field: designElementField(child), revision: null, value: "Breadcrumb" },
+    ],
+  });
+  expect(created.status, await created.clone().text()).toBe(200);
+  const existing = await inspect();
+  const edited = await post(path, {
+    requestId: reqId(),
+    baseVersion: existing.version,
+    changes: [
+      {
+        field: designAppearanceField(parent),
+        revision: null,
+        value: { direction: "row", gap: 8, fill: "#e0eaff" },
+      },
+    ],
+  });
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  const after = await inspect();
+  expect(after.native?.layout).toEqual(existing.native?.layout);
+  expect(after.native?.elements).toEqual(existing.native?.elements);
+  expect((await inspect(existing.version)).native?.appearance).toBeUndefined();
+  const { url } = ContentUrlSchema.parse(
+    await (
+      await api(app, R.contentUrl(id, after.version), owner.cookie)
+    ).json(),
+  );
+  const rendered = await (
+    await contentCall(new URL(DESIGN_PREVIEW, url).pathname)
+  ).text();
+  expect(rendered).toContain(
+    `data-design-element="${parent}" style="gap:8px;padding:12px;background-color:#e0eaff;display:flex;flex-direction:row;align-items:start;justify-content:start" data-container><p id="element-${child}"`,
+  );
+
+  const undo = await post(`${path}/undo`, {
+    requestId: reqId(),
+    version: existing.version,
+  });
+  expect(undo.status).toBe(409);
+  expect(await inspect()).toEqual(after);
+  const invalid = await post(path, {
+    requestId: reqId(),
+    baseVersion: after.version,
+    changes: [
+      {
+        field: designAppearanceField(child),
+        revision: null,
+        value: { fill: "red;display:none" },
+      },
+      {
+        field: designElementField(child),
+        revision: after.native?.elements[child]?.revision,
+        value: "Would overwrite",
+      },
+    ],
+  });
+  expect(invalid.status).toBe(400);
+  expect(await inspect()).toEqual(after);
+});
 
 it("commits atomic Design updates across REST and MCP and preserves pinned dependencies", async () => {
   const owner = await login(email("designer"));

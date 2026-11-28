@@ -167,6 +167,14 @@ const conflictDetails = z.object({
   ),
 });
 
+function conflictFieldSummary(field: string, value: unknown) {
+  if (field === "layout") return "Canvas layout changed";
+  if (field.startsWith("appearance.")) return "Element appearance changed";
+  if (field.startsWith(elementPrefix))
+    return value === null ? "Layer removed" : `Element text is now “${value}”`;
+  return `${field} = ${value}`;
+}
+
 export function DesignProperties({
   id,
   version,
@@ -315,7 +323,7 @@ export function DesignProperties({
       const details = conflict ? conflictDetails.safeParse(e.details) : null;
       const current =
         details?.success && details.data.fields.length
-          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => (field === "layout" ? "Canvas layout changed" : field.startsWith("appearance.") ? "Element appearance changed" : `${field} = ${value}`)).join(", ")}.`
+          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => conflictFieldSummary(field, value)).join(", ")}.`
           : "";
       setState((s) => ({
         ...s,

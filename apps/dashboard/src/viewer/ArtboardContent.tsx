@@ -82,10 +82,7 @@ export function ArtboardContent({
         );
         const target = item.targetBoardId;
         return (
-          <div
-            key={item.id}
-            className="pointer-events-none max-w-full min-w-0 [&_button]:pointer-events-auto"
-          >
+          <div key={item.id} className="max-w-full min-w-0">
             {item.kind === "heading" ? (
               <h3 className="text-2xl font-semibold leading-tight @min-[480px]:text-4xl">
                 {control}
