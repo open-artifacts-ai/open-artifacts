@@ -1,5 +1,172 @@
 # Changelog
 
+## [0.277.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.276.1...v0.277.0) (2026-11-28)
+
+
+### Features
+
+* **bus:** add capability-gated waiting_permission status ([#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363) slice 1) ([#3364](https://github.com/open-artifacts-ai/open-artifacts/issues/3364)) ([80029ed](https://github.com/open-artifacts-ai/open-artifacts/commit/80029edc55dcb1922b74390a69b889c5482e6ce9))
+
+## [0.276.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.276.0...v0.276.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **docs:** eliminate caret races in DocEditor and doc-version-keeps-editor e2e ([#3329](https://github.com/open-artifacts-ai/open-artifacts/issues/3329)) ([#3361](https://github.com/open-artifacts-ai/open-artifacts/issues/3361)) ([ef4d793](https://github.com/open-artifacts-ai/open-artifacts/commit/ef4d7935c314b6facae7ae66abf486ba3acb2fbe))
+
+## [0.276.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.275.0...v0.276.0) (2026-11-28)
+
+
+### Features
+
+* **provisioning-contract:** allow staging admin tokens to request test hooks ([#3337](https://github.com/open-artifacts-ai/open-artifacts/issues/3337)) ([682a8a9](https://github.com/open-artifacts-ai/open-artifacts/commit/682a8a90fc410d4ac5de5a6c601fec1d32f35e52))
+
+## [0.275.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.274.0...v0.275.0) (2026-11-28)
+
+
+### Features
+
+* show person-named sessions and roles in mentions ([#3344](https://github.com/open-artifacts-ai/open-artifacts/issues/3344)) ([5693e52](https://github.com/open-artifacts-ai/open-artifacts/commit/5693e52fd958319a28180a230356df3d2b8f1189))
+
+## [0.274.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.273.0...v0.274.0) (2026-11-28)
+
+
+### Features
+
+* **ask-slots:** cross-page place_ask and remove_ask_slot (REST + MCP) ([#2536](https://github.com/open-artifacts-ai/open-artifacts/issues/2536)) ([#3351](https://github.com/open-artifacts-ai/open-artifacts/issues/3351)) ([b41c177](https://github.com/open-artifacts-ai/open-artifacts/commit/b41c177380949dcaba16d17c843d2d5ef1a7ec36))
+* **bus-cli:** add --agents, --messages, --instances, --links, --json flags to oa-bus status ([#3328](https://github.com/open-artifacts-ai/open-artifacts/issues/3328) S3) ([#3332](https://github.com/open-artifacts-ai/open-artifacts/issues/3332)) ([13b75bf](https://github.com/open-artifacts-ai/open-artifacts/commit/13b75bfeb326118e104102761b66cb79932d009d))
+
+## [0.273.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.272.1...v0.273.0) (2026-11-28)
+
+
+### Features
+
+* **bus-cli:** add Needs attention section to oa-bus status ([#3328](https://github.com/open-artifacts-ai/open-artifacts/issues/3328) S2) ([#3331](https://github.com/open-artifacts-ai/open-artifacts/issues/3331)) ([4c3d394](https://github.com/open-artifacts-ai/open-artifacts/commit/4c3d3942d6d9812d3ec31725200b7f6337dccc20))
+
+## [0.272.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.272.0...v0.272.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **comments:** key role thread participants, faces and handover by role ([#3335](https://github.com/open-artifacts-ai/open-artifacts/issues/3335)) ([#3352](https://github.com/open-artifacts-ai/open-artifacts/issues/3352)) ([89b0eda](https://github.com/open-artifacts-ai/open-artifacts/commit/89b0eda198e1b0d3143b6c94ce0640d2947d6a57))
+
+## [0.272.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.271.2...v0.272.0) (2026-11-28)
+
+
+### Features
+
+* **nav:** trim sidebar, move Usage to Settings tab, drop header email ([#3017](https://github.com/open-artifacts-ai/open-artifacts/issues/3017)) ([#3303](https://github.com/open-artifacts-ai/open-artifacts/issues/3303)) ([bd567f9](https://github.com/open-artifacts-ai/open-artifacts/commit/bd567f98c7af871bb2f765fd807f06e17c013ef7))
+
+
+### Bug Fixes
+
+* **mcp:** attribute saved versions on late Codex proof ([#3350](https://github.com/open-artifacts-ai/open-artifacts/issues/3350)) ([693fb4a](https://github.com/open-artifacts-ai/open-artifacts/commit/693fb4a5924d9c8623920866ee213160e82e756a))
+
+## [0.271.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.271.1...v0.271.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* find invited people in mentions before their first sign-in ([#3349](https://github.com/open-artifacts-ai/open-artifacts/issues/3349)) ([8451162](https://github.com/open-artifacts-ai/open-artifacts/commit/845116290ee3923a778423fa1eedfcde71946758))
+
+## [0.271.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.271.0...v0.271.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* guard self-host deploys using the reviewed migration marker ([#3308](https://github.com/open-artifacts-ai/open-artifacts/issues/3308)) ([cdf5fcb](https://github.com/open-artifacts-ai/open-artifacts/commit/cdf5fcb3fbec8188d89b34911e88a58e32c93e90))
+
+## [0.271.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.270.0...v0.271.0) (2026-11-27)
+
+
+### Features
+
+* remove away sessions from the mention menu and keep their roles ([#3343](https://github.com/open-artifacts-ai/open-artifacts/issues/3343)) ([9e9c796](https://github.com/open-artifacts-ai/open-artifacts/commit/9e9c796756272ce9bbcd5e14cd7de40f81f9434e))
+
+## [0.270.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.269.0...v0.270.0) (2026-11-27)
+
+
+### Features
+
+* **agents:** move or free names held by away sessions ([#3321](https://github.com/open-artifacts-ai/open-artifacts/issues/3321)) ([#3323](https://github.com/open-artifacts-ai/open-artifacts/issues/3323)) ([01eb0cf](https://github.com/open-artifacts-ai/open-artifacts/commit/01eb0cf2631f666f362b2c90fe31df5fee73887a))
+
+## [0.269.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.268.1...v0.269.0) (2026-11-27)
+
+
+### Features
+
+* **bus:** the name is the role; a second session asks, never -2 ([#3132](https://github.com/open-artifacts-ai/open-artifacts/issues/3132)) ([#3252](https://github.com/open-artifacts-ai/open-artifacts/issues/3252)) ([a8ededa](https://github.com/open-artifacts-ai/open-artifacts/commit/a8ededac181197ac50c0884bdcfd65a5a138ea99))
+
+## [0.268.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.268.0...v0.268.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **bus:** releases reach machines by event, not clock ([#3218](https://github.com/open-artifacts-ai/open-artifacts/issues/3218)) ([#3265](https://github.com/open-artifacts-ai/open-artifacts/issues/3265)) ([a562e14](https://github.com/open-artifacts-ai/open-artifacts/commit/a562e149fde9ed5e844f0bd0841e86ce7162f5b9))
+
+## [0.268.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.267.0...v0.268.0) (2026-11-27)
+
+
+### Features
+
+* **bus-cli:** redesign oa-bus status default screen ([#3328](https://github.com/open-artifacts-ai/open-artifacts/issues/3328) S1) ([#3330](https://github.com/open-artifacts-ai/open-artifacts/issues/3330)) ([93a6d4d](https://github.com/open-artifacts-ai/open-artifacts/commit/93a6d4d8bf2698d56661533d20c0f82151c47627))
+
+## [0.267.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.266.0...v0.267.0) (2026-11-27)
+
+
+### Features
+
+* **profile:** let people choose handles and receive mentions by handle ([#3217](https://github.com/open-artifacts-ai/open-artifacts/issues/3217)) ([#3316](https://github.com/open-artifacts-ai/open-artifacts/issues/3316)) ([7c7585e](https://github.com/open-artifacts-ai/open-artifacts/commit/7c7585ef4e88dfd1899bae86f16fb51c3f3321a4))
+
+## [0.266.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.265.0...v0.266.0) (2026-11-27)
+
+
+### Features
+
+* **roles:** the handover card answers a take-over in one click ([#3132](https://github.com/open-artifacts-ai/open-artifacts/issues/3132)) ([#3247](https://github.com/open-artifacts-ai/open-artifacts/issues/3247)) ([11355e2](https://github.com/open-artifacts-ai/open-artifacts/commit/11355e282d28c3d63cdea0d90b6ba77cc40aaa3d))
+
+## [0.265.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.264.1...v0.265.0) (2026-11-27)
+
+
+### Features
+
+* **comments:** the @ list offers an agent by its role ([#3132](https://github.com/open-artifacts-ai/open-artifacts/issues/3132)) ([#3235](https://github.com/open-artifacts-ai/open-artifacts/issues/3235)) ([e403cb8](https://github.com/open-artifacts-ai/open-artifacts/commit/e403cb8b9e22c344e301179cc13c454e12c2dfb8))
+
+## [0.264.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.264.0...v0.264.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **asks:** harden cross-page ask-slots read, placer name and delete cleanup ([#2536](https://github.com/open-artifacts-ai/open-artifacts/issues/2536)) ([#3315](https://github.com/open-artifacts-ai/open-artifacts/issues/3315)) ([1f83fe4](https://github.com/open-artifacts-ai/open-artifacts/commit/1f83fe4bcf885a26650a3fec639bd7b6e27b5240))
+
+## [0.264.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.263.0...v0.264.0) (2026-11-27)
+
+
+### Features
+
+* **auth:** email codes for every active row, owner, admin and Google-linked ([#3184](https://github.com/open-artifacts-ai/open-artifacts/issues/3184)) ([#3215](https://github.com/open-artifacts-ai/open-artifacts/issues/3215)) ([36abde3](https://github.com/open-artifacts-ai/open-artifacts/commit/36abde380913ee458d6515d2d65397e6b13449bf))
+* **comments:** an agent's comment shows its role, and who holds it now ([#3132](https://github.com/open-artifacts-ai/open-artifacts/issues/3132)) ([#3234](https://github.com/open-artifacts-ai/open-artifacts/issues/3234)) ([759f365](https://github.com/open-artifacts-ai/open-artifacts/commit/759f365be157fc446a699be5a3891bb42ebefdae))
+* **mcp:** add past-chat artifact import skill and MCP resource ([#1627](https://github.com/open-artifacts-ai/open-artifacts/issues/1627)) ([#3299](https://github.com/open-artifacts-ai/open-artifacts/issues/3299)) ([41b8160](https://github.com/open-artifacts-ai/open-artifacts/commit/41b81607cc142d6d0d665236fa6edcaeedd2b0c0))
+
+## [0.263.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.262.0...v0.263.0) (2026-11-27)
+
+
+### Features
+
+* **bus:** every client gets the bus rules at session start; details in the skill ([#3043](https://github.com/open-artifacts-ai/open-artifacts/issues/3043), slice 3) ([#3172](https://github.com/open-artifacts-ai/open-artifacts/issues/3172)) ([98670da](https://github.com/open-artifacts-ai/open-artifacts/commit/98670da93a03a1ad879ef10120b6fd47db160ecf))
+
+## [0.262.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.261.0...v0.262.0) (2026-11-27)
+
+
+### Features
+
+* **bus:** a live holder is asked for its role, and told when it moves ([#3132](https://github.com/open-artifacts-ai/open-artifacts/issues/3132)) ([#3232](https://github.com/open-artifacts-ai/open-artifacts/issues/3232)) ([9416dcf](https://github.com/open-artifacts-ai/open-artifacts/commit/9416dcf33786b3f313f551a931d8219987993b43))
+
+
+### Bug Fixes
+
+* **test:** avoid O(N^2) slot reads in hook-ledger ([#3276](https://github.com/open-artifacts-ai/open-artifacts/issues/3276)) ([#3282](https://github.com/open-artifacts-ai/open-artifacts/issues/3282)) ([594a7ca](https://github.com/open-artifacts-ai/open-artifacts/commit/594a7ca2a6acbbb4f1803144791f582f3fd0af1d))
+
 ## [0.261.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.260.0...v0.261.0) (2026-11-27)
 
 

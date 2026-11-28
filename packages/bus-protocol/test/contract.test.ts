@@ -48,6 +48,7 @@ describe("contract is pinned", () => {
       "list",
       "fetch",
       "status",
+      "agent_waiting",
       "rename",
       "follow",
       "unfollow",
@@ -82,6 +83,7 @@ describe("contract is pinned", () => {
       "owner_away",
       "proof_seen",
       "codex_call_check",
+      "codex_call_verdict",
     ]);
   });
 

@@ -75,7 +75,12 @@ import {
   SCRUBBED_VIA,
   shownName,
 } from "./agent-display.js";
-import { type AgentAttr, countVersionStmt, viaKey } from "./agent-usage.js";
+import {
+  type AgentAttr,
+  countVersionStmt,
+  lateVersion,
+  viaKey,
+} from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
@@ -638,6 +643,7 @@ export async function publish(
           );
     throw notFound();
   }
+  agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that
   // may have lost access never sees this version; reconnects get hello.
   if (accessChanged) await closeRuntimeSockets(env, [id], "access changed");
@@ -840,7 +846,12 @@ export function allocateVersion(
               name: a.agent.identity.name,
               kind: a.agent.identity.kind,
             })
-          : null,
+          : a.agent?.[lateVersion]
+            ? JSON.stringify({
+                reason: "timeout",
+                ticket: a.agent[lateVersion].ticket,
+              })
+            : null,
         a.userId,
         a.now,
         a.format,
@@ -2391,6 +2402,10 @@ async function purgeOne(
     env.DB.prepare("delete from comment_pictures where artifact_id = ?").bind(
       id,
     ),
+    // #2536: drop slots on this page or pointing at asks homed on this page.
+    env.DB.prepare(
+      "delete from artifact_ask_slots where artifact_id = ? or home_artifact_id = ?",
+    ).bind(id, id),
     env.DB.prepare(
       "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
     ).bind(id, cutoff),

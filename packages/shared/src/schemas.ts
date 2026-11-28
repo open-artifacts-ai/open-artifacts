@@ -19,6 +19,7 @@ import {
 import { isId } from "./ids.js";
 import { INLINE_TOO_LARGE_MESSAGE, LIMITS } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
+import { PersonHandleSchema } from "./person-handle.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -724,12 +725,6 @@ export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
 /** The roles a role change may name: an invite's, but never guest. */
 export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
 
-export const MemberInviteSchema = z.strictObject({
-  email: z.string().email(),
-  role: MemberRoleInputSchema,
-});
-export type MemberInvite = z.infer<typeof MemberInviteSchema>;
-
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
  * the invitee can sign in. outside_domains: the address is outside
@@ -913,6 +908,7 @@ export const MeSchema = z.object({
     .optional(),
   /** The name the user chose (PATCH R.me), or null. */
   displayName: z.string().nullable(),
+  handle: z.string().nullable().optional(),
   /** The IdP's name for the user when it is a real name (not the email's local part), else null. */
   suggestedName: z.string().nullable(),
   /** No chosen name and no usable IdP name: ask the user for one. */
@@ -988,14 +984,25 @@ export const DisplayNameSchema = z
   .refine((s) => !NAME_FILLERS.test(s), "Name contains invalid characters")
   .refine((s) => !namesAnAgent(s), "Name must not read as an agent");
 
+export const MemberInviteSchema = z.strictObject({
+  email: z.string().email(),
+  role: MemberRoleInputSchema,
+  name: DisplayNameSchema.refine(
+    (s) => !s.normalize("NFKC").includes("@"),
+    "Enter a name, not an email address",
+  ).optional(),
+});
+export type MemberInvite = z.infer<typeof MemberInviteSchema>;
+
 export const MePatchSchema = z
   .strictObject({
     displayName: DisplayNameSchema.optional(),
+    handle: PersonHandleSchema.optional(),
     commentEmail: z.boolean().optional(),
   })
   .refine(
-    (p) => p.displayName !== undefined || p.commentEmail !== undefined,
-    "Send displayName or commentEmail",
+    (p) => Object.keys(p).length > 0,
+    "Send displayName, handle or commentEmail",
   );
 export type MePatch = z.infer<typeof MePatchSchema>;
 
@@ -1091,6 +1098,7 @@ export type OAuthClient = z.infer<typeof OAuthClientSchema>;
  * asked in time (unknown), never true once revoked.
  */
 export const BusMachineSchema = z.strictObject({
+  busVersion: z.string().nullable().optional(),
   id: z.string(),
   /** Client-supplied at the device step; not editable in v1. */
   label: z.string(),
@@ -1103,6 +1111,7 @@ export type BusMachine = z.infer<typeof BusMachineSchema>;
 
 /** GET R.busMachines: active newest first, then revoked newest first, at most 100. */
 export const BusMachinesSchema = z.strictObject({
+  instanceVersion: z.string().optional(),
   machines: z.array(BusMachineSchema).max(100),
   /**
    * #2552: whether the owner paused every instance-driven machine update.
@@ -1121,6 +1130,18 @@ export const BUS_STATUS_STATES = [
   "blocked",
   "waiting_on_owner",
 ] as const;
+export const BUS_PERMISSION_WAIT_LABELS = [
+  "run a command",
+  "edit a file",
+  "use a tool",
+  "other",
+] as const;
+export const BusAgentWaitingSchema = z.strictObject({
+  kind: z.literal("permission"),
+  label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
+  since: z.string(),
+});
+export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
@@ -1147,8 +1168,18 @@ export const BusAgentSchema = z.strictObject({
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),
   statusAt: z.string().optional(),
-  /** #2311: still on a harness default name (never renamed); present only when true. */
+  /** #3363: daemon-set waiting state (never agent-writable via set_status). */
+  waiting: BusAgentWaitingSchema.optional(),
+  /** #2311: no person-chosen name or role; present only when true. */
   unnamed: z.boolean().optional(),
+  /** #3132: the role it holds in its own namespace: the address to @-mention it by. */
+  role: z.string().optional(),
+  roleId: z.string().optional(),
+  /** #3132: it handed its role on and holds none: the @ list leaves it out (its mail follows the role). */
+  handedOver: z.boolean().optional(),
+  /** #3132: the role it asked to take over, while that waits: the @ list leaves it out (no "-2"). */
+  privateSessionName: z.boolean().optional(),
+  pendingRole: z.string().optional(),
 });
 export type BusAgent = z.infer<typeof BusAgentSchema>;
 

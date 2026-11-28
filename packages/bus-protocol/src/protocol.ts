@@ -14,6 +14,8 @@ import {
 import { AgentRefSchema, MachineLabelSchema } from "./refs.ts";
 import { FormerNamesSchema, NameKindSchema } from "./rename.ts";
 import {
+  AgentWaitingInputSchema,
+  AgentWaitingSchema,
   IsoTimeSchema,
   StatusLabelSchema,
   StatusStateSchema,
@@ -216,6 +218,18 @@ const Status = z.strictObject({
 });
 
 /**
+ * Daemon-set waiting state (#3363, `BUS_CAPS.waitingPermission`). Separate
+ * from self-reported `status`; never writable by an agent via `set_status`.
+ * `waiting: null` clears it. Fire and forget: no reply on success.
+ */
+const AgentWaitingFrame = z.strictObject({
+  ...base,
+  type: z.literal("agent_waiting"),
+  from_ref: AgentRefSchema,
+  waiting: AgentWaitingInputSchema.nullable(),
+});
+
+/**
  * Rename a live agent (#393). Answered by `renamed`, or `error`
  * (`not_registered`, `rate_limited` with RENAME_MESSAGES.rate or .room, `bad_frame`).
  * The hub names the agent as for `agent_up`, de-collided the same way. A hub
@@ -229,9 +243,8 @@ const Rename = z.strictObject({
   /** A tool rename is `chosen`; a harness reverting to its fallback is `default`. Absent means `chosen`. */
   name_kind: NameKindSchema.optional(),
   /**
-   * #2311: false when the harness re-derived the title (not a user's or a
-   * peer's choice): the hub then leaves `name_chosen` as it is. Absent or
-   * true marks the name chosen. Sent only to a hub that listed
+   * #3143: true when a person chose the name. A different name without
+   * this marker clears the session's person-chosen flag. Sent to a hub advertising
    * `BUS_CAPS.nameChosen`.
    */
   name_chosen: z.boolean().optional(),
@@ -368,6 +381,7 @@ export const CodexToolNameSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
 const CodexCallCheck = z.strictObject({
   ...base,
   type: z.literal("codex_call_check"),
+  harness: z.literal("antigravity").optional(),
   thread_id: CodexThreadIdSchema,
   tool: CodexToolNameSchema,
   mode: z.discriminatedUnion("kind", [
@@ -382,6 +396,29 @@ const CodexCallCheck = z.strictObject({
       item_id: CodexItemIdSchema,
     }),
   ]),
+});
+
+export const CodexLinkReasonSchema = z.enum([
+  "attested",
+  "daemon_refused",
+  "lookup_timeout",
+  "hub_rate_limit",
+  "item_limit",
+  "already_used",
+  "in_flight",
+  "cached_miss",
+  "no_daemon",
+  "no_agent",
+  "invalid_check",
+  "lookup_error",
+]);
+export type CodexLinkReason = z.infer<typeof CodexLinkReasonSchema>;
+
+const CodexCallVerdict = z.strictObject({
+  ...base,
+  type: z.literal("codex_call_verdict"),
+  name: BusNameSchema,
+  reason: CodexLinkReasonSchema,
 });
 
 /** The daemon's answer: `ok` only when the call is attested. */
@@ -643,6 +680,12 @@ const RosterAgent = z.strictObject({
   status_label: StatusLabelSchema.optional(),
   status_at: IsoTimeSchema.optional(),
   /**
+   * #3363 (`BUS_CAPS.waitingPermission`): daemon-set waiting state, separate
+   * from `status` and from `away` rows' `waiting` pending-mail count. Sent
+   * only to a socket that negotiated `BUS_CAPS.waitingPermission`.
+   */
+  waiting_permission: AgentWaitingSchema.optional(),
+  /**
    * Names the agent left that still reach it (#393). Sent only to a socket
    * whose hello listed `BUS_CAPS.rename`: a decoder older than this field
    * refuses the row, and with it the whole roster.
@@ -785,6 +828,7 @@ export const CLIENT_FRAMES = [
   "list",
   "fetch",
   "status",
+  "agent_waiting",
   "rename",
   "follow",
   "unfollow",
@@ -819,6 +863,7 @@ export const SERVER_FRAMES = [
   "owner_away",
   "proof_seen",
   "codex_call_check",
+  "codex_call_verdict",
 ] as const;
 
 export const ClientFrameSchema = z.discriminatedUnion("type", [
@@ -832,6 +877,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   List,
   Fetch,
   Status,
+  AgentWaitingFrame,
   Rename,
   Follow,
   Unfollow,
@@ -866,6 +912,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   OwnerAwayPush,
   ProofSeen,
   CodexCallCheck,
+  CodexCallVerdict,
 ]);
 export const FrameSchema = z.discriminatedUnion("type", [
   Hello,
@@ -878,6 +925,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   List,
   Fetch,
   Status,
+  AgentWaitingFrame,
   Rename,
   Follow,
   Unfollow,
@@ -910,6 +958,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   OwnerAwayPush,
   ProofSeen,
   CodexCallCheck,
+  CodexCallVerdict,
 ]);
 
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;

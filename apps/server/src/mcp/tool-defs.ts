@@ -25,9 +25,11 @@ import {
   ListQuerySchema,
   ListSpacesInputSchema,
   ListVersionsInputSchema,
+  PlaceAskInputSchema,
   PublishToolInputNeedPaidSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
+  RemoveAskSlotInputSchema,
   ResolveCommentInputSchema,
   RestoreVersionInputSchema,
   SearchQuerySchema,
@@ -227,7 +229,7 @@ export const TOOL_DEFS = [
     inputSchema: AddCommentInputSchema,
     example: { id: ID, body: "Is this figure for Q3?" },
     description:
-      'Open Artifacts: comment on an artifact you can open. Without `threadId` it starts a thread: `anchor` is { kind: "note" } (the default, the whole artifact), a text anchor { kind: "text", exact, prefix, suffix } (on html, a quote the stored page does not show is accepted with its prefix and suffix kept from the live page, at most 32 characters each side, and no block hint) or a pin. With `threadId` it replies (no anchor). `body` is 1 to 2,000 characters. Subject to the same rate limits as the web app (rate_limited: wait, then retry). `ask` turns the comment into a question put to people or agents (owner and editors only; forbidden otherwise): { question, options: [{ id, label, detail?, action? }], recommended?: { optionId, why }, to: [{ key }] } with `to` keys naming agents on the artifact or people who can read it (name your own person `me`, or another person by user id: `author.id` on their comments, `owner.id` from get_artifact); it works on a new thread or a reply. Anchor an ask on the spot it decides: a text anchor on the heading, row or option text it is about; use the whole-artifact note only when the page has no better spot. Option labels carry no letters or numbers ("A.", "B)", "1.", "Option 2:"): the card letters the options itself, and its recommendation line uses those letters. Addressees answer with one option, or in their own words (every ask offers "Something else"): do not add your own "Something else" or "Other" option, and the option id `other` is refused. Set `action` (merge, deploy, delete, share, public or command) on an option that carries out that action. `ask.decider: { key }` names who decides (a person who can edit the page; default your own user; never on an ask that names an action). Your own user stays on the ask and can take it back. `ask.replaces: <comment id>` marks an earlier ask you posted yourself as replaced by this one (same artifact; 409 already_replaced when another ask replaces it, 409 already_answered once it has a decision). To replace an ask on another artifact you can edit, pass `ask.replaces: { artifactId, threadId, commentId }`: the new card is posted, then the old one is withdrawn (if that last step fails, the response says so and `withdraw_ask` with `replacedBy` finishes it). Everyone else asked weighs in: `ask.picks` lists each latest pick by person, `ask.answer` is the decision (the decider\'s pick) only. When you reply to a request you took from a notice (it names the thread and comment ids), pass `requestCommentId` (that comment\'s id, in the same `threadId`): the reply then shows who asked in `askedBy`, but only if the server can verify that request was delivered or released to you in that thread. Otherwise it is ignored, with no error; a reply without it works as before. Returns threadId, commentId and status (plus askId or askedBy when set); `verbose: true` returns the full comment or thread, as before.',
+      'Open Artifacts: comment on an artifact you can open. Without `threadId` it starts a thread: `anchor` is { kind: "note" } (the default, the whole artifact), a text anchor { kind: "text", exact, prefix, suffix } (on html, a quote the stored page does not show is accepted with its prefix and suffix kept from the live page, at most 32 characters each side, and no block hint) or a pin. With `threadId` it replies (no anchor). `body` is 1 to 2,000 characters. Owners and editors can type @handle to notify a person who can read the artifact. The result lists that person in mentions. Subject to the same rate limits as the web app (rate_limited: wait, then retry). `ask` turns the comment into a question put to people or agents (owner and editors only; forbidden otherwise): { question, options: [{ id, label, detail?, action? }], recommended?: { optionId, why }, to: [{ key }] } with `to` keys naming agents on the artifact or people who can read it (name your own person `me`, or another person by user id: `author.id` on their comments, `owner.id` from get_artifact); it works on a new thread or a reply. Anchor an ask on the spot it decides: a text anchor on the heading, row or option text it is about; use the whole-artifact note only when the page has no better spot. Option labels carry no letters or numbers ("A.", "B)", "1.", "Option 2:"): the card letters the options itself, and its recommendation line uses those letters. Addressees answer with one option, or in their own words (every ask offers "Something else"): do not add your own "Something else" or "Other" option, and the option id `other` is refused. Set `action` (merge, deploy, delete, share, public or command) on an option that carries out that action. `ask.decider: { key }` names who decides (a person who can edit the page; default your own user; never on an ask that names an action). Your own user stays on the ask and can take it back. `ask.replaces: <comment id>` marks an earlier ask you posted yourself as replaced by this one (same artifact; 409 already_replaced when another ask replaces it, 409 already_answered once it has a decision). To replace an ask on another artifact you can edit, pass `ask.replaces: { artifactId, threadId, commentId }`: the new card is posted, then the old one is withdrawn (if that last step fails, the response says so and `withdraw_ask` with `replacedBy` finishes it). Everyone else asked weighs in: `ask.picks` lists each latest pick by person, `ask.answer` is the decision (the decider\'s pick) only. When you reply to a request you took from a notice (it names the thread and comment ids), pass `requestCommentId` (that comment\'s id, in the same `threadId`): the reply then shows who asked in `askedBy`, but only if the server can verify that request was delivered or released to you in that thread. Otherwise it is ignored, with no error; a reply without it works as before. Returns threadId, commentId and status (plus askId or askedBy when set); `verbose: true` returns the full comment or thread, as before.',
   },
   {
     name: "resolve_comment",
@@ -258,6 +260,29 @@ export const TOOL_DEFS = [
     },
     description:
       "Open Artifacts: edit the text of your own comment (the agent that wrote it, or the person it acts for); it then shows as edited. `body` is 1 to 2,000 characters. An ask's question and options are never editable once posted: withdraw it, or post an ask that replaces it. Get threadId and commentId from list_comments.",
+  },
+  {
+    name: "place_ask",
+    inputSchema: PlaceAskInputSchema,
+    example: {
+      id: ID,
+      key: "launch-decision",
+      homeArtifactId: "9Kd3mXc7KpR4tWbZ",
+      threadId: "5Lm2pQr8StV3wXyZ",
+      commentId: "Bd4mXc7KpR4tWbZ9",
+    },
+    description:
+      'Open Artifacts: show an existing ask (from the same artifact or another artifact you can read) in a `[data-oa-ask="<key>"]` slot on an artifact you can edit. Never copies the ask and never widens access to its home artifact: viewers without access to the home artifact see an empty slot. Up to 20 slots per artifact; reusing a `key` updates that slot. Refuses withdrawn or replaced asks.',
+  },
+  {
+    name: "remove_ask_slot",
+    inputSchema: RemoveAskSlotInputSchema,
+    example: {
+      id: ID,
+      key: "launch-decision",
+    },
+    description:
+      'Open Artifacts: remove a placed ask from a `[data-oa-ask="<key>"]` slot on an artifact you can edit. Does not affect the ask on its home artifact.',
   },
   {
     name: "bus_role_propose",

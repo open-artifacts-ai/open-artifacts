@@ -1073,6 +1073,30 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/ask-slots`],
     read((id) => `${A(id)}/ask-slots`, 200),
   ),
+  // #2536: place or remove an ask in a page's slot (editor or owner only).
+  // A malformed slot key stops at 400 bad_request after the access check.
+  rest(
+    "ask slot place",
+    "publish",
+    [`PUT ${ARTS}/ask-slots/:key`],
+    exact(
+      "PUT",
+      (id) => `${A(id)}/ask-slots/${BAD}`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "ask slot remove",
+    "publish",
+    [`DELETE ${ARTS}/ask-slots/:key`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/ask-slots/${BAD}`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
   rest(
     "comments post",
     "comments.write",
@@ -1530,6 +1554,27 @@ export const SURFACES: readonly Surface[] = [
       (o) => o.isError && /^not_found: No such thread/.test(o.text),
     ),
   ),
+  // #2536: place or remove an ask slot over MCP (editor or owner only).
+  mcp(
+    "place_ask",
+    "publish",
+    tool(
+      "place_ask",
+      (id) => ({
+        id,
+        key: "probe",
+        homeArtifactId: id,
+        threadId: SOME_ID,
+        commentId: SOME_ID,
+      }),
+      (o) => o.isError && /^not_found: No such thread/.test(o.text),
+    ),
+  ),
+  mcp(
+    "remove_ask_slot",
+    "publish",
+    tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
+  ),
   // Not artifact-scoped (the caller's publishable spaces).
   mcp(
     "list_spaces",
@@ -1630,6 +1675,7 @@ export type OrgReal = {
   grantId: string;
   /** #1291: the caller's own bus machine (a D1 row). */
   busMachineId: string;
+  busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
   /** An address nobody holds (an invite). */
@@ -2479,6 +2525,20 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // #1296: the caller's own role addresses. A vacant role (agentId null) is
   // 200 on a member's bus, or the named conflict while they have none.
+  "POST /api/v1/bus/roles": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          roleId: "missing-role",
+          holderId: "missing-holder",
+          targetId: null,
+        },
+      }),
+      allow: code("conflict"),
+    },
+  },
   "PUT /api/v1/bus/roles": {
     refuse: invalid(),
     real: {
@@ -2487,6 +2547,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
         body: { namespace: "probe/ns", name: "probe-role", agentId: null },
       }),
       allow: either(ok(200), code("conflict")),
+    },
+  },
+  "POST /api/v1/bus/roles/proposals/:id": {
+    refuse: invalid(),
+    real: {
+      needs: ["busRoleProposalId"],
+      req: (r) => ({
+        path: `/api/v1/bus/roles/proposals/${r.busRoleProposalId}`,
+        body: { decision: "reject" },
+      }),
+      allow: ok(200),
     },
   },
   // Idempotent: an unknown id answers 204 too.
@@ -2550,7 +2621,8 @@ function orgProbe(
 ): OrgSurface["probe"] {
   const [method = "GET", path = ""] = route.split(" ");
   return async (base, cred, t, io) => {
-    const p = fill(path, t);
+    const p =
+      path === "/api/v1/me/handle" ? path + "?handle=sample" : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
       // A 409 is allowed only as member_active (past the transfer guard).
@@ -2603,6 +2675,7 @@ const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me", U, [200]],
+  ["GET /api/v1/me/handle", U, [200]],
   ["GET /api/v1/me/inbox", U, [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
@@ -2759,8 +2832,10 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/bus/agents", org("mcp.connect"), [200]],
   // #1296: role addresses; writes also need a cookie session (the handler).
   ["GET /api/v1/bus/roles", org("mcp.connect"), [200]],
+  ["POST /api/v1/bus/roles", org("mcp.connect")],
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
+  ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
   // #1567: project links; writes also need a cookie session (the handler).
   ["GET /api/v1/bus/links", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/run-version", org("bus.run_version")],

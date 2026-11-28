@@ -608,6 +608,13 @@ export function copy(
       "  add          --name <name>      the local name for the instance (default: from its address)",
       "               --no-open          do not open a browser for approval",
       "  use          --none             turn down the instance this repo suggests",
+      "  status       --agents           all agents, full status text",
+      "               --messages         today's late deliveries",
+      "               --instances        instances and folder mappings",
+      "               --links            live Claude session link status",
+      "               --json             machine-readable JSON on stdout (v: 1; fields: v, version, verdict,",
+      "                                  machine, daemon, instances, folders, attention, project,",
+      "                                  other_projects, messages, links, agents_page_url)",
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
@@ -822,9 +829,7 @@ export function copy(
       warn(
         `Antigravity's ${clip(name, 32)} entry doesn't show pages as the session yet`,
       ),
-      next(
-        `Run ${bus} with OA_BUS_EXPERIMENTAL_AGY=1, then start a new agy session.`,
-      ),
+      next(`Run ${bus}, then start a new agy session.`),
     ],
     // agy S5, doctor: install leaves that entry as it is; the note says why and the fix.
     agyPagesLeft: (note: string) => [
@@ -1237,7 +1242,7 @@ export function copy(
     updateOff: () =>
       `Auto-update is off. Turn it on with ${bus} auto-update on.`,
     updateFailedVersion: (v: string) =>
-      `${v} failed on this machine before, so it won't be installed. The next version will be.`,
+      `${v} failed its last check. The bus will retry automatically.`,
     updatePrompt: (v: string) =>
       `Install ${v} now? The bus restarts for a few seconds. Type yes to continue: `,
     updateDeclined: () => "Nothing was installed.",

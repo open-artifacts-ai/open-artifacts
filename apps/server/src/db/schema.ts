@@ -39,6 +39,7 @@ export const users = sqliteTable(
     name: text("name").notNull(),
     /** The name the user chose (PATCH /me); never touched by sign-in. */
     displayName: text("display_name"),
+    handle: text("handle"),
     role: text("role").notNull(),
     createdAt: integer("created_at").notNull(),
     lastSeenAt: integer("last_seen_at"),
@@ -101,7 +102,12 @@ export const users = sqliteTable(
      */
     commentEmail: integer("comment_email").notNull().default(1),
   },
-  () => [check("users_role_check", inList("role", RoleSchema.options))],
+  (t) => [
+    check("users_role_check", inList("role", RoleSchema.options)),
+    uniqueIndex("users_handle_unique")
+      .on(t.handle)
+      .where(sql`${t.handle} is not null`),
+  ],
 );
 
 // P3: every artifact lives in a space. A personal space's id is its owner's
@@ -876,8 +882,17 @@ export const pushSubscriptions = sqliteTable(
     updates: integer("updates").notNull().default(0),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
+    installationId: text("installation_id"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
   },
-  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+  (t) => [
+    index("push_subscriptions_user_idx").on(t.userId),
+    uniqueIndex("push_subscriptions_installation_idx").on(
+      t.userId,
+      t.installationId,
+    ),
+  ],
 );
 
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);
@@ -953,11 +968,20 @@ export const busMachines = sqliteTable(
       .references(() => users.id),
     label: text("label").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
+    busVersion: text("bus_version"),
+    lagSince: integer("lag_since"),
+    failureVersion: text("failure_version"),
+    failureAt: integer("failure_at"),
     createdAt: integer("created_at").notNull(),
     lastUsedAt: integer("last_used_at"),
     revokedAt: integer("revoked_at"),
   },
-  (t) => [index("bus_machines_user_idx").on(t.userId, t.revokedAt)],
+  (t) => [
+    index("bus_machines_user_idx").on(t.userId, t.revokedAt),
+    index("bus_machines_version_idx")
+      .on(t.busVersion)
+      .where(sql`${t.revokedAt} is null`),
+  ],
 );
 
 // #2552 the latest update report of each machine (BUS_CAPS.runVersion): one

@@ -26,7 +26,9 @@ export type Command = (
     }
   | { cmd: "daemon"; hub?: string; home?: string }
   | { cmd: "mcp"; harness: Harness }
+  | { cmd: "rules"; sub: "codex-hook" }
   | { cmd: "mcp-proof"; tokenFile?: string; instance?: string }
+  | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
   | { cmd: "agy-watch" }
   | {
@@ -40,7 +42,14 @@ export type Command = (
       /** agy S5: an added instance's local name (#2793 S4); absent is main. */
       name?: string;
     }
-  | { cmd: "status" }
+  | {
+      cmd: "status";
+      agents?: boolean;
+      messages?: boolean;
+      instances?: boolean;
+      links?: boolean;
+      json?: boolean;
+    }
   | { cmd: "logs" }
   | { cmd: "doctor" }
   | { cmd: "uninstall"; purge: boolean }
@@ -71,7 +80,9 @@ const COMMANDS = new Set([
   "skill",
   "daemon",
   "mcp",
+  "rules",
   "mcp-proof",
+  "agy-call",
   "agy-hello",
   "agy-watch",
   "mcp-proxy",
@@ -93,6 +104,7 @@ const HARNESSES = ["claude", "opencode", "codex", "pi", "antigravity"];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
 const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> <dir>, or link list`;
 const LEADS_USAGE = `usage: ${BUS_CMD} leads check [name]`;
+const RULES_USAGE = `usage: ${BUS_CMD} rules codex-hook`;
 const AUTO_UPDATE_USAGE = `usage: ${BUS_CMD} auto-update <off|on|status>`;
 const NAMESPACE_USAGE = `usage: ${BUS_CMD} namespace approve [dir], namespace revoke <dir>, or namespace list`;
 /** Flags every command takes. */
@@ -115,6 +127,7 @@ const FLAGS: Record<string, string[]> = {
   add: ["name", "no-open"],
   use: ["none"],
   skill: ["instance", "check", "json", "refresh"],
+  status: ["agents", "messages", "instances", "links", "json"],
   daemon: ["instance"],
   uninstall: ["purge"],
   "mcp-proof": ["token-file", "instance"],
@@ -153,6 +166,10 @@ export function parse(argv: string[]): Command {
       habits: { type: "boolean", default: false },
       "no-habits": { type: "boolean", default: false },
       "show-habits": { type: "boolean", default: false },
+      agents: { type: "boolean", default: false },
+      messages: { type: "boolean", default: false },
+      instances: { type: "boolean", default: false },
+      links: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       purge: { type: "boolean", default: false },
       "allow-failed": { type: "boolean", default: false },
@@ -199,6 +216,11 @@ export function parse(argv: string[]): Command {
     if (rest[2] !== undefined)
       throw new Error(`unexpected argument: ${rest[2]}`);
   }
+  if (cmd === "rules") {
+    if (rest[0] !== "codex-hook") throw new Error(RULES_USAGE);
+    if (rest[1] !== undefined)
+      throw new Error(`unexpected argument: ${rest[1]}`);
+  }
   if (cmd === "auto-update") {
     if (!["off", "on", "status"].includes(rest[0] ?? ""))
       throw new Error(AUTO_UPDATE_USAGE);
@@ -225,6 +247,7 @@ export function parse(argv: string[]): Command {
     cmd === "link" ||
     cmd === "unlink" ||
     cmd === "leads" ||
+    cmd === "rules" ||
     cmd === "upgrade" ||
     cmd === "auto-update"
       ? undefined
@@ -306,6 +329,10 @@ type Values = {
   habits: boolean;
   "no-habits": boolean;
   "show-habits": boolean;
+  agents: boolean;
+  messages: boolean;
+  instances: boolean;
+  links: boolean;
   json: boolean;
   purge: boolean;
   "allow-failed": boolean;
@@ -338,6 +365,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
       };
     case "daemon":
       return { cmd, hub: values.instance };
+    case "agy-call":
     case "agy-hello":
     case "agy-watch":
       return { cmd };
@@ -369,6 +397,8 @@ function route(cmd: string, values: Values, positionals: string[]) {
       const name = positionals[1];
       return { cmd, sub: "check" as const, ...(name ? { name } : {}) };
     }
+    case "rules":
+      return { cmd, sub: "codex-hook" as const };
     case "auto-update":
       return { cmd, sub: positionals[0] as "off" | "on" | "status" };
     case "upgrade":
@@ -402,6 +432,14 @@ function route(cmd: string, values: Values, positionals: string[]) {
         ...(values.json ? { json: true } : {}),
       };
     case "status":
+      return {
+        cmd,
+        ...(values.agents ? { agents: true } : {}),
+        ...(values.messages ? { messages: true } : {}),
+        ...(values.instances ? { instances: true } : {}),
+        ...(values.links ? { links: true } : {}),
+        ...(values.json ? { json: true } : {}),
+      };
     case "logs":
     case "doctor":
     case "update":
