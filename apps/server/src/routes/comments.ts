@@ -503,7 +503,7 @@ export function mountComments(app: AppType): void {
     const raw = NewThreadBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    mayTarget(raw.data, moderator);
+    mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
@@ -532,7 +532,7 @@ export function mountComments(app: AppType): void {
     const raw = ReplyBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    mayTarget(raw.data, moderator);
+    mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
@@ -740,28 +740,40 @@ export function mountComments(app: AppType): void {
     );
   });
 
-  // The agents that can be mentioned: for the owner and editors,
-  // who may; everyone else sees none (they are other people's agents).
+  // #3376: owners and editors see all agents on the page; a member who can
+  // comment sees only their own agents; guests, outside members and read-only
+  // viewers see none.
   app.get(AGENTS, async (c) => {
     const { id, who: cw, level, artifact } = await open(c, "comments.read");
-    if (!modOf(cw, level, artifact)) return c.json([]);
+    if (modOf(cw, level, artifact)) {
+      return c.json(
+        await artifactAgents(
+          c.env,
+          id,
+          c.var.user?.id ?? null,
+          c.var.user ? isGuestRole(c.var.user.role) : true,
+        ),
+      );
+    }
+    const user = c.var.user;
+    if (
+      !user ||
+      isGuestRole(user.role) ||
+      !can(level, "comments.write", canCtx(cw, artifact))
+    )
+      return c.json([]);
     return c.json(
-      await artifactAgents(
-        c.env,
-        id,
-        c.var.user?.id ?? null,
-        c.var.user ? isGuestRole(c.var.user.role) : true,
-      ),
+      await artifactAgents(c.env, id, user.id, false, { ownOnly: true }),
     );
   });
 
-  // #2770: who can be @mentioned: owner and editors, as they alone may mention;
-  // everyone else sees none. Guests and outside members name no one.
+  // #2770, #3376: who can be @mentioned: any member who can comment on the page
+  // may search readers of the page. Guests and outside members name no one.
   app.post(`${ART}/mention-candidates`, async (c) => {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const user = c.var.user;
-    if (!user || !modOf(cw, level, artifact)) return c.json({ items: [] });
-    const { viewer } = await identity(c, id, false, true);
+    if (!user) return c.json({ items: [] });
+    const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
     if (
       (await isGuestMember(c.env, user.id)) ||
       (await isOutsideMember(c.env, user.id))
@@ -843,13 +855,13 @@ function peopleByPerson(c: Context<AppEnv>, b: { people?: unknown[] }): void {
     );
 }
 
-/** 403 forbidden for mentions from anyone but the owner and editors. */
+/** 403 forbidden for mentions from signed-out callers; member/role rules run in resolveExtras. */
 function mayTarget(
   b: { mentions?: unknown[]; people?: unknown[] },
-  moderator: boolean,
+  signedIn: boolean,
 ): void {
-  if ((b.mentions?.length ?? 0) + (b.people?.length ?? 0) > 0 && !moderator)
-    throw new ApiError("forbidden", "Only the owner and editors can mention");
+  if ((b.mentions?.length ?? 0) + (b.people?.length ?? 0) > 0 && !signedIn)
+    throw new ApiError("forbidden", "Only signed-in members can mention");
 }
 
 /** Whether the caller's level may delete anyone's comment. */

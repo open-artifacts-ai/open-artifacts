@@ -364,6 +364,7 @@ export const PublishResultSchema = z.object({
 export type PublishResult = z.infer<typeof PublishResultSchema>;
 
 export const ArtifactSummarySchema = z.object({
+  archived: z.boolean().optional(),
   id: z.string(),
   title: z.string().min(1).max(200),
   description: z.string().nullable(),
@@ -498,6 +499,7 @@ const listQuery = (format: typeof FormatSchema) =>
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(100).default(25),
+      archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
@@ -656,6 +658,7 @@ export type ShareResult = z.infer<typeof ShareResultSchema>;
 
 export const ArtifactPatchSchema = z
   .strictObject({
+    archived: z.boolean(),
     title: z.string().trim().min(1).max(200),
     description: z.string().max(2000),
     visibility: VisibilitySchema,

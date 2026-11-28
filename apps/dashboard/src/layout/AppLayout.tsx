@@ -81,6 +81,7 @@ const icon = (d: string) => (
 const I = {
   lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
   share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
+  archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
   trash: icon("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4"),
   // #1293: Lucide "radio", at the other icons' 16px and 1.5px stroke.
   agents: (
@@ -493,6 +494,12 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
               <SidebarGroup>
                 <SidebarGroupContent>
                   <SidebarMenu>
+                    <Link
+                      to="/archived"
+                      active={on("/archived")}
+                      icon={I.archive}
+                      label="Archived"
+                    />
                     <Link
                       to="/trash"
                       active={on("/trash")}

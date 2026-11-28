@@ -16,6 +16,7 @@ import { Machines } from "./bus/Machines";
 import type { AgentsTab } from "./bus/nav";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
+import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
 import type { Scope } from "./library/useLibraryQuery";
@@ -154,6 +155,11 @@ function TrashRoute() {
   if (state.me.user.role === "guest") return <NotFound />;
   return <Trash />;
 }
+const archived = createRoute({
+  getParentRoute: () => root,
+  path: "/archived",
+  component: Archived,
+});
 const trash = createRoute({
   getParentRoute: () => root,
   path: "/trash",
@@ -313,6 +319,7 @@ const routeTree = root.addChildren([
   library("/shared", "shared"),
   library("/team", "team"),
   search,
+  archived,
   trash,
   agents("/agents"),
   agents("/agents/namespaces"),
