@@ -368,10 +368,12 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await upload.setInputFiles(invalidPixels);
     await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
     const invalidPath = `design/assets/${createHash("sha256").update(invalidPixels.buffer).digest("hex")}.png`;
+    const failedRequests: Array<z.infer<typeof DesignApplySchema>> = [];
     await page.route(
       saveRoute,
-      (route) =>
-        route.fulfill({
+      (route) => {
+        failedRequests.push(route.request().postDataJSON());
+        return route.fulfill({
           status: 500,
           json: {
             error: {
@@ -384,31 +386,93 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
               },
             },
           },
-        }),
+        });
+      },
       { times: 2 },
     );
     await save.click();
     await expect(retrySave).toBeFocused();
-    await retrySave.press("Enter");
+    const chooseAnother = page.getByRole("button", {
+      name: "Choose another image",
+    });
+    const openPicker = async () => {
+      await page.keyboard.press("Tab");
+      await expect(chooseAnother).toBeFocused();
+      const opened = page.waitForEvent("filechooser");
+      await page.keyboard.press("Enter");
+      const chooser = await opened;
+      expect(await chooser.element().getAttribute("id")).toBe(
+        await upload.getAttribute("id"),
+      );
+      return chooser;
+    };
+    const cancelled = await openPicker();
+    // Chromium's file chooser interception models dismissal with an empty selection.
+    await cancelled.setFiles([]);
+    await expect(chooseAnother).toBeFocused();
+    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
+    await expect(field("Image description")).toHaveValue("Keep this draft");
+    await page.keyboard.press("Shift+Tab");
     await expect(retrySave).toBeFocused();
-    await retrySave.press("Shift+Tab");
-    await expect(upload).toBeFocused();
-    await upload.setInputFiles({
+    await page.keyboard.press("Enter");
+    await expect(retrySave).toBeFocused();
+    expect(failedRequests).toHaveLength(2);
+    expect(failedRequests[1]).toEqual(failedRequests[0]);
+    expect(await inspect()).toEqual(uploaded);
+    if (screenshotDir)
+      await page.screenshot({
+        path: `${screenshotDir}/image-picker-recovery.png`,
+      });
+    const replacement = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN4GSXyHwAF3gJXIBlWoAAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const replacementPath = `design/assets/${createHash("sha256").update(replacement).digest("hex")}.png`;
+    await (await openPicker()).setFiles({
       name: "another-image.png",
       mimeType: "image/png",
-      buffer: photo,
+      buffer: replacement,
     });
     await expect(page.getByText("another-image.png selected")).toBeVisible();
     await expect(retrySave).toHaveCount(0);
     await expect(field("Image description")).toHaveValue("Keep this draft");
     expect(await inspect()).toEqual(uploaded);
+    const replacementRequest = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === designPath(id),
+    );
+    await save.click();
+    const newRequest = (await replacementRequest).postDataJSON() as z.infer<
+      typeof DesignApplySchema
+    >;
+    expect(newRequest.requestId).not.toBe(failedRequests[0].requestId);
+    expect(newRequest.uploads?.[replacementPath]).toBeTruthy();
+    expect(newRequest.uploads?.[replacementPath]).not.toBe(
+      failedRequests[0].uploads?.[invalidPath],
+    );
+    await expectImage(mark, replacementPath, 1);
+    const recovered = await inspect();
+    expect(recovered.version).toBe(uploaded.version + 1);
+    expect(recovered.native?.elements[mark]?.value).toBe("Keep this draft");
+    const originalImage = await page.request.get(
+      R.versionFile(id, uploaded.version, photoPath),
+    );
+    expect(originalImage.ok()).toBe(true);
+    expect(await originalImage.body()).toEqual(photo);
+    await page
+      .getByRole("button", { name: `Undo v${recovered.version}` })
+      .click();
+    await expectImage(mark, photoPath, imageWidth);
+    const afterPickerUndo = await inspect();
+    await field("Image description").fill("Keep this draft");
     await upload.setInputFiles(invalidPixels);
     await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
     await save.click();
     await expect(upload).toHaveAttribute("aria-invalid", "true");
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await expectImage(mark, photoPath, imageWidth);
-    expect(await inspect()).toEqual(uploaded);
+    expect(await inspect()).toEqual(afterPickerUndo);
     if (screenshotDir)
       await page.screenshot({ path: `${screenshotDir}/image-rejected.png` });
     await page.getByRole("button", { name: "Discard draft" }).click();

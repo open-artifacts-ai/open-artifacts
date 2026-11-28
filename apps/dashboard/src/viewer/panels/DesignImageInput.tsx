@@ -42,6 +42,7 @@ export function DesignImageInput({
   onClearSaveError: () => void;
 }) {
   const lock = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const retrySaveButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (retryableSave) retrySaveButton.current?.focus();
@@ -137,6 +138,7 @@ export function DesignImageInput({
         <>
           <label htmlFor={id}>Upload image</label>
           <Input
+            ref={fileInput}
             id={id}
             name={name}
             type="file"
@@ -160,15 +162,26 @@ export function DesignImageInput({
             </p>
           )}
           {retryableSave && !error && (
-            <Button
-              ref={retrySaveButton}
-              type="submit"
-              size="sm"
-              variant="outline"
-              aria-describedby={`${id}-error`}
-            >
-              Retry save
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                ref={retrySaveButton}
+                type="submit"
+                size="sm"
+                variant="outline"
+                aria-describedby={`${id}-error`}
+              >
+                Retry save
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-describedby={`${id}-error`}
+                onClick={() => fileInput.current?.click()}
+              >
+                Choose another image
+              </Button>
+            </div>
           )}
           {retry && (
             <Button
