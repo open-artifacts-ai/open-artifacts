@@ -1630,6 +1630,7 @@ export function MentionMenu({
   matches,
   all = matches,
   active,
+  query,
   onPick,
 }: {
   id: string;
@@ -1637,6 +1638,8 @@ export function MentionMenu({
   /** Every agent on the menu's roster: a machine shows on rows whose name stem repeats among these. */
   all?: readonly ArtifactAgent[];
   active: number;
+  /** The typed query after `@`, for the empty-match message (#3376). */
+  query?: string;
   onPick: (a: ArtifactAgent) => void;
 }) {
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
@@ -1714,7 +1717,9 @@ export function MentionMenu({
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
-          No agent works on this page with that name.
+          {query?.trim()
+            ? `No one called "${query.trim()}" here`
+            : "No agent works on this page with that name."}
         </p>
       ) : grouped ? (
         <>
