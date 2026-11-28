@@ -25,6 +25,7 @@ import { RenderError } from "./pages/RenderError";
 import { SignIn } from "./pages/SignIn";
 import { useNoAgentsPage } from "./settings/AgentSetupCard";
 import { Connections } from "./settings/Agents";
+import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { Directory } from "./settings/Directory";
 import { Instance } from "./settings/Instance";
 import { Login } from "./settings/Login";
@@ -282,6 +283,30 @@ const usage = createRoute({
   component: UsageRoute,
 });
 
+/** #2458: owners & admins open the audit log; members & guests see a direct-link message (no redirect). */
+function AuditLogRoute() {
+  const state = useMe();
+  if (state.status !== "authed") return null;
+  const role = state.me.user.role;
+  if (role !== "owner" && role !== "admin")
+    return <AuditLogNoAccess guest={role === "guest"} />;
+  return <AuditLog />;
+}
+const auditLog = createRoute({
+  getParentRoute: () => settings,
+  path: "/settings/audit",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.actor) && { actor: str(s.actor) }),
+    ...(str(s.category) && { category: str(s.category) }),
+    ...(str(s.range) && { range: str(s.range) }),
+    ...(str(s.from) && { from: str(s.from) }),
+    ...(str(s.to) && { to: str(s.to) }),
+    ...(str(s.via) && { via: str(s.via) }),
+    ...(str(s.target) && { target: str(s.target) }),
+  }),
+  component: AuditLogRoute,
+});
+
 const routeTree = root.addChildren([
   library("/", "all"),
   library("/mine", "mine"),
@@ -337,6 +362,7 @@ const routeTree = root.addChildren([
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),
+    auditLog,
     usage,
     createRoute({
       getParentRoute: () => settings,

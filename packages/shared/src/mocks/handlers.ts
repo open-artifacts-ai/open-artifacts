@@ -44,6 +44,7 @@ import {
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
+import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -1978,6 +1979,33 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return noContent();
       }),
     ),
+    http.get("*/api/v1/audit", ({ request }) => {
+      if (isAnon(request)) return err("unauthorized", "Unauthorized");
+      if (me.user.role !== "owner" && me.user.role !== "admin")
+        return notFound();
+      return HttpResponse.json({
+        items: [],
+        nextCursor: null,
+        total: 0,
+        totalCapped: false,
+      });
+    }),
+    http.get("*/api/v1/audit/export", ({ request }) => {
+      if (isAnon(request)) return err("unauthorized", "Unauthorized");
+      if (me.user.role !== "owner" && me.user.role !== "admin")
+        return notFound();
+      const format = new URL(request.url).searchParams.get("format");
+      if (format === "csv")
+        return new HttpResponse(formatAuditCsvHeader(), {
+          headers: {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": 'attachment; filename="audit-log.csv"',
+          },
+        });
+      return new HttpResponse("", {
+        headers: { "content-type": "application/x-ndjson; charset=utf-8" },
+      });
+    }),
     http.post("*/auth/logout", () => noContent()),
   ];
 }

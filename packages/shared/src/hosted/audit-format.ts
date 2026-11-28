@@ -1,0 +1,782 @@
+// #2458: single source of truth for audit log activity categories, plain-English
+// sentences, actor/"how" lines, and CSV export formatting. Shared between the
+// server (GET /api/v1/audit/export?format=csv) and dashboard (/settings/audit)
+// so exported CSV rows match the screen word for word.
+
+import { isReleasedAddress } from "../released.js";
+import {
+  type AuditAction,
+  AuditActionSchema,
+  type AuditCategory,
+  type AuditEvent,
+} from "./directory.js";
+
+/** Verbatim labels for the 9 activity filter categories (#2458). */
+export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
+  logins: "Logins",
+  members: "Members and roles",
+  sharing: "Sharing and visibility",
+  pages: "Pages",
+  spaces: "Spaces",
+  agents: "Agents and machines",
+  directory: "Directory",
+  security: "Security",
+  plan: "Plan",
+};
+
+/** Exhaustive map from every AuditAction to its activity category. */
+export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
+  // Logins
+  "auth.signin": "logins",
+  "auth.broker_check": "logins",
+
+  // Members and roles
+  "invite.create": "members",
+  "invite.accept": "members",
+  "user.role": "members",
+  "user.status": "members",
+  "user.sync_managed": "members",
+  "user.readmitted_by_sync": "members",
+  "user.revive_blocked": "members",
+  "user.erased": "members",
+  "identity.reset": "members",
+  "restricted.set": "members",
+  "restricted.remove": "members",
+
+  // Sharing and visibility
+  "artifact.share": "sharing",
+  "artifact.unshare": "sharing",
+  "artifact.visibility": "sharing",
+
+  // Pages
+  "artifact.move": "pages",
+  "artifact.transfer": "pages",
+  "artifact.delete": "pages",
+  "artifact.undelete": "pages",
+  "artifact.purge": "pages",
+
+  // Spaces
+  "space.create": "spaces",
+  "space.update": "spaces",
+  "space.public_links": "spaces",
+  "space.delete": "spaces",
+  "space.member.add": "spaces",
+  "space.member.remove": "spaces",
+  "space.member.role": "spaces",
+  "space.admin_self_add": "spaces",
+  "mapping.set": "spaces",
+  "mapping.remove": "spaces",
+
+  // Agents and machines
+  "agent.grant": "agents",
+  "agent.revoke": "agents",
+  "machine.approve": "agents",
+  "machine.revoke": "agents",
+  "bus.run_version.set": "agents",
+  "bus.updates_paused.set": "agents",
+  "bus.install_now": "agents",
+  "bus.role.proposed": "agents",
+  "bus.role.confirmed": "agents",
+  "bus.role.refused": "agents",
+  "bus.role.expired": "agents",
+  "bus.role.moved": "agents",
+  "bus.reach.proposed": "agents",
+  "bus.reach.confirmed": "agents",
+  "bus.reach.refused": "agents",
+  "bus.reach.expired": "agents",
+  "agent_ask.held": "agents",
+  "agent_ask.allow": "agents",
+  "agent_ask.not_now": "agents",
+  "agent_listens.add": "agents",
+  "agent_listens.remove": "agents",
+  "agent_listens.shorten": "agents",
+  "agent_requests.switch": "agents",
+  "ask.approve": "agents",
+  "ask.withdraw": "agents",
+  "ask.replace": "agents",
+
+  // Directory
+  "directory.connect": "directory",
+  "directory.disconnect": "directory",
+  "directory.sync": "directory",
+  "directory.sync.failed": "directory",
+  "directory.stale": "directory",
+  "directory.sweep.held": "directory",
+  "directory.sweep.confirmed": "directory",
+  "directory.sweep.snoozed": "directory",
+  "directory.sweep.unsnoozed": "directory",
+  "directory.break_glass": "directory",
+  "settings.space_manager_mappings": "directory",
+
+  // Security
+  "token.create": "security",
+  "token.revoke": "security",
+  "passkey.add": "security",
+  "passkey.remove": "security",
+  "passkey.remove_cancel": "security",
+  "passkey.settings": "security",
+  "audit.export": "security",
+  "settings.change": "security",
+  "features.change": "security",
+
+  // Plan
+  "plan.change": "plan",
+  "plan.payment_failed": "plan",
+  "plan.cancel": "plan",
+  "plan.lapse": "plan",
+};
+
+/** Every AuditAction belonging to `category` (for server SQL IN clauses). */
+export function auditActionsForCategory(
+  category: AuditCategory,
+): AuditAction[] {
+  return AuditActionSchema.options.filter(
+    (a) => AUDIT_ACTION_CATEGORY[a] === category,
+  );
+}
+
+// ---------------------------------------------------------------- helpers
+
+const str = (v: unknown): string | null =>
+  typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+
+const num = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+
+const bool = (v: unknown): boolean | null =>
+  typeof v === "boolean" ? v : null;
+
+const aRole = (role: string | null): string => {
+  if (!role) return "a member";
+  const r = role.toLowerCase();
+  const article = /^[aeiou]/.test(r) ? "an" : "a";
+  return `${article} ${r}`;
+};
+
+const TIER_NAMES: Record<string, string> = {
+  free: "Free",
+  solo: "Solo",
+  trial: "Team trial",
+  team: "Team",
+  business: "Business",
+};
+const tierLabel = (raw: string | null): string | null =>
+  raw ? (TIER_NAMES[raw.toLowerCase()] ?? raw) : null;
+
+const refOf = (e: AuditEvent, key: string): string | null =>
+  str(e.display?.refs?.[key]);
+
+const pageName = (e: AuditEvent): string =>
+  (e.target.type === "artifact" ? str(e.display?.targetName) : null) ??
+  refOf(e, "artifact") ??
+  "a page";
+
+const spaceName = (e: AuditEvent): string =>
+  (e.target.type === "space" ? str(e.display?.targetName) : null) ??
+  str(e.display?.spaceName) ??
+  refOf(e, "space") ??
+  "a space";
+
+const groupName = (e: AuditEvent): string => {
+  const fromDetail = str(e.detail?.groupName);
+  if (fromDetail) return `"${fromDetail}"`;
+  const resolved =
+    (e.target.type === "group" || e.target.type === "mapping"
+      ? str(e.display?.targetName)
+      : null) ?? refOf(e, "group");
+  return resolved ? `"${resolved}"` : "a Google group";
+};
+
+const targetPerson = (
+  e: AuditEvent,
+  fallback = "a person",
+  includeRemoved = true,
+): string => {
+  if (e.display?.targetErased) return "an erased person";
+  const name = str(e.display?.targetName);
+  if (!name) return fallback;
+  return includeRemoved && e.display?.targetRemoved
+    ? `${name} (removed)`
+    : name;
+};
+
+const possessive = (name: string): string =>
+  name.endsWith("s") ? `${name}'` : `${name}'s`;
+
+const ASK_ACTION_LABELS: Record<string, string> = {
+  merge: "a merge",
+  deploy: "a deploy",
+  delete: "a deletion",
+  share: "a share",
+  public: "making a page public",
+  command: "a command",
+};
+
+const BROWSER_NO_CRED_ACTIONS = new Set<AuditAction>([
+  "auth.signin",
+  "invite.accept",
+  "machine.approve",
+]);
+
+// ---------------------------------------------------------------- actor / how
+
+/** Plain display label for the actor column ("who" in CSV). */
+export function formatAuditActor(e: AuditEvent): string {
+  if (e.actor.kind === "sync") return "Directory sync";
+  if (e.actor.kind === "system") return "System";
+  if (e.display?.actorErased) return "An erased person";
+  const name = str(e.display?.actorName);
+  if (name && !isReleasedAddress(name)) {
+    return e.display?.actorRemoved ? `${name} (removed)` : name;
+  }
+  const email = str(e.actor.email);
+  if (email && isReleasedAddress(email)) return "An erased person";
+  if (email) {
+    const local = email.split("@")[0] || email;
+    return e.display?.actorRemoved ? `${local} (removed)` : local;
+  }
+  return "Unknown person";
+}
+
+/** Secondary "how" line under the actor ("through" in CSV). */
+export function formatAuditHow(e: AuditEvent): string {
+  if (e.actor.kind === "sync" || e.actor.kind === "system") return "";
+  const cred = e.actor.cred;
+  if (cred?.kind === "oauth_grant") {
+    const agent = str(e.display?.credLabel) ?? str(e.display?.credClient);
+    return agent ? `through their agent ${agent}` : "through an agent";
+  }
+  if (cred?.kind === "pat") {
+    const label = str(e.display?.credLabel);
+    return label ? `through token ${label}` : "through a token";
+  }
+  if (cred?.kind === "session") {
+    if (e.action === "ask.approve" && e.detail?.passkey === true)
+      return "in the browser · passkey";
+    return "in the browser";
+  }
+  if (cred?.kind === "system") return "system";
+  if (BROWSER_NO_CRED_ACTIONS.has(e.action)) return "in the browser";
+  return "";
+}
+
+/** "Done by" value in the expanded row detail panel. */
+export function formatAuditDoneBy(e: AuditEvent): string {
+  if (e.actor.kind === "sync") return "Directory sync";
+  if (e.actor.kind === "system") return "System";
+  const actor = formatAuditActor(e);
+  const cred = e.actor.cred;
+  if (cred?.kind === "oauth_grant") {
+    const label = str(e.display?.credLabel);
+    const client = str(e.display?.credClient);
+    if (label && client && label !== client)
+      return `${label}, an agent of ${actor}, on ${client}`;
+    if (label || client) return `${label ?? client}, an agent of ${actor}`;
+    return `An agent of ${actor}`;
+  }
+  if (cred?.kind === "pat") {
+    const label = str(e.display?.credLabel);
+    return label
+      ? `${actor}, through token ${label}`
+      : `${actor}, through a personal access token`;
+  }
+  if (cred?.kind === "session" || BROWSER_NO_CRED_ACTIONS.has(e.action)) {
+    if (e.action === "ask.approve" && e.detail?.passkey === true)
+      return `${actor}, in the browser with a passkey`;
+    return `${actor}, in the browser`;
+  }
+  return actor;
+}
+
+/** "page or person" value for CSV and quick display (never raw IDs). */
+export function formatAuditTarget(e: AuditEvent): string {
+  switch (e.target.type) {
+    case "artifact":
+      return str(e.display?.targetName) ?? "";
+    case "space":
+      return str(e.display?.targetName) ?? str(e.display?.spaceName) ?? "";
+    case "user":
+    case "invite":
+      if (e.display?.targetErased) return "an erased person";
+      return str(e.display?.targetName)
+        ? e.display?.targetRemoved
+          ? `${str(e.display?.targetName)} (removed)`
+          : (str(e.display?.targetName) as string)
+        : "";
+    case "ask":
+      return refOf(e, "artifact") ?? "";
+    case "group":
+    case "mapping":
+      return str(e.display?.targetName) ?? str(e.detail?.groupName) ?? "";
+    case "bus_machine":
+      return str(e.detail?.label) ?? str(e.display?.targetName) ?? "";
+    case "token":
+      return str(e.detail?.label) ?? str(e.display?.targetName) ?? "";
+    case "agent_grant":
+      return str(e.detail?.clientName) ?? str(e.display?.targetName) ?? "";
+    default:
+      return refOf(e, "artifact") ?? str(e.display?.spaceName) ?? "";
+  }
+}
+
+// ---------------------------------------------------------------- sentences
+
+/**
+ * Exhaustive action-to-sentence table (all 81 actions in AuditActionSchema).
+ * Past tense, starting with a verb, naming the page/space/person, never raw
+ * IDs, never emails except a share target the actor typed, never page contents.
+ */
+export const AUDIT_SENTENCE_FORMATTERS: Record<
+  AuditAction,
+  (e: AuditEvent) => string
+> = {
+  // Logins
+  "auth.signin": (e) => {
+    const provider = str(e.detail?.provider);
+    if (provider === "google") return "Signed in with Google";
+    if (provider === "code") return "Signed in with an email code";
+    if (provider === "access") return "Signed in with Cloudflare Access";
+    return "Signed in";
+  },
+  "auth.broker_check": () =>
+    "Checked the sign-in and directory broker connection",
+
+  // Members and roles
+  "invite.create": (e) =>
+    `Invited ${targetPerson(e, "someone")} as ${aRole(str(e.detail?.role))}`,
+  "invite.accept": (e) => `Accepted an invite as ${aRole(str(e.detail?.role))}`,
+  "user.role": (e) => {
+    const from = str(e.detail?.from);
+    const to = str(e.detail?.to);
+    const who = targetPerson(e);
+    if (from && to) return `Changed ${who} from ${from} to ${to}`;
+    if (to) return `Changed ${who}'s role to ${to}`;
+    return `Changed ${possessive(who)} role`;
+  },
+  "user.status": (e) => {
+    const status = str(e.detail?.status);
+    const who = targetPerson(e, "a person", status !== "removed");
+    const group = str(e.detail?.groupName);
+    const cause = str(e.detail?.cause);
+    if (status === "removed") {
+      if (group)
+        return `Removed ${who}: no longer in the Google group "${group}"`;
+      if (e.reason === "directory_delete")
+        return `Removed ${who}: account deleted in Google Workspace`;
+      if (cause === "last_share")
+        return `Removed guest ${who} after their last share ended`;
+      return `Removed ${who}`;
+    }
+    if (status === "suspended") {
+      if (e.reason === "directory_suspend")
+        return `Suspended ${who}: suspended in Google Workspace`;
+      if (e.reason === "directory_new_id")
+        return `Suspended ${who}: Google account changed`;
+      if (e.reason === "directory_stale")
+        return `Suspended ${who}: no longer in Google Workspace`;
+      return `Suspended ${who}`;
+    }
+    if (status === "active") {
+      if (e.reason === "directory_unsuspend")
+        return `Restored ${who}: active again in Google Workspace`;
+      if (e.reason === "sync_revive")
+        return `Restored ${who} from Google Workspace`;
+      if (cause === "share") return `Restored guest ${who} on a new share`;
+      return `Restored ${who}`;
+    }
+    return `Updated account status for ${who}`;
+  },
+  "user.sync_managed": (e) =>
+    `Tried to remove ${targetPerson(e)}, who is managed by Google directory sync`,
+  "user.readmitted_by_sync": (e) =>
+    `Added ${targetPerson(e)} as a new account during Google directory sync`,
+  "user.revive_blocked": (e) =>
+    `Skipped restoring ${targetPerson(e)} during directory sync: another account holds the address`,
+  "user.erased": () => "Erased a removed person's account",
+  "identity.reset": (e) =>
+    `Reset ${possessive(targetPerson(e))} Google sign-in link`,
+  "restricted.set": (e) =>
+    e.target.type === "group"
+      ? `Restricted the Google group ${groupName(e)} to viewer-only access`
+      : `Restricted ${targetPerson(e)} to viewer-only access`,
+  "restricted.remove": (e) =>
+    e.target.type === "group"
+      ? `Lifted viewer-only restriction on the Google group ${groupName(e)}`
+      : `Lifted viewer-only restriction on ${targetPerson(e)}`,
+
+  // Sharing and visibility
+  "artifact.share": (e) => {
+    const page = pageName(e);
+    const role = aRole(str(e.detail?.role) ?? "viewer");
+    const email = str(e.detail?.email);
+    return email
+      ? `Shared ${page} with ${email} as ${role}`
+      : `Shared ${page} as ${role}`;
+  },
+  "artifact.unshare": (e) => {
+    const page = pageName(e);
+    const email = str(e.detail?.email);
+    return email
+      ? `Removed ${email}'s share on ${page}`
+      : `Removed a share on ${page}`;
+  },
+  "artifact.visibility": (e) => {
+    const page = pageName(e);
+    const to = str(e.detail?.to);
+    if (to === "public") return `Made ${page} public`;
+    if (to === "team") return `Made ${page} visible to the team`;
+    if (to === "private") return `Made ${page} private`;
+    return `Changed visibility of ${page}`;
+  },
+
+  // Pages
+  "artifact.move": (e) => {
+    const page = pageName(e);
+    const dest = refOf(e, "to") ?? spaceName(e);
+    const vis = e.detail?.visibility as { to?: unknown } | undefined;
+    const suffix = vis?.to === "team" ? " and changed visibility to team" : "";
+    return `Moved ${page} to ${dest}${suffix}`;
+  },
+  "artifact.transfer": (e) => {
+    const dest = refOf(e, "to") ?? str(e.display?.spaceName) ?? "another owner";
+    if (e.target.type === "user") {
+      const moved = num(e.detail?.moved);
+      const countText =
+        moved !== null ? `${moved} ${moved === 1 ? "page" : "pages"}` : "pages";
+      return `Transferred ${countText} from ${targetPerson(e)} to ${dest}`;
+    }
+    return `Transferred ${pageName(e)} to ${dest}`;
+  },
+  "artifact.delete": (e) => `Deleted ${pageName(e)} (in Trash for 30 days)`,
+  "artifact.undelete": (e) => `Restored ${pageName(e)} from Trash`,
+  "artifact.purge": (e) =>
+    `Permanently deleted ${pageName(e)} after 30 days in Trash`,
+
+  // Spaces
+  "space.create": (e) => `Created the space ${spaceName(e)}`,
+  "space.update": (e) => `Updated settings for the space ${spaceName(e)}`,
+  "space.public_links": (e) => {
+    const on = bool(e.detail?.publicLinks);
+    if (on === true) return `Allowed public links in the space ${spaceName(e)}`;
+    if (on === false)
+      return `Turned off public links in the space ${spaceName(e)}`;
+    return `Changed public links setting for the space ${spaceName(e)}`;
+  },
+  "space.delete": (e) => `Deleted the space ${spaceName(e)}`,
+  "space.member.add": (e) =>
+    `Added ${targetPerson(e)} to ${spaceName(e)} as ${aRole(str(e.detail?.role))}`,
+  "space.member.remove": (e) =>
+    `Removed ${targetPerson(e)} from ${spaceName(e)}`,
+  "space.member.role": (e) => {
+    const role = str(e.detail?.role);
+    return role
+      ? `Changed ${possessive(targetPerson(e))} role in ${spaceName(e)} to ${role}`
+      : `Changed ${possessive(targetPerson(e))} role in ${spaceName(e)}`;
+  },
+  "space.admin_self_add": (e) =>
+    `Joined ${spaceName(e)} as ${aRole(str(e.detail?.role) ?? "manager")} (admin access)`,
+  "mapping.set": (e) => {
+    const role = aRole(str(e.detail?.role));
+    return e.detail?.scope === "org"
+      ? `Mapped the Google group ${groupName(e)} to every space as ${role}`
+      : `Mapped the Google group ${groupName(e)} to ${spaceName(e)} as ${role}`;
+  },
+  "mapping.remove": (e) =>
+    e.detail?.scope === "org"
+      ? `Removed the Google group ${groupName(e)} mapping from every space`
+      : `Removed the Google group ${groupName(e)} mapping from ${spaceName(e)}`,
+
+  // Agents and machines
+  "agent.grant": (e) => {
+    const client = str(e.detail?.clientName) ?? str(e.display?.targetName);
+    return client ? `Connected the agent ${client}` : "Connected an agent";
+  },
+  "agent.revoke": (e) => {
+    const client = str(e.detail?.clientName) ?? str(e.display?.targetName);
+    return client ? `Revoked the agent ${client}` : "Revoked an agent";
+  },
+  "machine.approve": (e) => {
+    const label = str(e.detail?.label) ?? str(e.display?.targetName);
+    return label
+      ? `Approved the machine ${label} to connect agents`
+      : "Approved a machine to connect agents";
+  },
+  "machine.revoke": (e) => {
+    const label = str(e.detail?.label) ?? str(e.display?.targetName);
+    return label ? `Revoked the machine ${label}` : "Revoked a machine";
+  },
+  "bus.run_version.set": (e) => {
+    const ver = str(e.detail?.version);
+    if (!ver) return "Cleared the target oa-bus version for machines";
+    return e.detail?.stepBack === true
+      ? `Set the target oa-bus version to ${ver} (step back)`
+      : `Set the target oa-bus version to ${ver}`;
+  },
+  "bus.updates_paused.set": (e) =>
+    bool(e.detail?.paused) === true
+      ? "Paused automatic oa-bus machine updates"
+      : "Resumed automatic oa-bus machine updates",
+  "bus.install_now": (e) => {
+    const label = str(e.detail?.label) ?? str(e.display?.targetName);
+    return label
+      ? `Started an immediate oa-bus update on ${label}`
+      : "Started an immediate oa-bus machine update";
+  },
+  "bus.role.proposed": () => "Proposed a bus role change",
+  "bus.role.confirmed": () => "Confirmed a bus role change",
+  "bus.role.refused": () => "Refused a bus role change",
+  "bus.role.expired": (e) =>
+    e.detail?.why === "credential_revoked"
+      ? "Expired a pending bus role proposal after its credential was revoked"
+      : "Expired a pending bus role proposal",
+  "bus.role.moved": () => "Moved a bus role to another agent",
+  "bus.reach.proposed": () => "Proposed cross-namespace reach for a bus role",
+  "bus.reach.confirmed": () => "Approved cross-namespace reach for a bus role",
+  "bus.reach.refused": () => "Refused cross-namespace reach for a bus role",
+  "bus.reach.expired": () => "Expired a pending cross-namespace reach proposal",
+  "agent_ask.held": (e) =>
+    `Held a request to ${possessive(targetPerson(e))} agent on ${pageName(e)}`,
+  "agent_ask.allow": (e) =>
+    `Allowed ${possessive(targetPerson(e))} request to their agent on ${pageName(e)}`,
+  "agent_ask.not_now": (e) =>
+    `Quieted ${possessive(targetPerson(e))} agent requests on ${pageName(e)} for a day`,
+  "agent_listens.add": (e) => {
+    const who = targetPerson(e);
+    const level = str(e.detail?.level);
+    if (level === "page")
+      return `Allowed agents to take ${possessive(who)} requests on ${pageName(e)}`;
+    if (level === "space")
+      return `Allowed agents to take ${possessive(who)} requests in ${spaceName(e)}`;
+    return `Allowed agents to take ${possessive(who)} requests on all pages`;
+  },
+  "agent_listens.remove": (e) =>
+    `Stopped agents from automatically taking ${possessive(targetPerson(e))} requests`,
+  "agent_listens.shorten": (e) =>
+    `Shortened how long agents take ${possessive(targetPerson(e))} requests`,
+  "agent_requests.switch": (e) =>
+    bool(e.detail?.on) === false
+      ? "Stopped teammates from reaching their agents"
+      : "Allowed teammates to reach their agents",
+  "ask.approve": (e) => {
+    const act = str(e.detail?.action);
+    const what = act ? (ASK_ACTION_LABELS[act] ?? "an ask") : "an ask";
+    return `Approved ${what} on ${pageName(e)}`;
+  },
+  "ask.withdraw": (e) => `Withdrew an ask on ${pageName(e)}`,
+  "ask.replace": (e) => `Replaced an ask on ${pageName(e)}`,
+
+  // Directory
+  "directory.connect": (e) => {
+    const outcome = str(e.detail?.outcome);
+    if (outcome === "confirmed")
+      return "Connected Google Workspace directory sync";
+    if (outcome === "consented")
+      return "Started connecting Google Workspace directory sync";
+    if (outcome === "refused")
+      return "Failed to connect Google Workspace directory sync";
+    if (outcome === "expired")
+      return "Expired an unconfirmed Google Workspace connection";
+    if (outcome === "revoked")
+      return "Revoked a previous Google Workspace token";
+    if (outcome === "revoke_failed")
+      return "Failed to revoke a Google Workspace token";
+    if (outcome === "revoke_skipped")
+      return "Skipped revoking a Google Workspace token";
+    return "Updated the Google Workspace directory connection";
+  },
+  "directory.disconnect": (e) => {
+    const outcome = str(e.detail?.outcome);
+    if (outcome === "cancelled")
+      return "Cancelled a pending Google Workspace connection";
+    if (outcome === "revoke_failed")
+      return "Tried to disconnect Google Workspace, but revoking the grant failed";
+    if (outcome === "late_consent_kept")
+      return "Kept a newer Google Workspace connection during disconnect";
+    if (outcome === "revoke_late")
+      return "Revoked a replaced Google Workspace token";
+    return "Disconnected Google Workspace directory sync";
+  },
+  "directory.sync": (e) =>
+    e.detail?.skipped === "restrict_admin"
+      ? "Skipped restricting an admin during Google directory sync"
+      : "Synced Google Workspace directory",
+  "directory.sync.failed": (e) => {
+    const state = str(e.detail?.state);
+    if (state === "customer_mismatch")
+      return "Stopped Google directory sync: connected to a different Workspace";
+    if (state === "auth_failed")
+      return "Failed Google directory sync: connection revoked or expired";
+    if (state === "scope_missing")
+      return "Failed Google directory sync: required permission removed";
+    return "Failed Google directory sync";
+  },
+  "directory.stale": () => "Marked Google directory sync as stale",
+  "directory.sweep.held": (e) => {
+    const grp = groupName(e);
+    if (e.detail?.why === "unreadable")
+      return `Held removals for the Google group ${grp}: group could not be read`;
+    const n = num(e.detail?.wouldRemove);
+    return n !== null
+      ? `Held a sweep for the Google group ${grp} (would remove ${n})`
+      : `Held a sweep for the Google group ${grp}`;
+  },
+  "directory.sweep.confirmed": (e) =>
+    `Confirmed the held sweep for the Google group ${groupName(e)}`,
+  "directory.sweep.snoozed": (e) =>
+    e.detail?.renewed === true
+      ? `Renewed the snooze on the held sweep for the Google group ${groupName(e)}`
+      : `Snoozed the held sweep for the Google group ${groupName(e)}`,
+  "directory.sweep.unsnoozed": (e) => {
+    const grp = groupName(e);
+    const why = str(e.detail?.why);
+    if (why === "owner_cancel")
+      return `Cancelled the snooze on the held sweep for the Google group ${grp}`;
+    if (why === "expired")
+      return `Ended the snooze on the held sweep for the Google group ${grp} after 30 days`;
+    if (why === "group_changed")
+      return `Ended the snooze for the Google group ${grp}: membership changed`;
+    return `Ended the snooze on the held sweep for the Google group ${grp}`;
+  },
+  "directory.break_glass": () =>
+    "Used owner break-glass access during a directory outage",
+  "settings.space_manager_mappings": (e) =>
+    bool(e.detail?.spaceManagerMappings) === false
+      ? "Stopped space managers from mapping Google groups"
+      : "Allowed space managers to map Google groups",
+
+  // Security
+  "token.create": (e) => {
+    const label = str(e.detail?.label) ?? str(e.display?.targetName);
+    return label
+      ? `Created the personal access token ${label}`
+      : "Created a personal access token";
+  },
+  "token.revoke": (e) => {
+    const label = str(e.detail?.label) ?? str(e.display?.targetName);
+    return label
+      ? `Revoked the personal access token ${label}`
+      : "Revoked a personal access token";
+  },
+  "passkey.add": () => "Added a passkey",
+  "passkey.remove": (e) =>
+    e.detail?.pending === true
+      ? "Scheduled removal of a passkey (24-hour wait)"
+      : "Removed a passkey",
+  "passkey.remove_cancel": () => "Cancelled a scheduled passkey removal",
+  "passkey.settings": () => "Updated passkey approval settings",
+  "audit.export": (e) => {
+    const rows = num(e.detail?.rows);
+    return rows !== null
+      ? `Exported the audit log (${rows} ${rows === 1 ? "row" : "rows"})`
+      : "Exported the audit log";
+  },
+  "settings.change": (e) => {
+    if (e.detail?.optoutRemoved === true)
+      return "Removed an email opt-out for outside shares";
+    if (e.detail?.loginDomains !== undefined)
+      return "Updated company login settings";
+    if (e.detail?.notificationPrefs !== undefined)
+      return "Updated notification preferences";
+    const changes = e.detail?.changes as
+      | Record<string, { from?: unknown; to?: unknown }>
+      | undefined;
+    if (changes && typeof changes === "object") {
+      const keys = Object.keys(changes);
+      if (keys.length === 1) {
+        const k = keys[0];
+        if (k === "outsideSharing") {
+          return changes.outsideSharing?.to === false
+            ? "Turned off sharing with people outside"
+            : "Turned on sharing with people outside";
+        }
+        if (k === "name" && str(changes.name?.to)) {
+          return `Renamed the instance to ${str(changes.name?.to)}`;
+        }
+        if (k === "defaultVisibility" && str(changes.defaultVisibility?.to)) {
+          return `Changed default page visibility to ${str(changes.defaultVisibility?.to)}`;
+        }
+      }
+    }
+    return "Changed instance settings";
+  },
+  "features.change": () => "Changed enabled instance features",
+
+  // Plan
+  "plan.change": (e) => {
+    const from = tierLabel(str(e.detail?.from));
+    const to = tierLabel(str(e.detail?.to));
+    if (str(e.detail?.to) === "trial") return "Started the Team trial";
+    if (from && to) return `Changed plan from ${from} to ${to}`;
+    if (to) return `Changed plan to ${to}`;
+    return "Changed the billing plan";
+  },
+  "plan.payment_failed": (e) => {
+    const t = tierLabel(str(e.detail?.tier));
+    return t
+      ? `Recorded a failed payment on the ${t} plan`
+      : "Recorded a failed plan payment";
+  },
+  "plan.cancel": (e) => {
+    const t = tierLabel(str(e.detail?.tier));
+    return t
+      ? `Scheduled cancellation of the ${t} plan`
+      : "Scheduled plan cancellation";
+  },
+  "plan.lapse": (e) => {
+    const t = tierLabel(str(e.detail?.tier));
+    return t ? `Lapsed the ${t} plan` : "Lapsed the billing plan";
+  },
+};
+
+/** One plain sentence for an audit event, identical on screen and in CSV. */
+export function formatAuditSentence(e: AuditEvent): string {
+  return AUDIT_SENTENCE_FORMATTERS[e.action](e);
+}
+
+// ---------------------------------------------------------------- UTC & CSV
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** Exact UTC timestamp as shown in row details and CSV: "2026-11-13 13:40:12 UTC". */
+export function formatAuditUtc(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} UTC`;
+}
+
+/** Verbatim CSV column headers (#2458). */
+export const AUDIT_CSV_COLUMNS = [
+  "when",
+  "who",
+  "through",
+  "activity",
+  "sentence",
+  "page or person",
+  "event id",
+] as const;
+
+const FORMULA_LEAD = /^[=+\-@\t\r]/;
+
+/** RFC 4180 CSV cell with spreadsheet formula injection neutralization. */
+export function csvCell(raw: string): string {
+  const safe = FORMULA_LEAD.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+export function formatAuditCsvHeader(): string {
+  return `${AUDIT_CSV_COLUMNS.map(csvCell).join(",")}\n`;
+}
+
+export function formatAuditCsvRow(e: AuditEvent): string {
+  const activity = AUDIT_CATEGORY_LABELS[AUDIT_ACTION_CATEGORY[e.action]];
+  const cols = [
+    formatAuditUtc(e.at),
+    formatAuditActor(e),
+    formatAuditHow(e),
+    activity,
+    formatAuditSentence(e),
+    formatAuditTarget(e),
+    e.id,
+  ];
+  return `${cols.map(csvCell).join(",")}\n`;
+}

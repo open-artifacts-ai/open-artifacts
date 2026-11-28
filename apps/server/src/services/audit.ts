@@ -1,15 +1,28 @@
 import {
+  AUDIT_CSV_MAX_ROWS,
   AUDIT_RETENTION_MS,
   type AuditAction,
   AuditActionSchema,
+  type AuditCategory,
+  AuditCategorySchema,
   type AuditCred,
   AuditCredKindSchema,
   type AuditEvent,
+  type AuditEventDisplay,
+  type AuditExportFormat,
+  type AuditPage,
   type AuditReason,
   AuditReasonSchema,
+  type AuditTargetKind,
+  AuditTargetKindSchema,
+  type AuditVia,
+  AuditViaSchema,
+  auditActionsForCategory,
+  formatAuditCsvHeader,
+  formatAuditCsvRow,
   isId,
+  isReleasedAddress,
   newId,
-  type Page,
   stripNameControls,
 } from "@oa/shared";
 import { sql } from "drizzle-orm";
@@ -21,6 +34,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo } from "../log.js";
+import { oauthEnv } from "../mcp/oauth-store.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 
 // The audit log (P3 T8). audit() is a statement, never a write: callers put it
@@ -311,6 +325,9 @@ type Row = {
   actorKind: string;
   actorId: string | null;
   actorEmail: string | null;
+  actorName: string | null;
+  actorStatus: string | null;
+  actorErasedAt: number | null;
   credKind: string | null;
   credId: string | null;
   action: string;
@@ -344,25 +361,244 @@ const TARGETS = new Set([
  * (actor_kind 'test_hook') are not AuditEvents and stay out.
  */
 const KINDS = "e.actor_kind in ('user', 'sync', 'system')";
-/** Keyset bound: rows after (`<`) or from (`<=`) the key (?2, ?3). */
-const bound = (op: "<" | "<=" | null) =>
-  (op ? ` and (e.at < ?2 or (e.at = ?2 and e.id ${op} ?3))` : "") +
-  // The plan's window (?5): rows older than it are never reachable.
-  " and e.at >= ?5";
-const PAGE_SQL = (
-  op: "<" | "<=" | null,
-) => `select e.id, e.at, e.actor_kind as actorKind,
+
+/** Validated server-side audit log filters (#2458). */
+export type AuditFilterQuery = {
+  actor?: { kind: "sync" } | { kind: "system" } | { kind: "user"; id: string };
+  category?: AuditCategory;
+  action?: AuditAction;
+  via?: AuditVia;
+  fromMs?: number;
+  toMs?: number;
+  target?: { kind: AuditTargetKind; id: string };
+};
+
+const badFilter = (path: string) =>
+  new ApiError("bad_request", `Invalid ${path}`, { path, reason: "invalid" });
+
+const singleParam = (
+  q: Record<string, string[]>,
+  key: string,
+): string | undefined => {
+  const vals = q[key];
+  if (!vals || vals.length === 0) return undefined;
+  if (vals.length > 1) throw badFilter(key);
+  const v = vals[0]?.trim();
+  return v ? v : undefined;
+};
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}(?:T.+)?$/;
+
+function parseBoundMs(raw: string, path: "from" | "to"): number {
+  if (!ISO_PREFIX.test(raw)) throw badFilter(path);
+  const normalized = DATE_ONLY.test(raw)
+    ? `${raw}${path === "from" ? "T00:00:00.000Z" : "T23:59:59.999Z"}`
+    : raw;
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) throw badFilter(path);
+  return ms;
+}
+
+/** Parse and validate query parameters for GET R.audit and R.auditExport (#2458). */
+export function parseAuditQuery(q: Record<string, string[]>): AuditFilterQuery {
+  const out: AuditFilterQuery = {};
+
+  const actor = singleParam(q, "actor");
+  if (actor !== undefined) {
+    if (actor === "sync") out.actor = { kind: "sync" };
+    else if (actor === "system") out.actor = { kind: "system" };
+    else if (isId(actor)) out.actor = { kind: "user", id: actor };
+    else throw badFilter("actor");
+  }
+
+  const category = singleParam(q, "category");
+  if (category !== undefined) {
+    const parsed = AuditCategorySchema.safeParse(category);
+    if (!parsed.success) throw badFilter("category");
+    out.category = parsed.data;
+  }
+
+  const action = singleParam(q, "action");
+  if (action !== undefined) {
+    const parsed = AuditActionSchema.safeParse(action);
+    if (!parsed.success) throw badFilter("action");
+    out.action = parsed.data;
+  }
+
+  const via = singleParam(q, "via");
+  if (via !== undefined) {
+    const parsed = AuditViaSchema.safeParse(via);
+    if (!parsed.success) throw badFilter("via");
+    out.via = parsed.data;
+  }
+
+  const from = singleParam(q, "from");
+  if (from !== undefined) out.fromMs = parseBoundMs(from, "from");
+
+  const to = singleParam(q, "to");
+  if (to !== undefined) out.toMs = parseBoundMs(to, "to");
+
+  if (
+    out.fromMs !== undefined &&
+    out.toMs !== undefined &&
+    out.fromMs > out.toMs
+  )
+    throw badFilter("from");
+
+  const target = singleParam(q, "target");
+  if (target !== undefined) {
+    const idx = target.indexOf(":");
+    if (idx <= 0) throw badFilter("target");
+    const kindRaw = target.slice(0, idx);
+    const idRaw = target.slice(idx + 1);
+    const kind = AuditTargetKindSchema.safeParse(kindRaw);
+    if (!kind.success || !isId(idRaw)) throw badFilter("target");
+    out.target = { kind: kind.data, id: idRaw };
+  }
+
+  return out;
+}
+
+/**
+ * Builds the parameterized SQL WHERE fragment and bound args for the active
+ * filters plus the server-enforced plan window (`since`), applied last as a
+ * floor so a client `?from=` can never reach past its plan window.
+ */
+function buildFilterWhere(
+  query: AuditFilterQuery,
+  since: number,
+  extra?: { cursor?: { k: Cursor; op: "<" | "<=" } | null; excludeId?: string },
+): { sql: string; args: unknown[] } {
+  const parts: string[] = [KINDS];
+  const args: unknown[] = [];
+
+  if (extra?.cursor) {
+    parts.push(`(e.at < ? or (e.at = ? and e.id ${extra.cursor.op} ?))`);
+    args.push(extra.cursor.k.a, extra.cursor.k.a, extra.cursor.k.i);
+  }
+
+  if (extra?.excludeId) {
+    parts.push("e.id <> ?");
+    args.push(extra.excludeId);
+  }
+
+  // Server window is always enforced last as the lower-bound floor.
+  const minAt = Math.max(query.fromMs ?? 0, since);
+  parts.push("e.at >= ?");
+  args.push(minAt);
+
+  if (query.toMs !== undefined) {
+    parts.push("e.at <= ?");
+    args.push(query.toMs);
+  }
+
+  if (query.actor) {
+    if (query.actor.kind === "sync" || query.actor.kind === "system") {
+      parts.push("e.actor_kind = ?");
+      args.push(query.actor.kind);
+    } else {
+      parts.push("e.actor_kind = 'user' and e.actor_id = ?");
+      args.push(query.actor.id);
+    }
+  }
+
+  if (query.category) {
+    const actions = auditActionsForCategory(query.category);
+    parts.push(`e.action in (${actions.map(() => "?").join(", ")})`);
+    args.push(...actions);
+  }
+
+  if (query.action) {
+    parts.push("e.action = ?");
+    args.push(query.action);
+  }
+
+  if (query.via === "hand") {
+    parts.push(
+      "(e.actor_cred_kind = 'session' or (e.actor_kind = 'user' and e.actor_cred_kind is null and e.action in ('auth.signin', 'invite.accept', 'machine.approve')))",
+    );
+  } else if (query.via === "agent") {
+    parts.push("e.actor_cred_kind = 'oauth_grant'");
+  } else if (query.via === "token") {
+    parts.push("e.actor_cred_kind = 'pat'");
+  }
+
+  if (query.target) {
+    if (query.target.kind === "artifact") {
+      parts.push(
+        "((e.target_type = 'artifact' and e.target_id = ?) or json_extract(e.detail, '$.artifactId') = ?)",
+      );
+      args.push(query.target.id, query.target.id);
+    } else if (query.target.kind === "space") {
+      parts.push(
+        "((e.target_type = 'space' and e.target_id = ?) or e.space_id = ? or json_extract(e.detail, '$.from') = ?)",
+      );
+      args.push(query.target.id, query.target.id, query.target.id);
+    } else {
+      parts.push(
+        "((e.target_type in ('user', 'invite') and e.target_id = ?) or json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)",
+      );
+      args.push(query.target.id, query.target.id, query.target.id);
+    }
+  }
+
+  return { sql: parts.join(" and "), args };
+}
+
+const PAGE_SELECT = `select e.id, e.at, e.actor_kind as actorKind,
     e.actor_id as actorId, u.email as actorEmail,
+    coalesce(nullif(trim(u.display_name), ''), nullif(trim(u.name), '')) as actorName,
+    u.status as actorStatus, u.erased_at as actorErasedAt,
     e.actor_cred_kind as credKind, e.actor_cred_id as credId, e.action,
     e.target_type as targetType, e.target_id as targetId,
     e.space_id as spaceId, e.detail
-  from audit_events e left join users u on u.id = e.actor_id
-  where ${KINDS}${bound(op)}
-  order by e.at desc, e.id desc limit ?1`;
-/** Keys only, at an offset: the export's range ends (?1 limit, ?4 offset). */
-const KEYS_SQL = (op: "<" | null) => `select e.at as a, e.id as i
-  from audit_events e where ${KINDS}${bound(op)}
-  order by e.at desc, e.id desc limit ?1 offset ?4`;
+  from audit_events e left join users u on u.id = e.actor_id`;
+
+function pageStmt(
+  env: Env,
+  query: AuditFilterQuery,
+  since: number,
+  limit: number,
+  cursor: { k: Cursor; op: "<" | "<=" } | null,
+  excludeId?: string,
+): D1PreparedStatement {
+  const w = buildFilterWhere(query, since, { cursor, excludeId });
+  return stmt(
+    env.DB,
+    `${PAGE_SELECT} where ${w.sql} order by e.at desc, e.id desc limit ?`,
+  ).bind(...w.args, limit);
+}
+
+function keysStmt(
+  env: Env,
+  query: AuditFilterQuery,
+  since: number,
+  limit: number,
+  offset: number,
+  after: Cursor | null,
+): D1PreparedStatement {
+  const w = buildFilterWhere(query, since, {
+    cursor: after ? { k: after, op: "<" } : null,
+  });
+  return stmt(
+    env.DB,
+    `select e.at as a, e.id as i from audit_events e where ${w.sql} order by e.at desc, e.id desc limit ? offset ?`,
+  ).bind(...w.args, limit, offset);
+}
+
+function countStmt(
+  env: Env,
+  query: AuditFilterQuery,
+  since: number,
+  limit: number,
+): D1PreparedStatement {
+  const w = buildFilterWhere(query, since);
+  return stmt(
+    env.DB,
+    `select count(*) as n from (select 1 from audit_events e where ${w.sql} limit ?)`,
+  ).bind(...w.args, limit);
+}
 
 function parseDetail(s: string): {
   reason: AuditReason | null;
@@ -388,6 +624,425 @@ function parseDetail(s: string): {
 function credOfRow(r: Row): AuditCred | null {
   const k = AuditCredKindSchema.safeParse(r.credKind);
   return k.success ? { kind: k.data, id: r.credId } : null;
+}
+
+type UserLookup = {
+  name: string | null;
+  email: string | null;
+  removed: boolean;
+  erased: boolean;
+};
+
+type EnrichCache = {
+  users: Map<string, UserLookup | null>;
+  artifacts: Map<string, string | null>;
+  spaces: Map<string, string | null>;
+  groups: Map<string, string | null>;
+  tokens: Map<string, string | null>;
+  grantLabels: Map<string, string | null>;
+  grantClients: Map<string, string | null>;
+};
+
+const makeEnrichCache = (): EnrichCache => ({
+  users: new Map(),
+  artifacts: new Map(),
+  spaces: new Map(),
+  groups: new Map(),
+  tokens: new Map(),
+  grantLabels: new Map(),
+  grantClients: new Map(),
+});
+
+const IN_CHUNK = 80;
+const chunked = <T>(arr: T[]): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += IN_CHUNK)
+    out.push(arr.slice(i, i + IN_CHUNK));
+  return out;
+};
+const placeholders = (n: number) => Array(n).fill("?").join(", ");
+const detailStr = (
+  d: Record<string, unknown> | null,
+  k: string,
+): string | null => {
+  const v = d?.[k];
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+};
+
+/**
+ * Resolves display names for targets, credentials, spaces, and secondary IDs
+ * referenced in a page/chunk of audit rows using PK IN-list lookups (and a
+ * per-request cache for OAuth grant client names).
+ */
+async function enrichEvents(
+  env: Env,
+  rawRows: Row[],
+  cache: EnrichCache = makeEnrichCache(),
+): Promise<AuditEvent[]> {
+  const parsed: { row: Row; event: AuditEvent }[] = [];
+  for (const r of rawRows) {
+    const e = toEvent(r);
+    if (e) parsed.push({ row: r, event: e });
+  }
+  if (parsed.length === 0) return [];
+
+  const userIds = new Set<string>();
+  const artifactIds = new Set<string>();
+  const spaceIds = new Set<string>();
+  const groupIds = new Set<string>();
+  const tokenIds = new Set<string>();
+  const grantIds = new Set<string>();
+  const grantPairs = new Map<string, { userId: string; grantId: string }>();
+
+  for (const { event: e } of parsed) {
+    const d = e.detail;
+    if (
+      (e.target.type === "user" || e.target.type === "invite") &&
+      !cache.users.has(e.target.id)
+    )
+      userIds.add(e.target.id);
+    if (e.target.type === "artifact" && !cache.artifacts.has(e.target.id))
+      artifactIds.add(e.target.id);
+    if (e.target.type === "space" && !cache.spaces.has(e.target.id))
+      spaceIds.add(e.target.id);
+    if (
+      (e.target.type === "group" || e.target.type === "mapping") &&
+      !cache.groups.has(e.target.id)
+    )
+      groupIds.add(e.target.id);
+    if (e.target.type === "token" && !cache.tokens.has(e.target.id))
+      tokenIds.add(e.target.id);
+    if (e.target.type === "agent_grant" && !cache.grantLabels.has(e.target.id))
+      grantIds.add(e.target.id);
+
+    if (e.spaceId && !cache.spaces.has(e.spaceId)) spaceIds.add(e.spaceId);
+
+    const cred = e.actor.cred;
+    if (cred?.kind === "pat" && cred.id && !cache.tokens.has(cred.id))
+      tokenIds.add(cred.id);
+    if (cred?.kind === "oauth_grant" && cred.id) {
+      if (!cache.grantLabels.has(cred.id)) grantIds.add(cred.id);
+      if (e.actor.id) {
+        const key = `${e.actor.id}:${cred.id}`;
+        if (!cache.grantClients.has(key))
+          grantPairs.set(key, { userId: e.actor.id, grantId: cred.id });
+      }
+    }
+
+    const dArt = detailStr(d, "artifactId");
+    if (dArt && !cache.artifacts.has(dArt)) artifactIds.add(dArt);
+    const dSpace = detailStr(d, "spaceId");
+    if (dSpace && !cache.spaces.has(dSpace)) spaceIds.add(dSpace);
+    const dGroup = detailStr(d, "groupId");
+    if (dGroup && !cache.groups.has(dGroup)) groupIds.add(dGroup);
+
+    if (e.action === "artifact.move") {
+      const to = detailStr(d, "to");
+      if (to && !cache.spaces.has(to)) spaceIds.add(to);
+    } else if (e.action === "artifact.transfer") {
+      if (typeof d?.to === "string" && !cache.users.has(d.to))
+        userIds.add(d.to);
+      else if (d?.to && typeof d.to === "object") {
+        const toObj = d.to as { kind?: unknown; id?: unknown };
+        if (typeof toObj.id === "string") {
+          if (toObj.kind === "space" && !cache.spaces.has(toObj.id))
+            spaceIds.add(toObj.id);
+          else if (toObj.kind === "user" && !cache.users.has(toObj.id))
+            userIds.add(toObj.id);
+        }
+      }
+    }
+  }
+
+  type BatchTag =
+    | { kind: "users"; ids: string[] }
+    | { kind: "artifacts"; ids: string[] }
+    | { kind: "spaces"; ids: string[] }
+    | { kind: "tokens"; ids: string[] }
+    | { kind: "grants"; ids: string[] }
+    | { kind: "groups"; ids: string[] }
+    | { kind: "groupMappings"; ids: string[] }
+    | { kind: "orgMappings"; ids: string[] }
+    | { kind: "restrictedGroups"; ids: string[] };
+
+  const stmts: D1PreparedStatement[] = [];
+  const tags: BatchTag[] = [];
+
+  for (const ids of chunked([...userIds])) {
+    stmts.push(
+      stmt(
+        env.DB,
+        `select id, email, coalesce(nullif(trim(display_name), ''), nullif(trim(name), '')) as name, status, erased_at as erasedAt from users where id in (${placeholders(ids.length)})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "users", ids });
+  }
+  for (const ids of chunked([...artifactIds])) {
+    stmts.push(
+      stmt(
+        env.DB,
+        `select id, title from artifacts where id in (${placeholders(ids.length)})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "artifacts", ids });
+  }
+  for (const ids of chunked([...spaceIds])) {
+    stmts.push(
+      stmt(
+        env.DB,
+        `select id, name from spaces where id in (${placeholders(ids.length)})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "spaces", ids });
+  }
+  for (const ids of chunked([...tokenIds])) {
+    stmts.push(
+      stmt(
+        env.DB,
+        `select id, label from tokens where id in (${placeholders(ids.length)})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "tokens", ids });
+  }
+  for (const ids of chunked([...grantIds])) {
+    stmts.push(
+      stmt(
+        env.DB,
+        `select grant_id as id, label from agent_grants where grant_id in (${placeholders(ids.length)})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "grants", ids });
+  }
+  for (const ids of chunked([...groupIds])) {
+    const ph = placeholders(ids.length);
+    stmts.push(
+      stmt(
+        env.DB,
+        `select group_id as id, email from directory_groups where group_id in (${ph})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "groups", ids });
+    stmts.push(
+      stmt(
+        env.DB,
+        `select group_id as id, group_email as email from group_mappings where group_id in (${ph})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "groupMappings", ids });
+    stmts.push(
+      stmt(
+        env.DB,
+        `select group_id as id, group_email as email from org_group_mappings where group_id in (${ph})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "orgMappings", ids });
+    stmts.push(
+      stmt(
+        env.DB,
+        `select group_id as id, group_email as email from restricted_groups where group_id in (${ph})`,
+      ).bind(...ids),
+    );
+    tags.push({ kind: "restrictedGroups", ids });
+  }
+
+  if (stmts.length > 0) {
+    const res = await env.DB.batch(stmts);
+    for (let i = 0; i < tags.length; i++) {
+      const tag = tags[i];
+      if (!tag) continue;
+      const rows = (res[i]?.results ?? []) as Record<string, unknown>[];
+      if (tag.kind === "users") {
+        for (const id of tag.ids) cache.users.set(id, null);
+        for (const r of rows) {
+          const id = String(r.id);
+          const email = typeof r.email === "string" ? r.email : null;
+          const erased =
+            r.erasedAt != null || (email !== null && isReleasedAddress(email));
+          const rawName = typeof r.name === "string" ? r.name : null;
+          const name =
+            erased || (rawName && isReleasedAddress(rawName))
+              ? null
+              : (rawName ?? (email ? (email.split("@")[0] ?? email) : null));
+          cache.users.set(id, {
+            name,
+            email: erased ? null : email,
+            removed: r.status === "removed" && !erased,
+            erased,
+          });
+        }
+      } else if (tag.kind === "artifacts") {
+        for (const id of tag.ids) cache.artifacts.set(id, null);
+        for (const r of rows)
+          cache.artifacts.set(String(r.id), String(r.title));
+      } else if (tag.kind === "spaces") {
+        for (const id of tag.ids) cache.spaces.set(id, null);
+        for (const r of rows) cache.spaces.set(String(r.id), String(r.name));
+      } else if (tag.kind === "tokens") {
+        for (const id of tag.ids) cache.tokens.set(id, null);
+        for (const r of rows) cache.tokens.set(String(r.id), String(r.label));
+      } else if (tag.kind === "grants") {
+        for (const id of tag.ids) cache.grantLabels.set(id, null);
+        for (const r of rows)
+          cache.grantLabels.set(
+            String(r.id),
+            typeof r.label === "string" ? r.label : null,
+          );
+      } else {
+        if (tag.kind === "groups") {
+          for (const id of tag.ids) {
+            if (!cache.groups.has(id)) cache.groups.set(id, null);
+          }
+        }
+        for (const r of rows) {
+          const id = String(r.id);
+          const email = typeof r.email === "string" ? r.email : null;
+          if (email && !cache.groups.get(id)) cache.groups.set(id, email);
+        }
+      }
+    }
+  }
+
+  // Best-effort OAuth grant clientName lookup (cached per request/export).
+  if (grantPairs.size > 0) {
+    try {
+      const kv = oauthEnv(env).OAUTH_KV;
+      await Promise.all(
+        [...grantPairs.entries()].map(async ([key, { userId, grantId }]) => {
+          try {
+            const g = await kv.get<{
+              metadata?: { clientName?: unknown };
+            }>(`grant:${userId}:${grantId}`, "json");
+            const cn = g?.metadata?.clientName;
+            cache.grantClients.set(
+              key,
+              typeof cn === "string" && cn.trim()
+                ? stripNameControls(cn.trim())
+                : null,
+            );
+          } catch {
+            cache.grantClients.set(key, null);
+          }
+        }),
+      );
+    } catch {
+      for (const key of grantPairs.keys()) cache.grantClients.set(key, null);
+    }
+  }
+
+  return parsed.map(({ row: r, event: e }) => {
+    const display: AuditEventDisplay = {};
+    if (e.actor.kind === "user") {
+      const actorErased =
+        r.actorErasedAt !== null ||
+        (r.actorEmail !== null && isReleasedAddress(r.actorEmail));
+      const rawActorName =
+        r.actorName && !isReleasedAddress(r.actorName) ? r.actorName : null;
+      display.actorName = actorErased ? null : rawActorName;
+      if (r.actorStatus === "removed" && !actorErased)
+        display.actorRemoved = true;
+      if (actorErased) display.actorErased = true;
+    }
+
+    const cred = e.actor.cred;
+    if (cred?.kind === "pat" && cred.id) {
+      const lbl = cache.tokens.get(cred.id);
+      if (lbl) display.credLabel = lbl;
+    } else if (cred?.kind === "oauth_grant" && cred.id) {
+      const lbl = cache.grantLabels.get(cred.id);
+      if (lbl) display.credLabel = lbl;
+      if (e.actor.id) {
+        const cn = cache.grantClients.get(`${e.actor.id}:${cred.id}`);
+        if (cn) display.credClient = cn;
+      }
+    }
+
+    if (e.target.type === "artifact") {
+      const t = cache.artifacts.get(e.target.id);
+      if (t) display.targetName = t;
+    } else if (e.target.type === "space") {
+      const s = cache.spaces.get(e.target.id);
+      if (s) display.targetName = s;
+    } else if (e.target.type === "user" || e.target.type === "invite") {
+      const u = cache.users.get(e.target.id);
+      if (u) {
+        display.targetName = u.name;
+        if (u.removed) display.targetRemoved = true;
+        if (u.erased) display.targetErased = true;
+      }
+    } else if (e.target.type === "group" || e.target.type === "mapping") {
+      const g = cache.groups.get(e.target.id);
+      if (g) display.targetName = g;
+    } else if (e.target.type === "token") {
+      const t = cache.tokens.get(e.target.id);
+      if (t) display.targetName = t;
+    } else if (e.target.type === "agent_grant") {
+      const g = cache.grantLabels.get(e.target.id);
+      if (g) display.targetName = g;
+    }
+
+    if (e.spaceId) {
+      const sn = cache.spaces.get(e.spaceId);
+      if (sn) display.spaceName = sn;
+    }
+
+    const refs: Record<string, string> = {};
+    const d = e.detail;
+    const dArt = detailStr(d, "artifactId");
+    if (dArt) {
+      const title = cache.artifacts.get(dArt);
+      if (title) refs.artifact = title;
+    }
+    const dSpace = detailStr(d, "spaceId");
+    if (dSpace) {
+      const sn = cache.spaces.get(dSpace);
+      if (sn) refs.space = sn;
+    }
+    const dGroup = detailStr(d, "groupId");
+    if (dGroup) {
+      const gn = cache.groups.get(dGroup);
+      if (gn) refs.group = gn;
+    }
+    if (e.action === "artifact.move") {
+      const to = detailStr(d, "to");
+      if (to) {
+        const sn = cache.spaces.get(to);
+        if (sn) refs.to = sn;
+      }
+    } else if (e.action === "artifact.transfer") {
+      if (typeof d?.to === "string") {
+        const u = cache.users.get(d.to);
+        if (u)
+          refs.to = u.erased
+            ? "an erased person"
+            : u.name
+              ? u.removed
+                ? `${u.name} (removed)`
+                : u.name
+              : "another owner";
+      } else if (d?.to && typeof d.to === "object") {
+        const toObj = d.to as { kind?: unknown; id?: unknown };
+        if (typeof toObj.id === "string") {
+          if (toObj.kind === "space") {
+            const sn = cache.spaces.get(toObj.id);
+            if (sn) refs.to = sn;
+          } else if (toObj.kind === "user") {
+            const u = cache.users.get(toObj.id);
+            if (u)
+              refs.to = u.erased
+                ? "an erased person"
+                : u.name
+                  ? u.removed
+                    ? `${u.name} (removed)`
+                    : u.name
+                  : "another owner";
+          }
+        }
+      }
+    }
+    if (Object.keys(refs).length > 0) display.refs = refs;
+
+    return Object.keys(display).length > 0 ? { ...e, display } : e;
+  });
 }
 
 function toEvent(r: Row): AuditEvent | null {
@@ -425,8 +1080,16 @@ type Cursor = { a: number; i: string };
  */
 export type CursorScope = { kind: "list" | "export"; filters: string };
 
-/** Query params that narrow the audit listings. None yet; a filter added later joins this list. */
-export const AUDIT_FILTER_KEYS: readonly string[] = [];
+/** Query params that narrow the audit listings (#2458). */
+export const AUDIT_FILTER_KEYS: readonly string[] = [
+  "actor",
+  "category",
+  "action",
+  "via",
+  "from",
+  "to",
+  "target",
+];
 
 /**
  * The request's filters in a canonical order: only known filter names (others,
@@ -540,27 +1203,39 @@ export async function listAudit(
   limit: number,
   filters = auditFilters({}),
   since = 0,
-): Promise<Page<AuditEvent>> {
+  query: AuditFilterQuery = {},
+): Promise<AuditPage> {
   const scope: CursorScope = { kind: "list", filters };
   const after = cursor ? await decodeCursor(env, cursor, scope) : null;
-  const q = stmt(env.DB, PAGE_SQL(after ? "<" : null));
-  const { results } = await q
-    .bind(limit + 1, after?.a ?? null, after?.i ?? null, null, since)
-    .all<Row>();
+  const [pageRes, countRes] = await env.DB.batch([
+    pageStmt(
+      env,
+      query,
+      since,
+      limit + 1,
+      after ? { k: after, op: "<" } : null,
+    ),
+    countStmt(env, query, since, AUDIT_CSV_MAX_ROWS + 1),
+  ]);
+  const results = (pageRes?.results ?? []) as Row[];
+  const rawTotal = (countRes?.results[0] as { n?: number } | undefined)?.n ?? 0;
   const more = results.length > limit;
   const rows = more ? results.slice(0, limit) : results;
   const last = rows[rows.length - 1];
+  const items = await enrichEvents(env, rows);
   return {
-    items: rows.map(toEvent).filter((e): e is AuditEvent => e !== null),
+    items,
     nextCursor:
       more && last
         ? await encodeCursor(env, { a: last.at, i: last.id }, scope)
         : null,
+    total: Math.min(rawTotal, AUDIT_CSV_MAX_ROWS),
+    totalCapped: rawTotal > AUDIT_CSV_MAX_ROWS,
   };
 }
 
 const EXPORT_CHUNK = 500;
-/** Pages per export request; past it the response names the next cursor. */
+/** Pages per NDJSON export request; past it the response names the next cursor. */
 export const EXPORT_PAGES = 10;
 
 /** (at, id) order, newest first: true when `r` sorts before or at `k`. */
@@ -568,11 +1243,13 @@ const atOrBefore = (r: Cursor, k: Cursor) =>
   r.a > k.a || (r.a === k.a && r.i >= k.i);
 
 /**
- * Up to EXPORT_PAGES pages of events as NDJSON, newest first, from `cursor`
- * (exclusive). The range is fixed before streaming: one batch reads its
- * first key and the keys at N and N+1 (N = EXPORT_PAGES * EXPORT_CHUNK), so
- * the request reads at most N rows, one keyset page per pull, and
- * `nextCursor` (the N-th key, when an N+1-th exists) continues it.
+ * Exports matching audit events newest first.
+ * - `ndjson` (default): up to EXPORT_PAGES × EXPORT_CHUNK (5,000) rows per
+ *   request, with `nextCursor` continuing it; `audit.export` leads the batch.
+ * - `csv`: up to AUDIT_CSV_MAX_ROWS (10,000) rows in a single UTC CSV file
+ *   matching the screen word-for-word; refuses >10,000 rows with 400
+ *   `too_many_rows` without writing an `audit.export` row, and excludes its
+ *   own newly written `audit.export` row from the CSV body.
  */
 export async function exportAudit(
   env: Env,
@@ -581,31 +1258,115 @@ export async function exportAudit(
   since = 0,
   /** Who exports: recorded as audit.export before the first byte is read. */
   by?: AuditActor,
+  query: AuditFilterQuery = {},
+  format: AuditExportFormat = "ndjson",
 ): Promise<{ stream: ReadableStream<Uint8Array>; nextCursor: string | null }> {
   const scope: CursorScope = { kind: "export", filters };
   const after = cursor ? await decodeCursor(env, cursor, scope) : null;
+  const enc = new TextEncoder();
+
+  if (format === "csv") {
+    const batchRes = await env.DB.batch([
+      countStmt(env, query, since, AUDIT_CSV_MAX_ROWS + 1),
+      keysStmt(env, query, since, 1, 0, after),
+      keysStmt(env, query, since, 2, AUDIT_CSV_MAX_ROWS - 1, after),
+    ]);
+    const rawCount =
+      (batchRes[0]?.results[0] as { n?: number } | undefined)?.n ?? 0;
+    if (rawCount > AUDIT_CSV_MAX_ROWS) {
+      throw new ApiError(
+        "bad_request",
+        `More than ${AUDIT_CSV_MAX_ROWS.toLocaleString("en-US")} rows match. Pick a shorter date range to export CSV.`,
+        { reason: "too_many_rows", max: AUDIT_CSV_MAX_ROWS },
+      );
+    }
+    const exportRowId = newId();
+    if (by) {
+      await audit(env, "audit.export", { type: "audit", id: "log" }, by, {
+        id: exportRowId,
+        detail: {
+          continued: after !== null,
+          format: "csv",
+          filters: JSON.parse(filters),
+          rows: rawCount,
+        },
+      }).run();
+    }
+    const top = (batchRes[1]?.results[0] as Cursor | undefined) ?? undefined;
+    const end = (batchRes[2]?.results[0] as Cursor | undefined) ?? null;
+    const cache = makeEnrichCache();
+    let headerSent = false;
+    let from: { k: Cursor; op: "<" | "<=" } | null = top
+      ? { k: top, op: "<=" }
+      : null;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!headerSent) {
+          headerSent = true;
+          controller.enqueue(enc.encode(formatAuditCsvHeader()));
+          if (!from) {
+            controller.close();
+            return;
+          }
+        }
+        if (!from) {
+          controller.close();
+          return;
+        }
+        const { results } = await pageStmt(
+          env,
+          query,
+          since,
+          EXPORT_CHUNK,
+          from,
+          exportRowId,
+        ).all<Row>();
+        let reached = results.length < EXPORT_CHUNK;
+        const kept: Row[] = [];
+        for (const r of results) {
+          const k = { a: r.at, i: r.id };
+          if (end && !atOrBefore(k, end)) {
+            reached = true;
+            break;
+          }
+          kept.push(r);
+          if (end && k.a === end.a && k.i === end.i) reached = true;
+        }
+        const events = await enrichEvents(env, kept, cache);
+        let out = "";
+        for (const e of events) out += formatAuditCsvRow(e);
+        if (out) controller.enqueue(enc.encode(out));
+        const last = results[results.length - 1];
+        from =
+          reached || !last ? null : { k: { a: last.at, i: last.id }, op: "<" };
+        if (!from) controller.close();
+      },
+    });
+    return { stream, nextCursor: null };
+  }
+
+  // Default NDJSON export (preserves pagination and existing contract).
   const n = EXPORT_CHUNK * EXPORT_PAGES;
-  const keys = (limit: number, offset: number) => {
-    const q = stmt(env.DB, KEYS_SQL(after ? "<" : null));
-    return q.bind(limit, after?.a ?? null, after?.i ?? null, offset, since);
-  };
-  // audit.export: who, how many rows (counted in the insert itself, before
-  // this row exists), the filters (known filter names only; none carry
-  // anything but ids and dates). It leads the batch, so the export reads the
-  // log with its own record already the newest row. Reading is not recorded.
+  const filterW = buildFilterWhere(query, since, {
+    cursor: after ? { k: after, op: "<" } : null,
+  });
   const recorded = by
     ? [
         audit(env, "audit.export", { type: "audit", id: "log" }, by, {
           detail: { continued: after !== null, filters: JSON.parse(filters) },
           detailSql: {
-            sql: `json_object('rows', (select count(*) from (select 1 from audit_events e where ${KINDS}${after ? " and (e.at < ? or (e.at = ? and e.id < ?))" : ""} and e.at >= ? limit ?)))`,
-            args: after ? [after.a, after.a, after.i, since, n] : [since, n],
+            sql: `json_object('rows', (select count(*) from (select 1 from audit_events e where ${filterW.sql} limit ?)))`,
+            args: [...filterW.args, n],
           },
         }),
       ]
     : [];
   const [first, edge] = (
-    await env.DB.batch<Cursor>([...recorded, keys(1, 0), keys(2, n - 1)])
+    await env.DB.batch<Cursor>([
+      ...recorded,
+      keysStmt(env, query, since, 1, 0, after),
+      keysStmt(env, query, since, 2, n - 1, after),
+    ])
   ).slice(recorded.length);
   const top = first?.results[0];
   const end = edge?.results[0] ?? null;
@@ -613,8 +1374,6 @@ export async function exportAudit(
     end && (edge?.results.length ?? 0) > 1
       ? await encodeCursor(env, end, scope)
       : null;
-  const enc = new TextEncoder();
-  // The first page starts at `top` (inclusive), later pages after the last row.
   let from: { k: Cursor; op: "<" | "<=" } | null = top
     ? { k: top, op: "<=" }
     : null;
@@ -624,9 +1383,13 @@ export async function exportAudit(
         controller.close();
         return;
       }
-      const { results } = await stmt(env.DB, PAGE_SQL(from.op))
-        .bind(EXPORT_CHUNK, from.k.a, from.k.i, null, since)
-        .all<Row>();
+      const { results } = await pageStmt(
+        env,
+        query,
+        since,
+        EXPORT_CHUNK,
+        from,
+      ).all<Row>();
       let out = "";
       let reached = results.length < EXPORT_CHUNK;
       for (const r of results) {
