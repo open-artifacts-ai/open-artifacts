@@ -557,6 +557,7 @@ export function searchQuery(
     .where(
       and(
         sql`${artifactSearch} match ${m}`,
+        eq(artifacts.archived, 0),
         listFilterSql(caller, "all", false, spaceId),
         agentVia === undefined ? undefined : agentViaSql(caller, agentVia),
       ),

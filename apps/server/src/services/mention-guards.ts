@@ -1,7 +1,7 @@
 import { inDomains } from "@oa/auth-core";
 import { callerOf, capOfCaller } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
-import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
+import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
 import { type Cap, refundAll, takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { getUser } from "./users.js";
@@ -37,8 +37,9 @@ export async function isGuestMember(
 
 /**
  * Outside for agent wake-ups: a guest always, whatever AUTH_DOMAINS says; or
- * a signed-in person (not the owner) whose address is outside the instance's
- * domains. With no domains configured only guests are outside.
+ * a signed-in non-admin member (not owner or admin, #3376) whose address is
+ * outside the instance's domains. With no domains configured only guests are
+ * outside.
  */
 export async function isOutsideMember(
   env: Env,
@@ -48,7 +49,8 @@ export async function isOutsideMember(
   if (!user) return false;
   if (guestLike(user)) return true;
   const domains = authConfig(env).domains;
-  if (domains.length === 0 || isInstanceOwner(user)) return false;
+  if (domains.length === 0 || isInstanceOwner(user) || isOrgAdmin(user.role))
+    return false;
   return !inDomains(domains, user.email.slice(user.email.lastIndexOf("@") + 1));
 }
 

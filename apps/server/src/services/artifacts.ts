@@ -881,6 +881,7 @@ export function toSummary(
     currentVersion: a.currentVersion,
     createdAt: iso(a.createdAt),
     updatedAt: iso(a.updatedAt),
+    ...(a.archived && { archived: true }),
     deletedAt: a.deletedAt == null ? null : iso(a.deletedAt),
     lastAgent:
       a.lastAgentName == null
@@ -1304,6 +1305,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
+    eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
   ];
   // #1100: a doc is stored as markdown with doc = 1.
@@ -1988,7 +1990,7 @@ export async function patch(
     env,
     who,
     id,
-    lock ? "visibility" : "publish",
+    lock ? "visibility" : p.archived !== undefined ? "delete" : "publish",
   );
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
@@ -2012,6 +2014,7 @@ export async function patch(
     sets.push(col);
     vals.push(v);
   };
+  if (p.archived !== undefined) set("archived = ?", p.archived ? 1 : 0);
   if (p.title !== undefined) set("title = ?", p.title);
   if (p.description !== undefined) set("description = ?", p.description);
   if (p.visibility !== undefined) set("visibility = ?", p.visibility);

@@ -633,17 +633,17 @@ function Composer({
     )
       void agentsQ.refetch();
   };
-  // People join the agents in one list. The server
-  // answers only for the owner and editors (everyone else gets none).
+  // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
   const [picked, setPicked] = useState<CommentAuthor[]>([]);
   const query =
     agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
-  const candidates = useMentionCandidates(
-    api.artifactId,
-    peopleOn && !menuOff ? query : null,
-    peopleOn,
-  );
+  const { items: candidates, settled: candidatesSettled } =
+    useMentionCandidates(
+      api.artifactId,
+      peopleOn && !menuOff ? query : null,
+      peopleOn,
+    );
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
@@ -661,7 +661,10 @@ function Composer({
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
-    return list.length > 0 || agents?.length ? list : null;
+    if (list.length > 0) return list;
+    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    if (query.trim() !== "" && (!peopleOn || candidatesSettled)) return list;
+    return agents?.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
@@ -1034,6 +1037,7 @@ function Composer({
           matches={matches}
           all={agents}
           active={activeIdx}
+          query={query ?? ""}
           onPick={pick}
         />
       )}

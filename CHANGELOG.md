@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.278.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.0...v0.278.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **comments:** allow commenters to @-mention page readers and own agents ([#3376](https://github.com/open-artifacts-ai/open-artifacts/issues/3376)) ([#3377](https://github.com/open-artifacts-ai/open-artifacts/issues/3377)) ([af31dd4](https://github.com/open-artifacts-ai/open-artifacts/commit/af31dd40e00dbdda2c41677d015582c2883911be))
+
+## [0.278.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.277.0...v0.278.0) (2026-11-28)
+
+
+### Features
+
+* archive Library artifacts without changing access ([#3371](https://github.com/open-artifacts-ai/open-artifacts/issues/3371)) ([35f4854](https://github.com/open-artifacts-ai/open-artifacts/commit/35f48546893b7c2806000e77ae9e9365dc985962))
+
 ## [0.277.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.276.1...v0.277.0) (2026-11-28)
 
 

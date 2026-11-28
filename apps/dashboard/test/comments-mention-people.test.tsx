@@ -358,6 +358,87 @@ describe("@ lists people with the agents (#2770)", () => {
     await settle(300);
     expect(within(c).queryByText("Dana Whitfield")).toBeNull();
   });
+
+  it('shows No one called "<q>" here when a query matches nobody (#3376)', async () => {
+    serve([]);
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@zzz");
+    expect(
+      await within(c).findByText('No one called "zzz" here'),
+    ).toBeInTheDocument();
+  });
+
+  it("lets a commenter search and mention the page owner (#3376)", async () => {
+    const posts: unknown[] = [];
+    serve([]);
+    server.use(
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...fixtures.artifacts.find((a) => a.id === OWNED),
+          access: "viewer",
+          can: {
+            edit: false,
+            share: false,
+            setVisibility: false,
+            delete: false,
+            transfer: false,
+            move: false,
+            dataWrite: true,
+            comment: true,
+          },
+        }),
+      ),
+      http.post(
+        `*${R.artifactMentionCandidates(OWNED)}`,
+        async ({ request }) => {
+          const { q } = (await request.json()) as { q: string };
+          return HttpResponse.json({
+            items: "gerardo".startsWith(q.toLowerCase()) ? [DANA] : [],
+          });
+        },
+      ),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        posts.push(await request.json());
+        return HttpResponse.json(
+          {
+            id: "t1",
+            anchor: { kind: "note" },
+            version: 1,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: "2026-11-05T10:00:00Z",
+            comments: [],
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@ger");
+    const opt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    fireEvent.mouseDown(opt);
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ people: [DANA.id] });
+  });
 });
 
 describe("a posted comment that mentions people (#2770)", () => {
