@@ -29,9 +29,96 @@ export const DesignLabelSchema = z.string().trim().min(1).max(160);
 const Label = DesignLabelSchema;
 export const DesignElementIdSchema = z.uuid();
 export const designElementField = (id: string) => `element.${id}` as const;
+export const designAppearanceField = (id: string) =>
+  `appearance.${id}` as const;
+export const DesignElementKindSchema = z.enum([
+  "heading",
+  "text",
+  "button",
+  "input",
+  "rectangle",
+  "ellipse",
+  "container",
+  "image",
+]);
+export type DesignElementKind = z.infer<typeof DesignElementKindSchema>;
+const pixels = (min: number, max: number) => z.number().int().min(min).max(max);
+export const DESIGN_IMAGE_MAX_BYTES = 12 * 1024;
+export const DesignImageSchema = z
+  .string()
+  .max((DESIGN_IMAGE_MAX_BYTES * 4) / 3 + 24)
+  .regex(
+    /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/|webp;base64,UklGR)[A-Za-z0-9+/]*={0,2}$/,
+  );
+const Color = z.string().regex(/^#[\da-f]{6}$/i);
+export const DesignAppearanceSchema = z.strictObject({
+  width: pixels(1, 4096).optional(),
+  height: pixels(1, 4096).optional(),
+  gap: pixels(0, 256).optional(),
+  padding: pixels(0, 256).optional(),
+  radius: pixels(0, 256).optional(),
+  fontSize: pixels(8, 160).optional(),
+  fill: Color.optional(),
+  color: Color.optional(),
+  direction: z.enum(["row", "column"]).optional(),
+  image: DesignImageSchema.optional(),
+  align: z.enum(["start", "center", "end", "stretch"]).optional(),
+  justify: z.enum(["start", "center", "end", "space-between"]).optional(),
+  asset: z.enum(["sun", "moon"]).optional(),
+});
+export type DesignAppearance = z.infer<typeof DesignAppearanceSchema>;
+
+export function designMark(asset: "sun" | "moon") {
+  const shape =
+    asset === "sun"
+      ? '<circle cx="24" cy="24" r="13"/>'
+      : '<path d="M37 30A16 16 0 0 1 18 11a16 16 0 1 0 19 19Z"/>';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="#2350d0">${shape}</svg>`;
+}
+
+export function designElementStyles(
+  kind: DesignElementKind,
+  appearance?: DesignAppearance | null,
+) {
+  const shape = kind === "rectangle" || kind === "ellipse";
+  const {
+    width = shape ? 96 : kind === "image" ? 64 : undefined,
+    height = shape ? 64 : undefined,
+    gap = kind === "container" ? 12 : undefined,
+    padding = kind === "container" ? 12 : undefined,
+    radius,
+    fontSize,
+    fill = shape ? "#dbe5ff" : undefined,
+    color,
+    direction,
+    align,
+    justify,
+  } = appearance ?? {};
+  return {
+    ...(width !== undefined && { width: `${width}px` }),
+    ...(height !== undefined && { height: `${height}px` }),
+    ...(gap !== undefined && { gap: `${gap}px` }),
+    ...(padding !== undefined && { padding: `${padding}px` }),
+    ...(fontSize !== undefined && { fontSize: `${fontSize}px` }),
+    ...(fill && { backgroundColor: fill }),
+    ...(color && { color }),
+    ...(radius !== undefined
+      ? { borderRadius: `${radius}px` }
+      : kind === "ellipse"
+        ? { borderRadius: "50%" }
+        : {}),
+    ...(kind === "container" && {
+      display: "flex",
+      flexDirection: direction ?? "column",
+      alignItems: align ?? "start",
+      justifyContent: justify ?? "start",
+    }),
+  } as const;
+}
 const Element = z.strictObject({
   id: DesignElementIdSchema,
-  kind: z.enum(["heading", "text", "button"]),
+  kind: DesignElementKindSchema,
+  parentId: DesignElementIdSchema.optional(),
   targetBoardId: Revision.optional(),
 });
 export const DESIGN_POSITION_LIMIT = 100_000;
@@ -51,7 +138,8 @@ const Artboard = z.strictObject({
   id: Revision,
   name: Label,
   device: z.enum(["desktop", "mobile"]),
-  elements: z.array(Element).max(32),
+  mode: z.literal("authoring").optional(),
+  elements: z.array(Element).max(96),
   position: z
     .strictObject({ x: Coordinate, y: Coordinate })
     .optional()
@@ -80,20 +168,34 @@ export const DesignLayoutSchema = z
     const boardIds = new Set(boards.map(({ id }) => id));
     return (
       boards.length <= 12 &&
-      elements.length <= 32 &&
+      elements.length <= 96 &&
       new Set(ids).size === ids.length &&
+      boards.every(({ elements }) => {
+        const containers = new Set<string>();
+        return elements.every(({ id, kind, parentId }) => {
+          if (parentId && !containers.has(parentId)) return false;
+          if (kind === "container") containers.add(id);
+          return true;
+        });
+      }) &&
       elements.every(
         ({ kind, targetBoardId }) =>
           !targetBoardId || (kind === "button" && boardIds.has(targetBoardId)),
       )
     );
-  }, "Use unique IDs, up to 12 boards and 32 elements, and link buttons to existing boards.");
+  }, "Use unique IDs, up to 12 boards and 96 elements. Parent containers must precede their children on the same board, and button links must target existing boards.");
 export type DesignLayout = z.infer<typeof DesignLayoutSchema>;
 const fieldState = <T extends z.ZodType>(value: T) =>
   z.strictObject({ value, revision: Revision });
 export const DesignNativeSchema = z.strictObject({
   layout: fieldState(DesignLayoutSchema),
   elements: z.record(DesignElementIdSchema, fieldState(Label.nullable())),
+  appearance: z
+    .record(
+      DesignElementIdSchema,
+      fieldState(DesignAppearanceSchema.nullable()),
+    )
+    .optional(),
 });
 export const DesignSourceSchema = z.strictObject({
   renderer: z.literal("html-v1"),
@@ -134,14 +236,15 @@ const Change = z.strictObject({
     DesignFieldSchema,
     z.literal("layout"),
     z.templateLiteral(["element.", DesignElementIdSchema]),
+    z.templateLiteral(["appearance.", DesignElementIdSchema]),
   ]),
   revision: Revision.nullable(),
-  value: z.union([Value, DesignLayoutSchema, z.null()]),
+  value: z.union([Value, DesignLayoutSchema, DesignAppearanceSchema, z.null()]),
 });
 export const DesignApplySchema = z.strictObject({
   requestId: Revision,
   baseVersion: Version,
-  changes: z.array(Change).min(1).max(65),
+  changes: z.array(Change).min(1).max(193),
 });
 export const DesignUndoSchema = z.strictObject({
   requestId: Revision,

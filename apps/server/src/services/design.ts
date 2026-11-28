@@ -2,6 +2,7 @@ import {
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_FIELDS,
   DESIGN_SOURCE,
+  DesignAppearanceSchema,
   type DesignApplySchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
@@ -10,6 +11,7 @@ import {
   type DesignSource,
   DesignSourceSchema,
   type DesignUndoSchema,
+  designAppearanceField,
   digestId,
   type Member,
   viewerPath,
@@ -152,7 +154,7 @@ function conflict(source: DesignSource & { version: number }, fields: Field[]) {
 }
 
 const elementId = (field: Field) =>
-  DesignElementIdSchema.parse(field.slice("element.".length));
+  DesignElementIdSchema.parse(field.slice(field.indexOf(".") + 1));
 const absent = { value: null, revision: null } as const;
 function readField(
   source: DesignSource,
@@ -161,6 +163,8 @@ function readField(
   if (field === "layout") return source.native?.layout ?? absent;
   if (field.startsWith("element."))
     return source.native?.elements[elementId(field)] ?? absent;
+  if (field.startsWith("appearance."))
+    return source.native?.appearance?.[elementId(field)] ?? absent;
   return source.fields[field as keyof typeof DESIGN_FIELDS];
 }
 
@@ -179,7 +183,9 @@ function normalize(changes: Change[]): Change[] {
           ? DesignLayoutSchema
           : field.startsWith("element.")
             ? DesignLabelSchema.nullable()
-            : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
+            : field.startsWith("appearance.")
+              ? DesignAppearanceSchema.nullable()
+              : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
       const parsed = schema.safeParse(value);
       if (!parsed.success)
         throw new ApiError(
@@ -201,11 +207,16 @@ function applyChanges(
   const native = current.native && {
     layout: current.native.layout,
     elements: { ...current.native.elements },
+    appearance: current.native.appearance && { ...current.native.appearance },
   };
   const inverse = changes.map(({ field, value }) => {
     const revision = crypto.randomUUID();
     const original = readField(current, field);
-    if (field === "layout" || field.startsWith("element.")) {
+    if (
+      field === "layout" ||
+      field.startsWith("element.") ||
+      field.startsWith("appearance.")
+    ) {
       if (!native)
         throw new ApiError(
           "bad_request",
@@ -213,6 +224,12 @@ function applyChanges(
         );
       if (field === "layout") {
         native.layout = { value: DesignLayoutSchema.parse(value), revision };
+      } else if (field.startsWith("appearance.")) {
+        native.appearance ??= {};
+        native.appearance[elementId(field)] = {
+          value: DesignAppearanceSchema.nullable().parse(value),
+          revision,
+        };
       } else {
         const id = elementId(field);
         if (
@@ -243,6 +260,16 @@ function applyChanges(
       ),
     );
     const states = Object.entries(native.elements);
+    for (const [id, state] of Object.entries(native.appearance ?? {})) {
+      if (
+        !Object.hasOwn(native.elements, id) ||
+        (!active.has(id) && state.value !== null)
+      )
+        throw new ApiError(
+          "bad_request",
+          "Appearance requires an active element. Clear its appearance when removing the element.",
+        );
+    }
     if (states.length > DESIGN_ELEMENT_HISTORY_LIMIT)
       throw new ApiError("bad_request", "Design element ID history is full.", {
         reason: "design_element_history_full",
@@ -364,14 +391,30 @@ export async function commitDesign(
           ({ field, revision }) =>
             readField(current, field).revision !== revision,
         );
-    if (stale.length) {
+    const removedWithAppearance = new Set<Field>();
+    if (!applying) {
+      // An older creation receipt may predate appearance fields. Undo must
+      // still protect an appearance added after that element was created.
+      const affected = new Set(changes.map(({ field }) => field));
+      for (const { field, value } of changes) {
+        if (!field.startsWith("element.") || value !== null) continue;
+        const id = elementId(field);
+        const appearance = designAppearanceField(id);
+        if (
+          current.native?.appearance?.[id]?.value &&
+          !affected.has(appearance)
+        )
+          removedWithAppearance.add(appearance);
+      }
+    }
+    if (stale.length || removedWithAppearance.size) {
       // The same request may have committed between the receipt and head reads.
       const duplicate = await replay();
       if (duplicate) return duplicate;
-      throw conflict(
-        current,
-        stale.map(({ field }) => field),
-      );
+      throw conflict(current, [
+        ...stale.map(({ field }) => field),
+        ...removedWithAppearance,
+      ]);
     }
     const { next, inverse } = applyChanges(current, changes, applying);
     try {

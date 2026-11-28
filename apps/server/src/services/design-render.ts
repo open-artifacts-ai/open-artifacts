@@ -3,9 +3,12 @@ import {
   DESIGN_BOARDS,
   DESIGN_PREVIEW,
   DESIGN_SOURCE,
+  type DesignLayout,
   type DesignSource,
   DesignSourceSchema,
   designBoardPath,
+  designElementStyles,
+  designMark,
 } from "@oa/shared";
 
 export function initialDesign(template?: "sample" | "blank"): DesignSource {
@@ -56,21 +59,13 @@ ${body}
 </html>
 `;
 
-function mark(value: DesignSource["fields"]["asset.mark"]["value"]) {
-  const shape =
-    value === "sun"
-      ? '<circle cx="24" cy="24" r="13"/>'
-      : '<path d="M37 30A16 16 0 0 1 18 11a16 16 0 1 0 19 19Z"/>';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="#2350d0">${shape}</svg>`;
-}
-
 export function renderDesign(source: DesignSource) {
   if (source.native) return renderNative(source, source.native);
   const f = source.fields;
   const spacing = f["token.spacing"].value;
   const files: Record<string, string> = {
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
-    [DESIGN_ASSET]: mark(f["asset.mark"].value),
+    [DESIGN_ASSET]: designMark(f["asset.mark"].value),
   };
   for (const board of DESIGN_BOARDS) {
     const title = escapeHtml(f[`${board}.heading.title`].value);
@@ -125,14 +120,76 @@ export function renderDesign(source: DesignSource) {
   return files;
 }
 
+type BoardElement = DesignLayout[number]["boards"][number]["elements"][number];
+
+function renderElements(
+  elements: BoardElement[],
+  native: NonNullable<DesignSource["native"]>,
+  standalone: boolean,
+  parentId?: string,
+): string {
+  return elements
+    .filter((element) => element.parentId === parentId)
+    .map((element) => {
+      const label = escapeHtml(native.elements[element.id]?.value ?? "");
+      const appearance = native.appearance?.[element.id]?.value;
+      const style = Object.entries(
+        designElementStyles(element.kind, appearance),
+      )
+        .map(
+          ([key, value]) =>
+            `${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:${value}`,
+        )
+        .join(";");
+      const attrs = `id="element-${element.id}" data-design-element="${element.id}"${style ? ` style="${style}"` : ""}`;
+      switch (element.kind) {
+        case "heading":
+          return `<h1 ${attrs}>${label}</h1>`;
+        case "text":
+          return `<p ${attrs}>${label}</p>`;
+        case "container":
+          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, element.id)}</div>`;
+        case "rectangle":
+        case "ellipse":
+          return `<div ${attrs} aria-hidden="true"></div>`;
+        case "input":
+          return `<input ${attrs} type="text" aria-label="${label}" placeholder="${label}" >`;
+        case "image":
+          return `<div ${attrs}><img src="${appearance?.image ?? `mark-${appearance?.asset ?? "sun"}.svg`}" alt="${label}"></div>`;
+        case "button":
+          return element.targetBoardId
+            ? `<a ${attrs} data-action href="${standalone ? "index.html" : ""}#board-${element.targetBoardId}">${label}</a>`
+            : `<button ${attrs} data-action type="button">${label}</button>`;
+        default:
+          throw new Error("Unsupported Design element");
+      }
+    })
+    .join("");
+}
+
 function renderNative(
   source: DesignSource,
   native: NonNullable<DesignSource["native"]>,
 ) {
   const files: Record<string, string> = {
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
-    [DESIGN_ASSET]: mark(source.fields["asset.mark"].value),
+    [DESIGN_ASSET]: designMark(source.fields["asset.mark"].value),
   };
+  for (const asset of ["sun", "moon"] as const) {
+    if (
+      native.layout.value.some(({ boards }) =>
+        boards.some(({ elements }) =>
+          elements.some(
+            ({ id, kind }) =>
+              kind === "image" &&
+              !native.appearance?.[id]?.value?.image &&
+              (native.appearance?.[id]?.value?.asset ?? "sun") === asset,
+          ),
+        ),
+      )
+    )
+      files[`design/mark-${asset}.svg`] = designMark(asset);
+  }
   const css = `
     body { margin: 0; color: #15181c; background: #eef0f3; font: 1rem system-ui; }
     main, nav { padding: 1rem; }
@@ -140,7 +197,11 @@ function renderNative(
       padding: clamp(1rem, 5vw, 3rem); margin: 0 0 1rem; display: grid;
       align-content: center; justify-items: start; gap: ${source.fields["token.spacing"].value}px; }
     article[data-device="mobile"] { max-width: 390px; min-height: 27rem; }
-    article > * { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+    article[data-authoring] { align-content: start !important; padding: 20px; }
+    article [data-design-element] { box-sizing: border-box; margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+    article input { font: inherit; min-height: 2.25rem; padding: 0 .75rem; border: 1px solid #cbd5e1; border-radius: 6px; background: white; color: #475569; }
+    article img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    article [data-container] { min-height: 28px; flex-wrap: wrap; }
     article [data-action] { font: inherit; background: #15181c; color: white; border: 0;
       border-radius: ${source.fields["component.button.corner"].value}px; padding: .65em 1em; }
   `;
@@ -151,17 +212,7 @@ function renderNative(
         ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
         : "";
       const renderBoard = (standalone: boolean) =>
-        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${viewport}>${board.elements
-          .map((element) => {
-            const label = escapeHtml(native.elements[element.id]?.value ?? "");
-            const attrs = `id="element-${element.id}" data-design-element="${element.id}"`;
-            if (element.kind === "heading") return `<h1 ${attrs}>${label}</h1>`;
-            if (element.kind === "text") return `<p ${attrs}>${label}</p>`;
-            if (element.targetBoardId)
-              return `<a ${attrs} data-action href="${standalone ? "index.html" : ""}#board-${element.targetBoardId}">${label}</a>`;
-            return `<button ${attrs} data-action type="button">${label}</button>`;
-          })
-          .join("")}</article>`;
+        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${board.mode ? " data-authoring" : ""}${viewport}>${renderElements(board.elements, native, standalone)}</article>`;
       const name = escapeHtml(board.name);
       files[designBoardPath(board.id)] = page(
         name,
