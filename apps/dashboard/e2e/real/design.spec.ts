@@ -434,6 +434,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       buffer: replacement,
     });
     await expect(page.getByText("another-image.png selected")).toBeVisible();
+    await expect(upload).toBeFocused();
     await expect(retrySave).toHaveCount(0);
     await expect(field("Image description")).toHaveValue("Keep this draft");
     expect(await inspect()).toEqual(uploaded);

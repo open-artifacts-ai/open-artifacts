@@ -44,10 +44,19 @@ export function DesignImageInput({
   const lock = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const retrySaveButton = useRef<HTMLButtonElement>(null);
+  const chooseImageButton = useRef<HTMLButtonElement>(null);
+  const restoreUploadFocus = useRef(false);
   useEffect(() => {
     if (retryableSave) retrySaveButton.current?.focus();
   }, [retryableSave]);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    // A selection removes the recovery buttons. Return focus to the upload
+    // field once it is enabled, unless the user has already moved focus.
+    if (busy || retryableSave || !restoreUploadFocus.current) return;
+    restoreUploadFocus.current = false;
+    if (document.activeElement === document.body) fileInput.current?.focus();
+  }, [busy, retryableSave]);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState<File>();
   const [filename, setFilename] = useState("");
@@ -149,7 +158,11 @@ export function DesignImageInput({
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
-              if (file) void submit(file);
+              if (file) {
+                restoreUploadFocus.current =
+                  document.activeElement === chooseImageButton.current;
+                void submit(file);
+              }
             }}
           />
           <p id={`${id}-hint`} className="text-muted-foreground">
@@ -173,6 +186,7 @@ export function DesignImageInput({
                 Retry save
               </Button>
               <Button
+                ref={chooseImageButton}
                 type="button"
                 size="sm"
                 variant="outline"
