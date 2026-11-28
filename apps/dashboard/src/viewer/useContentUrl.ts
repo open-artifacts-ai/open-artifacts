@@ -167,6 +167,7 @@ export function useContentUrl(id: string, v: number, stopped = false) {
   return {
     url,
     current: fresh?.url ?? null,
+    currentVersion: fresh?.version,
     onLoad,
     notFound,
     error,

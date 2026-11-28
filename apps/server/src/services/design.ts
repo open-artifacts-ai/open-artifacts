@@ -6,6 +6,7 @@ import {
   type DesignApplySchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
+  DesignImagePathSchema,
   DesignLabelSchema,
   DesignLayoutSchema,
   type DesignSource,
@@ -23,7 +24,7 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { publish, readVersionFile } from "./artifacts.js";
 import { initialDesign, renderDesign } from "./design-render.js";
-import { planDesignFiles } from "./manifest.js";
+import { type ManifestEntry, planDesignFiles } from "./manifest.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
@@ -31,6 +32,57 @@ type Undo = z.infer<typeof DesignUndoSchema>;
 type Change = Apply["changes"][number];
 type Field = Change["field"];
 type Receipt = { version: number; fingerprint: string; inverse: string };
+
+async function authoredPlan(
+  env: Env,
+  id: string,
+  source: DesignSource,
+  head: number,
+  uploads?: Apply["uploads"],
+  undoBase?: number,
+) {
+  const plan = planDesignFiles(DESIGN_SOURCE, renderDesign(source));
+  const paths = new Set<string>();
+  for (const { value } of Object.values(source.native?.appearance ?? {})) {
+    const path = DesignImagePathSchema.safeParse(value?.image);
+    if (path.success) paths.add(path.data);
+  }
+  for (const path of Object.keys(uploads ?? {})) {
+    if (!paths.has(path))
+      throw new ApiError(
+        "bad_request",
+        "The Design does not reference this upload.",
+        { path },
+      );
+  }
+  if (!paths.size) return plan;
+  const versions =
+    undoBase === undefined || undoBase === head ? [head] : [undoBase, head];
+  const manifests = await env.DB.prepare(
+    "select manifest from versions where artifact_id = ? and version in (select value from json_each(?)) and format = 'design'",
+  )
+    .bind(id, JSON.stringify(versions))
+    .all<{ manifest: string }>();
+  const kept = new Map<string, ManifestEntry>();
+  for (const { manifest } of manifests.results) {
+    for (const file of JSON.parse(manifest) as ManifestEntry[]) {
+      if (paths.has(file.path)) kept.set(file.path, file);
+    }
+  }
+  for (const path of paths) {
+    const uploadId = uploads?.[path];
+    const keep = kept.get(path);
+    if (!uploadId && !keep)
+      throw new ApiError(
+        "bad_request",
+        "Upload the Design image before saving it.",
+        { path },
+      );
+    if (uploadId) plan.files.push({ path, source: { uploadId } });
+    else if (keep) plan.files.push({ path, source: { keep } });
+  }
+  return plan;
+}
 
 const missing = () => new ApiError("not_found", "Design version not found.");
 const digest = async (value: string) =>
@@ -310,7 +362,18 @@ export async function commitDesign(
   const fingerprint = await digest(
     JSON.stringify(
       applying
-        ? ["apply", command.baseVersion, normalized]
+        ? [
+            "apply",
+            command.baseVersion,
+            normalized,
+            ...(command.uploads && Object.keys(command.uploads).length
+              ? [
+                  Object.entries(command.uploads).sort(([a], [b]) =>
+                    a.localeCompare(b),
+                  ),
+                ]
+              : []),
+          ]
         : ["undo", command.version],
     ),
   );
@@ -435,7 +498,14 @@ export async function commitDesign(
         "version",
         {
           design: {
-            plan: planDesignFiles(DESIGN_SOURCE, renderDesign(next)),
+            plan: await authoredPlan(
+              env,
+              id,
+              next,
+              current.version,
+              applying ? command.uploads : undefined,
+              applying ? undefined : command.version - 1,
+            ),
             receipt: {
               actor,
               requestId: command.requestId,
@@ -447,7 +517,13 @@ export async function commitDesign(
       );
       return result(published.version);
     } catch (e) {
-      if (!(e instanceof ApiError) || e.code !== "version_conflict") throw e;
+      if (!(e instanceof ApiError)) throw e;
+      if (e.code !== "version_conflict") {
+        // Materialization may see the winning retry's upload as consumed.
+        const duplicate = await replay();
+        if (duplicate) return duplicate;
+        throw e;
+      }
     }
   }
   const previous = await replay();

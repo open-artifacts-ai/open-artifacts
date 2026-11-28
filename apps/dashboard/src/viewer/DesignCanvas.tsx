@@ -79,6 +79,7 @@ export function DesignCanvas({
   onCanvasSaved,
   source,
   native,
+  imageBase,
   selection,
   onSelect,
   editable,
@@ -91,6 +92,7 @@ export function DesignCanvas({
   onCanvasSaved: (saved: z.infer<typeof DesignCommitSchema>) => void;
   source: DesignSource;
   native: NonNullable<DesignSource["native"]>;
+  imageBase?: string;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
   editable: boolean;
@@ -863,6 +865,7 @@ export function DesignCanvas({
                     height={size.height}
                     elements={native.elements}
                     appearance={native.appearance}
+                    imageBase={imageBase}
                     selectedElement={element?.id}
                     onSelect={(element) =>
                       onSelect({ page: page?.id, element })

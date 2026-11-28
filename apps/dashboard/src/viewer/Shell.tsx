@@ -1116,6 +1116,11 @@ function Viewer({
                 }
                 source={snapshot.data}
                 native={native}
+                imageBase={
+                  content.currentVersion === snapshot.data.version
+                    ? (safeContentUrl(content.current) ?? undefined)
+                    : undefined
+                }
                 selection={selection}
                 onSelect={setSelection}
                 editable={

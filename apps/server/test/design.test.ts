@@ -12,6 +12,7 @@ import {
   designElementField,
   designPath,
   R,
+  UploadCreatedSchema,
 } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -24,6 +25,198 @@ import { connect, textOf, tool } from "./mcp-helpers.js";
 const app = createApp();
 const reqId = () => crypto.randomUUID();
 const email = (tag: string) => `${tag}-${reqId()}@x.com`;
+
+it("commits only valid Design image uploads and keeps bytes pinned through replacement and undo", async () => {
+  const owner = await login(email("image-owner"));
+  const outsider = await login(email("image-outsider"));
+  const post = (path: string, body: unknown, cookie = owner.cookie) =>
+    api(app, path, cookie, { method: "POST", body });
+  const create = async (title: string) =>
+    DesignCommitSchema.parse(
+      await (
+        await post(DESIGN_CREATE_PATH, {
+          title,
+          template: "blank",
+          requestId: reqId(),
+        })
+      ).json(),
+    ).id;
+  const id = await create("Design assets");
+  const another = await create("Another Design");
+  const path = designPath(id);
+  const inspect = async () =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, path, owner.cookie)).json(),
+    );
+  const base = await inspect();
+  const element = reqId();
+  const tiny =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==";
+  const png = Uint8Array.from(atob(tiny), (char) => char.charCodeAt(0));
+  const legacy = await post(path, {
+    requestId: reqId(),
+    baseVersion: base.version,
+    changes: [
+      {
+        field: "layout",
+        revision: base.native?.layout.revision,
+        value: [
+          {
+            id: reqId(),
+            name: "Page",
+            boards: [
+              {
+                id: reqId(),
+                name: "Board",
+                device: "desktop",
+                elements: [{ id: element, kind: "image" }],
+              },
+            ],
+          },
+        ],
+      },
+      { field: designElementField(element), revision: null, value: "Picture" },
+      {
+        field: designAppearanceField(element),
+        revision: null,
+        value: { image: `data:image/png;base64,${tiny}` },
+      },
+    ],
+  });
+  expect(legacy.status).toBe(200);
+  const inline = await inspect();
+  expect(inline.native?.appearance?.[element]?.value?.image).toBe(
+    `data:image/png;base64,${tiny}`,
+  );
+
+  const slot = async (
+    bytes: Uint8Array<ArrayBuffer>,
+    artifactId = id,
+    digestOverride?: string,
+  ) => {
+    const hash = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const asset = `design/assets/${digestOverride ?? hash}.png`;
+    const response = await post(R.uploads, {
+      artifactId,
+      path: asset,
+      size: bytes.length,
+      sha256: hash,
+    });
+    expect(response.status).toBe(201);
+    return { asset, ...UploadCreatedSchema.parse(await response.json()) };
+  };
+  const put = (url: string, bytes: Uint8Array<ArrayBuffer>) =>
+    app.fetch(
+      new Request(url, {
+        method: "PUT",
+        body: bytes,
+        headers: { "content-length": String(bytes.length) },
+      }),
+      env,
+      { waitUntil() {}, passThroughOnException() {} } as never,
+    );
+  const command = (
+    snapshot: typeof inline,
+    asset: string,
+    uploadId?: string,
+  ) => ({
+    requestId: reqId(),
+    baseVersion: snapshot.version,
+    changes: [
+      {
+        field: designAppearanceField(element),
+        revision: snapshot.native?.appearance?.[element]?.revision,
+        value: { image: asset },
+      },
+    ],
+    ...(uploadId ? { uploads: { [asset]: uploadId } } : {}),
+  });
+  const image = await slot(png);
+  const other = await slot(png, another);
+  expect((await put(other.url, png)).status).toBe(204);
+  expect((await post(path, command(inline, image.asset))).status).toBe(400);
+  expect(
+    (await post(path, command(inline, image.asset, other.uploadId))).status,
+  ).toBe(400);
+  const save = command(inline, image.asset, image.uploadId);
+  expect((await post(path, save)).status).toBe(400);
+  expect((await put(image.url, png.subarray(1))).status).toBe(400);
+  expect(
+    (
+      await post(
+        R.uploads,
+        { artifactId: id, path: image.asset },
+        outsider.cookie,
+      )
+    ).status,
+  ).toBe(404);
+  expect(await inspect()).toEqual(inline);
+  expect((await put(image.url, png)).status).toBe(204);
+  const saved = await post(path, save);
+  expect(saved.status, await saved.clone().text()).toBe(200);
+  expect(await (await post(path, save)).json()).toEqual(await saved.json());
+  const first = await inspect();
+  const file = (asset: string, version: number, cookie = owner.cookie) =>
+    api(app, R.versionFile(id, version, asset), cookie);
+  expect((await file(image.asset, first.version, outsider.cookie)).status).toBe(
+    404,
+  );
+  expect((await file(image.asset, inline.version)).status).toBe(404);
+  expect(
+    new Uint8Array(
+      await (await file(image.asset, first.version)).arrayBuffer(),
+    ),
+  ).toEqual(png);
+  const malformedBytes = new TextEncoder().encode("<html>not an image</html>");
+  const malformed = await slot(malformedBytes);
+  expect((await put(malformed.url, malformedBytes)).status).toBe(204);
+  expect(
+    (await post(path, command(first, malformed.asset, malformed.uploadId)))
+      .status,
+  ).toBe(400);
+  const badHash = await slot(png, id, "0".repeat(64));
+  expect((await put(badHash.url, png)).status).toBe(204);
+  expect(
+    (await post(path, command(first, badHash.asset, badHash.uploadId))).status,
+  ).toBe(400);
+  expect(await inspect()).toEqual(first);
+  const replacementBytes = Uint8Array.of(...png, 0);
+  const replacement = await slot(replacementBytes);
+  expect((await put(replacement.url, replacementBytes)).status).toBe(204);
+  const replaced = await post(
+    path,
+    command(first, replacement.asset, replacement.uploadId),
+  );
+  expect(replaced.status).toBe(200);
+  const second = await inspect();
+  expect((await file(replacement.asset, first.version)).status).toBe(404);
+  expect((await file(image.asset, second.version)).status).toBe(404);
+  expect(
+    new Uint8Array(
+      await (await file(replacement.asset, second.version)).arrayBuffer(),
+    ),
+  ).toEqual(replacementBytes);
+  const undo = await post(`${path}/undo`, {
+    requestId: reqId(),
+    version: second.version,
+  });
+  expect(undo.status, await undo.clone().text()).toBe(200);
+  const undone = await inspect();
+  expect(undone.native?.appearance?.[element]?.value?.image).toBe(image.asset);
+  expect(
+    new Uint8Array(
+      await (await file(image.asset, undone.version)).arrayBuffer(),
+    ),
+  ).toEqual(png);
+  expect(
+    new Uint8Array(
+      await (await file(replacement.asset, second.version)).arrayBuffer(),
+    ),
+  ).toEqual(replacementBytes);
+});
 
 it("keeps authored layer appearance independently versioned and protects a legacy creation undo", async () => {
   const owner = await login(email("layer-appearance"));

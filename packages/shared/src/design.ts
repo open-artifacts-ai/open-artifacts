@@ -44,12 +44,19 @@ export const DesignElementKindSchema = z.enum([
 export type DesignElementKind = z.infer<typeof DesignElementKindSchema>;
 const pixels = (min: number, max: number) => z.number().int().min(min).max(max);
 export const DESIGN_IMAGE_MAX_BYTES = 12 * 1024;
-export const DesignImageSchema = z
+const LegacyDesignImageSchema = z
   .string()
   .max((DESIGN_IMAGE_MAX_BYTES * 4) / 3 + 24)
   .regex(
     /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/|webp;base64,UklGR)[A-Za-z0-9+/]*={0,2}$/,
   );
+export const DesignImagePathSchema = z
+  .string()
+  .regex(/^design\/assets\/[a-f0-9]{64}\.(png|jpg|webp)$/);
+export const DesignImageSchema = z.union([
+  LegacyDesignImageSchema,
+  DesignImagePathSchema,
+]);
 const Color = z.string().regex(/^#[\da-f]{6}$/i);
 export const DesignAppearanceSchema = z.strictObject({
   width: pixels(1, 4096).optional(),
@@ -245,6 +252,10 @@ export const DesignApplySchema = z.strictObject({
   requestId: Revision,
   baseVersion: Version,
   changes: z.array(Change).min(1).max(193),
+  uploads: z
+    .record(DesignImagePathSchema, z.string().refine(isId))
+    .refine((uploads) => Object.keys(uploads).length <= 96)
+    .optional(),
 });
 export const DesignUndoSchema = z.strictObject({
   requestId: Revision,

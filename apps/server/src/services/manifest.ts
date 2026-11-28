@@ -2,6 +2,7 @@ import {
   bytesHead,
   checkEntry,
   contentTypeFor,
+  DesignImagePathSchema,
   type EntryRefusal,
   type Format,
   findCaseCollision,
@@ -621,6 +622,36 @@ export async function materialize(
   }
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
   await checkUploadedEntry(env, plan, rows);
+  if (plan.format === "design") {
+    for (const { path, source } of plan.files) {
+      if (!("uploadId" in source)) continue;
+      const row = rows.get(source.uploadId) as UploadRow;
+      const hash = path.slice("design/assets/".length, path.lastIndexOf("."));
+      if (
+        !DesignImagePathSchema.safeParse(path).success ||
+        row.digest !== hash ||
+        row.content_type !== contentTypeFor(path)
+      )
+        throw new ApiError(
+          "bad_request",
+          "The Design image upload must match its path, MIME type and SHA-256.",
+          { path },
+        );
+      const object = await env.FILES.get(row.r2_key, {
+        range: { offset: 0, length: SNIFF_BYTES },
+      });
+      if (!object) throw bad(path, "upload_incomplete");
+      const head = new Uint8Array(await object.arrayBuffer());
+      const error = checkEntry(
+        path,
+        "image",
+        head,
+        row.size > head.length,
+        row.content_type,
+      );
+      if (error) throw refuse(path, error);
+    }
+  }
 
   const written: string[] = [];
   const manifest: ManifestEntry[] = [];

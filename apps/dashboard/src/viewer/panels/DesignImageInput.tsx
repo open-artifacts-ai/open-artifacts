@@ -1,0 +1,184 @@
+import {
+  checkEntry,
+  LIMITS,
+  R,
+  SNIFF_BYTES,
+  UploadCreatedSchema,
+} from "@oa/shared";
+import { Button, Input } from "@oa/ui/shadcn";
+import { useRef, useState } from "react";
+import { api } from "../../api/client";
+
+const extensions: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+};
+
+export function DesignImageInput({
+  artifactId,
+  id,
+  name,
+  value,
+  editable,
+  onUpload,
+  onBusy,
+  onClear,
+}: {
+  artifactId: string;
+  id: string;
+  name: string;
+  value: string;
+  editable: boolean;
+  onUpload: (path: string, uploadId: string) => void;
+  onBusy: (busy: boolean) => void;
+  onClear: () => void;
+}) {
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState<File>();
+  const [filename, setFilename] = useState("");
+  const limit = LIMITS.fileBytes / (1024 * 1024);
+  const submit = async (file: File) => {
+    if (lock.current) return;
+    const extension = extensions[file.type];
+    setRetry(undefined);
+    if (
+      !Object.hasOwn(extensions, file.type) ||
+      !file.size ||
+      file.size > LIMITS.fileBytes
+    ) {
+      setError(`Choose a PNG, JPEG or WebP image up to ${limit} MiB.`);
+      return;
+    }
+    lock.current = true;
+    setBusy(true);
+    onBusy(true);
+    setError("");
+    try {
+      const bytes = await file.arrayBuffer();
+      const head = new Uint8Array(
+        bytes,
+        0,
+        Math.min(bytes.byteLength, SNIFF_BYTES),
+      );
+      if (
+        checkEntry(
+          `image.${extension}`,
+          "image",
+          head,
+          bytes.byteLength > head.length,
+          file.type,
+        )
+      ) {
+        setError(
+          "The file’s bytes don’t match its image format. Choose another file.",
+        );
+        return;
+      }
+      const sha256 = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        (byte) => byte.toString(16).padStart(2, "0"),
+      ).join("");
+      const path = `design/assets/${sha256}.${extension}`;
+      const slot = await api.send(
+        "POST",
+        R.uploads,
+        {
+          artifactId,
+          path,
+          contentType: file.type,
+          size: file.size,
+          sha256,
+        },
+        UploadCreatedSchema,
+      );
+      const response = await fetch(slot.url, {
+        method: "PUT",
+        body: file,
+        credentials: "omit",
+      });
+      if (!response.ok) throw new Error("Image upload failed");
+      onUpload(path, slot.uploadId);
+      setFilename(file.name);
+    } catch {
+      setError("Couldn’t upload this image. Retry or choose another file.");
+      setRetry(file);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+      onBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid gap-1">
+      {editable && (
+        <>
+          <label htmlFor={id}>Upload image</label>
+          <Input
+            id={id}
+            name={name}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            aria-describedby={`${id}-hint${error ? ` ${id}-error` : ""}`}
+            aria-invalid={!!error}
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void submit(file);
+            }}
+          />
+          <p id={`${id}-hint`} className="text-muted-foreground">
+            PNG, JPEG or WebP, up to {limit} MiB.
+          </p>
+          {error && (
+            <p id={`${id}-error`} role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+          {retry && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void submit(retry)}
+            >
+              Retry upload
+            </Button>
+          )}
+          <span role="status" className="break-all text-muted-foreground">
+            {busy
+              ? "Uploading image…"
+              : value && filename
+                ? `${filename} selected`
+                : ""}
+          </span>
+        </>
+      )}
+      {value && (
+        <div className="flex items-center justify-between gap-2 text-muted-foreground">
+          Custom image
+          {editable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setFilename("");
+                setError("");
+                setRetry(undefined);
+                onClear();
+              }}
+            >
+              Clear image
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

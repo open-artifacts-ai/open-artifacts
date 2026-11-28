@@ -9,6 +9,7 @@ export function ArtboardContent({
   height,
   elements,
   appearance,
+  imageBase,
   selectedElement,
   onSelect,
   onOpenArtboard,
@@ -18,6 +19,7 @@ export function ArtboardContent({
   height: number;
   elements: NonNullable<DesignSource["native"]>["elements"];
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
+  imageBase?: string;
   selectedElement?: string;
   onSelect: (id: string) => void;
   onOpenArtboard: (id: string) => void;
@@ -29,6 +31,11 @@ export function ArtboardContent({
         const selected = selectedElement === item.id;
         const label = elements[item.id]?.value ?? item.kind;
         const look = appearance?.[item.id]?.value;
+        const image = look?.image;
+        const imageSrc = image?.startsWith("design/assets/")
+          ? imageBase && new URL(image, imageBase).href
+          : (image ??
+            `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
         const style = designElementStyles(item.kind, look);
         const select = (event: MouseEvent) => {
           event.stopPropagation();
@@ -68,10 +75,7 @@ export function ArtboardContent({
             {item.kind === "image" ? (
               <img
                 className="block size-full object-contain"
-                src={
-                  look?.image ??
-                  `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`
-                }
+                src={imageSrc}
                 alt=""
                 draggable={false}
               />

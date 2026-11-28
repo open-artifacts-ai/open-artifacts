@@ -2,14 +2,12 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_FIELDS,
-  DESIGN_IMAGE_MAX_BYTES,
   DESIGN_POSITION_LIMIT,
   type DesignAppearance,
   DesignAppearanceSchema,
   type DesignApplySchema,
   DesignCommitSchema,
   type DesignField,
-  DesignImageSchema,
   DesignLabelSchema,
   DesignLayoutSchema,
   DesignSnapshotSchema,
@@ -18,11 +16,18 @@ import {
   designPath,
 } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
-import { type Dispatch, type SetStateAction, useId, useRef } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
 import { useDesignSnapshot } from "../DesignCanvas";
+import { DesignImageInput } from "./DesignImageInput";
 import {
   ARTBOARD_FIELDS,
   type ArtboardField,
@@ -97,6 +102,7 @@ type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
+  uploads?: Record<string, string>;
   request?: { key: string; id: string };
   busy?: boolean;
   error?: string;
@@ -203,6 +209,8 @@ export function DesignProperties({
   const query = useDesignSnapshot(id, inspected, true, editable);
   const inputId = useId();
   const lock = useRef(false);
+  const uploadingCount = useRef(0);
+  const [uploading, setUploading] = useState(false);
   const snapshot = query.data;
   const base = editable ? (state.base ?? snapshot) : snapshot;
   if (query.isPending) return <Skeleton className="h-28 w-full" />;
@@ -216,22 +224,27 @@ export function DesignProperties({
       </p>
     );
   const dirty = Object.keys(state.draft).length > 0;
-  const update = (field: EditableField, value: string) => {
+  const update = (field: EditableField, value: string, uploadId?: string) => {
     setState((previous) => {
       const draft: Draft = { ...previous.draft, [field]: value };
-      if (value === String(fieldOf(base, field)?.value)) delete draft[field];
+      const draftBase = previous.base ?? base;
+      if (value === String(fieldOf(draftBase, field)?.value))
+        delete draft[field];
       const hasDraft = Object.keys(draft).length > 0;
       return {
         ...previous,
         ...(!hasDraft ? { error: undefined, conflict: false } : {}),
-        base: hasDraft ? base : undefined,
+        base: hasDraft ? draftBase : undefined,
+        uploads: uploadId
+          ? { ...previous.uploads, [value]: uploadId }
+          : previous.uploads,
         draft,
         request: undefined,
       };
     });
   };
   const run = async (undo: boolean) => {
-    if (lock.current || !editable) return;
+    if (lock.current || uploadingCount.current || !editable) return;
     const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
     if (!undo) {
       const artboardChanges: [ArtboardField, string][] = [];
@@ -291,10 +304,26 @@ export function DesignProperties({
         });
       }
     }
+    const uploads: Record<string, string> = {};
+    for (const { value } of changes) {
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("image" in value) ||
+        !value.image
+      )
+        continue;
+      const uploadId = state.uploads?.[value.image];
+      if (uploadId) uploads[value.image] = uploadId;
+    }
     const command =
       undo && state.saved
         ? { version: state.saved.version }
-        : { baseVersion: base.version, changes };
+        : {
+            baseVersion: base.version,
+            changes,
+            ...(Object.keys(uploads).length ? { uploads } : {}),
+          };
     const key = JSON.stringify(command);
     const request =
       state.request?.key === key
@@ -520,6 +549,24 @@ export function DesignProperties({
                     : field === "token.spacing"
                       ? [4, 48]
                       : [0, 32];
+            if (config && "file" in config)
+              return (
+                <div key={field} className="col-span-2 text-sm">
+                  <DesignImageInput
+                    artifactId={id}
+                    id={`${inputId}-${field}`}
+                    name={field}
+                    value={value}
+                    editable={editable}
+                    onUpload={(path, uploadId) => update(field, path, uploadId)}
+                    onBusy={(busy) => {
+                      uploadingCount.current += busy ? 1 : -1;
+                      setUploading(uploadingCount.current > 0);
+                    }}
+                    onClear={() => update(field, "")}
+                  />
+                </div>
+              );
             return (
               <label
                 key={field}
@@ -527,56 +574,7 @@ export function DesignProperties({
                 className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name") || (config && "range" in config) ? "" : "col-span-2"}`}
               >
                 {label}
-                {config && "file" in config ? (
-                  <>
-                    {editable && (
-                      <Input
-                        id={`${inputId}-${field}`}
-                        aria-label={label}
-                        name={field}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          event.currentTarget.value = "";
-                          if (!file) return;
-                          const fail = () =>
-                            setState((s) => ({
-                              ...s,
-                              error:
-                                "Choose a PNG, JPEG or WebP image up to 12 KiB.",
-                            }));
-                          if (file.size > DESIGN_IMAGE_MAX_BYTES) return fail();
-                          const reader = new FileReader();
-                          reader.onerror = fail;
-                          reader.onload = () => {
-                            const image = DesignImageSchema.safeParse(
-                              reader.result,
-                            );
-                            if (image.success) update(field, image.data);
-                            else fail();
-                          };
-                          reader.readAsDataURL(file);
-                        }}
-                      />
-                    )}
-                    {value && (
-                      <span className="flex items-center justify-between gap-2 text-muted-foreground">
-                        Custom image
-                        {editable && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => update(field, "")}
-                          >
-                            Clear image
-                          </Button>
-                        )}
-                      </span>
-                    )}
-                  </>
-                ) : config && "options" in config ? (
+                {config && "options" in config ? (
                   <select
                     name={field}
                     id={`${inputId}-${field}`}
@@ -655,7 +653,7 @@ export function DesignProperties({
             <Button
               variant="outline"
               type="button"
-              disabled={state.busy}
+              disabled={state.busy || uploading}
               onClick={() => void rebase()}
             >
               Use current version as base
@@ -664,7 +662,7 @@ export function DesignProperties({
           <div className="flex flex-wrap gap-2">
             <Button
               type="submit"
-              disabled={!dirty || state.busy || state.conflict}
+              disabled={!dirty || uploading || state.busy || state.conflict}
             >
               Save properties
             </Button>
@@ -672,7 +670,7 @@ export function DesignProperties({
               <Button
                 variant="ghost"
                 type="button"
-                disabled={state.busy}
+                disabled={state.busy || uploading}
                 onClick={() => setState((s) => ({ saved: s.saved, draft: {} }))}
               >
                 Discard draft
@@ -692,7 +690,7 @@ export function DesignProperties({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={dirty || state.busy || state.conflict}
+                  disabled={dirty || uploading || state.busy || state.conflict}
                   onClick={() => void run(true)}
                 >
                   Undo v{state.saved.version}

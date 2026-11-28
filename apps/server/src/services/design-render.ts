@@ -155,7 +155,7 @@ function renderElements(
         case "input":
           return `<input ${attrs} type="text" aria-label="${label}" placeholder="${label}" >`;
         case "image":
-          return `<div ${attrs}><img src="${appearance?.image ?? `mark-${appearance?.asset ?? "sun"}.svg`}" alt="${label}"></div>`;
+          return `<div ${attrs}><img src="${appearance?.image?.replace(/^design\//, "") ?? `mark-${appearance?.asset ?? "sun"}.svg`}" alt="${label}"></div>`;
         case "button":
           return element.targetBoardId
             ? `<a ${attrs} data-action href="${standalone ? "index.html" : ""}#board-${element.targetBoardId}">${label}</a>`
