@@ -118,6 +118,7 @@ export function ArtboardContent({
               <Button
                 size="sm"
                 variant="outline"
+                className="relative"
                 onClick={() => onReplaceImage(item.id)}
               >
                 Replace image
