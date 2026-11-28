@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FORMATS, STORED_FORMATS } from "./formats.js";
+import { type Format, FORMATS, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
   ArtifactCanSchema,
@@ -175,7 +175,9 @@ export type PublishEdit = z.infer<typeof PublishEditSchema>;
 /** Most edits in one publish. */
 export const MAX_EDITS = 64;
 
-const publishShape = (format: typeof FormatSchema) =>
+const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
+  format: T,
+) =>
   z.strictObject({
     id: z.string().optional(),
     title: z.string().trim().min(1).max(200).optional(),
@@ -220,7 +222,8 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     edits: z.array(PublishEditSchema).min(1).max(MAX_EDITS).optional(),
   });
-const PublishShape = publishShape(FormatSchema);
+const PublishFormatSchema = FormatSchema.exclude(["design"]);
+const PublishShape = publishShape(PublishFormatSchema);
 
 const refinePublish =
   (tool: boolean) =>
@@ -336,23 +339,31 @@ export const DOCS_NEED_PAID_EMPTY_MESSAGE =
 export const DOCS_UNAVAILABLE_MESSAGE =
   "Docs aren't available yet. Publish markdown instead, or leave format out.";
 export const PublishToolInputNoDocSchema = publishShape(
-  z.enum(STORED_FORMATS, {
-    error: (iss) =>
-      iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
-  }) as unknown as typeof FormatSchema,
+  z.enum(
+    STORED_FORMATS.filter((format) => format !== "design"),
+    {
+      error: (iss) =>
+        iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
+    },
+  ) as unknown as typeof PublishFormatSchema,
 ).superRefine(refinePublish(true));
 /**
  * ...and the same for an install where creation is on but docs need Workers
  * Paid: format "doc" is refused with the next step (#2100).
  */
 export const PublishToolInputNeedPaidSchema = publishShape(
-  z.enum(STORED_FORMATS, {
-    error: (iss) => (iss.input === "doc" ? DOCS_NEED_PAID_MESSAGE : undefined),
-  }) as unknown as typeof FormatSchema,
+  z.enum(
+    STORED_FORMATS.filter((format) => format !== "design"),
+    {
+      error: (iss) =>
+        iss.input === "doc" ? DOCS_NEED_PAID_MESSAGE : undefined,
+    },
+  ) as unknown as typeof PublishFormatSchema,
 ).superRefine(refinePublish(true));
 export type PublishInput = z.infer<typeof PublishInputSchema>;
 
 export const PublishResultSchema = z.object({
+  format: z.literal("design").optional(),
   id: z.string(),
   version: z.number().int(),
   url: z.string().url(),

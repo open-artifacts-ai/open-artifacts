@@ -103,6 +103,9 @@
   .oa-dpreview figure {
     height: 60vh;
   }
+  .oa-dpreview figure[data-mobile-inactive] {
+    display: none;
+  }
 }
 
 /* Live version updates (Design option B). Title bar chip: 28px, accent soft,

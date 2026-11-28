@@ -29,3 +29,14 @@ export function newPat(): string {
 export function isPat(s: string): boolean {
   return PAT_RE.test(s);
 }
+
+/** A stable artifact ID from at least 12 bytes of cryptographic digest. */
+export function digestId(hex: string): string {
+  let bits = BigInt(`0x${hex.slice(0, 24)}`);
+  let id = "";
+  for (let i = 0; i < 16; i++) {
+    id = ALPHABET.charAt(Number(bits % 58n)) + id;
+    bits /= 58n;
+  }
+  return id;
+}

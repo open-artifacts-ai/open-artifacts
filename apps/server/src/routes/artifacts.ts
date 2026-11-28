@@ -2,6 +2,11 @@ import {
   ArtifactPatchSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
+  DESIGN_CREATE_PATH,
+  DesignApplySchema,
+  DesignCreateSchema,
+  DesignInspectSchema,
+  DesignUndoSchema,
   INLINE_TOO_LARGE_MESSAGE,
   isId,
   LIMITS,
@@ -43,6 +48,11 @@ import {
   restoreDocVersion,
   saveDocVersion,
 } from "../services/doc-edit.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../services/design.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { putExtractedText } from "../services/search.js";
 import {
@@ -154,6 +164,56 @@ const rfc5987 = (s: string) =>
   );
 
 export function mountArtifacts(app: AppType): void {
+  app.post(DESIGN_CREATE_PATH, async (c) =>
+    c.json(
+      await createDesign(
+        c.env,
+        requireUser(c),
+        await jsonBody(c, DesignCreateSchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+      201,
+    ),
+  );
+  app.get(`${ARTIFACT}/design`, async (c) => {
+    const id = idParam(c);
+    const raw = c.req.query("version");
+    const input = DesignInspectSchema.safeParse({
+      id,
+      version: raw === undefined ? undefined : Number(raw),
+    });
+    if (!input.success)
+      throw new ApiError("bad_request", "Invalid design version.");
+    return c.json(
+      await inspectDesign(c.env, caller(c), id, input.data.version),
+    );
+  });
+  app.post(`${ARTIFACT}/design`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        requireUser(c),
+        idParam(c),
+        await jsonBody(c, DesignApplySchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+  app.post(`${ARTIFACT}/design/undo`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        requireUser(c),
+        idParam(c),
+        await jsonBody(c, DesignUndoSchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+
   app.get(R.artifacts, async (c) => {
     const user = requireUser(c);
     const q = ListQuerySchema.safeParse(c.req.query());

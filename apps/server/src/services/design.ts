@@ -1,0 +1,413 @@
+import {
+  DESIGN_ELEMENT_HISTORY_LIMIT,
+  DESIGN_FIELDS,
+  DESIGN_SOURCE,
+  type DesignApplySchema,
+  type DesignCreateSchema,
+  DesignElementIdSchema,
+  DesignLabelSchema,
+  DesignLayoutSchema,
+  type DesignSource,
+  DesignSourceSchema,
+  type DesignUndoSchema,
+  digestId,
+  type Member,
+  viewerPath,
+} from "@oa/shared";
+import type { z } from "zod";
+import { authorize, type Caller, callerOf } from "../auth/authz.js";
+import type { Env } from "../env.js";
+import { ApiError, appOrigin } from "../http/errors.js";
+import { type AgentAttr, viaKey } from "./agent-usage.js";
+import { publish, readVersionFile } from "./artifacts.js";
+import { initialDesign, renderDesign } from "./design-render.js";
+import { planDesignFiles } from "./manifest.js";
+
+type Ctx = Pick<ExecutionContext, "waitUntil">;
+type Apply = z.infer<typeof DesignApplySchema>;
+type Undo = z.infer<typeof DesignUndoSchema>;
+type Change = Apply["changes"][number];
+type Field = Change["field"];
+type Receipt = { version: number; fingerprint: string; inverse: string };
+
+const missing = () => new ApiError("not_found", "Design version not found.");
+const digest = async (value: string) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+const actorOf = (user: Member, agent: AgentAttr | null) =>
+  digest(JSON.stringify([user.id, agent?.via ? viaKey(agent.via) : null]));
+
+export async function createDesign(
+  env: Env,
+  user: Member,
+  input: z.infer<typeof DesignCreateSchema>,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+) {
+  const { requestId, title, spaceId, template } = input;
+  const actor = await actorOf(user, agent);
+  const id = digestId(
+    await digest(JSON.stringify(["design-create", actor, requestId])),
+  );
+  const fingerprint = await digest(
+    JSON.stringify([
+      "create",
+      title,
+      spaceId ?? user.id,
+      ...(template === "blank" ? ["blank"] : []),
+    ]),
+  );
+  const replay = async () => {
+    const receipt = await env.DB.prepare(
+      "select version, fingerprint from design_requests where artifact_id = ? and actor = ? and request_id = ?",
+    )
+      .bind(id, actor, requestId)
+      .first<Receipt>();
+    if (!receipt) return null;
+    const { artifact } = await authorize(env, callerOf(user), id, "view");
+    if (artifact.format !== "design" || receipt.fingerprint !== fingerprint)
+      throw new ApiError(
+        "conflict",
+        "This requestId already belongs to a different Design command.",
+      );
+    return {
+      id,
+      version: receipt.version,
+      format: "design" as const,
+      url: appOrigin(env) + viewerPath(id),
+    };
+  };
+  const previous = await replay();
+  if (previous) return previous;
+  try {
+    return await publish(
+      env,
+      user,
+      {
+        title,
+        spaceId,
+        format: "design",
+        entry: DESIGN_SOURCE,
+      },
+      agent,
+      ctx,
+      "create",
+      {
+        design: {
+          creationId: id,
+          plan: planDesignFiles(
+            DESIGN_SOURCE,
+            renderDesign(initialDesign(template)),
+          ),
+          receipt: { actor, requestId, fingerprint, inverse: "[]" },
+        },
+      },
+    );
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.code !== "conflict") throw e;
+    const concurrent = await replay();
+    if (concurrent) return concurrent;
+    throw e;
+  }
+}
+
+export async function inspectDesign(
+  env: Env,
+  caller: Caller,
+  id: string,
+  version?: number,
+) {
+  const { artifact } = await authorize(env, caller, id, "version.file");
+  if (artifact.format !== "design")
+    throw new ApiError(
+      "bad_request",
+      "This artifact has no Design properties.",
+    );
+  const v = version ?? artifact.currentVersion;
+  const info = await env.DB.prepare(
+    "select format from versions where artifact_id = ? and version = ?",
+  )
+    .bind(id, v)
+    .first<{ format: string | null }>();
+  if (info?.format !== "design") throw missing();
+  const { body } = await readVersionFile(env, caller, id, v, DESIGN_SOURCE);
+  const source = DesignSourceSchema.parse(await body.json());
+  return { ...source, version: v };
+}
+
+function conflict(source: DesignSource & { version: number }, fields: Field[]) {
+  return new ApiError(
+    "version_conflict",
+    `Design v${source.version} has different field revisions. Inspect the current version before retrying.`,
+    {
+      currentVersion: source.version,
+      fields: fields.map((field) => ({ field, ...readField(source, field) })),
+    },
+  );
+}
+
+const elementId = (field: Field) =>
+  DesignElementIdSchema.parse(field.slice("element.".length));
+const absent = { value: null, revision: null } as const;
+function readField(
+  source: DesignSource,
+  field: Field,
+): Pick<Change, "value" | "revision"> {
+  if (field === "layout") return source.native?.layout ?? absent;
+  if (field.startsWith("element."))
+    return source.native?.elements[elementId(field)] ?? absent;
+  return source.fields[field as keyof typeof DESIGN_FIELDS];
+}
+
+function normalize(changes: Change[]): Change[] {
+  const seen = new Set<Field>();
+  return changes
+    .map(({ field, revision, value }) => {
+      if (seen.has(field))
+        throw new ApiError(
+          "bad_request",
+          `Field ${field} occurs more than once.`,
+        );
+      seen.add(field);
+      const schema =
+        field === "layout"
+          ? DesignLayoutSchema
+          : field.startsWith("element.")
+            ? DesignLabelSchema.nullable()
+            : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
+      const parsed = schema.safeParse(value);
+      if (!parsed.success)
+        throw new ApiError(
+          "bad_request",
+          `Invalid value for ${field}.`,
+          parsed.error.issues,
+        );
+      return { field, revision, value: parsed.data };
+    })
+    .sort((a, b) => a.field.localeCompare(b.field));
+}
+
+function applyChanges(
+  current: DesignSource,
+  changes: Change[],
+  applying: boolean,
+) {
+  const fields = { ...current.fields };
+  const native = current.native && {
+    layout: current.native.layout,
+    elements: { ...current.native.elements },
+  };
+  const inverse = changes.map(({ field, value }) => {
+    const revision = crypto.randomUUID();
+    const original = readField(current, field);
+    if (field === "layout" || field.startsWith("element.")) {
+      if (!native)
+        throw new ApiError(
+          "bad_request",
+          "This Design uses the sample layout.",
+        );
+      if (field === "layout") {
+        native.layout = { value: DesignLayoutSchema.parse(value), revision };
+      } else {
+        const id = elementId(field);
+        if (
+          applying &&
+          original.value === null &&
+          (original.revision !== null || value === null)
+        )
+          throw new ApiError(
+            "bad_request",
+            value === null
+              ? "Only an existing element can be removed."
+              : "Use a fresh ID for a new element.",
+          );
+        native.elements[id] = {
+          value: DesignLabelSchema.nullable().parse(value),
+          revision,
+        };
+      }
+    } else {
+      Object.assign(fields, { [field]: { value, revision } });
+    }
+    return { field, revision, value: original.value };
+  });
+  if (native) {
+    const active = new Set(
+      native.layout.value.flatMap((page) =>
+        page.boards.flatMap((board) => board.elements.map(({ id }) => id)),
+      ),
+    );
+    const states = Object.entries(native.elements);
+    if (states.length > DESIGN_ELEMENT_HISTORY_LIMIT)
+      throw new ApiError("bad_request", "Design element ID history is full.", {
+        reason: "design_element_history_full",
+        limit: DESIGN_ELEMENT_HISTORY_LIMIT,
+      });
+    if (
+      states.some(([id, { value }]) => active.has(id) !== (value !== null)) ||
+      [...active].some((id) => !native.elements[id])
+    )
+      throw new ApiError(
+        "bad_request",
+        "Include text changes for all added or removed elements in the layout batch.",
+      );
+  }
+  return {
+    next: DesignSourceSchema.parse({
+      renderer: current.renderer,
+      fields,
+      native,
+    }),
+    inverse,
+  };
+}
+
+export async function commitDesign(
+  env: Env,
+  user: Member,
+  id: string,
+  command: Apply | Undo,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+) {
+  const caller = callerOf(user);
+  await authorize(env, caller, id, "publish");
+  const actor = await actorOf(user, agent);
+  const applying = "changes" in command;
+  const normalized = applying ? normalize(command.changes) : null;
+  const fingerprint = await digest(
+    JSON.stringify(
+      applying
+        ? ["apply", command.baseVersion, normalized]
+        : ["undo", command.version],
+    ),
+  );
+  const result = (version: number) => ({
+    id,
+    version,
+    format: "design" as const,
+    url: appOrigin(env) + viewerPath(id, version),
+  });
+  const replay = async () => {
+    const receipt = await env.DB.prepare(
+      "select version, fingerprint from design_requests where artifact_id = ? and actor = ? and request_id = ?",
+    )
+      .bind(id, actor, command.requestId)
+      .first<Receipt>();
+    if (!receipt) return null;
+    if (receipt.fingerprint !== fingerprint)
+      throw new ApiError(
+        "conflict",
+        "This requestId already belongs to a different Design command.",
+      );
+    return result(receipt.version);
+  };
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await authorize(env, caller, id, "publish");
+    const previous = await replay();
+    if (previous) return previous;
+    const current = await inspectDesign(env, caller, id);
+    let changes: Change[];
+    if (applying && normalized) {
+      changes = normalized;
+      const base =
+        command.baseVersion === current.version
+          ? current
+          : await inspectDesign(env, caller, id, command.baseVersion);
+      const invalid = changes.filter(
+        ({ field, revision }) => readField(base, field).revision !== revision,
+      );
+      if (invalid.length)
+        throw conflict(
+          current,
+          invalid.map(({ field }) => field),
+        );
+    } else if ("version" in command) {
+      const prior = await env.DB.prepare(
+        "select inverse from design_requests where artifact_id = ? and actor = ? and version = ?",
+      )
+        .bind(id, actor, command.version)
+        .first<Receipt>();
+      if (!prior || command.version === 1)
+        throw new ApiError(
+          "not_found",
+          "No Design change by this author at that version.",
+        );
+      changes = JSON.parse(prior.inverse) as Change[];
+    } else {
+      throw new ApiError("bad_request", "Missing Design changes.");
+    }
+    const startingVersion =
+      "baseVersion" in command ? command.baseVersion : command.version;
+    // A full restore can repeat field revisions. Treat it as a new baseline
+    // for pending commands.
+    // After v1, only full restore has no receipt in the Design history.
+    const restored =
+      startingVersion < current.version &&
+      (await env.DB.prepare(
+        `select 1 from versions v where v.artifact_id = ?
+       and v.version > ? and v.version <= ?
+       and not exists (select 1 from design_requests r where r.artifact_id = v.artifact_id and r.version = v.version)
+       limit 1`,
+      )
+        .bind(id, startingVersion, current.version)
+        .first());
+    const stale = restored
+      ? changes
+      : changes.filter(
+          ({ field, revision }) =>
+            readField(current, field).revision !== revision,
+        );
+    if (stale.length) {
+      // The same request may have committed between the receipt and head reads.
+      const duplicate = await replay();
+      if (duplicate) return duplicate;
+      throw conflict(
+        current,
+        stale.map(({ field }) => field),
+      );
+    }
+    const { next, inverse } = applyChanges(current, changes, applying);
+    try {
+      const published = await publish(
+        env,
+        user,
+        {
+          id,
+          entry: DESIGN_SOURCE,
+          format: "design",
+          expectedVersion: current.version,
+          message: applying
+            ? "Updated design properties"
+            : `Undid design changes from v${command.version}`,
+        },
+        agent,
+        ctx,
+        "version",
+        {
+          design: {
+            plan: planDesignFiles(DESIGN_SOURCE, renderDesign(next)),
+            receipt: {
+              actor,
+              requestId: command.requestId,
+              fingerprint,
+              inverse: JSON.stringify(inverse),
+            },
+          },
+        },
+      );
+      return result(published.version);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code !== "version_conflict") throw e;
+    }
+  }
+  const previous = await replay();
+  if (previous) return previous;
+  throw conflict(await inspectDesign(env, caller, id), []);
+}

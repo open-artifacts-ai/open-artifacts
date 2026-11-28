@@ -41,6 +41,7 @@ import {
   useCanCreate,
   useGate,
 } from "./NewDoc";
+import { NewDesign } from "./NewDesign";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
@@ -461,6 +462,9 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
         <span className="flex-1" />
+        {canCreate && !frozen && (!space || canPublishHere) && (
+          <NewDesign spaceId={uploadSpace} />
+        )}
         {/* No Upload inside a space you can only view (Design D4). */}
         {docs && canCreate && (!space || canPublishHere) && (
           <NewDocButton docs={docs} spaceId={uploadSpace} onGate={gate.show} />

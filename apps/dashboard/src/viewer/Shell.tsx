@@ -10,7 +10,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   type SyntheticEvent,
   useCallback,
   useEffect,
@@ -70,6 +72,11 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
+import {
+  DesignCanvas,
+  type DesignSelection,
+  useDesignSnapshot,
+} from "./DesignCanvas";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
@@ -82,6 +89,10 @@ import {
   linkHost,
 } from "./navigate";
 import { OlderBanner } from "./OlderBanner";
+import {
+  type DesignEditorState,
+  DesignProperties,
+} from "./panels/DesignProperties";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
@@ -209,10 +220,14 @@ function Viewer({
   onAccessLost,
   onUndelete,
   shown = true,
+  designState,
+  designSelection,
 }: {
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
+  designSelection: [DesignSelection, Dispatch<SetStateAction<DesignSelection>>];
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
@@ -294,6 +309,25 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
+  const versionInfo = useVersionInfo(artifact.id, version).data;
+  const fmt =
+    versionInfo?.format ??
+    (version === artifact.currentVersion ? artifact.format : undefined);
+  const design = fmt === "design";
+  const snapshot = useDesignSnapshot(
+    artifact.id,
+    version,
+    design,
+    !explicitVersion,
+  );
+  const native = snapshot.data?.native;
+  const [selection, setSelection] = designSelection;
+  const locateElement = (element: string) => {
+    const page = native?.layout.value.find(({ boards }) =>
+      boards.some(({ elements }) => elements.some(({ id }) => id === element)),
+    );
+    if (page) setSelection({ page: page.id, element });
+  };
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -301,7 +335,6 @@ function Viewer({
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
-  const versionInfo = useVersionInfo(artifact.id, version).data;
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
@@ -314,6 +347,7 @@ function Viewer({
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
+    locateElement,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
@@ -355,7 +389,8 @@ function Viewer({
   useCommentsWidthVar(rootRef);
   const tab: PanelTab = !authed
     ? "comments"
-    : requestedTab === "comments" && !commentsTab
+    : (requestedTab === "comments" && !commentsTab) ||
+        (requestedTab === "properties" && !design)
       ? "versions"
       : requestedTab;
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
@@ -432,12 +467,18 @@ function Viewer({
   const noteUse = useCallback((cap: keyof Capabilities) => {
     setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
   }, []);
+  useEffect(() => {
+    if (!native) return;
+    fs.current.nativeDesign = true;
+    fs.current.hello = true;
+    cbs.current.onReady?.();
+  }, [native]);
   // Fixed at mount: a swap shows this layer on load, before its hello.
   const restore = useRef(restoreScroll);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on mount
+  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
   useEffect(() => {
     onFrame?.(fs.current);
-  }, []);
+  }, [version]);
   const touch = useCallback(() => {
     if (fs.current.touched) return;
     fs.current.touched = true;
@@ -839,9 +880,6 @@ function Viewer({
       }}
     />
   );
-  const fmt =
-    vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
   const textFormat = fmt !== "pdf" && fmt !== "image";
   const listButton = commentsOn
     ? surface === "column"
@@ -912,6 +950,18 @@ function Viewer({
               versionsOpen={panelOpen && tab === "versions"}
               onVersions={() =>
                 setPanel(!(panelOpen && tab === "versions"), "versions")
+              }
+              properties={
+                design && authed
+                  ? {
+                      open: panelOpen && tab === "properties",
+                      onClick: () =>
+                        setPanel(
+                          !(panelOpen && tab === "properties"),
+                          "properties",
+                        ),
+                    }
+                  : undefined
               }
               live={
                 <>
@@ -1056,15 +1106,38 @@ function Viewer({
               />
             </div>
           )}
-          {!isDoc && !url && (content.current || content.error) ? (
+          {!isDoc && native && snapshot.data ? (
+            <div className="oa-vmain relative">
+              <DesignCanvas
+                source={snapshot.data}
+                native={native}
+                selection={selection}
+                onSelect={setSelection}
+                onEdit={
+                  authed && can.edit && !explicitVersion && !gone && !chromeless
+                    ? () => setPanel(true, "properties")
+                    : undefined
+                }
+                comments={cmt}
+                version={snapshot.data.version}
+              />
+            </div>
+          ) : !isDoc && design && snapshot.isPending ? (
+            <div className="oa-vmain" aria-busy="true" />
+          ) : !isDoc && !url && (content.current || content.error) ? (
             <ErrorPanel onRetry={() => void content.refresh()} />
           ) : null}
-          {!isDoc && !url && !content.current && !content.error && (
-            <div className="oa-vmain" aria-busy="true">
-              {loader}
-            </div>
-          )}
-          {!isDoc && url && (
+          {!isDoc &&
+            !native &&
+            !(design && snapshot.isPending) &&
+            !url &&
+            !content.current &&
+            !content.error && (
+              <div className="oa-vmain" aria-busy="true">
+                {loader}
+              </div>
+            )}
+          {!isDoc && url && !native && !(design && snapshot.isPending) && (
             <div className="oa-vmain" aria-busy={ready ? undefined : true}>
               {loader}
               {renav && (
@@ -1128,6 +1201,19 @@ function Viewer({
                   </CompactComments>
                 ) : undefined
               }
+              properties={
+                design && authed ? (
+                  <DesignProperties
+                    id={artifact.id}
+                    version={version}
+                    editable={!explicitVersion && gone === null && can.edit}
+                    state={designState[0]}
+                    setState={designState[1]}
+                    selectedElement={selection.element}
+                    onCommit={() => onAccessLost?.()}
+                  />
+                ) : undefined
+              }
               // #2486: between phones and wide windows the open count is on the tab, not in a band.
               commentsCount={
                 surface === "panel" && commentsTab ? cmt.listedOpen : undefined
@@ -1183,6 +1269,8 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  const designState = useState<DesignEditorState>({ draft: {} });
+  const designSelection = useState<DesignSelection>({});
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -1202,6 +1290,7 @@ function ArtifactShell({
   /** The shown frame's last scroll position, carried into a live swap. */
   const lastScroll = useRef<ScrollPos | null>(null);
   const shownRef = useRef<number | undefined>(undefined);
+  const nativeLayer = useRef<number | undefined>(undefined);
   const live = useLiveVersions({
     id,
     data,
@@ -1260,6 +1349,11 @@ function ArtifactShell({
     v ??
     (isDocArtifact(data) ? data.currentVersion : live.shown) ??
     data.currentVersion;
+  if (
+    v === undefined &&
+    frames.current.get(shownRef.current ?? -1)?.nativeDesign
+  )
+    nativeLayer.current ??= shownRef.current;
   shownRef.current = version;
   const preload = live.preload?.version;
   const newer = live.latest > (v ?? preload ?? version);
@@ -1298,7 +1392,7 @@ function ArtifactShell({
             // New id/version remounts everything, so a new document never inherits the old bridge.
             // A doc following Current is live in the room: a newer saved
             // version never remounts its editor (caret, focus, cursors).
-            key={`${data.id}:${docFollows ? "doc" : n}`}
+            key={`${data.id}:${docFollows ? "doc" : v === undefined && n === version ? (nativeLayer.current ?? n) : n}`}
             className="oa-vlayer"
             data-preload={n === preload}
             data-arrived={shown && live.leaving !== null}
@@ -1312,6 +1406,8 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              designState={designState}
+              designSelection={designSelection}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}

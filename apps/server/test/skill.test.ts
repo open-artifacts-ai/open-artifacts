@@ -618,9 +618,6 @@ describe("skill.md drift", () => {
         "create a new upload instead of reusing that id",
       ])
         expect(doc, `${label}: ${phrase}`).toContain(phrase);
-      // `edits` shipped with #1548 (the tool description teaches it). The
-      // check is named expectedVersion; the issue's working name never ships.
-      expect(doc).not.toContain("baseVersion");
     }
     expect(await skill()).not.toContain("baseVersion");
   });

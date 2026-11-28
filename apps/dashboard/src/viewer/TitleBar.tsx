@@ -270,6 +270,7 @@ export function TitleBar({
   asks,
   org = "",
   outsider = false,
+  properties,
 }: {
   /** #2509: the instance's name, which a team badge shows. */
   org?: string;
@@ -288,6 +289,7 @@ export function TitleBar({
     /** #1732: text is selected; the button comments on it. */
     selecting?: boolean;
   };
+  properties?: { open: boolean; onClick: () => void };
   artifact: ArtifactSummary;
   version: number;
   explicitVersion: boolean;
@@ -405,7 +407,10 @@ export function TitleBar({
       label: "Copy link",
       onSelect: () =>
         void navigator.clipboard
-          ?.writeText(location.origin + viewerPath(artifact.id))
+          ?.writeText(
+            location.origin +
+              (artifact.format === "design" ? next : viewerPath(artifact.id)),
+          )
           .then(
             () => toast({ title: "Link copied", tone: "success" }),
             () => {},
@@ -633,6 +638,18 @@ export function TitleBar({
               </>
             )}
             {newer && !gone && <VersionsDot />}
+          </ShButton>
+        )}
+        {properties && (
+          <ShButton
+            variant="outline"
+            size="xs"
+            className={BARP}
+            aria-expanded={properties.open}
+            disabled={gone}
+            onClick={properties.onClick}
+          >
+            Properties
           </ShButton>
         )}
         {live}

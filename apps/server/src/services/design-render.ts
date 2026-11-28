@@ -1,0 +1,180 @@
+import {
+  DESIGN_ASSET,
+  DESIGN_BOARDS,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  type DesignSource,
+  DesignSourceSchema,
+  designBoardPath,
+} from "@oa/shared";
+
+export function initialDesign(template?: "sample" | "blank"): DesignSource {
+  const field = <T>(value: T) => ({ value, revision: crypto.randomUUID() });
+  return DesignSourceSchema.parse({
+    renderer: "html-v1",
+    ...(template === "blank"
+      ? { native: { layout: field([]), elements: {} } }
+      : {}),
+    fields: {
+      "welcome.heading.title": field("Plan your next release"),
+      "review.heading.title": field("Review the release"),
+      "welcome.action.label": field("Open checklist"),
+      "review.action.label": field("Review checklist"),
+      "component.button.corner": field(10),
+      "token.spacing": field(20),
+      "asset.mark": field("sun"),
+    },
+  });
+}
+
+const escapeHtml = (value: string) =>
+  value.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[char] ?? char,
+  );
+
+const page = (title: string, css: string, body: string) =>
+  `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="oa-format" content="design">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${title}</title>
+  <style>${css}</style>
+</head>
+<body>
+${body}
+</body>
+</html>
+`;
+
+function mark(value: DesignSource["fields"]["asset.mark"]["value"]) {
+  const shape =
+    value === "sun"
+      ? '<circle cx="24" cy="24" r="13"/>'
+      : '<path d="M37 30A16 16 0 0 1 18 11a16 16 0 1 0 19 19Z"/>';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="#2350d0">${shape}</svg>`;
+}
+
+export function renderDesign(source: DesignSource) {
+  if (source.native) return renderNative(source, source.native);
+  const f = source.fields;
+  const spacing = f["token.spacing"].value;
+  const files: Record<string, string> = {
+    [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
+    [DESIGN_ASSET]: mark(f["asset.mark"].value),
+  };
+  for (const board of DESIGN_BOARDS) {
+    const title = escapeHtml(f[`${board}.heading.title`].value);
+    const label = escapeHtml(f[`${board}.action.label`].value);
+    const description =
+      board === "welcome"
+        ? "Gather the work that needs to ship."
+        : "Check the details before you share.";
+    files[designBoardPath(board)] = page(
+      title,
+      `
+    body { margin: 0; color: #15181c; background: #fff; font: 1rem system-ui; }
+    main {
+      display: grid;
+      justify-items: start;
+      align-content: center;
+      box-sizing: border-box;
+      min-height: 100svh;
+      --board-spacing: ${spacing}px;
+      gap: var(--board-spacing);
+      padding: clamp(1rem, 6vw, 3rem);
+    }
+    h1 { font-size: clamp(1.5rem, 6vw, 2.75rem); line-height: 1.1; margin: 0; max-width: 16ch; overflow-wrap: anywhere; }
+    p { margin: 0; color: #454c56; }
+    button {
+      font: inherit;
+      color: white;
+      background: #15181c;
+      border: 0;
+      border-radius: ${f["component.button.corner"].value}px;
+      padding: .65em 1em;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+  `,
+      `  <main id="${board}">
+    <img src="mark.svg" alt="" width="48" height="48">
+    <h1 id="heading">${title}</h1>
+    <p>${description}</p>
+    <button id="action" data-design-component="button" type="button">${label}</button>
+  </main>`,
+    );
+  }
+  files[DESIGN_PREVIEW] = page(
+    "Design boards",
+    "body{font:1rem system-ui;margin:0;padding:1rem;background:#eef0f3;color:#15181c}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:1rem}h1{font-size:1.125rem;margin:0 0 1rem}h2{font-size:.875rem;font-weight:600;margin:0 0 .5rem}iframe{display:block;box-sizing:border-box;width:100%;height:21rem;border:1px solid #bec4cd;border-radius:.5rem;background:white}",
+    `<h1>Design boards</h1><main>${DESIGN_BOARDS.map((board) => {
+      const html = files[designBoardPath(board)] ?? "";
+      return `<section><h2>${board === "welcome" ? "Welcome" : "Review"}</h2><iframe title="${board} board" sandbox srcdoc="${escapeHtml(html)}"></iframe></section>`;
+    }).join("")}</main>`,
+  );
+  return files;
+}
+
+function renderNative(
+  source: DesignSource,
+  native: NonNullable<DesignSource["native"]>,
+) {
+  const files: Record<string, string> = {
+    [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
+    [DESIGN_ASSET]: mark(source.fields["asset.mark"].value),
+  };
+  const css = `
+    body { margin: 0; color: #15181c; background: #eef0f3; font: 1rem system-ui; }
+    main, nav { padding: 1rem; }
+    article { box-sizing: border-box; background: white; max-width: 75rem; min-height: 16rem;
+      padding: clamp(1rem, 5vw, 3rem); margin: 0 0 1rem; display: grid;
+      align-content: center; justify-items: start; gap: ${source.fields["token.spacing"].value}px; }
+    article[data-device="mobile"] { max-width: 390px; min-height: 27rem; }
+    article > * { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+    article [data-action] { font: inherit; background: #15181c; color: white; border: 0;
+      border-radius: ${source.fields["component.button.corner"].value}px; padding: .65em 1em; }
+  `;
+  const sections = native.layout.value.map((designPage) => {
+    const boards = designPage.boards.map((board) => {
+      const renderBoard = (standalone: boolean) =>
+        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}">${board.elements
+          .map((element) => {
+            const label = escapeHtml(native.elements[element.id]?.value ?? "");
+            const attrs = `id="element-${element.id}" data-design-element="${element.id}"`;
+            if (element.kind === "heading") return `<h1 ${attrs}>${label}</h1>`;
+            if (element.kind === "text") return `<p ${attrs}>${label}</p>`;
+            if (element.targetBoardId)
+              return `<a ${attrs} data-action href="${standalone ? "index.html" : ""}#board-${element.targetBoardId}">${label}</a>`;
+            return `<button ${attrs} data-action type="button">${label}</button>`;
+          })
+          .join("")}</article>`;
+      const name = escapeHtml(board.name);
+      files[designBoardPath(board.id)] = page(
+        name,
+        css,
+        `<main>${renderBoard(true)}</main>`,
+      );
+      return `<section><h3>${name}</h3>${renderBoard(false)}</section>`;
+    });
+    return `<section id="page-${designPage.id}"><h2>${escapeHtml(designPage.name)}</h2>${boards.join("")}</section>`;
+  });
+  const links = native.layout.value.map(
+    ({ id, name }) => `<li><a href="#page-${id}">${escapeHtml(name)}</a></li>`,
+  );
+  files[DESIGN_PREVIEW] = page(
+    "Design canvas",
+    css,
+    `<nav aria-label="Pages"><ul>${links.join("")}</ul></nav><main>${sections.join("") || "<p>No pages yet.</p>"}</main>`,
+  );
+  return files;
+}

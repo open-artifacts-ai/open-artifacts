@@ -9,6 +9,9 @@ import {
   commentsSettingOf,
   type DataWriters,
   type DocSave,
+  DESIGN_ELEMENT_HISTORY_LIMIT,
+  DESIGN_SOURCE,
+  DesignSourceSchema,
   dataWritersWarning,
   type Format,
   isId,
@@ -38,6 +41,7 @@ import {
   canCtx,
   capOfCaller,
   checkListSpace,
+  designWriteGuard,
   firstThumbnailEligible,
   inheritedCommentAccess,
   levelSql,
@@ -101,6 +105,8 @@ import {
   type ManifestEntry,
   materialize,
   type Plan,
+  type PublishPlanInput,
+  planDesignFiles,
   planEdits,
   planFiles,
 } from "./manifest.js";
@@ -203,6 +209,19 @@ export function versionEvent(
  */
 export type PublishMode = "create" | "version" | "any";
 
+/** Internal Design publish metadata. The receipt commits with its version. */
+export type DesignReceipt = {
+  actor: string;
+  requestId: string;
+  fingerprint: string;
+  inverse: string;
+};
+
+type DesignWrite = { plan: Plan } & (
+  | { creationId?: string; receipt: DesignReceipt; restoredFrom?: never }
+  | { creationId?: never; receipt?: never; restoredFrom: number }
+);
+
 /**
  * Creates an artifact or adds a version (editor+; sharing fields owner-only).
  * Everything happens in one D1 batch (a transaction). The version number comes
@@ -215,23 +234,32 @@ export type PublishMode = "create" | "version" | "any";
 export async function publish(
   env: Env,
   user: Member,
-  input: PublishInput,
+  input: PublishPlanInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
   mode: PublishMode = "any",
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
-  opts: { noCreator?: boolean } = {},
+  opts: { noCreator?: boolean; design?: DesignWrite } = {},
 ): Promise<PublishResult> {
+  const { design } = opts;
+  if (input.format === "design" && !design)
+    throw new ApiError(
+      "bad_request",
+      "Use design_create to create a Design artifact.",
+    );
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
-  // An unpaid Solo is view-only: no new artifact and no new version.
-  refuseViewOnly(planOfMember(user));
+  const restoredFrom = design?.restoredFrom;
+  // An unpaid Solo is view-only. Restore has its own authorization policy.
+  if (restoredFrom === undefined) refuseViewOnly(planOfMember(user));
   // An edits publish plans from the current version, once it is known; a
   // doc (#1100) once it is known to be a create.
   const asDoc = input.format === "doc";
   if (asDoc && !docsAvailable(env))
     throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
-  let plan: Plan | null = input.edits || asDoc ? null : planFiles(input);
+  const action = restoredFrom === undefined ? "publish" : "restore";
+  let plan: Plan | null =
+    design?.plan ?? (input.edits || asDoc ? null : planFiles(input));
   const db = env.DB;
   const now = Date.now();
   // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
@@ -271,7 +299,7 @@ export async function publish(
   let spaceId = user.id;
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
-    id = newId();
+    id = design?.creationId ?? newId();
   } else {
     id = input.id;
     // spaceId with an existing artifact's id is 400 use_move, in any mode.
@@ -284,7 +312,7 @@ export async function publish(
             .first();
     if (exists) {
       const who = callerOf(user);
-      const { level, artifact: a } = await authorize(env, who, id, "publish");
+      const { level, artifact: a } = await authorize(env, who, id, action);
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
@@ -297,6 +325,11 @@ export async function publish(
       if (asDoc) throw notConvertible();
       title ??= a.title;
       seen = a.currentVersion;
+      if (a.format === "design" && !design)
+        throw new ApiError(
+          "bad_request",
+          "Use design_apply to edit a Design artifact.",
+        );
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
@@ -385,8 +418,14 @@ export async function publish(
     plan = await planEdits(env, input.edits, cur);
   }
   // A new doc: its Markdown as one file (an existing id never gets here).
-  if (!plan && asDoc) plan = planFiles(docPlanInput(input));
+  if (!plan && asDoc)
+    plan = planFiles(docPlanInput({ ...input, format: "doc" }));
   if (!plan) throw notFound();
+  if (design?.creationId)
+    cas = {
+      before: [" and format = 'design' and current_version = 0", []],
+      after: [" and format = 'design' and current_version = 1", []],
+    };
   if (expected !== undefined)
     cas = {
       before: [
@@ -434,9 +473,9 @@ export async function publish(
   if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
   const newComments = commentsSettingOf(input.comments);
 
-  // Hosted billing: a free instance at its storage cap (off until set)
-  // publishes nothing new; restores and renames never land here.
-  await requireFreeStorage(env, 1);
+  // Native restores retain the existing restore exemption. They only write
+  // the merged Design source and reuse the rest of the version's files.
+  if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
   const { manifest, written, uploadIds } = await materialize(
     env,
@@ -453,10 +492,12 @@ export async function publish(
   // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery).
   const n = uploadIds.length;
   const ids = JSON.stringify(uploadIds);
-  const guard = n
+  const writeGuard = design && !create ? designWriteGuard(env, user, id) : null;
+  const uploadsGuard = n
     ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
     : "";
-  const guardArgs = n ? [ids, n] : [];
+  const guard = uploadsGuard + (writeGuard?.sql ?? "");
+  const guardArgs = [...(n ? [ids, n] : []), ...(writeGuard?.params ?? [])];
 
   const stmts: D1PreparedStatement[] = [];
   if (create) {
@@ -546,6 +587,7 @@ export async function publish(
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
   }
   const bump = stmts.length;
+  const manifestJson = JSON.stringify(manifest);
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -554,7 +596,7 @@ export async function publish(
       userId: user.id,
       format: plan.format,
       entry: plan.entry,
-      manifest: JSON.stringify(manifest),
+      manifest: manifestJson,
       language: plan.language,
       message: input.message ?? null,
       extra,
@@ -563,6 +605,26 @@ export async function publish(
       cas,
     }),
   );
+  if (design?.receipt) {
+    const { actor, requestId, fingerprint, inverse } = design.receipt;
+    stmts.push(
+      db
+        .prepare(
+          `insert into design_requests (artifact_id, actor, request_id, version, fingerprint, inverse)
+       select id, ?, ?, current_version, ?, ? from artifacts
+       where id = ? and deleted_at is null and current_version = ?${guard}`,
+        )
+        .bind(
+          actor,
+          requestId,
+          fingerprint,
+          inverse,
+          id,
+          (expected ?? 0) + 1,
+          ...guardArgs,
+        ),
+    );
+  }
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
   if (visAudit) stmts.push(visAudit);
@@ -570,7 +632,10 @@ export async function publish(
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
   // never writes one.
-  const creator = opts.noCreator ? null : creatorStmt(env, user.id, id, now);
+  const creator =
+    opts.noCreator || restoredFrom !== undefined
+      ? null
+      : creatorStmt(env, user.id, id, now);
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
     stmts.push(syncTitleStmt(env, id));
@@ -593,8 +658,30 @@ export async function publish(
     const res = await db.batch<{ current_version: number }>(stmts);
     version = res[bump]?.results[0]?.current_version;
   } catch (e) {
-    await cleanup();
     const msg = String((e as Error)?.message);
+    if (
+      /\b(?:UNIQUE|CHECK|NOT NULL|FOREIGN KEY) constraint failed\b/.test(msg)
+    ) {
+      await cleanup();
+    } else {
+      // A transport failure may have lost the response to a committed batch.
+      // Outside D1 Sessions this read goes to the primary. A negative or failed
+      // read cannot prove rollback: the original batch could still be running.
+      // A fresh R2 key makes this manifest unique to this attempt.
+      if (!written.length) throw e;
+      try {
+        version =
+          (await db
+            .prepare(
+              "select version from versions where artifact_id = ? and manifest = ? order by version limit 1",
+            )
+            .bind(id, manifestJson)
+            .first<number>("version")) ?? undefined;
+      } catch {
+        throw e;
+      }
+      if (version === undefined) throw e;
+    }
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -606,7 +693,7 @@ export async function publish(
       throw expected !== undefined
         ? await staleVersion(env, id, expected)
         : changed();
-    throw e;
+    if (version === undefined) throw e;
   }
   mark();
   if (version === undefined) {
@@ -620,6 +707,7 @@ export async function publish(
             "An upload was already used. Create a new one with create_upload.",
           )
         : changed();
+    if (writeGuard) await authorize(env, callerOf(user), id, action);
     if (expected !== undefined) {
       const row = await db
         .prepare(
@@ -656,7 +744,13 @@ export async function publish(
   await later(
     ctx,
     Promise.all([
-      enqueueIndex(env, id, version, true, versionEvent(user, agent, now)),
+      enqueueIndex(
+        env,
+        id,
+        version,
+        true,
+        versionEvent(user, agent, now, restoredFrom),
+      ),
       create ? null : changedNotices(env, id, version, user.id),
     ]),
   );
@@ -674,7 +768,11 @@ export async function publish(
     id,
     version,
     url: appOrigin(env) + viewerPath(id),
-    ...(title === undefined ? {} : { title }),
+    ...(design
+      ? { format: "design" as const }
+      : title === undefined
+        ? {}
+        : { title }),
     ...(warning ? { warning } : {}),
   };
 }
@@ -1806,7 +1904,8 @@ export async function putThumbnail(
 /**
  * Editor+. Copies version `v`'s manifest/entry/language/format as a new
  * version ("Restored v{v}") via allocateVersion, which also sets the
- * artifact's format to it; restored versions share R2 keys.
+ * artifact's format to it. Native canvases keep the target's rendered files
+ * and publish source with the head's additional element IDs as tombstones.
  */
 export async function restoreVersion(
   env: Env,
@@ -1823,6 +1922,8 @@ export async function restoreVersion(
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
+  const writeGuard =
+    artifact.format === "design" ? designWriteGuard(env, user, id) : null;
   const src = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -1835,7 +1936,84 @@ export async function restoreVersion(
       language: string | null;
       format: Format;
     }>();
-  if (!src) throw notFound();
+  if (!src || (artifact.format === "design") !== (src.format === "design"))
+    throw notFound();
+  if (src.format === "design") {
+    const caller = asUser(user);
+    const sourceAt = async (version: number) => {
+      const { body } = await readVersionFile(
+        env,
+        caller,
+        id,
+        version,
+        DESIGN_SOURCE,
+      );
+      return DesignSourceSchema.parse(await body.json());
+    };
+    const target = await sourceAt(v);
+    if (target.native) {
+      const files = JSON.parse(src.manifest) as ManifestEntry[];
+      let head = artifact.currentVersion;
+      for (let attempt = 0; ; attempt++) {
+        const current = head === v ? target : await sourceAt(head);
+        const elements = { ...target.native.elements };
+        for (const elementId of Object.keys(current.native?.elements ?? {})) {
+          if (!elements[elementId])
+            elements[elementId] = {
+              value: null,
+              revision: crypto.randomUUID(),
+            };
+        }
+        if (Object.keys(elements).length > DESIGN_ELEMENT_HISTORY_LIMIT)
+          throw new ApiError(
+            "bad_request",
+            "Design element ID history is full.",
+            {
+              reason: "design_element_history_full",
+              limit: DESIGN_ELEMENT_HISTORY_LIMIT,
+            },
+          );
+        const plan = planDesignFiles(DESIGN_SOURCE, {
+          [DESIGN_SOURCE]: JSON.stringify(
+            {
+              ...target,
+              native: { ...target.native, elements },
+            },
+            null,
+            2,
+          ),
+        });
+        for (const file of files) {
+          if (file.path !== DESIGN_SOURCE)
+            plan.files.push({ path: file.path, source: { keep: file } });
+        }
+        try {
+          return await publish(
+            env,
+            user,
+            {
+              id,
+              expectedVersion: head,
+              message: `Restored v${v}`,
+            },
+            agent,
+            ctx,
+            "version",
+            { design: { plan, restoredFrom: v } },
+          );
+        } catch (e) {
+          if (
+            !(e instanceof ApiError) ||
+            e.code !== "version_conflict" ||
+            attempt === 4
+          )
+            throw e;
+          head = (await authorize(env, caller, id, "restore")).artifact
+            .currentVersion;
+        }
+      }
+    }
+  }
   const now = Date.now();
   const res = await env.DB.batch<{ current_version: number }>([
     ...allocateVersion(env.DB, {
@@ -1848,6 +2026,8 @@ export async function restoreVersion(
       manifest: src.manifest,
       language: src.language,
       message: `Restored v${v}`,
+      guard: writeGuard?.sql,
+      guardArgs: writeGuard?.params,
     }),
     seedSearchStmt(env.DB, id),
   ]);
@@ -1861,7 +2041,12 @@ export async function restoreVersion(
       changedNotices(env, id, version, user.id),
     ]),
   );
-  return { id, version, url: appOrigin(env) + viewerPath(id) };
+  return {
+    id,
+    version,
+    ...(src.format === "design" ? { format: src.format } : {}),
+    url: appOrigin(env) + viewerPath(id),
+  };
 }
 
 // ------------------------------------------------------- patch and delete

@@ -21,13 +21,20 @@ import { Details } from "./Details";
 import { Share } from "./Share";
 import { refocusPending, VERSIONS_PANEL_ID, Versions } from "./Versions";
 
-export const PANEL_TABS = ["comments", "versions", "share", "details"] as const;
+export const PANEL_TABS = [
+  "comments",
+  "versions",
+  "properties",
+  "share",
+  "details",
+] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 export const isPanelTab = (t: unknown): t is PanelTab =>
   PANEL_TABS.includes(t as PanelTab);
 
 const LABELS: Record<PanelTab, string> = {
   versions: "Versions",
+  properties: "Properties",
   share: "Share",
   details: "Details",
   comments: "Comments",
@@ -48,6 +55,7 @@ export function SidePanel({
   onTab,
   onClose,
   comments,
+  properties,
   commentsCount,
   usedCaps,
 }: {
@@ -57,6 +65,7 @@ export function SidePanel({
   commentsCount?: number;
   /** #3037: the live data boxes this page's code has used, for the Share panel. */
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  properties?: ReactNode;
   artifact: ArtifactSummary;
   /** The version the viewer shows. */
   version: number;
@@ -69,7 +78,9 @@ export function SidePanel({
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
   const tabs = PANEL_TABS.filter((t) =>
-    t === "comments" ? comments !== undefined : authed,
+    t === "comments"
+      ? comments !== undefined
+      : authed && (t !== "properties" || properties !== undefined),
   );
   // #2381: Decisions joins the row after Comments under 960px (wider, the comments body has its own tabs).
   const wide = useWide();
@@ -231,6 +242,7 @@ export function SidePanel({
           ))}
         {(
           [
+            ["properties", properties],
             [
               "share",
               <Share key="share" artifact={artifact} usedCaps={usedCaps} />,
@@ -238,7 +250,7 @@ export function SidePanel({
             ["details", <Details key="details" artifact={artifact} />],
           ] as const
         )
-          .filter(() => authed)
+          .filter(([, body]) => authed && body !== undefined)
           .map(([t, body]) => (
             <TabsContent key={t} value={t} className="min-h-0">
               <ScrollArea className="h-full [&>[data-slot=scroll-area-viewport]>div]:!block">

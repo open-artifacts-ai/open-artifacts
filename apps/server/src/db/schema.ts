@@ -502,6 +502,24 @@ export const versionContributors = sqliteTable(
   ],
 );
 
+export const designRequests = sqliteTable(
+  "design_requests",
+  {
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    actor: text("actor").notNull(),
+    requestId: text("request_id").notNull(),
+    version: integer("version").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    inverse: text("inverse").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.actor, t.requestId] }),
+    uniqueIndex("design_requests_version").on(t.artifactId, t.version),
+  ],
+);
+
 export const shares = sqliteTable(
   "shares",
   {

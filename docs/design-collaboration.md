@@ -1,0 +1,65 @@
+# Design collaboration
+
+Choose **New Design** in the Library. The Welcome and Review boards start with one shared button component and one spacing token. Open **Properties** to edit a board title, an individual button label, the shared button corner radius, the spacing token, or the shared mark.
+
+Save properties together as one version. A field conflict shows the current value and keeps your draft. **Use current version as base** renews the draft's preconditions. Saving again applies the draft to that base. **Undo** in the open Properties panel reverses your saved change if its fields still match the saved revisions. Changes to other fields survive the undo.
+
+Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.
+
+## MCP
+
+- `design_create` starts the same two boards as the Library. Pass a UUID as `requestId` and reuse it if the response is lost.
+- `design_inspect` returns the version, renderer, field values and opaque revisions. Pass `version` to read a fixed version.
+- `design_apply` takes `id`, `baseVersion`, `requestId` and a batch of `{ field, revision, value }` changes. Use the base version and field revisions from the same inspect response.
+- `design_undo` takes `id`, the version of your change and a new `requestId`. It checks all affected fields before publishing the inverse.
+- Reuse the same UUID when retrying the same mutation. The identifier belongs to the artifact, account and credential. A different mutation with that identifier returns a conflict.
+
+### Blank canvases and element handoff
+
+Create with `design_create` and `template: "blank"`. Use `design_inspect` to get the layout revision. In `design_apply`, set the `layout` field to the ordered array of pages. Each page has `id`, `name` and `boards`. Each board has `id`, `name`, `device` (`desktop` or `mobile`) and `elements`. An element has `id` and `kind` (`heading`, `text` or `button`). A button can set `targetBoardId` to link to an existing artboard. Give every new page, board and element a fresh UUID. Keep IDs when moving or reordering content.
+
+In the same batch, include `element.<id>` with `revision: null` and the text value for every new element. For a removed element, send its current revision and `value: null`. To edit text alone, send the element field with the revision from `native.elements[id]`. Layout edits share a revision, and each element's text has its own revision. A canvas supports up to 12 pages, 12 artboards and 32 active elements. The source retains up to 256 element IDs, including removed elements.
+
+In the viewer, select a canvas element and choose **Edit element** or **Comment on element**. Clicking a comment's quote reselects its element, including after it moves to a different artboard. In MCP, call `design_inspect` with `includeComments: true` and omit `version` to read the latest snapshot and open threads. Match the thread's `anchor.elementId` to `native.elements`, then use that field's revision and the inspected version for the next edit. The quote records the original text. A missing label marks a removed target.
+
+Open views following Current update in place, keeping text and comment drafts on their original base. A pinned view or comparison keeps its version numbers. If an artboard exists on only one side of a comparison, the other side shows that it is absent.
+
+Browser sessions and agent credentials use the same Artifact ACL and version service. The generated HTML, typed source, shared mark and renderer identifier live in the same immutable version manifest. Full-version Restore reuses the target's rendered files and resets the baseline for in-flight property edits. On a native canvas it keeps the restored elements and records any IDs introduced later as removed, so old comments cannot attach to unrelated elements. The property Undo action checks only the affected fields.
+
+The history limit counts all 256 used element IDs, including those left behind by Restore. An edit that would exceed it returns `bad_request` with `details.reason: "design_element_history_full"`; existing elements can still be edited or removed. Server-generated Design files have a 256 KiB combined budget to account for HTML escaping. Ordinary inline publishing keeps its 128 KiB limit.
+
+## Verification
+
+```sh
+pnpm --filter @oa/server build
+pnpm --filter @oa/server typecheck
+pnpm --filter @oa/dashboard typecheck
+pnpm --filter @oa/dashboard test
+pnpm --dir apps/server exec vitest run test/design.test.ts test/route-policy.test.ts test/mcp.tools.test.ts test/artifacts.api.test.ts test/skill.test.ts test/content-host.test.ts test/content-host.sandbox.test.ts
+pnpm --dir apps/server exec vitest run -c vitest.authz.config.ts test/authz.surface-matrix.test.ts
+pnpm --dir apps/dashboard exec playwright test -c playwright.real.config.ts design.spec.ts
+```
+
+The Playwright flows use the real dashboard, Worker, local D1 and R2, and a PAT-authenticated MCP client over HTTP. The sample flow covers isolated boards, independent property edits from a common base, deduplication, conditional undo, a retained and rebased conflict draft, pinned asset bytes, and comparison at 390 px. The blank-canvas flow covers structural changes from MCP, canvas actions, human edits and anchored comments, live updates in another tab, retained drafts, version ACLs and a comparison that stays pinned after a commit. A separate flow checks ordinary HTML publishing and rendering. The server tests exercise concurrent requests, atomic rejection of a multi-field batch, author isolation, direct write permissions, and whole-version restore.
+
+Local verification passed on Chromium and WebKit, with 357 server regression tests, 2,642 authorization tests and 1,743 dashboard tests. The build and both typechecks passed. The screenshots use a separate local fixture and were checked in Orca.
+
+[Desktop Properties](design-collaboration-assets/desktop.png) · [Mobile A/B comparison](design-collaboration-assets/mobile.png)
+
+### macOS with the Playwright browser cache on an external volume
+
+Run the same Design spec and real-server setup with installed Google Chrome:
+
+```sh
+pnpm --dir apps/dashboard test:e2e:design:local-chrome
+```
+
+The command uses the Chromium project with headless Chrome from `/Applications/Google Chrome.app` for this invocation. The config checks the executable's path, internal volume and Google signature before starting the server. A missing or invalid install fails at config load. The default real suite still discovers Chromium and WebKit with their Playwright-managed browsers.
+
+This avoids launching Chrome from the removable browser cache. macOS can still require Removable Volumes authorization for access to external files, including project or temporary files. A successful run in an unlocked session cannot establish what happens while the desktop is locked.
+
+### Commit recovery
+
+A publish whose D1 reply is lost checks the primary for the exact manifest written by that attempt. A matching version is usable immediately. If the primary cannot confirm the outcome, the error remains retryable and the attempt's R2 files are retained. Files from a confirmed rollback are cleaned up. An unresolved attempt that never committed can leave unreferenced R2 files until the artifact is purged. An abandoned creation may require storage maintenance.
+
+The review follow-up passed 331 server regressions, 2,642 authorization cases, 42 targeted dashboard tests, and the real Design workflow in Chromium and WebKit. The reviewer recorded the legacy Chromium artifact suite at 3/7 on both the parent and the reviewed commit. That suite was outside the follow-up.

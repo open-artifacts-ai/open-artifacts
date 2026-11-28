@@ -5,6 +5,7 @@ import {
   type GetArtifactResult,
   viewerPath,
 } from "@oa/shared";
+import { authorize } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -30,6 +31,12 @@ import {
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
+import { listComments } from "../../services/comments.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../../services/design.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -87,6 +94,67 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   // Without the spaces feature no description names spaces, and
   // list_spaces isn't offered (parity 1, B12).
   const sp = spacesOn(env);
+  server.registerTool(
+    "design_create",
+    toolConfig("design_create", sp),
+    (input) =>
+      guard(async () =>
+        ok(
+          "Created Design",
+          await createDesign(env, user, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
+  server.registerTool(
+    "design_inspect",
+    toolConfig("design_inspect", sp),
+    ({ id, version, includeComments }) =>
+      guard(async () => {
+        const snapshot = await inspectDesign(env, caller, id, version);
+        if (!includeComments) return ok("Design properties", snapshot);
+        const { artifact } = await authorize(env, caller, id, "comments.read");
+        const comments =
+          artifact.comments === 1
+            ? await listComments(env, id, "open", {
+                userId: user.id,
+                short: null,
+              })
+            : { threads: [], truncated: false };
+        return ok("Design properties and open comments", {
+          ...snapshot,
+          comments: comments.threads.filter(
+            (thread) =>
+              thread.version <= snapshot.version &&
+              (version === undefined ||
+                thread.version === version ||
+                thread.anchor.kind === "note"),
+          ),
+          commentsTruncated: comments.truncated,
+        });
+      }),
+  );
+  server.registerTool(
+    "design_apply",
+    toolConfig("design_apply", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          "Updated Design",
+          await commitDesign(env, user, id, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
+  server.registerTool(
+    "design_undo",
+    toolConfig("design_undo", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          "Undid Design change",
+          await commitDesign(env, user, id, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
 
   server.registerTool(
     "publish_artifact",

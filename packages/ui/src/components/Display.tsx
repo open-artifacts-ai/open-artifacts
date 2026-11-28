@@ -144,6 +144,7 @@ const formatPaths: Record<Format, ReactNode> = {
   code: (
     <path d="M6 2.5c-1.5 0-2 .6-2 2v1.6c0 1-.5 1.6-1.5 1.9 1 .3 1.5.9 1.5 1.9v1.6c0 1.4.5 2 2 2M10 2.5c1.5 0 2 .6 2 2v1.6c0 1 .5 1.6 1.5 1.9-1 .3-1.5.9-1.5 1.9v1.6c0 1.4-.5 2-2 2" />
   ),
+  design: <path d="M2 2h5v12H2zM9 2h5v8H9z" />,
   pdf: <path d={`${page}M6 9h5M6 11.5h3.5`} />,
   // A framed landscape: a sun and a hill.
   image: (
@@ -164,6 +165,7 @@ const formatLabels: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
 };
 
 export const FormatIcon = ({

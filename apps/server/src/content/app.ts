@@ -1,5 +1,6 @@
 import {
   EXPIRED_MESSAGE,
+  DESIGN_PREVIEW,
   type Format,
   IMAGE_CONTENT_TYPES,
   imageKind,
@@ -507,7 +508,7 @@ async function serve(
     }
     return serveFile(c, e, cache, e.contentType, mode === "dl");
   }
-  if (format !== "html") {
+  if (format !== "html" && format !== "design") {
     const oa = await loadOa(c.env);
     const page = renderPage(oa, data.entry, format, data.language);
     return new Response(page ?? RENDERER_MISSING, {
@@ -518,13 +519,14 @@ async function serve(
       },
     });
   }
+  const entry = format === "design" ? DESIGN_PREVIEW : data.entry;
   // A nested entry must load from its own directory so relative URLs work.
-  if (data.entry.includes("/"))
+  if (entry.includes("/"))
     return new Response(null, {
       status: 302,
-      headers: { Location: entryLocation(data.entry), "Cache-Control": cache },
+      headers: { Location: entryLocation(entry), "Cache-Control": cache },
     });
-  const e = data.files.get(data.entry);
+  const e = data.files.get(entry);
   if (!e) throw notFound();
   return serveFile(c, e, cache, "text/html");
 }

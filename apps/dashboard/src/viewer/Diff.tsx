@@ -1,4 +1,6 @@
 import {
+  DESIGN_BOARDS,
+  designBoardPath,
   diffPath,
   type FileEntry,
   isTextContentType,
@@ -8,6 +10,7 @@ import {
 import {
   Badge,
   Button,
+  Input,
   Skeleton,
   Tabs,
   TabsContent,
@@ -15,6 +18,7 @@ import {
   TabsTrigger,
 } from "@oa/ui/shadcn";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { diffLines } from "diff";
 import { useEffect, useMemo, useState } from "react";
 import { ApiClientError, api } from "../api/client";
@@ -24,6 +28,7 @@ import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
 import { Crumbs } from "./Crumbs";
+import { useDesignSnapshot } from "./DesignCanvas";
 import { loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
 import { SM, TXT } from "./ui";
 import { useContentUrl } from "./useContentUrl";
@@ -263,16 +268,30 @@ const LABEL: Record<Status, string> = {
   same: "No size change",
 };
 
-function Preview({ id, v, label }: { id: string; v: number; label: string }) {
+function Preview({
+  id,
+  v,
+  label,
+  board,
+  inactive,
+}: {
+  id: string;
+  v: number;
+  label: string;
+  board?: string;
+  inactive?: boolean;
+}) {
   const c = useContentUrl(id, v);
-  const url = safeContentUrl(c.url);
+  const entry = safeContentUrl(c.url);
+  const url =
+    board && entry ? new URL(designBoardPath(board), entry).href : entry;
   // No bridge here, but every artifact frame loads through loadArtifactFrame.
   const [el, setEl] = useState<HTMLIFrameElement | null>(null);
   useEffect(() => {
     if (el && url) loadArtifactFrame(el, url);
   }, [el, url]);
   return (
-    <figure>
+    <figure data-mobile-inactive={inactive || undefined}>
       <figcaption>
         {label} (v{v})
       </figcaption>
@@ -306,6 +325,27 @@ function Compare({
     ...new Set([...a.files.map((f) => f.path), ...b.files.map((f) => f.path)]),
   ];
   const find = (v: VersionInfo, p: string) => v.files.find((f) => f.path === p);
+  const design = a.format === "design" && b.format === "design";
+  const before = useDesignSnapshot(id, from, design);
+  const after = useDesignSnapshot(id, to, design);
+  const boardNames = new Map<string, string>();
+  for (const snapshot of [before.data, after.data]) {
+    if (!snapshot) continue;
+    if (snapshot.native) {
+      for (const page of snapshot.native.layout.value)
+        for (const board of page.boards)
+          boardNames.set(board.id, `${page.name} · ${board.name}`);
+    } else {
+      for (const board of DESIGN_BOARDS)
+        boardNames.set(board, board === "welcome" ? "Welcome" : "Review");
+    }
+  }
+  const [chosenBoard, setBoard] = useState<string>();
+  const board =
+    chosenBoard && boardNames.has(chosenBoard)
+      ? chosenBoard
+      : boardNames.keys().next().value;
+  const [side, setSide] = useState<"before" | "after">("before");
   const [picked, setPicked] = useState<string | null>(null);
   const fa = picked ? find(a, picked) : find(a, a.entry);
   const fb = picked ? find(b, picked) : find(b, b.entry);
@@ -349,9 +389,9 @@ function Compare({
   const previewable = [a, b].every(
     (v) => v.format === "html" || v.format === "markdown",
   );
-  if (!previewable) return source;
+  if (!design && !previewable) return source;
   return (
-    <Tabs defaultValue="source">
+    <Tabs defaultValue={design ? "preview" : "source"}>
       <TabsList
         variant="line"
         className="h-auto w-full justify-start gap-1 border-0 border-b border-border p-0"
@@ -373,9 +413,82 @@ function Compare({
         {source}
       </TabsContent>
       <TabsContent value="preview" className="pt-3">
+        {design && (
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 text-sm">
+              <label htmlFor="oa-design-preview-board">Board</label>
+              <select
+                id="oa-design-preview-board"
+                className="h-10 rounded-md border border-input bg-background px-2"
+                value={board ?? ""}
+                disabled={!board}
+                onChange={(event) => setBoard(event.target.value)}
+              >
+                {!board && <option value="">No artboards</option>}
+                {[...boardNames].map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <fieldset
+              className="m-0 flex gap-1 border-0 p-0 min-[601px]:hidden"
+              aria-label="Version preview"
+            >
+              <Button
+                variant={side === "before" ? "secondary" : "outline"}
+                className="h-11"
+                aria-pressed={side === "before"}
+                type="button"
+                onClick={() => setSide("before")}
+              >
+                A · v{from}
+              </Button>
+              <Button
+                variant={side === "after" ? "secondary" : "outline"}
+                className="h-11"
+                aria-pressed={side === "after"}
+                type="button"
+                onClick={() => setSide("after")}
+              >
+                B · v{to}
+              </Button>
+            </fieldset>
+          </div>
+        )}
+        {/* A new board is a new document and needs a fresh version-bound URL. */}
         <div className="oa-dpreview">
-          <Preview id={id} v={from} label="Before" />
-          <Preview id={id} v={to} label="After" />
+          {(
+            [
+              { version: a, v: from, label: "Before", side: "before" },
+              { version: b, v: to, label: "After", side: "after" },
+            ] as const
+          ).map((item) => {
+            const inactive = design && side !== item.side;
+            const key = `${item.side}:${item.v}:${board ?? ""}`;
+            return design &&
+              board &&
+              !find(item.version, designBoardPath(board)) ? (
+              <figure key={key} data-mobile-inactive={inactive || undefined}>
+                <figcaption>
+                  {item.label} (v{item.v})
+                </figcaption>
+                <p className="p-4 text-sm text-muted-foreground">
+                  This artboard is absent in v{item.v}.
+                </p>
+              </figure>
+            ) : (
+              <Preview
+                key={key}
+                id={id}
+                v={item.v}
+                label={item.label}
+                board={design ? board : undefined}
+                inactive={inactive}
+              />
+            );
+          })}
         </div>
       </TabsContent>
     </Tabs>
@@ -383,6 +496,68 @@ function Compare({
 }
 
 const DIFF = "flex flex-col gap-3 px-5 py-4 max-[600px]:px-4";
+
+function DesignVersionPicker({
+  id,
+  from,
+  to,
+  max,
+}: {
+  id: string;
+  from: number;
+  to: number;
+  max: number;
+}) {
+  const navigate = useNavigate();
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        void navigate({
+          to: diffPath(id, Number(data.get("a")), Number(data.get("b"))),
+        } as never);
+      }}
+    >
+      <label
+        htmlFor="oa-design-version-a"
+        className="flex flex-col gap-1 text-sm"
+      >
+        Version A
+        <Input
+          className="w-24"
+          required
+          id="oa-design-version-a"
+          name="a"
+          type="number"
+          min={1}
+          max={max}
+          defaultValue={from}
+        />
+      </label>
+      <label
+        htmlFor="oa-design-version-b"
+        className="flex flex-col gap-1 text-sm"
+      >
+        Version B
+        <Input
+          className="w-24"
+          required
+          id="oa-design-version-b"
+          name="b"
+          type="number"
+          min={1}
+          max={max}
+          defaultValue={to}
+        />
+      </label>
+      <Button variant="outline" type="submit">
+        Compare versions
+      </Button>
+    </form>
+  );
+}
 
 export function Diff({
   id,
@@ -429,6 +604,15 @@ export function Diff({
         <h1 className="text-[length:var(--oa-text-xl)] leading-tight font-semibold">
           Compare v{from} → v{to}
         </h1>
+        {a.data.format === "design" && b.data.format === "design" && (
+          <DesignVersionPicker
+            key={`${from}:${to}`}
+            id={id}
+            from={from}
+            to={to}
+            max={art.data.currentVersion}
+          />
+        )}
         <Compare id={id} from={from} to={to} a={a.data} b={b.data} />
       </div>
     </div>

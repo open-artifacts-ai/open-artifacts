@@ -37,6 +37,10 @@ import {
 } from "./mcp-helpers.js";
 
 const TOOLS = [
+  "design_create",
+  "design_inspect",
+  "design_apply",
+  "design_undo",
   "publish_artifact",
   "create_upload",
   "get_artifact",
@@ -824,7 +828,9 @@ describe("MCP artifact data tools", () => {
 describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
-    expect((await c.listTools()).tools).toHaveLength(27);
+    expect((await c.listTools()).tools).toHaveLength(
+      TOOLS.length + BUS_TOOLS.length,
+    );
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
       await tool(c, "get_artifact", { id: pub.id }),

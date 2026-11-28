@@ -1,4 +1,10 @@
-import { CONTEXT_CHARS, planOf } from "@oa/shared";
+import {
+  CONTEXT_CHARS,
+  planOf,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  DesignSourceSchema,
+} from "@oa/shared";
 import { decodeHTML } from "entities";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -200,7 +206,7 @@ export async function verifyQuote(
   artifactId: string,
   artifactFormat: string,
   version: number,
-  q: Quote,
+  q: Quote & { elementId?: string },
 ): Promise<{ prefix: string; suffix: string } | null> {
   const row = await env.DB.prepare(
     "select format, manifest, entry from versions where artifact_id = ? and version = ?",
@@ -208,17 +214,39 @@ export async function verifyQuote(
     .bind(artifactId, version)
     .first<VersionRow & { entry: string }>();
   if (!row) throw notIn();
-  if ((row.format ?? artifactFormat) !== "html") return null;
+  const format = row.format ?? artifactFormat;
+  if (q.elementId && format !== "design") throw notIn();
+  if (format !== "html" && format !== "design") return null;
   const unchecked = capContext(q);
+  const path = q.elementId
+    ? DESIGN_SOURCE
+    : format === "design"
+      ? DESIGN_PREVIEW
+      : row.entry;
   const entry = (
     JSON.parse(row.manifest) as { path: string; key: string; size?: number }[]
-  ).find((e) => e.path === row.entry);
-  if (entry && (entry.size ?? 0) > MAX_VERIFY_BYTES) return unchecked;
+  ).find((e) => e.path === path);
+  if (entry && (entry.size ?? 0) > MAX_VERIFY_BYTES) {
+    if (format === "design") throw notIn();
+    return unchecked;
+  }
   const body = entry ? await env.FILES.get(entry.key) : null;
-  if (body && body.size > MAX_VERIFY_BYTES) return unchecked;
+  if (body && body.size > MAX_VERIFY_BYTES) {
+    if (format === "design") throw notIn();
+    return unchecked;
+  }
   if (!body) throw notIn();
+  if (q.elementId) {
+    const source = DesignSourceSchema.parse(await body.json());
+    const value = source.native?.elements[q.elementId]?.value;
+    if (value && normalizeText(value) === normalizeText(q.exact))
+      return { prefix: "", suffix: "" };
+    throw notIn();
+  }
   const text = normalizeText(await visibleText(body.body));
-  return findQuote(text, q) ?? unchecked;
+  const found = findQuote(text, q);
+  if (!found && format === "design") throw notIn();
+  return found ?? unchecked;
 }
 
 /** The format of a version, or null when it does not exist. */

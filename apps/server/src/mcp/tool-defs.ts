@@ -16,6 +16,10 @@ import {
   DATA_WRITERS_NOTE,
   EditCommentInputSchema,
   EditDocInputSchema,
+  DesignApplySchema,
+  DesignCreateSchema,
+  DesignInspectSchema,
+  DesignUndoSchema,
   GetArtifactInputSchema,
   GetCommentPictureInputSchema,
   IdInputSchema,
@@ -43,7 +47,42 @@ const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 /** A well-formed artifact id for the examples. */
 const ID = "7Hq2mXc9KpR4tWbZ";
 
+const REQUEST = "83e46036-71e6-4ea7-8ef9-5ff40c53620a";
+
 export const TOOL_DEFS = [
+  {
+    name: "design_create",
+    inputSchema: DesignCreateSchema,
+    example: { title: "Release boards", requestId: REQUEST },
+    description:
+      "Open Artifacts: Create a Design artifact. Pass template: blank for an empty native canvas, or omit it for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
+  },
+  {
+    name: "design_inspect",
+    inputSchema: DesignInspectSchema,
+    example: { id: ID },
+    description:
+      "Open Artifacts: Inspect Design properties and field revisions at the current or specified version. Pass includeComments: true for open threads. A text anchor's elementId identifies the target in native.layout.value and native.elements, even after a label changes or the artboard moves. A null or missing element value means the target is absent at that version.",
+  },
+  {
+    name: "design_apply",
+    inputSchema: DesignApplySchema.extend(IdInputSchema.shape),
+    example: {
+      id: ID,
+      requestId: REQUEST,
+      baseVersion: 1,
+      changes: [{ field: "token.spacing", revision: REQUEST, value: 24 }],
+    },
+    description:
+      "Open Artifacts: Atomically edit Design fields. Use the baseVersion and each revision returned by design_inspect. For a blank canvas edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text or button,targetBoardId?}. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Generate a UUID requestId and reuse it for a retry of the same command. Other fields may change independently. Field conflicts report current values and revisions.",
+  },
+  {
+    name: "design_undo",
+    inputSchema: DesignUndoSchema.extend(IdInputSchema.shape),
+    example: { id: ID, requestId: REQUEST, version: 2 },
+    description:
+      "Open Artifacts: Reverse your Design change at the specified version if all edited fields still have its revisions. Generate a UUID requestId and reuse it for retries.",
+  },
   {
     name: "publish_artifact",
     inputSchema: PublishToolInputNoDocSchema,
@@ -53,7 +92,7 @@ export const TOOL_DEFS = [
       content: "# Q3\n\nRevenue is up.",
       message: "First draft",
     },
-    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. The entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). To change only settings (title, description, visibility, capabilities, dataWriters), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
+    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. Use design_create and design_apply for Design. The entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). To change only settings (title, description, visibility, capabilities, dataWriters), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
   },
   {
     name: "create_upload",
@@ -317,6 +356,12 @@ export const describeTool = (name: ToolName): string => defOf(name).description;
 export const NO_SPACES_TEXT: Readonly<
   Partial<Record<ToolName, readonly { from: string; to: string }[]>>
 > = {
+  design_create: [
+    {
+      from: " To create it in a shared space, pass spaceId from list_spaces.",
+      to: "",
+    },
+  ],
   publish_artifact: [
     {
       from: " To create it in a shared space, pass `spaceId` from list_spaces (new artifacts only).",

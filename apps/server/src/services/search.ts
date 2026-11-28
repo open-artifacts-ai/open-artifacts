@@ -1,5 +1,6 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
+  DesignSourceSchema,
   type Format,
   LIMITS,
   type Page,
@@ -356,6 +357,24 @@ export async function indexVersionOrThrow(
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
+  } else if (row.format === "design") {
+    // Design entry is generated, bounded JSON. Search the text displayed on
+    // the boards without indexing renderer markup, revisions or token names.
+    const obj =
+      entry && entry.size <= INDEX_INPUT_BYTES
+        ? await env.FILES.get(entry.key)
+        : null;
+    if (!obj) throw new Error("Design source missing from index input");
+    const { fields } = DesignSourceSchema.parse(await obj.json());
+    body = await extractText(
+      "code",
+      [
+        fields["welcome.heading.title"].value,
+        fields["welcome.action.label"].value,
+        fields["review.heading.title"].value,
+        fields["review.action.label"].value,
+      ].join("\n"),
+    );
   } else if (pdf) {
     if (row.text_indexed === 1) {
       const old = await env.DB.prepare(

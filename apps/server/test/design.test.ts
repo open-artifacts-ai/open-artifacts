@@ -1,0 +1,703 @@
+import { env } from "cloudflare:workers";
+import {
+  ContentUrlSchema,
+  DESIGN_ASSET,
+  DESIGN_CREATE_PATH,
+  DESIGN_ELEMENT_HISTORY_LIMIT,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  DesignCommitSchema,
+  DesignSnapshotSchema,
+  designElementField,
+  designPath,
+  R,
+} from "@oa/shared";
+import { expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import { indexVersionOrThrow } from "../src/services/search.js";
+import { contentCall } from "./assets-stub.js";
+import { api, errOf, fetchAndWait, login } from "./helpers.js";
+import { connect, textOf, tool } from "./mcp-helpers.js";
+
+const app = createApp();
+const reqId = () => crypto.randomUUID();
+const email = (tag: string) => `${tag}-${reqId()}@x.com`;
+
+it("commits atomic Design updates across REST and MCP and preserves pinned dependencies", async () => {
+  const owner = await login(email("designer"));
+  const viewerEmail = email("viewer");
+  const viewer = await login(viewerEmail);
+  const stranger = await login(email("stranger"));
+  const post = (path: string, body: unknown, auth = owner.cookie) =>
+    api(app, path, auth, { method: "POST", body });
+  const created = await post(DESIGN_CREATE_PATH, {
+    title: "Release boards",
+    requestId: reqId(),
+  });
+  expect(created.status, await created.clone().text()).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const { url } = ContentUrlSchema.parse(
+    await (await api(app, R.contentUrl(id, 1), owner.cookie)).json(),
+  );
+  const view = await contentCall(new URL(url).pathname);
+  expect(view.status).toBe(302);
+  expect(view.headers.get("location")).toBe(DESIGN_PREVIEW);
+  const rendered = await contentCall(new URL(DESIGN_PREVIEW, url).pathname);
+  expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
+  expect(rendered.headers.get("content-security-policy")).toMatch(
+    /^sandbox .*frame-ancestors/,
+  );
+  expect(rendered.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(await rendered.text()).toContain('title="welcome board"');
+  const source = await contentCall(new URL(DESIGN_SOURCE, url).pathname);
+  expect(source.headers.get("content-type")).toMatch(/^application\/json/);
+  expect(await source.json()).toMatchObject({ renderer: "html-v1" });
+  const path = designPath(id);
+  const inspect = async (v?: number) => {
+    const r = await api(app, v ? `${path}?version=${v}` : path, owner.cookie);
+    expect(r.status, await r.clone().text()).toBe(200);
+    return DesignSnapshotSchema.parse(await r.json());
+  };
+  const base = await inspect();
+  const change = <F extends keyof typeof base.fields>(
+    field: F,
+    value: (typeof base.fields)[F]["value"],
+  ) => ({
+    field,
+    revision: base.fields[field].revision,
+    value,
+  });
+  const human = {
+    requestId: reqId(),
+    baseVersion: 1,
+    changes: [change("welcome.heading.title", "A new title")],
+  };
+  const agent = {
+    requestId: reqId(),
+    baseVersion: 1,
+    changes: [change("token.spacing", 32)],
+  };
+  const pat = await createPat(env, owner.userId, "Spacing agent");
+  const client = await connect(pat.token);
+  try {
+    const native = await tool(client, "get_artifact", {
+      id,
+      includeContent: true,
+    });
+    expect(native.structuredContent).toMatchObject({
+      artifact: { format: "design" },
+      version: { format: "design", entry: DESIGN_SOURCE },
+      content: expect.stringContaining('"renderer": "html-v1"'),
+    });
+    const listed = await tool(client, "list_artifacts", { format: "design" });
+    expect(listed.structuredContent).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id, format: "design" }),
+      ]),
+    });
+    const start = await tool(client, "design_inspect", { id, version: 1 });
+    expect(DesignSnapshotSchema.parse(start.structuredContent)).toEqual(base);
+
+    const [humanResult, agentResult] = await Promise.all([
+      post(path, human),
+      tool(client, "design_apply", { id, ...agent }),
+    ]);
+    expect(humanResult.status, await humanResult.clone().text()).toBe(200);
+    expect(agentResult.isError, textOf(agentResult)).toBeFalsy();
+    const humanVersion = ((await humanResult.json()) as { version: number })
+      .version;
+    await indexVersionOrThrow(env, id, 3);
+    const matches = await tool(client, "search_artifacts", {
+      q: "A new title",
+    });
+    expect(matches.structuredContent).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id, format: "design" }),
+      ]),
+    });
+    const head = await inspect();
+    expect(head.version).toBe(3);
+    expect(head.fields["token.spacing"].value).toBe(32);
+    expect(head.fields["welcome.heading.title"].value).toBe("A new title");
+    expect(
+      (await tool(client, "design_apply", { id, ...agent })).structuredContent,
+    ).toEqual(agentResult.structuredContent);
+    expect(await (await post(path, human)).json()).toMatchObject({
+      version: humanVersion,
+    });
+    expect(
+      (await post(path, { ...human, changes: [change("asset.mark", "moon")] }))
+        .status,
+    ).toBe(409);
+
+    const losing = await tool(client, "design_apply", {
+      id,
+      requestId: reqId(),
+      baseVersion: 1,
+      changes: [
+        change("welcome.heading.title", "Competing title"),
+        change("asset.mark", "moon"),
+      ],
+    });
+    expect(losing.isError).toBe(true);
+    expect(textOf(losing)).toContain('"currentVersion":3');
+    expect(textOf(losing)).toContain('"value":"A new title"');
+    expect((await inspect()).fields["asset.mark"].value).toBe("sun");
+
+    expect(
+      (
+        await tool(client, "design_undo", {
+          id,
+          requestId: reqId(),
+          version: humanVersion,
+        })
+      ).isError,
+    ).toBe(true);
+    const undo = { requestId: reqId(), version: humanVersion };
+    const reversed = await post(`${path}/undo`, undo);
+    expect(reversed.status).toBe(200);
+    expect(await (await post(`${path}/undo`, undo)).json()).toMatchObject({
+      version: 4,
+    });
+    const after = await inspect();
+    expect(after.fields["welcome.heading.title"].value).toBe(
+      base.fields["welcome.heading.title"].value,
+    );
+    expect(after.fields["token.spacing"].value).toBe(32);
+    expect(
+      (await post(`${path}/undo`, { ...undo, requestId: reqId() })).status,
+    ).toBe(409);
+
+    const asset = (version: number) =>
+      api(app, R.versionFile(id, version, DESIGN_ASSET), owner.cookie);
+    const originalAsset = await (await asset(1)).text();
+    const updated = await post(path, {
+      requestId: reqId(),
+      baseVersion: 4,
+      changes: [
+        {
+          field: "asset.mark",
+          revision: after.fields["asset.mark"].revision,
+          value: "moon",
+        },
+      ],
+    });
+    expect(updated.status).toBe(200);
+    expect(await (await asset(5)).text()).not.toBe(originalAsset);
+    expect(await (await asset(1)).text()).toBe(originalAsset);
+    const restore = await post(
+      `/api/v1/artifacts/${id}/versions/1/restore`,
+      {},
+    );
+    expect(restore.status, await restore.clone().text()).toBe(201);
+    expect(DesignCommitSchema.parse(await restore.json()).version).toBe(6);
+    expect(await (await asset(6)).text()).toBe(originalAsset);
+    expect((await inspect(6)).fields).toEqual(base.fields);
+    expect((await post(path, { ...human, requestId: reqId() })).status).toBe(
+      409,
+    );
+
+    const versions = await api(
+      app,
+      `/api/v1/artifacts/${id}/versions`,
+      owner.cookie,
+    );
+    const history = (await versions.json()) as {
+      version: number;
+      agent?: unknown;
+    }[];
+    expect(
+      history.find(
+        (item) => item.version === agentResult.structuredContent?.version,
+      )?.agent,
+    ).toMatchObject({ name: "Spacing agent" });
+    expect(
+      (
+        await post(`/api/v1/artifacts/${id}/versions`, {
+          format: "html",
+          content: "<p>replace</p>",
+        })
+      ).status,
+    ).toBe(400);
+    expect((await api(app, path, stranger.cookie)).status).toBe(404);
+    expect((await api(app, path, null)).status).toBe(404);
+    expect(
+      (
+        await api(app, R.shares(id), owner.cookie, {
+          method: "PUT",
+          body: { email: viewerEmail, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await api(app, path, viewer.cookie)).status).toBe(200);
+    expect((await post(path, human, viewer.cookie)).status).toBe(404);
+    expect((await post(`${path}/undo`, undo, viewer.cookie)).status).toBe(404);
+    expect(
+      (
+        await errOf(
+          await post(path, {
+            ...human,
+            changes: [change("token.spacing", 99)],
+          }),
+        )
+      ).code,
+    ).toBe("bad_request");
+  } finally {
+    await client.close();
+  }
+});
+
+it("commits one receipt for parallel exact retries and rejects the stale same-field loser", async () => {
+  const owner = await login(email("race"));
+  const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+    method: "POST",
+    body: { title: "Race", requestId: reqId() },
+  });
+  const { id } = (await created.json()) as { id: string };
+  const path = designPath(id);
+  const snapshot = DesignSnapshotSchema.parse(
+    await (await api(app, path, owner.cookie)).json(),
+  );
+  const change = {
+    field: "token.spacing",
+    revision: snapshot.fields["token.spacing"].revision,
+    value: 24,
+  };
+  const body = { requestId: reqId(), baseVersion: 1, changes: [change] };
+  const post = (data: unknown) =>
+    api(app, path, owner.cookie, { method: "POST", body: data });
+  const [a, b] = await Promise.all([post(body), post(body)]);
+  expect(a.status, await a.clone().text()).toBe(200);
+  expect(b.status, await b.clone().text()).toBe(200);
+  expect(await a.json()).toEqual(await b.json());
+  const head = DesignSnapshotSchema.parse(
+    await (await api(app, path, owner.cookie)).json(),
+  );
+  expect(head.version).toBe(2);
+
+  const next = (value: number) =>
+    post({
+      requestId: reqId(),
+      baseVersion: head.version,
+      changes: [
+        { ...change, revision: head.fields["token.spacing"].revision, value },
+      ],
+    });
+  const competing = await Promise.all([next(28), next(30)]);
+  expect(competing.map((r) => r.status).sort()).toEqual([200, 409]);
+  const latest = DesignSnapshotSchema.parse(
+    await (await api(app, path, owner.cookie)).json(),
+  );
+  expect(latest.version).toBe(3);
+});
+
+function withBatch(
+  batch: (statements: D1PreparedStatement[]) => Promise<unknown>,
+  hideCommitProbe = false,
+) {
+  return {
+    ...env,
+    DB: new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "batch") return batch;
+        if (key === "prepare" && hideCommitProbe)
+          return (sql: string) => {
+            if (sql.includes("and manifest = ?"))
+              throw new Error("primary unavailable");
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  };
+}
+
+function postWithEnv(
+  path: string,
+  cookie: string,
+  data: unknown,
+  e: unknown = env,
+) {
+  return fetchAndWait(
+    app,
+    new Request(`http://app.localhost${path}`, {
+      method: "POST",
+      headers: {
+        cookie,
+        "x-oa-request": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(data),
+    }),
+    e,
+  );
+}
+
+it.each([false, true])(
+  "keeps committed Design files if the batch reply is lost (primary unavailable: %s)",
+  async (unavailable) => {
+    const owner = await login(email("lost-reply"));
+    const create = { title: "Lost reply", requestId: reqId() };
+    const { id } = (await (
+      await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, create)
+    ).json()) as { id: string };
+    const path = designPath(id);
+    const initial = DesignSnapshotSchema.parse(
+      await (await api(app, path, owner.cookie)).json(),
+    );
+    const body = {
+      requestId: reqId(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "token.spacing",
+          revision: initial.fields["token.spacing"].revision,
+          value: 30,
+        },
+      ],
+    };
+    const lost = withBatch(async (stmts) => {
+      await env.DB.batch(stmts);
+      throw new Error("D1 batch reply lost");
+    }, unavailable);
+    expect((await postWithEnv(path, owner.cookie, body, lost)).status).toBe(
+      unavailable ? 500 : 200,
+    );
+    const replay = await postWithEnv(path, owner.cookie, body);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ version: 2 });
+    const pinned = await api(app, `${path}?version=2`, owner.cookie);
+    expect(pinned.status).toBe(200);
+    expect(
+      DesignSnapshotSchema.parse(await pinned.json()).fields["token.spacing"]
+        .value,
+    ).toBe(30);
+    expect(
+      (await api(app, R.versionFile(id, 2, DESIGN_ASSET), owner.cookie)).status,
+    ).toBe(200);
+    expect(
+      (await api(app, R.versionFile(id, 2, DESIGN_SOURCE), owner.cookie))
+        .status,
+    ).toBe(200);
+  },
+);
+
+it("cleans files after a confirmed rollback and safely retries the same creation", async () => {
+  const owner = await login(email("rollback"));
+  const input = { requestId: reqId(), title: "Retry creation" };
+  const written: string[] = [];
+  const failed = withBatch(async (stmts) => {
+    // A real SQLite constraint failure rolls back the transaction.
+    return env.DB.batch([
+      ...stmts,
+      env.DB.prepare("insert into users (id) values ('invalid')"),
+    ]);
+  });
+  failed.FILES = new Proxy(env.FILES, {
+    get(target, key) {
+      if (key === "put")
+        return (
+          path: string,
+          ...args: Parameters<R2Bucket["put"]> extends [string, ...infer Rest]
+            ? Rest
+            : never
+        ) => {
+          written.push(path);
+          return target.put(path, ...args);
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  expect(
+    (await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, input, failed)).status,
+  ).toBe(500);
+  expect(written.length).toBeGreaterThan(0);
+  expect(await Promise.all(written.map((key) => env.FILES.head(key)))).toEqual(
+    written.map(() => null),
+  );
+  const [created, duplicate] = await Promise.all([
+    postWithEnv(DESIGN_CREATE_PATH, owner.cookie, input),
+    postWithEnv(DESIGN_CREATE_PATH, owner.cookie, input),
+  ]);
+  expect(created.status).toBe(201);
+  expect(duplicate.status).toBe(201);
+  const result = await created.json();
+  expect(await duplicate.json()).toEqual(result);
+  expect(
+    await (await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, input)).json(),
+  ).toEqual(result);
+});
+
+it("keeps a nested HTML entry ordinary and rejects generic Design publishing", async () => {
+  const owner = await login(email("ordinary-html"));
+  const files = { [DESIGN_PREVIEW]: "<h1>Nested HTML</h1>" };
+  const publish = (format?: "design") =>
+    api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body: { title: "HTML", entry: DESIGN_PREVIEW, files, format },
+    });
+  expect((await publish("design")).status).toBe(400);
+  const created = await publish();
+  expect(created.status).toBe(201);
+  const { id } = (await created.json()) as { id: string };
+  expect(
+    await (await api(app, R.artifact(id), owner.cookie)).json(),
+  ).toMatchObject({ format: "html" });
+  expect((await api(app, designPath(id), owner.cookie)).status).toBe(400);
+  const updated = await api(app, R.versions(id), owner.cookie, {
+    method: "POST",
+    body: {
+      entry: DESIGN_PREVIEW,
+      files: { [DESIGN_PREVIEW]: "<h1>Updated HTML</h1>" },
+    },
+  });
+  expect(updated.status).toBe(201);
+  const restored = await api(app, R.restoreVersion(id, 1), owner.cookie, {
+    method: "POST",
+  });
+  expect(restored.status).toBe(201);
+  expect(
+    await (await api(app, R.versions(id), owner.cookie)).json(),
+  ).toMatchObject([
+    { format: "html", entry: DESIGN_PREVIEW },
+    { format: "html", entry: DESIGN_PREVIEW },
+    { format: "html", entry: DESIGN_PREVIEW },
+  ]);
+});
+
+it("replays a lost MCP create reply using the same credential over REST", async () => {
+  const owner = await login(email("mcp-create"));
+  const pat = await createPat(env, owner.userId, "Design creation");
+  const input = { title: "Stable artifact", requestId: reqId() };
+  const lost = withBatch(async (stmts) => {
+    await env.DB.batch(stmts);
+    throw new Error("D1 batch reply lost");
+  }, true);
+  const client = await connect(pat.token, { env: lost });
+  try {
+    expect((await tool(client, "design_create", input)).isError).toBe(true);
+  } finally {
+    await client.close();
+  }
+  const replay = await api(app, DESIGN_CREATE_PATH, pat.token, {
+    method: "POST",
+    body: input,
+  });
+  expect(replay.status).toBe(201);
+  const { id } = (await replay.json()) as { id: string };
+  const normal = await connect(pat.token);
+  try {
+    expect(
+      (await tool(normal, "design_create", input)).structuredContent,
+    ).toMatchObject({ id, version: 1, format: "design" });
+    expect(
+      (await tool(normal, "design_create", { ...input, title: "Different" }))
+        .isError,
+    ).toBe(true);
+  } finally {
+    await normal.close();
+  }
+  expect(
+    (await api(app, `${designPath(id)}?version=1`, owner.cookie)).status,
+  ).toBe(200);
+  const count = await env.DB.prepare(
+    "select count(*) as n from artifacts where owner_id = ?",
+  )
+    .bind(owner.userId)
+    .first<number>("n");
+  expect(count).toBe(1);
+});
+
+it.each(["sample", "blank"])(
+  "revalidates a shared editor's %s Design restore inside the version batch",
+  async (template) => {
+    const owner = await login(email("restore-owner"));
+    const sharedEmail = email("restore-editor");
+    const editor = await login(sharedEmail);
+    const { id } = (await (
+      await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, {
+        title: "Restore",
+        requestId: reqId(),
+        template,
+      })
+    ).json()) as { id: string };
+    expect(
+      (
+        await api(app, R.shares(id), owner.cookie, {
+          method: "PUT",
+          body: { email: sharedEmail, role: "editor" },
+        })
+      ).status,
+    ).toBe(200);
+    const route = `/api/v1/artifacts/${id}/versions/1/restore`;
+    expect((await postWithEnv(route, editor.cookie, {})).status).toBe(201);
+    const revoke = withBatch(async (stmts) => {
+      await env.DB.prepare(
+        "delete from shares where artifact_id = ? and email = ?",
+      )
+        .bind(id, sharedEmail)
+        .run();
+      return env.DB.batch(stmts);
+    });
+    expect((await postWithEnv(route, editor.cookie, {}, revoke)).status).toBe(
+      404,
+    );
+    const snapshot = DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie)).json(),
+    );
+    expect(snapshot.version).toBe(2);
+  },
+);
+
+it("preserves IDs committed while a native restore was preparing its source", async () => {
+  const owner = await login(email("restore-race"));
+  const { id } = DesignCommitSchema.parse(
+    await (
+      await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, {
+        title: "Restore race",
+        requestId: reqId(),
+        template: "blank",
+      })
+    ).json(),
+  );
+  const path = designPath(id);
+  const base = DesignSnapshotSchema.parse(
+    await (await api(app, path, owner.cookie)).json(),
+  );
+  const element = reqId();
+  const changes = [
+    {
+      field: "layout",
+      revision: base.native?.layout.revision,
+      value: [
+        {
+          id: reqId(),
+          name: "Page",
+          boards: [
+            {
+              id: reqId(),
+              name: "Board",
+              device: "desktop",
+              elements: [{ id: element, kind: "heading" }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      field: designElementField(element),
+      revision: null,
+      value: "Concurrent heading",
+    },
+  ];
+  let entered = false;
+  const concurrent = withBatch(async (stmts) => {
+    if (!entered) {
+      entered = true;
+      const applied = await postWithEnv(path, owner.cookie, {
+        requestId: reqId(),
+        baseVersion: 1,
+        changes,
+      });
+      expect(applied.status, await applied.clone().text()).toBe(200);
+    }
+    return env.DB.batch(stmts);
+  });
+  const response = await postWithEnv(
+    R.restoreVersion(id, 1),
+    owner.cookie,
+    {},
+    concurrent,
+  );
+  expect(response.status, await response.clone().text()).toBe(201);
+  const head = DesignSnapshotSchema.parse(
+    await (await api(app, path, owner.cookie)).json(),
+  );
+  expect(head.version).toBe(3);
+  expect(head.native?.layout.value).toEqual([]);
+  expect(head.native?.elements[element]).toMatchObject({ value: null });
+});
+
+it("reports the native element-history limit even after restoring an empty canvas", async () => {
+  const owner = await login(email("restore-capacity"));
+  const { id } = DesignCommitSchema.parse(
+    await (
+      await postWithEnv(DESIGN_CREATE_PATH, owner.cookie, {
+        title: "Element history",
+        requestId: reqId(),
+        template: "blank",
+      })
+    ).json(),
+  );
+  const path = designPath(id);
+  const inspect = async () =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, path, owner.cookie)).json(),
+    );
+  const page = reqId();
+  const board = reqId();
+  const replace = async (count: number) => {
+    const base = await inspect();
+    const ids = Array.from({ length: count }, reqId);
+    return postWithEnv(path, owner.cookie, {
+      requestId: reqId(),
+      baseVersion: base.version,
+      changes: [
+        {
+          field: "layout",
+          revision: base.native?.layout.revision,
+          value: [
+            {
+              id: page,
+              name: "Page",
+              boards: [
+                {
+                  id: board,
+                  name: "Board",
+                  device: "desktop",
+                  elements: ids.map((id) => ({ id, kind: "text" })),
+                },
+              ],
+            },
+          ],
+        },
+        ...Object.entries(base.native?.elements ?? {}).flatMap(
+          ([id, { value, revision }]) =>
+            value === null
+              ? []
+              : [{ field: designElementField(id), revision, value: null }],
+        ),
+        ...ids.map((id) => ({
+          field: designElementField(id),
+          revision: null,
+          value: "Text",
+        })),
+      ],
+    });
+  };
+  for (let used = 0; used < DESIGN_ELEMENT_HISTORY_LIMIT; used += 32) {
+    const result = await replace(32);
+    expect(result.status, await result.clone().text()).toBe(200);
+  }
+  expect(
+    (await postWithEnv(R.restoreVersion(id, 1), owner.cookie, {})).status,
+  ).toBe(201);
+  const head = await inspect();
+  expect(head.native?.layout.value).toEqual([]);
+  expect(Object.values(head.native?.elements ?? {})).toHaveLength(
+    DESIGN_ELEMENT_HISTORY_LIMIT,
+  );
+  const rejected = await replace(1);
+  expect(rejected.status).toBe(400);
+  expect(await errOf(rejected)).toMatchObject({
+    code: "bad_request",
+    details: {
+      reason: "design_element_history_full",
+      limit: DESIGN_ELEMENT_HISTORY_LIMIT,
+    },
+  });
+  expect((await inspect()).version).toBe(head.version);
+});
