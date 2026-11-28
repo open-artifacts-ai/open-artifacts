@@ -7,6 +7,7 @@ import { useHosted } from "../auth/permissions";
 export type Scope = "all" | "mine" | "shared" | "team";
 export type LibraryFilters = {
   scope: Scope;
+  archived?: boolean;
   format?: Format;
   agent?: string;
   /** One connection (`g:<grantId>` or `t:<tokenId>`, #589); the caller's own only. */
@@ -45,6 +46,7 @@ export const useLibraryQuery = (f: LibraryFilters) => {
       if (f.format) p.set("format", f.format);
       if (f.agent) p.set("agent", f.agent);
       if (f.agentVia) p.set("agentVia", f.agentVia);
+      if (f.archived) p.set("archived", "true");
       if (f.filter) p.set("filter", f.filter);
       if (pageParam) p.set("cursor", pageParam);
       return api.get(`${R.artifacts}?${p}`, ArtifactPage, signal);

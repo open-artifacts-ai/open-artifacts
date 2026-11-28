@@ -14,6 +14,8 @@ import { ArtifactRow } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import { GRID, LIST } from "./ui";
 
+import { useArchive } from "./useArchive";
+
 export function LibraryItems({
   items,
   meId,
@@ -26,6 +28,7 @@ export function LibraryItems({
   showSpace: boolean;
 }) {
   const hosted = useHosted();
+  const archive = useArchive(true);
   const navigate = useNavigate();
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const anchor = useRef<string | null>(null);
@@ -58,9 +61,24 @@ export function LibraryItems({
           >
             <span aria-live="polite">{picked.length} selected</span>
             <Button
+              size="sm"
+              variant="outline"
+              disabled={!picked.length || archive.isPending}
+              onClick={() =>
+                archive.mutate(picked, {
+                  onSuccess: (failed) =>
+                    setSelected(
+                      failed.length ? new Set(failed.map((a) => a.id)) : null,
+                    ),
+                })
+              }
+            >
+              Archive
+            </Button>
+            <Button
               variant="destructive"
               size="sm"
-              disabled={!picked.length}
+              disabled={!picked.length || archive.isPending}
               onClick={() => setTargets(picked)}
             >
               Delete
@@ -130,6 +148,14 @@ export function LibraryItems({
                       }
                     >
                       Share…
+                    </DropdownMenuItem>
+                  )}
+                  {can.delete && (
+                    <DropdownMenuItem
+                      disabled={archive.isPending}
+                      onSelect={() => archive.mutate([a])}
+                    >
+                      Archive
                     </DropdownMenuItem>
                   )}
                   {can.delete && (
