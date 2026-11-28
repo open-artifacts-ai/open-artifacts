@@ -84,7 +84,7 @@ describe("unlinked grants in lastAgent and version history (#1894)", () => {
       agentFor({ name: "OA Product", version: null }, "g:1", p, null).name,
     ).toBe("A member's agent");
   });
-  it("shownLastAgent applies the same rule for a guest", () => {
+  it("shownLastAgent hides agents from anonymous/guest callers (#2610) and masks them for other members", () => {
     const pub = JSON.stringify([
       "g:abc",
       "u1",
@@ -94,8 +94,18 @@ describe("unlinked grants in lastAgent and version history (#1894)", () => {
       "OA Product",
       null,
     ]);
-    expect(shownLastAgent(pub, { kind: "anonymous" })?.name).toBe(
-      "Leo Urbina's agent",
-    );
+    expect(shownLastAgent(pub, { kind: "anonymous" })).toBeNull();
+    expect(
+      shownLastAgent(pub, {
+        kind: "user",
+        user: {
+          id: "u2",
+          email: "other@x.com",
+          name: "Other",
+          role: "member",
+          lastSeenAt: null,
+        },
+      })?.name,
+    ).toBe("Leo Urbina's agent");
   });
 });
