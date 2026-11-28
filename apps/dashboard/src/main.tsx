@@ -115,6 +115,27 @@ async function startMocks() {
         return HttpResponse.json(list.map((v) => ({ ...v, agent: null })));
       }),
     );
+  // &publisher=linked (#2610): a bus-linked agent with its animal picture and product.
+  if (params.get("publisher") === "linked")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            agent: {
+              name: "OA Design",
+              version: null,
+              linked: true,
+              product: "Claude Code",
+              animal: { id: "fox", color: 1 },
+            },
+          })),
+        );
+      }),
+    );
   // &publisher=noname (#2610, OA Axe): the publisher has no name, only an email.
   if (params.get("publisher") === "noname")
     extra.push(

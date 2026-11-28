@@ -85,14 +85,29 @@ for (const width of [1280, 900, 760, 390])
       await noSidewaysScroll(page);
       await shot(page, `p1-bar-${width}-${theme}`);
 
-      // One sheet: who can open it, who published it, See all versions.
+      // Desktop card (no access part, with "First published by") vs phone sheet (access + publisher).
       await named(page).click();
       const sheet = page.locator("[data-publisher-sheet]");
-      await expect(sheet.locator("[data-published-by]")).toHaveText(
-        "Published by Claude Code",
-      );
-      await expect(sheet).toContainText("Bob Builder's agent · ");
-      await expect(sheet).toContainText("· version 1");
+      if (width <= 600) {
+        await expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
+        await expect(sheet.locator("[data-published-by]")).toHaveText(
+          "Published by Claude Code",
+        );
+        await expect(sheet).toContainText("Only people you add can open it.");
+        await expect(sheet).toContainText("Bob Builder's agent · ");
+        await expect(sheet).toContainText("· version 1");
+      } else {
+        await expect(sheet).toHaveAttribute("data-publisher-mode", "desktop");
+        await expect(sheet.locator("[data-published-by]")).toHaveText(
+          "Claude Code",
+        );
+        await expect(sheet).toContainText("Bob Builder's agent");
+        await expect(sheet).toContainText("Published version 1 · ");
+        await expect(sheet).toContainText("First published by Bob Builder · ");
+        await expect(sheet).not.toContainText(
+          "Only people you add can open it.",
+        );
+      }
       await expect(
         sheet.getByRole("button", { name: "See all versions" }),
       ).toBeVisible();
@@ -119,9 +134,14 @@ for (const width of [1280, 390])
       );
       if (width >= 960) await expect(p).toContainText("Bob Builder");
       await named(page).click();
-      await expect(
-        page.locator("[data-publisher-sheet] [data-published-by]"),
-      ).toHaveText("Published by Bob Builder");
+      const sheet = page.locator("[data-publisher-sheet]");
+      await expect(sheet.locator("[data-published-by]")).toHaveText(
+        width <= 600 ? "Published by Bob Builder" : "Bob Builder",
+      );
+      if (width > 600) {
+        await expect(sheet).toContainText("First published by Bob Builder · ");
+        await expect(sheet).not.toContainText("Only people you add");
+      }
       await axe(page);
       await shot(page, `p3-person-${width}-${theme}`);
     });
@@ -139,11 +159,16 @@ for (const width of [1280, 390])
       await axe(page);
       await noSidewaysScroll(page);
       await shot(page, `p4-guest-${width}-${theme}`);
-      // The sheet: the person, and no "See all versions" (a guest can't open Versions).
+      // Desktop card or phone sheet: the person, and no "See all versions" (a guest can't open Versions).
       await named(page).click();
-      await expect(
-        page.locator("[data-publisher-sheet] [data-published-by]"),
-      ).toHaveText("Published by Bob Builder");
+      const sheet = page.locator("[data-publisher-sheet]");
+      await expect(sheet.locator("[data-published-by]")).toHaveText(
+        width <= 600 ? "Published by Bob Builder" : "Bob Builder",
+      );
+      if (width > 600) {
+        await expect(sheet).toContainText("First published by Bob Builder · ");
+        await expect(sheet).not.toContainText("Only people you add");
+      }
       await expect(
         page.getByRole("button", { name: "See all versions" }),
       ).toHaveCount(0);
@@ -186,14 +211,46 @@ test("a signed-out visitor never gets an email: with no name the line is hidden"
   expect(await page.locator("body").innerText()).not.toContain("@example.com");
 });
 
-test("under 960px, the title and the access chip open the same sheet", async ({
+test("on a phone, the title and the access chip open the combined sheet", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`/a/${DRAFT}`);
   await page.locator("[data-chip-opens-sheet]").click();
-  await expect(page.locator("[data-publisher-sheet]")).toBeVisible();
+  const sheet = page.locator("[data-publisher-sheet]");
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
+  await expect(sheet).toContainText("Only people you add can open it.");
 });
+
+for (const theme of ["light", "dark"] as const)
+  test(`a linked agent shows its picture and product on the desktop card (${theme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/a/${DRAFT}?publisher=linked`);
+    await expect(
+      page.locator(
+        '[data-publisher] [data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).toBeVisible();
+    await named(page).click();
+    const card = page.locator("[data-publisher-sheet]");
+    await expect(card).toHaveAttribute("data-publisher-mode", "desktop");
+    await expect(card.locator("[data-published-by]")).toHaveText("OA Design");
+    await expect(card).toContainText("Bob Builder's agent · Claude Code");
+    await expect(card).toContainText("Published version 1 · ");
+    await expect(card).toContainText("First published by Bob Builder · ");
+    await expect(card).not.toContainText("Only people you add can open it.");
+    await expect(
+      card.locator(
+        '[data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).toBeVisible();
+    await axe(page);
+    await shot(page, `p7-linked-1280-${theme}`);
+  });
 
 test("from 960px the line gives way in steps as the title row tightens", async ({
   page,

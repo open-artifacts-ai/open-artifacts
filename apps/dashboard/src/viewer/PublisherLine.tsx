@@ -22,6 +22,8 @@ import { personName } from "../layout/person";
 import { AuthorFace } from "./comments/AuthorFace";
 import { ACCESS } from "./panels/Share";
 import {
+  cardLines,
+  type FirstPublisher,
   fullLine,
   lineParts,
   type Publisher,
@@ -112,14 +114,18 @@ export function usePublisherStage(
 const PHONE_18 =
   "contents max-[600px]:[&>[data-avatar]]:size-[18px] max-[600px]:[&>[data-avatar]]:text-[8.5px]";
 
-function Face({ p }: { p: Publisher }) {
-  return <span className={PHONE_18}>{face(p)}</span>;
+function Face({ p, card = false }: { p: Publisher; card?: boolean }) {
+  return card ? (
+    face(p, false)
+  ) : (
+    <span className={PHONE_18}>{face(p, true)}</span>
+  );
 }
 
-function face(p: Publisher) {
+function face(p: Publisher, small: boolean) {
   return p.agent ? (
     <AuthorFace
-      small
+      small={small}
       a={{
         kind: "agent",
         name: p.agent.name,
@@ -130,7 +136,7 @@ function face(p: Publisher) {
     />
   ) : (
     <AuthorFace
-      small
+      small={small}
       a={{
         kind: "user",
         id: p.person.id,
@@ -163,6 +169,8 @@ const LINE =
  */
 export function PublisherLine({
   p,
+  first,
+  phone,
   stage,
   signedIn,
   artifact,
@@ -175,6 +183,10 @@ export function PublisherLine({
   /** Guests and signed-out visitors can't open Versions: no "See all versions". */
   canSeeVersions: boolean;
   p: Publisher;
+  /** Who first published the page (version 1), shown on the desktop card. */
+  first: FirstPublisher | null;
+  /** Phone layout (<= 600px): shows the combined access-plus-publisher sheet. */
+  phone: boolean;
   stage: 0 | 1 | 2 | 3;
   signedIn: boolean;
   artifact: ArtifactSummary;
@@ -201,6 +213,7 @@ export function PublisherLine({
       </span>
     );
   const [title, sub] = sheetLines(p);
+  const card = cardLines(p, first);
   const [access, who] = ACCESS(artifact.visibility, org, artifact.space);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -245,24 +258,66 @@ export function PublisherLine({
         collisionPadding={8}
         aria-label={`About ${artifact.title}`}
         data-publisher-sheet=""
+        data-publisher-mode={phone ? "phone" : "desktop"}
         className="w-[300px] max-w-[calc(100vw-16px)] p-3"
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <VisibilityBadge visibility={artifact.visibility} org={org} />
-          <span className="sr-only">{access}. </span>
-          <small className={`${TXT} m-0 text-muted-foreground`}>{who}</small>
-        </div>
-        <div className="mt-2.5 flex items-start gap-2.5 border-t border-border pt-2.5">
-          <Face p={p} />
-          <div className="min-w-0">
-            <b className={`${TXT} block font-semibold`} data-published-by="">
-              {title}
-            </b>
-            <small className={`${TXT} block text-muted-foreground`}>
-              {sub}
-            </small>
-          </div>
-        </div>
+        {phone ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <VisibilityBadge visibility={artifact.visibility} org={org} />
+              <span className="sr-only">{access}. </span>
+              <small className={`${TXT} m-0 text-muted-foreground`}>
+                {who}
+              </small>
+            </div>
+            <div className="mt-2.5 flex items-start gap-2.5 border-t border-border pt-2.5">
+              <Face p={p} card />
+              <div className="min-w-0">
+                <b
+                  className={`${TXT} block font-semibold`}
+                  data-published-by=""
+                >
+                  {title}
+                </b>
+                <small className={`${TXT} block text-muted-foreground`}>
+                  {sub}
+                </small>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-start gap-2.5">
+              <Face p={p} card />
+              <div className="min-w-0">
+                <b
+                  className={`${TXT} block font-semibold`}
+                  data-published-by=""
+                >
+                  {card.name}
+                </b>
+                {card.sub && (
+                  <small className={`${TXT} block text-muted-foreground`}>
+                    {card.sub}
+                  </small>
+                )}
+              </div>
+            </div>
+            <div className="mt-2.5 flex flex-col gap-0.5 border-t border-border pt-2.5">
+              <small className={`${TXT} block text-muted-foreground`}>
+                {card.published}
+              </small>
+              {card.first && (
+                <small
+                  className={`${TXT} block text-muted-foreground`}
+                  data-first-published=""
+                >
+                  {card.first}
+                </small>
+              )}
+            </div>
+          </>
+        )}
         {canSeeVersions && (
           <ShButton
             variant="link"

@@ -52,7 +52,7 @@ const asGuestWithoutAgent = () => {
 };
 
 describe("a guest, with the agent absent from the response", () => {
-  it("the title bar and its sheet name the person only", async () => {
+  it("the title bar and desktop card name the person only, with no access part or Versions", async () => {
     asGuestWithoutAgent();
     mount(viewerPath(DRAFT));
     const picture = await screen.findByRole(
@@ -64,11 +64,16 @@ describe("a guest, with the agent absent from the response", () => {
       "Claude Code",
     );
     fireEvent.click(picture);
-    const sheet = await screen.findByText("Published by Bob Builder");
-    expect(sheet.closest("[data-publisher-sheet]")).not.toHaveTextContent(
-      /agent|Claude Code/,
-    );
-    // A guest can't open Versions: no way in from the sheet.
+    const heading = await screen.findByText("Bob Builder", {
+      selector: "[data-published-by]",
+    });
+    const card = heading.closest("[data-publisher-sheet]") as HTMLElement;
+    expect(card).toHaveAttribute("data-publisher-mode", "desktop");
+    expect(card).not.toHaveTextContent(/agent|Claude Code/);
+    expect(card).not.toHaveTextContent("Only people you add");
+    expect(card).toHaveTextContent(/Published version 1 · /);
+    expect(card).toHaveTextContent(/First published by Bob Builder · /);
+    // A guest can't open Versions: no way in from the card.
     expect(
       screen.queryByRole("button", { name: "See all versions" }),
     ).toBeNull();
@@ -90,7 +95,7 @@ describe("a guest, with the agent absent from the response", () => {
 });
 
 describe("a member, where the server sends the agent", () => {
-  it("the title bar names the agent and whose it is; the sheet leads to Versions", async () => {
+  it("desktop opens the v4 card (no access part, with First published by and See all versions)", async () => {
     mount(viewerPath(DRAFT));
     const picture = await screen.findByRole(
       "button",
@@ -98,8 +103,96 @@ describe("a member, where the server sends the agent", () => {
       { timeout: FIRST_LOAD_MS },
     );
     fireEvent.click(picture);
+    const card = (
+      await screen.findByRole("button", { name: "See all versions" })
+    ).closest("[data-publisher-sheet]") as HTMLElement;
+    expect(card).toHaveAttribute("data-publisher-mode", "desktop");
+    expect(card.querySelector("[data-published-by]")).toHaveTextContent(
+      "Claude Code",
+    );
+    expect(card).toHaveTextContent("Bob Builder's agent");
+    expect(card).toHaveTextContent(/Published version 1 · /);
+    expect(card).toHaveTextContent(/First published by Bob Builder · /);
+    expect(card).not.toHaveTextContent("Only people you add");
+  });
+
+  it("a linked agent shows its own animal picture and product on the desktop card", async () => {
+    const base = createHandlers({ events });
+    server.use(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(base, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            agent: {
+              name: "OA Design",
+              version: null,
+              linked: true,
+              product: "Claude Code",
+              animal: { id: "fox", color: 1 },
+            },
+          })),
+        );
+      }),
+    );
+    mount(viewerPath(DRAFT));
+    const picture = await screen.findByRole(
+      "button",
+      { name: /^Published by OA Design, Bob's agent, / },
+      { timeout: FIRST_LOAD_MS },
+    );
     expect(
-      await screen.findByRole("button", { name: "See all versions" }),
-    ).toBeInTheDocument();
+      document.querySelector(
+        '[data-publisher] [data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).not.toBeNull();
+    fireEvent.click(picture);
+    const heading = await screen.findByText("OA Design", {
+      selector: "[data-published-by]",
+    });
+    const card = heading.closest("[data-publisher-sheet]") as HTMLElement;
+    expect(card).toHaveTextContent("Bob Builder's agent · Claude Code");
+    expect(
+      card.querySelector(
+        '[data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it("phone keeps the combined access-plus-publisher sheet", async () => {
+    const orig = window.matchMedia;
+    window.matchMedia = vi.fn((q: string) => ({
+      matches: q === "(max-width: 600px)" || q === "(width < 960px)",
+      media: q,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      mount(viewerPath(DRAFT));
+      const picture = await screen.findByRole(
+        "button",
+        { name: /^Published by Claude Code, Bob's agent, / },
+        { timeout: FIRST_LOAD_MS },
+      );
+      fireEvent.click(picture);
+      const heading = await screen.findByText("Published by Claude Code", {
+        selector: "[data-published-by]",
+      });
+      const sheet = heading.closest("[data-publisher-sheet]") as HTMLElement;
+      expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
+      expect(sheet).toHaveTextContent("Only people you add can open it.");
+      expect(sheet).toHaveTextContent(/Bob Builder's agent · .* · version 1/);
+      expect(
+        within(sheet).getByRole("button", { name: "See all versions" }),
+      ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = orig;
+    }
   });
 });

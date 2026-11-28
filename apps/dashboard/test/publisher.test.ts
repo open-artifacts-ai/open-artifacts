@@ -1,6 +1,7 @@
 // #2610 part 1: who published the version on screen, in OA Product's words.
 import { describe, expect, it } from "vitest";
 import {
+  cardLines,
   fullLine,
   lineParts,
   publisherFor,
@@ -107,13 +108,70 @@ describe("the line beside the title", () => {
   });
 });
 
-describe("the sheet", () => {
+describe("the phone sheet", () => {
   it("Published by, then whose agent, when and which version", () => {
     const p = publisherFor(info, member, 12);
     expect(sheetLines(p, NOW)).toEqual([
       "Published by OA Design",
       "Leo Urbina's agent · 2 hours ago · version 12",
     ]);
+  });
+});
+
+describe("the desktop card (screens v4)", () => {
+  const first = { person: maya, createdAt: "2026-11-03T10:00:00Z" };
+  it("linked agent: name, owner + product, published version + time, first published by", () => {
+    const linked = { ...info, agent: { ...agent, product: "Claude Code" } };
+    const p = publisherFor(linked, member, 12);
+    expect(cardLines(p, first, NOW)).toEqual({
+      name: "OA Design",
+      sub: "Leo Urbina's agent · Claude Code",
+      published: "Published version 12 · 2 hours ago",
+      first: "First published by Maya Chen · Nov 3",
+    });
+  });
+  it("your own linked agent: Your agent · product", () => {
+    const linked = { ...info, agent: { ...agent, product: "Claude Code" } };
+    const p = publisherFor(linked, { outsider: false, meId: "u-leo" }, 12);
+    expect(cardLines(p, first, NOW).sub).toBe("Your agent · Claude Code");
+  });
+  it("unlinked agent without product: does not repeat the agent name", () => {
+    const unlinked = {
+      ...info,
+      agent: { name: "Claude Code", version: "2.0" },
+    };
+    const p = publisherFor(unlinked, member, 12);
+    expect(cardLines(p, first, NOW)).toEqual({
+      name: "Claude Code",
+      sub: "Leo Urbina's agent",
+      published: "Published version 12 · 2 hours ago",
+      first: "First published by Maya Chen · Nov 3",
+    });
+  });
+  it("masked agent does not duplicate the owner line", () => {
+    const masked = {
+      ...info,
+      agent: {
+        name: "Leo Urbina's agent",
+        version: null,
+        masked: true as const,
+      },
+    };
+    const p = publisherFor(masked, member, 12);
+    expect(cardLines(p, first, NOW).sub).toBeNull();
+  });
+  it("person-published or guest: person name only, with published and first published lines", () => {
+    const p = publisherFor(
+      { agent: null, createdBy: maya, version: 3, createdAt: ago(2) },
+      member,
+      3,
+    );
+    expect(cardLines(p, first, NOW)).toEqual({
+      name: "Maya Chen",
+      sub: null,
+      published: "Published version 3 · 2 hours ago",
+      first: "First published by Maya Chen · Nov 3",
+    });
   });
 });
 

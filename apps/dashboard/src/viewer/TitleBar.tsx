@@ -406,8 +406,22 @@ export function TitleBar({
       authed,
     ].join("|"),
   );
-  // Under 960px the picture alone: the title and the access chip open its sheet too.
-  const opensSheet = pictureOnly && authed && publisher !== null;
+  // On a phone, tapping the picture, the title or the access chip opens the
+  // combined access-plus-publisher sheet (screens v4).
+  const opensSheet = phone && authed && publisher !== null;
+  // Who first published the page (version 1) for the desktop card: already on
+  // `info` when viewing v1; fetched lazily on v2+ with `artifact.owner` as fallback.
+  const v1 = useVersionInfo(
+    artifact.id,
+    1,
+    authed && !phone && sheet && version !== 1,
+  ).data;
+  const firstPublisher =
+    version === 1 && info
+      ? { person: info.createdBy, createdAt: info.createdAt }
+      : v1
+        ? { person: v1.createdBy, createdAt: v1.createdAt }
+        : { person: artifact.owner, createdAt: artifact.createdAt };
   const entry = info?.entry;
   const iconFormat =
     info?.format ??
@@ -597,6 +611,8 @@ export function TitleBar({
         {publisher && (
           <PublisherLine
             p={publisher}
+            first={firstPublisher}
+            phone={phone}
             stage={pStage}
             signedIn={authed}
             artifact={artifact}

@@ -4,6 +4,7 @@
  * apart from the title bar.
  */
 import type { AgentRef, UserRef } from "@oa/shared";
+import { shortDate } from "../bus/format";
 import { personFirst, personName } from "../layout/person";
 import { relativeTime } from "../library/time";
 
@@ -113,11 +114,58 @@ export function fullLine(p: Publisher, now = Date.now()): string {
     : `Published by ${personName(p.person)}, ${tail}`;
 }
 
-/** The sheet's two lines: "Published by OA Design" and "Leo Urbina's agent · 2 hours ago · version 12". */
+/** The phone sheet's two lines: "Published by OA Design" and "Leo Urbina's agent · 2 hours ago · version 12". */
 export function sheetLines(p: Publisher, now = Date.now()): [string, string] {
   const when = relativeTime(p.createdAt, now);
   const tail = `${when} · version ${p.version}`;
   return p.agent
     ? [`Published by ${p.agent.name}`, `${whoseLong(p)} · ${tail}`]
     : [`Published by ${personName(p.person)}`, tail];
+}
+
+export type FirstPublisher = {
+  person: UserRef;
+  createdAt: string;
+};
+
+export type DesktopCard = {
+  /** Heading: "{agent}" or "{person}". */
+  name: string;
+  /** Under the heading for an agent: "{Whose} agent" or "{Whose} agent · {product}". */
+  sub: string | null;
+  /** "Published version {n} · {relative time}". */
+  published: string;
+  /** "First published by {person} · {date}". */
+  first: string | null;
+};
+
+/**
+ * The desktop card (screens v4): no access part (that stays on the phone
+ * sheet), agent/person header, "Published version {n} · {time}", and
+ * "First published by {person} · {date}".
+ */
+export function cardLines(
+  p: Publisher,
+  first: FirstPublisher | null,
+  now = Date.now(),
+): DesktopCard {
+  const product =
+    p.agent?.product && p.agent.product !== p.agent.name
+      ? p.agent.product
+      : null;
+  const sub = p.agent
+    ? p.agent.masked
+      ? product
+      : product
+        ? `${whoseLong(p)} · ${product}`
+        : whoseLong(p)
+    : null;
+  return {
+    name: publisherName(p),
+    sub,
+    published: `Published version ${p.version} · ${relativeTime(p.createdAt, now)}`,
+    first: first
+      ? `First published by ${personName(first.person)} · ${shortDate(first.createdAt, now)}`
+      : null,
+  };
 }
