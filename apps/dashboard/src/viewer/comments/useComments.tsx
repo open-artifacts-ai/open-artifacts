@@ -578,12 +578,9 @@ export function useCommentsController({
     () => ({
       enabled,
       canComment: mayComment,
-      canMention:
-        authed &&
-        !readOnly &&
-        !outsider &&
-        (artifact.can?.edit ??
-          (artifact.access === "owner" || artifact.access === "editor")),
+      // #3376: any signed-in non-guest member who can comment may @-mention
+      // people who can read the page and their own agents.
+      canMention: authed && !readOnly && !outsider && mayComment,
       capped: readOnly,
       guest: !authed,
       outsider,
@@ -669,8 +666,6 @@ export function useCommentsController({
     [
       enabled,
       mayComment,
-      artifact.can?.edit,
-      artifact.access,
       readOnly,
       authed,
       outsider,
