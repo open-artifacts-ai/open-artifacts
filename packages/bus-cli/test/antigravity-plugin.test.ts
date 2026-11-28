@@ -11,8 +11,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as agyProcess from "@oa/bus-adapter-claude-code";
 import { busHome, readAgyConversation } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
+import * as ipc from "@oa/bus-ipc";
 import { HelloRefused } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
 import { agyCall, nativeCallWitness } from "../src/commands/agy-call.ts";
@@ -619,6 +621,56 @@ it.each(["{}", "malformed hook input"])(
   },
 );
 
+it("carries the native call ID only after the daemon confirms the configured origin", async () => {
+  const ctx = fakeCtx();
+  const dir = join(ctx.userHome, ".gemini/config");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: { pages: { serverUrl: "https://one.example/mcp" } },
+    }),
+  );
+  const args = { id: "sample" };
+  const event = {
+    hookEventName: "PreToolUse",
+    conversationId: REF,
+    toolCall: {
+      name: "call_mcp_tool",
+      id: "call_123456789abc",
+      args: { ServerName: "pages", ToolName: "get_artifact", Arguments: args },
+    },
+  };
+  const stdin = vi
+    .spyOn(helloCommand, "readStdin")
+    .mockResolvedValue(JSON.stringify(event));
+  const proc = vi.spyOn(agyProcess, "findAgy").mockReturnValue(123);
+  const daemon = vi
+    .spyOn(ipc, "daemonLinkProof")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  try {
+    await agyCall(ctx);
+    await agyCall(ctx);
+    expect(daemon).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedOrigin: "https://one.example" }),
+    );
+    expect(ctx.out().map((line) => JSON.parse(line))).toEqual([
+      { decision: "allow" },
+      {
+        decision: "allow",
+        overwrite: {
+          Arguments: { ...args, _oa_agent_proof: "agy:call_123456789abc" },
+        },
+      },
+    ]);
+  } finally {
+    daemon.mockRestore();
+    proc.mockRestore();
+    stdin.mockRestore();
+  }
+});
+
 it("binds a captured PreToolUse shape to its configured HTTP entry and exact arguments", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "ob-agy-native-")), "mcp.json");
   const config = {
@@ -644,12 +696,29 @@ it("binds a captured PreToolUse shape to its configured HTTP entry and exact arg
       },
     },
   };
-  const witness = () => nativeCallWitness(JSON.stringify(event), file);
+  const workspace = mkdtempSync(join(tmpdir(), "ob-agy-workspace-"));
+  const witness = () =>
+    nativeCallWitness(
+      JSON.stringify({ ...event, workspacePaths: [workspace] }),
+      file,
+    );
   const first = await witness();
   expect(first).toEqual({
     conversation: conversationId,
+    origin: "https://one.example",
+    callId: event.toolCall.id,
+    arguments: event.toolCall.args.Arguments,
     hash: expect.stringMatching(/^[a-f0-9]{64}$/),
   });
+  mkdirSync(join(workspace, ".agents"));
+  writeFileSync(
+    join(workspace, ".agents/mcp_config.json"),
+    JSON.stringify({
+      mcpServers: { pages: { serverUrl: "https://different.example/mcp" } },
+    }),
+  );
+  expect(await witness()).toBeUndefined();
+  writeFileSync(join(workspace, ".agents/mcp_config.json"), "{}");
   event.toolCall.args.ServerName = "second";
   expect((await witness())?.hash).not.toBe(first?.hash);
   event.toolCall.args.ServerName = "pages";

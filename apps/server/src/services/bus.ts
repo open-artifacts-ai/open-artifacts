@@ -1,4 +1,5 @@
 import {
+  AGY_CALL_ID_PREFIX,
   CODEX_SPAWNED_SOURCES,
   CodexDirectCallIdSchema,
   CodexExecCallIdSchema,
@@ -1036,9 +1037,13 @@ async function codexCheckOf(
   };
 }
 
-// Inspect only top-level metadata for the local hook ID. Metadata is evidence
-// only after the member’s daemon confirms the complete call.
-function agyWireCall(text: string | undefined, userAgent: string | null) {
+// A native hook ID identifies a candidate. Only the member’s daemon can
+// confirm the original call, including its tool and unmodified arguments.
+function agyWireCall(
+  text: string | undefined,
+  userAgent: string | null,
+  carriedId?: string,
+) {
   if (!text) return;
   let msg: Record<string, unknown> | null;
   try {
@@ -1070,13 +1075,23 @@ function agyWireCall(text: string | undefined, userAgent: string | null) {
     meta_keys: known.join(","),
     other_keys: keys.length - known.length,
   };
-  if (candidates.length !== 1)
-    return {
-      fields,
-      verdict: candidates.length ? "ambiguous_id" : "no_hook_id",
-    };
-  const field = candidates[0];
-  if (!known.includes(field)) return { fields, verdict: "unreportable_key" };
+  if (
+    carriedId !== undefined &&
+    !CodexDirectCallIdSchema.safeParse(carriedId).success
+  )
+    return { fields, verdict: "invalid_call" };
+  const key = candidates[0];
+  if (
+    candidates.length > 1 ||
+    (key !== undefined && carriedId !== undefined && meta[key] !== carriedId)
+  )
+    return { fields, verdict: "ambiguous_id" };
+  if (key !== undefined && !known.includes(key))
+    return { fields, verdict: "unreportable_key" };
+  const call =
+    carriedId ?? (key !== undefined ? (meta[key] as string) : undefined);
+  if (!call) return { fields, verdict: "no_hook_id" };
+  const field = key ?? LINK_PROOF_ARG;
 
   const thread = CodexThreadIdSchema.safeParse(
     meta["antigravity.google/conversation_id"],
@@ -1095,7 +1110,7 @@ function agyWireCall(text: string | undefined, userAgent: string | null) {
       ? {
           thread_id: thread.data,
           tool: tool.data,
-          call_id: meta[field] as string,
+          call_id: call,
           args: params?.arguments ?? {},
         }
       : undefined,
@@ -1235,8 +1250,8 @@ export async function linkRequest(
     }
     if (req.method === "POST" && req.body) {
       const text = await out.clone().text();
-      bodyText = text;
       const taken = takeProofArg(text);
+      bodyText = taken.text;
       poisoned = taken.poisoned === true;
       argProof = taken.proof;
       if (taken.text !== text) {
@@ -1261,18 +1276,28 @@ export async function linkRequest(
       out = new Request(out.url, { method: out.method, body: UNPARSEABLE });
     }
   }
-  const agy = agyWireCall(bodyText, req.headers.get("user-agent"));
+  // The marker is a public call ID, never a bearer proof. Older Workers
+  // already strip this argument before invoking any tool.
+  const carriedId =
+    header === null &&
+    typeof argProof === "string" &&
+    argProof.startsWith(AGY_CALL_ID_PREFIX)
+      ? argProof.slice(AGY_CALL_ID_PREFIX.length)
+      : undefined;
+  const agy = agyWireCall(bodyText, req.headers.get("user-agent"), carriedId);
   if (poisoned && agy)
     logInfo("bus_agy_call_check", { ...agy.fields, verdict: "invalid_proof" });
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const proof = header !== null ? header : argProof;
-  if (proof === undefined) {
-    if (busOn(env))
+  if (proof === undefined || carriedId !== undefined) {
+    if (busOn(env)) {
+      if (carriedId !== undefined && !agy) return { req: out, why: "no_proof" };
       return {
         req: out,
         ...(await nativeCallLink(env, userId, bodyText, agy, ctx)),
       };
+    }
     if (agy)
       logInfo("bus_agy_call_check", { ...agy.fields, verdict: "bus_off" });
     return { req: out };

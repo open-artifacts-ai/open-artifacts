@@ -66,7 +66,7 @@ export type ServeOptions = {
    */
   oneRequest?: (hello: Hello) => boolean;
   /** Answers a `link_proof` request, which needs no hello; without it the frame is refused. */
-  onLinkProof?: (req: LinkProofRequest) => { bound: boolean };
+  onLinkProof?: (req: LinkProofRequest) => { bound: boolean; origin?: string };
   /** #3363: answers a `set_waiting` request from a local harness hook; needs no hello. */
   onSetWaiting?: (req: SetWaitingRequest) => { applied: boolean };
   /** #3043: answers an un-helloed `habits` request (for the Codex SessionStart hook CLI). */
@@ -225,11 +225,11 @@ function handle(sock: Socket, opts: ServeOptions) {
       if (proof?.success && opts.onLinkProof) {
         answered = true;
         sock.pause();
-        let bound = false;
+        let result: { bound: boolean; origin?: string } = { bound: false };
         try {
-          bound = opts.onLinkProof(proof.data).bound;
+          result = opts.onLinkProof(proof.data);
         } catch {}
-        send({ type: "link_proofed", id: proof.data.id, bound });
+        send({ type: "link_proofed", id: proof.data.id, ...result });
         sock.end();
         return;
       }

@@ -3335,6 +3335,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         });
         if (agyCalls.size > 2048)
           agyCalls.delete(agyCalls.keys().next().value as string);
+        const lane = laneOfRef(rec.ref);
+        if (lane?.agyCheck && !lane.revoked && homedOf(rec) === lane.name)
+          return { bound: true, origin: instanceOrigin(lane.cfg.hub) };
         return { bound: true };
       }
       if (req.conversation !== undefined)

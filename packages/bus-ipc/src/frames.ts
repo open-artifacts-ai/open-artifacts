@@ -706,6 +706,8 @@ export const LinkProofed = z.object({
   ...base,
   type: z.literal("link_proofed"),
   bound: z.boolean(),
+  /** Instance origin confirmed by the live Antigravity session’s daemon. */
+  origin: z.string().optional(),
 });
 
 /** The reply to `set_waiting` (#3363): whether a live agent's waiting state was forwarded. */

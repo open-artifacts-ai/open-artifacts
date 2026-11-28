@@ -187,12 +187,13 @@ it("consumes a native hook witness once for the exact origin, call, tool and arg
   await h.next("agent_up");
   const origin = `http://127.0.0.1:${(h.wss.address() as { port: number }).port}`;
   const call = "call_123456789abc";
-  const bind = async (o: string) =>
+  const bind = async (o: string, expectedOrigin?: string) =>
     daemonLinkProof({
       path: h.socketPath,
       pid: 4242,
       conversation: CONV,
       agyCallSeen: true,
+      ...(expectedOrigin ? { expectedOrigin } : {}),
       hash: (await agyCallDigest(o, CONV, call, "get_artifact", HASH))!,
     });
   const check = async (id: string, tool = "get_artifact", hash = HASH) => {
@@ -214,9 +215,12 @@ it("consumes a native hook witness once for the exact origin, call, tool and arg
     });
     return answered;
   };
+  expect(
+    await bind("https://unrelated.example", "https://unrelated.example"),
+  ).toBe(false);
   expect(await bind("https://unrelated.example")).toBe(true);
   expect(await check("origin")).toBe(false);
-  expect(await bind(origin)).toBe(true);
+  expect(await bind(origin, origin)).toBe(true);
   expect(await check("tool", "list_agents")).toBe(false);
   expect(await check("args", "get_artifact", HASH2)).toBe(false);
   expect(await check("good")).toBe(true);

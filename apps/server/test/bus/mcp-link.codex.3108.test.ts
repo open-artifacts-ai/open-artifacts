@@ -770,6 +770,59 @@ it("checks a native agy hook ID once and logs metadata names and verdicts", asyn
   ).toBeUndefined();
 });
 
+it("strips the hook-carried native ID and challenges the daemon for the original arguments", async () => {
+  const { m, d, thread } = await scene(CAPS, uuid(), {}, "antigravity");
+  const call = directCall();
+  const meta = {
+    "antigravity.google/conversation_id": thread,
+    "antigravity.google/root_conversation_id": thread,
+    progressToken: 12,
+  };
+  const args = { id: "sample" };
+  const marked = { ...args, _oa_agent_proof: `agy:${call}` };
+  const result = await run(
+    m.userId,
+    d,
+    body("get_artifact", meta, marked),
+    true,
+  );
+  expect(result.identity?.kind).toBe("antigravity");
+  expect(checksOf(d).at(-1)?.mode).toEqual({
+    kind: "direct",
+    call_id: call,
+    args_sha256: await canonicalArgsSha256(args),
+  });
+  expect(await result.req.json()).toEqual(body("get_artifact", meta, args));
+  const replay = await run(
+    m.userId,
+    null,
+    body("get_artifact", meta, marked),
+    null,
+  );
+  expect(replay.identity).toBeUndefined();
+  const next = { ...args, _oa_agent_proof: `agy:${directCall()}` };
+  const refused = await run(
+    m.userId,
+    d,
+    body("get_artifact", meta, next),
+    false,
+  );
+  expect(refused.identity).toBeUndefined();
+  const conflicting = {
+    ...meta,
+    "antigravity.google/tool_call_id": directCall(),
+  };
+  expect(
+    (await run(m.userId, null, body("get_artifact", conflicting, marked), null))
+      .identity,
+  ).toBeUndefined();
+  expect(
+    (await run(m.userId, null, body("get_artifact", {}, marked), null))
+      .identity,
+  ).toBeUndefined();
+  expect(checksOf(d)).toHaveLength(2);
+});
+
 it("never challenges an agy daemon for a hook ID under an unreportable key", async () => {
   const { m, d, thread } = await scene(CAPS, uuid(), {}, "antigravity");
   const log = vi.spyOn(console, "log");

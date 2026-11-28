@@ -292,6 +292,8 @@ const Following = z.strictObject({
 export const LINK_PROOF_HEADER = "X-OA-Agent-Proof-Token";
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
+/** A public hook call ID in the reserved argument. Only a matching daemon witness links it. */
+export const AGY_CALL_ID_PREFIX = "agy:";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** The sha256 hex of a proof: 64 lowercase hex characters. */

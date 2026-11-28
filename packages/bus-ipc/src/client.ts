@@ -375,6 +375,8 @@ export function daemonLinkProof(opts: {
   conversation?: string;
   /** A one-use local agy witness. Older daemons reject its distinct frame type. */
   agyCallSeen?: boolean;
+  /** Require the daemon to confirm this destination before adding native call metadata. */
+  expectedOrigin?: string;
   timeoutMs?: number;
 }): Promise<boolean> {
   return new Promise((resolve, reject) => {
@@ -402,7 +404,14 @@ export function daemonLinkProof(opts: {
       try {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
-          if (f.type === "link_proofed") return done(() => resolve(f.bound));
+          if (f.type === "link_proofed")
+            return done(() =>
+              resolve(
+                f.bound &&
+                  (opts.expectedOrigin === undefined ||
+                    f.origin === opts.expectedOrigin),
+              ),
+            );
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }
