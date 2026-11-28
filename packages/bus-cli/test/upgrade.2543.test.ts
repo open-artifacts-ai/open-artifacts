@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
   installVersion,
   markFailed,
+  ReleaseError,
   readPolicy,
   setOff,
   startSelfCheck,
@@ -343,12 +344,26 @@ describe("oa-bus upgrade: the same gates as update (#2543 review)", () => {
     expect(ran).toHaveLength(1);
   });
 
-  it("no terminal: refuses and runs no installer", async () => {
-    const c = world(GOLDEN_VERSION, "0.185.0", {}, false);
+  it("no terminal: runs non-interactively without typed yes, still checks release proof (#3388)", async () => {
+    const readLine = vi.fn(async () => "no");
+    const c = world(GOLDEN_VERSION, "0.185.0", { readLine }, false);
     const { d, ran, fetched } = deps();
-    expect(await upgrade(c, {}, d)).toBe(2);
-    expect(fetched).toEqual([]);
+    expect(await upgrade(c, {}, d)).toBe(0);
+    expect(fetched).toEqual([GOLDEN_VERSION]);
+    expect(ran).toHaveLength(1);
+    expect(readLine).not.toHaveBeenCalled();
+  });
+
+  it("no terminal: still refuses when release proof fails (#3388)", async () => {
+    const c = world(GOLDEN_VERSION, "0.185.0", {}, false);
+    const { d, ran } = deps({
+      verifyRelease: () => {
+        throw new ReleaseError("proof_failed", "bad sig");
+      },
+    });
+    expect(await upgrade(c, {}, d)).toBe(1);
     expect(ran).toEqual([]);
+    expect(text(c)).toContain("did not pass its release proof (proof_failed)");
   });
 
   it("anything but a typed yes declines", async () => {

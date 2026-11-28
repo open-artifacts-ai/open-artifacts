@@ -97,7 +97,7 @@ export async function upgrade(
   }
   const policy = readPolicy(ctx.home);
   const running = ctx.version;
-  // Same gates as `oa-bus update`: a person at a terminal, updates on.
+  // Same policy gate as `oa-bus update`: updates on.
   if (policy.unreadable) {
     sayErr(ctx, c.updateOff());
     return 1;
@@ -105,10 +105,6 @@ export async function upgrade(
   if (policy.off) {
     sayErr(ctx, c.updateOff());
     return 1;
-  }
-  if (ctx.stdinIsTTY !== true || ctx.stdout.isTTY !== true) {
-    sayErr(ctx, c.updateNotATerminal());
-    return 2;
   }
   let target = opts.version;
   if (target === undefined) {
@@ -159,10 +155,13 @@ export async function upgrade(
     sayErr(ctx, c.updateBusy());
     return 1;
   }
-  const answer = (await ctx.readLine?.(c.updatePrompt(target))) ?? "";
-  if (answer.trim().toLowerCase() !== "yes") {
-    say(ctx, c.updateDeclined());
-    return 1;
+  // #3388: interactive terminals confirm with `yes`; agents (no terminal) proceed directly.
+  if (ctx.stdinIsTTY === true && ctx.stdout.isTTY === true) {
+    const answer = (await ctx.readLine?.(c.updatePrompt(target))) ?? "";
+    if (answer.trim().toLowerCase() !== "yes") {
+      say(ctx, c.updateDeclined());
+      return 1;
+    }
   }
   say(ctx, c.upgradeChecking(target));
   let verified: VerifiedRelease;
