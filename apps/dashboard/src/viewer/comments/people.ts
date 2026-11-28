@@ -65,7 +65,7 @@ export function useMentionCandidates(
   id: string,
   q: string | null,
   enabled: boolean,
-): CommentAuthor[] {
+): { items: CommentAuthor[]; settled: boolean } {
   const typed = q?.trim() ?? "";
   const settled = useDebounced(typed, 150);
   const ask =
@@ -87,5 +87,8 @@ export function useMentionCandidates(
         signal,
       ),
   });
-  return ask && res.data ? res.data.items : [];
+  return {
+    items: ask && res.data ? res.data.items : [],
+    settled: ask && !res.isFetching && (res.isSuccess || res.isError),
+  };
 }

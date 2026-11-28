@@ -2526,7 +2526,7 @@ describe("agent list loads on composer focus", () => {
     );
   });
 
-  it("keeps the plain placeholder for a viewer", async () => {
+  it("hints at @ in the placeholder for a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2549,11 +2549,11 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     expect(await wholePage(c)).toHaveAttribute(
       "placeholder",
-      "Comment on the whole page",
+      "Add a comment. Type @ to mention an agent or a person.",
     );
   });
 
-  it("makes no call for a viewer who can't mention", async () => {
+  it("loads agents on focus for a member commenter (#3376)", async () => {
     const n = agentCalls();
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
@@ -2577,8 +2577,7 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     const box = await wholePage(c);
     fireEvent.focus(box);
-    await settle(50);
-    expect(n.count).toBe(0);
+    await waitFor(() => expect(n.count).toBe(1));
   });
 
   it("retries a 5xx on the next focus but never a 404", async () => {
@@ -2653,7 +2652,7 @@ describe("agent list loads on composer focus", () => {
 });
 
 describe("round 3 copy", () => {
-  it("shows the wake hint to a commenter who can't mention", async () => {
+  it("does not show the editors-only wake hint to a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2678,11 +2677,8 @@ describe("round 3 copy", () => {
       name: "Comment on the whole page",
     });
     fireEvent.focus(box);
-    expect(within(c).queryByText(/can wake agents/)).toBeNull();
     fireEvent.change(box, { target: { value: "hi @Codex" } });
-    expect(
-      within(c).getByText("Only the owner and editors can wake agents."),
-    ).toBeInTheDocument();
+    expect(within(c).queryByText(/can wake agents/)).toBeNull();
   });
 });
 

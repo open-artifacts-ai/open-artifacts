@@ -279,20 +279,25 @@ describe("who may be mentioned, and by whom", () => {
     expect(await rows(id, outsider)).toEqual([]);
   });
 
-  it("only owner and editors may mention a person (403 for a viewer, over HTTP)", async () => {
+  it("a commenter may mention a reader (including the owner) and notifies them; signed-out is 403 (#3376)", async () => {
     const id = await mkArtifact();
     const r = await api(app, R.comments(id), sam.cookie, {
       method: "POST",
-      body: { anchor: { kind: "note" }, body: "hi", people: [pat.userId] },
+      body: { anchor: { kind: "note" }, body: "hi", people: [owner.userId] },
     });
-    expect(r.status).toBe(403);
-    expect(await rows(id, pat)).toEqual([]);
-    const ok = await api(app, R.comments(id), owner.cookie, {
+    expect(r.status).toBe(201);
+    expect(await rows(id, owner)).toHaveLength(1);
+    const r2 = await api(app, R.comments(id), sam.cookie, {
+      method: "POST",
+      body: { anchor: { kind: "note" }, body: "hi pat", people: [pat.userId] },
+    });
+    expect(r2.status).toBe(201);
+    expect(await rows(id, pat)).toHaveLength(1);
+    const anon = await api(app, R.comments(id), null, {
       method: "POST",
       body: { anchor: { kind: "note" }, body: "hi", people: [pat.userId] },
     });
-    expect(ok.status).toBe(201);
-    expect(await rows(id, pat)).toHaveLength(1);
+    expect(anon.status).toBeGreaterThanOrEqual(401);
   });
 
   it("a guest names no one; a guest who has access can be named but has no inbox to put it in", async () => {
@@ -453,12 +458,15 @@ describe("the candidates route", () => {
     );
   });
 
-  it("only owner and editors; a viewer, a guest and a signed-out caller get none", async () => {
+  it("commenters see readers (owner included); guests and signed-out get none (#3376)", async () => {
     const id = await mkArtifact([sam, pat, guest]);
     // None: an empty answer, or the write refused for a caller who can't comment on this page.
     const none = async (r: Response) =>
       r.status === 200 ? ((await r.json()) as MentionCandidates).items : [];
-    expect(await none(await find(id, sam, "pat"))).toEqual([]);
+    const samHits = await none(await find(id, sam, "pat"));
+    expect(samHits.map((i) => i.id)).toEqual([pat.userId]);
+    const ownerHits = await none(await find(id, sam, owner.email));
+    expect(ownerHits.map((i) => i.id)).toContain(owner.userId);
     expect(await none(await find(id, guest, "pat"))).toEqual([]);
     expect(
       (

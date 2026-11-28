@@ -2255,11 +2255,26 @@ async function resolveExtras(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
     );
-  // An ask notifies agents too: the same rule as mentions.
-  if ((wantsTargets || x.ask) && !opts.moderator)
+  // Asks stay owner/editor only; mentions are open to signed-in members who can comment (#3376).
+  if (x.ask && !opts.moderator)
     throw new ApiError(
       "forbidden",
-      "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
+      "Only the owner and editors can ask. Drop it, or post a plain comment.",
+    );
+  if (wantsTargets && who.kind !== "user")
+    throw new ApiError(
+      "forbidden",
+      "Only signed-in members can mention. Drop it, or post a plain comment.",
+    );
+  if (
+    wantsTargets &&
+    !opts.moderator &&
+    who.kind === "user" &&
+    ((await isGuestMember(env, who.id)) || (await isOutsideMember(env, who.id)))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only team members can mention here. Drop it, or post a plain comment.",
     );
   if (x.ask && who.kind !== "user")
     throw new ApiError("forbidden", "Log in to ask a question");
@@ -2442,6 +2457,12 @@ async function resolveExtras(
       "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
     );
   if (others.length > 0) {
+    // #3376: other people's agents stay owner and editor only.
+    if (!opts.moderator)
+      throw new ApiError(
+        "forbidden",
+        "Only the owner and editors can mention other people's agents.",
+      );
     // 1: an outside member names only their own agents.
     if (viewerId && (await isOutsideMember(env, viewerId)))
       throw new ApiError("forbidden", OWN_AGENTS_ONLY);
@@ -3589,12 +3610,15 @@ export async function artifactAgents(
   artifactId: string,
   viewerId: string | null,
   guest = false,
+  opts?: { ownOnly?: boolean },
 ): Promise<ArtifactAgent[]> {
   const masked = guest || viewerId === null;
   // #2559: an outside member's @ list holds only their own agents.
-  // A guest's holds none.
+  // A guest's holds none. #3376: a non-editor commenter sees only their own
+  // agents, and outside members keep no mentions when not editor.
   if (viewerId !== null && (await isGuestMember(env, viewerId))) return [];
   const outside = viewerId !== null && (await isOutsideMember(env, viewerId));
+  if (opts?.ownOnly && (viewerId === null || outside)) return [];
   // #2577: what asking each agent does for this viewer, once per owner.
   const verdicts = new Map<string, "listening" | "held" | "off">();
   const askState = async (ownerId: string) => {
@@ -3610,7 +3634,7 @@ export async function artifactAgents(
   };
   const out: ArtifactAgent[] = [];
   for (const a of await agentRoster(env, artifactId, viewerId, true, true)) {
-    if (outside && a.userId !== viewerId) continue;
+    if ((outside || opts?.ownOnly) && a.userId !== viewerId) continue;
     const st = await askState(a.userId);
     out.push({
       key: a.key,

@@ -1714,6 +1714,7 @@ export function MentionMenu({
   id,
   matches,
   active,
+  query,
   onPick,
   unnamedCount = 0,
   anchorRef,
@@ -1723,6 +1724,8 @@ export function MentionMenu({
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
   all?: readonly ArtifactAgent[];
   active: number;
+  /** The typed query after `@`, for the empty-match message (#3376). */
+  query?: string;
   onPick: (a: ArtifactAgent) => void;
   /** #3143: live unnamed agents of the viewer hidden from @; shows "N agents not named yet · Name them" when > 0. */
   unnamedCount?: number;
@@ -1864,7 +1867,9 @@ export function MentionMenu({
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
-          No agent works on this page with that name.
+          {query?.trim()
+            ? `No one called "${query.trim()}" here`
+            : "No agent works on this page with that name."}
         </p>
       ) : grouped ? (
         <>

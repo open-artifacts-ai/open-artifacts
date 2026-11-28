@@ -575,7 +575,7 @@ describe("R4 field rules (3.3)", () => {
   const D = "test.example";
   const auth = { providers: ["google"], domains: ["acme.com"] };
   const full = { ownerEmail: "o@acme.com", tier: "team", auth };
-  it("creates only isolated email-code fixtures in the staging test domain", () => {
+  it("creates only isolated email-code fixtures in the staging test domain or invite-only (no sign-in domains)", () => {
     const fixture = {
       ...full,
       slug: "t-alpha",
@@ -583,9 +583,28 @@ describe("R4 field rules (3.3)", () => {
       testHooks: true,
       auth: { providers: ["email"], domains: [D], domainCodes: true },
     };
-    const check = (body: Partial<typeof fixture> & { sendWelcome?: boolean }) =>
-      checkCreateFields(body, "oidc", "staging", D, "test-install");
+    const inviteOnly = {
+      ...fixture,
+      auth: { providers: ["email"], domains: [] as string[] },
+    };
+    const check = (
+      body: Partial<Omit<typeof fixture, "auth">> & {
+        auth?: {
+          providers?: string[];
+          domains: string[];
+          domainCodes?: boolean;
+        };
+        sendWelcome?: boolean;
+      },
+    ) => checkCreateFields(body, "oidc", "staging", D, "test-install");
     expect(check(fixture)).toBeNull();
+    expect(check(inviteOnly)).toBeNull();
+    expect(
+      check({
+        ...inviteOnly,
+        auth: { ...inviteOnly.auth, domainCodes: false },
+      }),
+    ).toBeNull();
     // Missing required fields still answer 400 invalid_input before fixture value checks.
     const { auth: _omitAuth, ...noAuth } = fixture;
     expect(check(noAuth)).toEqual({ field: "auth", code: "invalid_input" });
@@ -601,10 +620,17 @@ describe("R4 field rules (3.3)", () => {
       { ...fixture, auth: { ...fixture.auth, providers: ["google", "email"] } },
       { ...fixture, auth: { ...fixture.auth, domainCodes: false } },
       { ...fixture, ownerEmail: "owner@other.example" },
+      { ...inviteOnly, auth: { ...inviteOnly.auth, domainCodes: true } },
+      { ...inviteOnly, auth: { providers: ["google"], domains: [] } },
+      { ...inviteOnly, auth: { providers: ["google", "email"], domains: [] } },
+      { ...inviteOnly, ownerEmail: "owner@other.example" },
     ])
       expect(check(body)?.code).toBe("forbidden");
     expect(
       checkCreateFields(fixture, "oidc", "staging", D, "redline")?.code,
+    ).toBe("forbidden");
+    expect(
+      checkCreateFields(inviteOnly, "oidc", "staging", D, "redline")?.code,
     ).toBe("forbidden");
   });
 
