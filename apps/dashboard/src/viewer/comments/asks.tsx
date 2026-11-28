@@ -1716,6 +1716,7 @@ export function MentionMenu({
   active,
   onPick,
   unnamedCount = 0,
+  anchorRef,
 }: {
   id: string;
   matches: readonly ArtifactAgent[];
@@ -1725,7 +1726,53 @@ export function MentionMenu({
   onPick: (a: ArtifactAgent) => void;
   /** #3143: live unnamed agents of the viewer hidden from @; shows "N agents not named yet · Name them" when > 0. */
   unnamedCount?: number;
+  /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
+  anchorRef?: { current: HTMLElement | null };
 }) {
+  const [pos, setPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const el = anchorRef?.current;
+    if (!el) return;
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(400, vw - 24);
+      const right = Math.min(r.right, vw - 12);
+      const left = Math.max(12, right - width);
+      const below = vh - r.bottom - 16;
+      const above = r.top - 16;
+      if (below >= 220 || below >= above) {
+        setPos({
+          top: r.bottom + 4,
+          left,
+          width,
+          maxHeight: Math.min(460, Math.max(160, below)),
+        });
+      } else {
+        const maxHeight = Math.min(460, Math.max(160, above));
+        setPos({
+          top: Math.max(12, r.top - maxHeight - 4),
+          left,
+          width,
+          maxHeight,
+        });
+      }
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorRef]);
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
   const grouped = matches.some((a) => a.owner && a.askState);
   const row = (a: ArtifactAgent, i: number) => (
@@ -1799,7 +1846,21 @@ export function MentionMenu({
           ? "Agents and people"
           : "Agents on this page"
       }
-      className="rounded-md border border-border bg-background"
+      className={
+        pos
+          ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+          : "rounded-md border border-border bg-background"
+      }
+      style={
+        pos
+          ? {
+              top: pos.top,
+              left: pos.left,
+              width: pos.width,
+              maxHeight: pos.maxHeight,
+            }
+          : undefined
+      }
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
@@ -1818,7 +1879,7 @@ export function MentionMenu({
       )}
       {unnamedCount > 0 && (
         <div
-          className={`border-t border-border px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
+          className={`sticky bottom-0 border-t border-border bg-background px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
         >
           {unnamedCount === 1
             ? "1 agent not named yet"

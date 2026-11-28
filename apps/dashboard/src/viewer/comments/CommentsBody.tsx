@@ -1037,6 +1037,7 @@ function Composer({
           active={activeIdx}
           onPick={pick}
           unnamedCount={unnamedCount}
+          anchorRef={ref}
         />
       )}
       {found && atCap && (

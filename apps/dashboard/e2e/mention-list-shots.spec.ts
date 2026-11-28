@@ -22,6 +22,88 @@ for (const theme of ["light", "dark"] as const)
         window.fetch = async (input, init) => {
           const res = await real(input, init);
           const url = new Request(input, init).url;
+          if (url.includes("/api/v1/artifacts/Cd5fGhJkLm6nPqRs/agents")) {
+            const started = (h: number, m: number) => {
+              const d = new Date();
+              d.setHours(h, m, 0, 0);
+              return d.toISOString();
+            };
+            const hoursAgo = (h: number) =>
+              new Date(Date.now() - h * 3600_000).toISOString();
+            return new Response(
+              JSON.stringify([
+                {
+                  key: "agent:manager-l",
+                  name: "OA Manager L",
+                  online: true,
+                  state: "online",
+                  lastActiveAt: null,
+                  machine: "MacBook",
+                  product: "Claude Code",
+                  folder: "open-artifacts",
+                  startedAt: started(8, 10),
+                  owner: null,
+                  askState: "listening",
+                },
+                {
+                  key: "agent:reviewer",
+                  name: "OA Reviewer",
+                  online: true,
+                  state: "online",
+                  lastActiveAt: null,
+                  machine: "workstation",
+                  product: "Codex",
+                  folder: "open-artifacts",
+                  startedAt: started(11, 5),
+                  owner: null,
+                  askState: "listening",
+                },
+                {
+                  key: "agent:subtitles",
+                  name: "OA Subtitles",
+                  online: true,
+                  state: "online",
+                  lastActiveAt: null,
+                  machine: "MacBook",
+                  product: "pi",
+                  folder: "subtitles",
+                  startedAt: started(11, 42),
+                  owner: null,
+                  askState: "listening",
+                },
+                {
+                  key: "role:platform",
+                  name: "OA Platform",
+                  session: "platform-1",
+                  online: false,
+                  state: "away",
+                  lastActiveAt: hoursAgo(19),
+                  machine: "workstation",
+                  product: "Codex",
+                  folder: "open-artifacts",
+                  owner: null,
+                  askState: "listening",
+                },
+                {
+                  key: "agent:sam-mgr",
+                  name: "OA Manager (Sam)",
+                  online: true,
+                  state: "online",
+                  lastActiveAt: null,
+                  machine: null,
+                  product: "Codex",
+                  folder: null,
+                  startedAt: null,
+                  owner: "Sam",
+                  askState: "held",
+                },
+              ]),
+              {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              },
+            );
+          }
           if (url.includes("/api/v1/bus/agents")) {
             const now = new Date().toISOString();
             return new Response(
@@ -90,10 +172,15 @@ for (const theme of ["light", "dark"] as const)
       await expect(menu.getByText(/since \d{2}:\d{2}/).first()).toBeVisible();
       await expect(menu.getByText(/2 agents not named yet/)).toBeVisible();
       await expect(menu.getByRole("link", { name: "Name them" })).toBeVisible();
-      const overflows = await menu.evaluate(
-        (el) => el.getBoundingClientRect().right > window.innerWidth + 1,
-      );
-      expect(overflows).toBe(false);
+      const box = await menu.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          width: r.width,
+          overflows: r.right > window.innerWidth + 1 || r.left < -1,
+        };
+      });
+      expect(box.overflows).toBe(false);
+      expect(box.width).toBeGreaterThanOrEqual(350);
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await menu.screenshot({
