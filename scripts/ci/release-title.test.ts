@@ -142,7 +142,29 @@ describe("check", () => {
     expect(check("update readme", ["README.md"])).toEqual({ ok: true });
   });
 
-  it("classifies shipped code across apps/** and packages/** and excludes test/doc-only paths", () => {
+  it("fails non-releasing titles on shipped scripts/setup runtime files and ignores its tests", () => {
+    expect(
+      check("docs: update setup warnings", ["scripts/setup/src/plan.ts"]),
+    ).toEqual({
+      ok: false,
+      type: "docs",
+      shipped: ["scripts/setup/src/plan.ts"],
+    });
+    expect(
+      check("test: cover setup", [
+        "scripts/setup/test/deploy.test.ts",
+        "scripts/setup/vitest.config.ts",
+      ]),
+    ).toEqual({ ok: true });
+    expect(
+      check("fix(setup): update welcome artifact", [
+        "scripts/setup/welcome.md",
+        "scripts/setup/token-page.html",
+      ]),
+    ).toEqual({ ok: true });
+  });
+
+  it("classifies shipped code across apps/**, packages/** and scripts/setup/** and excludes test/doc-only paths", () => {
     for (const f of [
       "apps/server/src/mcp/skill-template.ts",
       "apps/server/src/mcp/skill.ts",
@@ -164,6 +186,12 @@ describe("check", () => {
       "packages/bus-cli/output-style/artifacts-teammate.md",
       "packages/claude-code-shortcuts/plugin/README.md",
       "packages/provisioning-contract/src/authz.ts",
+      "scripts/setup/src/plan.ts",
+      "scripts/setup/package.json",
+      "scripts/setup/token-page.html",
+      "scripts/setup/welcome.md",
+      "design/emails/logo@2x.png",
+      "design/emails/invite.html",
     ]) {
       expect(isShipped(f), f).toBe(true);
       expect(readFileSync(join(root, f), "utf8").length, f).toBeGreaterThan(0);
@@ -187,6 +215,11 @@ describe("check", () => {
       "apps/auth-broker/README.md",
       "packages/shared/HOSTED_CONTRACT.md",
       "packages/bus-protocol/CONTRACT.md",
+      "scripts/setup/test/deploy.test.ts",
+      "scripts/setup/vitest.config.ts",
+      "scripts/setup/README.md",
+      "design/emails/README.md",
+      "design/emails/biome.json",
       "docs/ops/a.md",
       "scripts/ci/release-title.ts",
       "package.json",
@@ -196,7 +229,7 @@ describe("check", () => {
     ])
       expect(isShipped(f), f).toBe(false);
     expect([...RELEASING].sort()).toEqual(["feat", "fix"]);
-    expect(SHIPPED_TREES).toHaveLength(2);
+    expect(SHIPPED_TREES).toHaveLength(4);
   });
 
   it("names the files and the fix in its message", () => {

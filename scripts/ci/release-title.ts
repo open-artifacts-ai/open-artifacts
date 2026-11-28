@@ -1,32 +1,41 @@
-// A pull request that changes shipped code (apps/**, packages/**) must open a
-// release: its title (the squash commit's subject, which release-please reads)
-// is lowercase `fix:`, `feat:` (with any scope) or a breaking change
-// (`type!:`). Any other title (`test:`, `docs:`, `chore:`, `ci:`, `refactor:`,
-// `perf:`, or no type at all) ships in no release. Without this, a fix lands
-// on main and sits unreleased until some unrelated fix cuts a release (#3367).
+// A pull request that changes shipped code (apps/**, packages/**,
+// scripts/setup/**) must open a release: its title (the squash commit's
+// subject, which release-please reads) is lowercase `fix:`, `feat:` (with any
+// scope) or a breaking change (`type!:`). Any other title (`test:`, `docs:`,
+// `chore:`, `ci:`, `refactor:`, `perf:`, or no type at all) ships in no
+// release. Without this, a fix lands on main and sits unreleased until some
+// unrelated fix cuts a release (#3367).
 // Usage (CI, pull_request): PR_TITLE, PR_NUMBER, GH_TOKEN in the environment;
 // node --experimental-strip-types scripts/ci/release-title.ts --repo owner/name
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 /** Top-level trees holding shipped code and assets (checked by pr-title.yml). */
-export const SHIPPED_TREES: readonly RegExp[] = [/^apps\//, /^packages\//];
+export const SHIPPED_TREES: readonly RegExp[] = [
+  /^apps\//,
+  /^packages\//,
+  /^scripts\/setup\//,
+  /^design\/emails\//,
+];
 
 /**
- * Non-shipped paths inside `apps/` or `packages/`: tests, test configs,
- * test fixtures, dev/story harnesses and package-root docs. Everything else
- * under `apps/` or `packages/` is treated as shipped (fail-closed for new
- * apps, packages, migrations, assets or plugins).
+ * Non-shipped paths inside shipped trees: tests, test configs, test fixtures,
+ * dev/story harnesses and package-root docs. Everything else under those trees
+ * (including `scripts/setup/welcome.md`, `token-page.html` and `design/emails/`
+ * templates/logo) is treated as shipped (fail-closed for new apps, packages,
+ * migrations, assets or plugins).
  */
 export const NOT_SHIPPED: readonly RegExp[] = [
   /^[^/]+\/[^/]+\/(?:test|tests|e2e|test-browser|test-workerd|test-setup|fixtures|ladle|\.ladle|dev|design|docs)\//,
   /\.(?:test|spec|stories)\.[cm]?[jt]sx?$/,
   /^[^/]+\/[^/]+\/(?:vitest|playwright)(?:\.[^/]+)?\.config\.[cm]?[jt]s$/,
   /^[^/]+\/[^/]+\/wrangler\.[^/]*test[^/]*\.jsonc$/,
-  /^[^/]+\/[^/]+\/[^/]+\.md$/,
+  /^(?:apps|packages)\/[^/]+\/[^/]+\.md$/,
+  /^(?:scripts\/setup|design\/emails)\/README\.md$/,
+  /^design\/emails\/biome\.json$/,
 ];
 
-/** Whether a changed file path ships in a release (apps/** or packages/**, excluding tests/docs). */
+/** Whether a changed file path ships in a release (apps/**, packages/** or scripts/setup/**, excluding tests/docs). */
 export function isShipped(file: string): boolean {
   return (
     SHIPPED_TREES.some((r) => r.test(file)) &&
