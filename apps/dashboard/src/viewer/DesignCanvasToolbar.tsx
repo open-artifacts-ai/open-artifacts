@@ -1,13 +1,15 @@
+import { type DesignElementKind, DesignElementKindSchema } from "@oa/shared";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@oa/ui/shadcn";
 import {
   ChevronDown,
   Hand,
+  LayoutGrid,
   Maximize,
   Minus,
   MousePointer2,
   Plus,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { Artboard } from "./designGeometry";
 
 export function DesignCanvasToolbar({
@@ -16,6 +18,9 @@ export function DesignCanvasToolbar({
   onFocusArtboard,
   addArtboard,
   addDisabled,
+  addElement,
+  addElementDisabled,
+  layers,
   hand,
   setHand,
   scale,
@@ -27,6 +32,9 @@ export function DesignCanvasToolbar({
   onFocusArtboard: (id: string) => void;
   addArtboard?: (device: Artboard["device"]) => Promise<void>;
   addDisabled: boolean;
+  addElement?: (kind: DesignElementKind) => Promise<void>;
+  addElementDisabled: boolean;
+  layers?: ReactNode;
   hand: boolean;
   setHand: (value: boolean) => void;
   scale: number;
@@ -83,12 +91,46 @@ export function DesignCanvasToolbar({
           <Hand />
         </Button>
       </fieldset>
+      {addElement && (
+        <select
+          aria-label="Add element"
+          name="element-kind"
+          className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+          disabled={addElementDisabled}
+          value=""
+          onChange={(event) => {
+            const kind = DesignElementKindSchema.safeParse(
+              event.currentTarget.value,
+            );
+            if (kind.success) {
+              setHand(false);
+              void addElement(kind.data);
+            }
+          }}
+        >
+          <option value="" disabled>
+            Add element
+          </option>
+          {DesignElementKindSchema.options.map((kind) => (
+            <option key={kind} value={kind}>
+              {kind[0].toUpperCase() + kind.slice(1)}
+            </option>
+          ))}
+        </select>
+      )}
+      {layers}
       {artboards.length > 0 && (
         <Popover open={listOpen} onOpenChange={setListOpen}>
           <PopoverTrigger asChild>
-            <Button variant="outline">
-              Artboards
-              <ChevronDown />
+            <Button
+              variant="outline"
+              aria-label="Artboards"
+              title="Artboards"
+              className="max-sm:w-9 max-sm:p-0"
+            >
+              <LayoutGrid className="sm:hidden" />
+              <span className="hidden sm:inline">Artboards</span>
+              <ChevronDown className="hidden sm:inline" />
             </Button>
           </PopoverTrigger>
           <PopoverContent

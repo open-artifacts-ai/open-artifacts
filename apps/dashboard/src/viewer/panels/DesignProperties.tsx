@@ -2,13 +2,18 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_FIELDS,
+  DESIGN_IMAGE_MAX_BYTES,
   DESIGN_POSITION_LIMIT,
+  type DesignAppearance,
+  DesignAppearanceSchema,
   type DesignApplySchema,
   DesignCommitSchema,
   type DesignField,
+  DesignImageSchema,
   DesignLabelSchema,
   DesignLayoutSchema,
   DesignSnapshotSchema,
+  designAppearanceField,
   designElementField,
   designPath,
 } from "@oa/shared";
@@ -30,10 +35,64 @@ import {
 } from "./designArtboardFields";
 
 type Snapshot = z.infer<typeof DesignSnapshotSchema>;
+const appearanceControls = {
+  width: { label: "Width (px)", range: [1, 4096] },
+  height: { label: "Height (px)", range: [1, 4096] },
+  gap: { label: "Gap (px)", range: [0, 256] },
+  padding: { label: "Padding (px)", range: [0, 256] },
+  radius: { label: "Corner radius (px)", range: [0, 256] },
+  fontSize: { label: "Text size (px)", range: [8, 160] },
+  fill: { label: "Fill (hex)" },
+  color: { label: "Text color (hex)" },
+  direction: {
+    label: "Layout direction",
+    options: [
+      ["column", "Vertical"],
+      ["row", "Horizontal"],
+    ],
+  },
+  image: { label: "Upload image", file: true },
+  align: {
+    label: "Cross-axis alignment",
+    options: [
+      ["start", "Start"],
+      ["center", "Center"],
+      ["end", "End"],
+      ["stretch", "Stretch"],
+    ],
+  },
+  justify: {
+    label: "Main-axis alignment",
+    options: [
+      ["start", "Start"],
+      ["center", "Center"],
+      ["end", "End"],
+      ["space-between", "Space between"],
+    ],
+  },
+  asset: {
+    label: "Image asset",
+    options: [
+      ["sun", "Sun"],
+      ["moon", "Moon"],
+    ],
+  },
+} as const;
+type AppearanceKey = keyof typeof appearanceControls;
+type AppearanceInput = `appearance.${string}.${AppearanceKey}`;
+const isAppearance = (field: string): field is AppearanceInput =>
+  field.startsWith("appearance.");
+const appearanceParts = (field: AppearanceInput) => {
+  const [, id, key] = field.split(".");
+  return { id, key: key as AppearanceKey };
+};
+const appearanceInput = (id: string, key: AppearanceKey): AppearanceInput =>
+  `appearance.${id}.${key}`;
 type EditableField =
   | DesignField
   | ReturnType<typeof designElementField>
-  | ArtboardField;
+  | ArtboardField
+  | AppearanceInput;
 type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
@@ -83,6 +142,14 @@ const fieldOf = (snapshot: Snapshot, field: EditableField) => {
         value: artboardFieldValue(layout.value, field),
         revision: layout.revision,
       };
+  } else if (isAppearance(field)) {
+    const { id, key } = appearanceParts(field);
+    if (snapshot.native?.elements[id]?.value == null) return;
+    const appearance = snapshot.native?.appearance?.[id];
+    return {
+      value: appearance?.value?.[key] ?? "",
+      revision: appearance?.revision ?? null,
+    };
   } else if (isElement(field)) {
     return snapshot.native?.elements[elementIdOf(field)];
   } else {
@@ -160,6 +227,7 @@ export function DesignProperties({
     const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
     if (!undo) {
       const artboardChanges: [ArtboardField, string][] = [];
+      const appearances = new Map<string, Partial<DesignAppearance>>();
       for (const [name, text] of Object.entries(state.draft)) {
         if (text === undefined) continue;
         const field = name as EditableField;
@@ -168,6 +236,20 @@ export function DesignProperties({
           throw new Error("The selected item is missing");
         if (isArtboardField(field)) {
           artboardChanges.push([field, text]);
+          continue;
+        }
+        if (isAppearance(field)) {
+          const { id, key } = appearanceParts(field);
+          const next = appearances.get(id) ?? {
+            ...base.native?.appearance?.[id]?.value,
+          };
+          const config = appearanceControls[key];
+          if (text === "") delete next[key];
+          else
+            Object.assign(next, {
+              [key]: "range" in config ? Number(text) : text,
+            });
+          appearances.set(id, next);
           continue;
         }
         const value =
@@ -181,6 +263,13 @@ export function DesignProperties({
             ? DesignLabelSchema
             : DESIGN_FIELDS[field]
           ).parse(value),
+        });
+      }
+      for (const [id, value] of appearances) {
+        changes.push({
+          field: designAppearanceField(id),
+          revision: base.native?.appearance?.[id]?.revision ?? null,
+          value: DesignAppearanceSchema.parse(value),
         });
       }
       if (artboardChanges.length && base.native) {
@@ -226,7 +315,7 @@ export function DesignProperties({
       const details = conflict ? conflictDetails.safeParse(e.details) : null;
       const current =
         details?.success && details.data.fields.length
-          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => (field === "layout" ? "Canvas layout changed" : `${field} = ${value}`)).join(", ")}.`
+          ? ` Current values in v${details.data.currentVersion}: ${details.data.fields.map(({ field, value }) => (field === "layout" ? "Canvas layout changed" : field.startsWith("appearance.") ? "Element appearance changed" : `${field} = ${value}`)).join(", ")}.`
           : "";
       setState((s) => ({
         ...s,
@@ -287,9 +376,44 @@ export function DesignProperties({
   const boardName = (id: string) =>
     fieldOf(base, artboardField(id, "name"))?.value;
   const selectedBoard = selectedArtboard && boardName(selectedArtboard);
+  const kind = snapshot.native?.layout.value
+    .flatMap(({ boards }) => boards)
+    .flatMap(({ elements }) => elements)
+    .find(({ id }) => id === selectedElement)?.kind;
+  const keys: AppearanceKey[] = ["width", "height", "radius", "fill"];
+  if (kind === "container")
+    keys.push("direction", "align", "justify", "gap", "padding");
+  if (
+    kind === "heading" ||
+    kind === "text" ||
+    kind === "button" ||
+    kind === "input"
+  )
+    keys.push("fontSize", "color");
+  if (kind === "image") keys.push("image", "asset");
   const selected: readonly Field[] =
     selectedField && fieldOf(base, selectedField)?.value != null
-      ? [[selectedField, "Element text"]]
+      ? [
+          [
+            selectedField,
+            kind === "image"
+              ? "Image description"
+              : kind === "container" ||
+                  kind === "ellipse" ||
+                  kind === "rectangle"
+                ? "Layer name"
+                : "Element text",
+          ],
+          ...(selectedElement
+            ? keys.map(
+                (key) =>
+                  [
+                    appearanceInput(selectedElement, key),
+                    appearanceControls[key].label,
+                  ] as const,
+              )
+            : []),
+        ]
       : selectedArtboard && selectedBoard
         ? (Object.entries(ARTBOARD_FIELDS) as [ArtboardProperty, string][]).map(
             ([property, label]) => [
@@ -310,6 +434,12 @@ export function DesignProperties({
       if (name == null) continue;
       const group = otherDrafts.get(id) ?? [`Draft for ${name}`, []];
       group[1].push([field, ARTBOARD_FIELDS[property]]);
+      otherDrafts.set(id, group);
+    } else if (isAppearance(field)) {
+      const { id, key } = appearanceParts(field);
+      const name = base.native?.elements[id]?.value ?? "removed element";
+      const group = otherDrafts.get(id) ?? [`Draft for ${name}`, []];
+      group[1].push([field, appearanceControls[key].label]);
       otherDrafts.set(id, group);
     } else if (isElement(field)) {
       const value = fieldOf(base, field)?.value;
@@ -368,22 +498,93 @@ export function DesignProperties({
             const artboardProperty = isArtboardField(field)
               ? partsOf(field).property
               : undefined;
+            const config = isAppearance(field)
+              ? appearanceControls[appearanceParts(field).key]
+              : undefined;
             const bounds =
-              artboardProperty === "x" || artboardProperty === "y"
-                ? [-DESIGN_POSITION_LIMIT, DESIGN_POSITION_LIMIT]
-                : artboardProperty === "width" || artboardProperty === "height"
-                  ? [DESIGN_ARTBOARD_MIN_SIZE, DESIGN_ARTBOARD_MAX_SIZE]
-                  : field === "token.spacing"
-                    ? [4, 48]
-                    : [0, 32];
+              config && "range" in config
+                ? config.range
+                : artboardProperty === "x" || artboardProperty === "y"
+                  ? [-DESIGN_POSITION_LIMIT, DESIGN_POSITION_LIMIT]
+                  : artboardProperty === "width" ||
+                      artboardProperty === "height"
+                    ? [DESIGN_ARTBOARD_MIN_SIZE, DESIGN_ARTBOARD_MAX_SIZE]
+                    : field === "token.spacing"
+                      ? [4, 48]
+                      : [0, 32];
             return (
               <label
                 key={field}
                 htmlFor={`${inputId}-${field}`}
-                className={`flex min-w-0 flex-col gap-1 text-sm ${group === "Artboard" && artboardProperty !== "name" ? "" : "col-span-2"}`}
+                className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name") || (config && "range" in config) ? "" : "col-span-2"}`}
               >
                 {label}
-                {field === "asset.mark" ? (
+                {config && "file" in config ? (
+                  <>
+                    {editable && (
+                      <Input
+                        id={`${inputId}-${field}`}
+                        aria-label={label}
+                        name={field}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          event.currentTarget.value = "";
+                          if (!file) return;
+                          const fail = () =>
+                            setState((s) => ({
+                              ...s,
+                              error:
+                                "Choose a PNG, JPEG or WebP image up to 12 KiB.",
+                            }));
+                          if (file.size > DESIGN_IMAGE_MAX_BYTES) return fail();
+                          const reader = new FileReader();
+                          reader.onerror = fail;
+                          reader.onload = () => {
+                            const image = DesignImageSchema.safeParse(
+                              reader.result,
+                            );
+                            if (image.success) update(field, image.data);
+                            else fail();
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    )}
+                    {value && (
+                      <span className="flex items-center justify-between gap-2 text-muted-foreground">
+                        Custom image
+                        {editable && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => update(field, "")}
+                          >
+                            Clear image
+                          </Button>
+                        )}
+                      </span>
+                    )}
+                  </>
+                ) : config && "options" in config ? (
+                  <select
+                    name={field}
+                    id={`${inputId}-${field}`}
+                    aria-label={label}
+                    className="h-9 rounded-md border border-input bg-background px-2"
+                    value={value}
+                    onChange={(event) => update(field, event.target.value)}
+                  >
+                    <option value="">Default</option>
+                    {config.options.map(([option, label]) => (
+                      <option key={option} value={option}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                ) : field === "asset.mark" ? (
                   <select
                     id={`${inputId}-${field}`}
                     className="h-9 rounded-md border border-input bg-background px-2"
@@ -396,14 +597,22 @@ export function DesignProperties({
                 ) : (
                   <Input
                     id={`${inputId}-${field}`}
-                    required
+                    name={field}
+                    required={!config}
                     type={
+                      (config && "range" in config) ||
                       typeof fieldOf(base, field)?.value === "number"
                         ? "number"
                         : "text"
                     }
                     min={bounds[0]}
                     max={bounds[1]}
+                    pattern={
+                      config && !("range" in config)
+                        ? "#[0-9a-fA-F]{6}"
+                        : undefined
+                    }
+                    placeholder={config ? "Default" : undefined}
                     maxLength={
                       isElement(field) ||
                       isArtboardField(field) ||

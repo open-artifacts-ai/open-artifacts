@@ -12,6 +12,15 @@ export type ArtboardSize = { width: number; height: number };
 export type ArtboardRect = Point & ArtboardSize;
 export type Camera = Point & { scale: number };
 
+export function orderLayers(
+  layers: Artboard["elements"],
+  parentId?: string,
+): Artboard["elements"] {
+  return layers
+    .filter((layer) => layer.parentId === parentId)
+    .flatMap((layer) => [layer, ...orderLayers(layers, layer.id)]);
+}
+
 export function artboardRects(artboards: Artboard[]) {
   let nextX = 0;
   return artboards.map((artboard) => {

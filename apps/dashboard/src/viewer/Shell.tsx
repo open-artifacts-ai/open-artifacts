@@ -1108,6 +1108,12 @@ function Viewer({
               <DesignCanvas
                 id={artifact.id}
                 onCommit={() => onAccessLost?.()}
+                onCanvasSaved={(saved) =>
+                  designState[1]((state) => ({
+                    ...state,
+                    saved: { ...saved, undoable: true },
+                  }))
+                }
                 source={snapshot.data}
                 native={native}
                 selection={selection}

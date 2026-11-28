@@ -1,0 +1,158 @@
+import type { DesignSource } from "@oa/shared";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "@oa/ui/shadcn";
+import { Layers } from "lucide-react";
+import type { ReactNode } from "react";
+import { type Artboard, orderLayers } from "./designGeometry";
+
+type Layer = Artboard["elements"][number];
+
+export function DesignLayers({
+  board,
+  labels,
+  selected,
+  select,
+  changeParent,
+  move,
+  remove,
+}: {
+  board: Artboard;
+  labels: NonNullable<DesignSource["native"]>["elements"];
+  selected?: Layer;
+  select: (id: string) => void;
+  changeParent?: (parentId?: string) => void;
+  move?: (direction: -1 | 1) => void;
+  remove?: () => void;
+}) {
+  const drawList = (parentId?: string): ReactNode => {
+    const children = board.elements.filter(
+      (layer) => layer.parentId === parentId,
+    );
+    if (!children.length) return null;
+    return (
+      <ul
+        className={`m-0 list-none ${parentId ? "ml-2 border-l border-border pl-2" : "p-0"}`}
+      >
+        {children.map((layer) => (
+          <li key={layer.id}>
+            <Button
+              type="button"
+              size="sm"
+              variant={selected?.id === layer.id ? "secondary" : "ghost"}
+              aria-pressed={selected?.id === layer.id}
+              className="w-full min-w-0 justify-between"
+              onClick={() => select(layer.id)}
+            >
+              <span className="truncate">
+                {labels[layer.id]?.value ?? layer.kind}
+              </span>
+              <span className="shrink-0 capitalize text-muted-foreground">
+                {layer.kind}
+              </span>
+            </Button>
+            {drawList(layer.id)}
+          </li>
+        ))}
+      </ul>
+    );
+  };
+  const excludedParents = selected
+    ? new Set([
+        selected.id,
+        ...orderLayers(board.elements, selected.id).map(({ id }) => id),
+      ])
+    : new Set<string>();
+  const siblings = board.elements.filter(
+    (layer) => layer.parentId === selected?.parentId,
+  );
+  const order = siblings.findIndex((layer) => layer.id === selected?.id);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          aria-label="Layers"
+          title="Layers"
+          className="max-sm:w-9 max-sm:p-0"
+        >
+          <Layers />
+          <span className="hidden sm:inline">Layers</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-72 max-w-[calc(100vw-2rem)] p-2"
+      >
+        <section
+          className="max-h-64 overflow-auto"
+          aria-label={`${board.name} layers`}
+        >
+          {drawList() ?? (
+            <p className="p-2 text-sm text-muted-foreground">
+              No layers on this Artboard.
+            </p>
+          )}
+        </section>
+        {selected && changeParent && (
+          <div className="mt-2 grid gap-2 border-t border-border pt-2">
+            <label className="grid gap-1 text-sm">
+              Parent layer
+              <select
+                name="parent-layer"
+                aria-label="Parent layer"
+                className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
+                value={selected.parentId ?? ""}
+                onChange={(event) =>
+                  changeParent(event.currentTarget.value || undefined)
+                }
+              >
+                <option value="">Artboard</option>
+                {board.elements
+                  .filter(
+                    ({ id, kind }) =>
+                      kind === "container" && !excludedParents.has(id),
+                  )
+                  .map(({ id }) => (
+                    <option key={id} value={id}>
+                      {labels[id]?.value ?? "Container"}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="flex flex-wrap gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={order < 1}
+                onClick={() => move?.(-1)}
+              >
+                Move up
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={order >= siblings.length - 1}
+                onClick={() => move?.(1)}
+              >
+                Move down
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={board.elements.some(
+                  (layer) => layer.parentId === selected.id,
+                )}
+                onClick={remove}
+              >
+                Remove
+              </Button>
+            </div>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}

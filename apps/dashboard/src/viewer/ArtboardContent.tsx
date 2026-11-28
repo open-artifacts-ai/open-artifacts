@@ -1,5 +1,6 @@
-import type { DesignSource } from "@oa/shared";
+import { type DesignSource, designElementStyles, designMark } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import type { MouseEvent, ReactNode } from "react";
 import type { Artboard } from "./designGeometry";
 
 export function ArtboardContent({
@@ -7,6 +8,7 @@ export function ArtboardContent({
   artboard,
   height,
   elements,
+  appearance,
   selectedElement,
   onSelect,
   onOpenArtboard,
@@ -15,53 +17,105 @@ export function ArtboardContent({
   artboard: Artboard;
   height: number;
   elements: NonNullable<DesignSource["native"]>["elements"];
+  appearance?: NonNullable<DesignSource["native"]>["appearance"];
   selectedElement?: string;
   onSelect: (id: string) => void;
   onOpenArtboard: (id: string) => void;
 }) {
+  const renderChildren = (parentId?: string): ReactNode =>
+    artboard.elements
+      .filter((item) => item.parentId === parentId)
+      .map((item) => {
+        const selected = selectedElement === item.id;
+        const label = elements[item.id]?.value ?? item.kind;
+        const look = appearance?.[item.id]?.value;
+        const style = designElementStyles(item.kind, look);
+        const select = (event: MouseEvent) => {
+          event.stopPropagation();
+          onSelect(item.id);
+        };
+        const controlClass =
+          "max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2";
+        if (item.kind === "container") {
+          return (
+            <div
+              key={item.id}
+              style={style}
+              className={`relative min-h-7 max-w-full flex-wrap rounded-sm ${selected ? "outline outline-2 outline-blue-600" : ""}`}
+            >
+              <button
+                type="button"
+                data-design-element={item.id}
+                aria-label={label}
+                aria-pressed={selected}
+                className="absolute inset-0 cursor-pointer rounded-[inherit] hover:outline hover:outline-blue-600 focus-visible:outline focus-visible:outline-blue-600"
+                onClick={select}
+              />
+              {renderChildren(item.id)}
+            </div>
+          );
+        }
+        const control = (
+          <button
+            type="button"
+            data-design-element={item.id}
+            aria-label={label}
+            aria-pressed={selected}
+            style={style}
+            className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
+            onClick={select}
+          >
+            {item.kind === "image" ? (
+              <img
+                className="block size-full object-contain"
+                src={
+                  look?.image ??
+                  `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`
+                }
+                alt=""
+                draggable={false}
+              />
+            ) : item.kind !== "rectangle" && item.kind !== "ellipse" ? (
+              label
+            ) : null}
+          </button>
+        );
+        const target = item.targetBoardId;
+        return (
+          <div
+            key={item.id}
+            className="pointer-events-none max-w-full min-w-0 [&_button]:pointer-events-auto"
+          >
+            {item.kind === "heading" ? (
+              <h3 className="text-2xl font-semibold leading-tight @min-[480px]:text-4xl">
+                {control}
+              </h3>
+            ) : (
+              control
+            )}
+            {selected && target && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-2"
+                onClick={() => onOpenArtboard(target)}
+              >
+                Open linked artboard
+              </Button>
+            )}
+          </div>
+        );
+      });
   return (
     <div
       data-artboard-content
-      className={`@container overflow-auto rounded-md border bg-white px-5 py-7 text-zinc-900 ${outline ? "border-primary outline outline-primary" : "border-border"}`}
+      className={`@container overflow-auto rounded-md border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"} ${outline ? "border-primary outline outline-primary" : "border-border"}`}
       style={{ height, outlineWidth: outline }}
     >
-      <div className="grid min-h-full content-center-safe justify-items-start gap-[var(--oa-board-gap)]">
-        {artboard.elements.map((item) => {
-          const selected = selectedElement === item.id;
-          const target = item.targetBoardId;
-          const control = (
-            <button
-              type="button"
-              data-design-element={item.id}
-              aria-pressed={selected}
-              className={`max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2 ${item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
-              onClick={() => onSelect(item.id)}
-            >
-              {elements[item.id]?.value}
-            </button>
-          );
-          return (
-            <div key={item.id} className="max-w-full min-w-0">
-              {item.kind === "heading" ? (
-                <h3 className="text-2xl font-semibold leading-tight @min-[480px]:text-4xl">
-                  {control}
-                </h3>
-              ) : (
-                control
-              )}
-              {selected && target && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="ml-2"
-                  onClick={() => onOpenArtboard(target)}
-                >
-                  Open linked artboard
-                </Button>
-              )}
-            </div>
-          );
-        })}
+      <div
+        className={`grid min-h-full justify-items-start gap-[var(--oa-board-gap)] ${artboard.mode ? "content-start" : "content-center-safe"}`}
+      >
+        {renderChildren()}
       </div>
     </div>
   );

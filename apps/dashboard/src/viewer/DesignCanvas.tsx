@@ -2,9 +2,11 @@ import {
   DESIGN_POSITION_LIMIT,
   type DesignApplySchema,
   DesignCommitSchema,
+  type DesignElementKind,
   type DesignLayout,
   DesignSnapshotSchema,
   type DesignSource,
+  designAppearanceField,
   designElementField,
   designPath,
 } from "@oa/shared";
@@ -28,6 +30,7 @@ import { api } from "../api/client";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
+import { DesignLayers } from "./DesignLayers";
 import {
   type Artboard,
   type ArtboardRect,
@@ -39,6 +42,7 @@ import {
   dragPoint,
   dragSize,
   fitArtboards,
+  orderLayers,
   type Point,
   startDrag,
 } from "./designGeometry";
@@ -72,6 +76,7 @@ export type DesignSelection = {
 export function DesignCanvas({
   id,
   onCommit,
+  onCanvasSaved,
   source,
   native,
   selection,
@@ -83,6 +88,7 @@ export function DesignCanvas({
 }: {
   id: string;
   onCommit: () => void;
+  onCanvasSaved: (saved: z.infer<typeof DesignCommitSchema>) => void;
   source: DesignSource;
   native: NonNullable<DesignSource["native"]>;
   selection: DesignSelection;
@@ -208,6 +214,7 @@ export function DesignCanvas({
         DesignCommitSchema,
       );
       setPending({ layout, until: saved.version });
+      onCanvasSaved(saved);
       onCommit();
       return true;
     } catch (failure) {
@@ -259,39 +266,125 @@ export function DesignCanvas({
       right <= DESIGN_POSITION_LIMIT
         ? { x: right, y: 0 }
         : { x: 0, y: clampPosition(bottom) };
-    const heading =
-      pages
-        .flatMap((entry) => entry.boards)
-        .reduce((count, entry) => count + entry.elements.length, 0) < 32
-        ? crypto.randomUUID()
-        : undefined;
     const artboard: Artboard = {
       id: crypto.randomUUID(),
       device,
+      mode: "authoring",
       name: `${device === "desktop" ? "Desktop" : "Mobile"} Artboard ${current.boards.length + 1}`,
       position,
-      elements: heading ? [{ id: heading, kind: "heading" }] : [],
+      elements: [],
     };
     const next = { ...current, boards: [...current.boards, artboard] };
     if (
       await saveLayout(
         page
-          ? pages.map((entry) => (entry.id === page?.id ? next : entry))
+          ? pages.map((entry) => (entry.id === page.id ? next : entry))
           : [next],
-        heading
-          ? [
-              {
-                field: designElementField(heading),
-                revision: null,
-                value: artboard.name,
-              },
-            ]
-          : [],
       )
     ) {
       setCamera(undefined);
-      onSelect({ page: next.id });
+      onSelect({ page: next.id, artboard: artboard.id });
     }
+  };
+  const activeArtboard =
+    artboards.find(({ id }) => id === selectedArtboard) ??
+    (artboards.length === 1 ? artboards[0] : undefined);
+  const layersArtboard = activeArtboard ?? artboards[0];
+  const saveElements = (
+    board: Artboard,
+    elements: Artboard["elements"],
+    extra?: z.infer<typeof DesignApplySchema>["changes"],
+  ) =>
+    saveLayout(
+      pages.map((entry) => ({
+        ...entry,
+        boards: entry.boards.map((item) =>
+          item.id === board.id ? { ...item, elements } : item,
+        ),
+      })),
+      extra,
+    );
+  const changeParent = (parentId?: string) => {
+    if (!activeArtboard || !element) return;
+    void saveElements(
+      activeArtboard,
+      orderLayers(
+        activeArtboard.elements.map((item) =>
+          item.id === element.id ? { ...item, parentId } : item,
+        ),
+      ),
+    );
+  };
+  const moveLayer = (direction: -1 | 1) => {
+    if (!activeArtboard || !element) return;
+    const next = [...activeArtboard.elements];
+    const siblings = next.filter((item) => item.parentId === element.parentId);
+    const adjacent = siblings[siblings.indexOf(element) + direction];
+    if (!adjacent) return;
+    const from = next.indexOf(element);
+    const to = next.indexOf(adjacent);
+    [next[from], next[to]] = [next[to], next[from]];
+    void saveElements(activeArtboard, orderLayers(next));
+  };
+  const removeLayer = async () => {
+    if (
+      !activeArtboard ||
+      !element ||
+      activeArtboard.elements.some(({ parentId }) => parentId === element.id)
+    )
+      return;
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [
+      {
+        field: designElementField(element.id),
+        revision: native.elements[element.id].revision,
+        value: null,
+      },
+    ];
+    const appearance = native.appearance?.[element.id];
+    changes.push({
+      field: designAppearanceField(element.id),
+      revision: appearance?.revision ?? null,
+      value: null,
+    });
+    if (
+      await saveElements(
+        activeArtboard,
+        activeArtboard.elements.filter(({ id }) => id !== element.id),
+        changes,
+      )
+    )
+      onSelect({ page: page?.id, artboard: activeArtboard.id });
+  };
+  const addElement = async (kind: DesignElementKind) => {
+    if (!activeArtboard) return;
+    const id = crypto.randomUUID();
+    const parentId =
+      element?.kind === "container" ? element.id : element?.parentId;
+    const labels = {
+      heading: "Heading",
+      text: "Text",
+      button: "Button",
+      input: "Input",
+      rectangle: "Rectangle",
+      ellipse: "Ellipse",
+      container: "Container",
+      image: "Image",
+    };
+    if (
+      await saveElements(
+        activeArtboard,
+        [...activeArtboard.elements, { id, kind, parentId }],
+        [
+          {
+            field: designElementField(id),
+            revision: null,
+            value: labels[kind],
+          },
+          { field: designAppearanceField(id), revision: null, value: {} },
+        ],
+      )
+    )
+      onSelect({ page: page?.id, element: id });
   };
   const zoom = (factor: number, center?: Point) => {
     const node = canvas.current;
@@ -529,6 +622,30 @@ export function DesignCanvas({
             saving ||
             pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12
           }
+          addElement={editable ? addElement : undefined}
+          addElementDisabled={
+            !activeArtboard ||
+            saving ||
+            pages
+              .flatMap(({ boards }) => boards)
+              .reduce((count, board) => count + board.elements.length, 0) >= 96
+          }
+          layers={
+            layersArtboard && (
+              <DesignLayers
+                board={layersArtboard}
+                labels={native.elements}
+                selected={element}
+                select={(id) => {
+                  setHand(false);
+                  onSelect({ page: page?.id, element: id, focus: true });
+                }}
+                changeParent={editable && !saving ? changeParent : undefined}
+                move={moveLayer}
+                remove={() => void removeLayer()}
+              />
+            )
+          }
           hand={hand}
           setHand={setHand}
           scale={viewport.scale}
@@ -729,6 +846,7 @@ export function DesignCanvas({
                     artboard={artboard}
                     height={size.height}
                     elements={native.elements}
+                    appearance={native.appearance}
                     selectedElement={element?.id}
                     onSelect={(element) =>
                       onSelect({ page: page?.id, element })
