@@ -116,13 +116,16 @@ describe("verbatim sample sentences from #2458 brief", () => {
     ).toBe("Made Launch checklist visible to the team");
   });
 
-  it("formats shares with and without typed recipient address", () => {
+  it("formats shares with and without resolved grantee", () => {
     expect(
       formatAuditSentence(
         baseEvent({
           action: "artifact.share",
-          detail: { role: "editor", email: "sam@acme.com" },
-          display: { targetName: "Pricing table" },
+          detail: { role: "editor" },
+          display: {
+            targetName: "Pricing table",
+            refs: { grantee: "sam@acme.com" },
+          },
         }),
       ),
     ).toBe("Shared Pricing table with sam@acme.com as an editor");
@@ -136,6 +139,19 @@ describe("verbatim sample sentences from #2458 brief", () => {
         }),
       ),
     ).toBe("Shared Pricing table as a viewer");
+
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "artifact.unshare",
+          detail: null,
+          display: {
+            targetName: "Pricing table",
+            refs: { grantee: "Sam Patel" },
+          },
+        }),
+      ),
+    ).toBe("Stopped sharing Pricing table with Sam Patel");
   });
 
   it("formats machine approval", () => {
@@ -329,7 +345,207 @@ describe("CSV export formatting and formula safety", () => {
     );
   });
 
-  it("neutralizes spreadsheet formulas and quotes commas/quotes/newlines", () => {
+  it("formats plain-English sentences without jargon, emails, or developer wording", () => {
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "artifact.purge",
+          display: { targetName: "Old roadmap" },
+        }),
+      ),
+    ).toBe("Permanently deleted Old roadmap");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "artifact.purge",
+          display: { targetName: null },
+        }),
+      ),
+    ).toBe("Permanently deleted a page from Trash");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "plan.lapse",
+          detail: { tier: "team" },
+        }),
+      ),
+    ).toBe("The Team plan ended: payment lapsed");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "directory.sync.failed",
+          detail: { state: "auth_failed" },
+        }),
+      ),
+    ).toBe(
+      "Google directory sync didn't finish: connection revoked or expired",
+    );
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "user.sync_managed",
+          target: { type: "user", id: "u2" },
+          display: { targetName: "Priya Shah" },
+        }),
+      ),
+    ).toBe("Couldn't remove Priya Shah: managed by directory sync");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "user.role",
+          target: { type: "user", id: "u2" },
+          detail: { to: "admin" },
+          display: { targetName: "Chris" },
+        }),
+      ),
+    ).toBe("Changed Chris' role to admin");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "bus.role.confirmed",
+          detail: { action: "set" },
+          display: { refs: { role: "Reviewer", agent: "claude-1" } },
+        }),
+      ),
+    ).toBe("Gave the role Reviewer to claude-1");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "bus.role.expired",
+          display: { refs: { role: "Reviewer" } },
+        }),
+      ),
+    ).toBe("A pending role change for Reviewer expired");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "bus.reach.confirmed",
+          display: { refs: { role: "Reviewer" } },
+        }),
+      ),
+    ).toBe("Approved access to another workspace's agents for Reviewer");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "bus.run_version.set",
+          detail: { version: "1.4.0" },
+        }),
+      ),
+    ).toBe("Set the agent app version on machines to 1.4.0");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "directory.sweep.confirmed",
+          target: { type: "group", id: "g1" },
+          display: { targetName: "Engineering" },
+        }),
+      ),
+    ).toBe('Confirmed the held removal for the Google group "Engineering"');
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "directory.break_glass",
+        }),
+      ),
+    ).toBe("Used emergency owner access during a directory outage");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "settings.change",
+          detail: { changes: { name: { from: "Old", to: "Acme" } } },
+        }),
+      ),
+    ).toBe("Renamed the workspace to Acme");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "agent_ask.not_now",
+          target: { type: "user", id: "u1" },
+          display: { targetName: "Maya", refs: { artifact: "Pricing table" } },
+        }),
+      ),
+    ).toBe("Quieted requests from Maya's agent on Pricing table for a day");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "agent_requests.switch",
+          detail: { on: true },
+          display: { actorName: "Maya Chen" },
+        }),
+      ),
+    ).toBe("Let teammates' agents reach Maya's agents");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "artifact.move",
+          detail: { to: "sp2", visibility: { to: "team" } },
+          display: { targetName: "Q4 plan", refs: { to: "Design" } },
+        }),
+      ),
+    ).toBe("Moved Q4 plan to Design and made it visible to the team");
+  });
+
+  it("never leaks email local parts or group email addresses", () => {
+    expect(
+      formatAuditActor(
+        baseEvent({
+          actor: { kind: "user", id: "u1", email: "jdoe@acme.com" },
+          display: { actorName: null },
+        }),
+      ),
+    ).toBe("A person");
+    expect(
+      formatAuditActor(
+        baseEvent({
+          actor: { kind: "user", id: "u1", email: "jdoe@acme.com" },
+          display: { actorName: "jdoe@acme.com" },
+        }),
+      ),
+    ).toBe("A person");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "mapping.set",
+          target: { type: "mapping", id: "g1" },
+          detail: { role: "editor" },
+          display: { targetName: "eng@acme.com", spaceName: "Design" },
+        }),
+      ),
+    ).toBe("Mapped the Google group a Google group to Design as an editor");
+    expect(
+      formatAuditTarget(
+        baseEvent({
+          target: { type: "group", id: "g1" },
+          display: { targetName: "eng@acme.com" },
+        }),
+      ),
+    ).toBe("");
+    expect(
+      formatAuditHow(
+        baseEvent({
+          actor: {
+            kind: "user",
+            id: "u1",
+            email: "maya@acme.com",
+            cred: { kind: "system", id: null },
+          },
+        }),
+      ),
+    ).toBe("System");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "user.status",
+          actor: { kind: "sync", id: null, email: null },
+          target: { type: "user", id: "u2" },
+          detail: { status: "removed", groupId: "g1" },
+          display: { targetName: "Priya Shah", refs: { group: "Engineering" } },
+        }),
+      ),
+    ).toBe('Removed Priya Shah: no longer in the Google group "Engineering"');
+  });
+
+  it("neutralizes spreadsheet formulas (= + - @) and quotes commas/quotes/newlines", () => {
     const evil = baseEvent({
       display: {
         actorName: '=HYPERLINK("http://evil","x")',
@@ -340,5 +556,15 @@ describe("CSV export formatting and formula safety", () => {
     // Formula-leading cells must start with a single quote (inside CSV quotes).
     expect(row).toContain(`"'=HYPERLINK(""http://evil"",""x"")"`);
     expect(row).toContain(`"'+1+1, ""quoted""\nline2"`);
+
+    const minusAt = baseEvent({
+      display: {
+        actorName: "-2+3",
+        targetName: "@SUM(A1:A2)",
+      },
+    });
+    const row2 = formatAuditCsvRow(minusAt);
+    expect(row2).toContain(",'-2+3,");
+    expect(row2).toContain(",'@SUM(A1:A2),");
   });
 });

@@ -30,13 +30,42 @@ const SAMPLE_EVENTS: AuditEvent[] = [
     target: { type: "artifact", id: "a-pricing" },
     spaceId: "sp-eng",
     reason: null,
-    detail: { role: "editor", email: "sam@acme.com" },
+    detail: { role: "editor" },
     display: {
       actorName: "Maya Chen",
       credLabel: "OA Design",
       credClient: "Claude Code",
       targetName: "Pricing table",
       spaceName: "Engineering",
+      refs: { grantee: "sam@acme.com" },
+    },
+  },
+  {
+    id: "evt_5Ask9Xy3",
+    at: "2026-11-13T12:30:00.000Z",
+    actor: {
+      kind: "user",
+      id: "u-maya",
+      email: "maya@acme.com",
+      cred: { kind: "session", id: "google:1700000000000" },
+    },
+    action: "ask.approve",
+    target: { type: "ask", id: "cmt-ask1" },
+    spaceId: "sp-eng",
+    reason: null,
+    detail: {
+      artifactId: "a-pricing",
+      threadId: "th-ask1",
+      commentId: "cmt-ask1",
+      optionId: "yes",
+      action: "share",
+      passkey: true,
+      typed: true,
+      askerIsAgent: true,
+    },
+    display: {
+      actorName: "Maya Chen",
+      refs: { artifact: "Pricing table", optionLabel: "Yes, share" },
     },
   },
   {
@@ -107,6 +136,7 @@ const auditHandler = (
     nextCursor?: string | null;
     total?: number;
     totalCapped?: boolean;
+    hasAny?: boolean;
     windowDays?: number;
   },
 ) =>
@@ -117,6 +147,7 @@ const auditHandler = (
         nextCursor: opts?.nextCursor ?? null,
         total: opts?.total ?? items.length,
         totalCapped: opts?.totalCapped ?? false,
+        hasAny: opts?.hasAny ?? items.length > 0,
       },
       opts?.windowDays
         ? { headers: { [AUDIT_WINDOW_HEADER]: String(opts.windowDays) } }
@@ -241,6 +272,24 @@ describe("Audit log rows, day headers, and in-place row detail", () => {
     ).toBeVisible();
     expect(screen.getByText("2026-11-13 13:40:12 UTC")).toBeVisible();
     expect(screen.getByText("evt_8Kd3mXc7")).toBeVisible();
+    expect(screen.getByText("sam@acme.com (editor)")).toBeVisible();
+
+    // Expand ask.approve row and verify picked option label + thread link
+    const askBtn = screen
+      .getByText("Approved a share on Pricing table")
+      .closest("button");
+    expect(askBtn).toBeTruthy();
+    if (!askBtn) throw new Error("expected ask row button");
+    fireEvent.click(askBtn);
+    expect(
+      screen.getByText(
+        /Maya picked "Yes, share" on the agent's ask, with their passkey/,
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "see the ask" })).toHaveAttribute(
+      "href",
+      "/a/a-pricing#thread-th-ask1",
+    );
   });
 });
 
@@ -307,13 +356,12 @@ describe("Server-side filters, chips, pagination, and CSV export", () => {
             nextCursor: "page2",
             total: 2,
             totalCapped: false,
+            hasAny: true,
           });
         }
         return HttpResponse.json({
-          items: SAMPLE_EVENTS.slice(1, 2),
+          items: SAMPLE_EVENTS.slice(2, 3),
           nextCursor: null,
-          total: 2,
-          totalCapped: false,
         });
       }),
     ]);
@@ -408,7 +456,7 @@ describe("Empty, nothing matches, error, Team window, and Solo plan states", () 
     expect(screen.getByText("Kept for 400 days.")).toBeVisible();
   });
 
-  it("shows verbatim nothing-matches state when filters match zero rows", async () => {
+  it("shows verbatim nothing-matches state when filters match zero rows or older rows exist outside the default range", async () => {
     mountHosted("/settings/audit?via=token", true, undefined, [
       auditHandler([]),
     ]);
@@ -417,6 +465,18 @@ describe("Empty, nothing matches, error, Team window, and Solo plan states", () 
     ).toBeVisible();
     expect(
       screen.getByText("Try a longer date range, or clear the filters."),
+    ).toBeVisible();
+    cleanup();
+
+    // No chips, but server reports older rows exist outside the default 30-day range.
+    mountHosted("/settings/audit", true, undefined, [
+      auditHandler([], { hasAny: true }),
+    ]);
+    expect(
+      await screen.findByText("Nothing matches these filters."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Show last 400 days" }),
     ).toBeVisible();
   });
 

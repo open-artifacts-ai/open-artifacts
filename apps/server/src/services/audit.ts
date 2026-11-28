@@ -35,7 +35,9 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
+import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
+import { memberTag, publicName } from "./agent-display.js";
 
 // The audit log (P3 T8). audit() is a statement, never a write: callers put it
 // in the same D1 batch as the change it records, so both commit or neither
@@ -325,7 +327,10 @@ type Row = {
   actorKind: string;
   actorId: string | null;
   actorEmail: string | null;
-  actorName: string | null;
+  actorDisplayName: string | null;
+  actorRawName: string | null;
+  actorInvitedAt: number | null;
+  actorLastSeenAt: number | null;
   actorStatus: string | null;
   actorErasedAt: number | null;
   credKind: string | null;
@@ -355,12 +360,28 @@ const TARGETS = new Set([
   "ask",
 ]);
 
+const sqlEnumList = (vals: Iterable<string>) =>
+  `(${[...vals].map((v) => `'${v}'`).join(", ")})`;
+
 /**
- * Newest first, keyset on (at, id) (audit_events_at_idx; WITHOUT ROWID, so
- * the index carries id). Only contract rows: P2's test-hook rows
- * (actor_kind 'test_hook') are not AuditEvents and stay out.
+ * Only contract rows (matches toEvent() exactly): P2's test-hook rows
+ * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
+ * stay out of pages, counts, and exports alike so counts never diverge from
+ * what is written.
  */
-const KINDS = "e.actor_kind in ('user', 'sync', 'system')";
+const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null`;
+
+const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
+  "ask.approve",
+  "ask.withdraw",
+  "ask.replace",
+  "agent_ask.held",
+  "agent_ask.allow",
+  "agent_ask.not_now",
+  "agent_listens.add",
+  "agent_listens.remove",
+  "agent_listens.shorten",
+]);
 
 /** Validated server-side audit log filters (#2458). */
 export type AuditFilterQuery = {
@@ -470,7 +491,7 @@ function buildFilterWhere(
   since: number,
   extra?: { cursor?: { k: Cursor; op: "<" | "<=" } | null; excludeId?: string },
 ): { sql: string; args: unknown[] } {
-  const parts: string[] = [KINDS];
+  const parts: string[] = [VALID_EVENT_SQL];
   const args: unknown[] = [];
 
   if (extra?.cursor) {
@@ -516,7 +537,7 @@ function buildFilterWhere(
 
   if (query.via === "hand") {
     parts.push(
-      "(e.actor_cred_kind = 'session' or (e.actor_kind = 'user' and e.actor_cred_kind is null and e.action in ('auth.signin', 'invite.accept', 'machine.approve')))",
+      "(e.actor_cred_kind = 'session' or (e.actor_kind = 'user' and e.actor_cred_kind is null))",
     );
   } else if (query.via === "agent") {
     parts.push("e.actor_cred_kind = 'oauth_grant'");
@@ -527,19 +548,25 @@ function buildFilterWhere(
   if (query.target) {
     if (query.target.kind === "artifact") {
       parts.push(
-        "((e.target_type = 'artifact' and e.target_id = ?) or json_extract(e.detail, '$.artifactId') = ?)",
+        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
       );
       args.push(query.target.id, query.target.id);
     } else if (query.target.kind === "space") {
       parts.push(
-        "((e.target_type = 'space' and e.target_id = ?) or e.space_id = ? or json_extract(e.detail, '$.from') = ?)",
+        "((e.target_type = 'space' and e.target_id = ?) or e.space_id = ? or (e.action = 'artifact.move' and json_extract(e.detail, '$.from') = ?))",
       );
       args.push(query.target.id, query.target.id, query.target.id);
     } else {
       parts.push(
-        "((e.target_type in ('user', 'invite') and e.target_id = ?) or json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)",
+        "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and json_extract(e.detail, '$.shareRowId') in (select s.rowid from shares s join users u on u.email = s.email where u.id = ?)))",
       );
-      args.push(query.target.id, query.target.id, query.target.id);
+      args.push(
+        query.target.id,
+        query.target.id,
+        query.target.id,
+        query.target.id,
+        query.target.id,
+      );
     }
   }
 
@@ -548,7 +575,8 @@ function buildFilterWhere(
 
 const PAGE_SELECT = `select e.id, e.at, e.actor_kind as actorKind,
     e.actor_id as actorId, u.email as actorEmail,
-    coalesce(nullif(trim(u.display_name), ''), nullif(trim(u.name), '')) as actorName,
+    u.display_name as actorDisplayName, u.name as actorRawName,
+    u.invited_at as actorInvitedAt, u.last_seen_at as actorLastSeenAt,
     u.status as actorStatus, u.erased_at as actorErasedAt,
     e.actor_cred_kind as credKind, e.actor_cred_id as credId, e.action,
     e.target_type as targetType, e.target_id as targetId,
@@ -633,6 +661,16 @@ type UserLookup = {
   erased: boolean;
 };
 
+type ShareLookup = {
+  email: string;
+  user: UserLookup | null;
+};
+
+type RoleLookup = {
+  name: string;
+  holder: string | null;
+};
+
 type EnrichCache = {
   users: Map<string, UserLookup | null>;
   artifacts: Map<string, string | null>;
@@ -641,6 +679,9 @@ type EnrichCache = {
   tokens: Map<string, string | null>;
   grantLabels: Map<string, string | null>;
   grantClients: Map<string, string | null>;
+  shares: Map<number, ShareLookup | null>;
+  askThreads: Map<string, Map<string, string> | null>;
+  roles: Map<string, RoleLookup | null>;
 };
 
 const makeEnrichCache = (): EnrichCache => ({
@@ -651,6 +692,9 @@ const makeEnrichCache = (): EnrichCache => ({
   tokens: new Map(),
   grantLabels: new Map(),
   grantClients: new Map(),
+  shares: new Map(),
+  askThreads: new Map(),
+  roles: new Map(),
 });
 
 const IN_CHUNK = 80;
@@ -669,10 +713,63 @@ const detailStr = (
   return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
 };
 
+const emailLocalPart = (email: string): string => {
+  const at = email.lastIndexOf("@");
+  return at > 0 ? email.slice(0, at) : email;
+};
+
+/** Real IdP name only: never blank, never contains "@", never the email's local part. */
+const realIdpName = (
+  name: string | null,
+  email: string | null,
+): string | null => {
+  const n = (name ?? "").trim();
+  if (!n || n.includes("@")) return null;
+  if (email && n.toLowerCase() === emailLocalPart(email).toLowerCase())
+    return null;
+  return publicName({ name: n });
+};
+
+/** Never leaks an email or its local part; nameless invites get "Invited member · <tag>". */
+const formatUserLookup = (u: {
+  id: string;
+  email: string | null;
+  displayName: string | null;
+  name: string | null;
+  invitedAt: number | null;
+  lastSeenAt: number | null;
+  status: string | null;
+  erasedAt: number | null;
+}): UserLookup => {
+  const erased =
+    u.erasedAt != null || (u.email !== null && isReleasedAddress(u.email));
+  if (erased) return { name: null, email: null, removed: false, erased: true };
+  const dn = publicName({ name: u.displayName });
+  const real = dn ?? realIdpName(u.name, u.email);
+  const name =
+    real ??
+    (u.invitedAt != null && u.lastSeenAt == null
+      ? `Invited member · ${memberTag(u.id)}`
+      : null);
+  return {
+    name,
+    email: u.email,
+    removed: u.status === "removed",
+    erased: false,
+  };
+};
+
+const granteeLabelFromUser = (u: UserLookup): string | null => {
+  if (u.erased) return "an erased person";
+  if (u.name) return u.removed ? `${u.name} (removed)` : u.name;
+  if (u.email && !isReleasedAddress(u.email)) return u.email;
+  return null;
+};
+
 /**
- * Resolves display names for targets, credentials, spaces, and secondary IDs
- * referenced in a page/chunk of audit rows using PK IN-list lookups (and a
- * per-request cache for OAuth grant client names).
+ * Resolves display names for targets, credentials, spaces, share grantees,
+ * ask option labels, bus roles, and secondary IDs referenced in a page/chunk
+ * of audit rows using PK IN-list lookups and per-request caches.
  */
 async function enrichEvents(
   env: Env,
@@ -692,7 +789,13 @@ async function enrichEvents(
   const groupIds = new Set<string>();
   const tokenIds = new Set<string>();
   const grantIds = new Set<string>();
+  const shareRowIds = new Set<number>();
   const grantPairs = new Map<string, { userId: string; grantId: string }>();
+  const askThreads = new Map<
+    string,
+    { artifactId: string; threadId: string }
+  >();
+  const roleOwners = new Map<string, Set<string>>();
 
   for (const { event: e } of parsed) {
     const d = e.detail;
@@ -736,7 +839,18 @@ async function enrichEvents(
     const dGroup = detailStr(d, "groupId");
     if (dGroup && !cache.groups.has(dGroup)) groupIds.add(dGroup);
 
-    if (e.action === "artifact.move") {
+    if (e.action === "artifact.share" || e.action === "artifact.unshare") {
+      const gid = detailStr(d, "granteeUserId");
+      if (gid) {
+        if (!cache.users.has(gid)) userIds.add(gid);
+      } else if (
+        typeof d?.shareRowId === "number" &&
+        Number.isInteger(d.shareRowId) &&
+        !cache.shares.has(d.shareRowId)
+      ) {
+        shareRowIds.add(d.shareRowId);
+      }
+    } else if (e.action === "artifact.move") {
       const to = detailStr(d, "to");
       if (to && !cache.spaces.has(to)) spaceIds.add(to);
     } else if (e.action === "artifact.transfer") {
@@ -751,6 +865,26 @@ async function enrichEvents(
             userIds.add(toObj.id);
         }
       }
+    } else if (e.action === "ask.approve") {
+      const tid = detailStr(d, "threadId");
+      const cid = detailStr(d, "commentId");
+      const oid = detailStr(d, "optionId");
+      if (dArt && tid && cid && oid) {
+        const key = `${dArt}:${tid}`;
+        if (!cache.askThreads.has(key))
+          askThreads.set(key, { artifactId: dArt, threadId: tid });
+      }
+    } else if (
+      e.action.startsWith("bus.role.") ||
+      e.action.startsWith("bus.reach.")
+    ) {
+      const roleId = detailStr(d, "roleId");
+      const ownerId = e.target.type === "user" ? e.target.id : e.actor.id;
+      if (roleId && ownerId && !cache.roles.has(`${ownerId}:${roleId}`)) {
+        const set = roleOwners.get(ownerId) ?? new Set<string>();
+        set.add(roleId);
+        roleOwners.set(ownerId, set);
+      }
     }
   }
 
@@ -761,9 +895,8 @@ async function enrichEvents(
     | { kind: "tokens"; ids: string[] }
     | { kind: "grants"; ids: string[] }
     | { kind: "groups"; ids: string[] }
-    | { kind: "groupMappings"; ids: string[] }
-    | { kind: "orgMappings"; ids: string[] }
-    | { kind: "restrictedGroups"; ids: string[] };
+    | { kind: "shares"; ids: number[] }
+    | { kind: "busOwners"; ids: string[] };
 
   const stmts: D1PreparedStatement[] = [];
   const tags: BatchTag[] = [];
@@ -772,7 +905,7 @@ async function enrichEvents(
     stmts.push(
       stmt(
         env.DB,
-        `select id, email, coalesce(nullif(trim(display_name), ''), nullif(trim(name), '')) as name, status, erased_at as erasedAt from users where id in (${placeholders(ids.length)})`,
+        `select id, email, display_name as displayName, name, invited_at as invitedAt, last_seen_at as lastSeenAt, status, erased_at as erasedAt from users where id in (${placeholders(ids.length)})`,
       ).bind(...ids),
     );
     tags.push({ kind: "users", ids });
@@ -814,37 +947,36 @@ async function enrichEvents(
     tags.push({ kind: "grants", ids });
   }
   for (const ids of chunked([...groupIds])) {
-    const ph = placeholders(ids.length);
     stmts.push(
       stmt(
         env.DB,
-        `select group_id as id, email from directory_groups where group_id in (${ph})`,
+        `select group_id as id, name from directory_groups where group_id in (${placeholders(ids.length)})`,
       ).bind(...ids),
     );
     tags.push({ kind: "groups", ids });
+  }
+  for (const ids of chunked([...shareRowIds])) {
     stmts.push(
       stmt(
         env.DB,
-        `select group_id as id, group_email as email from group_mappings where group_id in (${ph})`,
+        `select s.rowid as id, s.email, u.id as userId, u.display_name as displayName, u.name, u.invited_at as invitedAt, u.last_seen_at as lastSeenAt, u.status, u.erased_at as erasedAt from shares s left join users u on u.email = s.email where s.rowid in (${placeholders(ids.length)})`,
       ).bind(...ids),
     );
-    tags.push({ kind: "groupMappings", ids });
-    stmts.push(
-      stmt(
-        env.DB,
-        `select group_id as id, group_email as email from org_group_mappings where group_id in (${ph})`,
-      ).bind(...ids),
-    );
-    tags.push({ kind: "orgMappings", ids });
-    stmts.push(
-      stmt(
-        env.DB,
-        `select group_id as id, group_email as email from restricted_groups where group_id in (${ph})`,
-      ).bind(...ids),
-    );
-    tags.push({ kind: "restrictedGroups", ids });
+    tags.push({ kind: "shares", ids });
+  }
+  if (env.BUS_HUB && roleOwners.size > 0) {
+    for (const ids of chunked([...roleOwners.keys()])) {
+      stmts.push(
+        stmt(
+          env.DB,
+          `select distinct user_id as id from bus_machines where user_id in (${placeholders(ids.length)}) and last_used_at is not null`,
+        ).bind(...ids),
+      );
+      tags.push({ kind: "busOwners", ids });
+    }
   }
 
+  const connectedBusOwners = new Set<string>();
   if (stmts.length > 0) {
     const res = await env.DB.batch(stmts);
     for (let i = 0; i < tags.length; i++) {
@@ -855,20 +987,21 @@ async function enrichEvents(
         for (const id of tag.ids) cache.users.set(id, null);
         for (const r of rows) {
           const id = String(r.id);
-          const email = typeof r.email === "string" ? r.email : null;
-          const erased =
-            r.erasedAt != null || (email !== null && isReleasedAddress(email));
-          const rawName = typeof r.name === "string" ? r.name : null;
-          const name =
-            erased || (rawName && isReleasedAddress(rawName))
-              ? null
-              : (rawName ?? (email ? (email.split("@")[0] ?? email) : null));
-          cache.users.set(id, {
-            name,
-            email: erased ? null : email,
-            removed: r.status === "removed" && !erased,
-            erased,
-          });
+          cache.users.set(
+            id,
+            formatUserLookup({
+              id,
+              email: typeof r.email === "string" ? r.email : null,
+              displayName:
+                typeof r.displayName === "string" ? r.displayName : null,
+              name: typeof r.name === "string" ? r.name : null,
+              invitedAt: typeof r.invitedAt === "number" ? r.invitedAt : null,
+              lastSeenAt:
+                typeof r.lastSeenAt === "number" ? r.lastSeenAt : null,
+              status: typeof r.status === "string" ? r.status : null,
+              erasedAt: typeof r.erasedAt === "number" ? r.erasedAt : null,
+            }),
+          );
         }
       } else if (tag.kind === "artifacts") {
         for (const id of tag.ids) cache.artifacts.set(id, null);
@@ -887,17 +1020,41 @@ async function enrichEvents(
             String(r.id),
             typeof r.label === "string" ? r.label : null,
           );
-      } else {
-        if (tag.kind === "groups") {
-          for (const id of tag.ids) {
-            if (!cache.groups.has(id)) cache.groups.set(id, null);
-          }
-        }
+      } else if (tag.kind === "groups") {
+        for (const id of tag.ids) cache.groups.set(id, null);
         for (const r of rows) {
           const id = String(r.id);
-          const email = typeof r.email === "string" ? r.email : null;
-          if (email && !cache.groups.get(id)) cache.groups.set(id, email);
+          const raw =
+            typeof r.name === "string" ? stripNameControls(r.name).trim() : "";
+          const safe = raw && !raw.includes("@") ? raw : null;
+          if (safe) cache.groups.set(id, safe);
         }
+      } else if (tag.kind === "shares") {
+        for (const id of tag.ids) cache.shares.set(id, null);
+        for (const r of rows) {
+          const id = Number(r.id);
+          const email = typeof r.email === "string" ? r.email : "";
+          if (!email) continue;
+          const user =
+            typeof r.userId === "string"
+              ? formatUserLookup({
+                  id: r.userId,
+                  email,
+                  displayName:
+                    typeof r.displayName === "string" ? r.displayName : null,
+                  name: typeof r.name === "string" ? r.name : null,
+                  invitedAt:
+                    typeof r.invitedAt === "number" ? r.invitedAt : null,
+                  lastSeenAt:
+                    typeof r.lastSeenAt === "number" ? r.lastSeenAt : null,
+                  status: typeof r.status === "string" ? r.status : null,
+                  erasedAt: typeof r.erasedAt === "number" ? r.erasedAt : null,
+                })
+              : null;
+          cache.shares.set(id, { email, user });
+        }
+      } else if (tag.kind === "busOwners") {
+        for (const r of rows) connectedBusOwners.add(String(r.id));
       }
     }
   }
@@ -929,18 +1086,76 @@ async function enrichEvents(
     }
   }
 
+  // Best-effort ask option label lookup from the artifact's DO (never stored in D1).
+  if (askThreads.size > 0 && env.ARTIFACT_RUNTIME) {
+    await Promise.all(
+      [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
+        try {
+          const t = await runtimeStub(env, artifactId).commentsGet(threadId);
+          const map = new Map<string, string>();
+          for (const c of t?.comments ?? []) {
+            for (const o of c.ask?.options ?? []) {
+              const lbl = stripNameControls(o.label ?? "").trim();
+              if (lbl) map.set(`${c.id}:${o.id}`, lbl);
+            }
+          }
+          cache.askThreads.set(key, map);
+        } catch {
+          cache.askThreads.set(key, null);
+        }
+      }),
+    );
+  }
+
+  // Best-effort bus role name & holder lookup from each owner's BusHub DO.
+  if (env.BUS_HUB && roleOwners.size > 0) {
+    const ns = env.BUS_HUB;
+    await Promise.all(
+      [...roleOwners.entries()].map(async ([ownerId, rids]) => {
+        for (const rid of rids) cache.roles.set(`${ownerId}:${rid}`, null);
+        if (!connectedBusOwners.has(ownerId)) return;
+        try {
+          const hub = ns.get(ns.idFromName(`bus:${ownerId}`)) as unknown as {
+            rolesOf?: (
+              ids: string[],
+            ) => Promise<{ roleId: string; name: string; holder?: string }[]>;
+          };
+          if (typeof hub.rolesOf !== "function") return;
+          for (const ids of chunked([...rids])) {
+            const list = await hub.rolesOf(ids);
+            for (const f of list ?? []) {
+              const name = stripNameControls(f.name ?? "").trim();
+              if (!name) continue;
+              const holder =
+                typeof f.holder === "string"
+                  ? stripNameControls(f.holder).trim() || null
+                  : null;
+              cache.roles.set(`${ownerId}:${f.roleId}`, { name, holder });
+            }
+          }
+        } catch {
+          // Best-effort: fallback wording applies when hub is unreachable.
+        }
+      }),
+    );
+  }
+
   return parsed.map(({ row: r, event: e }) => {
     const display: AuditEventDisplay = {};
     if (e.actor.kind === "user") {
-      const actorErased =
-        r.actorErasedAt !== null ||
-        (r.actorEmail !== null && isReleasedAddress(r.actorEmail));
-      const rawActorName =
-        r.actorName && !isReleasedAddress(r.actorName) ? r.actorName : null;
-      display.actorName = actorErased ? null : rawActorName;
-      if (r.actorStatus === "removed" && !actorErased)
-        display.actorRemoved = true;
-      if (actorErased) display.actorErased = true;
+      const actorInfo = formatUserLookup({
+        id: r.actorId ?? "",
+        email: r.actorEmail,
+        displayName: r.actorDisplayName,
+        name: r.actorRawName,
+        invitedAt: r.actorInvitedAt,
+        lastSeenAt: r.actorLastSeenAt,
+        status: r.actorStatus,
+        erasedAt: r.actorErasedAt,
+      });
+      display.actorName = actorInfo.name;
+      if (actorInfo.removed) display.actorRemoved = true;
+      if (actorInfo.erased) display.actorErased = true;
     }
 
     const cred = e.actor.cred;
@@ -1002,7 +1217,27 @@ async function enrichEvents(
       const gn = cache.groups.get(dGroup);
       if (gn) refs.group = gn;
     }
-    if (e.action === "artifact.move") {
+    if (e.action === "artifact.share" || e.action === "artifact.unshare") {
+      const gid = detailStr(d, "granteeUserId");
+      if (gid) {
+        const u = cache.users.get(gid);
+        const lbl = u ? granteeLabelFromUser(u) : null;
+        if (lbl) refs.grantee = lbl;
+      } else if (
+        typeof d?.shareRowId === "number" &&
+        Number.isInteger(d.shareRowId)
+      ) {
+        const sh = cache.shares.get(d.shareRowId);
+        if (sh) {
+          const lbl = sh.user
+            ? granteeLabelFromUser(sh.user)
+            : !isReleasedAddress(sh.email)
+              ? sh.email
+              : null;
+          if (lbl) refs.grantee = lbl;
+        }
+      }
+    } else if (e.action === "artifact.move") {
       const to = detailStr(d, "to");
       if (to) {
         const sn = cache.spaces.get(to);
@@ -1035,6 +1270,32 @@ async function enrichEvents(
                     ? `${u.name} (removed)`
                     : u.name
                   : "another owner";
+          }
+        }
+      }
+    } else if (e.action === "ask.approve") {
+      const tid = detailStr(d, "threadId");
+      const cid = detailStr(d, "commentId");
+      const oid = detailStr(d, "optionId");
+      if (dArt && tid && cid && oid) {
+        const lbl = cache.askThreads
+          .get(`${dArt}:${tid}`)
+          ?.get(`${cid}:${oid}`);
+        if (lbl) refs.optionLabel = lbl;
+      }
+    } else if (
+      e.action.startsWith("bus.role.") ||
+      e.action.startsWith("bus.reach.")
+    ) {
+      const roleId = detailStr(d, "roleId");
+      const ownerId = e.target.type === "user" ? e.target.id : e.actor.id;
+      if (roleId && ownerId) {
+        const face = cache.roles.get(`${ownerId}:${roleId}`);
+        if (face) {
+          refs.role = face.name;
+          if (face.holder) {
+            refs.agent = face.holder;
+            if (e.action === "bus.role.moved") refs.toAgent = face.holder;
           }
         }
       }
@@ -1207,14 +1468,27 @@ export async function listAudit(
 ): Promise<AuditPage> {
   const scope: CursorScope = { kind: "list", filters };
   const after = cursor ? await decodeCursor(env, cursor, scope) : null;
+  if (after) {
+    // Cursor pages skip countStmt so "Show older" never re-scans the window.
+    const pageRes = await pageStmt(env, query, since, limit + 1, {
+      k: after,
+      op: "<",
+    }).all<Row>();
+    const results = pageRes.results ?? [];
+    const more = results.length > limit;
+    const rows = more ? results.slice(0, limit) : results;
+    const last = rows[rows.length - 1];
+    const items = await enrichEvents(env, rows);
+    return {
+      items,
+      nextCursor:
+        more && last
+          ? await encodeCursor(env, { a: last.at, i: last.id }, scope)
+          : null,
+    };
+  }
   const [pageRes, countRes] = await env.DB.batch([
-    pageStmt(
-      env,
-      query,
-      since,
-      limit + 1,
-      after ? { k: after, op: "<" } : null,
-    ),
+    pageStmt(env, query, since, limit + 1, null),
     countStmt(env, query, since, AUDIT_CSV_MAX_ROWS + 1),
   ]);
   const results = (pageRes?.results ?? []) as Row[];
@@ -1223,6 +1497,15 @@ export async function listAudit(
   const rows = more ? results.slice(0, limit) : results;
   const last = rows[rows.length - 1];
   const items = await enrichEvents(env, rows);
+  const hasAny =
+    results.length > 0
+      ? true
+      : (await stmt(
+          env.DB,
+          `select 1 as x from audit_events e where ${VALID_EVENT_SQL} and e.at >= ? limit 1`,
+        )
+          .bind(since)
+          .first<{ x: number }>()) !== null;
   return {
     items,
     nextCursor:
@@ -1231,6 +1514,7 @@ export async function listAudit(
         : null,
     total: Math.min(rawTotal, AUDIT_CSV_MAX_ROWS),
     totalCapped: rawTotal > AUDIT_CSV_MAX_ROWS,
+    hasAny,
   };
 }
 
@@ -1248,15 +1532,15 @@ const atOrBefore = (r: Cursor, k: Cursor) =>
  *   request, with `nextCursor` continuing it; `audit.export` leads the batch.
  * - `csv`: up to AUDIT_CSV_MAX_ROWS (10,000) rows in a single UTC CSV file
  *   matching the screen word-for-word; refuses >10,000 rows with 400
- *   `too_many_rows` without writing an `audit.export` row, and excludes its
- *   own newly written `audit.export` row from the CSV body.
+ *   `too_many_rows` without writing an `audit.export` row, and records
+ *   `audit.export` with the exact number of CSV rows written.
  */
 export async function exportAudit(
   env: Env,
   cursor: string | undefined,
   filters = auditFilters({}),
   since = 0,
-  /** Who exports: recorded as audit.export before the first byte is read. */
+  /** Who exports: recorded as audit.export. */
   by?: AuditActor,
   query: AuditFilterQuery = {},
   format: AuditExportFormat = "ndjson",
@@ -1280,22 +1564,31 @@ export async function exportAudit(
         { reason: "too_many_rows", max: AUDIT_CSV_MAX_ROWS },
       );
     }
-    const exportRowId = newId();
-    if (by) {
-      await audit(env, "audit.export", { type: "audit", id: "log" }, by, {
-        id: exportRowId,
-        detail: {
-          continued: after !== null,
-          format: "csv",
-          filters: JSON.parse(filters),
-          rows: rawCount,
-        },
-      }).run();
-    }
+    const recordedBy = by ? withRequestCred(by) : null;
     const top = (batchRes[1]?.results[0] as Cursor | undefined) ?? undefined;
     const end = (batchRes[2]?.results[0] as Cursor | undefined) ?? null;
     const cache = makeEnrichCache();
     let headerSent = false;
+    let written = 0;
+    let recorded = false;
+    const recordCsvExport = async () => {
+      if (recorded || !recordedBy) return;
+      recorded = true;
+      await audit(
+        env,
+        "audit.export",
+        { type: "audit", id: "log" },
+        recordedBy,
+        {
+          detail: {
+            continued: after !== null,
+            format: "csv",
+            filters: JSON.parse(filters),
+            rows: written,
+          },
+        },
+      ).run();
+    };
     let from: { k: Cursor; op: "<" | "<=" } | null = top
       ? { k: top, op: "<=" }
       : null;
@@ -1305,11 +1598,13 @@ export async function exportAudit(
           headerSent = true;
           controller.enqueue(enc.encode(formatAuditCsvHeader()));
           if (!from) {
+            await recordCsvExport();
             controller.close();
             return;
           }
         }
         if (!from) {
+          await recordCsvExport();
           controller.close();
           return;
         }
@@ -1319,7 +1614,6 @@ export async function exportAudit(
           since,
           EXPORT_CHUNK,
           from,
-          exportRowId,
         ).all<Row>();
         let reached = results.length < EXPORT_CHUNK;
         const kept: Row[] = [];
@@ -1335,11 +1629,18 @@ export async function exportAudit(
         const events = await enrichEvents(env, kept, cache);
         let out = "";
         for (const e of events) out += formatAuditCsvRow(e);
+        written += events.length;
         if (out) controller.enqueue(enc.encode(out));
         const last = results[results.length - 1];
         from =
           reached || !last ? null : { k: { a: last.at, i: last.id }, op: "<" };
-        if (!from) controller.close();
+        if (!from) {
+          await recordCsvExport();
+          controller.close();
+        }
+      },
+      async cancel() {
+        if (written > 0) await recordCsvExport();
       },
     });
     return { stream, nextCursor: null };

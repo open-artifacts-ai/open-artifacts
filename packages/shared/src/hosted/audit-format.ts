@@ -166,10 +166,11 @@ const tierLabel = (raw: string | null): string | null =>
 const refOf = (e: AuditEvent, key: string): string | null =>
   str(e.display?.refs?.[key]);
 
-const pageName = (e: AuditEvent): string =>
+const pageTitle = (e: AuditEvent): string | null =>
   (e.target.type === "artifact" ? str(e.display?.targetName) : null) ??
-  refOf(e, "artifact") ??
-  "a page";
+  refOf(e, "artifact");
+
+const pageName = (e: AuditEvent): string => pageTitle(e) ?? "a page";
 
 const spaceName = (e: AuditEvent): string =>
   (e.target.type === "space" ? str(e.display?.targetName) : null) ??
@@ -177,13 +178,20 @@ const spaceName = (e: AuditEvent): string =>
   refOf(e, "space") ??
   "a space";
 
-const groupName = (e: AuditEvent): string => {
-  const fromDetail = str(e.detail?.groupName);
-  if (fromDetail) return `"${fromDetail}"`;
-  const resolved =
-    (e.target.type === "group" || e.target.type === "mapping"
+const safeDisplayText = (v: string | null): string | null =>
+  v && !v.includes("@") && !isReleasedAddress(v) ? v : null;
+
+const resolvedGroupLabel = (e: AuditEvent): string | null =>
+  safeDisplayText(str(e.detail?.groupName)) ??
+  safeDisplayText(
+    e.target.type === "group" || e.target.type === "mapping"
       ? str(e.display?.targetName)
-      : null) ?? refOf(e, "group");
+      : null,
+  ) ??
+  safeDisplayText(refOf(e, "group"));
+
+const groupName = (e: AuditEvent): string => {
+  const resolved = resolvedGroupLabel(e);
   return resolved ? `"${resolved}"` : "a Google group";
 };
 
@@ -193,7 +201,7 @@ const targetPerson = (
   includeRemoved = true,
 ): string => {
   if (e.display?.targetErased) return "an erased person";
-  const name = str(e.display?.targetName);
+  const name = safeDisplayText(str(e.display?.targetName));
   if (!name) return fallback;
   return includeRemoved && e.display?.targetRemoved
     ? `${name} (removed)`
@@ -220,22 +228,18 @@ const BROWSER_NO_CRED_ACTIONS = new Set<AuditAction>([
 
 // ---------------------------------------------------------------- actor / how
 
-/** Plain display label for the actor column ("who" in CSV). */
+/** Plain display label for the actor column ("who" in CSV); never leaks an email or its local part. */
 export function formatAuditActor(e: AuditEvent): string {
   if (e.actor.kind === "sync") return "Directory sync";
   if (e.actor.kind === "system") return "System";
   if (e.display?.actorErased) return "An erased person";
-  const name = str(e.display?.actorName);
-  if (name && !isReleasedAddress(name)) {
+  const name = safeDisplayText(str(e.display?.actorName));
+  if (name) {
     return e.display?.actorRemoved ? `${name} (removed)` : name;
   }
   const email = str(e.actor.email);
   if (email && isReleasedAddress(email)) return "An erased person";
-  if (email) {
-    const local = email.split("@")[0] || email;
-    return e.display?.actorRemoved ? `${local} (removed)` : local;
-  }
-  return "Unknown person";
+  return e.display?.actorRemoved ? "A person (removed)" : "A person";
 }
 
 /** Secondary "how" line under the actor ("through" in CSV). */
@@ -255,7 +259,7 @@ export function formatAuditHow(e: AuditEvent): string {
       return "in the browser · passkey";
     return "in the browser";
   }
-  if (cred?.kind === "system") return "system";
+  if (cred?.kind === "system") return "System";
   if (BROWSER_NO_CRED_ACTIONS.has(e.action)) return "in the browser";
   return "";
 }
@@ -282,9 +286,10 @@ export function formatAuditDoneBy(e: AuditEvent): string {
   }
   if (cred?.kind === "session" || BROWSER_NO_CRED_ACTIONS.has(e.action)) {
     if (e.action === "ask.approve" && e.detail?.passkey === true)
-      return `${actor}, in the browser with a passkey`;
+      return `${actor}, in the browser with their passkey`;
     return `${actor}, in the browser`;
   }
+  if (cred?.kind === "system") return `${actor} (System)`;
   return actor;
 }
 
@@ -296,18 +301,17 @@ export function formatAuditTarget(e: AuditEvent): string {
     case "space":
       return str(e.display?.targetName) ?? str(e.display?.spaceName) ?? "";
     case "user":
-    case "invite":
+    case "invite": {
       if (e.display?.targetErased) return "an erased person";
-      return str(e.display?.targetName)
-        ? e.display?.targetRemoved
-          ? `${str(e.display?.targetName)} (removed)`
-          : (str(e.display?.targetName) as string)
-        : "";
+      const nm = safeDisplayText(str(e.display?.targetName));
+      if (!nm) return "";
+      return e.display?.targetRemoved ? `${nm} (removed)` : nm;
+    }
     case "ask":
       return refOf(e, "artifact") ?? "";
     case "group":
     case "mapping":
-      return str(e.display?.targetName) ?? str(e.detail?.groupName) ?? "";
+      return resolvedGroupLabel(e) ?? "";
     case "bus_machine":
       return str(e.detail?.label) ?? str(e.display?.targetName) ?? "";
     case "token":
@@ -319,12 +323,20 @@ export function formatAuditTarget(e: AuditEvent): string {
   }
 }
 
+const actorFirstPossessive = (e: AuditEvent): string => {
+  if (e.actor.kind !== "user" || e.display?.actorErased) return "their";
+  const name = safeDisplayText(str(e.display?.actorName));
+  if (!name || name.startsWith("Invited member")) return "their";
+  const first = name.split(/\s+/)[0] ?? name;
+  return possessive(first);
+};
+
 // ---------------------------------------------------------------- sentences
 
 /**
  * Exhaustive action-to-sentence table (all 81 actions in AuditActionSchema).
- * Past tense, starting with a verb, naming the page/space/person, never raw
- * IDs, never emails except a share target the actor typed, never page contents.
+ * Past tense, starting with a verb (or plain event), naming the page/space/person,
+ * never raw IDs, never emails except a share target the actor typed, never page contents.
  */
 export const AUDIT_SENTENCE_FORMATTERS: Record<
   AuditAction,
@@ -342,25 +354,34 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     "Checked the sign-in and directory broker connection",
 
   // Members and roles
-  "invite.create": (e) =>
-    `Invited ${targetPerson(e, "someone")} as ${aRole(str(e.detail?.role))}`,
+  "invite.create": (e) => {
+    const who = targetPerson(e, "an invited person");
+    const role = aRole(str(e.detail?.role));
+    return who.startsWith("Invited member")
+      ? `${who} as ${role}`
+      : `Invited ${who} as ${role}`;
+  },
   "invite.accept": (e) => `Accepted an invite as ${aRole(str(e.detail?.role))}`,
   "user.role": (e) => {
     const from = str(e.detail?.from);
     const to = str(e.detail?.to);
     const who = targetPerson(e);
     if (from && to) return `Changed ${who} from ${from} to ${to}`;
-    if (to) return `Changed ${who}'s role to ${to}`;
+    if (to) return `Changed ${possessive(who)} role to ${to}`;
     return `Changed ${possessive(who)} role`;
   },
   "user.status": (e) => {
     const status = str(e.detail?.status);
     const who = targetPerson(e, "a person", status !== "removed");
-    const group = str(e.detail?.groupName);
+    const group =
+      safeDisplayText(refOf(e, "group")) ??
+      safeDisplayText(str(e.detail?.groupName));
+    const hasGroupId = str(e.detail?.groupId) !== null;
     const cause = str(e.detail?.cause);
     if (status === "removed") {
       if (group)
         return `Removed ${who}: no longer in the Google group "${group}"`;
+      if (hasGroupId) return `Removed ${who}: no longer in a Google group`;
       if (e.reason === "directory_delete")
         return `Removed ${who}: account deleted in Google Workspace`;
       if (cause === "last_share")
@@ -387,7 +408,7 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     return `Updated account status for ${who}`;
   },
   "user.sync_managed": (e) =>
-    `Tried to remove ${targetPerson(e)}, who is managed by Google directory sync`,
+    `Couldn't remove ${targetPerson(e)}: managed by directory sync`,
   "user.readmitted_by_sync": (e) =>
     `Added ${targetPerson(e)} as a new account during Google directory sync`,
   "user.revive_blocked": (e) =>
@@ -408,17 +429,17 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "artifact.share": (e) => {
     const page = pageName(e);
     const role = aRole(str(e.detail?.role) ?? "viewer");
-    const email = str(e.detail?.email);
-    return email
-      ? `Shared ${page} with ${email} as ${role}`
+    const grantee = refOf(e, "grantee") ?? str(e.detail?.email);
+    return grantee
+      ? `Shared ${page} with ${grantee} as ${role}`
       : `Shared ${page} as ${role}`;
   },
   "artifact.unshare": (e) => {
     const page = pageName(e);
-    const email = str(e.detail?.email);
-    return email
-      ? `Removed ${email}'s share on ${page}`
-      : `Removed a share on ${page}`;
+    const grantee = refOf(e, "grantee") ?? str(e.detail?.email);
+    return grantee
+      ? `Stopped sharing ${page} with ${grantee}`
+      : `Stopped sharing ${page}`;
   },
   "artifact.visibility": (e) => {
     const page = pageName(e);
@@ -434,7 +455,7 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     const page = pageName(e);
     const dest = refOf(e, "to") ?? spaceName(e);
     const vis = e.detail?.visibility as { to?: unknown } | undefined;
-    const suffix = vis?.to === "team" ? " and changed visibility to team" : "";
+    const suffix = vis?.to === "team" ? " and made it visible to the team" : "";
     return `Moved ${page} to ${dest}${suffix}`;
   },
   "artifact.transfer": (e) => {
@@ -449,8 +470,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   },
   "artifact.delete": (e) => `Deleted ${pageName(e)} (in Trash for 30 days)`,
   "artifact.undelete": (e) => `Restored ${pageName(e)} from Trash`,
-  "artifact.purge": (e) =>
-    `Permanently deleted ${pageName(e)} after 30 days in Trash`,
+  "artifact.purge": (e) => {
+    const title = pageTitle(e);
+    return title
+      ? `Permanently deleted ${title}`
+      : "Permanently deleted a page from Trash";
+  },
 
   // Spaces
   "space.create": (e) => `Created the space ${spaceName(e)}`,
@@ -507,39 +532,96 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   },
   "bus.run_version.set": (e) => {
     const ver = str(e.detail?.version);
-    if (!ver) return "Cleared the target oa-bus version for machines";
+    if (!ver) return "Cleared the agent app version on machines";
     return e.detail?.stepBack === true
-      ? `Set the target oa-bus version to ${ver} (step back)`
-      : `Set the target oa-bus version to ${ver}`;
+      ? `Set the agent app version on machines to ${ver} (step back)`
+      : `Set the agent app version on machines to ${ver}`;
   },
   "bus.updates_paused.set": (e) =>
     bool(e.detail?.paused) === true
-      ? "Paused automatic oa-bus machine updates"
-      : "Resumed automatic oa-bus machine updates",
+      ? "Paused automatic agent app updates on machines"
+      : "Resumed automatic agent app updates on machines",
   "bus.install_now": (e) => {
     const label = str(e.detail?.label) ?? str(e.display?.targetName);
     return label
-      ? `Started an immediate oa-bus update on ${label}`
-      : "Started an immediate oa-bus machine update";
+      ? `Started an immediate agent app update on ${label}`
+      : "Started an immediate agent app update on machines";
   },
-  "bus.role.proposed": () => "Proposed a bus role change",
-  "bus.role.confirmed": () => "Confirmed a bus role change",
-  "bus.role.refused": () => "Refused a bus role change",
-  "bus.role.expired": (e) =>
-    e.detail?.why === "credential_revoked"
-      ? "Expired a pending bus role proposal after its credential was revoked"
-      : "Expired a pending bus role proposal",
-  "bus.role.moved": () => "Moved a bus role to another agent",
-  "bus.reach.proposed": () => "Proposed cross-namespace reach for a bus role",
-  "bus.reach.confirmed": () => "Approved cross-namespace reach for a bus role",
-  "bus.reach.refused": () => "Refused cross-namespace reach for a bus role",
-  "bus.reach.expired": () => "Expired a pending cross-namespace reach proposal",
+  "bus.role.proposed": (e) => {
+    const role = refOf(e, "role");
+    const agent = refOf(e, "agent");
+    if (e.detail?.action === "clear") {
+      return role
+        ? `Proposed clearing the role ${role}`
+        : "Proposed clearing a role";
+    }
+    if (role && agent) return `Proposed giving the role ${role} to ${agent}`;
+    if (role) return `Proposed a role change for ${role}`;
+    return "Proposed a role change";
+  },
+  "bus.role.confirmed": (e) => {
+    const role = refOf(e, "role");
+    const agent = refOf(e, "agent");
+    if (e.detail?.action === "clear") {
+      return role ? `Cleared the role ${role}` : "Cleared a role";
+    }
+    if (role && agent) return `Gave the role ${role} to ${agent}`;
+    if (role) return `Confirmed a role change for ${role}`;
+    return "Confirmed a role change";
+  },
+  "bus.role.refused": (e) => {
+    const role = refOf(e, "role");
+    const agent = refOf(e, "agent");
+    if (role && agent) return `Refused giving the role ${role} to ${agent}`;
+    if (role) return `Refused a role change for ${role}`;
+    return "Refused a role change";
+  },
+  "bus.role.expired": (e) => {
+    const role = refOf(e, "role");
+    const subject = role
+      ? `A pending role change for ${role}`
+      : "A pending role change";
+    return e.detail?.why === "credential_revoked"
+      ? `${subject} expired after its credential was revoked`
+      : `${subject} expired`;
+  },
+  "bus.role.moved": (e) => {
+    const role = refOf(e, "role");
+    const toAgent = refOf(e, "toAgent") ?? refOf(e, "agent");
+    if (role && toAgent) return `Moved the role ${role} to ${toAgent}`;
+    if (role) return `Moved the role ${role} to another agent`;
+    return "Moved a role to another agent";
+  },
+  "bus.reach.proposed": (e) => {
+    const role = refOf(e, "role");
+    return role
+      ? `Proposed access to another workspace's agents for ${role}`
+      : "Proposed access to another workspace's agents";
+  },
+  "bus.reach.confirmed": (e) => {
+    const role = refOf(e, "role");
+    return role
+      ? `Approved access to another workspace's agents for ${role}`
+      : "Approved access to another workspace's agents";
+  },
+  "bus.reach.refused": (e) => {
+    const role = refOf(e, "role");
+    return role
+      ? `Refused access to another workspace's agents for ${role}`
+      : "Refused access to another workspace's agents";
+  },
+  "bus.reach.expired": (e) => {
+    const role = refOf(e, "role");
+    return role
+      ? `A pending request for access to another workspace's agents for ${role} expired`
+      : "A pending request for access to another workspace's agents expired";
+  },
   "agent_ask.held": (e) =>
     `Held a request to ${possessive(targetPerson(e))} agent on ${pageName(e)}`,
   "agent_ask.allow": (e) =>
     `Allowed ${possessive(targetPerson(e))} request to their agent on ${pageName(e)}`,
   "agent_ask.not_now": (e) =>
-    `Quieted ${possessive(targetPerson(e))} agent requests on ${pageName(e)} for a day`,
+    `Quieted requests from ${possessive(targetPerson(e))} agent on ${pageName(e)} for a day`,
   "agent_listens.add": (e) => {
     const who = targetPerson(e);
     const level = str(e.detail?.level);
@@ -553,10 +635,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     `Stopped agents from automatically taking ${possessive(targetPerson(e))} requests`,
   "agent_listens.shorten": (e) =>
     `Shortened how long agents take ${possessive(targetPerson(e))} requests`,
-  "agent_requests.switch": (e) =>
-    bool(e.detail?.on) === false
-      ? "Stopped teammates from reaching their agents"
-      : "Allowed teammates to reach their agents",
+  "agent_requests.switch": (e) => {
+    const whose = actorFirstPossessive(e);
+    return bool(e.detail?.on) === false
+      ? `Stopped teammates' agents from reaching ${whose} agents`
+      : `Let teammates' agents reach ${whose} agents`;
+  },
   "ask.approve": (e) => {
     const act = str(e.detail?.action);
     const what = act ? (ASK_ACTION_LABELS[act] ?? "an ask") : "an ask";
@@ -573,13 +657,13 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     if (outcome === "consented")
       return "Started connecting Google Workspace directory sync";
     if (outcome === "refused")
-      return "Failed to connect Google Workspace directory sync";
+      return "Couldn't connect Google Workspace directory sync";
     if (outcome === "expired")
-      return "Expired an unconfirmed Google Workspace connection";
+      return "An unconfirmed Google Workspace connection expired";
     if (outcome === "revoked")
       return "Revoked a previous Google Workspace token";
     if (outcome === "revoke_failed")
-      return "Failed to revoke a Google Workspace token";
+      return "Couldn't revoke a previous Google Workspace token";
     if (outcome === "revoke_skipped")
       return "Skipped revoking a Google Workspace token";
     return "Updated the Google Workspace directory connection";
@@ -589,7 +673,7 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     if (outcome === "cancelled")
       return "Cancelled a pending Google Workspace connection";
     if (outcome === "revoke_failed")
-      return "Tried to disconnect Google Workspace, but revoking the grant failed";
+      return "Disconnected Google Workspace, but couldn't revoke the previous grant";
     if (outcome === "late_consent_kept")
       return "Kept a newer Google Workspace connection during disconnect";
     if (outcome === "revoke_late")
@@ -603,12 +687,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "directory.sync.failed": (e) => {
     const state = str(e.detail?.state);
     if (state === "customer_mismatch")
-      return "Stopped Google directory sync: connected to a different Workspace";
+      return "Google directory sync stopped: connected to a different Workspace";
     if (state === "auth_failed")
-      return "Failed Google directory sync: connection revoked or expired";
+      return "Google directory sync didn't finish: connection revoked or expired";
     if (state === "scope_missing")
-      return "Failed Google directory sync: required permission removed";
-    return "Failed Google directory sync";
+      return "Google directory sync didn't finish: required permission removed";
+    return "Google directory sync didn't finish";
   },
   "directory.stale": () => "Marked Google directory sync as stale",
   "directory.sweep.held": (e) => {
@@ -617,28 +701,28 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       return `Held removals for the Google group ${grp}: group could not be read`;
     const n = num(e.detail?.wouldRemove);
     return n !== null
-      ? `Held a sweep for the Google group ${grp} (would remove ${n})`
-      : `Held a sweep for the Google group ${grp}`;
+      ? `Held removals for the Google group ${grp} (would remove ${n})`
+      : `Held removals for the Google group ${grp}`;
   },
   "directory.sweep.confirmed": (e) =>
-    `Confirmed the held sweep for the Google group ${groupName(e)}`,
+    `Confirmed the held removal for the Google group ${groupName(e)}`,
   "directory.sweep.snoozed": (e) =>
     e.detail?.renewed === true
-      ? `Renewed the snooze on the held sweep for the Google group ${groupName(e)}`
-      : `Snoozed the held sweep for the Google group ${groupName(e)}`,
+      ? `Renewed the snooze on the held removal for the Google group ${groupName(e)}`
+      : `Snoozed the held removal for the Google group ${groupName(e)}`,
   "directory.sweep.unsnoozed": (e) => {
     const grp = groupName(e);
     const why = str(e.detail?.why);
     if (why === "owner_cancel")
-      return `Cancelled the snooze on the held sweep for the Google group ${grp}`;
+      return `Cancelled the snooze on the held removal for the Google group ${grp}`;
     if (why === "expired")
-      return `Ended the snooze on the held sweep for the Google group ${grp} after 30 days`;
+      return `Ended the snooze on the held removal for the Google group ${grp} after 30 days`;
     if (why === "group_changed")
-      return `Ended the snooze for the Google group ${grp}: membership changed`;
-    return `Ended the snooze on the held sweep for the Google group ${grp}`;
+      return `Ended the snooze on the held removal for the Google group ${grp}: membership changed`;
+    return `Ended the snooze on the held removal for the Google group ${grp}`;
   },
   "directory.break_glass": () =>
-    "Used owner break-glass access during a directory outage",
+    "Used emergency owner access during a directory outage",
   "settings.space_manager_mappings": (e) =>
     bool(e.detail?.spaceManagerMappings) === false
       ? "Stopped space managers from mapping Google groups"
@@ -690,16 +774,16 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
             : "Turned on sharing with people outside";
         }
         if (k === "name" && str(changes.name?.to)) {
-          return `Renamed the instance to ${str(changes.name?.to)}`;
+          return `Renamed the workspace to ${str(changes.name?.to)}`;
         }
         if (k === "defaultVisibility" && str(changes.defaultVisibility?.to)) {
           return `Changed default page visibility to ${str(changes.defaultVisibility?.to)}`;
         }
       }
     }
-    return "Changed instance settings";
+    return "Changed workspace settings";
   },
-  "features.change": () => "Changed enabled instance features",
+  "features.change": () => "Changed enabled workspace features",
 
   // Plan
   "plan.change": (e) => {
@@ -724,7 +808,9 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   },
   "plan.lapse": (e) => {
     const t = tierLabel(str(e.detail?.tier));
-    return t ? `Lapsed the ${t} plan` : "Lapsed the billing plan";
+    return t
+      ? `The ${t} plan ended: payment lapsed`
+      : "The billing plan ended: payment lapsed";
   },
 };
 

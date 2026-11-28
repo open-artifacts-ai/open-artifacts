@@ -413,9 +413,11 @@ export type AuditEvent = z.infer<typeof AuditEventSchema>;
 export const AuditPageSchema = z.object({
   items: z.array(AuditEventSchema),
   nextCursor: z.string().nullable(),
-  /** Exact count of matching rows up to AUDIT_CSV_MAX_ROWS (optional for older servers). */
+  /** Exact count of matching rows up to AUDIT_CSV_MAX_ROWS (first page only; optional for older servers). */
   total: z.number().int().nonnegative().optional(),
-  /** True when more than AUDIT_CSV_MAX_ROWS rows match the active filters. */
+  /** True when more than AUDIT_CSV_MAX_ROWS rows match the active filters (first page only). */
   totalCapped: z.boolean().optional(),
+  /** True when at least one readable event exists in the caller's window, ignoring client filters (first page only). */
+  hasAny: z.boolean().optional(),
 });
 export type AuditPage = z.infer<typeof AuditPageSchema>;

@@ -152,8 +152,9 @@ export async function listShares(
 
 /**
  * artifact.share / artifact.unshare for the change's batch, placed right
- * after it: written only when that statement changed a row. The grantee's
- * address is never recorded.
+ * after it: written only when that statement changed a row. Stores ids only
+ * (grantee user id, or the share's rowid for an outside address), never an
+ * email address.
  */
 const shareAudit = (
   env: Env,
@@ -161,6 +162,7 @@ const shareAudit = (
   user: Member,
   artifact: { id: string; spaceId: string | null },
   detail: Record<string, unknown>,
+  detailSql?: { sql: string; args: unknown[] },
 ) =>
   audit(
     env,
@@ -170,6 +172,7 @@ const shareAudit = (
     {
       spaceId: artifact.spaceId,
       detail,
+      ...(detailSql ? { detailSql } : {}),
       when: { sql: "changes() > 0", args: [] },
     },
   );
@@ -265,7 +268,21 @@ export async function putShare(
          WHERE shares.role <> excluded.role OR shares.can_comment <> excluded.can_comment
        RETURNING email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt`,
     ).bind(id, email, stored.role, user.id, now, MAX_SHARES, stored.canComment),
-    shareAudit(env, "artifact.share", user, artifact, { role }),
+    shareAudit(
+      env,
+      "artifact.share",
+      user,
+      artifact,
+      { role },
+      {
+        sql: `case
+          when exists (select 1 from users where email = ?)
+            then json_object('granteeUserId', (select id from users where email = ?))
+          else json_object('shareRowId', (select rowid from shares where artifact_id = ? and email = ?))
+        end`,
+        args: [email, email, id, email],
+      },
+    ),
     env.DB.prepare(
       "DELETE FROM legacy_viewer_comments WHERE artifact_id = ? AND email = ?",
     ).bind(id, email),
@@ -615,7 +632,21 @@ export async function deleteShare(
       env.DB,
       "DELETE FROM shares WHERE artifact_id = ? AND email = ? RETURNING email",
     ).bind(id, e),
-    shareAudit(env, "artifact.unshare", user, artifact, {}),
+    shareAudit(
+      env,
+      "artifact.unshare",
+      user,
+      artifact,
+      {},
+      {
+        sql: `case
+          when exists (select 1 from users where email = ?)
+            then json_object('granteeUserId', (select id from users where email = ?))
+          else '{}'
+        end`,
+        args: [e, e],
+      },
+    ),
   ]);
   if (!out?.results.length) throw new ApiError("not_found", "Not found");
   // Closes the artifact's sockets and records the change in its DO, so a

@@ -20,9 +20,18 @@ export const GROUPS_LOOKUP_PAGE = 50;
 /** Characters kept from `q`: what a group email or name prefix needs. */
 const UNSAFE_Q = /[^\p{L}\p{N}@._+\- ]/gu;
 
-const RECORD = `insert or ignore into directory_groups (group_id, email)
-  select json_extract(value, '$.id'), json_extract(value, '$.email')
-  from json_each(?1)`;
+const RECORD = `insert into directory_groups (group_id, email, name)
+  select json_extract(value, '$.id'), json_extract(value, '$.email'), json_extract(value, '$.name')
+  from json_each(?1)
+  where true
+  on conflict (group_id) do update set
+    name = coalesce(excluded.name, directory_groups.name)`;
+
+/** Only real display names (never an email address) are saved as group names. */
+const groupDisplayName = (name: string | null | undefined): string | null => {
+  const t = name?.trim();
+  return t && !t.includes("@") ? t : null;
+};
 
 export async function lookupGroups(
   env: Env,
@@ -45,7 +54,11 @@ export async function lookupGroups(
       await stmt(env.DB, RECORD)
         .bind(
           JSON.stringify(
-            page.groups.map((g) => ({ id: g.id, email: g.email })),
+            page.groups.map((g) => ({
+              id: g.id,
+              email: g.email,
+              name: groupDisplayName(g.name),
+            })),
           ),
         )
         .run();

@@ -795,14 +795,24 @@ function Viewer({
       ? { count: asksForMe(all).length }
       : undefined;
   }, [cmt.ordered, cmt.orphans]);
-  // #1467: a comment email links to ?thread=<id>. Once the list has loaded,
-  // open the comments at that thread (showing resolved ones if it is), then
-  // drop the parameter so a reload or Back doesn't jump again. Only the shown
-  // layer acts; a failed list waits for its Retry.
+  // #1467 / #2458: a comment email (?thread=<id>) or audit link (#thread-<id>)
+  // opens the comments at that thread (showing resolved ones if it is), then
+  // drops the parameter/hash so a reload or Back doesn't jump again. Only the
+  // shown layer acts; a failed list waits for its Retry.
+  const hashThread = (() => {
+    if (typeof window === "undefined") return undefined;
+    const m = /^#thread-(.+)$/.exec(window.location.hash);
+    if (!m?.[1]) return undefined;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  })();
   const wantThread =
     typeof search.thread === "string" && search.thread
       ? search.thread
-      : undefined;
+      : hashThread;
   const threadDone = useRef<string | null>(null);
   useEffect(() => {
     if (!wantThread || !shown || threadDone.current === wantThread) return;
@@ -816,6 +826,16 @@ function Viewer({
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
     if (t) cmt.reveal(t.id);
+    if (
+      typeof window !== "undefined" &&
+      window.location.hash.startsWith("#thread-")
+    ) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
     void navigate({
       to: ".",
       replace: true,

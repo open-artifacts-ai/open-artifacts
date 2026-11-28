@@ -141,9 +141,12 @@ describe("shares", () => {
       actor_id: owner.userId,
       space_id: owner.userId,
     });
-    // Never the grantee's address.
+    // Never the grantee's address: stores ids only (granteeUserId or shareRowId).
     expect(r?.detail).not.toContain("@");
-    expect(JSON.parse(r?.detail ?? "")).toEqual({ role: "viewer" });
+    expect(JSON.parse(r?.detail ?? "")).toEqual({
+      role: "viewer",
+      shareRowId: expect.any(Number),
+    });
   });
 
   it("re-sharing at the same role writes no row; a role change writes one", async () => {
@@ -159,7 +162,11 @@ describe("shares", () => {
     await share(owner.cookie, art, "same@y.com", "commenter");
     const rows = await rowsFor(art);
     expect(rows).toHaveLength(2);
-    expect(JSON.parse(rows[1]?.detail ?? "")).toEqual({ role: "commenter" });
+    expect(rows[1]?.detail).not.toContain("@");
+    expect(JSON.parse(rows[1]?.detail ?? "")).toEqual({
+      role: "commenter",
+      shareRowId: expect.any(Number),
+    });
   });
 
   it("a share refused at the cap writes no audit row", async () => {

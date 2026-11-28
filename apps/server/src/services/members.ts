@@ -628,6 +628,7 @@ export async function setUserStatus(
   why: AuditReason,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  extra?: { groupId?: string },
 ): Promise<void> {
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
@@ -642,7 +643,10 @@ export async function setUserStatus(
     // Directly after the update: audited only when it changed the row.
     audit(env, "user.status", { type: "user", id: userId }, by, {
       reason: why,
-      detail: { status },
+      detail: {
+        status,
+        ...(extra?.groupId ? { groupId: extra.groupId } : {}),
+      },
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),

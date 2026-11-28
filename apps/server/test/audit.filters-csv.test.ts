@@ -13,6 +13,9 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { audit, userActor } from "../src/services/audit.js";
+import { addThread } from "../src/services/comments.js";
+import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
+import { getUser } from "../src/services/users.js";
 import {
   type BillingRow,
   cachePlan,
@@ -343,6 +346,399 @@ describe("GET /api/v1/audit/export?format=csv", () => {
     expect(
       (await api(app, `${R.auditExport}?format=xml`, owner.cookie)).status,
     ).toBe(400);
+  });
+
+  it("rejects non-interactive credentials (PAT, OAuth agent) and non-admins (member, guest) with 404 on read and export", async () => {
+    const admin = await login(`af-admin-${tag}@a.com`, "admin");
+    const guest = await login(`af-guest-${tag}@out.test`, "guest");
+    const ownerPat = await createPat(env, owner.userId, `owner-pat-${tag}`);
+    const adminPat = await createPat(env, admin.userId, `admin-pat-${tag}`);
+    const ownerOAuth = await oauthToken(`af-own-ag-${tag}@a.com`, "Agent CLI");
+    await env.DB.prepare("update users set role = 'owner' where id = ?")
+      .bind(ownerOAuth.member.userId)
+      .run();
+
+    const routes = [R.audit, R.auditExport, `${R.auditExport}?format=csv`];
+    for (const auth of [
+      alice.cookie,
+      guest.cookie,
+      ownerPat.token,
+      adminPat.token,
+    ]) {
+      for (const route of routes) {
+        const res = await api(app, route, auth);
+        expect(res.status, `${route}`).toBe(404);
+      }
+    }
+    // OAuth agent Bearer tokens are only valid on /mcp and are rejected at /api/v1/audit*.
+    for (const route of routes) {
+      const res = await api(app, route, ownerOAuth.accessToken);
+      expect(res.status, `oauth ${route}`).toBe(401);
+    }
+    // Interactive browser session of owner and admin still succeeds.
+    expect((await api(app, `${R.audit}?limit=1`, owner.cookie)).status).toBe(
+      200,
+    );
+    expect((await api(app, `${R.audit}?limit=1`, admin.cookie)).status).toBe(
+      200,
+    );
+  });
+
+  it("resolves share grantees (member and outside) without storing emails, and finds shares via ?target=user:", async () => {
+    const bob = await login(`af-bob-${tag}@a.com`, "member");
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Bob Grantee", bob.userId)
+      .run();
+    const shareArt = await publish(owner.cookie, `Share target ${tag}`);
+
+    // Share with existing member, then unshare; also share with an outside address.
+    expect(
+      (
+        await api(app, R.shares(shareArt), owner.cookie, {
+          method: "PUT",
+          body: { email: `af-bob-${tag}@a.com`, role: "editor" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(app, R.share(shareArt, `af-bob-${tag}@a.com`), owner.cookie, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await api(app, R.shares(shareArt), owner.cookie, {
+          method: "PUT",
+          body: { email: `outsider-${tag}@partner.test`, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Raw D1 rows never store an "@" address.
+    const raw = (
+      await env.DB.prepare(
+        "select detail from audit_events where target_id = ?",
+      )
+        .bind(shareArt)
+        .all<{ detail: string }>()
+    ).results;
+    expect(raw.length).toBe(3);
+    for (const r of raw) expect(r.detail).not.toContain("@");
+
+    // Read-time enrichment resolves both member display name and outside share email.
+    const listR = await api(
+      app,
+      `${R.audit}?target=artifact:${shareArt}&limit=20`,
+      owner.cookie,
+    );
+    const listB = (await listR.json()) as { items: AuditEvent[] };
+    const outsideRow = listB.items.find(
+      (x) =>
+        x.action === "artifact.share" &&
+        x.display?.refs?.grantee === `outsider-${tag}@partner.test`,
+    );
+    expect(outsideRow).toBeDefined();
+    if (outsideRow)
+      expect(formatAuditSentence(outsideRow)).toBe(
+        `Shared Share target ${tag} with outsider-${tag}@partner.test as a viewer`,
+      );
+
+    // Person filter (?target=user:<bob>) finds both share and unshare rows.
+    const bobR = await api(
+      app,
+      `${R.audit}?target=user:${bob.userId}&category=sharing&limit=20`,
+      owner.cookie,
+    );
+    const bobB = (await bobR.json()) as { items: AuditEvent[] };
+    expect(bobB.items.map((x) => x.action).sort()).toEqual([
+      "artifact.share",
+      "artifact.unshare",
+    ]);
+    for (const row of bobB.items) {
+      expect(row.display?.refs?.grantee).toBe("Bob Grantee");
+    }
+  });
+
+  it("never leaks group emails or email local parts for nameless invites, and resolves user.status groupId", async () => {
+    const grpNamed = `grp-named-${tag}`;
+    const grpEmailOnly = `grp-email-${tag}`;
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into directory_groups (group_id, email, name) values (?, ?, ?)",
+      ).bind(grpNamed, `eng-${tag}@acme.test`, "Engineering"),
+      env.DB.prepare(
+        "insert into directory_groups (group_id, email, name) values (?, ?, null)",
+      ).bind(grpEmailOnly, `secret-${tag}@acme.test`),
+    ]);
+
+    // Nameless invited member: must render "Invited member · <tag>", never "jdoe-...".
+    const inviteRes = await api(app, R.members, owner.cookie, {
+      method: "POST",
+      body: { email: `jdoe-${tag}@a.com`, role: "member" },
+    });
+    expect(inviteRes.status).toBe(201);
+    const inviteeId = ((await inviteRes.json()) as { id: string }).id;
+
+    // user.status removal carrying groupId resolves Engineering from directory_groups.name.
+    const victim = await login(`af-victim-${tag}@a.com`, "member");
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Priya Shah", victim.userId)
+      .run();
+    await setUserStatus(
+      env,
+      victim.userId,
+      "removed",
+      "directory_delete",
+      SYSTEM_ACTOR,
+      undefined,
+      { groupId: grpNamed },
+    );
+
+    const t = Date.now() + 60_000_000;
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, actor_cred_kind, actor_cred_id, action, target_type, target_id, space_id, detail) values (?, ?, 'user', ?, 'session', 's1', 'mapping.set', 'mapping', ?, ?, ?)",
+      ).bind(
+        newId(),
+        t + 1,
+        owner.userId,
+        grpNamed,
+        spaceId,
+        JSON.stringify({ role: "editor" }),
+      ),
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, actor_cred_kind, actor_cred_id, action, target_type, target_id, space_id, detail) values (?, ?, 'user', ?, 'session', 's1', 'mapping.set', 'mapping', ?, ?, ?)",
+      ).bind(
+        newId(),
+        t + 2,
+        owner.userId,
+        grpEmailOnly,
+        spaceId,
+        JSON.stringify({ role: "viewer" }),
+      ),
+      // User row with null credential still matches via=hand.
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, actor_cred_kind, actor_cred_id, action, target_type, target_id, space_id, detail) values (?, ?, 'user', ?, null, null, 'space.create', 'space', ?, ?, '{}')",
+      ).bind(newId(), t + 3, owner.userId, spaceId, spaceId),
+    ]);
+
+    const invR = await api(
+      app,
+      `${R.audit}?target=user:${inviteeId}&limit=10`,
+      owner.cookie,
+    );
+    const invB = (await invR.json()) as { items: AuditEvent[] };
+    const invRow = invB.items.find((x) => x.action === "invite.create");
+    expect(invRow?.display?.targetName).toMatch(
+      /^Invited member · [0-9a-f]{6}$/,
+    );
+    expect(JSON.stringify(invRow?.display ?? {})).not.toContain(`jdoe-${tag}`);
+
+    const vicR = await api(
+      app,
+      `${R.audit}?target=user:${victim.userId}&category=members&limit=10`,
+      owner.cookie,
+    );
+    const vicB = (await vicR.json()) as { items: AuditEvent[] };
+    const statusRow = vicB.items.find((x) => x.action === "user.status");
+    expect(statusRow?.display?.refs?.group).toBe("Engineering");
+    if (statusRow)
+      expect(formatAuditSentence(statusRow)).toBe(
+        'Removed Priya Shah: no longer in the Google group "Engineering"',
+      );
+
+    const mapR = await api(
+      app,
+      `${R.audit}?from=${encodeURIComponent(new Date(t).toISOString())}&to=${encodeURIComponent(new Date(t + 5).toISOString())}&limit=10`,
+      owner.cookie,
+    );
+    const mapB = (await mapR.json()) as { items: AuditEvent[] };
+    const namedMap = mapB.items.find((x) => x.target.id === grpNamed);
+    const emailOnlyMap = mapB.items.find((x) => x.target.id === grpEmailOnly);
+    expect(namedMap?.display?.targetName).toBe("Engineering");
+    expect(emailOnlyMap?.display?.targetName).toBeUndefined();
+    expect(JSON.stringify(mapB.items)).not.toContain(`secret-${tag}@acme.test`);
+    expect(JSON.stringify(mapB.items)).not.toContain(`eng-${tag}@acme.test`);
+
+    const handNullR = await api(
+      app,
+      `${R.audit}?via=hand&from=${encodeURIComponent(new Date(t + 3).toISOString())}&to=${encodeURIComponent(new Date(t + 3).toISOString())}`,
+      owner.cookie,
+    );
+    const handNullB = (await handNullR.json()) as { items: AuditEvent[] };
+    expect(handNullB.items.map((x) => x.action)).toEqual(["space.create"]);
+  });
+
+  it("omits total on cursor page 2 and returns hasAny for empty filtered windows", async () => {
+    const p1R = await api(
+      app,
+      `${R.audit}?target=artifact:${artId}&limit=1`,
+      owner.cookie,
+    );
+    const p1 = (await p1R.json()) as {
+      items: AuditEvent[];
+      nextCursor: string | null;
+      total?: number;
+      totalCapped?: boolean;
+      hasAny?: boolean;
+    };
+    expect(p1.total).toBe(2);
+    expect(p1.hasAny).toBe(true);
+    expect(p1.nextCursor).toBeTruthy();
+
+    const p2R = await api(
+      app,
+      `${R.audit}?target=artifact:${artId}&limit=1&cursor=${p1.nextCursor}`,
+      owner.cookie,
+    );
+    const p2 = (await p2R.json()) as Record<string, unknown>;
+    expect(p2.total).toBeUndefined();
+    expect(p2.totalCapped).toBeUndefined();
+    expect(p2.hasAny).toBeUndefined();
+
+    // A future window with zero matching rows still sets hasAny=true because older rows exist.
+    const emptyFuture = await api(
+      app,
+      `${R.audit}?from=${encodeURIComponent(new Date(Date.now() + 900_000_000).toISOString())}`,
+      owner.cookie,
+    );
+    const emptyB = (await emptyFuture.json()) as {
+      items: AuditEvent[];
+      total: number;
+      hasAny: boolean;
+    };
+    expect(emptyB.items).toHaveLength(0);
+    expect(emptyB.total).toBe(0);
+    expect(emptyB.hasAny).toBe(true);
+  });
+
+  it("resolves ask.approve option label from the artifact DO at read time", async () => {
+    const askArt = await publish(owner.cookie, `Ask doc ${tag}`);
+    const ownerMember = await getUser(env, owner.userId);
+    if (!ownerMember) throw new Error("missing owner");
+    const thread = await addThread(
+      env,
+      { id: askArt, format: "markdown", currentVersion: 1 } as never,
+      { kind: "user", id: owner.userId, agent: null, typed: true } as never,
+      { userId: owner.userId, short: null, moderator: true },
+      {
+        anchor: { kind: "note" } as never,
+        body: "Share externally?",
+        ask: {
+          question: "Share externally?",
+          options: [
+            { id: "yes", label: "Yes, share", action: "share" as const },
+            { id: "no", label: "Not now" },
+          ] as never,
+          to: [{ key: owner.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const commentId = thread.comments[0]?.id;
+    expect(commentId).toBeTruthy();
+    if (!commentId) throw new Error("missing comment");
+    const ans = await api(
+      app,
+      R.commentAnswer(askArt, thread.id, commentId),
+      owner.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+    );
+    expect(ans.status).toBe(200);
+
+    // D1 row does not store the option label, yet GET /api/v1/audit resolves it.
+    const raw = await env.DB.prepare(
+      "select detail from audit_events where action = 'ask.approve' and target_id = ?",
+    )
+      .bind(commentId)
+      .first<{ detail: string }>();
+    expect(raw?.detail).not.toContain("Yes, share");
+
+    const r = await api(
+      app,
+      `${R.audit}?target=artifact:${askArt}&category=agents&limit=10`,
+      owner.cookie,
+    );
+    const b = (await r.json()) as { items: AuditEvent[] };
+    const row = b.items.find((x) => x.action === "ask.approve");
+    expect(row?.display?.refs?.optionLabel).toBe("Yes, share");
+  });
+
+  it("neutralizes spreadsheet formulas (= + - @) in CSV export and counts only emitted rows", async () => {
+    const winStart = Date.now() + 120_000_000;
+    const formulaArts: string[] = [];
+    for (const prefix of ["=SUM(A1)", "+1+1", "-2+3", "@cmd"]) {
+      const id = await publish(owner.cookie, `${prefix} ${tag}`);
+      formulaArts.push(id);
+      await env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, actor_cred_kind, actor_cred_id, action, target_type, target_id, detail) values (?, ?, 'user', ?, 'session', 's1', 'artifact.visibility', 'artifact', ?, ?)",
+      )
+        .bind(
+          newId(),
+          winStart + formulaArts.length * 100,
+          owner.userId,
+          id,
+          JSON.stringify({ from: "private", to: "public" }),
+        )
+        .run();
+    }
+    // Insert non-contract rows inside the exact same window that toEvent drops:
+    // unknown action, unknown target_type, null target_id, and test_hook actor_kind.
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, detail) values (?, ?, 'system', null, 'bogus.unknown', 'settings', 'x', '{}')",
+      ).bind(newId(), winStart + 500),
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, detail) values (?, ?, 'system', null, 'directory.sync', 'bogus_target', 'x', '{}')",
+      ).bind(newId(), winStart + 600),
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, detail) values (?, ?, 'system', null, 'directory.sync', 'directory', null, '{}')",
+      ).bind(newId(), winStart + 700),
+      env.DB.prepare(
+        "insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, detail) values (?, ?, 'test_hook', null, 'directory.sync', 'directory', 'x', '{}')",
+      ).bind(newId(), winStart + 800),
+    ]);
+
+    const from = new Date(winStart).toISOString();
+    const to = new Date(winStart + 1000).toISOString();
+    const csvRes = await api(
+      app,
+      `${R.auditExport}?format=csv&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+      owner.cookie,
+    );
+    expect(csvRes.status).toBe(200);
+    const csvText = await csvRes.text();
+    const lines = csvText.trimEnd().split("\n");
+    // Header + 4 valid rows (the 4 dropped rows are excluded).
+    expect(lines).toHaveLength(5);
+    expect(csvText).toContain(`,'=SUM(A1) ${tag},`);
+    expect(csvText).toContain(`,'+1+1 ${tag},`);
+    expect(csvText).toContain(`,'-2+3 ${tag},`);
+    expect(csvText).toContain(`,'@cmd ${tag},`);
+
+    const latestCsv = await env.DB.prepare(
+      "select detail from audit_events where action = 'audit.export' order by at desc, id desc limit 1",
+    ).first<{ detail: string }>();
+    expect(JSON.parse(latestCsv?.detail ?? "{}")).toMatchObject({
+      format: "csv",
+      rows: 4,
+    });
+
+    // NDJSON export count also matches exact emitted rows (4, ignoring dropped rows).
+    const ndRes = await api(
+      app,
+      `${R.auditExport}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+      owner.cookie,
+    );
+    expect(ndRes.status).toBe(200);
+    const ndLines = (await ndRes.text()).split("\n").filter(Boolean);
+    expect(ndLines).toHaveLength(4);
+    const latestNd = await env.DB.prepare(
+      "select detail from audit_events where action = 'audit.export' order by at desc, id desc limit 1",
+    ).first<{ detail: string }>();
+    expect(JSON.parse(latestNd?.detail ?? "{}")).toMatchObject({ rows: 4 });
   });
 
   it("refuses CSV export over AUDIT_CSV_MAX_ROWS without recording audit.export", async () => {

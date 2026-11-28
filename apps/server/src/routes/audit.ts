@@ -8,7 +8,12 @@ import {
   R,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { caller, capOfCaller, requireUser } from "../auth/authz.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { scopedPlan } from "../billing/features.js";
 import { auditPlanError, billingActive } from "../billing/plan.js";
@@ -64,13 +69,13 @@ export function teamAuditWindowDays(raw: string | undefined): number {
 }
 
 /**
- * Org owners and admins only (audit.read; a cap drops it); everyone else
- * 404. The route policy gate enforces the same rule first; this keeps the
- * handler safe on its own.
+ * Org owners and admins in an interactive browser session only (audit.read;
+ * a cap, PAT, or OAuth agent grant drops it); everyone else 404.
  */
 function requireAuditor(c: Context<AppEnv>): Member {
   const user = requireUser(c);
   if (
+    !interactiveSession(c) ||
     !orgCan(user, "audit.read", {
       cap: capOfCaller(caller(c)),
       read: c.req.method === "GET",

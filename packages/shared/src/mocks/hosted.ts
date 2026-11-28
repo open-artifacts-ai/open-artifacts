@@ -2846,16 +2846,21 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         const q = new URL(request.url).searchParams;
         const filtered = filterMockAudit(audit, q, since);
         const limit = Math.min(100, Math.max(1, Number(q.get("limit")) || 50));
-        const start = Number(
-          q.get("cursor") ? atob(q.get("cursor") as string) : 0,
-        );
+        const hasCursor = Boolean(q.get("cursor"));
+        const start = Number(hasCursor ? atob(q.get("cursor") as string) : 0);
         const next = start + limit;
+        const hasAny = audit.some((e) => Date.parse(e.at) >= since);
         return HttpResponse.json(
           {
             items: filtered.slice(start, next),
             nextCursor: next < filtered.length ? btoa(String(next)) : null,
-            total: Math.min(filtered.length, AUDIT_CSV_MAX_ROWS),
-            totalCapped: filtered.length > AUDIT_CSV_MAX_ROWS,
+            ...(hasCursor
+              ? {}
+              : {
+                  total: Math.min(filtered.length, AUDIT_CSV_MAX_ROWS),
+                  totalCapped: filtered.length > AUDIT_CSV_MAX_ROWS,
+                  hasAny,
+                }),
           },
           windowDays
             ? { headers: { [AUDIT_WINDOW_HEADER]: String(windowDays) } }

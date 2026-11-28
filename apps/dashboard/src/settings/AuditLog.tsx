@@ -149,7 +149,7 @@ function formatDayHeader(d: Date, now: Date): string {
 
 function localTimeZoneShort(now: Date): string {
   try {
-    const parts = new Intl.DateTimeFormat("en-US", {
+    const parts = new Intl.DateTimeFormat(undefined, {
       timeZoneName: "short",
     }).formatToParts(now);
     const tz = parts.find((p) => p.type === "timeZoneName")?.value;
@@ -162,12 +162,12 @@ function localTimeZoneShort(now: Date): string {
   }
 }
 
-/** Computes stable ISO bounds for the selected preset/custom range. */
+/** Computes stable ISO bounds matching the server's now-minus-N-days window. */
 function computeDateBounds(
   range: AuditRangePreset,
   customFrom: string | undefined,
   customTo: string | undefined,
-  dayAnchor: string,
+  nowMs: number,
 ): { from?: string; to?: string } {
   if (range === "400d") return {};
   if (range === "custom") {
@@ -182,13 +182,10 @@ function computeDateBounds(
     }
     return out;
   }
-  const [y = 0, m = 1, d = 1] = dayAnchor.split("-").map(Number);
-  const todayStart = new Date(y, m - 1, d, 0, 0, 0, 0);
-  if (range === "today") return { from: todayStart.toISOString() };
+  if (range === "today")
+    return { from: startOfLocalDay(new Date(nowMs)).toISOString() };
   const days = range === "7d" ? 7 : 30;
-  const from = new Date(todayStart);
-  from.setDate(from.getDate() - days);
-  return { from: from.toISOString() };
+  return { from: new Date(nowMs - days * 86_400_000).toISOString() };
 }
 
 function rangeDisplayLabel(
@@ -219,12 +216,13 @@ const SOLO_EXAMPLES: AuditEvent[] = [
     target: { type: "artifact", id: "ex-pricing" },
     spaceId: null,
     reason: null,
-    detail: { role: "editor", email: "sam@acme.com" },
+    detail: { role: "editor" },
     display: {
       actorName: "Maya Chen",
       credLabel: "OA Design",
       credClient: "Claude Code",
       targetName: "Pricing table",
+      refs: { grantee: "sam@acme.com" },
     },
   },
   {
@@ -337,22 +335,29 @@ function buildDetailRows(e: AuditEvent, interactive: boolean): DetailRow[] {
     if (person) rows.push({ label: "Person", value: person });
   }
 
-  if (
-    (e.target.type === "group" || e.target.type === "mapping") &&
-    (e.display?.targetName || typeof d?.groupName === "string")
-  ) {
-    rows.push({
-      label: "Group",
-      value: e.display?.targetName ?? String(d?.groupName),
-    });
+  if (e.target.type === "group" || e.target.type === "mapping") {
+    const rawGroup =
+      e.display?.targetName ??
+      (typeof d?.groupName === "string" ? d.groupName : null);
+    if (rawGroup && !rawGroup.includes("@")) {
+      rows.push({
+        label: "Group",
+        value: rawGroup,
+      });
+    }
   }
 
-  if (
-    (e.action === "artifact.share" || e.action === "artifact.unshare") &&
-    typeof d?.email === "string"
-  ) {
-    const role = typeof d.role === "string" ? ` (${d.role})` : "";
-    rows.push({ label: "Shared with", value: `${d.email}${role}` });
+  if (e.action === "artifact.share" || e.action === "artifact.unshare") {
+    const grantee =
+      e.display?.refs?.grantee ??
+      (typeof d?.email === "string" ? d.email : null);
+    if (grantee) {
+      const role =
+        e.action === "artifact.share" && typeof d?.role === "string"
+          ? ` (${d.role})`
+          : "";
+      rows.push({ label: "Shared with", value: `${grantee}${role}` });
+    }
   }
 
   if (
@@ -382,17 +387,28 @@ function buildDetailRows(e: AuditEvent, interactive: boolean): DetailRow[] {
   if (e.action === "ask.approve") {
     const actor = formatAuditActor(e);
     const first = actor.split(/\s+/)[0] ?? actor;
-    const passkey = d?.passkey === true ? ", with a passkey" : "";
+    const optionLabel = e.display?.refs?.optionLabel;
+    const askKind = d?.askerIsAgent === true ? "the agent's ask" : "the ask";
+    const passkey = d?.passkey === true ? ", with their passkey" : "";
+    const threadId =
+      typeof d?.threadId === "string" && d.threadId ? d.threadId : null;
+    const askHref = pageId
+      ? threadId
+        ? `/a/${pageId}#thread-${encodeURIComponent(threadId)}`
+        : `/a/${pageId}`
+      : null;
     rows.push({
       label: "Approved",
       value: (
         <>
-          {first} decided on the ask{passkey}
-          {interactive && pageId ? (
+          {optionLabel
+            ? `${first} picked "${optionLabel}" on ${askKind}${passkey}`
+            : `${first} answered ${askKind}${passkey}`}
+          {interactive && askHref ? (
             <>
               {" · "}
               <AppLink
-                href={`/a/${pageId}`}
+                href={askHref}
                 className="underline decoration-border underline-offset-2 hover:decoration-foreground"
               >
                 see the ask
@@ -909,7 +925,9 @@ export function AuditLog() {
   };
 
   const now = new Date();
-  const dayAnchor = localDayKey(now);
+  // Stable minute-rounded mount timestamp so "Last 7/30 days" match the
+  // server's now-minus-N-days window without changing query keys on re-render.
+  const [nowAnchor] = useState(() => Math.floor(Date.now() / 60_000) * 60_000);
   const activeRange = search.range ?? DEFAULT_RANGE;
 
   const queryParams: AuditQueryParams = useMemo(() => {
@@ -917,7 +935,7 @@ export function AuditLog() {
       activeRange,
       search.from,
       search.to,
-      dayAnchor,
+      nowAnchor,
     );
     return {
       ...(search.actor ? { actor: search.actor } : {}),
@@ -935,7 +953,7 @@ export function AuditLog() {
     search.to,
     search.target,
     activeRange,
-    dayAnchor,
+    nowAnchor,
   ]);
 
   const auditQuery = useAuditLog(queryParams, true);
@@ -1506,7 +1524,7 @@ export function AuditLog() {
           </Button>
         </div>
       ) : items.length === 0 ? (
-        hasFilters ? (
+        hasFilters || firstPage?.hasAny === true ? (
           <div className="grid justify-items-start gap-[var(--oa-space-2)] rounded-[var(--oa-radius-md)] border border-border bg-card p-[var(--oa-space-5)]">
             <p className={`m-0 ${TEXT_SM} font-medium text-foreground`}>
               Nothing matches these filters.
@@ -1514,15 +1532,29 @@ export function AuditLog() {
             <p className={`m-0 ${muted}`}>
               Try a longer date range, or clear the filters.
             </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={clearFilters}
-              className={TEXT_SM}
-            >
-              Clear filters
-            </Button>
+            {hasFilters ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={clearFilters}
+                className={TEXT_SM}
+              >
+                Clear filters
+              </Button>
+            ) : activeRange !== "400d" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setSearch({ range: "400d", from: undefined, to: undefined })
+                }
+                className={TEXT_SM}
+              >
+                Show last 400 days
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="grid gap-[var(--oa-space-2)] rounded-[var(--oa-radius-md)] border border-border bg-card p-[var(--oa-space-5)]">
