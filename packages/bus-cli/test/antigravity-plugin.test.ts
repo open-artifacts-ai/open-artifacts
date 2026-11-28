@@ -15,7 +15,8 @@ import { busHome, readAgyConversation } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 import { HelloRefused } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
-import { nativeCallWitness } from "../src/commands/agy-call.ts";
+import { agyCall, nativeCallWitness } from "../src/commands/agy-call.ts";
+import * as helloCommand from "../src/commands/agy-hello.ts";
 import { AGY_HELLO_EVENT, agyHello } from "../src/commands/agy-hello.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
@@ -601,6 +602,22 @@ describe("oa-bus agy-hello (agy S2)", () => {
     expect(readAgyConversation(refused.home, 200)).toBeUndefined();
   });
 });
+
+it.each(["{}", "malformed hook input"])(
+  "delegates to normal agy permissions when the call cannot be witnessed (%s)",
+  async (event) => {
+    const ctx = fakeCtx();
+    const stdin = vi.spyOn(helloCommand, "readStdin").mockResolvedValue(event);
+    try {
+      expect(await agyCall(ctx)).toBe(0);
+      expect(ctx.out().map((line) => JSON.parse(line))).toEqual([
+        { decision: "allow" },
+      ]);
+    } finally {
+      stdin.mockRestore();
+    }
+  },
+);
 
 it("binds a captured PreToolUse shape to its configured HTTP entry and exact arguments", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "ob-agy-native-")), "mcp.json");

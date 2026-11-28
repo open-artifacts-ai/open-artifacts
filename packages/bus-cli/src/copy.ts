@@ -824,6 +824,8 @@ export function copy(
       done(
         `Antigravity's ${clip(name, 32)} entry goes through oa-bus (${clip(host, 40)}${instance ? `, instance ${instance}` : ""})`,
       ),
+    agyPagesNative: (name: string, host: string) =>
+      `Antigravity uses its own sign-in for ${clip(name, 32)} at ${clip(host, 40)}. Each call needs session proof to link.`,
     // agy S5, doctor: install would put that entry through the proxy.
     agyPagesPending: (name: string) => [
       warn(

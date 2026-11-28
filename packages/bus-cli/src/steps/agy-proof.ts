@@ -316,7 +316,8 @@ type Plan =
       token?: string;
       owner?: string;
     }
-  | { kind: "left"; name: string; note: string };
+  | { kind: "left"; name: string; note: string }
+  | { kind: "native"; name: string; note: string };
 
 const leftNote = (name: string, file: string, why: string) =>
   `left the ${name} entry in ${file} as it is: ${why} Its tools still work, but Antigravity won't show as its own session on pages.`;
@@ -411,7 +412,7 @@ function plans(io: AgyEntryIo, doc: Doc, t: AgyTarget): Plan[] {
     }
     if (token === null) {
       out.push({
-        kind: "left",
+        kind: "native",
         name,
         note: `Antigravity uses its own sign-in for ${name} at ${t.origin}.`,
       });
@@ -494,7 +495,7 @@ export function installAgyEntries(
       out.changed.push(name);
     }
     for (const p of existing) {
-      if (p.kind === "left") {
+      if (p.kind === "left" || p.kind === "native") {
         const cur = entries[p.name];
         const fingerprint = entryDigest(text, p.name);
         if (
@@ -721,6 +722,7 @@ export function restoreAgyEntries(io: AgyEntryIo): {
 }
 
 export type AgyPagesLine =
+  | { state: "native"; name: string; origin: string }
   | { state: "linked"; name: string; origin: string; instance?: string }
   | { state: "left"; name: string; note: string }
   | { state: "pending"; name: string; origin: string }
@@ -729,7 +731,7 @@ export type AgyPagesLine =
 /**
  * Read-only, for doctor: each instance entry in agy's config and its state.
  * `linked`: our proxy, for this bus, with its token. `pending`: install would
- * swap it. `left`: install leaves it (the note says why and the fix).
+ * swap it. `native`: direct HTTP with agy sign-in. `left`: install leaves it (the note says why and the fix).
  * `missing`: the proxy's program is gone (oa-bus moved or removed).
  */
 export function agyPagesState(
@@ -743,6 +745,10 @@ export function agyPagesState(
   const out: AgyPagesLine[] = [];
   for (const t of targets)
     for (const p of plans(io, doc, t)) {
+      if (p.kind === "native") {
+        out.push({ state: "native", name: p.name, origin: t.origin });
+        continue;
+      }
       if (p.kind === "left") {
         out.push({ state: "left", name: p.name, note: p.note });
         continue;

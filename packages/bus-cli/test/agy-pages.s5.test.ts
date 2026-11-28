@@ -562,6 +562,14 @@ describe("Antigravity pages entry (agy S5)", () => {
     expect(read(file)).toContain(mine.replace("{{oa-bus:pages-token}}", PAT));
   });
 
+  it("doctor identifies native sign-in without claiming a linked write", () => {
+    const { deps, file } = setup();
+    put(file, THEIRS(`${HUB}/mcp`, ""));
+    expect(
+      agyPagesState(agyEntryIo(deps), agyTargets(deps), deps.which),
+    ).toEqual([{ state: "native", name: "open-artifacts", origin: HUB }]);
+  });
+
   it("doctor's state: pending, linked, then missing program", async () => {
     const { deps, file } = setup();
     put(file, THEIRS());

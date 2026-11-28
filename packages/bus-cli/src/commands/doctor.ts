@@ -380,6 +380,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
           ))
             if (l.state === "linked")
               pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
+            else if (l.state === "native")
+              say(ctx, c.agyPagesNative(l.name, hostOf(l.origin)));
             else if (l.state === "pending") warn(c.agyPagesPending(l.name));
             else if (l.state === "missing")
               fail(c.agyPagesMissing(l.name, l.program));
