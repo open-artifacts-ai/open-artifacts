@@ -305,6 +305,21 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     );
     const uploaded = await inspect();
     expect(uploaded.native?.appearance?.[mark]?.value?.image).toBe(photoPath);
+    const truncated = photo.subarray(0, 33);
+    await field("Image description").fill("Keep this draft");
+    await upload.setInputFiles({
+      name: "truncated.png",
+      mimeType: "image/png",
+      buffer: truncated,
+    });
+    await expect(upload).toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByRole("alert")).toContainText("could not be decoded");
+    await expect(field("Image description")).toHaveValue("Keep this draft");
+    await expectImage(mark, photoPath, imageWidth);
+    expect(await inspect()).toEqual(uploaded);
+    if (screenshotDir)
+      await page.screenshot({ path: `${screenshotDir}/image-rejected.png` });
+    await page.getByRole("button", { name: "Discard draft" }).click();
     await addLayer("text", "General information", { "Text size (px)": "20" });
     await addLayer("input", "Workspace name", { "Width (px)": "312" });
     await addLayer("input", "Contact email", { "Width (px)": "312" });
@@ -341,6 +356,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     });
     if (fixtures) {
       const started = Date.now();
+      await expect(upload).toBeEnabled();
       await upload.setInputFiles({
         name: "mobile-banner.jpg",
         mimeType: "image/jpeg",
@@ -357,6 +373,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         `Design JPEG browser upload, save and decode: ${banner.length} bytes in ${Date.now() - started} ms`,
       );
     }
+    await expect(upload).toBeEnabled();
     await upload.setInputFiles({
       name: "mobile-photo.png",
       mimeType: "image/png",
@@ -369,42 +386,88 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const beforeHandoff = await inspect();
     const imageType = fixtures ? "image/jpeg" : "image/png";
     const extension = fixtures ? "jpg" : "png";
-    const sha256 = createHash("sha256").update(banner).digest("hex");
-    const bannerPath = `design/assets/${sha256}.${extension}`;
-    const mcpStart = Date.now();
-    const slotResult = await client.callTool({
-      name: "create_upload",
-      arguments: {
-        artifactId: id,
-        path: bannerPath,
-        size: banner.length,
-        contentType: imageType,
-        sha256,
-      },
-    });
-    const slot = UploadCreatedSchema.parse(slotResult.structuredContent);
-    expect(
-      (
-        await fetch(slot.url, {
-          method: "PUT",
-          body: new Uint8Array(banner),
-          headers: { "Content-Type": imageType },
-        })
-      ).ok,
-    ).toBe(true);
-    const look = beforeHandoff.native?.appearance?.[mark];
-    const imageCommand = {
-      requestId: randomUUID(),
-      baseVersion: beforeHandoff.version,
-      changes: [
-        {
-          field: designAppearanceField(mark),
-          revision: look?.revision,
-          value: { ...look?.value, image: bannerPath },
+    const uploadImage = async (bytes: Buffer, type: string, suffix: string) => {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const path = `design/assets/${sha256}.${suffix}`;
+      const slot = UploadCreatedSchema.parse(
+        (
+          await client.callTool({
+            name: "create_upload",
+            arguments: {
+              artifactId: id,
+              path,
+              size: bytes.length,
+              contentType: type,
+              sha256,
+            },
+          })
+        ).structuredContent,
+      );
+      expect(
+        (
+          await fetch(slot.url, {
+            method: "PUT",
+            body: new Uint8Array(bytes),
+            headers: { "Content-Type": type },
+          })
+        ).ok,
+      ).toBe(true);
+      const look = beforeHandoff.native?.appearance?.[mark];
+      return {
+        path,
+        command: {
+          requestId: randomUUID(),
+          baseVersion: beforeHandoff.version,
+          changes: [
+            {
+              field: designAppearanceField(mark),
+              revision: look?.revision,
+              value: { ...look?.value, image: path },
+            },
+          ],
+          uploads: { [path]: slot.uploadId },
         },
-      ],
-      uploads: { [bannerPath]: slot.uploadId },
+      };
     };
+    const corruptUploads = [
+      [truncated, "image/png", "png"],
+      [
+        Buffer.from(
+          "UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQolZVtf+BiOh/AAA=",
+          "base64",
+        ).subarray(0, 28),
+        "image/webp",
+        "webp",
+      ],
+      ...(fixtures
+        ? [
+            [
+              banner.subarray(0, banner.length - 2),
+              "image/jpeg",
+              "jpg",
+            ] as const,
+          ]
+        : []),
+    ] as const;
+    for (const [bytes, type, suffix] of corruptUploads) {
+      const bad = await uploadImage(bytes, type, suffix);
+      const rejected = await call("design_apply", bad.command);
+      expect(rejected.isError).toBe(true);
+      expect(JSON.stringify(rejected.content)).toContain(
+        "could not be decoded",
+      );
+      expect(await inspect()).toEqual(beforeHandoff);
+    }
+    const priorImage = await layer(mark).locator("img").getAttribute("src");
+    if (!priorImage)
+      throw new Error("Missing prior image URL after rejected uploads");
+    expect(await (await page.request.get(priorImage)).body()).toEqual(photo);
+    const mcpStart = Date.now();
+    const { path: bannerPath, command: imageCommand } = await uploadImage(
+      banner,
+      imageType,
+      extension,
+    );
     const savedImage = await call("design_apply", imageCommand);
     expect(savedImage.isError).toBeFalsy();
     expect(
@@ -468,6 +531,48 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const fixedImage = await layer(mark).locator("img").getAttribute("src");
     if (!fixedImage) throw new Error("Missing fixed image URL");
     expect(await (await page.request.get(fixedImage)).body()).toEqual(photo);
+    const changedImage = DesignCommitSchema.parse(savedImage.structuredContent);
+    expect(
+      (
+        await call("design_undo", {
+          requestId: randomUUID(),
+          version: changedImage.version,
+        })
+      ).isError,
+    ).toBeFalsy();
+    await page.goto(viewerPath(id));
+    await expectImage(mark, photoPath, imageWidth);
+    const restoredImage = await layer(mark).locator("img").getAttribute("src");
+    if (!restoredImage) throw new Error("Missing image after Undo");
+    expect(await (await page.request.get(restoredImage)).body()).toEqual(photo);
+    await expect(
+      mobile.getByRole("button", { name: "Save changes" }),
+    ).toBeVisible();
+
+    // Simulate an already-saved asset whose bytes now fail to decode.
+    const damagedAsset = `**/${photoPath}`;
+    await page.route(damagedAsset, (route) =>
+      route.fulfill({ contentType: "image/png", body: truncated }),
+    );
+    await page.reload();
+    const repair = desktop.getByRole("button", {
+      name: "Replace image",
+      exact: true,
+    });
+    await expect(
+      desktop.getByText("Image unavailable", { exact: true }),
+    ).toBeVisible();
+    await selectBoard("Desktop Artboard 1");
+    await repair.click();
+    await expect(upload).toBeVisible();
+    if (screenshotDir)
+      await page.screenshot({ path: `${screenshotDir}/image-repair.png` });
+    await page.goto(viewerPath(id, uploaded.version));
+    await expect(
+      desktop.getByText("Image unavailable", { exact: true }),
+    ).toBeVisible();
+    await expect(repair).toHaveCount(0);
+    await page.unroute(damagedAsset);
     await page.goto(viewerPath(id, initial.version));
     await expect(insert).toHaveCount(0);
     await expect(layer(title)).toHaveText("Workspace settings");

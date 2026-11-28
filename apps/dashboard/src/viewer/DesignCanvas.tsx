@@ -870,6 +870,14 @@ export function DesignCanvas({
                     onSelect={(element) =>
                       onSelect({ page: page?.id, element })
                     }
+                    onReplaceImage={
+                      editable && properties
+                        ? (element) => {
+                            onSelect({ page: page?.id, element });
+                            if (!properties.open) properties.onClick();
+                          }
+                        : undefined
+                    }
                     onOpenArtboard={(artboardId) => {
                       const target = pages.find(({ boards }) =>
                         boards.some(({ id }) => id === artboardId),

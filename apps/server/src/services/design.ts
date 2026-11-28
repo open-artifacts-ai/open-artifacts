@@ -21,8 +21,10 @@ import type { z } from "zod";
 import { authorize, type Caller, callerOf } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { decodeBase64 } from "../util/base64.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { publish, readVersionFile } from "./artifacts.js";
+import { validateDesignImage } from "./design-image.js";
 import { initialDesign, renderDesign } from "./design-render.js";
 import { type ManifestEntry, planDesignFiles } from "./manifest.js";
 
@@ -37,15 +39,31 @@ async function authoredPlan(
   env: Env,
   id: string,
   source: DesignSource,
-  head: number,
+  current: DesignSource & { version: number },
   uploads?: Apply["uploads"],
   undoBase?: number,
 ) {
   const plan = planDesignFiles(DESIGN_SOURCE, renderDesign(source));
   const paths = new Set<string>();
-  for (const { value } of Object.values(source.native?.appearance ?? {})) {
+  for (const [elementId, { value }] of Object.entries(
+    source.native?.appearance ?? {},
+  )) {
     const path = DesignImagePathSchema.safeParse(value?.image);
     if (path.success) paths.add(path.data);
+    else if (
+      undoBase === undefined &&
+      value?.image &&
+      value.image !== current.native?.appearance?.[elementId]?.value?.image
+    ) {
+      const comma = value.image.indexOf(",");
+      const bytes = decodeBase64(value.image.slice(comma + 1));
+      await validateDesignImage(
+        env,
+        bytes ?? new Uint8Array(),
+        value.image.slice(5, value.image.indexOf(";")),
+        designAppearanceField(elementId),
+      );
+    }
   }
   for (const path of Object.keys(uploads ?? {})) {
     if (!paths.has(path))
@@ -56,6 +74,7 @@ async function authoredPlan(
       );
   }
   if (!paths.size) return plan;
+  const head = current.version;
   const versions =
     undoBase === undefined || undoBase === head ? [head] : [undoBase, head];
   const manifests = await env.DB.prepare(
@@ -502,7 +521,7 @@ export async function commitDesign(
               env,
               id,
               next,
-              current.version,
+              current,
               applying ? command.uploads : undefined,
               applying ? undefined : command.version - 1,
             ),

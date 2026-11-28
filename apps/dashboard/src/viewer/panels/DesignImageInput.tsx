@@ -1,5 +1,7 @@
 import {
   checkEntry,
+  DESIGN_IMAGE_MAX_PIXELS,
+  DESIGN_IMAGE_MAX_SIDE,
   LIMITS,
   R,
   SNIFF_BYTES,
@@ -24,6 +26,8 @@ export function DesignImageInput({
   onUpload,
   onBusy,
   onClear,
+  saveError,
+  onClearSaveError,
 }: {
   artifactId: string;
   id: string;
@@ -33,6 +37,8 @@ export function DesignImageInput({
   onUpload: (path: string, uploadId: string) => void;
   onBusy: (busy: boolean) => void;
   onClear: () => void;
+  saveError?: string;
+  onClearSaveError: () => void;
 }) {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -44,6 +50,7 @@ export function DesignImageInput({
     if (lock.current) return;
     const extension = extensions[file.type];
     setRetry(undefined);
+    onClearSaveError();
     if (
       !Object.hasOwn(extensions, file.type) ||
       !file.size ||
@@ -74,6 +81,24 @@ export function DesignImageInput({
       ) {
         setError(
           "The file’s bytes don’t match its image format. Choose another file.",
+        );
+        return;
+      }
+      try {
+        const preview = await createImageBitmap(file);
+        const { width, height } = preview;
+        preview.close();
+        if (
+          width > DESIGN_IMAGE_MAX_SIDE ||
+          height > DESIGN_IMAGE_MAX_SIDE ||
+          width * height > DESIGN_IMAGE_MAX_PIXELS
+        ) {
+          setError("The image exceeds 8,192 px per side or 32 megapixels.");
+          return;
+        }
+      } catch {
+        setError(
+          "This image is incomplete or could not be decoded. Choose another file.",
         );
         return;
       }
@@ -112,6 +137,7 @@ export function DesignImageInput({
     }
   };
 
+  const message = error || saveError;
   return (
     <div className="grid gap-1">
       {editable && (
@@ -122,8 +148,8 @@ export function DesignImageInput({
             name={name}
             type="file"
             accept="image/png,image/jpeg,image/webp"
-            aria-describedby={`${id}-hint${error ? ` ${id}-error` : ""}`}
-            aria-invalid={!!error}
+            aria-describedby={`${id}-hint${message ? ` ${id}-error` : ""}`}
+            aria-invalid={!!message}
             disabled={busy}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -132,11 +158,12 @@ export function DesignImageInput({
             }}
           />
           <p id={`${id}-hint`} className="text-muted-foreground">
-            PNG, JPEG or WebP, up to {limit} MiB.
+            Still PNG, JPEG or WebP. Up to {limit} MiB, 8,192 px per side and 32
+            megapixels.
           </p>
-          {error && (
+          {message && (
             <p id={`${id}-error`} role="alert" className="text-destructive">
-              {error}
+              {message}
             </p>
           )}
           {retry && (
@@ -152,7 +179,7 @@ export function DesignImageInput({
           <span role="status" className="break-all text-muted-foreground">
             {busy
               ? "Uploading image…"
-              : value && filename
+              : value && filename && !message
                 ? `${filename} selected`
                 : ""}
           </span>
@@ -171,6 +198,7 @@ export function DesignImageInput({
                 setFilename("");
                 setError("");
                 setRetry(undefined);
+                onClearSaveError();
                 onClear();
               }}
             >

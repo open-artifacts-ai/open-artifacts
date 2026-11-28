@@ -44,6 +44,8 @@ export const DesignElementKindSchema = z.enum([
 export type DesignElementKind = z.infer<typeof DesignElementKindSchema>;
 const pixels = (min: number, max: number) => z.number().int().min(min).max(max);
 export const DESIGN_IMAGE_MAX_BYTES = 12 * 1024;
+export const DESIGN_IMAGE_MAX_SIDE = 8192;
+export const DESIGN_IMAGE_MAX_PIXELS = 32_000_000;
 const LegacyDesignImageSchema = z
   .string()
   .max((DESIGN_IMAGE_MAX_BYTES * 4) / 3 + 24)

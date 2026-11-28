@@ -24,6 +24,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
+import { validateDesignImage } from "./design-image.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -637,19 +638,19 @@ export async function materialize(
           "The Design image upload must match its path, MIME type and SHA-256.",
           { path },
         );
-      const object = await env.FILES.get(row.r2_key, {
-        range: { offset: 0, length: SNIFF_BYTES },
-      });
+      if (row.size > LIMITS.fileBytes) throw tooLarge(path, LIMITS.fileBytes);
+      const object = await env.FILES.get(row.r2_key);
       if (!object) throw bad(path, "upload_incomplete");
-      const head = new Uint8Array(await object.arrayBuffer());
-      const error = checkEntry(
-        path,
-        "image",
-        head,
-        row.size > head.length,
+      if (object.size !== row.size) {
+        await object.body.cancel().catch(() => {});
+        throw bad(path, "upload_incomplete");
+      }
+      await validateDesignImage(
+        env,
+        new Uint8Array(await object.arrayBuffer()),
         row.content_type,
+        path,
       );
-      if (error) throw refuse(path, error);
     }
   }
 

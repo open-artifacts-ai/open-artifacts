@@ -1,6 +1,6 @@
 import { type DesignSource, designElementStyles, designMark } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import type { MouseEvent, ReactNode } from "react";
+import { type MouseEvent, type ReactNode, useState } from "react";
 import type { Artboard } from "./designGeometry";
 
 export function ArtboardContent({
@@ -13,6 +13,7 @@ export function ArtboardContent({
   selectedElement,
   onSelect,
   onOpenArtboard,
+  onReplaceImage,
 }: {
   outline?: number;
   artboard: Artboard;
@@ -23,7 +24,9 @@ export function ArtboardContent({
   selectedElement?: string;
   onSelect: (id: string) => void;
   onOpenArtboard: (id: string) => void;
+  onReplaceImage?: (id: string) => void;
 }) {
+  const [failedImages, setFailedImages] = useState<Record<string, string>>({});
   const renderChildren = (parentId?: string): ReactNode =>
     artboard.elements
       .filter((item) => item.parentId === parentId)
@@ -37,6 +40,7 @@ export function ArtboardContent({
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
         const style = designElementStyles(item.kind, look);
+        const failed = !!imageSrc && failedImages[item.id] === imageSrc;
         const select = (event: MouseEvent) => {
           event.stopPropagation();
           onSelect(item.id);
@@ -66,19 +70,35 @@ export function ArtboardContent({
           <button
             type="button"
             data-design-element={item.id}
-            aria-label={label}
+            aria-label={failed ? `${label}: image unavailable` : label}
             aria-pressed={selected}
             style={style}
             className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
             onClick={select}
           >
             {item.kind === "image" ? (
-              <img
-                className="block size-full object-contain"
-                src={imageSrc}
-                alt=""
-                draggable={false}
-              />
+              failed ? (
+                <span
+                  role="status"
+                  className="block rounded border border-red-300 bg-red-50 p-1 text-xs text-red-900"
+                >
+                  Image unavailable
+                </span>
+              ) : (
+                <img
+                  className="block size-full object-contain"
+                  src={imageSrc}
+                  alt=""
+                  draggable={false}
+                  onError={() => {
+                    if (imageSrc)
+                      setFailedImages((previous) => ({
+                        ...previous,
+                        [item.id]: imageSrc,
+                      }));
+                  }}
+                />
+              )
             ) : item.kind !== "rectangle" && item.kind !== "ellipse" ? (
               label
             ) : null}
@@ -93,6 +113,15 @@ export function ArtboardContent({
               </h3>
             ) : (
               control
+            )}
+            {failed && onReplaceImage && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onReplaceImage(item.id)}
+              >
+                Replace image
+              </Button>
             )}
             {selected && target && (
               <Button

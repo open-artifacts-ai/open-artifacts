@@ -182,8 +182,35 @@ it("commits only valid Design image uploads and keeps bytes pinned through repla
   expect(
     (await post(path, command(first, badHash.asset, badHash.uploadId))).status,
   ).toBe(400);
+  const truncated = png.subarray(0, 33);
+  const incomplete = await slot(truncated);
+  expect((await put(incomplete.url, truncated)).status).toBe(204);
+  const rejected = await post(
+    path,
+    command(first, incomplete.asset, incomplete.uploadId),
+  );
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toMatchObject({
+    error: { details: { reason: "design_image_invalid" } },
+  });
+  expect(
+    (
+      await post(
+        path,
+        command(
+          first,
+          `data:image/png;base64,${btoa(String.fromCharCode(...truncated))}`,
+        ),
+      )
+    ).status,
+  ).toBe(400);
   expect(await inspect()).toEqual(first);
-  const replacementBytes = Uint8Array.of(...png, 0);
+  const replacementBytes = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN4GSXyHwAF3gJXIBlWoAAAAABJRU5ErkJggg==",
+    ),
+    (char) => char.charCodeAt(0),
+  );
   const replacement = await slot(replacementBytes);
   expect((await put(replacement.url, replacementBytes)).status).toBe(204);
   const replaced = await post(

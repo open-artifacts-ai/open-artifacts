@@ -103,6 +103,7 @@ export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
   uploads?: Record<string, string>;
+  imageError?: { field: EditableField; message: string };
   request?: { key: string; id: string };
   busy?: boolean;
   error?: string;
@@ -224,6 +225,7 @@ export function DesignProperties({
       </p>
     );
   const dirty = Object.keys(state.draft).length > 0;
+  const awaitingBase = query.isPlaceholderData && !state.base;
   const update = (field: EditableField, value: string, uploadId?: string) => {
     setState((previous) => {
       const draft: Draft = { ...previous.draft, [field]: value };
@@ -347,6 +349,41 @@ export function DesignProperties({
       setState({ draft: {}, saved: { ...saved, undoable: !undo } });
       onCommit();
     } catch (e) {
+      const rejected =
+        e instanceof ApiClientError
+          ? z
+              .object({
+                path: z.string(),
+                reason: z.enum([
+                  "design_image_invalid",
+                  "design_image_dimensions",
+                ]),
+              })
+              .safeParse(e.details)
+          : undefined;
+      if (e instanceof ApiClientError && rejected?.success) {
+        const field = (Object.keys(state.draft) as EditableField[]).find(
+          (field) =>
+            isAppearance(field) &&
+            appearanceParts(field).key === "image" &&
+            state.draft[field] === rejected.data.path,
+        );
+        if (field) {
+          setState((s) => {
+            const draft = { ...s.draft };
+            delete draft[field];
+            return {
+              ...s,
+              draft,
+              busy: false,
+              request: undefined,
+              base: Object.keys(draft).length ? s.base : undefined,
+              imageError: { field, message: e.message },
+            };
+          });
+          return;
+        }
+      }
       const conflict =
         e instanceof ApiClientError && e.code === "version_conflict";
       const details = conflict ? conflictDetails.safeParse(e.details) : null;
@@ -522,7 +559,7 @@ export function DesignProperties({
       {groups.map(([group, fields]) => (
         <fieldset
           key={fields[0]?.[0] ?? group}
-          disabled={!editable || state.busy}
+          disabled={!editable || state.busy || awaitingBase}
           className="m-0 grid min-w-0 grid-cols-2 gap-2 border-0 p-0"
         >
           <legend className="mb-2 max-w-full break-words text-sm font-semibold">
@@ -564,6 +601,18 @@ export function DesignProperties({
                       setUploading(uploadingCount.current > 0);
                     }}
                     onClear={() => update(field, "")}
+                    saveError={
+                      state.imageError?.field === field
+                        ? state.imageError.message
+                        : undefined
+                    }
+                    onClearSaveError={() =>
+                      setState((s) =>
+                        s.imageError?.field === field
+                          ? { ...s, imageError: undefined }
+                          : s,
+                      )
+                    }
                   />
                 </div>
               );
