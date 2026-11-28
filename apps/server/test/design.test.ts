@@ -138,6 +138,28 @@ it("keeps authored layer appearance independently versioned and protects a legac
   });
   expect(invalid.status).toBe(400);
   expect(await inspect()).toEqual(after);
+
+  const renamed = await post(path, {
+    requestId: reqId(),
+    baseVersion: after.version,
+    changes: [
+      {
+        field: designElementField(parent),
+        revision: after.native?.elements[parent]?.revision,
+        value: "Account card",
+      },
+    ],
+  });
+  expect(renamed.status, await renamed.clone().text()).toBe(200);
+  const undoAppearance = await post(`${path}/undo`, {
+    requestId: reqId(),
+    version: after.version,
+  });
+  expect(undoAppearance.status, await undoAppearance.clone().text()).toBe(200);
+  const undone = await inspect();
+  expect(undone.native?.appearance?.[parent]?.value).toBeNull();
+  expect(undone.native?.elements[parent]?.value).toBe("Account card");
+  expect(await inspect(after.version)).toEqual(after);
 });
 
 it("commits atomic Design updates across REST and MCP and preserves pinned dependencies", async () => {
