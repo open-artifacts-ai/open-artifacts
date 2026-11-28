@@ -28,6 +28,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
   },
   {
     key: "agent:manager-2",
@@ -36,6 +39,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
   },
   {
     key: "agent:codex",
@@ -44,6 +50,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
     machine: "laptop",
+    product: "Codex",
+    folder: "open-artifacts",
   },
   {
     key: "agent:sam-bot",
@@ -52,6 +60,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: null,
+    product: "Codex",
+    folder: null,
+    startedAt: null,
     owner: "Sam",
     askState: "held",
   },
@@ -62,6 +73,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 19 * 3600_000).toISOString(),
     machine: "workstation",
+    product: "Claude Code",
+    folder: "open-artifacts",
   },
 ];
 

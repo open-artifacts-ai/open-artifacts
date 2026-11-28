@@ -35,6 +35,7 @@ import {
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
+import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
@@ -659,6 +660,12 @@ function Composer({
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
+  // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
+  // menu footer offers "N agents not named yet · Name them".
+  const busAgents = useBusAgents(canMention && Boolean(found));
+  const unnamedCount = (busAgents.data?.agents ?? []).filter(
+    (a) => a.state === "live" && a.unnamed === true && !a.role,
+  ).length;
   // #2577: the active row is never an agent whose person turned asking off (a reset to 0 lands on the first pickable row).
   const firstOk = matches.findIndex((a) => a.askState !== "off");
   const activeIdx =
@@ -1029,6 +1036,7 @@ function Composer({
           all={agents}
           active={activeIdx}
           onPick={pick}
+          unnamedCount={unnamedCount}
         />
       )}
       {found && atCap && (

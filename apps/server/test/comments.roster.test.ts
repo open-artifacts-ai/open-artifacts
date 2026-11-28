@@ -1122,3 +1122,84 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
     expect(own.map((x) => x.name)).toEqual(["New", "Old"]);
   });
 });
+
+describe("roster: #3143 row metadata (app, machine, folder, start time)", () => {
+  it("returns product/appKind, short folder, machine and startedAt for own agents, and masks folder/machine/startedAt for teammates and guests", async () => {
+    const s = await setup();
+    await machineFor(s.owner.userId);
+    await machineFor(s.editor.userId);
+    const started = "2026-11-28T08:10:00.000Z";
+    await follow(
+      E,
+      s.editor.userId,
+      {
+        namespace: "github.com/acme/secret-repo",
+        name: "SamBot",
+      },
+      s.id,
+    );
+    const h = hubs({
+      [s.owner.userId]: [
+        {
+          ...agentRow(
+            "github.com/open-artifacts-ai/open-artifacts",
+            "OA Manager L",
+          ),
+          kind: "claude-code",
+          product: "Claude Code",
+          machineLabel: "MacBook.local",
+          startedAt: started,
+        },
+        {
+          ...agentRow("subtitles", "OA Kiro"),
+          kind: "kiro",
+          machineLabel: "workstation.tail.ts.net",
+          startedAt: started,
+        },
+      ],
+      [s.editor.userId]: [
+        {
+          ...agentRow("github.com/acme/secret-repo", "SamBot"),
+          kind: "codex",
+          product: "Codex",
+          machineLabel: "sam-laptop.local",
+          startedAt: started,
+        },
+      ],
+    });
+    const list = await artifactAgents(h.env, s.id, s.owner.userId);
+    const mgr = list.find((a) => a.name === "OA Manager L");
+    expect(mgr).toMatchObject({
+      product: "Claude Code",
+      machine: "MacBook",
+      folder: "open-artifacts",
+      startedAt: started,
+    });
+    expect(mgr?.appKind).toBeUndefined();
+
+    const kiro = list.find((a) => a.name === "OA Kiro");
+    expect(kiro).toMatchObject({
+      appKind: "kiro",
+      machine: "workstation",
+      folder: "subtitles",
+      startedAt: started,
+    });
+    expect(kiro?.product).toBeUndefined();
+
+    const sam = list.find((a) => a.name.startsWith("SamBot"));
+    expect(sam).toMatchObject({
+      product: "Codex",
+      machine: null,
+      folder: null,
+      startedAt: null,
+    });
+
+    // Guests get no private folder, machine or startedAt.
+    const guestList = await artifactAgents(h.env, s.id, s.owner.userId, true);
+    for (const a of guestList) {
+      expect(a.machine).toBeNull();
+      expect(a.folder).toBeNull();
+      expect(a.startedAt).toBeNull();
+    }
+  });
+});

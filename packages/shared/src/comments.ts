@@ -593,6 +593,14 @@ export const ArtifactAgentSchema = z.object({
   lastActiveAt: z.string().nullable().optional(),
   /** The machine's short name, for the viewer's own agents only; null otherwise. */
   machine: z.string().nullable().optional(),
+  /** #3143: the app the agent runs ("Claude Code", "Codex", "pi"...); absent when unknown. */
+  product: z.string().optional(),
+  /** #3143: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
+  appKind: z.string().optional(),
+  /** #3143: short project folder/repo name, for the viewer's own agents only; null otherwise. */
+  folder: z.string().nullable().optional(),
+  /** #3143: when the current session started (ISO), for the viewer's own agents only; null otherwise. */
+  startedAt: z.string().nullable().optional(),
   /** The owner's public name for another member's agent; null for the viewer's own. */
   owner: z.string().nullable().optional(),
   /** #2577: what asking this agent does for the viewer here and now: "listening" (it hears them: their own agents always, or an owner who lists them), "held" (the request waits for the owner to allow it), "off" (the owner's agents hear nobody outside; a mention is refused). Absent for a guest or signed-out viewer. */

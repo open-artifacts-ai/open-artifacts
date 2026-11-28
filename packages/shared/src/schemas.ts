@@ -1167,6 +1167,8 @@ export const BusAgentSchema = z.strictObject({
   state: z.enum(BUS_AGENT_STATES),
   running: z.boolean(),
   since: z.string().nullable(),
+  /** #3143: when the current session started (ISO); absent on older servers. */
+  startedAt: z.string().optional(),
   updatedAt: z.string(),
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),

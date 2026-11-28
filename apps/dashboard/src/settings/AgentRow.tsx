@@ -2,7 +2,7 @@
 // Members. The name and version are the agent's own claims (tagged), where it
 // runs and where it was approved are ours; nothing says "verified".
 
-import type { OAuthClient } from "@oa/shared";
+import type { BusAgent, OAuthClient } from "@oa/shared";
 import { avatarHue } from "@oa/ui";
 import {
   Button,
@@ -16,12 +16,35 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLabelOAuthClient } from "../api/queries";
 import { useFrozen } from "../auth/permissions";
+import { AppMark, appName, MachineIcon } from "../bus/AgentApp";
+import { parseNamespace } from "../bus/namespaces";
 import { initials } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { errorText, muted } from "./ui";
 
 export const LABEL_MAX = 60;
+
+/** Maps an OAuth grant's clientName to its canonical bus product, when known (#3143). */
+export function grantProduct(clientName: string): string | undefined {
+  const n = clientName.trim().toLowerCase();
+  if (/claude/.test(n)) return "Claude Code";
+  if (/codex/.test(n)) return "Codex";
+  if (/opencode/.test(n)) return "OpenCode";
+  if (/oh-my-pi|\bomp\b/.test(n)) return "oh-my-pi";
+  if (/^pi(\b|[-_])|\bpi-code\b/.test(n)) return "pi";
+  if (/hermes/.test(n)) return "Hermes";
+  if (/openclaw/.test(n)) return "OpenClaw";
+  if (/antigravity|\bagy\b/.test(n)) return "Antigravity";
+  return undefined;
+}
+
+const shortMachine = (label: string) => label.split(".")[0]?.trim() || label;
+
+const shortFolder = (ns: string) => {
+  const p = parseNamespace(ns);
+  return p.kind === "repo" ? p.repo : p.ns;
+};
 
 const ROW =
   "flex min-w-0 items-start gap-[var(--oa-space-3)] border-0 border-t border-border py-[var(--oa-space-3)] first:border-t-0";
@@ -45,10 +68,23 @@ const OS: Record<string, string> = {
 const day = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 
 /**
- * Rounded-square initials of the agent's name (never the label) on the
- * connection's own hue: installs of one agent differ by colour.
+ * App mark for known products (#3143, reusing #3105's @oa/ui/agent-marks), or
+ * rounded-square initials of the agent's name (never the label) on the
+ * connection's own hue for unknown apps.
  */
 function Face({ c }: { c: OAuthClient }) {
+  const product = grantProduct(c.clientName);
+  if (product) {
+    return (
+      <span
+        aria-hidden="true"
+        data-face
+        className="grid size-8 flex-none place-items-center rounded-md border border-border bg-[var(--oa-surface-2,var(--color-muted))] text-foreground"
+      >
+        <AppMark product={product} name={product} className="size-5 align-0" />
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden="true"
@@ -58,6 +94,72 @@ function Face({ c }: { c: OAuthClient }) {
     >
       {initials(c.clientName, "")}
     </span>
+  );
+}
+
+/** #3143 Pick 1: live agents running under this connected app (up to 3, with "Show all N"). */
+function RunningAgents({ agents }: { agents: readonly BusAgent[] }) {
+  const [expanded, setExpanded] = useState(false);
+  if (agents.length === 0) {
+    return <span className={muted}>No agents here now</span>;
+  }
+  const shown = expanded ? agents : agents.slice(0, 3);
+  return (
+    <div className="mt-1 grid gap-1">
+      {shown.map((a) => {
+        const machine = shortMachine(a.machineLabel);
+        const folder = shortFolder(a.namespace);
+        const unnamed = a.unnamed === true && !a.role;
+        const label = unnamed
+          ? `${appName(a)} on ${machine}${folder ? ` (${folder})` : ""}`
+          : (a.role ?? a.name);
+        return (
+          <div
+            key={a.id}
+            className="flex min-w-0 items-start gap-2 text-[length:var(--oa-text-xs)]"
+          >
+            <span
+              aria-hidden="true"
+              className="mt-[5px] size-2 shrink-0 rounded-full bg-[var(--oa-success-fg,#157a3a)]"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="inline-flex flex-wrap items-center gap-x-1 text-foreground">
+                <span className="truncate">{label}</span>
+                {!unnamed && (
+                  <span
+                    className={`inline-flex items-center gap-1 whitespace-nowrap ${muted}`}
+                  >
+                    <span aria-hidden="true">{"\u00b7"}</span>
+                    <MachineIcon machine={machine} />
+                    <span>{machine}</span>
+                  </span>
+                )}
+              </span>
+              {unnamed && (
+                <span className={`block ${muted}`}>
+                  not named yet {"\u00b7"}{" "}
+                  <AppLink
+                    href="/agents"
+                    className="text-[var(--oa-accent-fg)] hover:underline"
+                  >
+                    Name
+                  </AppLink>
+                </span>
+              )}
+            </span>
+          </div>
+        );
+      })}
+      {agents.length > 3 && !expanded && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className={`w-fit cursor-pointer border-0 bg-transparent p-0 text-left ${muted} underline-offset-3 hover:underline`}
+        >
+          Show all {agents.length}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -87,11 +189,14 @@ export function AgentRow({
   c,
   canLabel,
   onRevoke,
+  liveAgents,
 }: {
   c: OAuthClient;
   /** Capped viewers can't rename (the server answers 404). */
   canLabel: boolean;
   onRevoke: () => void;
+  /** #3143: live bus agents currently running under this connected app (undefined when bus isn't loaded or app isn't a bus product). */
+  liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
   const label = useLabelOAuthClient();
@@ -260,6 +365,7 @@ export function AgentRow({
           {versions > 0 &&
             ` · ${versions} ${versions === 1 ? "version" : "versions"} published`}
         </span>
+        {liveAgents !== undefined && <RunningAgents agents={liveAgents} />}
       </div>
       <div className="flex flex-none items-center gap-[var(--oa-space-1)]">
         {canLabel && !c.label && (
