@@ -135,8 +135,8 @@ export const productOf = (kind: string): string | undefined =>
   Object.hasOwn(PRODUCTS, kind) ? PRODUCTS[kind] : undefined;
 
 /** A kind token tidied for a letter tile when the server has no product for it (agy S6, #3143). */
-export const appKindOf = (kind: string): string | undefined =>
-  productOf(kind)
+export const appKindOf = (kind: string | undefined): string | undefined =>
+  !kind || productOf(kind)
     ? undefined
     : (cleanName([...kind].slice(0, APP_KIND_MAX).join("")) ?? undefined);
 
