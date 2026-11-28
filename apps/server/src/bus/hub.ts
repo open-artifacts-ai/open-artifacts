@@ -64,7 +64,7 @@ import {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
+import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
@@ -91,6 +91,7 @@ import {
   namedRecorded,
   noteAgentNamed,
 } from "../services/onboarding-firsts.js";
+import { dropPermissionPush, queuePermissionPush } from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
@@ -184,10 +185,13 @@ import {
   applyStatus,
   applyWaiting,
   clearStatus,
+  dueWaitingNotifications,
   nextStatusDue,
+  nextWaitingNotifyDue,
   STATUS_CLEAR,
   type StatusChange,
   statusWire,
+  WAITING_NOTIFY_MS,
   waitingWire,
 } from "./status.js";
 import {
@@ -8442,8 +8446,27 @@ export class BusHub extends DurableObject<Env> {
     f: Extract<ClientFrame, { type: "agent_waiting" }>,
     sender: AgentRow,
   ): void {
-    if (applyWaiting(this.ctx.storage.sql, sender.id, f.waiting, this.#now()))
-      this.#statusChanged([sender], ws);
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    const prevSince =
+      f.waiting === null
+        ? (one<{ since: number | null }>(
+            sql,
+            "select waiting_since as since from agents where id = ? and live = 1",
+            sender.id,
+          )?.since ?? null)
+        : null;
+    if (!applyWaiting(sql, sender.id, f.waiting, now)) return;
+    this.#statusChanged([sender], ws);
+    if (f.waiting !== null) {
+      this.#arm(now + WAITING_NOTIFY_MS);
+    } else if (prevSince !== null) {
+      const owner = this.#userId();
+      if (owner)
+        this.ctx.waitUntil(
+          dropPermissionPush(this.env, owner, sender.id, prevSince),
+        );
+    }
   }
 
   /** Applied status changes: one roster_changed per namespace. */
@@ -10705,6 +10728,26 @@ export class BusHub extends DurableObject<Env> {
     // 5c. #1317: server notices due or expired.
     if (this.#sweepNotices(now)) more = true;
 
+    // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.
+    const dueWaits = dueWaitingNotifications(sql, now, BATCH);
+    if (dueWaits.length >= BATCH) more = true;
+    const owner = this.#userId();
+    if (owner && dueWaits.length > 0) {
+      for (const a of dueWaits) {
+        try {
+          await queuePermissionPush(this.env, owner, {
+            agentId: a.id,
+            agentName: a.name,
+            machineLabel: a.machineLabel,
+            label: a.waitingLabel,
+            since: a.waitingSince,
+          });
+        } catch (e) {
+          logWarn("bus_waiting_push_failed", e, { agentId: a.id });
+        }
+      }
+    }
+
     // 6. Housekeeping: B14 send keys
     // past SEND_KEY_RETAIN_MS, and final receipts told over 24 h ago (or never told, final over 24 h ago: keyed
     // on final_at, so a receipt finalized in this run is never deleted in it).
@@ -10820,6 +10863,7 @@ export class BusHub extends DurableObject<Env> {
       this.#purgeDeadline(),
       this.#defaultPurgeDeadline(),
       nextStatusDue(sql),
+      nextWaitingNotifyDue(sql),
       min("select min(expires_at) as t from former_names"),
       min("select min(not_before) as t from notices where parked = 0"),
       min("select min(expires_at) as t from notices"),
