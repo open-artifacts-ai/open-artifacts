@@ -20,7 +20,7 @@ import { createPat } from "../src/auth/pat.js";
 import { DESIGN_IMAGE_VALIDATION_TIMEOUT_MS } from "../src/services/design-image.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";
-import { api, errOf, fetchAndWait, login } from "./helpers.js";
+import { api, deferred, errOf, fetchAndWait, login } from "./helpers.js";
 import { connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -233,8 +233,8 @@ it("commits only valid Design image uploads and keeps bytes pinned through repla
     });
     expect(await inspect()).toEqual(first);
   }
-  const waiting = Promise.withResolvers<void>();
-  const late = Promise.withResolvers<{
+  const waiting = deferred<void>();
+  const late = deferred<{
     format: string;
     width: number;
     height: number;

@@ -4,6 +4,7 @@ import {
   DESIGN_IMAGE_VALIDATION_TIMEOUT_MS,
   validateDesignImage,
 } from "../src/services/design-image.js";
+import { deferred } from "./helpers.js";
 
 const fixtures = {
   "image/png":
@@ -18,8 +19,8 @@ const bytes = (base64: string) =>
   Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 
 it("bounds an incomplete decoder response body and cancels the stream", async () => {
-  const started = Promise.withResolvers<void>();
-  const cancelled = Promise.withResolvers<void>();
+  const started = deferred<void>();
+  const cancelled = deferred<void>();
   const body = new ReadableStream<Uint8Array>({
     pull: () => started.resolve(),
     cancel: () => cancelled.resolve(),
