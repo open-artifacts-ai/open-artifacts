@@ -47,7 +47,7 @@ import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
-import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
+import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
 
@@ -528,7 +528,9 @@ export function TitleBar({
           );
         })()}
       </div>
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap">
+      <div
+        className={`ml-auto flex min-w-0 flex-wrap items-center gap-2 max-[600px]:flex-[1_1_100%] ${iconFormat === "design" ? "min-[601px]:justify-end" : "justify-end max-[600px]:flex-nowrap"} max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap`}
+      >
         {pill && (
           <ShButton
             variant="outline"

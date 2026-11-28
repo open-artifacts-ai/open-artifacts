@@ -21,7 +21,6 @@ export function DesignCanvasToolbar({
   scale,
   zoom,
   onFit,
-  saving,
 }: {
   artboards: Artboard[];
   selectedArtboard?: string;
@@ -33,33 +32,57 @@ export function DesignCanvasToolbar({
   scale: number;
   zoom: (factor: number) => void;
   onFit: () => void;
-  saving: boolean;
 }) {
   const [listOpen, setListOpen] = useState(false);
   return (
     <fieldset
-      className="mt-1 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
+      className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-0 p-0"
       aria-label="Canvas controls"
     >
-      {addArtboard && (
-        <select
-          className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm"
-          aria-label="Add Artboard"
-          value=""
-          disabled={addDisabled}
-          onChange={(event) => {
-            const device = event.currentTarget.value;
-            if (device === "desktop" || device === "mobile")
-              void addArtboard(device);
-          }}
+      <fieldset
+        aria-label="Canvas tools"
+        className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
+      >
+        {addArtboard && (
+          <select
+            className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm"
+            aria-label="Add Artboard"
+            value=""
+            disabled={addDisabled}
+            onChange={(event) => {
+              const device = event.currentTarget.value;
+              if (device === "desktop" || device === "mobile")
+                void addArtboard(device);
+            }}
+          >
+            <option value="" disabled>
+              Add Artboard
+            </option>
+            <option value="desktop">Desktop Artboard</option>
+            <option value="mobile">Mobile Artboard</option>
+          </select>
+        )}
+        <Button
+          size="icon"
+          variant={hand ? "ghost" : "secondary"}
+          aria-label="Select"
+          title="Select"
+          aria-pressed={!hand}
+          onClick={() => setHand(false)}
         >
-          <option value="" disabled>
-            Add Artboard
-          </option>
-          <option value="desktop">Desktop Artboard</option>
-          <option value="mobile">Mobile Artboard</option>
-        </select>
-      )}
+          <MousePointer2 />
+        </Button>
+        <Button
+          size="icon"
+          variant={hand ? "secondary" : "ghost"}
+          aria-label="Pan Canvas"
+          aria-pressed={hand}
+          title="Pan Canvas"
+          onClick={() => setHand(true)}
+        >
+          <Hand />
+        </Button>
+      </fieldset>
       {artboards.length > 0 && (
         <Popover open={listOpen} onOpenChange={setListOpen}>
           <PopoverTrigger asChild>
@@ -70,7 +93,7 @@ export function DesignCanvasToolbar({
           </PopoverTrigger>
           <PopoverContent
             align="start"
-            className="w-64 max-w-[calc(100vw-2rem)] p-1"
+            className="w-64 max-w-[calc(100vw-2rem)] p-1 data-[state=closed]:animate-none"
           >
             <ul
               aria-label="Artboards"
@@ -100,58 +123,41 @@ export function DesignCanvasToolbar({
           </PopoverContent>
         </Popover>
       )}
-      <Button
-        size="icon"
-        variant={hand ? "ghost" : "secondary"}
-        aria-label="Select"
-        title="Select"
-        aria-pressed={!hand}
-        onClick={() => setHand(false)}
+      <fieldset
+        aria-label="Canvas view"
+        className="flex min-w-0 shrink-0 items-center gap-1 border-0 border-l border-border py-0 pr-0 pl-2"
       >
-        <MousePointer2 />
-      </Button>
-      <Button
-        size="icon"
-        variant={hand ? "secondary" : "ghost"}
-        aria-label="Pan Canvas"
-        aria-pressed={hand}
-        title="Pan Canvas"
-        onClick={() => setHand(true)}
-      >
-        <Hand />
-      </Button>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label="Zoom out"
-        onClick={() => zoom(1 / 1.25)}
-      >
-        <Minus />
-      </Button>
-      <output className="min-w-10 text-center text-xs tabular-nums">
-        {Math.max(1, Math.round(scale * 100))}%
-      </output>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label="Zoom in"
-        onClick={() => zoom(1.25)}
-      >
-        <Plus />
-      </Button>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label="Fit all Artboards"
-        onClick={onFit}
-      >
-        <Maximize />
-      </Button>
-      {saving && (
-        <span role="status" className="text-xs text-muted-foreground">
-          Saving Canvas…
-        </span>
-      )}
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Zoom out"
+          title="Zoom out"
+          onClick={() => zoom(1 / 1.25)}
+        >
+          <Minus />
+        </Button>
+        <output className="min-w-10 text-center text-xs tabular-nums">
+          {Math.max(1, Math.round(scale * 100))}%
+        </output>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Zoom in"
+          title="Zoom in"
+          onClick={() => zoom(1.25)}
+        >
+          <Plus />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Fit all Artboards"
+          title="Fit all Artboards"
+          onClick={onFit}
+        >
+          <Maximize />
+        </Button>
+      </fieldset>
     </fieldset>
   );
 }

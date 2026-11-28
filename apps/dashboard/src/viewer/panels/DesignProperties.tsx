@@ -104,6 +104,7 @@ export function DesignProperties({
   id,
   version,
   editable,
+  fixedVersion,
   state,
   setState,
   onCommit,
@@ -113,6 +114,7 @@ export function DesignProperties({
   id: string;
   version: number;
   editable: boolean;
+  fixedVersion: boolean;
   state: DesignEditorState;
   setState: Dispatch<SetStateAction<DesignEditorState>>;
   onCommit: () => void;
@@ -278,61 +280,61 @@ export function DesignProperties({
       lock.current = false;
     }
   };
-  const elementFields = [
-    ...new Set([
-      ...(selectedElement ? [designElementField(selectedElement)] : []),
-      ...((editable ? Object.keys(state.draft) : []) as EditableField[]).filter(
-        isElement,
-      ),
-    ]),
-  ].flatMap((field) => {
-    const value = fieldOf(base, field)?.value;
-    return value == null
-      ? []
-      : [
-          [
-            field,
-            field === designElementField(selectedElement ?? "")
-              ? "Element text"
-              : `Draft for ${value}`,
-          ] as const,
-        ];
-  });
-  const artboardIds = [
-    ...new Set([
-      ...(selectedArtboard ? [selectedArtboard] : []),
-      ...((editable ? Object.keys(state.draft) : []) as EditableField[])
-        .filter(isArtboardField)
-        .map((field) => partsOf(field).id),
-    ]),
-  ];
-  const artboardGroups = artboardIds.flatMap((id) => {
-    const name = fieldOf(base, artboardField(id, "name"))?.value;
-    if (name == null) return [];
-    const selected = selectedArtboard === id;
-    return [
-      [
-        selected ? "Artboard" : `Draft for ${name}`,
-        (Object.entries(ARTBOARD_FIELDS) as [ArtboardProperty, string][]).map(
-          ([property, label]) => [artboardField(id, property), label] as const,
-        ),
-      ] as const,
-    ];
-  });
-  const groups: ReadonlyArray<
-    readonly [string, ReadonlyArray<readonly [EditableField, string]>]
-  > = snapshot.native
+  type Field = readonly [EditableField, string];
+  const selectedField = selectedElement
+    ? designElementField(selectedElement)
+    : undefined;
+  const boardName = (id: string) =>
+    fieldOf(base, artboardField(id, "name"))?.value;
+  const selectedBoard = selectedArtboard && boardName(selectedArtboard);
+  const selected: readonly Field[] =
+    selectedField && fieldOf(base, selectedField)?.value != null
+      ? [[selectedField, "Element text"]]
+      : selectedArtboard && selectedBoard
+        ? (Object.entries(ARTBOARD_FIELDS) as [ArtboardProperty, string][]).map(
+            ([property, label]) => [
+              artboardField(selectedArtboard, property),
+              label,
+            ],
+          )
+        : [];
+  const draftFields = editable
+    ? (Object.keys(state.draft) as EditableField[])
+    : [];
+  const otherDrafts = new Map<string, [string, Field[]]>();
+  for (const field of draftFields) {
+    if (selected.some(([current]) => current === field)) continue;
+    if (isArtboardField(field)) {
+      const { id, property } = partsOf(field);
+      const name = boardName(id);
+      if (name == null) continue;
+      const group = otherDrafts.get(id) ?? [`Draft for ${name}`, []];
+      group[1].push([field, ARTBOARD_FIELDS[property]]);
+      otherDrafts.set(id, group);
+    } else if (isElement(field)) {
+      const value = fieldOf(base, field)?.value;
+      if (value != null)
+        otherDrafts.set(field, [
+          `Draft for ${value}`,
+          [[field, "Element text"]],
+        ]);
+    }
+  }
+  const designGroups = snapshot.native
     ? [
-        ...artboardGroups,
-        ...(elementFields.length
-          ? [["Selected elements", elementFields] as const]
-          : []),
         [
-          "Shared properties",
+          "Design properties",
           fieldGroups[2][1].filter(([field]) => field !== "asset.mark"),
-        ],
+        ] as const,
       ]
     : fieldGroups;
+  const groups: ReadonlyArray<readonly [string, readonly Field[]]> = [
+    ...(selected.length
+      ? [[selectedField ? "Element" : "Artboard", selected] as const]
+      : []),
+    ...otherDrafts.values(),
+    ...designGroups,
+  ];
 
   return (
     <form
@@ -345,23 +347,20 @@ export function DesignProperties({
         );
       }}
     >
-      <p className="text-sm text-muted-foreground">
-        {editable ? "Editing from" : "Properties for"} v{base.version}
-      </p>
-      {snapshot.native &&
-        elementFields.length === 0 &&
-        artboardGroups.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            Select an Artboard or element on the Canvas.
-          </p>
-        )}
+      {snapshot.native && selected.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          Select an Artboard or element on the Canvas.
+        </p>
+      )}
       {groups.map(([group, fields]) => (
         <fieldset
           key={fields[0]?.[0] ?? group}
           disabled={!editable || state.busy}
-          className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0"
+          className="m-0 grid min-w-0 grid-cols-2 gap-2 border-0 p-0"
         >
-          <legend className="mb-2 text-sm font-semibold">{group}</legend>
+          <legend className="mb-2 max-w-full break-words text-sm font-semibold">
+            {group}
+          </legend>
           {fields.map(([field, label]) => {
             const value =
               (editable ? state.draft[field] : undefined) ??
@@ -381,7 +380,7 @@ export function DesignProperties({
               <label
                 key={field}
                 htmlFor={`${inputId}-${field}`}
-                className="flex min-w-0 flex-col gap-1 text-sm"
+                className={`flex min-w-0 flex-col gap-1 text-sm ${group === "Artboard" && artboardProperty !== "name" ? "" : "col-span-2"}`}
               >
                 {label}
                 {field === "asset.mark" ? (
@@ -421,6 +420,13 @@ export function DesignProperties({
           })}
         </fieldset>
       ))}
+      <p className="border-t border-border pt-3 text-sm text-muted-foreground">
+        {fixedVersion
+          ? `Fixed version v${base.version} · read only`
+          : editable
+            ? `Editing from v${base.version}${dirty ? ` · ${draftFields.length} unsaved ${draftFields.length === 1 ? "field" : "fields"}` : ""}`
+            : `Viewing v${base.version} · read only`}
+      </p>
       {editable && (
         <div className="flex flex-col gap-2">
           {state.error && (

@@ -393,6 +393,14 @@ function Viewer({
         (requestedTab === "properties" && !design)
       ? "versions"
       : requestedTab;
+  const propertiesToggle =
+    design && authed && gone === null
+      ? {
+          open: panelOpen && tab === "properties",
+          onClick: () =>
+            setPanel(!(panelOpen && tab === "properties"), "properties"),
+        }
+      : undefined;
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
@@ -951,18 +959,7 @@ function Viewer({
               onVersions={() =>
                 setPanel(!(panelOpen && tab === "versions"), "versions")
               }
-              properties={
-                design && authed
-                  ? {
-                      open: panelOpen && tab === "properties",
-                      onClick: () =>
-                        setPanel(
-                          !(panelOpen && tab === "properties"),
-                          "properties",
-                        ),
-                    }
-                  : undefined
-              }
+              properties={native ? undefined : propertiesToggle}
               live={
                 <>
                   {slot}
@@ -1115,16 +1112,10 @@ function Viewer({
                 native={native}
                 selection={selection}
                 onSelect={setSelection}
-                onProperties={
-                  authed && !chromeless
-                    ? () => setPanel(true, "properties")
-                    : undefined
-                }
-                onEdit={
+                editable={
                   authed && can.edit && !explicitVersion && !gone && !chromeless
-                    ? () => setPanel(true, "properties")
-                    : undefined
                 }
+                properties={chromeless ? undefined : propertiesToggle}
                 comments={cmt}
                 version={snapshot.data.version}
               />
@@ -1214,6 +1205,7 @@ function Viewer({
                     id={artifact.id}
                     version={version}
                     editable={!explicitVersion && gone === null && can.edit}
+                    fixedVersion={explicitVersion}
                     state={designState[0]}
                     setState={designState[1]}
                     selectedElement={selection.element}
@@ -1230,6 +1222,14 @@ function Viewer({
               usedCaps={usedCaps}
               onTab={(t) => setPanel(true, t)}
               onClose={() => setPanel(false)}
+              returnFocus={
+                native && tab === "properties"
+                  ? () =>
+                      rootRef.current?.querySelector<HTMLElement>(
+                        "[data-design-element][aria-pressed=true], [data-artboard-select][aria-pressed=true]",
+                      )
+                  : undefined
+              }
             />
           )}
         </div>

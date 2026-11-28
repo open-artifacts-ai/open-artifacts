@@ -54,6 +54,7 @@ export function SidePanel({
   tab,
   onTab,
   onClose,
+  returnFocus,
   comments,
   properties,
   commentsCount,
@@ -74,6 +75,7 @@ export function SidePanel({
   tab: PanelTab;
   onTab: (t: PanelTab) => void;
   onClose: () => void;
+  returnFocus?: () => HTMLElement | null | undefined;
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
@@ -90,6 +92,8 @@ export function SidePanel({
     tab === "comments" && cmt.view === "decisions" && withDecisions
       ? "decisions"
       : tab;
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   // Focus moves to the active tab's search, else the active tab, on open (the
@@ -97,6 +101,7 @@ export function SidePanel({
   // close; if that remounted, to the version chip.
   // biome-ignore lint/correctness/useExhaustiveDependencies: on open only
   useEffect(() => {
+    const host = ref.current?.closest(".oa-viewer");
     const was = document.activeElement as HTMLElement | null;
     if (was && was !== document.body && !was.closest("aside")) opener = was;
     // A row click remounts the panel; the rows (child effects run first) may
@@ -121,10 +126,18 @@ export function SidePanel({
     return () => {
       // A remount (row click) unmounts first and finds focus inside the panel.
       queueMicrotask(() => {
-        if (document.querySelector("aside[aria-label='Side panel']")) return;
-        const to = opener?.isConnected
-          ? opener
-          : document.querySelector<HTMLElement>("[data-versions-chip]");
+        if (
+          document.querySelector(
+            "aside[aria-label='Side panel']:not([inert] *)",
+          )
+        )
+          return;
+        const to =
+          returnFocusRef.current?.() ??
+          (opener?.isConnected
+            ? opener
+            : document.querySelector<HTMLElement>("[data-versions-chip]"));
+        if (host?.closest("[inert]")) return;
         to?.focus();
       });
     };

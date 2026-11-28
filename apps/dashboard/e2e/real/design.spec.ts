@@ -98,11 +98,16 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
   const add = page.getByLabel("Add Artboard");
   const fit = page.getByRole("button", { name: "Fit all Artboards" });
   const focusArtboard = async (name: string) => {
-    await page.getByRole("button", { name: "Artboards", exact: true }).click();
+    const artboardPicker = page.getByRole("button", {
+      name: "Artboards",
+      exact: true,
+    });
+    await artboardPicker.click();
     await page
       .getByRole("list", { name: "Artboards" })
       .getByRole("button", { name: new RegExp(`^${name} `) })
       .click();
+    await expect(artboardPicker).toBeFocused();
   };
   const desktop = canvas.getByRole("region", {
     name: "Desktop Artboard 1",
@@ -241,14 +246,13 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     await expect(desktop).toHaveAttribute("data-artboard-size", "768,432");
     await expect(resize("Desktop Artboard 1")).toHaveCount(0);
     await focusArtboard("Desktop Artboard 1");
-    await page
-      .getByRole("button", { name: "Artboard properties", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Properties", exact: true }).click();
     await expect(
       page
         .getByRole("group", { name: "Artboard", exact: true })
         .getByLabel("Width", { exact: true }),
     ).toBeDisabled();
+    await expect(page.getByText(/^Fixed version v/)).toBeVisible();
     await page.goto(viewerPath(id));
     await expect(mobile).toHaveAttribute("data-artboard-position", "880,130");
 
@@ -258,6 +262,65 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     await expect(mobile).toBeInViewport();
     await expect(alternative).toBeInViewport();
     if (shot) await page.screenshot({ path: `${shot}/mobile.png` });
+    const comments = page.getByRole("button", {
+      name: "Comments",
+      exact: true,
+    });
+    const commentBounds = await comments.boundingBox();
+    expect(commentBounds?.x).toBeGreaterThanOrEqual(0);
+    expect(
+      commentBounds && commentBounds.x + commentBounds.width,
+    ).toBeLessThanOrEqual(390);
+    await comments.click();
+    await expect(page.getByRole("dialog", { name: "Comments" })).toBeVisible();
+    if (shot) await page.screenshot({ path: `${shot}/mobile-comments.png` });
+    await page.keyboard.press("Escape");
+    await expect(comments).toBeFocused();
+    await page.locator("[data-versions-chip]").click();
+    const panel = page.getByRole("complementary", { name: "Side panel" });
+    await expect(
+      panel.getByRole("tab", { name: "Versions", selected: true }),
+    ).toBeVisible();
+    await panel.getByRole("button", { name: "Close panel" }).click();
+
+    await focusArtboard("Mobile Artboard 2");
+    const mobileTitle = mobile
+      .getByRole("button", { name: /^Mobile Artboard 2/ })
+      .first();
+    const top = (await canvas.boundingBox())?.y;
+    const propertiesButton = page.getByRole("button", {
+      name: "Properties",
+      exact: true,
+    });
+    await page.getByRole("button", { name: "Fit all Artboards" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(propertiesButton).toBeFocused();
+    await page.keyboard.press("Enter");
+    const mobileProperties = panel.getByRole("group", {
+      name: "Artboard",
+      exact: true,
+    });
+    await expect(
+      mobileProperties.getByLabel("Name", { exact: true }),
+    ).toHaveValue("Mobile Artboard 2");
+    const xField = await mobileProperties
+      .getByLabel("X", { exact: true })
+      .boundingBox();
+    const yField = await mobileProperties
+      .getByLabel("Y", { exact: true })
+      .boundingBox();
+    expect(xField?.y).toBe(yField?.y);
+    expect(xField?.x).toBeLessThan(yField?.x ?? 0);
+    if (shot) await page.screenshot({ path: `${shot}/mobile-properties.png` });
+    await expect(
+      panel.getByRole("tab", { name: "Properties", selected: true }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(mobileTitle).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(mobileTitle).toHaveAttribute("aria-pressed", "false");
+    expect((await canvas.boundingBox())?.y).toBe(top);
     await focusArtboard("Mobile Artboard 2");
     const initialZoom = await zoom.textContent();
     await page.getByRole("button", { name: "Zoom in" }).click();
@@ -365,9 +428,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       .getByRole("button", { name: /^Desktop Artboard 1/ })
       .first()
       .click();
-    await page
-      .getByRole("button", { name: "Artboard properties", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Properties", exact: true }).click();
     const properties = page.getByRole("group", {
       name: "Artboard",
       exact: true,
@@ -596,16 +657,27 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     await other
       .getByRole("button", { name: "Mobile headline", exact: true })
       .click();
-    await other.getByRole("button", { name: "Edit element" }).click();
+    await other
+      .getByRole("button", { name: "Properties", exact: true })
+      .click();
     const draft = other.getByRole("textbox", { name: "Element text" });
     await draft.fill("Observer draft");
-    await expect(other.getByText("Editing from v2")).toBeVisible();
+    await expect(other.getByText(/^Editing from v2\b/)).toBeVisible();
 
     await page.getByRole("button", { name: "Fit all Artboards" }).click();
-    await page
-      .getByRole("button", { name: "Release overview", exact: true })
-      .click();
-    await page.getByRole("button", { name: "Edit element" }).click();
+    const overview = page.getByRole("button", {
+      name: "Release overview",
+      exact: true,
+    });
+    const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+    const top = (await canvas.boundingBox())?.y;
+    await overview.click();
+    expect((await canvas.boundingBox())?.y).toBe(top);
+    if (process.env.OA_DESIGN_SCREENSHOTS)
+      await page.screenshot({
+        path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-selection.png`,
+      });
+    await page.getByRole("button", { name: "Properties", exact: true }).click();
     await page
       .getByRole("textbox", { name: "Element text" })
       .fill("Human release overview");
@@ -658,8 +730,14 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     await guest
       .getByRole("button", { name: "Mobile headline", exact: true })
       .click();
+    await guest
+      .getByRole("button", { name: "Properties", exact: true })
+      .click();
     await expect(
-      guest.getByRole("button", { name: "Edit element" }),
+      guest.getByRole("textbox", { name: "Element text" }),
+    ).toBeDisabled();
+    await expect(
+      guest.getByRole("button", { name: "Save properties" }),
     ).toHaveCount(0);
 
     const handoff = (await call("design_inspect", { includeComments: true }))
@@ -741,13 +819,13 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
       other.getByRole("button", { name: "Ship it", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
     await expect(draft).toHaveValue("Observer draft");
-    await expect(other.getByText("Editing from v2")).toBeVisible();
+    await expect(other.getByText(/^Editing from v2\b/)).toBeVisible();
     await other.getByRole("button", { name: "Save properties" }).click();
     await expect(other.getByRole("alert")).toContainText("Ship it");
     await other
       .getByRole("button", { name: "Use current version as base" })
       .click();
-    await expect(other.getByText("Editing from v4")).toBeVisible();
+    await expect(other.getByText(/^Editing from v4\b/)).toBeVisible();
     const comparison = await context.newPage();
     await comparison.setViewportSize({ width: 390, height: 844 });
     await comparison.goto(diffPath(id, 2, 4));

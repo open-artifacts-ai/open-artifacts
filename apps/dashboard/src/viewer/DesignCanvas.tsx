@@ -14,7 +14,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { MoveDiagonal } from "lucide-react";
+import { MessageSquarePlus, MoveDiagonal } from "lucide-react";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -76,8 +76,8 @@ export function DesignCanvas({
   native,
   selection,
   onSelect,
-  onProperties,
-  onEdit,
+  editable,
+  properties,
   comments,
   version,
 }: {
@@ -87,8 +87,8 @@ export function DesignCanvas({
   native: NonNullable<DesignSource["native"]>;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
-  onProperties?: () => void;
-  onEdit?: () => void;
+  editable: boolean;
+  properties?: { open: boolean; onClick: () => void };
   comments: CommentsApi;
   version: number;
 }) {
@@ -142,6 +142,10 @@ export function DesignCanvas({
       artboard.elements.some((item) => item.id === selection.element),
     )?.id;
 
+  const selectedBoardName = artboards.find(
+    ({ id }) => id === selectedArtboard,
+  )?.name;
+
   // Keep an automatic overview centered as the viewport or visible layout changes.
   const [, resize] = useState(0);
   useEffect(() => {
@@ -179,7 +183,7 @@ export function DesignCanvas({
     layout: DesignLayout,
     extra: z.infer<typeof DesignApplySchema>["changes"] = [],
   ) => {
-    if (!onEdit || writeLock.current || (pending?.until ?? 0) > version)
+    if (!editable || writeLock.current || (pending?.until ?? 0) > version)
       return false;
     writeLock.current = true;
     setError("");
@@ -427,7 +431,7 @@ export function DesignCanvas({
     rect: ArtboardRect,
     resize = false,
   ) => {
-    if (!onEdit || saving) return;
+    if (!editable || saving) return;
     const step = event.shiftKey ? 32 : 8;
     const offset = {
       ArrowLeft: [-step, 0],
@@ -458,7 +462,7 @@ export function DesignCanvas({
     resize = false,
   ) => {
     suppressClick.current = false;
-    if (!onEdit || saving || !event.isPrimary || event.button !== 0) return;
+    if (!editable || saving || !event.isPrimary || event.button !== 0) return;
     moveBase.current = native.layout.revision;
     drag.current = startDrag(
       event,
@@ -520,7 +524,7 @@ export function DesignCanvas({
           onFocusArtboard={(id) =>
             onSelect({ page: page?.id, artboard: id, focus: true })
           }
-          addArtboard={onEdit ? addArtboard : undefined}
+          addArtboard={editable ? addArtboard : undefined}
           addDisabled={
             saving ||
             pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12
@@ -533,60 +537,81 @@ export function DesignCanvas({
             setCamera(undefined);
             onSelect({ page: page?.id });
           }}
-          saving={saving}
         />
+        <div className="mt-1 flex h-10 min-w-0 items-center gap-2 border-t border-border">
+          <p
+            className="min-w-0 flex-1 truncate text-sm"
+            aria-live="polite"
+            title={label || selectedBoardName}
+          >
+            {label ? (
+              <>
+                <span className="capitalize text-muted-foreground">
+                  {element?.kind}
+                </span>{" "}
+                · {label}
+              </>
+            ) : selectedBoardName ? (
+              <>
+                <span className="text-muted-foreground">Artboard</span> ·{" "}
+                {selectedBoardName}
+              </>
+            ) : (
+              <span className="text-muted-foreground">No selection</span>
+            )}
+          </p>
+          {saving && (
+            <span
+              role="status"
+              className="shrink-0 text-xs text-muted-foreground"
+            >
+              Saving Canvas…
+            </span>
+          )}
+          {element && label && comments.enabled && comments.canComment && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="shrink-0"
+              aria-label="Comment on element"
+              onClick={() =>
+                comments.onSelect(
+                  {
+                    kind: "text",
+                    exact: label,
+                    prefix: "",
+                    suffix: "",
+                    elementId: element.id,
+                  },
+                  version,
+                )
+              }
+            >
+              <MessageSquarePlus aria-hidden="true" />
+              Comment
+            </Button>
+          )}
+          {properties && (
+            <Button
+              size="sm"
+              variant={properties.open ? "secondary" : "outline"}
+              aria-expanded={properties.open}
+              onClick={properties.onClick}
+            >
+              Properties
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
         {error && (
-          <p role="alert" className="mt-2 text-sm text-destructive">
+          <p
+            role="alert"
+            className="pointer-events-none absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm text-destructive"
+          >
             {error}
           </p>
         )}
-
-        {selection.artboard &&
-          onProperties &&
-          artboards.some(({ id }) => id === selection.artboard) && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="mt-2"
-              onClick={onProperties}
-            >
-              Artboard properties
-            </Button>
-          )}
-        {element && label && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
-            <span className="min-w-0 break-words text-sm text-muted-foreground">
-              {label}
-            </span>
-            {onProperties && (
-              <Button size="sm" variant="outline" onClick={onProperties}>
-                {onEdit ? "Edit element" : "Element properties"}
-              </Button>
-            )}
-            {comments.enabled && comments.canComment && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  comments.onSelect(
-                    {
-                      kind: "text",
-                      exact: label,
-                      prefix: "",
-                      suffix: "",
-                      elementId: element.id,
-                    },
-                    version,
-                  )
-                }
-              >
-                Comment on element
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
         {/* The background captures touch panning while Artboard content remains scrollable. */}
         <section
           ref={canvas}
@@ -613,6 +638,15 @@ export function DesignCanvas({
               item.top >= bounds.bottom
             ) {
               setCamera(fitArtboards(event.currentTarget, [rects[index]]));
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              if (hand) setHand(false);
+              else if (element || selectedBoardName)
+                onSelect({ page: page?.id });
+              else return;
+              event.preventDefault();
             }
           }}
           onPointerDown={pan}
@@ -661,11 +695,12 @@ export function DesignCanvas({
                     variant={
                       selectedArtboard === artboard.id ? "secondary" : "ghost"
                     }
-                    className={`absolute bottom-full mb-1 max-w-full touch-none select-none justify-start ${onEdit ? "cursor-grab active:cursor-grabbing" : ""}`}
+                    className={`absolute bottom-full mb-1 max-w-full touch-none select-none justify-start ${editable ? "cursor-grab active:cursor-grabbing" : ""}`}
                     style={{
                       height: Math.max(40, 32 / viewport.scale),
                       fontSize: Math.max(14, 11 / viewport.scale),
                     }}
+                    data-artboard-select=""
                     aria-pressed={selection.artboard === artboard.id}
                     onPointerDown={(event) =>
                       beginArtboardDrag(event, artboard.id, rect)
@@ -710,7 +745,7 @@ export function DesignCanvas({
                         });
                     }}
                   />
-                  {onEdit && !hand && selection.artboard === artboard.id && (
+                  {editable && !hand && selection.artboard === artboard.id && (
                     <Button
                       size="icon"
                       variant="outline"
