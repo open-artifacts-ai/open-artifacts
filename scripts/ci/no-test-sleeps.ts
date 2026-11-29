@@ -116,6 +116,7 @@ function timerCalleeName(
 
 function collectAliases(sf: ts.SourceFile) {
   const timers = new Map<string, string>();
+  const timerDecls = new Map<string, ts.Node>();
   const fns: FnMap = new Map();
   visit(sf, (n) => {
     if (ts.isFunctionDeclaration(n) && n.name) fns.set(n.name.text, n);
@@ -136,6 +137,10 @@ function collectAliases(sf: ts.SourceFile) {
           t === "clearInterval"
         ) {
           timers.set(n.name.text, t);
+          timerDecls.set(
+            n.name.text,
+            (ts.isIdentifier(init) && timerDecls.get(init.text)) || n,
+          );
         }
       }
     }
@@ -149,13 +154,30 @@ function collectAliases(sf: ts.SourceFile) {
       const nb = n.importClause.namedBindings;
       if (nb && ts.isNamespaceImport(nb)) timers.set(nb.name.text, "*");
       else if (nb && ts.isNamedImports(nb)) {
-        for (const el of nb.elements)
+        for (const el of nb.elements) {
           timers.set(el.name.text, el.propertyName?.text ?? el.name.text);
+          timerDecls.set(el.name.text, n);
+        }
       }
     }
     return undefined;
   });
-  return { timers, fns };
+  return { timers, timerDecls, fns };
+}
+
+function isMockedTimerCall(
+  expr: ts.Expression,
+  site: ts.Node,
+  api: ScheduleApi,
+  timerDecls: Map<string, ts.Node>,
+): boolean {
+  if (!hasFakeTimer(site, api)) return false;
+  const u = unwrap(expr);
+  if (ts.isIdentifier(u)) {
+    const decl = timerDecls.get(u.text);
+    if (decl) return hasFakeTimer(decl, api);
+  }
+  return true;
 }
 
 function resolveFn(arg: ts.Expression | undefined, fns: FnMap) {
@@ -384,6 +406,7 @@ const isPromiseCtor = (expr: ts.Expression): boolean => {
 function isBareTimeoutPromise(
   node: ts.NewExpression,
   timers: Map<string, string>,
+  timerDecls: Map<string, ts.Node>,
   fns: FnMap,
 ): boolean {
   const exec = resolveFn(node.arguments?.[0], fns);
@@ -401,7 +424,7 @@ function isBareTimeoutPromise(
     if (bad || !ts.isCallExpression(n)) return undefined;
     const api = timerCalleeName(n.expression, timers);
     if (api !== "setTimeout" && api !== "setInterval") return undefined;
-    if (hasFakeTimer(n, api)) return undefined;
+    if (isMockedTimerCall(n.expression, n, api, timerDecls)) return undefined;
     if (callbackRefs(n.arguments[0], resolves, fns)) {
       bad = true;
       return false;
@@ -424,6 +447,7 @@ function isBareTimeoutPromise(
 function isBareWithResolvers(
   call: ts.CallExpression,
   timers: Map<string, string>,
+  timerDecls: Map<string, ts.Node>,
   fns: FnMap,
 ): boolean {
   const resolves = new Set<string>();
@@ -467,7 +491,7 @@ function isBareWithResolvers(
       "reject",
     );
     if (!callsRes && !callsRej) return undefined;
-    if (hasFakeTimer(n, api)) return undefined;
+    if (isMockedTimerCall(n.expression, n, api, timerDecls)) return undefined;
     if (callsRes) {
       bad = true;
       return false;
@@ -548,7 +572,7 @@ export function scanText(text: string, file = ""): Hit[] {
     true,
     scriptKindFor(file),
   );
-  const { timers, fns } = collectAliases(sf);
+  const { timers, timerDecls, fns } = collectAliases(sf);
   const byLine = new Map<number, Hit>();
   const add = (node: ts.Node, why: string) => {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -586,7 +610,7 @@ export function scanText(text: string, file = ""): Hit[] {
           n.expression.name.text === "promisify")) &&
       n.arguments[0] &&
       timerCalleeName(n.arguments[0], timers) === "setTimeout" &&
-      !hasFakeTimer(n, "setTimeout")
+      !isMockedTimerCall(n.arguments[0], n, "setTimeout", timerDecls)
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
@@ -611,7 +635,7 @@ export function scanText(text: string, file = ""): Hit[] {
     } else if (
       ts.isNewExpression(n) &&
       isPromiseCtor(n.expression) &&
-      isBareTimeoutPromise(n, timers, fns)
+      isBareTimeoutPromise(n, timers, timerDecls, fns)
     ) {
       add(n, "setTimeout promise");
     } else if (
@@ -619,7 +643,7 @@ export function scanText(text: string, file = ""): Hit[] {
       ts.isPropertyAccessExpression(n.expression) &&
       n.expression.name.text === "withResolvers" &&
       isPromiseCtor(n.expression.expression) &&
-      isBareWithResolvers(n, timers, fns)
+      isBareWithResolvers(n, timers, timerDecls, fns)
     ) {
       add(n, "Promise.withResolvers timer");
     }

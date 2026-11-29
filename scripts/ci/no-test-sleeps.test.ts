@@ -119,6 +119,15 @@ describe("no-test-sleeps", () => {
       "setTimeout promise",
     ]);
 
+    const preMockAlias = [
+      "const nativeTimeout = setTimeout;",
+      "vi.useFakeTimers();",
+      "await new Promise((r) => nativeTimeout(r, 50));",
+    ].join("\n");
+    expect(scanText(preMockAlias).map((h) => h.why)).toEqual([
+      "setTimeout promise",
+    ]);
+
     const dateOnlyFake = [
       'mock.timers.enable({ apis: ["Date"] });',
       "await new Promise((r) => setTimeout(r, 10));",
