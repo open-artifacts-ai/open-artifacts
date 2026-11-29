@@ -123,6 +123,10 @@ case "${1:-}" in
       echo "usage: e2e.sh stage-blobs <src-dir>" >&2
       exit 2
     fi
+    if [ -L "$src" ]; then
+      echo "e2e stage-blobs: refusing symlink source $src" >&2
+      exit 2
+    fi
     if [ -d "$src" ]; then
       real_src="$(cd "$src" && pwd -P)"
       mkdir -p "$blob_dir"
@@ -159,7 +163,7 @@ case "${1:-}" in
             echo "e2e stage-blobs: skipping incomplete archive $rel" >&2
           fi
         done < <(find "$real_src" -type f -name '*.zip' -print0)
-        rm -rf "$real_src"
+        rm -rf "$src"
       fi
     fi
     ;;

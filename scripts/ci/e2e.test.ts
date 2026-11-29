@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { root, sandbox, script, write } from "./stubs.ts";
@@ -183,6 +183,21 @@ describe("e2e.sh", () => {
     expect(nestedSrc.code).toBe(2);
     expect(existsSync(valid)).toBe(true);
     expect(readFileSync(valid)).toEqual(originalBytes);
+
+    // Symlink source: refused before resolving, leaving target directory intact.
+    const target = join(sb.dir, "archive");
+    mkdirSync(join(target, "real"), { recursive: true });
+    const targetZip = join(target, "real", "shard-3.zip");
+    expect(spawnSync("zip", ["-q", targetZip, payload]).status).toBe(0);
+    const targetBytes = readFileSync(targetZip);
+    const link = join(sb.dir, "stage-link");
+    symlinkSync(target, link);
+    const sym = sb.run(["bash", script("e2e.sh"), "stage-blobs", link], {
+      env: { ...EVENT, E2E_BLOB_DIR: blobs },
+    });
+    expect(sym.code).toBe(2);
+    expect(existsSync(targetZip)).toBe(true);
+    expect(readFileSync(targetZip)).toEqual(targetBytes);
   });
   it("spaces runs its whole suite: an html report locally, a blob in a CI shard", () => {
     const local = run("spaces");
