@@ -1007,7 +1007,7 @@ export function DesignCanvas({
         <section
           ref={canvas}
           aria-label="Canvas"
-          className={`absolute inset-0 touch-none overflow-clip bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] bg-[length:16px_16px] ${hand ? "cursor-grab" : ""}`}
+          className={`absolute inset-0 touch-none overflow-clip ${hand ? "cursor-grab" : ""}`}
           onClickCapture={(event) => {
             if (event.detail && suppressClick.current) event.stopPropagation();
           }}
