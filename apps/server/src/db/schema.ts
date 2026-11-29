@@ -265,6 +265,8 @@ export const directoryGroups = sqliteTable(
   {
     groupId: text("group_id").primaryKey(),
     email: text("email").notNull(),
+    /** Display name from Google Directory (never an email); null until synced/looked up (#2458). */
+    name: text("name"),
     parentIds: text("parent_ids").notNull().default("[]"),
     gen: integer("gen").notNull().default(0),
   },
@@ -312,7 +314,20 @@ export const auditEvents = sqliteTable(
     actorCredKind: text("actor_cred_kind"),
     actorCredId: text("actor_cred_id"),
   },
-  (t) => [index("audit_events_at_idx").on(t.at)],
+  (t) => [
+    index("audit_events_at_idx").on(t.at),
+    index("audit_events_actor_at_idx")
+      .on(t.actorId, t.at)
+      .where(sql`${t.actorId} is not null`),
+    index("audit_events_action_at_idx").on(t.action, t.at),
+    index("audit_events_target_at_idx").on(t.targetType, t.targetId, t.at),
+    index("audit_events_cred_at_idx")
+      .on(t.actorCredKind, t.at)
+      .where(sql`${t.actorCredKind} in ('oauth_grant', 'pat')`),
+    index("audit_events_space_at_idx")
+      .on(t.spaceId, t.at)
+      .where(sql`${t.spaceId} is not null`),
+  ],
 );
 
 export const artifacts = sqliteTable(
@@ -517,6 +532,8 @@ export const shares = sqliteTable(
       .notNull()
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
+    /** Opaque per-share id (#2458) so deleted-share rowid reuse never misattributes audit rows. */
+    shareId: text("share_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.email] }),

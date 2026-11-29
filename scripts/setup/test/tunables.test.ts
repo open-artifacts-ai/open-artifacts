@@ -31,9 +31,10 @@ const err = (name: string, value: string) => {
 };
 
 describe("validators", () => {
-  it("the allowlist is exactly the nine tunables", () => {
+  it("the allowlist matches the shared tunables", () => {
     expect(Object.keys(TUNABLES).sort()).toEqual([
       "ANON_WRITES_PER_MIN",
+      "AUDIT_TEAM_WINDOW_DAYS",
       "DATA_DAILY_WRITES",
       "DATA_DOC_BYTES",
       "EMBED_ALLOW_SAME_SITE",
@@ -44,6 +45,17 @@ describe("validators", () => {
       "FREE_STORAGE_BYTES",
       "PUBLIC_HOME",
     ]);
+  });
+
+  it("AUDIT_TEAM_WINDOW_DAYS: integer 0..400, or empty to clear", () => {
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "0")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "30")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "400")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "")).toBeUndefined();
+    for (const bad of ["-1", "401", "01", "abc"])
+      expect(err("AUDIT_TEAM_WINDOW_DAYS", bad), bad).toMatch(
+        /AUDIT_TEAM_WINDOW_DAYS/,
+      );
   });
 
   it("PUBLIC_HOME: an artifact id, or empty to clear", () => {
