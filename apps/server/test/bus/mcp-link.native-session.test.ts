@@ -506,6 +506,169 @@ describe("direct native-ID session linking (#3393)", () => {
     expect(logged).not.toContain(secretRef);
     expect(logged).not.toContain("super-secret-body");
   });
+
+  it("logs via=native on direct lookup and falls back to the challenge path (via=challenge) on unbound or unusable metadata", async () => {
+    const s = await scene("antigravity");
+    const logSpy = vi.spyOn(console, "log");
+
+    // 1. Direct native hit logs bus_link_lookup_ok with via: "native" and never challenges the daemon.
+    const ok = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(rpcCall("publish_artifact", agyMeta(s.ref))),
+    );
+    expect(ok.identity?.name).toBe(s.name);
+    expect(checksOf(s.d)).toEqual([]);
+    const nativeLines = logSpy.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.includes("bus_link_lookup_ok"));
+    expect(nativeLines.some((l) => l.includes('"via":"native"'))).toBe(true);
+    expect(nativeLines.some((l) => l.includes('"harness":"antigravity"'))).toBe(
+      true,
+    );
+    expect(nativeLines.join("\n")).not.toContain(s.ref);
+
+    // 2. Native lookup returns unbound -> falls back to per-call challenge; when the daemon
+    // registers the session and confirms the challenge, links and logs via: "challenge".
+    logSpy.mockClear();
+    const lateThread = uuid();
+    const callId = `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`;
+    const args = { body: "fallback-secret-body" };
+    const pending = linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(rpcCall("add_comment", codexMeta(lateThread, { callId }), args)),
+    );
+    const check = (await waitFor(s.d, "codex_call_check")) as {
+      id: string;
+      thread_id: string;
+    };
+    expect(check.thread_id).toBe(lateThread);
+    // Register the Codex session on the answering daemon, then confirm the challenge.
+    s.d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: lateThread,
+      kind: "codex",
+      proposed_name: "LateCodex",
+      namespace: s.space,
+      global: false,
+    } as ClientFrame);
+    const lateOk = await waitFor(s.d, "agent_ok");
+    s.d.send({
+      v: 1,
+      id: id("r"),
+      type: "codex_call_checked",
+      re: check.id,
+      ok: true,
+    } as never);
+    const fallbackRes = await pending;
+    expect(fallbackRes.identity).toMatchObject({
+      kind: "codex",
+      name: lateOk.bus_name,
+      namespace: s.space,
+    });
+    const challengeLines = logSpy.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.includes("bus_link_lookup_ok"));
+    expect(challengeLines.some((l) => l.includes('"via":"challenge"'))).toBe(
+      true,
+    );
+    expect(challengeLines.some((l) => l.includes('"harness":"codex"'))).toBe(
+      true,
+    );
+    const allChallengeLogs = logSpy.mock.calls
+      .map(([line]) => String(line))
+      .join("\n");
+    expect(allChallengeLogs).not.toContain(lateThread);
+    expect(allChallengeLogs).not.toContain(callId);
+    expect(allChallengeLogs).not.toContain("fallback-secret-body");
+
+    // 3. No usable native metadata (e.g. agy wire call with unreportable key and missing
+    // conversation_id) falls back to nativeCallLink diagnostics without leaking values.
+    logSpy.mockClear();
+    const badKey = "private field";
+    const badCallId = `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`;
+    const noMeta = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(
+        rpcCall("get_artifact", {
+          "antigravity.google/progress": "p",
+          [badKey]: badCallId,
+        }),
+      ),
+    );
+    expect(noMeta.identity).toBeUndefined();
+    const diag = logSpy.mock.calls.map(([line]) => String(line)).join("\n");
+    expect(diag).toContain("bus_agy_call_check");
+    expect(diag).toContain("unreportable_key");
+    expect(diag).not.toContain(badKey);
+    expect(diag).not.toContain(badCallId);
+
+    // 4. Closed / revoked / refused (mixed harness keys, spawned source) NEVER fall back to challenge.
+    const beforeChecks = checksOf(s.d).length;
+    const hub = await hubOf(s.m.userId);
+    s.d.send({
+      v: 1,
+      id: id("down"),
+      type: "agent_down",
+      agent_ref: lateThread,
+    });
+    await eventually(async () => {
+      const snap = await hub.snapshot();
+      expect(snap.agents.filter((a) => a.name === lateOk.bus_name)).toEqual([]);
+    });
+    const closedCall = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(
+        rpcCall(
+          "add_comment",
+          codexMeta(lateThread, {
+            callId: `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`,
+          }),
+        ),
+      ),
+    );
+    expect(closedCall.identity).toBeUndefined();
+    expect(closedCall.why).toBe("closed");
+
+    const spawnedCall = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(
+        rpcCall(
+          "add_comment",
+          codexMeta(lateThread, {
+            callId: `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`,
+            "x-codex-turn-metadata": codexTurn(lateThread, {
+              thread_source: "subagent",
+            }),
+          }),
+        ),
+      ),
+    );
+    expect(spawnedCall.identity).toBeUndefined();
+    expect(spawnedCall.why).toBe("no_proof");
+
+    const mixedCall = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(
+        rpcCall("add_comment", {
+          ...agyMeta(s.ref),
+          ...codexMeta(lateThread, {
+            callId: `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`,
+          }),
+        }),
+      ),
+    );
+    expect(mixedCall.identity).toBeUndefined();
+    expect(mixedCall.why).toBe("no_proof");
+    expect(checksOf(s.d)).toHaveLength(beforeChecks);
+  });
 });
 
 describe("end-to-end /mcp full link via native session IDs (#3393)", () => {

@@ -1,8 +1,13 @@
 import {
   AgentRefSchema,
   CODEX_SPAWNED_SOURCES,
+  CodexDirectCallIdSchema,
+  CodexExecCallIdSchema,
+  CodexItemIdSchema,
   type CodexLinkReason,
   CodexThreadIdSchema,
+  CodexToolNameSchema,
+  canonicalArgsSha256,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
   LinkProofSchema,
@@ -988,26 +993,32 @@ type NativeSession = {
   ref: string;
 };
 
+type NativeSessionParse =
+  | { status: "ok"; session: NativeSession }
+  | { status: "none" }
+  | { status: "refused" };
+
 /**
  * #3393: extracts the harness-set session identifier from a single `tools/call`
- * request's `_meta` (never a batch, never tool arguments). Fails closed (null)
- * when more than one harness's metadata keys appear, when a subagent/spawned
- * session is indicated, or when any field fails schema validation. Never logs
- * any `_meta` value.
+ * request's `_meta` (never a batch, never tool arguments). Returns `refused`
+ * (fail closed, no challenge fallback) when more than one harness's metadata
+ * keys appear, when a subagent/spawned session is indicated, or when Codex
+ * turn metadata contradicts `threadId`; returns `none` when no usable native
+ * metadata is present. Never logs any `_meta` value.
  */
-function nativeSessionOf(bodyText: string | undefined): NativeSession | null {
-  if (bodyText === undefined) return null;
+function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
+  if (bodyText === undefined) return { status: "none" };
   let msg: unknown;
   try {
     msg = JSON.parse(bodyText);
   } catch {
-    return null;
+    return { status: "none" };
   }
   const m = asRecord(msg);
-  if (m?.method !== "tools/call") return null;
+  if (m?.method !== "tools/call") return { status: "none" };
   const params = asRecord(m.params);
   const meta = asRecord(params?._meta);
-  if (!params || !meta) return null;
+  if (!params || !meta) return { status: "none" };
 
   const hasAgy =
     Object.hasOwn(meta, "antigravity.google/conversation_id") ||
@@ -1018,40 +1029,45 @@ function nativeSessionOf(bodyText: string | undefined): NativeSession | null {
   const hasOpencode = Object.hasOwn(meta, "ai.opencode/sessionID");
 
   const present = Number(hasAgy) + Number(hasCodex) + Number(hasOpencode);
-  if (present !== 1) return null;
+  if (present === 0) return { status: "none" };
+  if (present > 1) return { status: "refused" };
 
   if (hasAgy) {
     const conv = AgentRefSchema.safeParse(
       meta["antigravity.google/conversation_id"],
     );
-    if (!conv.success) return null;
+    if (!conv.success) return { status: "none" };
     const root = meta["antigravity.google/root_conversation_id"];
-    if (root !== undefined && root !== conv.data) return null;
-    return { kind: "antigravity", ref: conv.data };
+    if (root !== undefined && root !== conv.data) return { status: "refused" };
+    return { status: "ok", session: { kind: "antigravity", ref: conv.data } };
   }
 
   if (hasCodex) {
     const thread = CodexThreadIdSchema.safeParse(meta.threadId);
-    if (!thread.success) return null;
+    if (!thread.success) return { status: "none" };
     let turn: unknown = meta["x-codex-turn-metadata"];
+    if (turn === undefined) return { status: "none" };
     if (typeof turn === "string")
       try {
         turn = JSON.parse(turn);
       } catch {
-        return null;
+        return { status: "none" };
       }
     const t = asRecord(turn);
-    if (!t || t.thread_id !== thread.data) return null;
+    if (!t) return { status: "none" };
+    if (t.thread_id !== thread.data) return { status: "refused" };
     if (
       typeof t.thread_source === "string" &&
       CODEX_SPAWNED_SOURCES.has(t.thread_source)
     )
-      return null;
-    return { kind: "codex", ref: thread.data };
+      return { status: "refused" };
+    return { status: "ok", session: { kind: "codex", ref: thread.data } };
   }
 
   const ses = AgentRefSchema.safeParse(meta["ai.opencode/sessionID"]);
-  return ses.success ? { kind: "opencode", ref: ses.data } : null;
+  return ses.success
+    ? { status: "ok", session: { kind: "opencode", ref: ses.data } }
+    : { status: "none" };
 }
 
 /**
@@ -1062,14 +1078,12 @@ function nativeSessionOf(bodyText: string | undefined): NativeSession | null {
 async function lookupNativeSession(
   env: Env,
   userId: string,
-  bodyText: string | undefined,
+  session: NativeSession,
 ): Promise<{
   identity?: AgentIdentity;
   why?: UnlinkedWhy;
   late?: LateVersion;
 }> {
-  const session = nativeSessionOf(bodyText);
-  if (!session) return { why: "no_proof" };
   const t0 = Date.now();
   const none = (
     reason: "timeout" | "miss" | "no_machine" | "error",
@@ -1107,8 +1121,11 @@ async function lookupNativeSession(
     if (r === "no_machine") return none("no_machine");
     if (r === "no_hub") return none("miss", "no_hub");
     if (r.identity === null) return none("miss", r.why);
-    const ms = Date.now() - t0;
-    if (ms >= LINK_LOOKUP_SLOW_MS) logInfo("bus_link_lookup_ok", { ms });
+    logInfo("bus_link_lookup_ok", {
+      via: "native",
+      harness: session.kind,
+      ms: Date.now() - t0,
+    });
     return { identity: r.identity };
   } catch (e) {
     logError("bus_link_lookup_failed", e);
@@ -1117,13 +1134,279 @@ async function lookupNativeSession(
 }
 
 /**
+ * #3108: the check a proof-less /mcp body asks of the member's daemons, or
+ * null. Kept as fallback until #3393 native lookup is proven live.
+ */
+async function codexCheckOf(
+  bodyText: string | undefined,
+): Promise<{ thread_id: string; tool: string; mode: object } | null> {
+  if (bodyText === undefined) return null;
+  let msg: unknown;
+  try {
+    msg = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  const m = asRecord(msg);
+  if (m?.method !== "tools/call") return null;
+  const params = asRecord(m.params);
+  const meta = asRecord(params?._meta);
+  if (!params || !meta) return null;
+  const thread = CodexThreadIdSchema.safeParse(meta.threadId);
+  const tool = CodexToolNameSchema.safeParse(params.name);
+  if (!thread.success || !tool.success) return null;
+  let turn: unknown = meta["x-codex-turn-metadata"];
+  if (typeof turn === "string")
+    try {
+      turn = JSON.parse(turn);
+    } catch {
+      return null;
+    }
+  const t = asRecord(turn);
+  if (!t || t.thread_id !== thread.data) return null;
+  if (
+    typeof t.thread_source === "string" &&
+    CODEX_SPAWNED_SOURCES.has(t.thread_source)
+  )
+    return null;
+  const exec = CodexExecCallIdSchema.safeParse(meta.callId);
+  const item = CodexItemIdSchema.safeParse(meta.itemId);
+  if (exec.success && item.success)
+    return {
+      thread_id: thread.data,
+      tool: tool.data,
+      mode: { kind: "code", call_id: exec.data, item_id: item.data },
+    };
+  const direct = CodexDirectCallIdSchema.safeParse(meta.callId);
+  if (!direct.success) return null;
+  const args_sha256 = await canonicalArgsSha256(params.arguments ?? {});
+  if (!args_sha256) return null;
+  return {
+    thread_id: thread.data,
+    tool: tool.data,
+    mode: { kind: "direct", call_id: direct.data, args_sha256 },
+  };
+}
+
+// Inspect only top-level metadata for the local hook ID. Kept as fallback
+// until #3393 native lookup is proven live.
+function agyWireCall(text: string | undefined, userAgent: string | null) {
+  if (!text) return;
+  let msg: Record<string, unknown> | null;
+  try {
+    msg = asRecord(JSON.parse(text));
+  } catch {
+    return;
+  }
+  if (msg?.method !== "tools/call") return;
+  const params = asRecord(msg.params);
+  const meta = asRecord(params?._meta) ?? {};
+  const keys = Object.keys(meta);
+  if (
+    !keys.some((k) => k.startsWith("antigravity.google/")) &&
+    !/(?:antigravity|\bagy(?:\/|\s|$))/i.test(userAgent ?? "")
+  )
+    return;
+  const safeName = (key: string) =>
+    key.length <= 80 &&
+    /^(?:antigravity\.google\/)?[a-z]{1,18}(?:(?:[_.-][a-z]{1,18})|(?:[A-Z][a-z]{0,17})){0,6}$/.test(
+      key,
+    );
+  const known = keys.filter(safeName).sort().slice(0, 32);
+  const candidates = keys.filter(
+    (k) => CodexDirectCallIdSchema.safeParse(meta[k]).success,
+  );
+  const fields = {
+    meta_keys: known.join(","),
+    other_keys: keys.length - known.length,
+  };
+  if (candidates.length !== 1)
+    return {
+      fields,
+      verdict: candidates.length ? "ambiguous_id" : "no_hook_id",
+    };
+  const field = candidates[0];
+  if (!known.includes(field)) return { fields, verdict: "unreportable_key" };
+
+  const thread = CodexThreadIdSchema.safeParse(
+    meta["antigravity.google/conversation_id"],
+  );
+  const root = meta["antigravity.google/root_conversation_id"];
+  const tool = CodexToolNameSchema.safeParse(params?.name);
+  const valid =
+    thread.success &&
+    (root === undefined || root === thread.data) &&
+    tool.success;
+  return {
+    fields,
+    field,
+    verdict: "invalid_call",
+    evidence: valid
+      ? {
+          thread_id: thread.data,
+          tool: tool.data,
+          call_id: meta[field] as string,
+          args: params?.arguments ?? {},
+        }
+      : undefined,
+  };
+}
+
+/** Legacy per-call daemon challenge fallback (#3108/#3350), removed after #3393 live proof. */
+async function nativeCallLink(
+  env: Env,
+  userId: string,
+  bodyText: string | undefined,
+  agy?: ReturnType<typeof agyWireCall>,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<{
+  identity?: AgentIdentity;
+  why?: UnlinkedWhy;
+  late?: LateVersion;
+  attempted: boolean;
+}> {
+  const t0 = Date.now();
+  let verdict = agy?.verdict ?? "miss";
+  let attempted = false;
+  try {
+    const e = agy?.evidence;
+    const hash = e && (await canonicalArgsSha256(e.args));
+    const check = agy
+      ? e && hash
+        ? {
+            harness: "antigravity",
+            thread_id: e.thread_id,
+            tool: e.tool,
+            mode: { kind: "direct", call_id: e.call_id, args_sha256: hash },
+          }
+        : null
+      : await codexCheckOf(bodyText);
+    if (!check) return { why: "no_proof", attempted: false };
+    attempted = true;
+    verdict = "miss";
+    const hub = busHub(env, userId);
+    if (!hub) return { why: agy ? "no_proof" : "no_hub", attempted: true };
+    const ticket =
+      !agy && check.tool === "publish_artifact"
+        ? crypto.randomUUID()
+        : undefined;
+    const lookup = (async () => {
+      if (!(await hasConnectedMachine(env, userId)))
+        return { identity: null, reason: "no_daemon" as const };
+      return ticket
+        ? hub.codexCallDecision(check, ticket)
+        : hub.codexCallDecision(check);
+    })().catch((e) => {
+      logError("bus_codex_link_failed", e);
+      return { identity: null, reason: "lookup_error" as const };
+    });
+    const decision = await within(lookup, PROOF_LOOKUP_MS);
+    let settled = false;
+    const late = ticket
+      ? {
+          ticket,
+          settle(target: { artifactId: string; version: number } | null) {
+            if (settled) return;
+            settled = true;
+            const work = lookup
+              .then(() => hub.codexVersionTarget(ticket, target))
+              .catch((e) => logError("bus_codex_version_failed", e));
+            ctx?.waitUntil(work);
+          },
+        }
+      : undefined;
+    if (decision?.identity) late?.settle(null);
+    if (decision?.identity) verdict = "matched";
+    if (!agy && decision?.reason !== "no_daemon") {
+      const report = Promise.resolve()
+        .then(() =>
+          hub.codexCallVerdict(
+            check.thread_id,
+            decision?.reason ?? "lookup_timeout",
+          ),
+        )
+        .catch((e) => logError("bus_codex_verdict_failed", e));
+      ctx?.waitUntil(report);
+    }
+    if (decision?.identity) {
+      logInfo("bus_link_lookup_ok", {
+        via: "challenge",
+        harness: agy ? "antigravity" : "codex",
+        ms: Date.now() - t0,
+      });
+      return { identity: decision.identity, attempted: true };
+    }
+    if (agy) return { why: "no_proof", attempted: true };
+    switch (decision?.reason) {
+      case undefined:
+      case "lookup_timeout":
+        return { why: "timeout", ...(late ? { late } : {}), attempted: true };
+      case "no_daemon":
+        return { why: "no_hub", attempted: true };
+      case "lookup_error":
+        return { why: "error", attempted: true };
+      case "hub_rate_limit":
+      case "item_limit":
+        return { why: "rate_limited", attempted: true };
+      default:
+        return { why: "refused", attempted: true };
+    }
+  } catch (e) {
+    verdict = "error";
+    logError("bus_codex_link_failed", e);
+    return { why: agy ? "no_proof" : "error", attempted };
+  } finally {
+    if (agy)
+      logInfo("bus_agy_call_check", {
+        ...agy.fields,
+        verdict,
+        matched_key: verdict === "matched" ? agy.field : undefined,
+      });
+  }
+}
+
+/**
+ * #3393: tries direct native-ID lookup first, falling back to the legacy
+ * per-call daemon challenge when no usable native metadata is present or when
+ * the native lookup returns `unbound`. Refused metadata and closed/revoked/
+ * ambiguous sessions fail closed without invoking the challenge path.
+ */
+async function linkWithoutProof(
+  env: Env,
+  userId: string,
+  bodyText: string | undefined,
+  agy: ReturnType<typeof agyWireCall>,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<{
+  identity?: AgentIdentity;
+  why?: UnlinkedWhy;
+  late?: LateVersion;
+}> {
+  const strip = (r: Awaited<ReturnType<typeof nativeCallLink>>) => ({
+    ...(r.identity ? { identity: r.identity } : {}),
+    ...(r.why ? { why: r.why } : {}),
+    ...(r.late ? { late: r.late } : {}),
+  });
+  const parsed = nativeSessionOf(bodyText);
+  if (parsed.status === "refused") return { why: "no_proof" };
+  if (parsed.status === "ok") {
+    const native = await lookupNativeSession(env, userId, parsed.session);
+    if (native.identity || native.why !== "unbound") return native;
+    const fallback = await nativeCallLink(env, userId, bodyText, agy, ctx);
+    return fallback.identity || fallback.attempted ? strip(fallback) : native;
+  }
+  return strip(await nativeCallLink(env, userId, bodyText, agy, ctx));
+}
+
+/**
  * #1822: the /mcp auth step's one link function. Takes the proof header off
  * the request (always, so no tool or handler ever sees it); #1856: also takes
  * the reserved proof argument off a tools/call body. When a proof is present,
  * the header wins over the argument and is looked up via `lookupProof` (never
  * falling back to native metadata). Otherwise, #3393 resolves harness-set
- * `_meta` session IDs (agy, Codex, OpenCode) in the owner's hub. Every miss
- * gives `identity` undefined; this never throws.
+ * `_meta` session IDs (agy, Codex, OpenCode) in the owner's hub, falling back
+ * to the legacy per-call check only when metadata is unusable or `unbound`.
+ * Every miss gives `identity` undefined; this never throws.
  */
 export async function linkRequest(
   env: Env,
@@ -1175,6 +1458,9 @@ export async function linkRequest(
       out = new Request(out.url, { method: out.method, body: UNPARSEABLE });
     }
   }
+  const agy = agyWireCall(bodyText, req.headers.get("user-agent"));
+  if (poisoned && agy)
+    logInfo("bus_agy_call_check", { ...agy.fields, verdict: "invalid_proof" });
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const proof = header !== null ? header : argProof;
@@ -1182,8 +1468,10 @@ export async function linkRequest(
     if (busOn(env))
       return {
         req: out,
-        ...(await lookupNativeSession(env, userId, bodyText)),
+        ...(await linkWithoutProof(env, userId, bodyText, agy, ctx)),
       };
+    if (agy)
+      logInfo("bus_agy_call_check", { ...agy.fields, verdict: "bus_off" });
     return { req: out };
   }
   const r = await lookupProof(
@@ -1193,6 +1481,11 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
+  if (agy)
+    logInfo("bus_agy_call_check", {
+      ...agy.fields,
+      verdict: r.identity ? "proxy_matched" : "proxy_miss",
+    });
   return { req: out, ...r };
 }
 
