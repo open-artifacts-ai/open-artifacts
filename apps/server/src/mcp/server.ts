@@ -46,7 +46,7 @@ import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
-import { unlinkedNote } from "./unlinked-note.js";
+import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 
 export type McpContext = {
   env: Env;
@@ -422,9 +422,15 @@ async function withUnlinkedNote(
     if (why === "no_proof" && !(await hasConnectedMachine(t.env, t.user.id)))
       return r;
     const note = unlinkedNote(why);
-    return note
-      ? { ...r, content: [...r.content, { type: "text" as const, text: note }] }
-      : r;
+    if (!note) return r;
+    const line = unlinkedLine(why);
+    return {
+      ...r,
+      content: [...r.content, { type: "text" as const, text: note }],
+      ...(line && r.structuredContent && typeof r.structuredContent === "object"
+        ? { structuredContent: { ...r.structuredContent, notLinked: line } }
+        : {}),
+    };
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);
     return r;

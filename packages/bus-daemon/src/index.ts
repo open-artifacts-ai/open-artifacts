@@ -112,6 +112,11 @@ import {
   writeClaudeLinks,
 } from "./claude-links.ts";
 import {
+  claudePendingDir,
+  readPendingProofs,
+  removePendingProof,
+} from "./claude-pending.ts";
+import {
   type CodexAgent,
   readCodexAgents,
   writeCodexAgents,
@@ -261,6 +266,7 @@ export * from "./agents.ts";
 export * from "./agy-names.ts";
 export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
+export * from "./claude-pending.ts";
 export * from "./codex-attest.ts";
 export * from "./codex-names.ts";
 export * from "./codex-taken.ts";
@@ -327,6 +333,8 @@ const LIMITED_RETRY_MS = 5 * 60_000;
  */
 const PENDING_PROOF_MS = 10 * 60_000;
 const PENDING_PROOF_MAX = 64;
+/** #3289: how long a spooled proof retries a missing/mismatched start time before reporting failure. */
+const PENDING_RETRY_MS = 60_000;
 /** #2688: a Claude session seen this recently may not have run its helper yet. */
 const LINK_GRACE_MS = 2 * 60_000;
 /** #2688: how many recent unbound proof calls the daemon keeps (causes only). */
@@ -470,6 +478,8 @@ export type DaemonDeps = {
     isRunning?: (pid: number) => boolean;
     /** Proof hashes of live sessions kept across a restart (#2050); default ~/.oa-bus/claude-links.json. */
     linksFile?: string;
+    /** #3289: spooled link-proof hashes from transient mcp-proof failures; default ~/.oa-bus/claude-pending. */
+    pendingDir?: string;
     /** #2793 S3b: hashes held for another instance than the session's home; default ~/.oa-bus/claude-stash.json. */
     stashFile?: string;
     /** #2793 S3b: the guests kept across a restart; default ~/.oa-bus/claude-guests.json. */
@@ -1089,6 +1099,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * runs is dropped.
    */
   const linksFile = cl.linksFile ?? join(home(), "claude-links.json");
+  const pendingDir = cl.pendingDir ?? claudePendingDir(home());
   const sameProc = (pid: number, procStart: string) =>
     running(pid) && claudeSessions.procStart(pid, procStart) === procStart;
   let saved: ClaudeLink[] = readClaudeLinks(linksFile, undefined, log).filter(
@@ -1898,10 +1909,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * `mcp-proof` calls that bound nothing. Causes and times only: never a proof,
    * a hash or a header.
    */
-  const proofIssues = new Map<
-    number,
-    "proof_timed_out" | "proof_refused" | "proof_unmapped"
-  >();
+  type ProofIssue =
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_process_start"
+    | "process_mismatch"
+    | "wrong_instance";
+  const proofIssues = new Map<number, ProofIssue>();
+  const statusProofCause = (
+    issue: ProofIssue | undefined,
+  ):
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_helper_call" =>
+    issue === undefined
+      ? "no_helper_call"
+      : issue === "proof_timed_out" ||
+          issue === "proof_unmapped" ||
+          issue === "proof_refused"
+        ? issue
+        : "proof_refused";
   const unboundProofs: {
     at: number;
     cause:
@@ -1917,7 +1946,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   ) => {
     unboundProofs.push({ at: Date.now(), cause });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
-    if (pid !== undefined && cause !== "no_process_start") {
+    if (pid !== undefined) {
       proofIssues.delete(pid);
       proofIssues.set(
         pid,
@@ -1925,7 +1954,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? "proof_timed_out"
           : cause === "unmapped_folder"
             ? "proof_unmapped"
-            : "proof_refused",
+            : cause,
       );
       while (proofIssues.size > PENDING_PROOF_MAX) {
         const oldest = proofIssues.keys().next().value;
@@ -1934,7 +1963,84 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
     }
   };
+  /**
+   * #3289: drains spooled Claude link-proof hashes written by `oa-bus mcp-proof`
+   * on transient failures (daemon down/timeout or process_not_matched under load).
+   * Verifies liveness + process start time against the attested Claude record
+   * before binding; never binds a reused PID.
+   */
+  const drainPendingProofs = () => {
+    const items = readPendingProofs(pendingDir, undefined, log);
+    if (items.length === 0) return;
+    const now = Date.now();
+    for (const { file, entry } of items) {
+      if (now - entry.at > PENDING_PROOF_MS) {
+        removePendingProof(file);
+        noteUnbound("no_live_record", entry.pid);
+        continue;
+      }
+      if (!running(entry.pid)) {
+        removePendingProof(file);
+        continue;
+      }
+      const start = startOfPid(entry.pid);
+      if (start === null || start === undefined) {
+        if (now - entry.at >= PENDING_RETRY_MS) {
+          removePendingProof(file);
+          noteUnbound("no_process_start", entry.pid);
+        }
+        continue;
+      }
+      if (entry.procStart !== undefined && entry.procStart !== start) {
+        removePendingProof(file);
+        noteUnbound("process_mismatch", entry.pid);
+        continue;
+      }
+      const rec = agents
+        .all()
+        .find((a) => a.kind === "claude-code" && a.live && a.pid === entry.pid);
+      if (!rec || rec.procStart === undefined) {
+        if (
+          entry.procStart === undefined &&
+          now - entry.at >= PENDING_RETRY_MS
+        ) {
+          removePendingProof(file);
+          noteUnbound("no_live_record", entry.pid);
+        }
+        continue;
+      }
+      if (rec.procStart !== start) {
+        if (now - entry.at >= PENDING_RETRY_MS) {
+          removePendingProof(file);
+          noteUnbound("process_mismatch", entry.pid);
+        }
+        continue;
+      }
+      const want = entry.instance ?? MAIN_INSTANCE;
+      if (homedOf(rec) === undefined) {
+        holdProof(want, rec, entry.hash);
+        removePendingProof(file);
+        continue;
+      }
+      if (want !== homedOf(rec)) {
+        dropProof(want, rec, entry.hash);
+        removePendingProof(file);
+        continue;
+      }
+      proofIssues.delete(entry.pid);
+      rec.linkHashes = withLinkHash(rec.linkHashes, entry.hash);
+      persistLinks();
+      sendLink(rec, entry.hash);
+      removePendingProof(file);
+      ev("claude_proof_retried", {
+        pid: entry.pid,
+        ref: rec.ref,
+        ...(entry.reason ? { reason: entry.reason } : {}),
+      });
+    }
+  };
   const claimProofs = () => {
+    drainPendingProofs();
     for (const rec of agents.all())
       if (rec.kind === "claude-code" && rec.live) claimHeld(rec);
     if (pendingProofs.size === 0) return;
@@ -2410,6 +2516,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
   const syncClaude = (adoptPid?: number) => {
+    // #3289: a non-default home also adopts any pid whose helper spooled a
+    // pending proof into THIS home (still gated by OA_BUS_HOME below).
+    const pendingPids = !discoverClaude
+      ? new Set(
+          readPendingProofs(pendingDir, undefined, log).map((p) => p.entry.pid),
+        )
+      : undefined;
     const scan = liveClaudeScan(
       claudeSessions,
       (ref) => agents.byRef(ref)?.pid,
@@ -2438,7 +2551,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // another bus's sessions to its hub or delivers into them.
       // #2861: a pid whose helper just reached THIS home's socket skips only
       // the discover gate; the OA_BUS_HOME check below still applies to it.
-      const adopt = !prev && s.pid === adoptPid;
+      const adopt =
+        !prev && (s.pid === adoptPid || (pendingPids?.has(s.pid) ?? false));
       if (!prev && !discoverClaude && !adopt) continue;
       // A session started for another home is left alone, where the process's
       // OA_BUS_HOME can be read (an undefined home still adopts).
@@ -3303,7 +3417,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const start = (cl.procStart ?? claudeProcStartOf)(req.pid);
       if (start === null || start === undefined) {
         noteUnbound("no_process_start");
-        return { bound: false };
+        return { bound: false, reason: "no_process_start" };
       }
       const find = () =>
         agents
@@ -3318,7 +3432,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (rec && rec.procStart !== undefined) {
         if (rec.procStart !== start) {
           noteUnbound("process_mismatch", req.pid);
-          return { bound: false };
+          return { bound: false, reason: "process_mismatch" };
         }
         // #2793 S4: a proof binds only on its own instance's hub, for a
         // session homed there. Anything else is dropped before any hub sees it.
@@ -3328,7 +3442,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         if (want !== homedOf(rec)) {
           dropProof(want, rec, req.hash);
-          return { bound: false };
+          return { bound: false, reason: "wrong_instance" };
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
@@ -3491,8 +3605,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               state,
               ...(state === "unlinked"
                 ? {
-                    cause:
-                      proofIssues.get(a.pid) ?? ("no_helper_call" as const),
+                    cause: statusProofCause(proofIssues.get(a.pid)),
                   }
                 : {}),
             };
@@ -4000,6 +4113,57 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         },
         ownerAwayUntil: awayUntil,
         codexPendingLocal: (ref) => codexTaken.size(ref),
+        // #3289: plain link-failure detail for a live Claude Code session's `self`.
+        linkIssue: (ref) => {
+          const rec = agents.byRef(ref);
+          if (rec?.kind !== "claude-code" || !rec.live) return undefined;
+          claimProofs();
+          if ((rec.linkHashes?.length ?? 0) > 0) return undefined;
+          const issue =
+            rec.pid !== undefined ? proofIssues.get(rec.pid) : undefined;
+          if (issue === "no_process_start")
+            return {
+              reason:
+                "process_not_matched (could not read this Claude process's start time)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "process_mismatch" || issue === "proof_refused")
+            return {
+              reason:
+                "process_not_matched (this Claude process did not match the bus session)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "wrong_instance")
+            return {
+              reason:
+                "wrong_instance (the link proof was for another instance than this folder's)",
+              action: `check \`${BUS_CMD} use\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_timed_out")
+            return {
+              reason: "link proof timed out before this session was registered",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_unmapped")
+            return {
+              reason: "this folder is not tied to an instance yet",
+              action: `run \`${BUS_CMD} use\` in this folder to bind it`,
+            };
+          if (Date.now() - (agents.firstSeen(rec.ref) ?? 0) < LINK_GRACE_MS)
+            return undefined;
+          const lane = laneOfRef(rec.ref);
+          if (!lane) return undefined;
+          const hasOaEntry =
+            mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).length > 0 ||
+            (isAbsolute(rec.cwd) &&
+              mcpEntryNames(join(rec.cwd, ".mcp.json"), lane.cfg.hub, rec.cwd)
+                .length > 0);
+          if (!hasOaEntry) return undefined;
+          return {
+            reason: "no link proof reached the daemon",
+            action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+          };
+        },
         // The self tool's status: the agent's own row on its roster.
         ownRow: (ref) => {
           const me = agents.byRef(ref);
