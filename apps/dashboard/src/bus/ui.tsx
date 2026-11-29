@@ -5,6 +5,8 @@ export const LIVE_DOWN =
   "Live status isn't available right now. Reload to try again.";
 export const QUEUE_LEGEND =
   "Live agents receive at once. Queued agents get messages if their machine reconnects within 1 hour; after that the sender is told it expired.";
+export const WAITING_LEGEND =
+  "Waiting for your OK currently reports for Claude Code; Antigravity and Codex do not yet expose a permission-prompt signal.";
 /** Where a machine is approved: the server page the terminal prints (#1291). */
 export const APPROVE_PATH = "/bus/approve";
 

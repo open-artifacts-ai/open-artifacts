@@ -40,7 +40,7 @@ import {
   shortName,
 } from "./namespaces";
 import { BusLink } from "./nav";
-import { LIVE_DOWN, QUEUE_LEGEND, StatusBadge } from "./ui";
+import { LIVE_DOWN, QUEUE_LEGEND, StatusBadge, WAITING_LEGEND } from "./ui";
 
 type Filter = "all" | "live" | "queued";
 
@@ -625,6 +625,7 @@ function AgentRoster({ scope: raw }: { scope?: string }) {
           </p>
         )}
         <p className={`m-0 ${muted}`}>{QUEUE_LEGEND}</p>
+        <p className={`m-0 ${muted}`}>{WAITING_LEGEND}</p>
       </section>
     </div>
   );
