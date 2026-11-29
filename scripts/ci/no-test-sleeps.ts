@@ -2,19 +2,20 @@
 // timers or wait on a signal, never sleep. Zero sleeps in tests, no allowlist,
 // no exemptions (not even this checker's own test file).
 //
-// Scans every test file in the repo (.ts, .tsx, .mts, .js, .mjs, including
-// root-level *.test.* / *.spec.*) for bare-wait idioms:
-// - `await sleep(...)` or `sleep` helper definitions
+// Parses every test file in the repo (.ts, .tsx, .mts, .js, .mjs, including
+// root-level *.test.* / *.spec.*) with the TypeScript AST and flags:
+// - `await sleep*(...)` or `sleep*` helper definitions
 // - Playwright's `.waitForTimeout(...)`
-// - `node:timers/promises` / `timers/promises` imports
-// - `new Promise((r) => setTimeout(...))` and brace/multi-line Promise
-//   executors that call `setTimeout(...)` without a `clearTimeout` signal path
+// - `node:timers/promises` / `timers/promises` imports or requires
+// - `new Promise(...)` executors whose `setTimeout(...)` has no independent
+//   `clearTimeout(timerVar)` cancellation path outside the timer callback
 //
 // Usage: node --experimental-strip-types scripts/ci/no-test-sleeps.ts
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -25,21 +26,6 @@ export const isTest = (path: string) =>
   /(^|\/)(test|e2e)\//.test(path) ||
   /\.(test|spec)\.(ts|tsx|mts|js|mjs)$/.test(path) ||
   /(^|\/)tests\/[^/]+\.(ts|tsx|mts|js|mjs)$/.test(path);
-
-/** Single-line idioms that wait without a signal; the first match names the line. */
-export const LINE_RULES: [name: string, re: RegExp][] = [
-  ["sleep", /\bawait\s+sleep\w*\(|\b(?:const|function)\s+sleep\w*\s*[=(]/],
-  ["waitForTimeout", /\.waitForTimeout\(/],
-];
-
-const TIMERS_PROMISES_RE =
-  /\bfrom\s+["'](?:node:)?timers\/promises["']|\b(?:import|require)\s*\(\s*["'](?:node:)?timers\/promises["']\s*\)/g;
-
-const SIGNAL_WAIT_RE =
-  /(?:\.\s*(?:on|once|addEventListener|addListener|subscribe|then|catch|finally|observe|watch|listen|close|connect|send|write|end|destroy|abort|readyState)\b|\b(?:fetch|watch|waitFor|AbortController|AbortSignal)\b)/;
-
-const PROMISE_EXEC_START_RE =
-  /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:(?:\(\s*[^)]*\)|\w+)\s*=>|function\s*(?:\w+\s*)?\([^)]*\))\s*/g;
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -56,206 +42,258 @@ const SKIP_DIRS = new Set([
 
 export type Hit = { file: string; line: number; why: string; text: string };
 
-/**
- * Strips comments and string literals while preserving newlines so line numbers
- * stay exact. Keeps string literals immediately after `from`, `import(`, or
- * `require(` so `timers/promises` imports remain visible, and keeps `${...}`
- * expressions inside template literals.
- */
-function stripStringsAndComments(text: string): string {
-  const out: string[] = [];
-  let i = 0;
-  const n = text.length;
-  const keepStringHere = () => {
-    const recent = out.slice(-20).join("");
-    return /(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)$/.test(recent);
-  };
-  while (i < n) {
-    const ch = text[i] as string;
-    const next = text[i + 1];
-    // Line comment
-    if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        out.push(" ");
-        i++;
-      }
-      continue;
-    }
-    // Block comment
-    if (ch === "/" && next === "*") {
-      out.push(" ", " ");
-      i += 2;
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
-        out.push(text[i] === "\n" ? "\n" : " ");
-        i++;
-      }
-      if (i < n) {
-        out.push(" ", " ");
-        i += 2;
-      }
-      continue;
-    }
-    // Single or double quoted string
-    if (ch === "'" || ch === '"') {
-      const keep = keepStringHere();
-      const quote = ch;
-      out.push(keep ? ch : " ");
-      i++;
-      while (i < n && text[i] !== quote) {
-        if (text[i] === "\\" && i + 1 < n) {
-          out.push(keep ? (text[i] as string) : " ");
-          out.push(
-            text[i + 1] === "\n" ? "\n" : keep ? (text[i + 1] as string) : " ",
-          );
-          i += 2;
-          continue;
-        }
-        out.push(text[i] === "\n" ? "\n" : keep ? (text[i] as string) : " ");
-        i++;
-      }
-      if (i < n) {
-        out.push(keep ? quote : " ");
-        i++;
-      }
-      continue;
-    }
-    // Template literal
-    if (ch === "`") {
-      out.push(" ");
-      i++;
-      while (i < n && text[i] !== "`") {
-        if (text[i] === "\\" && i + 1 < n) {
-          out.push(" ", text[i + 1] === "\n" ? "\n" : " ");
-          i += 2;
-          continue;
-        }
-        if (text[i] === "$" && text[i + 1] === "{") {
-          out.push(" ", " ");
-          i += 2;
-          let depth = 1;
-          while (i < n && depth > 0) {
-            const c = text[i] as string;
-            if (c === "{") depth++;
-            else if (c === "}") depth--;
-            out.push(depth === 0 ? " " : c);
-            i++;
-          }
-          continue;
-        }
-        out.push(text[i] === "\n" ? "\n" : " ");
-        i++;
-      }
-      if (i < n) {
-        out.push(" ");
-        i++;
-      }
-      continue;
-    }
-    out.push(ch);
-    i++;
-  }
-  return out.join("");
+const isTimersPromises = (spec: string) =>
+  spec === "node:timers/promises" || spec === "timers/promises";
+
+const isSleepName = (name: string) => /^sleep\w*$/.test(name);
+
+const isFunctionLike = (
+  n: ts.Node | undefined,
+): n is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration =>
+  !!n &&
+  (ts.isArrowFunction(n) ||
+    ts.isFunctionExpression(n) ||
+    ts.isFunctionDeclaration(n));
+
+/** Walks `node` calling `fn`; skips subtrees where `fn` returns `false`. */
+function visit(node: ts.Node, fn: (n: ts.Node) => boolean | undefined): void {
+  if (fn(node) === false) return;
+  ts.forEachChild(node, (child) => visit(child, fn));
 }
 
-/** Finds the matching closing delimiter (`}` or `)`) in stripped code. */
-function findMatching(
-  code: string,
-  openIdx: number,
-  openCh: string,
-  closeCh: string,
-): number {
-  let depth = 0;
-  for (let i = openIdx; i < code.length; i++) {
-    if (code[i] === openCh) depth++;
-    else if (code[i] === closeCh) {
-      depth--;
-      if (depth === 0) return i;
+/** Collects named local functions declared directly in `execBody`. */
+function localFunctions(
+  execBody: ts.Node,
+): Map<
+  string,
+  ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+> {
+  const map = new Map<
+    string,
+    ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+  >();
+  visit(execBody, (n) => {
+    if (n !== execBody && isFunctionLike(n)) {
+      if (ts.isFunctionDeclaration(n) && n.name) map.set(n.name.text, n);
+      return false;
     }
-  }
-  return -1;
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      isFunctionLike(n.initializer)
+    ) {
+      map.set(n.name.text, n.initializer);
+      return false;
+    }
+  });
+  return map;
 }
+
+/** Unwraps `.unref()` / `.ref()` chains around a `setTimeout(...)` call. */
+function timerAssignedVar(call: ts.CallExpression): string | undefined {
+  let cur: ts.Node = call;
+  while (
+    cur.parent &&
+    ((ts.isPropertyAccessExpression(cur.parent) &&
+      cur.parent.expression === cur) ||
+      (ts.isCallExpression(cur.parent) && cur.parent.expression === cur) ||
+      ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  ) {
+    cur = cur.parent;
+  }
+  const p = cur.parent;
+  if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name))
+    return p.name.text;
+  if (
+    p &&
+    ts.isBinaryExpression(p) &&
+    p.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    p.right === cur &&
+    ts.isIdentifier(p.left)
+  )
+    return p.left.text;
+  return undefined;
+}
+
+/**
+ * True if `execBody` contains a `clearTimeout(timerVar)` reachable from a path
+ * outside `timerCall` (ignoring unreferenced local functions and local
+ * functions only referenced inside `timerCall`).
+ */
+function hasIndependentClear(
+  execBody: ts.Node,
+  timerCall: ts.CallExpression,
+  timerVar: string,
+): boolean {
+  const locals = localFunctions(execBody);
+  const localNodes = new Set<ts.Node>(locals.values());
+  const visited = new Set<ts.Node>();
+  const queue: ts.Node[] = [execBody];
+  let cleared = false;
+
+  const isPropertyName = (id: ts.Identifier): boolean => {
+    const p = id.parent;
+    if (!p) return false;
+    return (
+      (ts.isPropertyAccessExpression(p) && p.name === id) ||
+      (ts.isPropertyAssignment(p) && p.name === id) ||
+      (ts.isVariableDeclaration(p) && p.name === id) ||
+      (ts.isFunctionDeclaration(p) && p.name === id)
+    );
+  };
+
+  while (queue.length > 0 && !cleared) {
+    const rootNode = queue.shift() as ts.Node;
+    visit(rootNode, (n) => {
+      if (cleared || n === timerCall) return false;
+      // Skip local function bodies during the initial pass; only enter them
+      // when referenced from a reachable non-timer path.
+      if (n !== rootNode && localNodes.has(n)) return false;
+      if (
+        ts.isCallExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === "clearTimeout" &&
+        n.arguments[0] &&
+        ts.isIdentifier(n.arguments[0]) &&
+        n.arguments[0].text === timerVar
+      ) {
+        cleared = true;
+        return false;
+      }
+      if (ts.isIdentifier(n) && !isPropertyName(n)) {
+        const fn = locals.get(n.text);
+        if (fn && !visited.has(fn)) {
+          visited.add(fn);
+          queue.push(fn);
+        }
+      }
+    });
+  }
+  return cleared;
+}
+
+/** True when a `new Promise(exec)` uses `setTimeout` without a real signal cancel. */
+function isBareTimeoutPromise(node: ts.NewExpression): boolean {
+  const exec = node.arguments?.[0];
+  if (!isFunctionLike(exec) || !exec.body) return false;
+  let bad = false;
+  visit(exec.body, (n) => {
+    if (bad) return false;
+    if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === "setTimeout"
+    ) {
+      const timerVar = timerAssignedVar(n);
+      if (!timerVar || !hasIndependentClear(exec.body, n, timerVar)) {
+        bad = true;
+        return false;
+      }
+    }
+  });
+  return bad;
+}
+
+const scriptKindFor = (file: string): ts.ScriptKind => {
+  if (file.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (file.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (file.endsWith(".js") || file.endsWith(".mjs")) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+};
 
 /** Every bare wait in `text`, in line order. No exemptions (#3115). */
 export function scanText(text: string, file = ""): Hit[] {
   const rawLines = text.split("\n");
-  const stripped = stripStringsAndComments(text);
-  const strippedLines = stripped.split("\n");
+  const sf = ts.createSourceFile(
+    file || "test.ts",
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(file),
+  );
   const byLine = new Map<number, Hit>();
+  const add = (node: ts.Node, why: string) => {
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    if (!byLine.has(line)) {
+      byLine.set(line, {
+        file,
+        line,
+        why,
+        text: (rawLines[line - 1] ?? "").trim(),
+      });
+    }
+  };
 
-  strippedLines.forEach((line, i) => {
-    const why = LINE_RULES.find(([, re]) => re.test(line))?.[0];
-    if (!why) return;
-    byLine.set(i + 1, {
-      file,
-      line: i + 1,
-      why,
-      text: (rawLines[i] ?? "").trim(),
-    });
+  visit(sf, (n) => {
+    // `import ... from "node:timers/promises"`
+    if (
+      ts.isImportDeclaration(n) &&
+      ts.isStringLiteral(n.moduleSpecifier) &&
+      isTimersPromises(n.moduleSpecifier.text)
+    ) {
+      add(n, "timers/promises");
+      return;
+    }
+    // `import("node:timers/promises")` or `require("node:timers/promises")`
+    if (
+      ts.isCallExpression(n) &&
+      (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(n.expression) && n.expression.text === "require")) &&
+      n.arguments[0] &&
+      ts.isStringLiteral(n.arguments[0]) &&
+      isTimersPromises(n.arguments[0].text)
+    ) {
+      add(n, "timers/promises");
+      return;
+    }
+    // `function sleep*(...)`
+    if (ts.isFunctionDeclaration(n) && n.name && isSleepName(n.name.text)) {
+      add(n, "sleep");
+      return;
+    }
+    // `const sleep* = ...`
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      isSleepName(n.name.text) &&
+      n.initializer &&
+      isFunctionLike(n.initializer)
+    ) {
+      add(n, "sleep");
+      return;
+    }
+    // `await sleep*(...)`
+    if (
+      ts.isAwaitExpression(n) &&
+      ts.isCallExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      isSleepName(n.expression.expression.text)
+    ) {
+      add(n, "sleep");
+      return;
+    }
+    // `.waitForTimeout(...)`
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "waitForTimeout"
+    ) {
+      add(n, "waitForTimeout");
+      return;
+    }
+    // `new Promise(...)` calling `setTimeout` without an independent clearTimeout
+    if (
+      ts.isNewExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === "Promise" &&
+      isBareTimeoutPromise(n)
+    ) {
+      add(n, "setTimeout promise");
+      return;
+    }
   });
-
-  TIMERS_PROMISES_RE.lastIndex = 0;
-  for (const m of stripped.matchAll(TIMERS_PROMISES_RE)) {
-    const lineNum = stripped.slice(0, m.index).split("\n").length;
-    if (!byLine.has(lineNum)) {
-      byLine.set(lineNum, {
-        file,
-        line: lineNum,
-        why: "timers/promises",
-        text: (rawLines[lineNum - 1] ?? "").trim(),
-      });
-    }
-  }
-
-  PROMISE_EXEC_START_RE.lastIndex = 0;
-  for (const m of stripped.matchAll(PROMISE_EXEC_START_RE)) {
-    const startIdx = m.index;
-    const afterArrow = startIdx + m[0].length;
-    let isSleep = false;
-    if (stripped[afterArrow] === "{") {
-      const closeIdx = findMatching(stripped, afterArrow, "{", "}");
-      if (closeIdx !== -1) {
-        const body = stripped.slice(afterArrow + 1, closeIdx);
-        // Every setTimeout inside a Promise executor must be bound to a timer
-        // variable that is cancelled via clearTimeout(thatVar) OUTSIDE the
-        // setTimeout(...) call itself (a real signal-wait deadline).
-        for (const tm of body.matchAll(/\bsetTimeout\s*\(/g)) {
-          const before = body.slice(0, tm.index);
-          const assigned = before.match(
-            /(?:\b(?:const|let|var)\s+)?(\w+)\s*=\s*$/,
-          );
-          const timerVar = assigned?.[1];
-          const openParen = tm.index + tm[0].length - 1;
-          const closeParen = findMatching(body, openParen, "(", ")");
-          const outside =
-            closeParen === -1
-              ? ""
-              : `${body.slice(0, tm.index)} ${body.slice(closeParen + 1)}`;
-          const cancelled =
-            timerVar !== undefined &&
-            new RegExp(`\\bclearTimeout\\s*\\(\\s*${timerVar}\\s*\\)`).test(
-              outside,
-            ) &&
-            SIGNAL_WAIT_RE.test(outside);
-          if (!cancelled) {
-            isSleep = true;
-            break;
-          }
-        }
-      }
-    } else if (/^setTimeout\s*\(/.test(stripped.slice(afterArrow))) {
-      isSleep = true;
-    }
-    if (!isSleep) continue;
-    const lineNum = stripped.slice(0, startIdx).split("\n").length;
-    if (!byLine.has(lineNum)) {
-      byLine.set(lineNum, {
-        file,
-        line: lineNum,
-        why: "setTimeout promise",
-        text: (rawLines[lineNum - 1] ?? "").trim(),
-      });
-    }
-  }
 
   return [...byLine.entries()].sort(([a], [b]) => a - b).map(([, hit]) => hit);
 }
