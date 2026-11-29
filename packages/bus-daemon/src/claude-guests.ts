@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 import {
   createReadStream,
   existsSync,
+  type FSWatcher,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -276,4 +278,73 @@ export async function usedToolOf(
     }
   } catch {}
   return false;
+}
+
+/**
+ * #3290: Claude Code can dispatch an HTTP MCP tools/call milliseconds before it
+ * flushes the matching assistant `tool_use` line to its JSONL transcript. Check
+ * once right away; if not yet present and `waitMs > 0`, watch the transcript
+ * file (event-driven, zero polling) for up to `waitMs` until the line lands.
+ * Returns a `{ promise, cancel }` handle so daemon shutdown leaves no watcher.
+ */
+export function watchUsedToolOf(
+  transcript: string,
+  prefixes: string[],
+  waitMs: number,
+): { promise: Promise<boolean>; cancel: () => void } {
+  let cancel = () => {};
+  const promise = (async () => {
+    if (prefixes.length === 0) return false;
+    if (await usedToolOf(transcript, prefixes)) return true;
+    if (!(waitMs > 0)) return false;
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let checking = false;
+      let dirty = false;
+      let watcher: FSWatcher | undefined;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          watcher?.close();
+        } catch {}
+        resolve(ok);
+      };
+      cancel = () => finish(false);
+      const timer = setTimeout(() => finish(false), waitMs);
+      timer.unref?.();
+      const recheck = async () => {
+        if (settled) return;
+        if (checking) {
+          dirty = true;
+          return;
+        }
+        checking = true;
+        try {
+          do {
+            dirty = false;
+            if (await usedToolOf(transcript, prefixes)) {
+              finish(true);
+              return;
+            }
+          } while (dirty && !settled);
+        } finally {
+          checking = false;
+        }
+      };
+      try {
+        watcher = watch(transcript, () => {
+          void recheck();
+        });
+        watcher.on("error", () => finish(false));
+      } catch {
+        finish(false);
+        return;
+      }
+      // Close the race window between the initial read and watch() attach.
+      void recheck();
+    });
+  })();
+  return { promise, cancel };
 }

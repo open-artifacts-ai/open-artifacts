@@ -103,6 +103,7 @@ import {
   readClaudeGuests,
   toolPrefixOf,
   usedToolOf,
+  watchUsedToolOf,
   writeClaudeGuests,
 } from "./claude-guests.ts";
 import {
@@ -480,6 +481,8 @@ export type DaemonDeps = {
     mcpConfigFile?: string;
     /** #2793 S3b: the most proof_seen frames one link may have acted on a minute; default 10. */
     guestRatePerMin?: number;
+    /** #3290: how long proof_seen watches an existing transcript file for a flushing tool_use; default 500ms. */
+    transcriptWaitMs?: number;
     /** #2806: adopt sessions found only in the sessions dir; default: this is the default home. */
     discover?: boolean;
     /** #2806: the bus home a session's process was started for (procBusHome). */
@@ -2007,6 +2010,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const projectsDir = cl.projectsDir ?? claudeProjectsDir();
   const mcpConfigFile = cl.mcpConfigFile ?? claudeConfigFile();
   const GUEST_BODY_MAX = 1024;
+  // Claude Code flushes assistant tool_use JSONL lines on a ~1 s cadence
+  // (measured ~620 ms after tools/call arrives); keep below hub's 1.8 s wait.
+  const TRANSCRIPT_WAIT_MS = cl.transcriptWaitMs ?? 1_500;
+  const TRANSCRIPT_WATCHES_MAX = 16;
+  const transcriptWatches = new Set<() => void>();
   const guestRate = new GuestRate(cl.guestRatePerMin ?? 10);
   /** A guest and the ref it is announced under on its instance (`guest:<session ref>`), once announced. */
   type Guest = ClaudeGuest & {
@@ -2226,10 +2234,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const prefixes = mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).map(
       toolPrefixOf,
     );
-    const used =
-      file !== undefined && prefixes.length > 0
-        ? await usedToolOf(file, prefixes)
-        : false;
+    let used = false;
+    if (file !== undefined && prefixes.length > 0) {
+      if (
+        TRANSCRIPT_WAIT_MS > 0 &&
+        transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
+      ) {
+        const w = watchUsedToolOf(file, prefixes, TRANSCRIPT_WAIT_MS);
+        transcriptWatches.add(w.cancel);
+        try {
+          used = await w.promise;
+        } finally {
+          transcriptWatches.delete(w.cancel);
+        }
+      } else {
+        used = await usedToolOf(file, prefixes);
+      }
+    }
     if (!used)
       return ignore("the session's transcript shows no call of its tools");
     // Settled while the transcript was read: still the same running session, and still no guest.
@@ -2496,9 +2517,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Only the default home adopts one it has not met; a second home keeps
       // to the sessions its own adapter said hello for, so it never announces
       // another bus's sessions to its hub or delivers into them.
-      // #2861: a pid whose helper just reached THIS home's socket skips only
-      // the discover gate; the OA_BUS_HOME check below still applies to it.
-      const adopt = !prev && s.pid === adoptPid;
+      // #2861, #3290: a pid whose helper reached THIS home's socket (now or in
+      // pendingProofs before the session file existed) skips only the discover
+      // gate; the OA_BUS_HOME check below still applies to it.
+      const hasPending =
+        !prev &&
+        [...pendingProofs.values()].some(
+          (p) => p.pid === s.pid && p.procStart === s.procStart,
+        );
+      const adopt = !prev && (s.pid === adoptPid || hasPending);
       if (!prev && !discoverClaude && !adopt) continue;
       // A session started for another home is left alone, where the process's
       // OA_BUS_HOME can be read (an undefined home still adopts).
@@ -3409,8 +3436,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         sendLink(rec, req.hash);
         return { bound: true };
       }
-      // Still no record: hold it for the one that may appear (same pid and
-      // start time only). Bounded, and a proof nobody claims expires.
+      // Still no record: only hold a proof for a live non-revoked lane. An
+      // unknown or revoked instance can never link even after adoption (#3290).
+      const wantLane = lanes.get(want);
+      if (!wantLane) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "not_added" as const };
+      }
+      if (wantLane.revoked) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "revoked" as const };
+      }
+      // Hold it for the record that may appear (same pid and start time only).
+      // Bounded, and a proof nobody claims expires.
       // #2861: keep the first hash and the newest (Claude sends the first).
       const key = pendingKey(req.pid, want);
       const held = pendingProofs.get(key);
@@ -5548,6 +5586,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       resends.stop();
       for (const t of limited.values()) clearTimeout(t);
       for (const t of restoreTimers) clearTimeout(t);
+      for (const cancel of [...transcriptWatches]) cancel();
+      transcriptWatches.clear();
       for (const l of lanes.all()) l.hub.stop();
       codexTaken.flush();
       // A send waiting for delivered is queued at the hub: it answers so, not as an error.

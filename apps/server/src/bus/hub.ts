@@ -465,7 +465,7 @@ const nativeWaitKey = (kind: string, nativeRef: string) =>
   `${kind}\0${nativeRef}`;
 
 /** #3290: bounds for the event-driven `link_bind` waiter after `proof_seen`. */
-const PROOF_GUEST_WAIT_MS = 1_000;
+const PROOF_GUEST_WAIT_MS = 1_800;
 const PROOF_WAIT_MISS_MS = 5_000;
 const PROOF_WAIT_MISS_MAX = 256;
 const PROOF_WAITERS_MAX = 64;

@@ -429,9 +429,23 @@ async function withUnlinkedNote(
       else if (st === "pending") why = "daemon_offline";
     }
     const note = unlinkedNote(why);
-    return note
-      ? { ...r, content: [...r.content, { type: "text" as const, text: note }] }
-      : r;
+    if (!note) return r;
+    // Include the note on structuredContent as well as content: clients that
+    // render structuredContent verbatim (such as Claude Code) drop content[].
+    const sc =
+      r.structuredContent && typeof r.structuredContent === "object"
+        ? {
+            structuredContent: {
+              ...(r.structuredContent as Record<string, unknown>),
+              busLinkNote: note,
+            },
+          }
+        : {};
+    return {
+      ...r,
+      ...sc,
+      content: [...r.content, { type: "text" as const, text: note }],
+    };
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);
     return r;

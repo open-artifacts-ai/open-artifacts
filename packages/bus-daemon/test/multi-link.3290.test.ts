@@ -404,4 +404,116 @@ describe("multi-instance linking (#3290)", () => {
     expect(s.h.raw.join("\n")).not.toContain(HASH_C);
     expect(s.h.raw.join("\n")).not.toContain(HASH_B);
   });
+
+  it("refuses unknown lanes before session adoption and adopts pendingProofs pids when discover is false (--alongside)", async () => {
+    const s = await setup({ instances: ["b"], seedSessions: false });
+    // Even before sessions/<pid>.json exists, an unknown instance is refused immediately.
+    expect(
+      await daemonLinkProofDetail({
+        path: s.h.socketPath,
+        pid: 4242,
+        hash: HASH_C,
+        instance: "nope",
+      }),
+    ).toEqual({ bound: false, reason: "not_added" });
+
+    // Start a second harness with discover: false (--alongside), send proofs
+    // before the session file exists, then create the session file and fire proof_seen.
+    const hubB2 = await fakeHub();
+    const home = mkdtempSync(join(tmpdir(), "ob-3290-along-"));
+    mkdirSync(join(home, "instances"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, "instances", "b.json"),
+      JSON.stringify({
+        name: "b",
+        hub: hubB2.origin,
+        machine_id: "",
+        label: "laptop",
+        machine_token: TOKEN_B,
+      }),
+      { mode: 0o600 },
+    );
+    const sessions = mkdtempSync(join(tmpdir(), "ob-3290-along-s-"));
+    const projects = mkdtempSync(join(tmpdir(), "ob-3290-along-p-"));
+    const cfg = join(home, "claude.json");
+    writeFileSync(
+      cfg,
+      JSON.stringify({
+        mcpServers: {
+          "open-artifacts-b": { type: "http", url: `${hubB2.origin}/mcp` },
+        },
+      }),
+    );
+    const h2 = await daemonHarness({
+      instancesHome: home,
+      homeLookup: () => ({ instance: "main" }),
+      claude: {
+        sessionsDir: sessions,
+        socketsDir: join(sessions, "r"),
+        syncMs: 3_600_000,
+        procStart: () => "t0",
+        isRunning: () => true,
+        discover: false,
+        projectsDir: projects,
+        mcpConfigFile: cfg,
+      },
+      transports: { "claude-code": async () => ({ ok: true }) },
+    });
+    await vi.waitFor(() => expect(h2.daemon.hubs.get("b")?.open).toBe(true));
+    h2.toDaemon(helloOk);
+    hubB2.send(helloOk);
+
+    // Proofs arrive BEFORE session file exists (go into pendingProofs).
+    expect(await proof(h2, 4242, HASH_A)).toBe(true);
+    expect(await proof(h2, 4242, HASH_B, "b")).toBe(true);
+    expect(
+      await daemonLinkProofDetail({
+        path: h2.socketPath,
+        pid: 4242,
+        hash: HASH_C,
+        instance: "nope",
+      }),
+    ).toEqual({ bound: false, reason: "not_added" });
+
+    // Session file and B transcript appear; proof_seen triggers syncClaude()
+    // which must adopt pid 4242 despite discover: false and link on both A and B.
+    sessionFile(sessions, 4242, SID, "/a/proj", "Alongside Lead");
+    writeTranscript(
+      projects,
+      "/a/proj",
+      SID,
+      toolUse("mcp__open-artifacts-b__publish_artifact"),
+    );
+    hubB2.send({ id: "pb", type: "proof_seen", hash: HASH_B });
+    await vi.waitFor(() => expect(h2.of("agent_up")).toHaveLength(1));
+    await vi.waitFor(() => expect(hubB2.of("link_bind")).toHaveLength(1));
+    expect(hubB2.of("guest_up")[0]).toMatchObject({
+      proposed_name: "Alongside Lead",
+    });
+  });
+
+  it("watches an existing transcript when proof_seen beats Claude's JSONL tool_use flush", async () => {
+    const s = await setup({ instances: ["b"] });
+    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(true);
+    // Transcript already exists (user prompt written), but tool_use for B has NOT flushed yet.
+    writeTranscript(
+      s.projects,
+      "/a/proj",
+      SID,
+      `${JSON.stringify({ type: "user", message: { role: "user", content: "publish to B" } })}\n`,
+    );
+    s.hubB.send({ id: "pb-early", type: "proof_seen", hash: HASH_B });
+    // Flush the tool_use line right after proof_seen arrives; fs.watch wakes onProofSeen.
+    queueMicrotask(() => {
+      writeTranscript(
+        s.projects,
+        "/a/proj",
+        SID,
+        toolUse("mcp__open-artifacts-b__publish_artifact"),
+      );
+    });
+    await vi.waitFor(() => expect(s.hubB.of("guest_up")).toHaveLength(1));
+    await vi.waitFor(() => expect(s.hubB.of("link_bind")).toHaveLength(1));
+    expect(s.hubB.of("link_bind")[0]).toMatchObject({ hash: HASH_B });
+  });
 });

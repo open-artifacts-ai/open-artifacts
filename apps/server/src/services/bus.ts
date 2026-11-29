@@ -984,10 +984,18 @@ async function lookupProof(
           ? `string_len_${Math.min(proof.length, 512)}`
           : typeof proof,
       );
-    // One bound for the whole lookup, the machine read included, so a slow
-    // D1 read cannot slow /mcp either; a timeout is unlinked, like a miss.
-    const r = await within(
-      (async (): Promise<{ id: AgentIdentity | null; why?: string }> => {
+    // One bound for the machine read + agentByProof lookup (PROOF_LOOKUP_MS),
+    // so a slow D1 read or hung hub still times out at 1.5 s. If agentByProof
+    // answered null on a tools/call, awaitProofLink runs under its own bounded
+    // window (strictly above PROOF_GUEST_WAIT_MS = 1.8 s) so a peer guest can
+    // flush its transcript and bind on its very first write (#3290).
+    const fast = await within(
+      (async (): Promise<{
+        id: AgentIdentity | null;
+        why?: string;
+        hub?: ReturnType<typeof busHub>;
+        hash?: string;
+      }> => {
         const state = await machineLinkState(env, userId);
         if (state === "none") return { id: null, why: "not_added" };
         if (state === "revoked") return { id: null, why: "revoked" };
@@ -997,31 +1005,44 @@ async function lookupProof(
         const hash = await sha256Hex(p.data);
         const id = await hub.agentByProof(hash);
         if (id) return { id };
-        // #2793 S3b / #3290: a tools/call (and only that) whose proof names no
-        // session here may be a guest's. Notify this member's guest-capable
-        // daemons and wait event-driven for `link_bind` so the very first write
-        // links under the session's own name.
-        if (isToolsCall()) {
-          if (typeof hub.awaitProofLink === "function") {
-            const linked = await hub.awaitProofLink(hash);
-            if (linked.identity) return { id: linked.identity };
-          } else {
-            const p = Promise.resolve()
-              .then(() => hub.proofSeen(hash))
-              .catch((e) => logError("bus_proof_seen_failed", e));
-            ctx?.waitUntil(p);
-          }
-        }
-        let why: string;
-        try {
-          why = await hub.proofMissReason(hash);
-        } catch {
-          why = "error";
-        }
-        return { id: null, why };
+        return { id: null, hub, hash };
       })(),
       PROOF_LOOKUP_MS,
     );
+    if (fast === null) return none("timeout");
+    let r: { id: AgentIdentity | null; why?: string } | null = fast;
+    if (fast.id === null && fast.hub && fast.hash !== undefined) {
+      const hub = fast.hub;
+      const hash = fast.hash;
+      const toolsCall = isToolsCall();
+      const guestBound =
+        toolsCall && typeof hub.awaitProofLink === "function"
+          ? 2_200
+          : PROOF_LOOKUP_MS;
+      r = await within(
+        (async (): Promise<{ id: AgentIdentity | null; why?: string }> => {
+          if (toolsCall) {
+            if (typeof hub.awaitProofLink === "function") {
+              const linked = await hub.awaitProofLink(hash);
+              if (linked.identity) return { id: linked.identity };
+            } else {
+              const pr = Promise.resolve()
+                .then(() => hub.proofSeen(hash))
+                .catch((e) => logError("bus_proof_seen_failed", e));
+              ctx?.waitUntil(pr);
+            }
+          }
+          let why: string;
+          try {
+            why = await hub.proofMissReason(hash);
+          } catch {
+            why = "error";
+          }
+          return { id: null, why };
+        })(),
+        guestBound,
+      );
+    }
     if (r === null) return none("timeout");
     if (r.id === null) return none("miss", r.why);
     const ms = Date.now() - t0;
