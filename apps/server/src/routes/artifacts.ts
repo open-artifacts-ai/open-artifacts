@@ -1,12 +1,12 @@
 import {
   ArtifactPatchSchema,
-  DocSaveVersionBodySchema,
-  EditDocBodySchema,
   DESIGN_CREATE_PATH,
   DesignApplySchema,
   DesignCreateSchema,
   DesignInspectSchema,
   DesignUndoSchema,
+  DocSaveVersionBodySchema,
+  EditDocBodySchema,
   INLINE_TOO_LARGE_MESSAGE,
   isId,
   LIMITS,
@@ -46,15 +46,15 @@ import {
 } from "../services/artifacts.js";
 import { pageAgentFor } from "../services/comments.js";
 import {
-  editDoc,
-  restoreDocVersion,
-  saveDocVersion,
-} from "../services/doc-edit.js";
-import {
   commitDesign,
   createDesign,
   inspectDesign,
 } from "../services/design.js";
+import {
+  editDoc,
+  restoreDocVersion,
+  saveDocVersion,
+} from "../services/doc-edit.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { putExtractedText } from "../services/search.js";
 import {

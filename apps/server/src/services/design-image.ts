@@ -474,6 +474,7 @@ async function validateImageReader(
       await reader.cancel();
     } catch (error) {
       // Preserve the primary failure if the stream also fails during cleanup.
+      // biome-ignore lint/correctness/noUnsafeFinally: report cleanup failure only after successful validation
       if (!validationFailed) throw error;
     } finally {
       reader.releaseLock();

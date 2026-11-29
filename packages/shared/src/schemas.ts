@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type Format, FORMATS, STORED_FORMATS } from "./formats.js";
+import { FORMATS, type Format, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
   ArtifactCanSchema,

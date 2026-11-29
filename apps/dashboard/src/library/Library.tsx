@@ -34,6 +34,7 @@ import { GetStarted } from "./GetStarted";
 import { LibraryIcon } from "./icons";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NewDesign } from "./NewDesign";
 import {
   AGENT_LINE,
   DocsGate,
@@ -41,7 +42,6 @@ import {
   useCanCreate,
   useGate,
 } from "./NewDoc";
-import { NewDesign } from "./NewDesign";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
