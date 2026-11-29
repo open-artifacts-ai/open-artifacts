@@ -580,7 +580,45 @@ const CALLBACK_READ_METHODS = new Set([
   "findIndex",
 ]);
 
-/** True if `binding` is ever reassigned (`binding = ...`) anywhere in its source file. */
+/** True if `ident` appears in a write position (direct assignment, destructuring assignment, `for..in`/`for..of` target, or update). */
+function isWriteTarget(ident: ts.Identifier): boolean {
+  let cur: ts.Node = ident;
+  while (cur.parent) {
+    const p = cur.parent;
+    if (
+      ts.isBinaryExpression(p) &&
+      p.left === cur &&
+      p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    )
+      return true;
+    if (
+      (ts.isForInStatement(p) || ts.isForOfStatement(p)) &&
+      p.initializer === cur
+    )
+      return true;
+    if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p))
+      return (
+        p.operator === ts.SyntaxKind.PlusPlusToken ||
+        p.operator === ts.SyntaxKind.MinusMinusToken
+      );
+    if (
+      ts.isArrayLiteralExpression(p) ||
+      ts.isObjectLiteralExpression(p) ||
+      ts.isShorthandPropertyAssignment(p) ||
+      (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+      ts.isSpreadElement(p) ||
+      ts.isParenthesizedExpression(p)
+    ) {
+      cur = p;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** True if `binding` is ever reassigned (directly, via destructuring, or in a loop) anywhere in its source file. */
 function isBindingReassigned(binding: ts.Node): boolean {
   let reassigned = false;
   visit(binding.getSourceFile(), (n) => {
@@ -589,11 +627,7 @@ function isBindingReassigned(binding: ts.Node): boolean {
       ts.isIdentifier(n) &&
       n !== binding &&
       resolveBinding(n) === binding &&
-      n.parent &&
-      ts.isBinaryExpression(n.parent) &&
-      n.parent.left === n &&
-      n.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-      n.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      isWriteTarget(n)
     ) {
       reassigned = true;
       return false;
