@@ -921,9 +921,15 @@ function scanPython(text: string, file: string): Hit[] {
  */
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
 
-/** Replaces quoted spans in a single-line prefix with `x` so spaces inside quotes stay one word. */
+/** Replaces quoted spans containing whitespace/metachars with `x`, and unquotes simple words (`'sh'`, `'-xc'`). */
 const collapseQuotedArgs = (s: string): string =>
-  s.replace(/'[^']*'|"(\\.|[^"\\])*"/g, "x");
+  s.replace(
+    /'([^']*)'|"((?:\\.|[^"\\])*)"/g,
+    (_m, sq: string | undefined, dq: string | undefined) => {
+      const inner = sq !== undefined ? sq : (dq ?? "").replace(/\\(.)/g, "$1");
+      return inner === "" || /[\s;&|<>()`]/.test(inner) ? "x" : inner;
+    },
+  );
 
 /** Inserts a leading space before redirection operators attached to a command word (e.g. `sleep</dev/null`). */
 const separateAttachedRedirs = (s: string): string =>
