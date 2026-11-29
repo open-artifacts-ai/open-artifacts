@@ -208,6 +208,11 @@ export async function verifyQuote(
     .bind(artifactId, version)
     .first<VersionRow & { entry: string }>();
   if (!row) throw notIn();
+  if ((row.format ?? artifactFormat) === "slides")
+    throw new ApiError(
+      "invalid_anchor",
+      "Slides support whole-deck notes only.",
+    );
   if ((row.format ?? artifactFormat) !== "html") return null;
   const unchecked = capContext(q);
   const entry = (

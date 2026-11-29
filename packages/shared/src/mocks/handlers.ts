@@ -98,6 +98,11 @@ import {
   type VersionInfo,
 } from "../schemas.js";
 import {
+  SLIDES_LIMITS,
+  SLIDES_MANIFEST_PATH,
+  SlidesManifestSchema,
+} from "../slides.js";
+import {
   bytesHead,
   checkEntry,
   HEIC_MESSAGE,
@@ -235,6 +240,7 @@ const typeOf = (path: string) =>
   TYPES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "text/plain";
 const DEFAULT_ENTRY = {
   html: "index.html",
+  slides: "index.html",
   markdown: "document.md",
   code: "file.txt",
   pdf: "document.pdf",
@@ -254,6 +260,58 @@ const DEFAULT_ENTRY = {
 function formatRefusal(
   input: z.infer<typeof PublishInputSchema>,
 ): Response | null {
+  if (
+    input.format === "slides" &&
+    (input.files || input.content !== undefined)
+  ) {
+    if (!input.files || input.entry === undefined)
+      return err(
+        "bad_request",
+        "Slides require files and an explicit .html entry.",
+        {
+          path: "entry",
+          reason: "slides_entry_required",
+        },
+      );
+    const manifest = input.files[SLIDES_MANIFEST_PATH];
+    if (manifest === undefined)
+      return err("bad_request", "Include slides.json at the bundle root.", {
+        path: SLIDES_MANIFEST_PATH,
+        reason: "missing_slides_manifest",
+      });
+    // The mock retains only inline bytes, so staged manifests pass through.
+    if (typeof manifest === "string") {
+      if (
+        new TextEncoder().encode(manifest).length > SLIDES_LIMITS.manifestBytes
+      )
+        return err("too_large", "slides.json exceeds 64 KiB.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "too_large",
+        });
+      let value: unknown;
+      try {
+        value = JSON.parse(manifest);
+      } catch {
+        /* schema handles missing data */
+      }
+      const parsed = SlidesManifestSchema.safeParse(value);
+      if (!parsed.success)
+        return err("bad_request", "Fix slides.json and publish again.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "invalid_slides_manifest",
+        });
+      for (const path of parsed.data.assets)
+        if (!Object.hasOwn(input.files, path))
+          return err(
+            "bad_request",
+            `slides.json lists a missing asset "${path}".`,
+            {
+              path,
+              reason: "missing_slides_asset",
+            },
+          );
+    }
+  }
   let entry: string;
   let src: string | { base64: string } | { uploadId: string } | undefined;
   if (input.content !== undefined) {

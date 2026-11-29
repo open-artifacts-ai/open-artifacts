@@ -1,0 +1,285 @@
+import { env } from "cloudflare:workers";
+import {
+  newId,
+  R,
+  SLIDES_LIMITS,
+  type SlidesManifest,
+  UploadCreatedSchema,
+} from "@oa/shared";
+import { beforeAll, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { publicPrefix, signContent } from "../src/content/signing.js";
+import { contentCall, ctx, RUNTIME_TAG } from "./assets-stub.js";
+import { api, errOf, login, runIndex } from "./helpers.js";
+
+const app = createApp();
+const entry = "deck/audience.html";
+const asset = "deck/assets/photo.svg";
+const manifestPath = "slides.json";
+const tag = newId().slice(0, 6).toLowerCase();
+let owner: string;
+let outsider: string;
+
+beforeAll(async () => {
+  owner = (await login(`slides-${tag}@x.com`, "member")).cookie;
+  outsider = (await login(`outsider-${tag}@x.com`, "member")).cookie;
+});
+
+function bundle(last: string) {
+  const deck: SlidesManifest = {
+    schemaVersion: 1,
+    assets: [asset],
+    slides: ["cover", "steps", "duplicate", "closing"].map((id) => ({
+      id,
+      title: id,
+      text: id === "closing" ? last : "",
+      alt: id === "cover" ? ["coverphotograph"] : [],
+    })),
+  };
+  const html = `<!doctype html><html><head></head><body><img src="assets/photo.svg"><!--${"a".repeat(67_000)}--><section>${last}</section></body></html>`;
+  return {
+    title: "Deck for reviewers",
+    format: "slides",
+    entry,
+    files: {
+      [entry]: html,
+      [asset]: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      [manifestPath]: JSON.stringify(deck),
+    },
+  };
+}
+
+const post = (path: string, body?: unknown) =>
+  api(app, path, owner, { method: "POST", body });
+
+const publish = async (path: string, body?: unknown) => {
+  const r = await post(path, body);
+  expect(r.status, await r.clone().text()).toBe(201);
+  return (await r.json()) as { id: string; version: number };
+};
+
+const hits = async (word: string, cookie: string | null) => {
+  const r = await api(app, `${R.search}?q=${word}`, cookie);
+  expect(r.status).toBe(200);
+  return ((await r.json()) as { items: { id: string }[] }).items.map(
+    (a) => a.id,
+  );
+};
+
+it("serves Slides through the HTML sandbox, indexes only current text and restores the original bundle", async () => {
+  const first = bundle(`closingfirst${tag}`);
+  const second = bundle(`closingsecond${tag}`);
+  const { id } = await publish(R.artifacts, first);
+  const list = await api(app, `${R.artifacts}?format=slides`, owner);
+  expect(await list.json()).toMatchObject({
+    items: [{ id, format: "slides" }],
+  });
+  for (const caller of [outsider, null]) {
+    expect(
+      (await api(app, R.versionFile(id, 1, manifestPath), caller)).status,
+    ).toBe(404);
+    expect((await api(app, R.contentUrl(id, 1), caller)).status).toBe(404);
+  }
+  expect(
+    await (await api(app, R.versionFile(id, 1, manifestPath), owner)).text(),
+  ).toBe(first.files[manifestPath]);
+
+  const { prefix } = await signContent(env, id, 1);
+  const frame = { headers: { "sec-fetch-dest": "iframe" } };
+  const redirect = await contentCall(`${prefix}__view`, frame);
+  expect(redirect.status).toBe(302);
+  expect(redirect.headers.get("location")).toBe(entry);
+  const html = await contentCall(prefix + entry, frame);
+  expect(html.headers.get("content-security-policy")).toContain("sandbox");
+  expect(await html.text()).toContain(RUNTIME_TAG);
+  expect(await (await contentCall(prefix + asset, frame)).text()).toBe(
+    first.files[asset],
+  );
+  expect((await contentCall(publicPrefix(id, 1) + asset, frame)).status).toBe(
+    404,
+  );
+
+  await runIndex(id);
+  expect(await hits(`closingfirst${tag}`, owner)).toContain(id);
+  expect(await hits(`closingfirst${tag}`, outsider)).not.toContain(id);
+  expect(await hits("coverphotograph", owner)).toContain(id);
+  await publish(R.versions(id), second);
+  expect(await hits(`closingfirst${tag}`, owner)).not.toContain(id);
+  await runIndex(id);
+  expect(await hits(`closingsecond${tag}`, owner)).toContain(id);
+  expect(
+    await (await api(app, R.versionFile(id, 1, manifestPath), owner)).text(),
+  ).toBe(first.files[manifestPath]);
+  expect(await publish(R.restoreVersion(id, 1))).toMatchObject({
+    id,
+    version: 3,
+  });
+  await runIndex(id);
+  expect(await hits(`closingfirst${tag}`, owner)).toContain(id);
+  expect(await hits(`closingsecond${tag}`, owner)).not.toContain(id);
+  const versions = await api(app, R.versions(id), owner);
+  expect(await versions.json()).toMatchObject(
+    [3, 2, 1].map((version) => ({ version, format: "slides", entry })),
+  );
+  expect(
+    (
+      await post(R.comments(id), {
+        body: "Whole deck",
+        anchor: { kind: "note" },
+      })
+    ).status,
+  ).toBe(201);
+
+  await publish(R.versions(id), {
+    format: "html",
+    content: "<html>plain</html>",
+  });
+  expect(await hits(`closingfirst${tag}`, owner)).not.toContain(id);
+  expect(
+    (await post(R.comments(id), { body: "A note", anchor: { kind: "note" } }))
+      .status,
+  ).toBe(201);
+  for (const anchor of [
+    { kind: "pin", version: 1, contentHash: "a".repeat(64), x: 0.5, y: 0.5 },
+    { kind: "text", version: 3, exact: "cover", prefix: "", suffix: "" },
+  ]) {
+    const refusal = await post(R.comments(id), { body: "A note", anchor });
+    expect(await errOf(refusal)).toMatchObject({
+      code: "invalid_anchor",
+      message: "Slides support whole-deck notes only.",
+    });
+  }
+  const publicDeck = await api(app, R.artifact(id), owner, {
+    method: "PATCH",
+    body: { visibility: "public" },
+  });
+  expect(publicDeck.status).toBe(200);
+  expect((await contentCall(publicPrefix(id, 1) + asset, frame)).status).toBe(
+    200,
+  );
+});
+
+it("rejects missing assets, invalid entry bytes and malformed or oversized manifests", async () => {
+  const valid = bundle("ending");
+  valid.files[entry] = "<html></html>";
+  const { [manifestPath]: manifest } = valid.files;
+  const htmlOnly = { [entry]: valid.files[entry] };
+  const deck = JSON.parse(manifest) as SlidesManifest;
+  for (const [files, reason] of [
+    [htmlOnly, "missing_slides_manifest"],
+    [{ ...htmlOnly, [manifestPath]: manifest }, "missing_slides_asset"],
+    [{ ...valid.files, [entry]: "plain text" }, "not_html"],
+    [{ ...valid.files, [entry]: { base64: "UEsDBAoAAAA=" } }, "binary"],
+    [
+      {
+        ...valid.files,
+        [manifestPath]: " ".repeat(SLIDES_LIMITS.manifestBytes + 1),
+      },
+      "too_large",
+    ],
+    [{ ...valid.files, [manifestPath]: "{" }, "invalid_slides_manifest"],
+    [
+      {
+        ...valid.files,
+        [manifestPath]: JSON.stringify({ ...deck, notes: [] }),
+      },
+      "invalid_slides_manifest",
+    ],
+    [
+      {
+        ...valid.files,
+        [manifestPath]: JSON.stringify({
+          ...deck,
+          slides: [deck.slides[0], deck.slides[0]],
+        }),
+      },
+      "invalid_slides_manifest",
+    ],
+    [
+      {
+        ...valid.files,
+        [manifestPath]: JSON.stringify({
+          ...deck,
+          slides: [
+            { id: "long", title: "", text: "x".repeat(48_001), alt: [] },
+          ],
+        }),
+      },
+      "invalid_slides_manifest",
+    ],
+    [
+      {
+        ...valid.files,
+        [manifestPath]: JSON.stringify({
+          ...deck,
+          slides: Array.from({ length: 251 }, (_, n) => ({
+            id: `slide-${n}`,
+            title: "",
+            text: "",
+            alt: [],
+          })),
+        }),
+      },
+      "invalid_slides_manifest",
+    ],
+  ] as const) {
+    const r = await post(R.artifacts, { ...valid, files });
+    expect(await errOf(r)).toMatchObject({ details: { reason } });
+  }
+});
+
+it("keeps the current version and staged slots intact until every upload arrives", async () => {
+  const valid = bundle("staged ending");
+  const { id } = await publish(R.artifacts, valid);
+  const client = async (path: keyof typeof valid.files) => {
+    const bytes = new TextEncoder().encode(valid.files[path]);
+    const r = await post(R.uploads, {
+      artifactId: id,
+      path,
+      size: bytes.length,
+    });
+    expect(r.status, await r.clone().text()).toBe(201);
+    const upload = UploadCreatedSchema.parse(await r.json());
+    return {
+      slot: { uploadId: upload.uploadId },
+      put: async () => {
+        const url = new URL(upload.url);
+        const p = await app.fetch(
+          new Request(`http://app.localhost${url.pathname}${url.search}`, {
+            method: "PUT",
+            body: bytes,
+            headers: { "content-length": String(bytes.length) },
+          }),
+          env,
+          ctx,
+        );
+        expect(p.status).toBe(204);
+      },
+    };
+  };
+  const image = await client(asset);
+  const manifest = await client(manifestPath);
+  const html = await client(entry);
+  await html.put();
+  await manifest.put();
+  const staged = {
+    ...valid,
+    files: {
+      [entry]: html.slot,
+      [manifestPath]: manifest.slot,
+      [asset]: image.slot,
+    },
+  };
+  expect(await errOf(await post(R.versions(id), staged))).toMatchObject({
+    details: { path: asset, reason: "upload_incomplete" },
+  });
+  expect((await api(app, R.versionFile(id, 2, entry), owner)).status).toBe(404);
+  await image.put();
+  expect(await publish(R.versions(id), staged)).toMatchObject({
+    id,
+    version: 2,
+  });
+  expect(
+    await (await api(app, R.versionFile(id, 2, manifestPath), owner)).text(),
+  ).toBe(valid.files[manifestPath]);
+});

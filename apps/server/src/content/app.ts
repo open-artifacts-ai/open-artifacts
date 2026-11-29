@@ -507,7 +507,7 @@ async function serve(
     }
     return serveFile(c, e, cache, e.contentType, mode === "dl");
   }
-  if (format !== "html") {
+  if (format !== "html" && format !== "slides") {
     const oa = await loadOa(c.env);
     const page = renderPage(oa, data.entry, format, data.language);
     return new Response(page ?? RENDERER_MISSING, {

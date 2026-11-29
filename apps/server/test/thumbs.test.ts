@@ -424,8 +424,32 @@ describe("captureThumbnail", () => {
   });
 
   it("screenshots the signed content URL at 1200×750 (the client's size) as webp and stores it", async () => {
-    for (const format of ["html", "markdown", "code", "pdf"]) {
-      const id = await pub(format, format === "pdf" ? "%PDF-1.4" : "x");
+    for (const format of ["html", "markdown", "code", "pdf", "slides"]) {
+      const id =
+        format === "slides"
+          ? (
+              await publish(
+                env as Env,
+                owner,
+                {
+                  title: "Slides cover",
+                  format: "slides",
+                  entry: "deck.html",
+                  files: {
+                    "deck.html": "<!doctype html><html><h1>Cover</h1></html>",
+                    "slides.json": JSON.stringify({
+                      schemaVersion: 1,
+                      slides: [
+                        { id: "cover", title: "Cover", text: "", alt: [] },
+                      ],
+                      assets: [],
+                    }),
+                  },
+                },
+                null,
+              )
+            ).id
+          : await pub(format, format === "pdf" ? "%PDF-1.4" : "x");
       const f = fake();
       expect(await capture(id, 1, f)).toBe("stored");
       expect(f.goto).toHaveLength(1);
@@ -434,6 +458,10 @@ describe("captureThumbnail", () => {
       expect(u.pathname).toMatch(
         new RegExp(`^/c/\\d+\\.[A-Za-z0-9_-]{43}/${id}/v1/__view$`),
       );
+      if (format === "slides")
+        expect(f.waited[0]).toContain(
+          'document.readyState === "complete" && "openArtifacts" in window',
+        );
       // The capture header rides the navigation's continueRequest only.
       const cont = f.calls.filter((x) => x.method === "Fetch.continueRequest");
       const hdrs = cont[0]?.params.headers as

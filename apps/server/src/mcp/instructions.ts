@@ -92,6 +92,7 @@ export const SECTIONS = {
 - pdf: an uploaded PDF document.
 - image: one PNG, JPEG, GIF, WebP or SVG image, shown as is. An image artifact is that one file; to combine images with text, publish html.
 - If format is omitted it is inferred from the entry file's extension: .html, .md, .pdf, .png, .jpg, .jpeg, .gif, .webp, .svg, or a known text file (source code, .txt, .csv, .log, config) as code. Any other name (LICENSE, .gitignore) publishes as code when the file is UTF-8 text; anything else (an archive) is refused with unsupported_format. HEIC photos are refused with unsupported_format: save them as JPEG first.
+- To publish Slides, pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit speaker notes and private data. Slides support whole-deck note comments.
 - The entry's content must fit its format: code, markdown and html are UTF-8 text, a pdf starts with %PDF, an image starts with its extension's signature (an .svg is UTF-8 text with an <svg> root), and an upload's contentType must match the image's extension. A mismatch is refused with binary_entry.
 - Search matches an image by its title and description, never its content.`,
   },

@@ -81,8 +81,11 @@ const isBudgetError = (e: unknown) =>
  * page's canvas; html is ready once loaded with the runtime installed (the
  * capture renders top level, with no shell, so the runtime sends no hello).
  */
+const HTML_READY =
+  'document.readyState === "complete" && "openArtifacts" in window';
 const READY: Record<string, string> = {
-  html: 'document.readyState === "complete" && "openArtifacts" in window',
+  html: HTML_READY,
+  slides: HTML_READY,
   markdown: 'document.documentElement.hasAttribute("data-oa-rendered")',
   code: 'document.documentElement.hasAttribute("data-oa-rendered")',
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',

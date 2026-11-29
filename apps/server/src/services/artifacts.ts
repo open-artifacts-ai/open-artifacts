@@ -110,7 +110,12 @@ import {
   planFiles,
 } from "./manifest.js";
 import { getSettings } from "./members.js";
-import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
+import {
+  clearPreviousSlidesBodyStmt,
+  ftsFilter,
+  seedSearchStmt,
+  syncTitleStmt,
+} from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, toUserRef } from "./users.js";
@@ -791,11 +796,11 @@ type Alloc = {
 };
 
 /**
- * The race-safe version allocation shared by publish and restore: two
- * statements for one D1 batch. The first bumps `current_version` (RETURNING
+ * The race-safe version allocation shared by publish and restore.
+ * The first statement bumps `current_version` (RETURNING
  * it; no row → artifact gone), the second inserts the version row reading that
  * same number via INSERT … SELECT, so concurrent writers never collide. With
- * a grant or token behind the agent, a third statement counts the version
+ * a grant or token behind the agent, an additional statement counts the version
  * for it (countVersionStmt: only if the version row was written).
  */
 export function allocateVersion(
@@ -865,6 +870,7 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
+    clearPreviousSlidesBodyStmt(db, a.id),
     ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
   ];
 }

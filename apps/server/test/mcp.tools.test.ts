@@ -160,6 +160,50 @@ describe("MCP tools over PAT", () => {
     expect(textOf(r)).toContain(pub.url);
   });
 
+  it("publishes, lists and reads Slides and the version's slides.json", async () => {
+    const slides = JSON.stringify({
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "first", title: "First slide", text: "", alt: [] }],
+    });
+    const { id } = sc<{ id: string }>(
+      await tool(client, "publish_artifact", {
+        title: "MCP Slides",
+        format: "slides",
+        entry: "deck.html",
+        files: {
+          "deck.html": "<html><h1>First slide</h1></html>",
+          "slides.json": slides,
+        },
+      }),
+    );
+    expect(
+      sc(
+        await tool(client, "get_artifact", {
+          id,
+          path: "slides.json",
+          version: 1,
+        }),
+      ),
+    ).toMatchObject({
+      artifact: { id, format: "slides" },
+      version: { version: 1, format: "slides", entry: "deck.html" },
+      content: slides,
+    });
+    expect(
+      sc(
+        await tool(client, "list_artifacts", {
+          format: "slides",
+          scope: "mine",
+        }),
+      ),
+    ).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id, format: "slides" }),
+      ]),
+    });
+  });
+
   it("a 3-file HTML artifact → list_versions has 1 version with 3 files", async () => {
     const pub = sc<{ id: string }>(
       await tool(client, "publish_artifact", {

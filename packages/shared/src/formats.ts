@@ -9,6 +9,7 @@ export const STORED_FORMATS = [
   "code",
   "pdf",
   "image",
+  "slides",
 ] as const;
 export type StoredFormat = (typeof STORED_FORMATS)[number];
 /** Every format the API takes and reports; `doc` is a collaborative doc (#1100). */
