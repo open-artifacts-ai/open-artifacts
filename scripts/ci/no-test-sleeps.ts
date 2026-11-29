@@ -580,6 +580,29 @@ const CALLBACK_READ_METHODS = new Set([
   "findIndex",
 ]);
 
+/** True if `binding` is ever reassigned (`binding = ...`) anywhere in its source file. */
+function isBindingReassigned(binding: ts.Node): boolean {
+  let reassigned = false;
+  visit(binding.getSourceFile(), (n) => {
+    if (reassigned) return false;
+    if (
+      ts.isIdentifier(n) &&
+      n !== binding &&
+      resolveBinding(n) === binding &&
+      n.parent &&
+      ts.isBinaryExpression(n.parent) &&
+      n.parent.left === n &&
+      n.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      n.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    ) {
+      reassigned = true;
+      return false;
+    }
+    return undefined;
+  });
+  return reassigned;
+}
+
 /** True if `call` invokes a callback read method whose callback cannot receive the 3rd `array` parameter (nor `arguments`). */
 function isSafeCallbackReadCall(
   method: string,
@@ -589,13 +612,15 @@ function isSafeCallbackReadCall(
   const arg0 = call.arguments[0];
   if (arg0 && ts.isIdentifier(arg0)) {
     const b = resolveBinding(arg0);
+    if (!b?.parent) return false;
     if (
-      b?.parent &&
       ts.isVariableDeclaration(b.parent) &&
       b.parent.parent &&
       ts.isVariableDeclarationList(b.parent.parent) &&
       !(b.parent.parent.flags & ts.NodeFlags.Const)
     )
+      return false;
+    if (ts.isFunctionDeclaration(b.parent) && isBindingReassigned(b))
       return false;
   }
   const cb = resolveFunction(arg0);
