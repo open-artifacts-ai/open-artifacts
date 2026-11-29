@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
   Input,
 } from "@oa/ui/shadcn";
-import { ChevronDown } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 export function DesignPageDialog({
@@ -43,11 +43,12 @@ export function DesignPageDialog({
         <DropdownMenuTrigger asChild>
           <Button
             ref={trigger}
-            size="sm"
+            size="icon"
+            className="size-7"
             variant="ghost"
             aria-label="Page management"
           >
-            Pages <ChevronDown aria-hidden="true" />
+            <Plus aria-hidden="true" strokeWidth={1.75} />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

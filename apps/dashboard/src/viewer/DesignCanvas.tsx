@@ -11,14 +11,33 @@ import {
   designElementField,
   designPath,
 } from "@oa/shared";
-import { Button } from "@oa/ui/shadcn";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@oa/ui/shadcn";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { MessageSquarePlus, MoveDiagonal } from "lucide-react";
+import {
+  Crosshair,
+  File,
+  Layers,
+  MessageSquare,
+  MessageSquarePlus,
+  MoveDiagonal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -29,6 +48,15 @@ import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
 import { DesignLayers } from "./DesignLayers";
 import { DesignPageDialog } from "./DesignPageDialog";
+import {
+  DESIGN_ZOOM_MAX,
+  DESIGN_ZOOM_MIN,
+  DesignArtboardPreview,
+  DesignInspect,
+  DesignReviewButton,
+  DesignZoom,
+  designIcon,
+} from "./DesignWorkspaceControls";
 import { designKeyboardCommand, runDesignCommand } from "./designCommands";
 import {
   type Artboard,
@@ -73,6 +101,42 @@ export function useDesignSnapshot(
   });
 }
 
+export function useDesignCameras(artifactId: string) {
+  const [cameraByPage, setCameraByPage] = useState<
+    Record<string, Camera | undefined>
+  >(() => {
+    try {
+      return Object.fromEntries(
+        Object.entries(
+          JSON.parse(
+            localStorage.getItem(`oa:design-camera:${artifactId}`) ?? "{}",
+          ) as Record<string, Camera>,
+        ).filter(
+          ([, view]) =>
+            view &&
+            Number.isFinite(view.x) &&
+            Number.isFinite(view.y) &&
+            Number.isFinite(view.scale) &&
+            view.scale > 0,
+        ),
+      );
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        `oa:design-camera:${artifactId}`,
+        JSON.stringify(cameraByPage),
+      );
+    } catch {
+      /* Camera remains available for this session. */
+    }
+  }, [artifactId, cameraByPage]);
+  return [cameraByPage, setCameraByPage] as const;
+}
+
 type LayoutBase = {
   version: number;
   layout: NonNullable<DesignSource["native"]>["layout"];
@@ -84,9 +148,14 @@ export function DesignCanvas({
   native,
   imageBase,
   selection,
-  onSelect,
+  onSelect: changeSelection,
   properties,
   comments,
+  cameras: [cameraByPage, setCameraByPage],
+  shown,
+  compact,
+  commentsOpen,
+  openComments,
   version,
 }: {
   commit: DesignCommitController;
@@ -95,7 +164,12 @@ export function DesignCanvas({
   imageBase?: string;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
-  properties?: { open: boolean; onClick: () => void };
+  properties?: ReactNode;
+  cameras: ReturnType<typeof useDesignCameras>;
+  shown: boolean;
+  compact: boolean;
+  commentsOpen: boolean;
+  openComments?: () => void;
   comments: CommentsApi;
   version: number;
 }) {
@@ -125,6 +199,9 @@ export function DesignCanvas({
     .find(({ id }) => id === selection.element);
   const label = element && native.elements[element.id]?.value;
   const canvas = useRef<HTMLDivElement>(null);
+  const propertyIds = useId();
+  const layerScroll = useRef(0);
+  const propertyFocus = useRef(false);
   const keyboardDeleteTarget = useRef<HTMLElement>(undefined);
   const restoreDeleteFocus = () => {
     const target = keyboardDeleteTarget.current;
@@ -134,8 +211,37 @@ export function DesignCanvas({
     return true;
   };
   const [confirmDelete, setConfirmDelete] = useState<"layer" | "artboard">();
-  const [camera, setCamera] = useState<Camera>();
+  const [left, setLeft] = useState<boolean>();
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1100);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1099px)");
+    const update = () => {
+      setNarrow(media.matches);
+      setLeft(undefined);
+    };
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const leftOpen = left ?? !narrow;
+  const [drawer, setDrawer] = useState<"layers" | "properties">();
+  const drawerTrigger = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState<"design" | "inspect">("design");
+  const [search, setSearch] = useState("");
+  const cameraKey = page?.id ?? "";
+  const camera = cameraByPage[cameraKey];
+  const setCamera = (
+    next: Camera | undefined | ((previous: Camera | undefined) => Camera),
+  ) =>
+    setCameraByPage((previous) => ({
+      ...previous,
+      [cameraKey]:
+        typeof next === "function" ? next(previous[cameraKey]) : next,
+    }));
+  useEffect(() => {
+    if (commentsOpen) setDrawer(undefined);
+  }, [commentsOpen]);
   const [hand, setHand] = useState(false);
+  const [actionAnchor, setActionAnchor] = useState<Point>();
   const [clippedSelection, setClippedSelection] = useState<string>();
   const [preview, setPreview] = useState<{
     id: string;
@@ -170,12 +276,91 @@ export function DesignCanvas({
         board.elements.some((layer) => layer.id === id),
     ),
   );
-  const selectLayer = (id: string, extend: boolean, focus = false) => {
+  const onSelect = (next: DesignSelection) => {
+    // Opening or closing Properties changes the visible canvas width. Keep
+    // the current transform so a plain selection cannot move the artboards.
+    if (
+      !camera &&
+      !next.focus &&
+      next.page === page?.id &&
+      !!(next.element || next.artboard) !== !!(element || selection.artboard)
+    ) {
+      setCamera(viewport);
+    }
+    changeSelection(next);
+  };
+  // The transform moves with the camera; ResizeObserver also catches style
+  // edits whose layer dimensions change while it remains selected.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: camera changes move the DOM anchor without resizing it.
+  useLayoutEffect(() => {
+    const host = canvas.current;
+    const id = element?.id;
+    if (!host || !selectedArtboard || (!id && !selection.artboard) || hand) {
+      setActionAnchor(undefined);
+      return;
+    }
+    const selectedBoard = host.querySelector<HTMLElement>(
+      `#board-${CSS.escape(selectedArtboard)}`,
+    );
+    const target =
+      id && clippedSelection !== id
+        ? selectedBoard?.querySelector<HTMLElement>(
+            `[data-design-element="${CSS.escape(id)}"]`,
+          )
+        : selectedBoard?.querySelector<HTMLElement>("[data-artboard-content]");
+    if (!target) {
+      setActionAnchor(undefined);
+      return;
+    }
+    const update = () => {
+      const frame = host.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      const board = target.closest("[data-artboard-position]");
+      const outline = board
+        ?.querySelector("[data-artboard-content]")
+        ?.getBoundingClientRect();
+      const title = board
+        ?.querySelector("[data-artboard-select]")
+        ?.getBoundingClientRect();
+      const center = (box.left + box.right) / 2 - frame.left;
+      const y = (box.top + box.bottom) / 2 - frame.top - 24;
+      // Keep the action strip clear of layer controls and the artboard title.
+      // If the board fills the viewport, use the canvas margin under Zoom.
+      if (!id && title && title.top - frame.top >= 108) {
+        setActionAnchor({ x: center, y: title.top - frame.top - 56 });
+      } else if (outline && outline.right + 180 < frame.right) {
+        setActionAnchor({ x: outline.right - frame.left + 96, y });
+      } else if (outline && outline.left - 180 > frame.left) {
+        setActionAnchor({ x: outline.left - frame.left - 96, y });
+      } else if (title && title.top - frame.top >= 108) {
+        setActionAnchor({ x: center, y: title.top - frame.top - 56 });
+      } else if (outline && outline.bottom + 112 < frame.bottom) {
+        setActionAnchor({ x: center, y: outline.bottom - frame.top + 12 });
+      } else {
+        setActionAnchor({ x: 84, y: 54 });
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [
+    element?.id,
+    selectedArtboard,
+    selection.artboard,
+    clippedSelection,
+    hand,
+    viewport.x,
+    viewport.y,
+    viewport.scale,
+  ]);
+  const selectLayer = (id: string, extend: boolean) => {
     const sameBoard = artboards
       .find(({ id }) => id === selectedArtboard)
       ?.elements.some((layer) => layer.id === id);
     if (!extend || !sameBoard) {
-      onSelect({ page: page?.id, element: id, selectedIds: [id], focus });
+      onSelect({ page: page?.id, element: id, selectedIds: [id] });
       return;
     }
     const included = selectedIds.includes(id);
@@ -188,7 +373,6 @@ export function DesignCanvas({
         included && element && element.id !== id ? element.id : next.at(-1),
       selectedIds: next,
       artboard: selectedArtboard,
-      focus,
     });
   };
   const selectionPath = [];
@@ -215,14 +399,14 @@ export function DesignCanvas({
   // A comment can locate the same element again after the reader pans away.
   // biome-ignore lint/correctness/useExhaustiveDependencies: selection identifies each locate request
   useEffect(() => {
-    if (!selection.focus) return;
+    if (!shown || !selection.focus) return;
     const index = artboards.findIndex(
       (artboard) => artboard.id === selectedArtboard,
     );
     if (index >= 0 && canvas.current) {
       setCamera(fitArtboards(canvas.current, [rects[index]]));
     }
-  }, [selection]);
+  }, [selection, shown]);
 
   const canvasIntent =
     commit.intent?.source === "canvas" ? commit.intent : undefined;
@@ -361,7 +545,6 @@ export function DesignCanvas({
       saved = await saveLayout(layout, [], { page: pageId, operation });
     }
     if (saved && !renameId) {
-      setCamera(undefined);
       onSelect({ page: pageId });
     }
     return saved;
@@ -399,7 +582,7 @@ export function DesignCanvas({
       )
     ) {
       setCamera(undefined);
-      onSelect({ page: next.id, artboard: artboard.id });
+      onSelect({ page: next.id, artboard: artboard.id, focus: true });
     }
   };
   const activeArtboard =
@@ -517,7 +700,6 @@ export function DesignCanvas({
     }
     return saved;
   };
-  const layersArtboard = activeArtboard ?? artboards[0];
   const saveElements = (
     board: Artboard,
     elements: Artboard["elements"],
@@ -655,7 +837,7 @@ export function DesignCanvas({
         ],
       )
     )
-      onSelect({ page: page?.id, element: id });
+      onSelect({ page: page?.id, element: id, focus: true });
   };
   const removeLayerDisabled =
     disabledReason ??
@@ -704,6 +886,30 @@ export function DesignCanvas({
   const onWorkspaceKey = (event: KeyboardEvent<HTMLElement>) => {
     const key = designKeyboardCommand(event);
     if (
+      key === "zoomIn" ||
+      key === "zoomOut" ||
+      key === "zoomActual" ||
+      key === "zoomFit"
+    ) {
+      event.preventDefault();
+      if (key === "zoomFit") setCamera(undefined);
+      else
+        zoom(
+          key === "zoomActual"
+            ? 1 / viewport.scale
+            : key === "zoomIn"
+              ? 1.25
+              : 1 / 1.25,
+        );
+      return;
+    }
+    if (key === "selectTool" || key === "panTool") {
+      if (compact) return;
+      event.preventDefault();
+      setHand(key === "panTool");
+      return;
+    }
+    if (
       !key ||
       (key !== "cancel" &&
         !(
@@ -729,8 +935,8 @@ export function DesignCanvas({
     setCamera((previous) => {
       const view = previous ?? fitArtboards(node, rects);
       const scale = Math.min(
-        2,
-        Math.max(Math.min(0.08, view.scale), view.scale * factor),
+        DESIGN_ZOOM_MAX,
+        Math.max(Math.min(DESIGN_ZOOM_MIN, view.scale), view.scale * factor),
       );
       const pivot = center ?? {
         x: node.clientWidth / 2,
@@ -931,32 +1137,44 @@ export function DesignCanvas({
     "--oa-board-corner": `${source.fields["component.button.corner"].value}px`,
   } as CSSProperties;
 
-  return (
-    <section
-      aria-label="Design workspace"
-      className="absolute inset-0 flex flex-col bg-muted/40"
-      style={style}
-      onKeyDown={onWorkspaceKey}
-    >
-      <div className="border-b border-border bg-background px-4 py-2">
-        <div className="flex flex-wrap gap-1">
-          <nav className="flex flex-wrap gap-1" aria-label="Design pages">
-            {pages.map(({ id, name }) => (
-              <Button
-                key={id}
-                size="sm"
-                className="max-w-full min-w-0"
-                variant={id === page?.id ? "secondary" : "ghost"}
-                aria-current={id === page?.id ? "page" : undefined}
-                onClick={() => {
-                  setCamera(undefined);
-                  onSelect({ page: id });
-                }}
-              >
-                <span className="truncate">{name}</span>
-              </Button>
-            ))}
-          </nav>
+  const chooseBoard = (id: string, focus = false) => {
+    setHand(false);
+    onSelect({ page: page?.id, artboard: id, focus });
+  };
+  const locate = () => onSelect({ ...selection, focus: true });
+  const renderLayers = (board: Artboard) => (
+    <DesignLayers
+      board={board}
+      labels={native.elements}
+      selected={board.id === selectedArtboard ? element : undefined}
+      selectedIds={selectedIds}
+      select={(id, extend) => {
+        setHand(false);
+        selectLayer(id, !!extend);
+      }}
+      changeParent={
+        canEdit && selectedIds.length < 2 ? changeParent : undefined
+      }
+      duplicate={
+        elementCount + copiedLayers.length <= 96
+          ? () => void duplicateLayer()
+          : undefined
+      }
+      move={moveLayer}
+      remove={commands.removeLayer.disabledReason ? undefined : removeLayer}
+      confirm={confirmDelete === "layer" && board.id === selectedArtboard}
+      restoreKeyboardFocus={restoreDeleteFocus}
+      setConfirm={(open) => {
+        if (open) void runDesignCommand(commands.removeLayer);
+        else setConfirmDelete(undefined);
+      }}
+    />
+  );
+  const leftPanel = (
+    <>
+      <section className="grid gap-2 border-b border-border p-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold">Pages</h2>
           {editable && (
             <DesignPageDialog
               rename={
@@ -972,177 +1190,505 @@ export function DesignCanvas({
             />
           )}
         </div>
-        <DesignCanvasToolbar
-          artboards={artboards}
-          selectedArtboard={selectedArtboard}
-          onFocusArtboard={(id) =>
-            onSelect({ page: page?.id, artboard: id, focus: true })
-          }
-          addArtboard={
-            editable
-              ? (device) => runDesignCommand(commands.addArtboard, device)
-              : undefined
-          }
-          addDisabled={!!commands.addArtboard.disabledReason}
-          duplicateArtboard={
-            editable && artboards.length ? duplicateArtboard : undefined
-          }
-          deleteArtboard={
-            editable && artboards.length
-              ? {
-                  name: selectionBoard?.name ?? "Artboard",
-                  remove: deleteArtboard,
-                  disabled: !!commands.removeArtboard.disabledReason,
-                  open: confirmDelete === "artboard",
-                  restoreKeyboardFocus: restoreDeleteFocus,
-                  setOpen: (open) => {
-                    if (open) void runDesignCommand(commands.removeArtboard);
-                    else setConfirmDelete(undefined);
-                  },
-                }
-              : undefined
-          }
-          duplicateDisabled={
-            !selectionBoard ||
-            !canEdit ||
-            boardLimit ||
-            elementCount + (selectionBoard?.elements.length ?? 0) > 96
-          }
-          artboardPreview={
-            selectionBoard && imageBase && !saving
-              ? {
-                  title: selectionBoard.name,
-                  url: new URL(designBoardPath(selectionBoard.id), imageBase)
-                    .href,
-                  sandbox: SANDBOX,
-                }
-              : undefined
-          }
-          addElement={
-            editable
-              ? (kind) => runDesignCommand(commands.addLayer, kind)
-              : undefined
-          }
-          addElementDisabled={!!commands.addLayer.disabledReason}
-          layers={
-            layersArtboard && (
-              <DesignLayers
-                board={layersArtboard}
-                labels={native.elements}
-                selected={element}
-                selectedIds={selectedIds}
-                select={(id, extend) => {
-                  setHand(false);
-                  selectLayer(id, !!extend, !extend);
-                }}
-                changeParent={
-                  canEdit && selectedIds.length < 2 ? changeParent : undefined
-                }
-                duplicate={
-                  elementCount + copiedLayers.length <= 96
-                    ? () => void duplicateLayer()
-                    : undefined
-                }
-                move={moveLayer}
-                remove={
-                  commands.removeLayer.disabledReason ? undefined : removeLayer
-                }
-                confirm={confirmDelete === "layer"}
-                restoreKeyboardFocus={restoreDeleteFocus}
-                setConfirm={(open) => {
-                  if (open) void runDesignCommand(commands.removeLayer);
-                  else setConfirmDelete(undefined);
-                }}
-              />
-            )
-          }
-          hand={hand}
-          setHand={setHand}
-          scale={viewport.scale}
-          zoom={zoom}
-          onFit={() => {
-            setCamera(undefined);
-            onSelect({ page: page?.id });
-          }}
+        <nav className="grid gap-1" aria-label="Design pages">
+          {pages.map(({ id, name }) => (
+            <Button
+              key={id}
+              size="sm"
+              className="w-full min-w-0 justify-start aria-[current=page]:bg-[var(--oa-accent-soft)] aria-[current=page]:text-[var(--oa-accent-fg)]"
+              variant={id === page?.id ? "secondary" : "ghost"}
+              aria-current={id === page?.id ? "page" : undefined}
+              onClick={() => {
+                onSelect({ page: id });
+              }}
+            >
+              <File aria-hidden="true" />
+              <span className="truncate">{name}</span>
+            </Button>
+          ))}
+        </nav>
+      </section>
+      <section
+        className="min-h-0 flex-1 space-y-2 overflow-auto p-3"
+        aria-label="Layers"
+        ref={(node) => {
+          if (node) node.scrollTop = layerScroll.current;
+        }}
+        onScroll={(event) => {
+          layerScroll.current = event.currentTarget.scrollTop;
+        }}
+      >
+        <h2 className="text-xs font-semibold">Layers</h2>
+        <input
+          aria-label="Search layers"
+          placeholder="Search layers"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="w-full rounded border border-border bg-background px-2 py-1.5 text-sm"
         />
-        <div className="mt-1 flex h-10 min-w-0 items-center gap-2 border-t border-border">
-          <p
-            className="min-w-0 flex-1 truncate text-sm"
-            aria-live="polite"
-            title={
-              selectionPath.length
-                ? selectionPath.join(" / ")
-                : selectedBoardName
-            }
-          >
-            {label ? (
-              <>
-                <span className="capitalize text-muted-foreground">
-                  {element?.kind}
-                </span>{" "}
-                · {selectionPath.join(" / ")}
-                {clippedSelection === element?.id && clippedSelection && (
-                  <span className="text-muted-foreground">
-                    {" "}
-                    · Outside Artboard
-                  </span>
-                )}
-              </>
-            ) : selectedBoardName ? (
-              <>
-                <span className="text-muted-foreground">Artboard</span> ·{" "}
-                {selectedBoardName}
-              </>
-            ) : (
-              <span className="text-muted-foreground">No selection</span>
+        {search.trim() ? (
+          <ul className="space-y-1">
+            {pages.flatMap((resultPage) =>
+              resultPage.boards.flatMap((board) =>
+                [
+                  { id: board.id, name: board.name, board: true },
+                  ...board.elements.map(({ id, kind }) => ({
+                    id,
+                    name: native.elements[id]?.value ?? kind,
+                    board: false,
+                  })),
+                ]
+                  .filter(({ name }) =>
+                    name
+                      .toLocaleLowerCase()
+                      .includes(search.trim().toLocaleLowerCase()),
+                  )
+                  .map((item) => {
+                    const target: DesignSelection = item.board
+                      ? { page: resultPage.id, artboard: item.id }
+                      : {
+                          page: resultPage.id,
+                          element: item.id,
+                          selectedIds: [item.id],
+                        };
+                    return (
+                      <li key={item.id} className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-pressed={
+                            item.board
+                              ? selection.artboard === item.id && !element
+                              : selectedIds.includes(item.id)
+                          }
+                          className="h-auto min-w-0 flex-1 flex-col items-start gap-0 py-1.5 aria-pressed:bg-[var(--oa-accent-soft)]"
+                          onClick={() => {
+                            setHand(false);
+                            onSelect(target);
+                          }}
+                        >
+                          <span className="max-w-full truncate">
+                            {item.name}
+                          </span>
+                          <span className="max-w-full truncate text-xs text-muted-foreground">
+                            {resultPage.name} / {board.name}
+                          </span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-10"
+                          aria-label={`Locate ${item.name} in ${resultPage.name} / ${board.name}`}
+                          title={`Locate ${item.name}`}
+                          onClick={() => {
+                            setHand(false);
+                            onSelect({ ...target, focus: true });
+                            if (compact) setDrawer(undefined);
+                          }}
+                        >
+                          <Crosshair />
+                        </Button>
+                      </li>
+                    );
+                  }),
+              ),
             )}
-          </p>
-          {saving && (
-            <span
-              role="status"
-              className="shrink-0 text-xs text-muted-foreground"
-            >
-              Saving Canvas…
-            </span>
-          )}
-          {element && label && comments.enabled && comments.canComment && (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="shrink-0"
-              aria-label="Comment on element"
-              onClick={() =>
-                comments.onSelect(
-                  {
-                    kind: "text",
-                    exact: label,
-                    prefix: "",
-                    suffix: "",
-                    elementId: element.id,
-                  },
-                  version,
-                )
-              }
-            >
-              <MessageSquarePlus aria-hidden="true" />
-              Comment
-            </Button>
-          )}
-          {properties && (
-            <Button
-              size="sm"
-              variant={properties.open ? "secondary" : "outline"}
-              aria-expanded={properties.open}
-              onClick={properties.onClick}
-            >
-              Properties
-            </Button>
+          </ul>
+        ) : (
+          artboards.map((board) => (
+            <div key={board.id}>
+              <div className="flex items-center">
+                <Button
+                  variant={
+                    board.id === selectedArtboard ? "secondary" : "ghost"
+                  }
+                  aria-pressed={board.id === selectedArtboard}
+                  className="min-w-0 flex-1 justify-start aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+                  size="sm"
+                  onClick={() => chooseBoard(board.id)}
+                >
+                  <Layers />
+                  <span className="truncate">{board.name}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Locate ${board.name}`}
+                  title={`Locate ${board.name}`}
+                  onClick={() => {
+                    chooseBoard(board.id, true);
+                    if (compact) setDrawer(undefined);
+                  }}
+                >
+                  <Crosshair />
+                </Button>
+              </div>
+              {renderLayers(board)}
+            </div>
+          ))
+        )}
+      </section>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        {artboards.length} artboards · {elementCount} layers
+      </p>
+    </>
+  );
+  const boardIndex = rects.findIndex(
+    (_, index) => artboards[index].id === selectedArtboard,
+  );
+  const selected = !!selectionBoard && !!(element || selection.artboard);
+  useLayoutEffect(() => {
+    if (
+      !selected &&
+      propertyFocus.current &&
+      document.activeElement === document.body
+    ) {
+      canvas.current?.focus({ preventScroll: true });
+    }
+    if (!selected) propertyFocus.current = false;
+  }, [selected]);
+  const activeTab = compact || !properties ? "inspect" : tab;
+  const rightPanel = selected && selectionBoard && (
+    <>
+      {!compact && (
+        <div className="flex min-h-12 items-center justify-between px-4">
+          <h2 className="text-sm font-semibold">Properties</h2>
+          {selection.artboard && !element && imageBase && !saving && (
+            <DesignArtboardPreview
+              title={selectionBoard.name}
+              url={new URL(designBoardPath(selectionBoard.id), imageBase).href}
+              sandbox={SANDBOX}
+            />
           )}
         </div>
+      )}
+      {!compact && properties && (
+        <div
+          role="tablist"
+          aria-label="Properties views"
+          className="mx-4 mb-3 grid grid-cols-2 rounded-md border border-border bg-muted/40 p-0.5"
+          onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+              return;
+            event.preventDefault();
+            const next =
+              event.key === "Home"
+                ? "design"
+                : event.key === "End"
+                  ? "inspect"
+                  : tab === "design"
+                    ? "inspect"
+                    : "design";
+            setTab(next);
+            event.currentTarget
+              .querySelectorAll<HTMLButtonElement>("button")
+              [next === "design" ? 0 : 1]?.focus();
+          }}
+        >
+          {(["design", "inspect"] as const).map((key) => (
+            <Button
+              key={key}
+              id={`${propertyIds}-${key}`}
+              role="tab"
+              aria-selected={activeTab === key}
+              aria-controls={`${propertyIds}-content`}
+              tabIndex={activeTab === key ? 0 : -1}
+              size="sm"
+              variant={activeTab === key ? "outline" : "ghost"}
+              className="capitalize aria-selected:bg-card aria-selected:text-[var(--oa-accent-fg)]"
+              onClick={() => setTab(key)}
+            >
+              {key}
+            </Button>
+          ))}
+        </div>
+      )}
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: both the tabpanel and region roles support accessible names. */}
+      <div
+        id={`${propertyIds}-content`}
+        role={compact || !properties ? "region" : "tabpanel"}
+        aria-label={
+          compact || !properties
+            ? "Inspection"
+            : activeTab === "design"
+              ? "Design"
+              : "Inspect"
+        }
+        className="min-h-0 flex-1 overflow-auto border-t border-border"
+      >
+        {activeTab === "design" ? (
+          <div className="px-4">
+            <div className="border-b border-border py-3">
+              <p className="text-xs uppercase text-muted-foreground">
+                {selectedIds.length > 1
+                  ? "Selection"
+                  : (element?.kind ?? "Artboard")}
+              </p>
+              <h3 className="mt-1 break-words text-sm font-semibold">
+                {selectedIds.length > 1
+                  ? `${selectedIds.length} layers`
+                  : (label ?? selectedBoardName)}
+              </h3>
+            </div>
+            {properties}
+          </div>
+        ) : (
+          <DesignInspect
+            key={element?.id ?? selectionBoard.id}
+            board={selectionBoard}
+            rect={rects[boardIndex]}
+            layer={element}
+            count={selectedIds.length}
+            native={native}
+            canvas={canvas}
+          />
+        )}
       </div>
+    </>
+  );
+  return (
+    <section
+      aria-label="Design workspace"
+      className="absolute inset-0 isolate flex bg-background"
+      style={style}
+      onKeyDown={onWorkspaceKey}
+    >
+      {!compact && (
+        <aside
+          aria-label="Pages and layers"
+          className={`flex shrink-0 flex-col border-r border-border bg-card ${leftOpen ? "w-[230px]" : "w-14"}`}
+        >
+          <div className="flex justify-end p-2">
+            <Button
+              variant="outline"
+              size="icon"
+              aria-expanded={leftOpen}
+              aria-label="Pages and layers"
+              className="size-10"
+              title="Pages and layers"
+              onClick={() => setLeft(!leftOpen)}
+            >
+              {leftOpen ? (
+                <PanelLeftClose {...designIcon} />
+              ) : (
+                <PanelLeftOpen {...designIcon} />
+              )}
+            </Button>
+          </div>
+          {leftOpen ? (
+            leftPanel
+          ) : (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="mx-auto size-10"
+              aria-label="Show layers"
+              title="Show layers"
+              onClick={() => setLeft(true)}
+            >
+              <Layers />
+            </Button>
+          )}
+        </aside>
+      )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+        <div className="absolute top-3 right-4 z-30">
+          <DesignZoom
+            scale={viewport.scale}
+            zoom={zoom}
+            fit={() => setCamera(undefined)}
+          />
+        </div>
+        <p
+          title={selectionPath.join(" / ")}
+          className="pointer-events-none absolute top-4 left-4 z-20 max-w-[60%] truncate text-xs text-muted-foreground"
+        >
+          {[page?.name, ...selectionPath].filter(Boolean).join(" / ")}
+          {clippedSelection && clippedSelection === element?.id && (
+            <>
+              {" "}
+              · <span>Outside Artboard</span>
+            </>
+          )}
+          {saving && (
+            <>
+              {" "}
+              · <span role="status">Saving Canvas…</span>
+            </>
+          )}
+        </p>
+        {selected && boardIndex >= 0 && !hand && (
+          <div
+            className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
+            style={{
+              left: `clamp(84px, ${actionAnchor?.x ?? viewport.x + (rects[boardIndex].x + rects[boardIndex].width / 2) * viewport.scale}px, calc(100% - 84px))`,
+              top: `clamp(54px, ${actionAnchor?.y ?? viewport.y + rects[boardIndex].y * viewport.scale - 80}px, calc(100% - 112px))`,
+            }}
+          >
+            {selectedIds.length > 1 && (
+              <span className="whitespace-nowrap px-1 text-xs">
+                {selectedIds.length} selected
+              </span>
+            )}
+            {selectedIds.length > 1 && editable && properties && (
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="Edit selected layers"
+                title="Edit selected layers"
+                onClick={() => {
+                  setTab("design");
+                  document.getElementById(`${propertyIds}-design`)?.focus();
+                }}
+              >
+                <SlidersHorizontal />
+              </Button>
+            )}
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Locate selection"
+              className="size-10"
+              title="Locate selection"
+              onClick={locate}
+            >
+              <Crosshair />
+            </Button>
+            {element &&
+              label &&
+              selectedIds.length === 1 &&
+              comments.enabled &&
+              comments.canComment && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Comment on element"
+                  className="size-10"
+                  title="Comment on element"
+                  onClick={() =>
+                    comments.onSelect(
+                      {
+                        kind: "text",
+                        exact: label,
+                        prefix: "",
+                        suffix: "",
+                        elementId: element.id,
+                      },
+                      version,
+                    )
+                  }
+                >
+                  <MessageSquarePlus />
+                </Button>
+              )}
+          </div>
+        )}
+        <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm">
+          {compact ? (
+            <>
+              <DesignReviewButton
+                label="Pages and layers"
+                onClick={(event) => {
+                  drawerTrigger.current = event.currentTarget;
+                  setDrawer("layers");
+                }}
+              >
+                <Layers {...designIcon} />
+              </DesignReviewButton>
+              <DesignReviewButton
+                label="Comments"
+                hint={openComments ? "Comments" : "Comments are unavailable"}
+                aria-disabled={!openComments}
+                onClick={() => {
+                  setDrawer(undefined);
+                  openComments?.();
+                }}
+              >
+                <MessageSquare {...designIcon} />
+              </DesignReviewButton>
+              <DesignReviewButton
+                label="Read-only properties"
+                hint={
+                  selected
+                    ? "Read-only properties"
+                    : "Select an item to inspect"
+                }
+                aria-disabled={!selected}
+                onClick={(event) => {
+                  if (selected) {
+                    drawerTrigger.current = event.currentTarget;
+                    setDrawer("properties");
+                  }
+                }}
+              >
+                <SlidersHorizontal {...designIcon} />
+              </DesignReviewButton>
+            </>
+          ) : (
+            <DesignCanvasToolbar
+              selectedArtboard={selectedArtboard}
+              addArtboard={
+                editable
+                  ? (device) => runDesignCommand(commands.addArtboard, device)
+                  : undefined
+              }
+              addDisabled={!!commands.addArtboard.disabledReason}
+              duplicateArtboard={
+                editable && artboards.length ? duplicateArtboard : undefined
+              }
+              deleteArtboard={
+                editable && artboards.length
+                  ? {
+                      name: selectionBoard?.name ?? "Artboard",
+                      remove: deleteArtboard,
+                      disabled: !!commands.removeArtboard.disabledReason,
+                      open: confirmDelete === "artboard",
+                      restoreKeyboardFocus: restoreDeleteFocus,
+                      setOpen: (open) => {
+                        if (open)
+                          void runDesignCommand(commands.removeArtboard);
+                        else setConfirmDelete(undefined);
+                      },
+                    }
+                  : undefined
+              }
+              duplicateDisabled={
+                !selectionBoard ||
+                !canEdit ||
+                boardLimit ||
+                elementCount + (selectionBoard?.elements.length ?? 0) > 96
+              }
+              addElement={
+                editable
+                  ? (kind) => runDesignCommand(commands.addLayer, kind)
+                  : undefined
+              }
+              addElementDisabled={!!commands.addLayer.disabledReason}
+              hand={hand}
+              setHand={setHand}
+            />
+          )}
+        </div>
+        {!selected && editable && commit.saved?.undoable && (
+          <div className="absolute bottom-16 left-4 z-20">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!!commands.undo.disabledReason}
+              title={commands.undo.disabledReason}
+              onClick={() =>
+                void runDesignCommand(commands.undo).catch(() => undefined)
+              }
+            >
+              Undo change
+            </Button>
+            {commit.intent &&
+              "version" in commit.intent.command &&
+              commit.error && <p role="alert">{commit.error}</p>}
+          </div>
+        )}
         {editable && (error || failedCanvas) && (
-          <div className="absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm">
+          <div className="absolute inset-x-2 top-14 z-30 rounded-md border border-border bg-background p-2 text-sm">
             <p role="alert" className="text-destructive">
               {error || commit.error}
             </p>
@@ -1175,10 +1721,21 @@ export function DesignCanvas({
             )}
           </div>
         )}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: the workspace handles Escape to clear selection. */}
         <section
           ref={canvas}
           aria-label="Canvas"
+          tabIndex={-1}
           className={`absolute inset-0 touch-none overflow-clip ${hand ? "cursor-grab" : ""}`}
+          onClick={(event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.hasAttribute("data-canvas-pan-surface") &&
+              !hand
+            ) {
+              onSelect({ page: page?.id });
+            }
+          }}
           onClickCapture={(event) => {
             if (event.detail && suppressClick.current) event.stopPropagation();
           }}
@@ -1308,7 +1865,7 @@ export function DesignCanvas({
                               element,
                               replaceImage: crypto.randomUUID(),
                             });
-                            if (!properties.open) properties.onClick();
+                            setTab("design");
                           }
                         : undefined
                     }
@@ -1332,7 +1889,7 @@ export function DesignCanvas({
                       aria-label={`Resize ${artboard.name}`}
                       title={`${size.width} × ${size.height}`}
                       disabled={!canEdit}
-                      className="absolute right-0 bottom-0 touch-none cursor-nwse-resize"
+                      className="absolute right-0 bottom-0 size-11 touch-none cursor-nwse-resize"
                       style={{
                         transform: `scale(${1 / viewport.scale})${artboard.background === undefined ? "" : " translate(50%,50%)"}`,
                         transformOrigin: "bottom right",
@@ -1353,6 +1910,57 @@ export function DesignCanvas({
           </div>
         </section>
       </div>
+      {!compact && selectionBoard && (search.trim() || !leftOpen) && (
+        <div hidden>{renderLayers(selectionBoard)}</div>
+      )}
+      {!compact && selected && (
+        <aside
+          aria-label="Properties"
+          onFocusCapture={() => {
+            propertyFocus.current = true;
+          }}
+          onBlurCapture={(event) => {
+            if (
+              event.relatedTarget &&
+              !event.currentTarget.contains(event.relatedTarget)
+            )
+              propertyFocus.current = false;
+          }}
+          className="flex w-[304px] shrink-0 flex-col border-l border-border bg-card"
+        >
+          {rightPanel}
+        </aside>
+      )}
+      {compact && (
+        <Dialog
+          open={
+            !!drawer && !commentsOpen && (drawer !== "properties" || selected)
+          }
+          onOpenChange={(open) => {
+            if (!open) setDrawer(undefined);
+          }}
+        >
+          <DialogContent
+            className="inset-x-0 top-auto bottom-0 flex max-h-[75dvh] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-t-2xl rounded-b-none p-0 pb-[env(safe-area-inset-bottom)] sm:max-w-none"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              drawerTrigger.current?.focus();
+            }}
+          >
+            <DialogTitle className="px-4 pt-4">
+              {drawer === "layers"
+                ? "Pages and layers"
+                : "Read-only properties"}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {drawer === "layers"
+                ? "Browse pages and locate artboards or layers."
+                : "Inspect the selected artboard or layer."}
+            </DialogDescription>
+            {drawer === "layers" ? leftPanel : rightPanel}
+          </DialogContent>
+        </Dialog>
+      )}
     </section>
   );
 }

@@ -27,6 +27,23 @@ export function designKeyboardCommand(event: KeyboardEvent<HTMLElement>) {
     return;
   if (event.key === "Escape") return "cancel";
   if (event.repeat || event.altKey) return;
+  if (
+    event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    event.code === "Digit1"
+  )
+    return "zoomFit";
+  if ((event.ctrlKey || event.metaKey) && event.key === "+") return "zoomIn";
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey) {
+    if (event.key === "=") return "zoomIn";
+    if (event.key === "-") return "zoomOut";
+    if (event.key === "0") return "zoomActual";
+  }
+  if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    if (event.key.toLowerCase() === "v") return "selectTool";
+    if (event.key.toLowerCase() === "h") return "panTool";
+  }
   if (event.key === "Delete" && !event.ctrlKey && !event.metaKey)
     return "remove";
   if (

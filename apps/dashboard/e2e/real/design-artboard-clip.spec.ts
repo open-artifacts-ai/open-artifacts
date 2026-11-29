@@ -138,17 +138,13 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await heading.focus();
     await page.keyboard.press("Tab");
     await expect(footer).not.toBeFocused();
-    await page.getByRole("button", { name: "Layers" }).click();
     await page
       .getByRole("region", { name: "Overflow example layers" })
       .getByRole("button", { name: /^Clipped footer/ })
       .click();
     await expect(footer).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByText("Outside Artboard")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Properties", exact: true }).click();
     await expect(page.getByLabel("Element text")).toHaveValue("Clipped footer");
-    await page.getByRole("button", { name: "Properties", exact: true }).click();
     for (const [elementId, label] of [
       [first, "Visible heading"],
       [last, "Clipped footer"],
@@ -189,8 +185,11 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       .poll(async () => (await box()).y)
       .toBeLessThan(beforeWheel.y - 30);
     expect(await offsets()).toEqual({ left: 0, top: 0 });
-    const fit = page.getByRole("button", { name: "Fit all Artboards" });
-    await fit.click();
+    const fitCanvas = async () => {
+      await page.getByRole("button", { name: /^Canvas zoom/ }).click();
+      await page.getByRole("button", { name: "Fit all Artboards" }).click();
+    };
+    await fitCanvas();
     const beforeZoom = await box();
     await heading.hover();
     await page.keyboard.down("Control");
@@ -199,7 +198,7 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await expect
       .poll(async () => (await box()).width)
       .toBeGreaterThan(beforeZoom.width);
-    await fit.click();
+    await fitCanvas();
     await page.getByRole("button", { name: "Pan Canvas" }).click();
     const beforeHand = await box();
     await page.mouse.move(beforeHand.x + 35, beforeHand.y + 45);
@@ -211,7 +210,7 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       .toBeGreaterThan(beforeHand.x + 30);
     await page.getByRole("button", { name: "Select", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await fit.click();
+    await fitCanvas();
     await capture("phone-clipped.png");
     const touch = await page.context().newCDPSession(page);
     const beforeTouch = await box();
@@ -233,7 +232,7 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       .poll(async () => (await box()).x)
       .toBeGreaterThan(beforeTouch.x + 25);
     expect(await offsets()).toEqual({ left: 0, top: 0 });
-    await fit.click();
+    await fitCanvas();
     const visible = await heading.boundingBox();
     if (!visible) throw new Error("Missing visible layer");
     const tap = {
@@ -249,6 +248,11 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       touchPoints: [],
     });
     await expect(heading).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("button", { name: "Resize Overflow example" }),
+    ).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await fitCanvas();
     await board.getByRole("button", { name: /^Overflow example/ }).click();
     const resize = page.getByRole("button", {
       name: "Resize Overflow example",
@@ -256,14 +260,16 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await resize.focus();
     await page.keyboard.press("Shift+ArrowDown");
     await expect(board).toHaveAttribute("data-artboard-size", "390,288");
+    await expect
+      .poll(async () => (await inspect()).version)
+      .toBe(applied.version + 1);
     const resized = await inspect();
-    await page.getByRole("button", { name: "Properties", exact: true }).click();
     await page
       .getByRole("button", { name: `Undo v${resized.version}` })
       .press("Enter");
-    await page.getByRole("button", { name: "Close panel" }).click();
     await expect(board).toHaveAttribute("data-artboard-size", "390,256");
-    await fit.click();
+    await fitCanvas();
+    await page.getByRole("button", { name: /^Canvas zoom/ }).click();
     await page.getByRole("button", { name: "Zoom out" }).click();
     await board.getByRole("button", { name: /^Overflow example/ }).click();
     const handle = await resize.boundingBox();
@@ -275,7 +281,7 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await page.mouse.move(handleX, handleY + 190, { steps: 7 });
     await page.mouse.up();
     await expect(board).not.toHaveAttribute("data-artboard-size", "390,256");
-    await fit.click();
+    await fitCanvas();
     const fullyVisible = () =>
       footer.evaluate((el) => {
         const frame = el.closest("[data-artboard-content]");
@@ -287,7 +293,7 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       });
     await expect.poll(fullyVisible).toBe(true);
     await expect(footer).not.toHaveAttribute("tabindex", "-1");
-    await capture("phone-resized.png");
+    await capture("desktop-resized.png");
     const saved = await inspect();
     const height = saved.native?.layout.value[0].boards[0].size?.height;
     expect(height).toBeGreaterThan(450);

@@ -7,6 +7,7 @@ import {
   designPath,
 } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
+import { Plus } from "lucide-react";
 import {
   type Dispatch,
   type SetStateAction,
@@ -142,7 +143,13 @@ export function DesignProperties({
   );
   const selectedElement = activeSelection.element;
   const base = editable ? (state.base ?? snapshot) : snapshot;
-  if (query.isPending) return <Skeleton className="h-28 w-full" />;
+  if (query.isPending)
+    return (
+      <div aria-busy="true">
+        <span className="sr-only">Loading properties…</span>
+        <Skeleton className="h-28 w-full" />
+      </div>
+    );
   if (!base || !snapshot)
     return (
       <p role="alert">
@@ -572,7 +579,7 @@ export function DesignProperties({
                     setNewStyleName("");
                   }}
                 >
-                  Add style
+                  <Plus aria-hidden="true" strokeWidth={1.75} /> Add style
                 </Button>
               </div>
             )}
@@ -863,15 +870,26 @@ export function DesignProperties({
           })}
         </fieldset>
       ))}
-      <p className="border-t border-border pt-3 text-sm text-muted-foreground">
+      <p
+        role="status"
+        className="empty:hidden border-t border-border pt-3 text-sm text-muted-foreground"
+      >
         {fixedVersion
-          ? `Fixed version v${base.version} · read only`
+          ? snapshot.native
+            ? "Fixed version · read only"
+            : `Fixed version v${base.version} · read only`
           : editable
-            ? `Editing from v${base.version}${dirty ? ` · ${draftFields.length} unsaved ${draftFields.length === 1 ? "field" : "fields"}` : ""}`
-            : `Viewing v${base.version} · read only`}
+            ? `${state.busy ? "Saving properties…" : dirty ? `${draftFields.length} unsaved ${draftFields.length === 1 ? "field" : "fields"}` : ""}`
+            : `Read only`}
       </p>
       {editable && (
-        <div className="flex flex-col gap-2">
+        <div
+          className={
+            snapshot.native
+              ? "sticky bottom-0 z-10 -mx-4 flex flex-col gap-2 border-t border-border bg-card px-4 py-2"
+              : "flex flex-col gap-2"
+          }
+        >
           {(state.error ||
             (commit.intent?.source === "properties" &&
               !state.imageError &&
@@ -909,7 +927,7 @@ export function DesignProperties({
                   setState({ draft: {} });
                 }}
               >
-                Discard draft
+                Cancel
               </Button>
             )}
           </div>
@@ -918,9 +936,11 @@ export function DesignProperties({
               className="flex flex-wrap items-center gap-2 text-sm"
               role="status"
             >
-              <AppLink href={new URL(commit.saved.url).pathname}>
-                Saved v{commit.saved.version}
-              </AppLink>
+              {!snapshot.native && (
+                <AppLink href={new URL(commit.saved.url).pathname}>
+                  Saved v{commit.saved.version}
+                </AppLink>
+              )}
               {commit.saved.undoable && (
                 <Button
                   type="button"

@@ -5,11 +5,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
 } from "@oa/ui/shadcn";
-import { Layers } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { type Artboard, orderLayers } from "./designGeometry";
 
@@ -42,8 +38,8 @@ export function DesignLayers({
   restoreKeyboardFocus: () => boolean;
   setConfirm: (open: boolean) => void;
 }) {
+  const removeTrigger = useRef<HTMLButtonElement>(null);
   const confirmationTitle = useRef<HTMLHeadingElement>(null);
-  const [layersOpen, setLayersOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const drawList = (parentId?: string): ReactNode => {
     const children = board.elements.filter(
@@ -61,7 +57,7 @@ export function DesignLayers({
               size="sm"
               variant={selectedIds.includes(layer.id) ? "secondary" : "ghost"}
               aria-pressed={selectedIds.includes(layer.id)}
-              className="w-full min-w-0 justify-between"
+              className="w-full min-w-0 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
               onClick={(event) => select(layer.id, event.shiftKey)}
             >
               <span className="truncate">
@@ -89,107 +85,78 @@ export function DesignLayers({
   const order = siblings.findIndex((layer) => layer.id === selected?.id);
   return (
     <>
-      <Popover open={layersOpen} onOpenChange={setLayersOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            aria-label="Layers"
-            title="Layers"
-            className="max-sm:w-9 max-sm:p-0"
-          >
-            <Layers />
-            <span className="hidden sm:inline">Layers</span>
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          onCloseAutoFocus={(event) => {
-            if (confirm) event.preventDefault();
-          }}
-          align="start"
-          className="w-72 max-w-[calc(100vw-2rem)] p-2"
-        >
-          <section
-            className="max-h-64 overflow-auto"
-            aria-label={`${board.name} layers`}
-          >
-            {drawList() ?? (
-              <p className="p-2 text-sm text-muted-foreground">
-                No layers on this Artboard.
-              </p>
-            )}
-          </section>
-          {selected && changeParent && (
-            <div className="mt-2 grid gap-2 border-t border-border pt-2">
-              <label className="grid gap-1 text-sm">
-                Parent layer
-                <select
-                  name="parent-layer"
-                  aria-label="Parent layer"
-                  className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
-                  value={selected.parentId ?? ""}
-                  onChange={(event) =>
-                    changeParent(event.currentTarget.value || undefined)
-                  }
-                >
-                  <option value="">Artboard</option>
-                  {board.elements
-                    .filter(
-                      ({ id, kind }) =>
-                        kind === "container" && !excludedParents.has(id),
-                    )
-                    .map(({ id }) => (
-                      <option key={id} value={id}>
-                        {labels[id]?.value ?? "Container"}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <div className="flex flex-wrap gap-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!duplicate}
-                  onClick={duplicate}
-                >
-                  Duplicate layer
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={order < 1}
-                  onClick={() => move?.(-1)}
-                >
-                  Move up
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={order >= siblings.length - 1}
-                  onClick={() => move?.(1)}
-                >
-                  Move down
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!remove}
-                  onClick={() => {
-                    setLayersOpen(false);
-                    setConfirm(true);
-                  }}
-                >
-                  Remove
-                </Button>
-              </div>
-            </div>
-          )}
-        </PopoverContent>
-      </Popover>
+      <section className="pl-3" aria-label={`${board.name} layers`}>
+        {drawList()}
+      </section>
+      {selected && changeParent && (
+        <div className="mt-2 grid gap-2 border-t border-border pt-2">
+          <label className="grid gap-1 text-sm">
+            Parent layer
+            <select
+              name="parent-layer"
+              aria-label="Parent layer"
+              className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
+              value={selected.parentId ?? ""}
+              onChange={(event) =>
+                changeParent(event.currentTarget.value || undefined)
+              }
+            >
+              <option value="">Artboard</option>
+              {board.elements
+                .filter(
+                  ({ id, kind }) =>
+                    kind === "container" && !excludedParents.has(id),
+                )
+                .map(({ id }) => (
+                  <option key={id} value={id}>
+                    {labels[id]?.value ?? "Container"}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!duplicate}
+              onClick={duplicate}
+            >
+              Duplicate layer
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={order < 1}
+              onClick={() => move?.(-1)}
+            >
+              Move up
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={order >= siblings.length - 1}
+              onClick={() => move?.(1)}
+            >
+              Move down
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              ref={removeTrigger}
+              disabled={!remove}
+              onClick={() => {
+                setConfirm(true);
+              }}
+            >
+              Remove
+            </Button>
+          </div>
+        </div>
+      )}
       {selected && (
         <Dialog
           open={confirm}
@@ -201,7 +168,8 @@ export function DesignLayers({
         >
           <DialogContent
             onCloseAutoFocus={(event) => {
-              if (restoreKeyboardFocus()) event.preventDefault();
+              event.preventDefault();
+              if (!restoreKeyboardFocus()) removeTrigger.current?.focus();
             }}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || removing) return;

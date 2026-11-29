@@ -55,7 +55,9 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void navigate({
         to: `/a/${id}`,
-        search: { panel: "open", tab: "properties" },
+        ...(template === "sample" && {
+          search: { panel: "open", tab: "properties" },
+        }),
       } as never);
       lastRequest.current = undefined;
       setOpen(false);

@@ -219,7 +219,11 @@ test("Artboard surfaces persist through Properties, HTTP MCP, and version previe
     if (copyPath)
       console.log(`Northstar local copy: ${APP}${viewerPath(id, dark)}`);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Fit all Artboards" }).click();
+    const fitCanvas = async () => {
+      await page.getByRole("button", { name: /^Canvas zoom/ }).click();
+      await page.getByRole("button", { name: "Fit all Artboards" }).click();
+    };
+    await fitCanvas();
     await expect(frame).toHaveCSS("background-color", "rgb(16, 24, 39)");
     await expect(frame).toHaveCSS("width", "390px");
     await expect(frame).toHaveCSS("padding", "0px");
@@ -231,12 +235,16 @@ test("Artboard surfaces persist through Properties, HTTP MCP, and version previe
       await expect(
         frame.getByRole("button", { name: "Clipped footer" }),
       ).toHaveAttribute("tabindex", "-1");
+    await expect(
+      board.getByRole("button", { name: `Resize ${mobile.name}` }),
+    ).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await fitCanvas();
     await board.locator("[data-artboard-select]").click();
     await expect(frame).toHaveCSS("outline-style", "solid");
     await expect(
       board.getByRole("button", { name: `Resize ${mobile.name}` }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Properties", exact: true }).click();
     const background = page.getByLabel("Background (transparent or hex)", {
       exact: true,
     });

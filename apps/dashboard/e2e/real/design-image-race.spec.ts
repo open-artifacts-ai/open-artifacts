@@ -33,13 +33,15 @@ for (const scenario of [
     await page.getByRole("button", { name: "Create Design" }).click();
     await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
     const id = new URL(page.url()).pathname.split("/")[2];
-    await page.getByRole("button", { name: "Insert", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Artboard and container", exact: true })
+      .click();
     await page
       .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
       .click();
     const canvas = page.getByRole("region", { name: "Canvas", exact: true });
     const insert = page.getByRole("button", {
-      name: "Insert",
+      name: "Shapes and controls",
       exact: true,
     });
     const save = page.getByRole("button", {
@@ -56,7 +58,7 @@ for (const scenario of [
       exact: true,
     });
     await expect(image).toBeVisible();
-    await insert.click();
+    await page.getByRole("button", { name: "Text", exact: true }).click();
     await page.getByRole("menuitem", { name: "Text", exact: true }).click();
     await expect(insert).toBeEnabled();
     const textId = await canvas

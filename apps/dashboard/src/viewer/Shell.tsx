@@ -64,7 +64,12 @@ import {
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
-import { DesignCanvas, useDesignSnapshot } from "./DesignCanvas";
+import {
+  DesignCanvas,
+  useDesignCameras,
+  useDesignSnapshot,
+} from "./DesignCanvas";
+import { useDesignViewport } from "./DesignWorkspaceControls";
 import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { isDocArtifact, mockDocReadOnly } from "./doc/docMock";
@@ -218,12 +223,14 @@ function Viewer({
   onUndelete,
   shown = true,
   designState,
+  designCameras,
   designCommitState,
   designSelection,
 }: {
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  designCameras: ReturnType<typeof useDesignCameras>;
   designCommitState: ReturnType<typeof useDesignCommitState>;
   designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
   designSelection: [DesignSelection, Dispatch<SetStateAction<DesignSelection>>];
@@ -287,7 +294,6 @@ function Viewer({
     tab?: string;
     thread?: unknown;
   };
-  const panelOpen = search.panel === "open";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
@@ -322,6 +328,8 @@ function Viewer({
     !explicitVersion,
   );
   const native = snapshot.data?.native;
+  const panelOpen =
+    search.panel === "open" && !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
     const page = native?.layout.value.find(({ boards }) =>
@@ -391,7 +399,7 @@ function Viewer({
   const tab: PanelTab = !authed
     ? "comments"
     : (requestedTab === "comments" && !commentsTab) ||
-        (requestedTab === "properties" && !design)
+        (requestedTab === "properties" && (!design || native))
       ? "versions"
       : requestedTab;
   const propertiesToggle =
@@ -550,9 +558,16 @@ function Viewer({
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
   const can = useCan(artifact);
+  const compactDesign = useDesignViewport();
   const designMode = explicitVersion
     ? "pinned"
-    : shown && authed && can.edit && !gone && !chromeless && !readOnly
+    : shown &&
+        authed &&
+        can.edit &&
+        !gone &&
+        !chromeless &&
+        !readOnly &&
+        !(design && compactDesign)
       ? "current"
       : "read-only";
   const designCommit = useDesignCommit(
@@ -1154,7 +1169,32 @@ function Viewer({
                 }
                 selection={liveDesignSelection(selection, native?.elements)}
                 onSelect={setSelection}
-                properties={chromeless ? undefined : propertiesToggle}
+                cameras={designCameras}
+                shown={shown}
+                compact={compactDesign}
+                commentsOpen={listShown}
+                openComments={
+                  commentsOn ? () => openSurface.current() : undefined
+                }
+                properties={
+                  !chromeless && authed ? (
+                    <DesignProperties
+                      id={artifact.id}
+                      version={version}
+                      editable={designMode === "current"}
+                      fixedVersion={explicitVersion}
+                      state={designState[0]}
+                      setState={designState[1]}
+                      replaceImage={selection.replaceImage}
+                      selectedArtboard={selection.artboard}
+                      commit={designCommit}
+                      selection={liveDesignSelection(
+                        selection,
+                        native?.elements,
+                      )}
+                    />
+                  ) : undefined
+                }
                 comments={cmt}
                 version={snapshot.data.version}
               />
@@ -1239,7 +1279,7 @@ function Viewer({
                 ) : undefined
               }
               properties={
-                design && authed ? (
+                design && !native && authed ? (
                   <DesignProperties
                     id={artifact.id}
                     version={version}
@@ -1247,10 +1287,8 @@ function Viewer({
                     fixedVersion={explicitVersion}
                     state={designState[0]}
                     setState={designState[1]}
-                    replaceImage={selection.replaceImage}
-                    selectedArtboard={selection.artboard}
                     commit={designCommit}
-                    selection={liveDesignSelection(selection, native?.elements)}
+                    selection={selection}
                   />
                 ) : undefined
               }
@@ -1320,6 +1358,7 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  const designCameras = useDesignCameras(id);
   const designState = useState<DesignEditorState>({ draft: {} });
   const designCommitState = useDesignCommitState();
   const designSelection = useState<DesignSelection>({});
@@ -1459,6 +1498,7 @@ function ArtifactShell({
               chromeless={chromeless}
               colState={colState}
               designState={designState}
+              designCameras={designCameras}
               designCommitState={designCommitState}
               designSelection={designSelection}
               authed={authed}
