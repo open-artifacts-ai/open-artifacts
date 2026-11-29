@@ -65,6 +65,10 @@ import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -1070,6 +1074,9 @@ export async function resolveCopiedDescriptions(
   }
 }
 
+/** #3292 S4: direct share count via covering PK lookup on shares(artifact_id, email). */
+export const shareCountSql = sql<number>`(select count(*) from shares sc where sc.artifact_id = "artifacts"."id")`;
+
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
@@ -1092,8 +1099,9 @@ export async function getSummary(
   const out = toSummary(env, r.artifact, owner, r.level);
   out.lastAgent = shownLastAgent(pub, caller);
   await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
-  if (!decorates(env, caller))
-    return decorate(
+  let decorated: ArtifactSummary;
+  if (!decorates(env, caller)) {
+    decorated = decorate(
       env,
       caller,
       out,
@@ -1103,13 +1111,31 @@ export async function getSummary(
       r.shareRole,
       r.spaceRank,
     );
-  // One PK read for the space (lists and search read it from their join).
-  const [sp] = await getDb(env)
-    .select(spaceCols(caller, sql`${spaces.id}`))
-    .from(spaces)
-    .where(eq(spaces.id, r.artifact.spaceId ?? ""))
-    .limit(1);
-  return withSpace(caller, out, r.level, r.artifact.spaceId, sp, r.shareRole);
+  } else {
+    // One PK read for the space (lists and search read it from their join).
+    const [sp] = await getDb(env)
+      .select(spaceCols(caller, sql`${spaces.id}`))
+      .from(spaces)
+      .where(eq(spaces.id, r.artifact.spaceId ?? ""))
+      .limit(1);
+    decorated = withSpace(
+      caller,
+      out,
+      r.level,
+      r.artifact.spaceId,
+      sp,
+      r.shareRole,
+    );
+  }
+  if (decorated.can?.share) {
+    const row = await env.DB.prepare(
+      "select count(*) as n from shares where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    decorated.shareCount = row?.n ?? 0;
+  }
+  return decorated;
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
@@ -1354,11 +1380,28 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
   ];
+  const me = caller.kind === "user" ? caller.user.id : "";
   // #1100: a doc is stored as markdown with doc = 1.
   if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
   else if (q.format)
     conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
+  // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
+  else if (q.audience === "public")
+    conds.push(eq(artifacts.visibility, "public"));
+  else if (q.audience === "only_me")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      eq(artifacts.ownerId, me),
+      sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
+      sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
+    );
+  else if (q.audience === "shared")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}))`,
+    );
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -1381,7 +1424,6 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   // #1623: open asks addressed to the caller, from the asks index. The row's
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
-  const me = caller.kind === "user" ? caller.user.id : "";
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
@@ -1408,6 +1450,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       shareRole: shareRoleSql(),
       lastPub: lastPublisherSql,
       asksForYou: sql<number>`(select count(*) from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
+      shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
     })
@@ -1431,6 +1474,7 @@ export async function list(
   env: Env,
   caller: Caller,
   q: ListQuery,
+  opts?: { maxBytes?: number },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1477,6 +1521,7 @@ export async function list(
       r.space,
       r.shareRole,
     );
+    if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
     items.push(decorated);
   }
@@ -1497,6 +1542,26 @@ export async function list(
           count: m.count,
           oldestSince: new Date(m.oldestSince).toISOString(),
         };
+    }
+  }
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 160, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
+      const lastKept = copiedPairs[kept.length - 1]?.row;
+      return {
+        items: kept,
+        nextCursor: trimmed
+          ? lastKept
+            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            : null
+          : rows.length > q.limit && last
+            ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
+            : null,
+      };
     }
   }
   return {

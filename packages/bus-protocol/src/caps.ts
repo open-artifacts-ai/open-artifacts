@@ -187,11 +187,51 @@ export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";
 export type BusCap = (typeof BUS_CAPS)[keyof typeof BUS_CAPS];
 
 /**
- * Most tokens one hello may list. BUS_CAPS outgrew 16 (#2759), so this is 32.
- * A daemon's own hello list stays at 16 or fewer, since an older hub refuses a
- * longer one.
+ * #3242: cap ceiling of pre-#2759 hubs and daemons. A daemon's initial hello
+ * stays at or below this unless the hub advertised a higher ceiling.
  */
-export const MAX_CAPS = 32;
+export const LEGACY_MAX_CAPS = 16;
+
+/**
+ * #3242: cap ceiling of #2759..0.289.0 hubs and daemons (before explicit
+ * cap-limit negotiation via BUS_MAX_CAPS_HEADER).
+ */
+export const PRIOR_MAX_CAPS = 32;
+
+/**
+ * Most tokens one hello or hello_ok may list. Raised from 32 to 128 (#3242);
+ * peers negotiate their actual cap ceiling via BUS_MAX_CAPS_HEADER on the
+ * upgrade (and hello_ok.max_caps as fallback) so older 16-cap and 32-cap peers
+ * are never sent more caps than they decode.
+ */
+export const MAX_CAPS = 128;
+
+/**
+ * #3242: WebSocket upgrade header carrying each peer's cap ceiling (base-10
+ * integer in 16..1024). Daemon -> hub declares the max hello_ok.caps it decodes;
+ * hub -> daemon (101 response) declares the max hello.caps it accepts (0-RTT).
+ */
+export const BUS_MAX_CAPS_HEADER = "x-oa-bus-max-caps";
+
+/** Upper bound accepted by parseMaxCapsHeader / hello_ok.max_caps for forward compatibility. */
+export const MAX_NEGOTIATED_CAPS = 1024;
+
+/** Parses a `x-oa-bus-max-caps` header into a valid cap ceiling, or undefined when absent/invalid. */
+export function parseMaxCapsHeader(
+  raw: string | readonly string[] | null | undefined,
+): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d{1,4}$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  if (
+    !Number.isSafeInteger(n) ||
+    n < LEGACY_MAX_CAPS ||
+    n > MAX_NEGOTIATED_CAPS
+  )
+    return undefined;
+  return n;
+}
 
 /** One capability token: lowercase, starts with a letter, at most 32 chars. */
 export const CapTokenSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);

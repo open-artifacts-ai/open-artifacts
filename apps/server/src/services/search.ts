@@ -21,11 +21,16 @@ import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
+import {
   agentViaSql,
   decorate,
   lastPublisherSql,
   redact,
   resolveCopiedDescriptions,
+  shareCountSql,
   shownLastAgent,
   spaceCols,
   toSummary,
@@ -538,6 +543,7 @@ export function searchQuery(
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
       shareRole: shareRoleSql(),
+      shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
       sb: snip(3),
@@ -587,6 +593,7 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
+  opts?: { maxBytes?: number },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -606,11 +613,12 @@ export async function search(
   const page = rows.slice(0, limit);
   const next = offset + limit;
   const items: SearchHit[] = [];
+  const itemOffsets: number[] = [];
   const copiedPairs: {
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
-  for (const r of page) {
+  for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
     const out = toSummary(
@@ -628,14 +636,45 @@ export async function search(
       level,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller);
+    const decorated = decorate(
+      env,
+      caller,
+      out,
+      level,
+      r.a.spaceId,
+      r.space,
+      r.shareRole,
+    );
+    if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {
-      ...decorate(env, caller, out, level, r.a.spaceId, r.space, r.shareRole),
+      ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
     };
     copiedPairs.push({ row: r.a, out: hit });
     items.push(hit);
+    itemOffsets.push(offset + idx + 1);
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 96, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
+      const nextOff = itemOffsets[kept.length - 1] ?? offset + kept.length;
+      return {
+        items: kept,
+        nextCursor: trimmed
+          ? nextOff <= MAX_OFFSET
+            ? encodeOffset(nextOff)
+            : null
+          : rows.length > limit && next <= MAX_OFFSET
+            ? encodeOffset(next)
+            : null,
+      };
+    }
+  }
   return {
     // Built in SearchHitSchema's key order (summary fields, then snippet);
     // validated by the tests, not per hit in production.

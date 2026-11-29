@@ -22,6 +22,8 @@ import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 
 /** The most the helper waits for its log line. */
 const LOG_WAIT_MS = 300;
+/** #3289: synchronous attempts to read the Claude ancestor's start time before IPC. */
+const PROC_START_ATTEMPTS = 3;
 
 /** What the helper reads from the process table and the daemon; tests bring their own. */
 export type ProofDeps = {
@@ -41,6 +43,8 @@ export type ProofDeps = {
   random: () => Buffer;
   /** The helper's own parent: the shell, or Claude itself. */
   ppid: number;
+  /** Live parent PID reader for ancestor re-verification (default: `() => process.ppid`). */
+  currentPpid?: () => number;
 };
 
 /** Claude's process: its name is `claude` (the native build's file is named by version). */
@@ -130,6 +134,7 @@ export async function mcpProof(
       }),
     random: () => randomBytes(32),
     ppid: process.ppid,
+    currentPpid: () => process.ppid,
   },
 ): Promise<number> {
   const headers: Record<string, string> = {};
@@ -168,70 +173,143 @@ export async function mcpProof(
         return null;
       }
     };
-    // #3289: capture original process start time BEFORE the asynchronous link
-    // call, so a PID reused while waiting on the daemon can never supply a
-    // replacement process's start time to the retry spool.
-    const origProcStart = installed ? readStart() : null;
-    let transientReason:
-      | "daemon_unreachable"
-      | "process_not_matched"
-      | undefined;
-    try {
-      const reply = await (instance === undefined
-        ? deps.link(claude, hash)
-        : deps.link(claude, hash, instance));
-      const bound = typeof reply === "boolean" ? reply : reply.bound;
-      const reason = typeof reply === "boolean" ? undefined : reply.reason;
-      if (bound) {
-        headers[LINK_PROOF_HEADER] = proof;
-      } else if (reason === "not_added" || reason === "revoked") {
-        // #3290: permanent refusal for this instance — emit the non-secret
-        // LINK_WHY_HEADER (never a proof and never spooled) so writes on that
-        // instance report the failed link while non-bus users stay silent.
-        headers[LINK_WHY_HEADER] = reason;
-        why = reason;
-      } else if (reason === "wrong_instance") {
-        why = "wrong_instance";
-      } else {
-        why = "process_not_matched";
-        transientReason = "process_not_matched";
+    type AncestorCheck = "same" | "lost" | "inconclusive";
+    const checkClaudeAncestor = (): AncestorCheck => {
+      let pid: number;
+      try {
+        pid = deps.currentPpid ? deps.currentPpid() : deps.ppid;
+      } catch {
+        return "inconclusive";
       }
-    } catch (e) {
-      why = "daemon_unreachable";
-      transientReason = "daemon_unreachable";
-      // The class only (never a message or a path): why the daemon was not reached.
-      const code = (e as { code?: unknown })?.code;
-      const msg = e instanceof Error ? e.message : "";
-      detail =
-        code === "ENOENT" || code === "ECONNREFUSED"
-          ? code
-          : /did not answer|time/i.test(msg)
-            ? "timeout"
-            : "other";
-    }
-    // #3289: Claude Code caches headersHelper output for the entire MCP
-    // connection and never re-runs it without a manual /mcp Reconnect. When an
-    // installed bus hits a transient failure AND we captured the original
-    // Claude process's start time before the async link call (and it has not
-    // already moved to a replacement process), spool ONLY the SHA-256 hash for
-    // the daemon to retry automatically and still print the proof header so
-    // the session links with zero user action.
-    if (transientReason !== undefined && installed && origProcStart) {
-      const afterStart = readStart();
-      if (afterStart === null || afterStart === origProcStart) {
+      for (let i = 0; i < 12 && pid > 1; i += 1) {
+        let p: { ppid: number; name: string } | null;
         try {
-          writePendingProof(claudePendingDir(ctx.home), {
-            v: 1,
-            pid: claude,
-            hash,
-            at: ctx.now(),
-            procStart: origProcStart,
-            ...(instance !== undefined ? { instance } : {}),
-            reason: transientReason,
-          });
+          p = deps.proc(pid);
+        } catch {
+          return "inconclusive";
+        }
+        if (!p) return "inconclusive";
+        if (isClaude(p.name)) return pid === claude ? "same" : "lost";
+        pid = p.ppid;
+      }
+      return "lost";
+    };
+    const verifyClaudeAncestor = (): AncestorCheck => {
+      for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
+        const check = checkClaudeAncestor();
+        if (check !== "inconclusive") return check;
+      }
+      return "inconclusive";
+    };
+    // #3289: capture original process start time BEFORE the asynchronous link
+    // call, retrying a transient null read only while `claude` is still our
+    // live Claude ancestor (an exited ancestor cannot re-enter our parent
+    // chain, so confirming parentage after readStart prevents capturing a
+    // reused PID's start time). Distinguish lost/unverifiable ancestry from an
+    // unreadable start time, retrying inconclusive process-table reads within
+    // PROC_START_ATTEMPTS while still requiring successful revalidation before
+    // binding or spooling.
+    type StartCapture =
+      | { kind: "ok"; procStart: string }
+      | { kind: "missing" }
+      | {
+          kind: "lost_ancestor";
+          why: "no_claude_ancestor" | "process_table_error";
+        };
+    const failAncestor = (check: "lost" | "inconclusive"): StartCapture => ({
+      kind: "lost_ancestor",
+      why: check === "lost" ? "no_claude_ancestor" : "process_table_error",
+    });
+    const captureOrigProcStart = (): StartCapture => {
+      for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
+        if (attempt > 0) {
+          const pre = verifyClaudeAncestor();
+          if (pre !== "same") return failAncestor(pre);
+        }
+        const start = readStart();
+        if (start !== null) {
+          const post = verifyClaudeAncestor();
+          return post === "same"
+            ? { kind: "ok", procStart: start }
+            : failAncestor(post);
+        }
+      }
+      const finalCheck = verifyClaudeAncestor();
+      return finalCheck === "same"
+        ? { kind: "missing" }
+        : failAncestor(finalCheck);
+    };
+    const capture: StartCapture = installed
+      ? captureOrigProcStart()
+      : { kind: "missing" };
+    if (capture.kind === "lost_ancestor") {
+      why = capture.why;
+    } else {
+      const origProcStart = capture.kind === "ok" ? capture.procStart : null;
+      let transientReason:
+        | "daemon_unreachable"
+        | "process_not_matched"
+        | undefined;
+      try {
+        const reply = await (instance === undefined
+          ? deps.link(claude, hash)
+          : deps.link(claude, hash, instance));
+        const bound = typeof reply === "boolean" ? reply : reply.bound;
+        const reason = typeof reply === "boolean" ? undefined : reply.reason;
+        if (bound) {
           headers[LINK_PROOF_HEADER] = proof;
-          retrying = true;
-        } catch {}
+        } else if (reason === "not_added" || reason === "revoked") {
+          // #3290: permanent refusal for this instance — emit the non-secret
+          // LINK_WHY_HEADER (never a proof and never spooled) so writes on that
+          // instance report the failed link while non-bus users stay silent.
+          headers[LINK_WHY_HEADER] = reason;
+          why = reason;
+        } else if (reason === "wrong_instance") {
+          why = "wrong_instance";
+        } else {
+          why = "process_not_matched";
+          transientReason = "process_not_matched";
+        }
+      } catch (e) {
+        why = "daemon_unreachable";
+        transientReason = "daemon_unreachable";
+        // The class only (never a message or a path): why the daemon was not reached.
+        const code = (e as { code?: unknown })?.code;
+        const msg = e instanceof Error ? e.message : "";
+        detail =
+          code === "ENOENT" || code === "ECONNREFUSED"
+            ? code
+            : /did not answer|time/i.test(msg)
+              ? "timeout"
+              : "other";
+      }
+      // #3289: Claude Code caches headersHelper output for the entire MCP
+      // connection and never re-runs it without a manual /mcp Reconnect. When an
+      // installed bus hits a transient failure AND we captured the original
+      // Claude process's start time before the async link call (and it has not
+      // already moved to a replacement process), spool ONLY the SHA-256 hash for
+      // the daemon to retry automatically and still print the proof header so
+      // the session links with zero user action.
+      if (transientReason !== undefined && installed && origProcStart) {
+        const afterStart = readStart();
+        if (
+          afterStart === origProcStart ||
+          (afterStart === null && verifyClaudeAncestor() === "same")
+        ) {
+          try {
+            writePendingProof(claudePendingDir(ctx.home), {
+              v: 1,
+              pid: claude,
+              hash,
+              at: ctx.now(),
+              procStart: origProcStart,
+              ...(instance !== undefined ? { instance } : {}),
+              reason: transientReason,
+            });
+            headers[LINK_PROOF_HEADER] = proof;
+            retrying = true;
+          } catch {}
+        }
       }
     }
   }

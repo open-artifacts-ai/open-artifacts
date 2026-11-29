@@ -200,14 +200,22 @@ export const fixtures: {
       currentVersion: 2,
       thumbnailUrl: `/api/v1/artifacts/${ID.landing}/thumbnail?v=2`,
       thumbnailVersion: 2,
+      shareCount: 1,
     }),
-    art(ID.notes, "Meeting notes", "markdown", { visibility: "team" }),
-    art(ID.script, "Parser script", "code", { currentVersion: 25 }),
-    art(ID.report, "Q4 report", "pdf", { visibility: "public" }),
+    art(ID.notes, "Meeting notes", "markdown", {
+      visibility: "team",
+      shareCount: 0,
+    }),
+    art(ID.script, "Parser script", "code", {
+      currentVersion: 25,
+      shareCount: 0,
+    }),
+    art(ID.report, "Q4 report", "pdf", { visibility: "public", shareCount: 0 }),
     art(ID.poll, "Team poll", "html", {
       visibility: "public",
       capabilities: caps(true),
       allowAnonymousWrites: true,
+      shareCount: 0,
     }),
     art(ID.draft, "Shared draft", "markdown", {
       owner: bob,

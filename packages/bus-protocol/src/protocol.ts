@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CapsSchema } from "./caps.ts";
+import { CapsSchema, LEGACY_MAX_CAPS, MAX_NEGOTIATED_CAPS } from "./caps.ts";
 import { IdSchema, newId } from "./ids.ts";
 import { AgentKindSchema, KindTokenSchema } from "./kinds.ts";
 import { LIMITS, utf8Exceeds } from "./limits.ts";
@@ -618,6 +618,18 @@ const HelloOk = z.strictObject({
    * listed caps, so a client that never sends caps never sees it.
    */
   caps: CapsSchema.optional(),
+  /**
+   * #3242: maximum `hello.caps` tokens this hub accepts. Sent only to a socket
+   * that advertised `BUS_MAX_CAPS_HEADER` on the upgrade (strict older clients
+   * refuse unknown keys), allowing 1-RTT cap upgrade if a proxy stripped the
+   * 101 response header.
+   */
+  max_caps: z
+    .number()
+    .int()
+    .min(LEGACY_MAX_CAPS)
+    .max(MAX_NEGOTIATED_CAPS)
+    .optional(),
   /**
    * The version the instance names (BUS_CAPS.runVersion). `null`: it names
    * none (cleared, #2719); absent: the hub does not know yet, a push follows.

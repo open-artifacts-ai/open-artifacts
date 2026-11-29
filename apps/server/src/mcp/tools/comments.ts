@@ -23,6 +23,12 @@ import {
 import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  clipJsonUtf8,
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 // #682 part 2: the comments service over /mcp. The same service functions
@@ -59,6 +65,106 @@ function threadForTool(thread: CommentThread) {
 
 function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
   return { ...list, threads: list.threads.map(threadForTool) };
+}
+
+type ToolThread = ReturnType<typeof threadForTool>;
+type ToolComment = ReturnType<typeof commentForTool>;
+
+/** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
+function summarizeOversizedThread(thread: ToolThread) {
+  const first = thread.comments[0];
+  const last =
+    thread.comments.length > 1
+      ? thread.comments[thread.comments.length - 1]
+      : undefined;
+  const previewAuthor = (a: ToolComment["author"]) => ({
+    kind: a.kind,
+    ...(a.id !== undefined ? { id: a.id } : {}),
+    name: clipJsonUtf8(a.name, 80),
+    ...(a.for !== undefined ? { for: clipJsonUtf8(a.for, 80) } : {}),
+    ...(a.me ? { me: true } : {}),
+  });
+  const preview = (c: ToolComment) => ({
+    id: c.id,
+    author: previewAuthor(c.author),
+    createdAt: c.createdAt,
+    body: clipJsonUtf8(c.body, 300),
+    ...(c.typed ? { typed: true } : {}),
+    ...(c.ask
+      ? {
+          ask: {
+            question: clipJsonUtf8(c.ask.question, 200),
+            closed: c.ask.closed,
+            ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.withdrawn
+              ? { withdrawn: { at: c.ask.withdrawn.at } }
+              : {}),
+            ...(c.ask.answer
+              ? {
+                  answer: {
+                    ...(c.ask.answer.optionId !== undefined
+                      ? { optionId: c.ask.answer.optionId }
+                      : {}),
+                    ...(c.ask.answer.ownWords !== undefined
+                      ? {
+                          ownWords: {
+                            text: clipJsonUtf8(c.ask.answer.ownWords.text, 200),
+                          },
+                        }
+                      : {}),
+                    by: previewAuthor(c.ask.answer.by),
+                    at: c.ask.answer.at,
+                    typed: c.ask.answer.typed,
+                    ...(c.ask.answer.was ? { was: c.ask.answer.was } : {}),
+                    ...(c.ask.answer.verified
+                      ? { verified: c.ask.answer.verified }
+                      : {}),
+                    yes: c.ask.answer.yes,
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  });
+  const anchor =
+    utf8Bytes(JSON.stringify(thread.anchor)) <= 512
+      ? thread.anchor
+      : { kind: thread.anchor.kind };
+  return {
+    id: thread.id,
+    status: thread.status,
+    anchor,
+    createdAt: thread.createdAt,
+    commentCount: thread.comments.length,
+    truncated: true as const,
+    comments: [
+      ...(first ? [preview(first)] : []),
+      ...(last ? [preview(last)] : []),
+    ],
+  };
+}
+
+/** #3473 P3: trim default thread lists (including a lone oversized thread) to <= 10 KiB unless `verbose` is set. */
+function budgetThreads<T extends { threads: ToolThread[]; truncated: boolean }>(
+  list: T,
+  verbose: boolean | undefined,
+) {
+  if (verbose || list.threads.length === 0) return list;
+  const wrapperBytes = utf8Bytes(
+    JSON.stringify({ ...list, threads: [], truncated: true }),
+  );
+  const {
+    items: threads,
+    trimmed,
+    oversized,
+  } = fitItemsToBudget(
+    list.threads,
+    wrapperBytes,
+    MCP_DEFAULT_JSON_BUDGET_BYTES,
+    summarizeOversizedThread,
+  );
+  return trimmed || oversized ? { ...list, threads, truncated: true } : list;
 }
 
 /**
@@ -209,11 +315,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       const out = await listComments(env, i.id, i.status ?? "all", viewer, {
         withCursor: true,
       });
+      const capped = budgetThreads(threadsForTool(out), i.verbose);
       return ok(
-        `${plural(out.threads.length, "thread")} on ${i.id} (${out.open} open)${
-          out.truncated ? ", more exist than are shown" : ""
+        `${plural(capped.threads.length, "thread")} on ${i.id} (${capped.open} open)${
+          capped.truncated ? ", more exist than are shown" : ""
         }.`,
-        threadsForTool(out),
+        capped,
       );
     }),
   );

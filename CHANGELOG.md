@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.293.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.292.0...v0.293.0) (2026-11-29)
+
+
+### Features
+
+* **agents:** note permission-wait harness coverage on Agents page (Refs [#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363)) ([#3507](https://github.com/open-artifacts-ai/open-artifacts/issues/3507)) ([d8511f0](https://github.com/open-artifacts-ai/open-artifacts/commit/d8511f0d57fa54fbc888a28ab82ba79a83a95ad1))
+* **mcp:** keep default list/read payloads under 10 KiB and pin instructions &lt;= 2,000 chars ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3502](https://github.com/open-artifacts-ai/open-artifacts/issues/3502)) ([23a7c13](https://github.com/open-artifacts-ai/open-artifacts/commit/23a7c137054f22aeccf9c7dfc6383b114930ffb0))
+
+
+### Bug Fixes
+
+* **bus:** negotiate hello cap limits across hub and daemon ([#3499](https://github.com/open-artifacts-ai/open-artifacts/issues/3499)) ([30bd6ae](https://github.com/open-artifacts-ai/open-artifacts/commit/30bd6ae494110d39d8397019862c6c1166e76fb8))
+* **bus:** preserve role holder row and mail across same-machine /clear ([#3424](https://github.com/open-artifacts-ai/open-artifacts/issues/3424)) ([#3491](https://github.com/open-artifacts-ai/open-artifacts/issues/3491)) ([17f4738](https://github.com/open-artifacts-ai/open-artifacts/commit/17f473822887fd3202a8adb3cdd41051b13d18e7))
+* **bus:** retry transient procStart miss before IPC in mcpProof ([#3508](https://github.com/open-artifacts-ai/open-artifacts/issues/3508)) ([0d6b7bc](https://github.com/open-artifacts-ai/open-artifacts/commit/0d6b7bc4d6dad341137ea5c0d7c34b40e5a0dfc7))
+
+## [0.292.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.291.0...v0.292.0) (2026-11-29)
+
+
+### Features
+
+* **library:** add Who can see filters and column labels ([#3292](https://github.com/open-artifacts-ai/open-artifacts/issues/3292)) ([#3483](https://github.com/open-artifacts-ai/open-artifacts/issues/3483)) ([103e0b2](https://github.com/open-artifacts-ai/open-artifacts/commit/103e0b240e3e6055bf32489f6249694182ccaf23))
+* **oauth:** enable Client ID Metadata Documents (CIMD) (Refs [#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3500](https://github.com/open-artifacts-ai/open-artifacts/issues/3500)) ([27b2f5d](https://github.com/open-artifacts-ai/open-artifacts/commit/27b2f5d3224debb4a806e5f62c29e269e9add38b))
+* **roles:** add away-holder browser push and transfer counts to handover card ([#3497](https://github.com/open-artifacts-ai/open-artifacts/issues/3497)) ([5306181](https://github.com/open-artifacts-ai/open-artifacts/commit/5306181f404962d034b4f632101aeb21bbc91e0b))
+
+## [0.291.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.290.0...v0.291.0) (2026-11-29)
+
+
+### Features
+
+* **mentions:** add held pre-send hint, mention-owner-instead, rate/agent lines, and share tick copy ([#3487](https://github.com/open-artifacts-ai/open-artifacts/issues/3487)) ([201d2c8](https://github.com/open-artifacts-ai/open-artifacts/commit/201d2c8f7c513aa83bfa78270aba103db18660fd))
+
+
+### Bug Fixes
+
+* **bus:** log skill refresh errors and fix added-instance refresh ([#3248](https://github.com/open-artifacts-ai/open-artifacts/issues/3248)) ([#3496](https://github.com/open-artifacts-ai/open-artifacts/issues/3496)) ([abd9626](https://github.com/open-artifacts-ai/open-artifacts/commit/abd96263cc6d98436c614d1cbfcf52fc50bf1fce))
+* **bus:** preserve global agy plugin owned by another bus home on uninstall ([#3489](https://github.com/open-artifacts-ai/open-artifacts/issues/3489)) ([c905cb2](https://github.com/open-artifacts-ai/open-artifacts/commit/c905cb2213d354a3c908200b8ba857db6a71d6a3))
+* **bus:** remove share notices ([#3293](https://github.com/open-artifacts-ai/open-artifacts/issues/3293)) ([#3485](https://github.com/open-artifacts-ai/open-artifacts/issues/3485)) ([6c98b00](https://github.com/open-artifacts-ai/open-artifacts/commit/6c98b002f506ca45bec3359f313b374e70471f6f))
+* **bus:** retry transient Claude Code link proofs and surface unlinked status ([#3490](https://github.com/open-artifacts-ai/open-artifacts/issues/3490)) ([432dfca](https://github.com/open-artifacts-ai/open-artifacts/commit/432dfca59fda8b24f5ffd7060c515e53c513e2ec))
+
 ## [0.290.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.2...v0.290.0) (2026-11-29)
 
 

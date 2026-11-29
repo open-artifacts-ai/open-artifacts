@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  type RoleTransferCounts,
+  RoleTransferCountsSchema,
+} from "./bus-notices.js";
 import { CommentAuthorSchema } from "./comments.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
@@ -48,9 +52,18 @@ export const RoleCardSchema = z.object({
   holder: z
     .object({ state: z.enum(["live", "away"]), since: Iso.nullable() })
     .nullable(),
+  /** #3314: what moves with the role on handover (open asks, mentions, followed pages). */
+  transfer: RoleTransferCountsSchema.optional(),
   expiresAt: Iso,
 });
 export type RoleCard = z.infer<typeof RoleCardSchema>;
+
+/** #3314: plain-English summary of what moves to the successor on handover. */
+export function roleTransferText(t: RoleTransferCounts): string {
+  const plural = (n: number, one: string, many: string) =>
+    `${n} ${n === 1 ? one : many}`;
+  return `Moves with the role: ${plural(t.asks, "open ask", "open asks")} \u00b7 ${plural(t.mentions, "mention", "mentions")} \u00b7 ${plural(t.pages, "followed page", "followed pages")}`;
+}
 
 const roleMinutes = (since: string, now: number) => {
   const t = Date.parse(since);

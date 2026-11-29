@@ -768,6 +768,25 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     const scope = q.get("scope") ?? "all";
     const owner = q.get("owner");
     const via = q.get("agentVia");
+    const audience = q.get("audience");
+    const isSharedSpace = a.space?.kind === "shared";
+    const hasShares =
+      (shares[a.id]?.length ?? 0) > 0 ||
+      (a.visibility === "private" &&
+        !isSharedSpace &&
+        a.owner.id !== me.user.id);
+    const matchesAudience =
+      !audience ||
+      (audience === "public" && a.visibility === "public") ||
+      (audience === "team" && a.visibility === "team") ||
+      (audience === "only_me" &&
+        a.visibility === "private" &&
+        !isSharedSpace &&
+        a.owner.id === me.user.id &&
+        !hasShares) ||
+      (audience === "shared" &&
+        a.visibility === "private" &&
+        (isSharedSpace || hasShares));
     return (
       Boolean(a.archived) === (q.get("archived") === "true") &&
       (q.get("includeDeleted") === "true" || a.deletedAt === null) &&
@@ -777,6 +796,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (scope === "team" && a.visibility === "team")) &&
       (!q.get("format") || a.format === q.get("format")) &&
       (!q.get("visibility") || a.visibility === q.get("visibility")) &&
+      matchesAudience &&
       (!owner ||
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
@@ -787,6 +807,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         a.title.toLowerCase().includes(needle) ||
         (a.description ?? "").toLowerCase().includes(needle))
     );
+  };
+  /** #3292 S4: expose shareCount only when the caller can share this page. */
+  const withShareCount = (
+    a: ArtifactSummary,
+    req: Request,
+  ): ArtifactSummary => {
+    const out = redactArt(a, req);
+    const canShare = !isAnon(req) && (out.can ? out.can.share : full(out));
+    if (!canShare) {
+      if (out.shareCount === undefined) return out;
+      const { shareCount: _, ...rest } = out;
+      return rest;
+    }
+    return { ...out, shareCount: shares[a.id]?.length ?? 0 };
   };
   const mark = (text: string, needle: string) => {
     const i = text.toLowerCase().indexOf(needle.toLowerCase());
@@ -1171,9 +1205,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           )
           .map((a) => {
             const asksForYou = commentMock.asksForYou(a.id);
-            return asksForYou > 0
-              ? { ...redactArt(a, request), asksForYou }
-              : redactArt(a, request);
+            const item = withShareCount(a, request);
+            return asksForYou > 0 ? { ...item, asksForYou } : item;
           }),
         q,
       );
@@ -1255,7 +1288,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       A,
-      withArt((a, { request }) => HttpResponse.json(redactArt(a, request))),
+      withArt((a, { request }) =>
+        HttpResponse.json(withShareCount(a, request)),
+      ),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1744,7 +1779,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         )
         .map((a) => ({
-          ...redactArt(a, request),
+          ...withShareCount(a, request),
           snippet:
             mark(a.description ?? "", needle) ??
             mark(a.title, needle) ??

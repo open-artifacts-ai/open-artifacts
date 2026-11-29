@@ -902,6 +902,11 @@ describe("Agents › Agents (the roster)", () => {
     expect(
       screen.getByText("Live agents receive at once.", { exact: false }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '"Waiting for your OK" shows for Claude Code only. Antigravity and Codex can\'t report it yet.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it("each agent shows its app with a named mark, for every kind (agy S6)", async () => {
@@ -1960,5 +1965,147 @@ describe("#1453 polish", () => {
     });
     expect(badge).toHaveTextContent("oa-manager");
     expect(badge.className).not.toContain("oa-success-soft");
+  });
+
+  it("Roles: handover card renders open asks, mentions, and followed pages transfer counts (#3314)", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          roles: [
+            {
+              id: "r1",
+              namespace: "ns/a",
+              name: "platform",
+              agentId: "ag_old",
+              holderName: "platform",
+              vacant: false,
+              setAt: new Date().toISOString(),
+            },
+          ],
+          proposals: [
+            {
+              id: "prop_counts",
+              action: "repoint",
+              namespace: "ns/a",
+              name: "platform",
+              roleId: "r1",
+              agentId: "ag_new",
+              agentName: "platform-2",
+              priorAgentId: "ag_old",
+              priorHolderName: "platform",
+              targetMachine: "workstation",
+              priorMachine: "laptop",
+              awaySince: new Date(Date.now() - 600_000).toISOString(),
+              transfer: { asks: 2, mentions: 1, pages: 3 },
+              status: "pending",
+              reason: null,
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              decidedAt: null,
+            },
+          ],
+        }),
+      ),
+    );
+    mount("/agents/roles");
+    expect(
+      await screen.findByText(
+        "Moves with the role: 2 open asks · 1 mention · 3 followed pages",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("Roles: ?proposal=<id> scrolls the named handover card into view and highlights it (#3314)", async () => {
+    withBus();
+    const scrolled: string[] = [];
+    const origScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (
+      this: HTMLElement,
+      ..._args: unknown[]
+    ) {
+      if (this.dataset.roleCard) scrolled.push(this.dataset.roleCard);
+    };
+    try {
+      const now = Date.now();
+      server.use(
+        http.get(`*${R.busRoles}`, () =>
+          HttpResponse.json({
+            live: true,
+            roles: [
+              {
+                id: "r1",
+                namespace: "ns/a",
+                name: "platform",
+                agentId: "ag_old1",
+                holderName: "platform",
+                vacant: false,
+                setAt: new Date(now - 3600_000).toISOString(),
+              },
+              {
+                id: "r2",
+                namespace: "ns/a",
+                name: "docs",
+                agentId: "ag_old2",
+                holderName: "docs",
+                vacant: false,
+                setAt: new Date(now - 3600_000).toISOString(),
+              },
+            ],
+            proposals: [
+              {
+                id: "prop_1",
+                action: "repoint",
+                namespace: "ns/a",
+                name: "platform",
+                roleId: "r1",
+                agentId: "ag_new1",
+                agentName: "platform-2",
+                priorAgentId: "ag_old1",
+                priorHolderName: "platform",
+                awaySince: new Date(now - 600_000).toISOString(),
+                transfer: { asks: 1, mentions: 0, pages: 0 },
+                status: "pending",
+                reason: null,
+                createdAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 86_400_000).toISOString(),
+                decidedAt: null,
+              },
+              {
+                id: "prop_2",
+                action: "repoint",
+                namespace: "ns/a",
+                name: "docs",
+                roleId: "r2",
+                agentId: "ag_new2",
+                agentName: "docs-2",
+                priorAgentId: "ag_old2",
+                priorHolderName: "docs",
+                awaySince: new Date(now - 600_000).toISOString(),
+                transfer: { asks: 0, mentions: 2, pages: 1 },
+                status: "pending",
+                reason: null,
+                createdAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 86_400_000).toISOString(),
+                decidedAt: null,
+              },
+            ],
+          }),
+        ),
+      );
+      mount("/agents/roles?proposal=prop_2");
+      await screen.findByText(
+        "Moves with the role: 0 open asks · 2 mentions · 1 followed page",
+      );
+      await waitFor(() => expect(scrolled).toEqual(["prop_2"]));
+      const targets = [...document.querySelectorAll("[data-role-card-target]")];
+      expect(targets).toHaveLength(1);
+      expect(
+        targets[0]?.querySelector('[data-role-card="prop_2"]'),
+      ).not.toBeNull();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScroll;
+    }
   });
 });
