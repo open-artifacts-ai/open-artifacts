@@ -1348,12 +1348,15 @@ function maskShell(text: string): string {
         if (delim) heredocs.push({ delim, stripTabs, quoted, execShell });
         continue;
       }
-      if (ch === "#" && (i === 0 || /[\s;&|(){}`]/.test(text[i - 1] ?? ""))) {
-        while (i < text.length && text[i] !== "\n") {
-          out.push(" ");
-          i++;
+      if (ch === "#") {
+        const prevOut = out[out.length - 1]?.slice(-1) ?? "";
+        if (prevOut === "" || /[\s;&|(){}`]/.test(prevOut)) {
+          while (i < text.length && text[i] !== "\n") {
+            out.push(" ");
+            i++;
+          }
+          continue;
         }
-        continue;
       }
       if (ch === "'") {
         const prefix = logicalLinePrefix(text, i);
