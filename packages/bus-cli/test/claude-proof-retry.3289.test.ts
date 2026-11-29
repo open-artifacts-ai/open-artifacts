@@ -143,6 +143,69 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     }
   });
 
+  it("captures original procStart BEFORE async link and refuses replacement identity if PID is reused mid-flight", async () => {
+    // Case A: PID reused while link() is in flight ("t0" -> "t-reused"):
+    // must NOT spool the replacement start time or emit the proof header.
+    let currentStart: string | null = "t0";
+    const ctxA = installedCtx();
+    const codeA = await mcpProof(
+      {},
+      ctxA,
+      proofDeps({
+        procStart: () => currentStart,
+        link: async () => {
+          currentStart = "t-reused";
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeA).toBe(0);
+    expect(JSON.parse(ctxA.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxA.home))).toHaveLength(0);
+
+    // Case B: procStart was unreadable before link(), then a replacement PID
+    // appears with "t-reused" while link() is in flight: must NOT spool.
+    currentStart = null;
+    const ctxB = installedCtx();
+    const codeB = await mcpProof(
+      {},
+      ctxB,
+      proofDeps({
+        procStart: () => currentStart,
+        link: async () => {
+          currentStart = "t-reused";
+          return { bound: false, reason: "no_process_start" };
+        },
+      }),
+    );
+    expect(codeB).toBe(0);
+    expect(JSON.parse(ctxB.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxB.home))).toHaveLength(0);
+
+    // Case C: original procStart "t0" captured before link(), then ps becomes
+    // transiently unreadable (null) during link(): spools ONLY original "t0".
+    currentStart = "t0";
+    const ctxC = installedCtx();
+    const codeC = await mcpProof(
+      {},
+      ctxC,
+      proofDeps({
+        procStart: () => currentStart,
+        link: async () => {
+          currentStart = null;
+          return { bound: false, reason: "no_process_start" };
+        },
+      }),
+    );
+    expect(codeC).toBe(0);
+    expect(JSON.parse(ctxC.raw())).toEqual({
+      "X-OA-Agent-Proof-Token": PROOF,
+    });
+    const pendingC = readPendingProofs(claudePendingDir(ctxC.home));
+    expect(pendingC).toHaveLength(1);
+    expect(pendingC[0]?.entry.procStart).toBe("t0");
+  });
+
   it("does NOT spool or emit proof header on permanent wrong_instance refusal", async () => {
     const ctx = installedCtx();
     const code = await mcpProof(

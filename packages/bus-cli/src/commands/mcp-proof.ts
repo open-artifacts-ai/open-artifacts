@@ -158,6 +158,20 @@ export async function mcpProof(
   if (claude !== undefined) {
     const proof = deps.random().toString("base64url");
     const hash = createHash("sha256").update(proof).digest("hex");
+    const installed = deps.canSpool
+      ? deps.canSpool()
+      : existsSync(join(ctx.home, "machine.json"));
+    const readStart = (): string | null => {
+      try {
+        return (deps.procStart ?? claudeProcStartOf)(claude) || null;
+      } catch {
+        return null;
+      }
+    };
+    // #3289: capture original process start time BEFORE the asynchronous link
+    // call, so a PID reused while waiting on the daemon can never supply a
+    // replacement process's start time to the retry spool.
+    const origProcStart = installed ? readStart() : null;
     let transientReason:
       | "daemon_unreachable"
       | "process_not_matched"
@@ -191,33 +205,28 @@ export async function mcpProof(
     }
     // #3289: Claude Code caches headersHelper output for the entire MCP
     // connection and never re-runs it without a manual /mcp Reconnect. When an
-    // installed bus hits a transient failure AND we have the original Claude
-    // process's start time (evidence of process identity against PID reuse),
-    // spool ONLY the SHA-256 hash for the daemon to retry automatically and
-    // still print the proof header so the session links with zero user action.
-    const installed = deps.canSpool
-      ? deps.canSpool()
-      : existsSync(join(ctx.home, "machine.json"));
-    if (transientReason !== undefined && installed) {
-      try {
-        let procStart: string | null = null;
+    // installed bus hits a transient failure AND we captured the original
+    // Claude process's start time before the async link call (and it has not
+    // already moved to a replacement process), spool ONLY the SHA-256 hash for
+    // the daemon to retry automatically and still print the proof header so
+    // the session links with zero user action.
+    if (transientReason !== undefined && installed && origProcStart) {
+      const afterStart = readStart();
+      if (afterStart === null || afterStart === origProcStart) {
         try {
-          procStart = (deps.procStart ?? claudeProcStartOf)(claude);
-        } catch {}
-        if (procStart) {
           writePendingProof(claudePendingDir(ctx.home), {
             v: 1,
             pid: claude,
             hash,
             at: ctx.now(),
-            procStart,
+            procStart: origProcStart,
             ...(instance !== undefined ? { instance } : {}),
             reason: transientReason,
           });
           headers[LINK_PROOF_HEADER] = proof;
           retrying = true;
-        }
-      } catch {}
+        } catch {}
+      }
     }
   }
   // Claude's connect comes first: the headers go out before the log is touched.

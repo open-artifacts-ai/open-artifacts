@@ -2477,6 +2477,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const liveRefs = new Set(live.map((s) => s.ref));
     const livePid = (ref: string, pid: number) =>
       live.some((s) => s.ref === ref && s.pid === pid);
+    let pendingJoined = false;
     for (const s of live) {
       const prev = agents.byRef(s.ref);
       if (prev && prev.kind !== "claude-code") continue;
@@ -2499,6 +2500,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // so a later /clear in this process is recognised (#1295).
       if (prev && prev.procStart === undefined && prev.pid === s.pid) {
         prev.procStart = s.procStart;
+        if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
         // #2861: saved hashes waiting for this pid + start time.
         if (seedLinks(prev)) {
           persistLinks();
@@ -2523,6 +2525,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (!livePid(s.ref, prev.pid)) {
           prev.pid = s.pid;
           prev.procStart = s.procStart;
+          if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
           if (seedLinks(prev)) {
             persistLinks();
             sendLink(prev);
@@ -2597,6 +2600,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       });
       // Found by the sync, not by a hello: its join is logged here, once per record.
       ev("agent_join", { ...agentFields(rec), state: "synced" });
+      if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
       announceUp(rec);
       seedLinks(rec);
       // Its return sockets from before a restart answer again (open-bus #426).
@@ -2604,22 +2608,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       tellOwed(s.ref);
     }
     claimProofs();
-    // #3289: if an in-flight spooled retry was waiting for a live record, drain
-    // on join — zero disk reads when no spooled retries are active.
-    if (
-      !drainingPending &&
-      pendingSpoolPids.size > 0 &&
-      agents
-        .all()
-        .some(
-          (a) =>
-            a.kind === "claude-code" &&
-            a.live &&
-            a.pid !== undefined &&
-            pendingSpoolPids.has(a.pid),
-        )
-    )
-      drainPendingProofs();
+    // #3289: drain only on actual join/adopt/procStart-learned edge events —
+    // never on repeated sync ticks while an already-live PID awaits backoff.
+    if (!drainingPending && pendingJoined) drainPendingProofs();
     sweepGuests();
     let closed = false;
     for (const a of agents.all()) {

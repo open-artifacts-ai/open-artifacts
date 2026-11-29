@@ -170,7 +170,16 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     expect(s.h.of("link_bind")).toHaveLength(0);
     expect(readPendingProofs(s.pendingDir)).toHaveLength(1);
     expect(s.clock.active()).toHaveLength(1);
-    expect(s.clock.active()[0]?.ms).toBe(1_000);
+    const heldTimer = s.clock.active()[0];
+    expect(heldTimer?.ms).toBe(1_000);
+
+    // Repeated sync ticks while this already-live PID is still pending must
+    // NOT drain the spool or cancel/rearm the held backoff timer!
+    const whilePending = s.drains();
+    for (let i = 0; i < 5; i++) s.h.daemon.syncNow();
+    expect(s.drains()).toBe(whilePending);
+    expect(s.clock.active()).toHaveLength(1);
+    expect(s.clock.active()[0]).toBe(heldTimer);
 
     // First bounded backoff retry while ps is STILL failing -> backs off to 2000ms.
     expect(s.clock.fireNext()).toBe(1_000);
