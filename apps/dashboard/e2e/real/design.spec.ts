@@ -3040,6 +3040,7 @@ test("keyboard users create, resize, and preview a Design at phone width", async
   });
   try {
     const touchPage = await touchContext.newPage();
+    await touchPage.clock.install();
     await touchPage.goto(page.url());
     const close = touchPage.getByRole("button", {
       name: "Close panel",
@@ -3061,7 +3062,21 @@ test("keyboard users create, resize, and preview a Design at phone width", async
     });
     await expect(touchBoard).toBeVisible();
     await expect(insert).toBeEnabled();
+    const updatedNote = touchPage.locator(".oa-lchip-done");
+    await expect(updatedNote).toBeVisible();
     await insert.tap();
+    const headingBeforeExpiry = await touchPage
+      .getByRole("menuitem", { name: "Heading", exact: true })
+      .boundingBox();
+    // The real live-version note normally expires after three seconds. Its
+    // removal must not reflow the title bar under an open touch menu.
+    await touchPage.clock.fastForward(5_000);
+    await expect(updatedNote).toBeVisible();
+    expect(
+      await touchPage
+        .getByRole("menuitem", { name: "Heading", exact: true })
+        .boundingBox(),
+    ).toEqual(headingBeforeExpiry);
     const hitTargets = await touchPage.getByRole("menu").evaluate((menu) => {
       // Hold the opening frame, as a fast touch can arrive before it finishes.
       const animations = menu.getAnimations();

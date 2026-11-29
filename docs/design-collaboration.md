@@ -73,7 +73,7 @@ In the same batch, include `element.<id>` with `revision: null` and the text val
 
 In the viewer, select a canvas element and choose **Edit element** or **Comment on element**. Clicking a comment's quote reselects its element, including after it moves to a different artboard. In MCP, call `design_inspect` with `includeComments: true` and omit `version` to read the latest snapshot and open threads. Match the thread's `anchor.elementId` to `native.elements`, then use that field's revision and the inspected version for the next edit. The quote records the original text. A missing label marks a removed target.
 
-Open views following Current update in place, keeping text and comment drafts on their original base. A pinned view or comparison keeps its version numbers. If an artboard exists on only one side of a comparison, the other side shows that it is absent.
+Open views following Current update in place, keeping text and comment drafts on their original base. The Updated notice stays visible while a menu, dialog or comment editor is open. A pinned view or comparison keeps its version numbers. If an artboard exists on only one side of a comparison, the other side shows that it is absent.
 
 Browser sessions and agent credentials use the same Artifact ACL and version service. The generated HTML, typed source, shared mark and renderer identifier live in the same immutable version manifest. Full-version Restore reuses the target's rendered files and resets the baseline for in-flight property edits. On a native canvas it keeps the restored elements and records any IDs introduced later as removed, so old comments cannot attach to unrelated elements. The property Undo action checks only the affected fields.
 
