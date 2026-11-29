@@ -892,6 +892,21 @@ describe("no-test-sleeps", () => {
       ["Promise.withResolvers timer"],
     );
 
+    const promiseAnyWithRejectedParticipant = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      '  await Promise.any([promise, Promise.reject(new Error("ignored"))]);',
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(
+      scanText(promiseAnyWithRejectedParticipant).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
     const pendingRaceAndReturnThenAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',

@@ -1861,6 +1861,36 @@ function resolveArrayElementsBefore(
   return undefined;
 }
 
+/** True if `expr` is a known immediately-rejected promise (`Promise.reject(...)` or an unmutated const initialized with one). */
+function isRejectedPromiseExpr(
+  expr: ts.Expression,
+  seen = new Set<ts.Node>(),
+): boolean {
+  const u = unwrapExpr(expr);
+  if (
+    ts.isCallExpression(u) &&
+    ts.isPropertyAccessExpression(u.expression) &&
+    u.expression.name.text === "reject" &&
+    isPromiseCtor(u.expression.expression)
+  ) {
+    return true;
+  }
+  if (ts.isIdentifier(u)) {
+    const b = resolveBinding(u);
+    if (
+      b &&
+      !seen.has(b) &&
+      b.parent &&
+      ts.isVariableDeclaration(b.parent) &&
+      b.parent.initializer
+    ) {
+      seen.add(b);
+      return isRejectedPromiseExpr(b.parent.initializer, seen);
+    }
+  }
+  return false;
+}
+
 /** Finds the end position of the earliest `await` of this deferred's promise directly in `scope`. */
 function firstPromiseAwaitEnd(
   scope: ts.Node,
@@ -1917,8 +1947,12 @@ function firstPromiseAwaitEnd(
         u.arguments[0]
       ) {
         const elems = resolveArrayElementsBefore(u.arguments[0], atPos, scope);
-        if (elems && elems.length > 0) {
-          return elems.every((el) => awaitsPromiseDirectly(el, atPos));
+        const contenders =
+          method === "any" && elems
+            ? elems.filter((el) => !isRejectedPromiseExpr(el))
+            : elems;
+        if (contenders && contenders.length > 0) {
+          return contenders.every((el) => awaitsPromiseDirectly(el, atPos));
         }
       }
     }
@@ -2006,7 +2040,11 @@ function finallyClearCutoff(
             node.getStart(),
             scope,
           );
-          if (elems?.some((el) => !isDeferredRef(el))) {
+          const contenders =
+            u.expression.name.text === "any" && elems
+              ? elems.filter((el) => !isRejectedPromiseExpr(el))
+              : elems;
+          if (contenders?.some((el) => !isDeferredRef(el))) {
             return undefined;
           }
         }
