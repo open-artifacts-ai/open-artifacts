@@ -698,7 +698,12 @@ it("restores an old board whose ID is retained as a later component tombstone", 
   await removeMobile(after);
   const retired = await f.inspect();
   const reuse = f.promote(retired);
-  reuse.componentOp.nodeIdsByLayerId[f.copy] = f.mobile;
+  reuse.componentOp.definitionId = uuid();
+  reuse.componentOp.nodeIdsByLayerId = {
+    [f.root]: uuid(),
+    [f.copy]: f.mobile,
+    [f.cta]: uuid(),
+  };
   const refused = await f.post(f.path, reuse);
   expect(refused.status).toBe(400);
   expect(await errOf(refused)).toMatchObject({ details: { target: f.mobile } });
