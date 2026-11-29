@@ -4790,12 +4790,12 @@ export class BusHub extends DurableObject<Env> {
       if (q.priorAgentId && q.agentName)
         this.#say(
           q.priorAgentId,
-          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${q.namespace}", name "${q.name}" and agent "${q.agentName}". To keep it, tell ${q.agentName} on the bus.`,
+          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
         );
     }
     this.#say(
       a.id,
-      `"${role.name}" is another session's role. You asked to take it over: its holder hands it over, or the person approves if the holder is gone. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
     );
   }
 
@@ -6202,7 +6202,7 @@ export class BusHub extends DurableObject<Env> {
     if (p?.action === "repoint" && p.priorAgentId && p.agentName)
       this.#say(
         p.priorAgentId,
-        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${p.namespace}", name "${p.name}" and agent "${p.agentName}".`,
+        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
       );
     return r;
   }
