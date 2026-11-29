@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { root, sandbox, script, write } from "./stubs.ts";
@@ -113,21 +114,36 @@ describe("e2e.sh", () => {
       ]);
     }
   });
-  it("merge builds one html report per suite that has blobs, and nothing without any", () => {
+  it("merge builds one html report per suite that has intact blobs, and nothing without any", () => {
     const none = run("merge", { E2E_BLOB_DIR: "/nonexistent/blobs" });
     expect(none.code).toBe(0);
     expect(none.sb.log()).toEqual([]);
-    const sb = sandbox({ pnpm });
+
+    const mergePnpm =
+      'echo "PW_DIR=$PLAYWRIGHT_HTML_OUTPUT_DIR FILES=$(ls -1 "${!#}" | tr \'\\n\' \',\')" >> "$STUB_LOG"';
+    const sb = sandbox({ pnpm: mergePnpm });
     const blobs = join(sb.dir, "blobs");
-    write(join(blobs, "real", "shard-1.zip"), "");
+    const payload = join(sb.dir, "report.jsonl");
+    write(payload, '{"ok":true}\n');
+    mkdirSync(join(blobs, "real"), { recursive: true });
+    expect(
+      spawnSync("zip", ["-q", join(blobs, "real", "shard-1.zip"), payload])
+        .status,
+    ).toBe(0);
+    // Truncated / empty ZIPs are skipped before playwright merge-reports (#3414).
+    write(join(blobs, "real", "shard-2.zip"), "");
+    write(join(blobs, "mock", "shard-1.zip"), "");
+
     const r = sb.run(["bash", script("e2e.sh"), "merge"], {
       env: { ...EVENT, E2E_BLOB_DIR: blobs },
     });
     expect(r.code).toBe(0);
-    expect(sb.log()).toEqual([
-      `pnpm --filter @oa/dashboard exec playwright merge-reports --reporter=html ${join(blobs, "real")}`,
-      "PW_DIR=playwright-report/real",
-    ]);
+    const log = sb.log();
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatch(
+      /^pnpm --filter @oa\/dashboard exec playwright merge-reports --reporter=html .+$/,
+    );
+    expect(log[1]).toBe("PW_DIR=playwright-report/real FILES=shard-1.zip,");
   });
   it("spaces runs its whole suite: an html report locally, a blob in a CI shard", () => {
     const local = run("spaces");
