@@ -35,11 +35,13 @@ export type Command = (
   | {
       cmd: "mcp-proxy";
       hub: string;
+      /** Legacy Antigravity added-instance flag (kept for binary-only upgrades, #3393). */
+      name?: string;
       tokenFile?: string;
-      /** The environment variable that holds the token (Codex passes it by name). */
+      /** The environment variable that holds the token (Codex or legacy agy passes it by name). */
       tokenEnv?: string;
       /** Which harness runs the proxy; OpenCode when absent. */
-      for?: "opencode" | "codex";
+      for?: "opencode" | "codex" | "antigravity";
     }
   | {
       cmd: "status";
@@ -131,7 +133,7 @@ const FLAGS: Record<string, string[]> = {
   daemon: ["instance"],
   uninstall: ["purge"],
   "mcp-proof": ["token-file", "instance"],
-  "mcp-proxy": ["instance", "token-file", "token-env", "for"],
+  "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
   upgrade: ["allow-failed"],
 };
@@ -272,10 +274,21 @@ export function parse(argv: string[]): Command {
     );
   if (cmd === "mcp-proxy") {
     const f = values.for;
-    if (f !== undefined && f !== "opencode" && f !== "codex")
-      throw new Error("--for takes opencode or codex");
-    if (values["token-env"] !== undefined && f !== "codex")
-      throw new Error("--token-env needs --for codex");
+    if (
+      f !== undefined &&
+      f !== "opencode" &&
+      f !== "codex" &&
+      f !== "antigravity"
+    )
+      throw new Error("--for takes opencode, codex, or antigravity");
+    if (values.name !== undefined && f !== "antigravity")
+      throw new Error("--name needs --for antigravity");
+    if (
+      values["token-env"] !== undefined &&
+      f !== "codex" &&
+      f !== "antigravity"
+    )
+      throw new Error("--token-env needs --for codex or antigravity");
     if (values["token-env"] !== undefined && tokenFile)
       throw new Error("give --token-file or --token-env, not both");
   }
@@ -292,9 +305,12 @@ export function parse(argv: string[]): Command {
         ? {
             cmd,
             hub: values.instance as string,
+            ...(values.name ? { name: values.name } : {}),
             ...(tokenFile ? { tokenFile } : {}),
             ...(values["token-env"] ? { tokenEnv: values["token-env"] } : {}),
-            ...(values.for ? { for: values.for as "opencode" | "codex" } : {}),
+            ...(values.for
+              ? { for: values.for as "opencode" | "codex" | "antigravity" }
+              : {}),
           }
         : route(cmd, values, rest);
   return { ...parsed, noColor, ...(home ? { home } : {}) } as Command;

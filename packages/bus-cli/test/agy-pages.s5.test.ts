@@ -11,16 +11,21 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   watch,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import { jsoncValue } from "@oa/bus-adapter-mcp-json";
 import { saveInstance } from "@oa/bus-daemon";
-import { describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "../src/index.ts";
 import {
   type AdapterDeps,
@@ -512,20 +517,416 @@ describe("Antigravity pages entry (agy S5)", () => {
     ]);
   });
 
-  it("refuses removed mcp-proxy --for antigravity and --name flags (#3393)", () => {
-    expect(() =>
-      parse([
-        "mcp-proxy",
-        "--instance",
-        MIT,
-        "--for",
-        "antigravity",
-        "--token-env",
-        AGY_TOKEN_ENV,
-      ]),
-    ).toThrow(/opencode or codex/);
-    expect(() =>
-      parse(["mcp-proxy", "--instance", MIT, "--name", "mit-ai"]),
-    ).toThrow(/--name does not apply/);
+  it("migrates user-edited legacy proxies preserving edits, and reports unmigratable entries as left (#3393)", async () => {
+    const { createHash } = await import("node:crypto");
+
+    // 1. User added `timeout` to an installer-created `--token-file` proxy:
+    // digest no longer matches `createdDigest`, yet install preserves `timeout`
+    // and migrates it to direct HTTP instead of leaving it stuck in `pending`.
+    const s1 = setup();
+    const patFile = join(s1.h, ".open-artifacts/pats", encodeURIComponent(HUB));
+    const untouchedEntry = {
+      command: BIN[0],
+      args: [...PROXY_ARGS.slice(0, -2), "--token-file", patFile],
+    };
+    const untouchedDigest = createHash("sha256")
+      .update(JSON.stringify(untouchedEntry))
+      .digest("hex");
+    const editedEntry = { ...untouchedEntry, timeout: 120_000 };
+    put(
+      s1.moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: null, createdDigest: untouchedDigest }] }, null, 2)}\n`,
+    );
+    put(
+      s1.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify(editedEntry)}\n  }\n}\n`,
+    );
+    expect(agyPagesState(agyEntryIo(s1.deps), agyTargets(s1.deps))).toEqual([
+      { state: "pending", name: "open-artifacts", origin: HUB },
+    ]);
+    const r1 = await installAdapters(s1.deps);
+    expect(r1.notes.join("\n")).toContain("connects directly");
+    expect(entry(read(s1.file))).toEqual({
+      timeout: 120_000,
+      serverUrl: `${HUB}/mcp`,
+    });
+    expect(existsSync(s1.moved)).toBe(false);
+    expect(agyPagesState(agyEntryIo(s1.deps), agyTargets(s1.deps))).toEqual([
+      { state: "linked", name: "open-artifacts", origin: HUB },
+    ]);
+    // Repeating install is a no-op; uninstall preserves the user-edited entry.
+    const beforeSecond = read(s1.file);
+    await installAdapters(s1.deps);
+    expect(read(s1.file)).toBe(beforeSecond);
+    await uninstallAdapters(s1.deps);
+    expect(entry(read(s1.file))).toEqual({
+      timeout: 120_000,
+      serverUrl: `${HUB}/mcp`,
+    });
+
+    // 2. User added `timeout` to a swapped user PAT proxy after 0.285.0 install:
+    // install restores the PAT entry AND preserves the custom `timeout`.
+    const s2 = setup();
+    const mine = `{
+      "disabled": false,
+      "headers": {
+        "Authorization": "Bearer {{oa-bus:pages-token}}"
+      },
+      "serverUrl": "${HUB}/mcp"
+    }`;
+    put(
+      s2.moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: mine }] }, null, 2)}\n`,
+    );
+    put(
+      s2.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify({
+        disabled: false,
+        timeout: 90_000,
+        command: BIN[0],
+        args: PROXY_ARGS,
+        env: { [AGY_TOKEN_ENV]: PAT },
+      })}\n  }\n}\n`,
+    );
+    await installAdapters(s2.deps);
+    expect(entry(read(s2.file))).toEqual({
+      disabled: false,
+      headers: { Authorization: `Bearer ${PAT}` },
+      serverUrl: `${HUB}/mcp`,
+      timeout: 90_000,
+    });
+    expect(agyPagesState(agyEntryIo(s2.deps), agyTargets(s2.deps))).toEqual([
+      { state: "linked", name: "open-artifacts", origin: HUB },
+    ]);
+
+    // 3. Unmigratable legacy proxy (custom non-OA env vars): doctor and install
+    // both report `left` with an actionable recovery note instead of looping on `pending`.
+    const s3 = setup();
+    put(
+      s3.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify({
+        command: BIN[0],
+        args: [...PROXY_ARGS.slice(0, -2), "--token-file", patFile],
+        env: { CUSTOM_FOO: "bar" },
+      })}\n  }\n}\n`,
+    );
+    const st3 = agyPagesState(agyEntryIo(s3.deps), agyTargets(s3.deps));
+    expect(st3).toEqual([
+      {
+        state: "left",
+        name: "open-artifacts",
+        note: expect.stringContaining("CUSTOM_FOO"),
+      },
+    ]);
+    const r3 = await installAdapters(s3.deps);
+    expect(r3.notes.join("\n")).toContain("CUSTOM_FOO");
+    expect(entry(read(s3.file)).env).toEqual({ CUSTOM_FOO: "bar" });
+
+    // 4. Legacy `--token-env` proxy whose OA_PAGES_TOKEN was deleted: doctor
+    // reports `left` with recovery instructions, never `pending`.
+    const s4 = setup();
+    put(
+      s4.moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: mine }] }, null, 2)}\n`,
+    );
+    put(
+      s4.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify({
+        command: BIN[0],
+        args: PROXY_ARGS,
+      })}\n  }\n}\n`,
+    );
+    expect(agyPagesState(agyEntryIo(s4.deps), agyTargets(s4.deps))).toEqual([
+      {
+        state: "left",
+        name: "open-artifacts",
+        note: expect.stringContaining(`${AGY_TOKEN_ENV} is gone`),
+      },
+    ]);
+  });
+
+  describe("binary-only upgrade compatibility for 0.285.0 agy proxy entries (#3393)", () => {
+    const cliRoot = fileURLToPath(new URL("..", import.meta.url));
+    let bundleDir = "";
+    let bundleFile = "";
+
+    beforeAll(async () => {
+      bundleDir = mkdtempSync(join(tmpdir(), "ob-agy-compat-bin-"));
+      bundleFile = join(bundleDir, "cli.mjs");
+      await build({
+        entryPoints: [join(cliRoot, "src/cli.ts")],
+        outfile: bundleFile,
+        bundle: true,
+        platform: "node",
+        target: "node22",
+        format: "esm",
+        mainFields: ["module", "main"],
+        banner: {
+          js: [
+            'import { createRequire as __obCreateRequire } from "node:module";',
+            "const require = __obCreateRequire(import.meta.url);",
+          ].join("\n"),
+        },
+        alias: {
+          "@oa/shared/harness-skills": join(
+            cliRoot,
+            "../shared/src/harness-skills.ts",
+          ),
+          "@oa/shared/secrets": join(cliRoot, "../shared/src/secrets.ts"),
+        },
+        define: { __OA_BUS_VERSION__: JSON.stringify("0.0.0-test") },
+        external: ["bufferutil", "utf-8-validate"],
+        legalComments: "none",
+        logLevel: "silent",
+      });
+    }, 30_000);
+
+    afterAll(() => {
+      if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
+    });
+
+    async function runCompatHandshake(
+      args: string[],
+      env: Record<string, string>,
+    ) {
+      const child = spawn(process.execPath, [bundleFile, ...args], {
+        env: { ...process.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      const rl = createInterface({ input: child.stdout });
+      const lines: string[] = [];
+      const waiters: Array<(line: string) => void> = [];
+      rl.on("line", (line) => {
+        const w = waiters.shift();
+        if (w) w(line);
+        else lines.push(line);
+      });
+      const nextMsg = () =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const onExit = (code: number | null) =>
+            reject(
+              new Error(`proxy exited early with code ${code}: ${stderr}`),
+            );
+          if (lines.length > 0) {
+            resolve(JSON.parse(lines.shift() as string));
+            return;
+          }
+          child.once("exit", onExit);
+          waiters.push((line) => {
+            child.off("exit", onExit);
+            resolve(JSON.parse(line));
+          });
+        });
+
+      const send = (msg: Record<string, unknown>) => {
+        child.stdin.write(`${JSON.stringify(msg)}\n`);
+      };
+
+      try {
+        send({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "agy", version: "1.0.0" },
+          },
+        });
+        const initRes = await nextMsg();
+        send({ jsonrpc: "2.0", method: "notifications/initialized" });
+        send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+        const listRes = await nextMsg();
+        const convId = "11111111-2222-4333-8444-555555555555";
+        send({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: { title: "compat" },
+            _meta: { "antigravity.google/conversation_id": convId },
+          },
+        });
+        const callRes = await nextMsg();
+        child.stdin.end();
+        const [code] = (await once(child, "exit")) as [number | null];
+        return { initRes, listRes, callRes, code, stderr, convId };
+      } finally {
+        rl.close();
+        if (child.exitCode === null) child.kill();
+      }
+    }
+
+    it("keeps main and named 0.285.0 proxy invocations working before reinstall, forwarding native _meta with zero daemon IPC", async () => {
+      const seen: Array<{
+        method: string;
+        auth: string | undefined;
+        proof: string | undefined;
+        meta: unknown;
+      }> = [];
+      const srv = createHttpServer((req, res) => {
+        let body = "";
+        req.on("data", (c) => {
+          body += String(c);
+        });
+        req.on("end", () => {
+          const rpc = JSON.parse(body) as {
+            id: number;
+            method: string;
+            params?: { _meta?: unknown };
+          };
+          seen.push({
+            method: rpc.method,
+            auth: req.headers.authorization,
+            proof: req.headers["x-oa-bus-link-proof"] as string | undefined,
+            meta: rpc.params?._meta,
+          });
+          const result =
+            rpc.method === "initialize"
+              ? {
+                  protocolVersion: "2025-06-18",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "oa-fixture", version: "1.0.0" },
+                  instructions: "fixture-instructions",
+                }
+              : rpc.method === "tools/list"
+                ? {
+                    tools: [
+                      {
+                        name: "publish_artifact",
+                        inputSchema: { type: "object" },
+                      },
+                    ],
+                  }
+                : { content: [{ type: "text", text: "published" }] };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+        });
+      });
+      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+      const { port } = srv.address() as { port: number };
+      const origin = `http://127.0.0.1:${port}`;
+
+      // Fake daemon socket: prove the compatibility forwarder makes 0 daemon IPC calls.
+      const busHome = mkdtempSync(join(tmpdir(), "ob-agy-compat-h-"));
+      const sockPath = daemonSocketPath(busHome);
+      mkdirSync(dirname(sockPath), { recursive: true, mode: 0o700 });
+      let daemonConns = 0;
+      const fakeDaemon = createNetServer((s) => {
+        daemonConns++;
+        s.end();
+      });
+      await new Promise<void>((r) => fakeDaemon.listen(sockPath, r));
+
+      const patFile = join(busHome, "pat.txt");
+      writeFileSync(patFile, `${PAT}\n`, { mode: 0o600 });
+
+      try {
+        // 1. Main instance 0.285.0 command (--token-env OA_PAGES_TOKEN)
+        const mainRun = await runCompatHandshake(
+          [
+            "mcp-proxy",
+            "--instance",
+            origin,
+            "--for",
+            "antigravity",
+            "--token-env",
+            AGY_TOKEN_ENV,
+          ],
+          { OA_BUS_HOME: busHome, [AGY_TOKEN_ENV]: PAT },
+        );
+        expect(mainRun.code).toBe(0);
+        expect(
+          (mainRun.initRes.result as { instructions?: string }).instructions,
+        ).toBe("fixture-instructions");
+        expect(
+          (mainRun.listRes.result as { tools: Array<{ name: string }> }).tools,
+        ).toEqual([expect.objectContaining({ name: "publish_artifact" })]);
+        expect(mainRun.callRes.result).toEqual({
+          content: [{ type: "text", text: "published" }],
+        });
+
+        // 2. Added instance 0.285.0 command (--name mit-ai --token-file <pat>)
+        const namedRun = await runCompatHandshake(
+          [
+            "mcp-proxy",
+            "--instance",
+            origin,
+            "--for",
+            "antigravity",
+            "--name",
+            "mit-ai",
+            "--token-file",
+            patFile,
+          ],
+          { OA_BUS_HOME: busHome },
+        );
+        expect(namedRun.code).toBe(0);
+        expect(
+          (namedRun.listRes.result as { tools: Array<{ name: string }> }).tools,
+        ).toEqual([expect.objectContaining({ name: "publish_artifact" })]);
+        expect(namedRun.callRes.result).toEqual({
+          content: [{ type: "text", text: "published" }],
+        });
+
+        // Both runs sent Authorization, forwarded native _meta, sent zero link proofs,
+        // and never dialed the daemon socket.
+        const calls = seen.filter((s) => s.method === "tools/call");
+        expect(calls).toHaveLength(2);
+        for (const c of calls) {
+          expect(c.auth).toBe(`Bearer ${PAT}`);
+          expect(c.proof).toBeUndefined();
+          expect(c.meta).toEqual({
+            "antigravity.google/conversation_id": mainRun.convId,
+          });
+        }
+        expect(daemonConns).toBe(0);
+      } finally {
+        fakeDaemon.close();
+        srv.close();
+        rmSync(busHome, { recursive: true, force: true });
+      }
+    });
+
+    it("parses legacy --for antigravity with optional --name and rejects --name on other harnesses", () => {
+      expect(
+        parse([
+          "mcp-proxy",
+          "--instance",
+          MIT,
+          "--for",
+          "antigravity",
+          "--name",
+          "mit-ai",
+          "--token-env",
+          AGY_TOKEN_ENV,
+        ]),
+      ).toMatchObject({
+        cmd: "mcp-proxy",
+        hub: MIT,
+        for: "antigravity",
+        name: "mit-ai",
+        tokenEnv: AGY_TOKEN_ENV,
+      });
+      expect(() =>
+        parse(["mcp-proxy", "--instance", MIT, "--name", "mit-ai"]),
+      ).toThrow(/--name needs --for antigravity/);
+      expect(() =>
+        parse([
+          "mcp-proxy",
+          "--instance",
+          MIT,
+          "--for",
+          "codex",
+          "--name",
+          "mit-ai",
+        ]),
+      ).toThrow(/--name needs --for antigravity/);
+    });
   });
 });

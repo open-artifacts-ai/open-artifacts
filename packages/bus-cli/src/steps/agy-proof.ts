@@ -246,6 +246,136 @@ const directFallback = (origin: string, cred: Cred) =>
 
 export type AgyOutcome = { notes: string[]; changed: string[] };
 
+type LegacyMigrationPlan =
+  | { kind: "left"; note: string }
+  | {
+      kind: "migrate";
+      /** Exact replacement JSON text when restoring a swapped user entry byte-for-byte. */
+      raw?: string;
+      want: Doc;
+      keepNative: boolean;
+      note: string;
+    };
+
+/**
+ * Decides whether a legacy `mcp-proxy --for antigravity` entry can be migrated
+ * to direct HTTP (preserving user edits) or must be left with an actionable
+ * note. Shared between `installAgyEntries` and `agyPagesState` so `doctor`
+ * never reports `pending` unless `install` will actually migrate the entry.
+ */
+function planLegacyMigration(
+  io: AgyEntryIo,
+  name: string,
+  e: Doc,
+  ours: NonNullable<ReturnType<typeof ourAgyEntry>>,
+  t: AgyTarget,
+  prior: Moved | undefined,
+  curDigest: string | undefined,
+): LegacyMigrationPlan {
+  if (ours.owner !== io.busHome) {
+    return {
+      kind: "left",
+      note: `left the ${name} entry in ${io.file} as it is: it belongs to the bus at ${ours.owner ?? "the default home"}.`,
+    };
+  }
+  const extraEnvKeys = isRecord(e.env)
+    ? Object.keys(e.env).filter(
+        (k) => k !== "OA_BUS_HOME" && k !== AGY_TOKEN_ENV,
+      )
+    : [];
+  if (extraEnvKeys.length > 0) {
+    return {
+      kind: "left",
+      note: `left the ${name} entry in ${io.file} as it is: it has custom env (${extraEnvKeys.join(", ")}) that a direct HTTP entry does not use. Replace it with {"serverUrl":"${t.origin}/mcp"} (keeping your other fields) to stop using the legacy proxy.`,
+    };
+  }
+  let url: URL;
+  try {
+    url = mcpUrl(t.origin);
+  } catch {
+    return {
+      kind: "left",
+      note: `left the ${name} entry in ${io.file} as it is: ${t.origin} requires HTTPS or localhost.`,
+    };
+  }
+  const extraTop: Doc = {};
+  for (const [k, v] of Object.entries(e)) {
+    if (k === "command" || k === "args" || k === "env") continue;
+    extraTop[k] = v;
+  }
+  const tokenGoneNote = `could not put the ${name} entry in ${io.file} back: its ${AGY_TOKEN_ENV} is gone. Add it again with: agy mcp add --header "Authorization: Bearer <your token>" ${name} ${t.origin}/mcp`;
+
+  if (prior?.original === null) {
+    // Untouched installer-created legacy `--token-file` proxy: convert to native direct HTTP.
+    if (prior.createdDigest === curDigest) {
+      return {
+        kind: "migrate",
+        want: { serverUrl: url.href },
+        keepNative: true,
+        note: `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
+      };
+    }
+    // User-edited installer-created proxy (e.g. added `timeout`): migrate to direct
+    // HTTP while preserving all non-proxy fields and releasing installer ownership.
+    const want: Doc = { ...extraTop, serverUrl: url.href };
+    if ("tokenEnv" in ours.cred) {
+      if (!ours.token || !PLAIN_TOKEN.test(ours.token))
+        return { kind: "left", note: tokenGoneNote };
+      want.headers = {
+        ...(isRecord(extraTop.headers) ? extraTop.headers : {}),
+        Authorization: `Bearer ${ours.token}`,
+      };
+    }
+    return {
+      kind: "migrate",
+      want,
+      keepNative: false,
+      note: `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed; kept your custom settings).`,
+    };
+  }
+
+  // Swapped user entry (or legacy proxy with no moved record): restore direct HTTP, token intact.
+  let raw = prior?.original ?? directFallback(t.origin, ours.cred);
+  if (raw.includes(TOKEN_MARK)) {
+    if (!ours.token || !PLAIN_TOKEN.test(ours.token))
+      return { kind: "left", note: tokenGoneNote };
+    raw = raw.replace(TOKEN_MARK, ours.token);
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseAgyMcp(`{"x":${raw}}`, "kept entry").x;
+  } catch {
+    return {
+      kind: "left",
+      note: `could not put the ${name} entry in ${io.file} back: the kept original could not be parsed. Replace it with {"serverUrl":"${url.href}"} to stop using the legacy proxy.`,
+    };
+  }
+  if (!isRecord(parsed)) {
+    return {
+      kind: "left",
+      note: `could not put the ${name} entry in ${io.file} back: the kept original is not an object. Replace it with {"serverUrl":"${url.href}"} to stop using the legacy proxy.`,
+    };
+  }
+  const hasEdits = Object.entries(extraTop).some(
+    ([k, v]) => !isDeepStrictEqual(v, parsed[k]),
+  );
+  if (hasEdits) {
+    return {
+      kind: "migrate",
+      want: { ...parsed, ...extraTop },
+      keepNative: false,
+      note: `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed; kept your custom settings).`,
+    };
+  }
+  return {
+    kind: "migrate",
+    raw,
+    want: parsed,
+    keepNative: false,
+    note: `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
+  };
+}
+
 /**
  * Ensures Antigravity has a direct HTTP entry (`serverUrl`) for each target
  * instance: leaves existing direct entries untouched (OAuth or PAT), unwraps
@@ -273,28 +403,26 @@ export function installAgyEntries(
       const ours = ourAgyEntry(e, t.origin);
       if (ours) {
         hasInstance = true;
-        if (ours.owner !== io.busHome) {
-          out.notes.push(
-            `left the ${name} entry in ${io.file} as it is: it belongs to the bus at ${ours.owner ?? "the default home"}.`,
-          );
-          continue;
-        }
         const prior = keep.find(
           (m) => m.name === name && m.origin === t.origin,
         );
         const curDigest = entryDigest(text, name);
-        if (prior?.original === null) {
-          // Installer-created legacy `--token-file` proxy: convert to direct HTTP if unmodified.
-          if (prior.createdDigest !== curDigest) continue;
-          let url: URL;
-          try {
-            url = mcpUrl(t.origin);
-          } catch {
-            continue;
-          }
-          const want = { serverUrl: url.href };
-          const raw = render(text, name, want);
-          text = setAgyEntryText(text, name, raw, want);
+        const plan = planLegacyMigration(
+          io,
+          name,
+          e,
+          ours,
+          t,
+          prior,
+          curDigest,
+        );
+        if (plan.kind === "left") {
+          out.notes.push(plan.note);
+          continue;
+        }
+        const raw = plan.raw ?? render(text, name, plan.want);
+        text = setAgyEntryText(text, name, raw, plan.want);
+        if (plan.keepNative) {
           keep = keep.filter((m) => m.name !== name);
           keep.push({
             name,
@@ -304,36 +432,14 @@ export function installAgyEntries(
             createdDigest: digest(raw),
             native: true,
           });
-          out.changed.push(name);
-          out.notes.push(
-            `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
+        } else {
+          keep = keep.filter(
+            (m) => !(m.name === name && m.origin === t.origin),
           );
-          continue;
+          releasedGrants.push({ name, digest: curDigest });
         }
-        // Swapped user entry: put their original direct HTTP entry back, token intact.
-        let raw = prior?.original ?? directFallback(t.origin, ours.cred);
-        if (raw.includes(TOKEN_MARK)) {
-          if (!ours.token || !PLAIN_TOKEN.test(ours.token)) {
-            out.notes.push(
-              `could not put the ${name} entry in ${io.file} back: its ${AGY_TOKEN_ENV} is gone. Add it again with: agy mcp add --header "Authorization: Bearer <your token>" ${name} ${t.origin}/mcp`,
-            );
-            continue;
-          }
-          raw = raw.replace(TOKEN_MARK, ours.token);
-        }
-        let want: unknown;
-        try {
-          want = parseAgyMcp(`{"x":${raw}}`, "kept entry").x;
-        } catch {
-          continue;
-        }
-        text = setAgyEntryText(text, name, raw, want);
-        keep = keep.filter((m) => !(m.name === name && m.origin === t.origin));
-        releasedGrants.push({ name, digest: curDigest });
         out.changed.push(name);
-        out.notes.push(
-          `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
-        );
+        out.notes.push(plan.note);
         continue;
       }
 
@@ -529,20 +635,29 @@ export function agyPagesState(
   const text = readFile(io.file);
   if (text.trim() === "") return [];
   const doc = parseAgyMcp(text, io.file);
+  const moved = readMoved(io.moved);
   const out: AgyPagesLine[] = [];
   for (const t of targets) {
     for (const [name, e] of Object.entries(servers(doc))) {
       if (!isRecord(e)) continue;
       const ours = ourAgyEntry(e, t.origin);
       if (ours) {
-        if (ours.owner === io.busHome) {
-          out.push({ state: "pending", name, origin: t.origin });
+        const prior = moved.find(
+          (m) => m.name === name && m.origin === t.origin,
+        );
+        const plan = planLegacyMigration(
+          io,
+          name,
+          e,
+          ours,
+          t,
+          prior,
+          entryDigest(text, name),
+        );
+        if (plan.kind === "left") {
+          out.push({ state: "left", name, note: plan.note });
         } else {
-          out.push({
-            state: "left",
-            name,
-            note: `left the ${name} entry in ${io.file} as it is: it belongs to the bus at ${ours.owner ?? "the default home"}.`,
-          });
+          out.push({ state: "pending", name, origin: t.origin });
         }
         continue;
       }

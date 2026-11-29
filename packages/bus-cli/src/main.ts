@@ -174,6 +174,17 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         });
         return undefined;
       }
+      if (cmd.for === "antigravity") {
+        const { startAgyCompatProxy } = await import(
+          "@oa/bus-adapter-claude-code/codex-proxy"
+        );
+        await startAgyCompatProxy({
+          instance: cmd.hub,
+          ...(cmd.tokenFile ? { tokenFile: cmd.tokenFile } : {}),
+          ...(cmd.tokenEnv ? { tokenEnv: cmd.tokenEnv } : {}),
+        });
+        return undefined;
+      }
       const { startProxy } = await import("@oa/bus-adapter-opencode/proxy");
       await startProxy({
         instance: cmd.hub,
