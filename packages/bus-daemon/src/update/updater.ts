@@ -165,6 +165,17 @@ export class Updater {
   private deadline?: ReturnType<typeof setTimeout>;
   /** One swap at a time: every switchTo caller goes through this. */
   private switching = false;
+  /** At most one download/stage runs at a time; a newer target queues here and runs next. */
+  private staging: Promise<UpdateOutcome> | undefined;
+  private stagingVersion: string | undefined;
+  private queuedStage:
+    | {
+        i: Instruction;
+        now: number;
+        seq?: number;
+        resolve: (o: UpdateOutcome) => void;
+      }
+    | undefined;
   private wanted: { i: Instruction; at: number } | undefined;
   private readonly d: UpdaterDeps;
   /** Decided once: the loop's flag, and a running version that is x.y.z. */
@@ -330,7 +341,22 @@ export class Updater {
       (dec.reason === "ahead_of_server" ||
         dec.reason === "bad_version" ||
         dec.reason === "not_forward");
-    if (opts?.fromInstance && !invalidTarget && opts.seq !== undefined) {
+    // Monotonic forward target: a valid forward notice strictly below the
+    // current forward target changes nothing, regardless of arrival order.
+    const olderForward =
+      dec.ok &&
+      i.stepBack !== true &&
+      this.named !== undefined &&
+      compareVersions(this.named, running) === 1 &&
+      compareVersions(i.version, this.named) === -1;
+    if (olderForward) return { kind: "disabled" };
+    const sameTarget = this.named === i.version;
+    if (
+      opts?.fromInstance &&
+      !invalidTarget &&
+      !sameTarget &&
+      opts.seq !== undefined
+    ) {
       this.committedSeq = opts.seq;
       clearTimeout(this.retry);
       this.named = i.version;
@@ -379,7 +405,7 @@ export class Updater {
     const out = await this.stage(
       i,
       now,
-      opts?.fromInstance ? opts.seq : undefined,
+      opts?.fromInstance ? this.committedSeq : undefined,
     );
     if (out.kind === "staged") void this.onIdle();
     return out;
@@ -426,18 +452,63 @@ export class Updater {
     });
   }
 
-  private async stage(
+  private stage(
+    i: Instruction,
+    now: number,
+    seq?: number,
+  ): Promise<UpdateOutcome> {
+    // At most one download runs at a time: coalesce a duplicate of the
+    // in-flight version, or queue the newer target to run right after.
+    if (this.staging) {
+      if (this.stagingVersion === i.version && !this.queuedStage) {
+        return this.staging;
+      }
+      if (this.queuedStage) {
+        this.queuedStage.resolve({ kind: "disabled" });
+      }
+      return new Promise<UpdateOutcome>((resolve) => {
+        this.queuedStage = {
+          i,
+          now,
+          ...(seq !== undefined ? { seq } : {}),
+          resolve,
+        };
+      });
+    }
+    this.stagingVersion = i.version;
+    const run = this.doStage(i, now, seq).finally(() => {
+      this.staging = undefined;
+      this.stagingVersion = undefined;
+      const next = this.queuedStage;
+      this.queuedStage = undefined;
+      if (next) {
+        void this.stage(next.i, next.now, next.seq).then((out) => {
+          if (out.kind === "staged") void this.onIdle();
+          next.resolve(out);
+        });
+      }
+    });
+    this.staging = run;
+    return run;
+  }
+
+  private async doStage(
     i: Instruction,
     now: number,
     seq?: number,
   ): Promise<UpdateOutcome> {
     const { home, running } = this.d;
     const from = running as string;
+    const isStale = (): boolean =>
+      (seq !== undefined && seq < this.committedSeq) ||
+      (this.named !== undefined && this.named !== i.version);
     let verified: VerifiedRelease;
     try {
       const rel = await (this.d.fetch ?? fetchRelease)(i.version);
+      if (isStale()) return { kind: "disabled" };
       verified = (this.d.verify ?? verifyRelease)(rel);
     } catch (e) {
+      if (isStale()) return { kind: "disabled" };
       if (!(e instanceof ReleaseError)) {
         this.d.log(
           `update ${i.version}: ${e instanceof Error ? e.message : String(e)}`,
@@ -518,22 +589,19 @@ export class Updater {
       );
       return { kind: "proof_refused", code: "bad_tar" };
     }
-    // If a newer instance-named version or clear superseded this one while we
-    // were downloading/unpacking, do not overwrite or delete the newer stage.
-    if (
-      (seq !== undefined && seq < this.committedSeq) ||
-      (this.named !== undefined && this.named !== i.version)
-    ) {
-      this.dropStaged(i.version);
-      return { kind: "disabled" };
-    }
     // At most one staged version: a newer one replaces the older, keeping the
     // earlier readySince so rapid releases never reset the idle deadline.
+    // Never overwrite or delete a staged release that is newer or equal.
     const prev = readPolicy(home).staged;
     const old = prev?.version;
+    if (old !== undefined && compareVersions(i.version, old) === -1) {
+      return { kind: "disabled" };
+    }
     const readySince = prev ? Math.min(prev.readySince, now) : now;
     setStaged(home, i.version, readySince, manifest);
-    if (old !== undefined && old !== i.version) this.dropStaged(old);
+    if (old !== undefined && compareVersions(i.version, old) === 1) {
+      this.dropStaged(old);
+    }
     setNeedsYou(home, false);
     return { kind: "staged", version: i.version };
   }

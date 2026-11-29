@@ -508,32 +508,120 @@ describe("the loop on, end to end (#2552)", () => {
     expect(switching(w.h)).toHaveLength(0);
   });
 
-  it("older in-flight stage finishing after a newer staged release does not clobber the newer install", async () => {
+  it("older in-flight download superseded by newer notice drops cleanly and installs the newer release", async () => {
     let release110: ((r: FetchedRelease) => void) | undefined;
+    let inFlight = 0;
+    let maxInFlight = 0;
     const w = await rig({
-      fetch: (v) =>
-        v === "1.1.0"
-          ? new Promise<FetchedRelease>((resolve) => {
+      fetch: async (v) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          if (v === "1.1.0") {
+            return await new Promise<FetchedRelease>((resolve) => {
               release110 = resolve;
-            })
-          : Promise.resolve(release(v).rel),
+            });
+          }
+          return release(v).rel;
+        } finally {
+          inFlight -= 1;
+        }
+      },
     });
     await w.h.next("hello");
     const busy = await w.h.adapter("busy-stage", { kind: "pi" });
     w.h.toDaemon({ ...hello(null), server_version: "1.3.0" });
     await w.h.quiet();
-    // Start slow download for 1.1.0, then fast 1.2.0 supersedes and stages first.
+    // Start slow download for 1.1.0; 1.2.0 supersedes it and waits for the single download slot.
     w.h.toDaemon({ id: "p1", type: "run_version", run_version: "1.1.0" });
     await vi.waitFor(() => expect(release110).toBeDefined());
     w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
+    await w.h.quiet();
+    expect(w.named()).toBe("1.2.0");
+    // Slow 1.1.0 download finishes -> discarded as stale, 1.2.0 runs next and stages.
+    release110?.(release("1.1.0").rel);
     await vi.waitFor(() =>
       expect(readPolicy(w.home).staged?.version).toBe("1.2.0"),
     );
-    // Slow 1.1.0 download finishes afterwards -> must NOT overwrite 1.2.0.
-    release110?.(release("1.1.0").rel);
-    await w.h.quiet();
-    expect(readPolicy(w.home).staged?.version).toBe("1.2.0");
+    expect(maxInFlight).toBe(1);
     expect(w.named()).toBe("1.2.0");
+    busy.close();
+    await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    const sw = switching(w.h)[0] as { id: string; to: string };
+    expect(sw.to).toBe("1.2.0");
+    w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+    await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+    expect(currentVersion(w.home)).toBe("1.2.0");
+  });
+
+  it("duplicate notices for the same version coalesce to one download and install cleanly", async () => {
+    const resolves: Array<(r: FetchedRelease) => void> = [];
+    const w = await rig({
+      fetch: () =>
+        new Promise<FetchedRelease>((resolve) => {
+          resolves.push(resolve);
+        }),
+    });
+    await w.h.next("hello");
+    const busy = await w.h.adapter("busy-dup-dl", { kind: "pi" });
+    w.h.toDaemon({ ...hello(null), server_version: "1.1.0" });
+    await w.h.quiet();
+    // Two notifications for 1.1.0 coalesce into a single in-flight download.
+    w.h.toDaemon({ id: "p1", type: "run_version", run_version: "1.1.0" });
+    w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.1.0" });
+    await vi.waitFor(() => expect(resolves).toHaveLength(1));
+    await w.h.quiet();
+    expect(resolves).toHaveLength(1);
+    resolves[0]?.(release("1.1.0").rel);
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    // "Install now" switches cleanly, never failing with staged_changed.
+    w.h.toDaemon({ id: "now1", type: "install_now" });
+    await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    const sw = switching(w.h)[0] as { id: string; to: string };
+    expect(sw.to).toBe("1.1.0");
+    w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+    await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+    expect(currentVersion(w.home)).toBe("1.1.0");
+    busy.close();
+  });
+
+  it("stale download succeeding while newer target queues and transiently fails preserves the retry", async () => {
+    let release110: ((r: FetchedRelease) => void) | undefined;
+    let fetches120 = 0;
+    const w = await rig({
+      fetch: (v) => {
+        if (v === "1.1.0") {
+          return new Promise<FetchedRelease>((resolve) => {
+            release110 = resolve;
+          });
+        }
+        fetches120 += 1;
+        if (fetches120 === 1) return Promise.reject(new Error("transient"));
+        return Promise.resolve(release(v).rel);
+      },
+    });
+    await w.h.next("hello");
+    const busy = await w.h.adapter("busy-retry", { kind: "pi" });
+    w.h.toDaemon({ ...hello(null), server_version: "1.2.0" });
+    await w.h.quiet();
+    // 1.1.0 download starts and hangs; 1.2.0 arrives and queues behind it.
+    w.h.toDaemon({ id: "p1", type: "run_version", run_version: "1.1.0" });
+    await vi.waitFor(() => expect(release110).toBeDefined());
+    w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
+    await w.h.quiet();
+    // Stale 1.1.0 finishes -> discarded; 1.2.0 runs next and fails transiently (retry_later).
+    release110?.(release("1.1.0").rel);
+    await vi.waitFor(() => expect(fetches120).toBe(1));
+    await w.h.quiet();
+    expect(readPolicy(w.home).staged).toBeUndefined();
+    expect(w.named()).toBe("1.2.0");
+    // Advance past retry backoff and tick -> 1.2.0 is fetched again, staged, and installs.
+    w.advance(11 * 60_000);
+    await w.u.tick();
+    expect(fetches120).toBe(2);
+    expect(readPolicy(w.home).staged?.version).toBe("1.2.0");
     busy.close();
     await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
     const sw = switching(w.h)[0] as { id: string; to: string };
@@ -558,6 +646,65 @@ describe("the loop on, end to end (#2552)", () => {
     w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
     await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
     expect(currentVersion(w.home)).toBe("1.1.0");
+  });
+
+  it("property: every shuffled order of valid, older, duplicate, and refused notices converges to the highest released version", async () => {
+    // All 24 permutations of [1.1.0, 1.2.0, 1.3.0, 1.4.0 (ahead_of_server)]
+    // with a duplicate 1.2.0 and a malformed notice interleaved.
+    const perms = <T>(xs: T[]): T[][] =>
+      xs.length <= 1
+        ? [xs]
+        : xs.flatMap((x, idx) =>
+            perms([...xs.slice(0, idx), ...xs.slice(idx + 1)]).map((rest) => [
+              x,
+              ...rest,
+            ]),
+          );
+    const orders = perms(["1.1.0", "1.2.0", "1.3.0", "1.4.0"]);
+    expect(orders).toHaveLength(24);
+    for (const [idx, order] of orders.entries()) {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const w = await rig({
+        refreshServerVersion: async () => "1.3.0",
+        fetch: async (v) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await Promise.resolve();
+            return release(v).rel;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+      await w.h.next("hello");
+      const busy = await w.h.adapter(`busy-prop-${idx}`, { kind: "pi" });
+      w.h.toDaemon({ ...hello(null), server_version: "1.3.0" });
+      await w.h.quiet();
+      const seq = [...order, "1.2.0", "not-a-version"];
+      for (const [j, v] of seq.entries()) {
+        w.h.toDaemon({
+          id: `p-${idx}-${j}`,
+          type: "run_version",
+          run_version: v,
+        });
+      }
+      await vi.waitFor(() =>
+        expect(readPolicy(w.home).staged?.version).toBe("1.3.0"),
+      );
+      await w.h.quiet();
+      expect(maxInFlight).toBeLessThanOrEqual(1);
+      expect(w.named()).toBe("1.3.0");
+      expect(readPolicy(w.home).staged?.version).toBe("1.3.0");
+      busy.close();
+      await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+      const sw = switching(w.h)[0] as { id: string; to: string };
+      expect(sw.to).toBe("1.3.0");
+      w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+      await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+      expect(currentVersion(w.home)).toBe("1.3.0");
+    }
   });
 
   it("replacing a staged release with a newer one keeps the earlier readySince deadline", async () => {
