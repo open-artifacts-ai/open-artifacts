@@ -173,44 +173,77 @@ export async function mcpProof(
         return null;
       }
     };
-    const sameClaudeAncestor = (): boolean => {
+    type AncestorCheck = "same" | "lost" | "inconclusive";
+    const checkClaudeAncestor = (): AncestorCheck => {
+      let pid: number;
       try {
-        const ppid = deps.currentPpid ? deps.currentPpid() : deps.ppid;
-        return findClaude(ppid, deps.proc) === claude;
+        pid = deps.currentPpid ? deps.currentPpid() : deps.ppid;
       } catch {
-        return false;
+        return "inconclusive";
       }
+      for (let i = 0; i < 12 && pid > 1; i += 1) {
+        let p: { ppid: number; name: string } | null;
+        try {
+          p = deps.proc(pid);
+        } catch {
+          return "inconclusive";
+        }
+        if (!p) return "inconclusive";
+        if (isClaude(p.name)) return pid === claude ? "same" : "lost";
+        pid = p.ppid;
+      }
+      return "lost";
+    };
+    const verifyClaudeAncestor = (): AncestorCheck => {
+      for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
+        const check = checkClaudeAncestor();
+        if (check !== "inconclusive") return check;
+      }
+      return "inconclusive";
     };
     // #3289: capture original process start time BEFORE the asynchronous link
     // call, retrying a transient null read only while `claude` is still our
     // live Claude ancestor (an exited ancestor cannot re-enter our parent
     // chain, so confirming parentage after readStart prevents capturing a
-    // reused PID's start time). Distinguish lost ancestry from an unreadable
-    // start time so a detected ancestor exit never calls `deps.link` with a
-    // stale/reusable PID.
+    // reused PID's start time). Distinguish lost/unverifiable ancestry from an
+    // unreadable start time, retrying inconclusive process-table reads within
+    // PROC_START_ATTEMPTS while still requiring successful revalidation before
+    // binding or spooling.
     type StartCapture =
       | { kind: "ok"; procStart: string }
       | { kind: "missing" }
-      | { kind: "lost_ancestor" };
+      | {
+          kind: "lost_ancestor";
+          why: "no_claude_ancestor" | "process_table_error";
+        };
+    const failAncestor = (check: "lost" | "inconclusive"): StartCapture => ({
+      kind: "lost_ancestor",
+      why: check === "lost" ? "no_claude_ancestor" : "process_table_error",
+    });
     const captureOrigProcStart = (): StartCapture => {
       for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
-        if (attempt > 0 && !sameClaudeAncestor())
-          return { kind: "lost_ancestor" };
+        if (attempt > 0) {
+          const pre = verifyClaudeAncestor();
+          if (pre !== "same") return failAncestor(pre);
+        }
         const start = readStart();
-        if (start !== null)
-          return sameClaudeAncestor()
+        if (start !== null) {
+          const post = verifyClaudeAncestor();
+          return post === "same"
             ? { kind: "ok", procStart: start }
-            : { kind: "lost_ancestor" };
+            : failAncestor(post);
+        }
       }
-      return sameClaudeAncestor()
+      const finalCheck = verifyClaudeAncestor();
+      return finalCheck === "same"
         ? { kind: "missing" }
-        : { kind: "lost_ancestor" };
+        : failAncestor(finalCheck);
     };
     const capture: StartCapture = installed
       ? captureOrigProcStart()
       : { kind: "missing" };
     if (capture.kind === "lost_ancestor") {
-      why = "no_claude_ancestor";
+      why = capture.why;
     } else {
       const origProcStart = capture.kind === "ok" ? capture.procStart : null;
       let transientReason:
@@ -255,7 +288,7 @@ export async function mcpProof(
         const afterStart = readStart();
         if (
           afterStart === origProcStart ||
-          (afterStart === null && sameClaudeAncestor())
+          (afterStart === null && verifyClaudeAncestor() === "same")
         ) {
           try {
             writePendingProof(claudePendingDir(ctx.home), {

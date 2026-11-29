@@ -390,6 +390,69 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     expect(codeDied).toBe(0);
     expect(JSON.parse(ctxDied.raw())).toEqual({});
     expect(readPendingProofs(claudePendingDir(ctxDied.home))).toHaveLength(0);
+
+    // 6. Valid start time + responsive daemon, and readProc transiently returns
+    //    null once during the ancestry recheck before recovering -> retries
+    //    the inconclusive recheck and binds the live Claude session cleanly.
+    let recheckStarted = false;
+    let recheckMisses = 0;
+    const linkRecover = vi.fn(async () => ({ bound: true }));
+    const ctxRecover = installedCtx();
+    const codeRecover = await mcpProof(
+      {},
+      ctxRecover,
+      proofDeps({
+        proc: (pid) => {
+          if (recheckStarted && recheckMisses === 0) {
+            recheckMisses += 1;
+            return null;
+          }
+          return tree[pid] ?? null;
+        },
+        procStart: () => {
+          recheckStarted = true;
+          return "t0";
+        },
+        link: linkRecover,
+      }),
+    );
+    expect(codeRecover).toBe(0);
+    expect(recheckMisses).toBe(1);
+    expect(linkRecover).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(ctxRecover.raw())).toEqual({
+      "X-OA-Agent-Proof-Token": PROOF,
+    });
+    expect(readPendingProofs(claudePendingDir(ctxRecover.home))).toHaveLength(
+      0,
+    );
+
+    // 7. Valid start time + responsive daemon, but readProc keeps returning null
+    //    on every recheck attempt -> requires successful revalidation before
+    //    binding (skips IPC, emits no proof header, logs process_table_error).
+    let blockRecheck = false;
+    const linkInconclusive = vi.fn(async () => ({ bound: true }));
+    const ctxInconclusive = installedCtx();
+    const codeInconclusive = await mcpProof(
+      {},
+      ctxInconclusive,
+      proofDeps({
+        proc: (pid) => (blockRecheck ? null : (tree[pid] ?? null)),
+        procStart: () => {
+          blockRecheck = true;
+          return "t0";
+        },
+        link: linkInconclusive,
+      }),
+    );
+    expect(codeInconclusive).toBe(0);
+    expect(linkInconclusive).not.toHaveBeenCalled();
+    expect(JSON.parse(ctxInconclusive.raw())).toEqual({});
+    expect(
+      readPendingProofs(claudePendingDir(ctxInconclusive.home)),
+    ).toHaveLength(0);
+    expect(
+      readFileSync(join(ctxInconclusive.home, "logs", "events.log"), "utf8"),
+    ).toContain("reason=process_table_error");
   });
 
   it("does NOT spool or emit proof header on permanent wrong_instance refusal", async () => {
