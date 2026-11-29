@@ -402,6 +402,41 @@ describe("the loop on, end to end (#2552)", () => {
     expect(w.named()).toBe("1.1.0");
   });
 
+  it("overlapping refused ahead_of_server pushes keep the staged named version and allow install now", async () => {
+    const pending: Array<(v: string | undefined) => void> = [];
+    const w = await rig({
+      refreshServerVersion: () =>
+        new Promise<string | undefined>((resolve) => {
+          pending.push(resolve);
+        }),
+    });
+    await w.h.next("hello");
+    w.h.toDaemon({
+      ...hello("1.1.0"),
+      server_version: "1.1.0",
+    });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    expect(w.named()).toBe("1.1.0");
+    // Deliver two overlapping 1.2.0 pushes while both /healthz reads are in flight.
+    w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
+    w.h.toDaemon({ id: "p3", type: "run_version", run_version: "1.2.0" });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    // Even while both health reads are outstanding, the valid named version is preserved.
+    expect(w.named()).toBe("1.1.0");
+    // Resolve both health reads with 1.1.0 so both pushes refuse as ahead_of_server.
+    pending[0]?.("1.1.0");
+    pending[1]?.("1.1.0");
+    await w.h.quiet();
+    expect(readPolicy(w.home).staged?.version).toBe("1.1.0");
+    expect(w.named()).toBe("1.1.0");
+    // "Install now" must still switch to 1.1.0, never return nothing_staged.
+    w.h.toDaemon({ id: "now1", type: "install_now" });
+    await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    expect((switching(w.h)[0] as { to: string }).to).toBe("1.1.0");
+  });
+
   it("replacing a staged release with a newer one keeps the earlier readySince deadline", async () => {
     let liveVersion = "1.0.0";
     const w = await rig({ refreshServerVersion: async () => liveVersion });

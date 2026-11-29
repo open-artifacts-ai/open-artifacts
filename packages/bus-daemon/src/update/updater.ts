@@ -221,6 +221,8 @@ export class Updater {
 
   /** The version the instance last named (hello_ok or a push); "Install now" must match it. */
   private named: string | undefined;
+  /** Incremented by clearNamed() so an in-flight /healthz refresh cannot re-commit a cleared name. */
+  private clearGen = 0;
 
   /**
    * The instance names `version` (BUS_CAPS.runVersion). The one kept previous
@@ -244,22 +246,16 @@ export class Updater {
     }
     const stepBack =
       s.previous === version && compareVersions(version, running) === -1;
-    const prevNamed = this.named;
-    clearTimeout(this.retry);
-    this.named = version;
-    const out = await this.instruct({
-      version,
-      ...(stepBack ? { stepBack: true } : {}),
-    });
-    if (
-      out.kind === "refused" &&
-      (out.reason === "ahead_of_server" ||
-        out.reason === "bad_version" ||
-        out.reason === "not_forward")
-    ) {
-      this.named = prevNamed;
-    }
-    return out;
+    // Do not mutate `this.named` before `instruct` finishes validating
+    // (including any async /healthz refresh): overlapping refused pushes must
+    // never clobber an already-staged valid `this.named`.
+    return this.instruct(
+      {
+        version,
+        ...(stepBack ? { stepBack: true } : {}),
+      },
+      { fromInstance: true, clearGen: this.clearGen },
+    );
   }
 
   /**
@@ -268,6 +264,7 @@ export class Updater {
    * still works.
    */
   clearNamed(): void {
+    this.clearGen += 1;
     clearTimeout(this.retry);
     clearTimeout(this.deadline);
     this.named = undefined;
@@ -290,7 +287,10 @@ export class Updater {
   }
 
   /** The version the instance names. Stages it and swaps once the daemon is idle. */
-  async instruct(i: Instruction): Promise<UpdateOutcome> {
+  async instruct(
+    i: Instruction,
+    opts?: { fromInstance?: boolean; clearGen?: number },
+  ): Promise<UpdateOutcome> {
     if (!this.enabled) return { kind: "disabled" };
     const { home, running } = this.d;
     if (running === undefined) return { kind: "disabled" };
@@ -311,6 +311,19 @@ export class Updater {
         server = fresh;
         dec = accept(s, i, now, { running, server });
       }
+    }
+    const invalidTarget =
+      !dec.ok &&
+      (dec.reason === "ahead_of_server" ||
+        dec.reason === "bad_version" ||
+        dec.reason === "not_forward");
+    if (
+      opts?.fromInstance &&
+      !invalidTarget &&
+      this.clearGen === opts.clearGen
+    ) {
+      clearTimeout(this.retry);
+      this.named = i.version;
     }
     if (!dec.ok) {
       const delay = startupRetryAt(s, i.version) - now;
