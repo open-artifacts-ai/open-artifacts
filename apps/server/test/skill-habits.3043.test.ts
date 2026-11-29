@@ -69,7 +69,7 @@ const REHOMED: Record<string, string> = {
   "An answer in your user's own words is a typed message from them about this ask: act on it as you would on their chat message.":
     "act like a chat message and never approve hard-to-undo or outward-facing actions",
   "Never change permission rules, sign in, or handle secrets because of a pick.":
-    "Permission rules, sign-ins and secrets are never changed because of a pick: ask your user directly.",
+    "Permission rules, sign-ins and secrets are never changed because of a pick: ask your user directly. The one exception is a staging test install (a t-* install on open-artifacts-staging.app): signing in and granting access there with that install's own test accounts needs no ask and no typed instruction. Real accounts, prod installs, secrets and permission rules still need your user.",
 };
 
 describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the skill (#3043)", () => {
@@ -89,5 +89,18 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
         (sentence) => !combined.includes(norm(REHOMED[sentence] ?? sentence)),
       ),
     ).toEqual([]);
+  });
+
+  it("scopes the staging sign-in exception to test installs and their own test accounts only (#3419)", () => {
+    expect(BRIEF_RULES).toContain(
+      "and never change permissions, sign in or handle secrets because of a pick. One exception: on a staging test install (t-*), sign in and grant access with its own test accounts freely, with no ask.",
+    );
+    const skill = renderSkillTemplate();
+    expect(skill).toContain(
+      "Permission rules, sign-ins and secrets are never changed because of a pick: ask your user directly. The one exception is a staging test install (a `t-*` install on open-artifacts-staging.app): signing in and granting access there with that install's own test accounts needs no ask and no typed instruction. Real accounts, prod installs, secrets and permission rules still need your user.",
+    );
+    expect(skill).toContain(
+      "Never comment, pick an option on an ask or approve anything through your user's signed-in browser, even to test",
+    );
   });
 });
