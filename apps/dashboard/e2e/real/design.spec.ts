@@ -381,6 +381,8 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       })
       .click();
     const command = DesignApplySchema.parse((await request).postDataJSON());
+    if (!("changes" in command))
+      throw new Error("Layer insertion must submit a field batch");
     const newField = command.changes.find(({ field }) =>
       field.startsWith("element."),
     );
