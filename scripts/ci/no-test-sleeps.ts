@@ -1280,8 +1280,9 @@ function maskShell(text: string): string {
           continue;
         }
         if (i + 1 < text.length) {
-          // Escaped character (including `\\` before `\n`): consume as a pair so the second `\` cannot continue the line.
-          out.push(ch, text[i + 1]);
+          const next = text[i + 1] ?? "";
+          // Mask escaped metacharacters (`\;`, `\&`, `\|`, `\\`, etc.) as `xx` so they never split commands or continue lines.
+          out.push(/[;&|<>(){}`#\s\\]/.test(next) ? "xx" : `${ch}${next}`);
           i += 2;
           continue;
         }
@@ -1347,7 +1348,7 @@ function maskShell(text: string): string {
         if (delim) heredocs.push({ delim, stripTabs, quoted, execShell });
         continue;
       }
-      if (ch === "#") {
+      if (ch === "#" && (i === 0 || /[\s;&|(){}`]/.test(text[i - 1] ?? ""))) {
         while (i < text.length && text[i] !== "\n") {
           out.push(" ");
           i++;
