@@ -101,6 +101,8 @@ import {
   type AgentFaceRow,
   agentFacesOf,
   agentIdentityOf,
+  agentsBusyOn,
+  type BusyLookupResult,
   busHub,
   busView,
   type RoleFaceRow,
@@ -976,6 +978,12 @@ async function threadViews(
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withBusy(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
   await withRequestFacts(
     env,
     viewer,
@@ -1029,6 +1037,114 @@ async function withWaiting(
     const ask = views[i]?.ask;
     if (since !== undefined && ask)
       ask.waitingSince = new Date(since).toISOString();
+  }
+}
+
+/**
+ * #3425: marks queued mention/notified targets whose agent is currently live on
+ * a connected machine (busy in its current step, not away/offline), plus
+ * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * distinct owner of queued targets, none when no target is queued. Outsiders
+ * and unauthenticated viewers learn nothing of an agent's state (#2004).
+ */
+async function withBusy(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (outsider(viewer) || viewer.userId === null) return;
+  const byOwner = new Map<
+    string,
+    { identities: Set<string>; roles: Set<string>; names: Set<string> }
+  >();
+  const pending: {
+    commentId: string;
+    field: "mentions" | "notified";
+    key: string;
+    owner: string;
+    roleId?: string;
+    identityId?: string;
+    lname?: string;
+  }[] = [];
+
+  for (const c of stored) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
+    );
+    const collect = (
+      list: StoredTarget[] | undefined,
+      field: "mentions" | "notified",
+    ) => {
+      for (const m of list ?? []) {
+        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        let q = byOwner.get(m.owner);
+        if (!q) {
+          q = { identities: new Set(), roles: new Set(), names: new Set() };
+          byOwner.set(m.owner, q);
+        }
+        const roleId = roleIdFromKey(m.key);
+        const identityId = !roleId ? m.identity?.identityId : undefined;
+        const lname = !roleId && !identityId ? m.name.toLowerCase() : undefined;
+        if (roleId) q.roles.add(roleId);
+        else if (identityId) q.identities.add(identityId);
+        else if (lname) q.names.add(lname);
+        else continue;
+        pending.push({
+          commentId: c.id,
+          field,
+          key: m.key,
+          owner: m.owner,
+          ...(roleId ? { roleId } : {}),
+          ...(identityId ? { identityId } : {}),
+          ...(lname ? { lname } : {}),
+        });
+      }
+    };
+    collect(c.mentions, "mentions");
+    collect(c.notified, "notified");
+  }
+
+  if (pending.length === 0) return;
+
+  const results = new Map<string, BusyLookupResult>();
+  await Promise.all(
+    [...byOwner].map(async ([owner, q]) => {
+      results.set(
+        owner,
+        await agentsBusyOn(env, owner, {
+          identities: [...q.identities],
+          roles: [...q.roles],
+          names: [...q.names],
+        }),
+      );
+    }),
+  );
+
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
+  for (const p of pending) {
+    const res = results.get(p.owner);
+    if (!res) continue;
+    let isBusy = false;
+    let since: number | undefined;
+    if (p.roleId && res.roles.has(p.roleId)) {
+      isBusy = true;
+      since = res.roles.get(p.roleId);
+    } else if (p.identityId && res.identities.has(p.identityId)) {
+      isBusy = true;
+      since = res.identities.get(p.identityId);
+    } else if (p.lname && res.names.has(p.lname)) {
+      isBusy = true;
+      since = res.names.get(p.lname);
+    }
+    if (!isBusy) continue;
+    const list = viewOf.get(p.commentId)?.[p.field];
+    const target = list?.find((t) => t.key === p.key);
+    if (target?.delivery !== "queued") continue;
+    target.busy = true;
+    if (since !== undefined && Number.isFinite(since)) {
+      target.busySince = new Date(since).toISOString();
+    }
   }
 }
 
@@ -1618,6 +1734,7 @@ async function commentView(
   await fillReplacedTitles(env, [out], viewer);
   await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
   await withWaiting(env, viewer, [c], [out]);
+  await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
   return out;
 }
