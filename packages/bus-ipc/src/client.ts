@@ -1,5 +1,5 @@
 import { connect, type Socket } from "node:net";
-import type { AgentWaitingInput } from "@oa/bus-protocol";
+import type { AgentWaitingInput, LinkProofReason } from "@oa/bus-protocol";
 import {
   ADAPTER_CAPS,
   CLIENT_VERSION,
@@ -365,14 +365,19 @@ export function daemonStatus(opts: {
  * True when a live Claude record took it. Rejects when the daemon is down,
  * silent, or too old to know the frame; the caller fails open.
  */
-export function daemonLinkProof(opts: {
+/**
+ * #3290: sends one `link_proof` frame and returns `{ bound, reason? }`.
+ * `reason` is set only when the daemon matched the live Claude session and
+ * refused this instance (`not_added` or `revoked`).
+ */
+export function daemonLinkProofDetail(opts: {
   path: string;
   pid: number;
   hash: string;
   /** The instance the proof is for; omitted means main (the frame is then what it always was). */
   instance?: string;
   timeoutMs?: number;
-}): Promise<boolean> {
+}): Promise<{ bound: boolean; reason?: LinkProofReason }> {
   return new Promise((resolve, reject) => {
     const sock = connect(opts.path);
     const decoder = new LineDecoder();
@@ -398,7 +403,13 @@ export function daemonLinkProof(opts: {
       try {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
-          if (f.type === "link_proofed") return done(() => resolve(f.bound));
+          if (f.type === "link_proofed")
+            return done(() =>
+              resolve({
+                bound: f.bound,
+                ...(f.reason === undefined ? {} : { reason: f.reason }),
+              }),
+            );
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }
@@ -407,6 +418,17 @@ export function daemonLinkProof(opts: {
       }
     });
   });
+}
+
+export function daemonLinkProof(opts: {
+  path: string;
+  pid: number;
+  hash: string;
+  /** The instance the proof is for; omitted means main (the frame is then what it always was). */
+  instance?: string;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  return daemonLinkProofDetail(opts).then((r) => r.bound);
 }
 
 /**

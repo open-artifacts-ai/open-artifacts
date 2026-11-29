@@ -5,7 +5,11 @@
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { daemonLinkProof, daemonStatus } from "@oa/bus-ipc";
+import {
+  daemonLinkProof,
+  daemonLinkProofDetail,
+  daemonStatus,
+} from "@oa/bus-ipc";
 import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
@@ -375,13 +379,29 @@ describe("multi-instance linking (#3290)", () => {
     expect(s.hubB.of("guest_down")).toEqual([]);
   });
 
-  it("refuses unknown and revoked instances so mcp-proof emits no proof header for them", async () => {
+  it("refuses unknown and revoked instances with explicit reason so mcp-proof reports link failure without emitting a proof", async () => {
     const s = await setup({ instances: ["b"] });
-    expect(await proof(s.h, 4242, HASH_C, "nope")).toBe(false);
+    expect(
+      await daemonLinkProofDetail({
+        path: s.h.socketPath,
+        pid: 4242,
+        hash: HASH_C,
+        instance: "nope",
+      }),
+    ).toEqual({ bound: false, reason: "not_added" });
     // Revoke B on the wire.
     s.hubB.close(4403);
     await vi.waitFor(() => expect(s.h.daemon.hubs.get("b")?.open).toBe(false));
-    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(false);
+    expect(
+      await daemonLinkProofDetail({
+        path: s.h.socketPath,
+        pid: 4242,
+        hash: HASH_B,
+        instance: "b",
+      }),
+    ).toEqual({ bound: false, reason: "revoked" });
     expect(s.logs.filter((l) => l.includes("dropped a proof")).length).toBe(2);
+    expect(s.h.raw.join("\n")).not.toContain(HASH_C);
+    expect(s.h.raw.join("\n")).not.toContain(HASH_B);
   });
 });

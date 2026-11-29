@@ -7,11 +7,13 @@ import {
   BUS_CAPS,
   type ClientFrame,
   LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
 } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPat } from "../../src/auth/pat.js";
 import type { BusHub } from "../../src/bus/hub.js";
 import { createServer } from "../../src/mcp/server.js";
+import { linkRequest } from "../../src/services/bus.js";
 import { getUser } from "../../src/services/users.js";
 import { close, connect, textOf, tool } from "../mcp-helpers.js";
 import {
@@ -85,11 +87,19 @@ function autoJoinGuest(d: Daemon, ref: string, name: string) {
   };
 }
 
-async function clientFor(userId: string, proof?: string) {
+async function clientFor(
+  userId: string,
+  proof?: string,
+  extraHeaders?: Record<string, string>,
+) {
   const pat = await createPat(e, userId, "claude-code");
+  const headers: Record<string, string> = {
+    ...(proof === undefined ? {} : { [LINK_PROOF_HEADER]: proof }),
+    ...(extraHeaders ?? {}),
+  };
   return connect(pat.token, {
     env: e,
-    ...(proof === undefined ? {} : { headers: { [LINK_PROOF_HEADER]: proof } }),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
   });
 }
 
@@ -343,6 +353,91 @@ describe("failure paths say why in plain words, never silent 'not linked' (#3290
     } finally {
       await close(c);
       d.close();
+    }
+  });
+
+  it("X-OA-Agent-Link-Why reports not_added/revoked on B even with 0 machines while genuine non-bus users stay silent", async () => {
+    const m = await member();
+    const notAdded = await clientFor(m.userId, undefined, {
+      [LINK_WHY_HEADER]: "not_added",
+    });
+    const revoked = await clientFor(m.userId, undefined, {
+      [LINK_WHY_HEADER]: "revoked",
+    });
+    const junk = await clientFor(m.userId, undefined, {
+      [LINK_WHY_HEADER]: "anything-else",
+    });
+    const plain = await clientFor(m.userId);
+    try {
+      const pub = await tool(plain, "publish_artifact", {
+        title: "Non-bus page",
+        format: "markdown",
+        content: "hello",
+      });
+      expect(pub.isError).toBeFalsy();
+      expect(textOf(pub)).not.toMatch(NOTE);
+      const artId = pub.structuredContent?.id as string;
+
+      // Bus session on A writing to B where machine was never added to B:
+      const c1 = await tool(notAdded, "add_comment", {
+        id: artId,
+        body: "comment from bus session",
+      });
+      expect(c1.isError).toBeFalsy();
+      expect(textOf(c1)).toMatch(NOTE);
+      expect(textOf(c1)).toContain(
+        "this computer isn't connected to this instance's bus yet",
+      );
+      expect(textOf(c1)).toContain("oa-bus add");
+
+      // Bus session whose lane on B was revoked:
+      const c2 = await tool(revoked, "add_comment", {
+        id: artId,
+        body: "comment from revoked session",
+      });
+      expect(c2.isError).toBeFalsy();
+      expect(textOf(c2)).toMatch(NOTE);
+      expect(textOf(c2)).toContain("this computer's approval was revoked");
+
+      // Unrecognized header value is ignored (treated as no_proof -> silent).
+      const c3 = await tool(junk, "add_comment", {
+        id: artId,
+        body: "comment with junk header",
+      });
+      expect(c3.isError).toBeFalsy();
+      expect(textOf(c3)).not.toMatch(NOTE);
+
+      // Genuine non-bus user stays silent on add_comment too.
+      const c4 = await tool(plain, "add_comment", {
+        id: artId,
+        body: "comment from non-bus user",
+      });
+      expect(c4.isError).toBeFalsy();
+      expect(textOf(c4)).not.toMatch(NOTE);
+
+      // linkRequest always strips X-OA-Agent-Link-Why so handlers never see it.
+      for (const value of ["not_added", "revoked", "junk"]) {
+        const res = await linkRequest(
+          e,
+          m.userId,
+          new Request("https://example.test/mcp", {
+            method: "POST",
+            headers: { [LINK_WHY_HEADER]: value },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/list",
+            }),
+          }),
+        );
+        expect(res.req.headers.has(LINK_WHY_HEADER)).toBe(false);
+        expect(res.why).toBe(value === "junk" ? "no_proof" : value);
+      }
+    } finally {
+      await close(notAdded);
+      await close(revoked);
+      await close(junk);
+      await close(plain);
     }
   });
 

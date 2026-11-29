@@ -10,6 +10,8 @@ import {
   canonicalArgsSha256,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  LinkProofReasonSchema,
   LinkProofSchema,
   semverGte,
 } from "@oa/bus-protocol";
@@ -1451,14 +1453,19 @@ export async function linkRequest(
   late?: LateVersion;
 }> {
   const header = req.headers.get(LINK_PROOF_HEADER);
+  const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
+  const parsedLinkWhy =
+    rawLinkWhy !== null ? LinkProofReasonSchema.safeParse(rawLinkWhy) : null;
+  const linkWhy = parsedLinkWhy?.success ? parsedLinkWhy.data : undefined;
   let out = req;
   let argProof: unknown;
   let poisoned = false;
   let bodyText: string | undefined;
   try {
-    if (header !== null) {
+    if (header !== null || rawLinkWhy !== null) {
       const headers = new Headers(req.headers);
       headers.delete(LINK_PROOF_HEADER);
+      headers.delete(LINK_WHY_HEADER);
       out = new Request(req, { headers });
     }
     if (req.method === "POST" && req.body) {
@@ -1493,11 +1500,12 @@ export async function linkRequest(
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const proof = header !== null ? header : argProof;
   if (proof === undefined) {
-    if (busOn(env))
-      return {
-        req: out,
-        ...(await linkWithoutProof(env, userId, bodyText, ctx)),
-      };
+    if (busOn(env)) {
+      const r = await linkWithoutProof(env, userId, bodyText, ctx);
+      if (!r.identity && linkWhy !== undefined)
+        return { req: out, why: linkWhy };
+      return { req: out, ...r };
+    }
     return { req: out };
   }
   const r = await lookupProof(

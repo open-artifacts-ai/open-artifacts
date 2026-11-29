@@ -89,6 +89,17 @@ describe("oa-bus mcp-proof --instance", () => {
     expect(link).not.toHaveBeenCalled();
     expect(JSON.parse(ctx.raw())).toEqual({});
   });
+
+  it("emits X-OA-Agent-Link-Why (and no proof) when daemon reports not_added or revoked (#3290)", async () => {
+    for (const reason of ["not_added", "revoked"] as const) {
+      const link = vi.fn(async () => ({ bound: false, reason }));
+      const ctx = fakeCtx();
+      await mcpProof({ instance: "b" }, ctx, proofDeps({ link }));
+      expect(JSON.parse(ctx.raw())).toEqual({
+        "X-OA-Agent-Link-Why": reason,
+      });
+    }
+  });
 });
 
 describe("the --instance helper form", () => {

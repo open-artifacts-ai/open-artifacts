@@ -9,6 +9,7 @@ import {
   IsoTimeSchema,
   KindTokenSchema,
   LinkProofHashSchema,
+  LinkProofReasonSchema,
   MachineLabelSchema,
   MsgIdSchema,
   NoticeMetaSchema,
@@ -706,6 +707,8 @@ export const LinkProofed = z.object({
   ...base,
   type: z.literal("link_proofed"),
   bound: z.boolean(),
+  /** #3290: present when a live daemon matched the session but could not link this instance. */
+  reason: LinkProofReasonSchema.optional(),
 });
 
 /** The reply to `set_waiting` (#3363): whether a live agent's waiting state was forwarded. */

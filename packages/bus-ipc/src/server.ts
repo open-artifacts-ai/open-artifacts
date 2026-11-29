@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
+import type { LinkProofReason } from "@oa/bus-protocol";
 import {
   AdapterFrame,
   type DaemonFrame,
@@ -67,7 +68,10 @@ export type ServeOptions = {
    */
   oneRequest?: (hello: Hello) => boolean;
   /** Answers a `link_proof` request, which needs no hello; without it the frame is refused. */
-  onLinkProof?: (req: LinkProofRequest) => { bound: boolean };
+  onLinkProof?: (req: LinkProofRequest) => {
+    bound: boolean;
+    reason?: LinkProofReason;
+  };
   /** #3363: answers a `set_waiting` request from a local harness hook; needs no hello. */
   onSetWaiting?: (req: SetWaitingRequest) => { applied: boolean };
   /** #3043: answers an un-helloed `habits` request (for the Codex SessionStart hook CLI). */
@@ -227,10 +231,18 @@ function handle(sock: Socket, opts: ServeOptions) {
         answered = true;
         sock.pause();
         let bound = false;
+        let reason: LinkProofReason | undefined;
         try {
-          bound = opts.onLinkProof(proof.data).bound;
+          const r = opts.onLinkProof(proof.data);
+          bound = r.bound;
+          reason = r.reason;
         } catch {}
-        send({ type: "link_proofed", id: proof.data.id, bound });
+        send({
+          type: "link_proofed",
+          id: proof.data.id,
+          bound,
+          ...(reason === undefined ? {} : { reason }),
+        });
         sock.end();
         return;
       }

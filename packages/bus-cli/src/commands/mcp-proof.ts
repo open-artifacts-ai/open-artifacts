@@ -4,8 +4,12 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import { createEventLog, MAIN_INSTANCE, nameProblem } from "@oa/bus-daemon";
-import { daemonLinkProof, systemTool } from "@oa/bus-ipc";
-import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
+import { daemonLinkProofDetail, systemTool } from "@oa/bus-ipc";
+import {
+  LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  type LinkProofReason,
+} from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 
@@ -16,8 +20,12 @@ const LOG_WAIT_MS = 300;
 export type ProofDeps = {
   /** A process's parent and executable name; null when it cannot be read. */
   proc: (pid: number) => { ppid: number; name: string } | null;
-  /** Tells the daemon; true when a live Claude record took the hash. */
-  link: (pid: number, hash: string, instance?: string) => Promise<boolean>;
+  /** Tells the daemon; true (or `{ bound: true }`) when a live Claude record took the hash. */
+  link: (
+    pid: number,
+    hash: string,
+    instance?: string,
+  ) => Promise<boolean | { bound: boolean; reason?: LinkProofReason }>;
   /** 32 random bytes. */
   random: () => Buffer;
   /** The helper's own parent: the shell, or Claude itself. */
@@ -102,7 +110,7 @@ export async function mcpProof(
   deps: ProofDeps = {
     proc: readProc,
     link: (pid, hash, instance) =>
-      daemonLinkProof({
+      daemonLinkProofDetail({
         path: daemonSocketPath(ctx.home),
         pid,
         hash,
@@ -138,15 +146,19 @@ export async function mcpProof(
     try {
       const proof = deps.random().toString("base64url");
       const hash = createHash("sha256").update(proof).digest("hex");
-      // The daemon answers false only for a pid it could not match to a live
-      // record by start time (it holds a proof that has no record yet).
-      if (
-        await (instance === undefined
-          ? deps.link(claude, hash)
-          : deps.link(claude, hash, instance))
-      )
-        headers[LINK_PROOF_HEADER] = proof;
-      else why = "process_not_matched";
+      // The daemon answers false when the pid could not match or this instance
+      // isn't added/is revoked. When it names `not_added` or `revoked`, emit
+      // the non-secret LINK_WHY_HEADER (never a proof) so writes on that
+      // instance report the failed link while non-bus users stay silent (#3290).
+      const raw = await (instance === undefined
+        ? deps.link(claude, hash)
+        : deps.link(claude, hash, instance));
+      const res = typeof raw === "boolean" ? { bound: raw } : raw;
+      if (res.bound) headers[LINK_PROOF_HEADER] = proof;
+      else if (res.reason === "not_added" || res.reason === "revoked") {
+        headers[LINK_WHY_HEADER] = res.reason;
+        why = res.reason;
+      } else why = "process_not_matched";
     } catch (e) {
       why = "daemon_unreachable";
       // The class only (never a message or a path): why the daemon was not reached.

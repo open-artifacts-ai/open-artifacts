@@ -3396,7 +3396,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return { bound: true };
           }
           dropProof(want, rec);
-          return { bound: false };
+          const peer = lanes.get(want);
+          return !peer
+            ? { bound: false, reason: "not_added" as const }
+            : peer.revoked
+              ? { bound: false, reason: "revoked" as const }
+              : { bound: false };
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);

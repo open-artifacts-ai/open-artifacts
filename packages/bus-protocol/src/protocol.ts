@@ -290,6 +290,16 @@ const Following = z.strictObject({
  * Anything else is treated as no proof.
  */
 export const LINK_PROOF_HEADER = "X-OA-Agent-Proof-Token";
+/**
+ * #3290: non-secret header `oa-bus mcp-proof` sends instead of a proof when the
+ * local bus daemon matched a live Claude session but could not bind or stash a
+ * proof for this instance (unknown/not-added or revoked). Lets the server tell
+ * a bus session why linking failed while keeping genuine non-bus users silent.
+ */
+export const LINK_WHY_HEADER = "X-OA-Agent-Link-Why";
+export const LINK_WHY_VALUES = ["not_added", "revoked"] as const;
+export const LinkProofReasonSchema = z.enum(LINK_WHY_VALUES);
+export type LinkProofReason = z.infer<typeof LinkProofReasonSchema>;
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
