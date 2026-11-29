@@ -559,7 +559,34 @@ function hasIndependentClear(
   return cleared;
 }
 
-/** Resolves an inline object literal or a `const` identifier initialized with one. */
+/** True if every reference to `binding` in its source file is read-only (only spread or passed directly to a fake-timer enable call). */
+function isUnmutatedConstBinding(binding: ts.Node): boolean {
+  const sf = binding.getSourceFile();
+  let mutated = false;
+  visit(sf, (n) => {
+    if (mutated) return false;
+    if (ts.isIdentifier(n) && n !== binding && resolveBinding(n) === binding) {
+      const p = n.parent;
+      // Safe if only used as `{ ...opts }` or directly as `enable(opts)` / `useFakeTimers(opts)`.
+      const safeSpread = !!p && ts.isSpreadAssignment(p) && p.expression === n;
+      const safeEnableArg =
+        !!p &&
+        ts.isCallExpression(p) &&
+        p.arguments[0] === n &&
+        ts.isPropertyAccessExpression(p.expression) &&
+        (p.expression.name.text === "enable" ||
+          p.expression.name.text === "useFakeTimers");
+      if (!safeSpread && !safeEnableArg) {
+        mutated = true;
+        return false;
+      }
+    }
+    return undefined;
+  });
+  return !mutated;
+}
+
+/** Resolves an inline object literal or an unmutated `const` identifier initialized with one. */
 function resolveStaticObjectLiteral(
   expr: ts.Expression,
   seen = new Set<ts.Node>(),
@@ -576,7 +603,8 @@ function resolveStaticObjectLiteral(
       binding.parent.parent &&
       ts.isVariableDeclarationList(binding.parent.parent) &&
       binding.parent.parent.flags & ts.NodeFlags.Const &&
-      binding.parent.initializer
+      binding.parent.initializer &&
+      isUnmutatedConstBinding(binding)
     ) {
       seen.add(binding);
       return resolveStaticObjectLiteral(binding.parent.initializer, seen);
