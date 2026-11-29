@@ -30,11 +30,10 @@ export const isTest = (path: string) =>
 export const LINE_RULES: [name: string, re: RegExp][] = [
   ["sleep", /\bawait\s+sleep\w*\(|\b(?:const|function)\s+sleep\w*\s*[=(]/],
   ["waitForTimeout", /\.waitForTimeout\(/],
-  [
-    "timers/promises",
-    /\bfrom\s+["'](?:node:)?timers\/promises["']|\b(?:import|require)\s*\(\s*["'](?:node:)?timers\/promises["']\s*\)/,
-  ],
 ];
+
+const TIMERS_PROMISES_RE =
+  /\bfrom\s+["'](?:node:)?timers\/promises["']|\b(?:import|require)\s*\(\s*["'](?:node:)?timers\/promises["']\s*\)/g;
 
 const PROMISE_EXEC_START_RE =
   /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:(?:\(\s*[^)]*\)|\w+)\s*=>|function\s*(?:\w+\s*)?\([^)]*\))\s*/g;
@@ -186,6 +185,19 @@ export function scanText(text: string, file = ""): Hit[] {
     });
   });
 
+  TIMERS_PROMISES_RE.lastIndex = 0;
+  for (const m of stripped.matchAll(TIMERS_PROMISES_RE)) {
+    const lineNum = stripped.slice(0, m.index).split("\n").length;
+    if (!byLine.has(lineNum)) {
+      byLine.set(lineNum, {
+        file,
+        line: lineNum,
+        why: "timers/promises",
+        text: (rawLines[lineNum - 1] ?? "").trim(),
+      });
+    }
+  }
+
   PROMISE_EXEC_START_RE.lastIndex = 0;
   for (const m of stripped.matchAll(PROMISE_EXEC_START_RE)) {
     const startIdx = m.index;
@@ -195,10 +207,24 @@ export function scanText(text: string, file = ""): Hit[] {
       const closeIdx = findMatchingBrace(stripped, afterArrow);
       if (closeIdx !== -1) {
         const body = stripped.slice(afterArrow + 1, closeIdx);
-        // A bare sleep calls setTimeout inside the Promise executor without a
-        // real signal/deadline cancellation path (clearTimeout).
-        if (/\bsetTimeout\s*\(/.test(body) && !/\bclearTimeout\b/.test(body)) {
-          isSleep = true;
+        // Every setTimeout inside a Promise executor must be bound to a timer
+        // variable that is cancelled via clearTimeout(thatVar) in the executor
+        // (a real signal-wait deadline). An uncancellable setTimeout is a sleep.
+        for (const tm of body.matchAll(/\bsetTimeout\s*\(/g)) {
+          const before = body.slice(0, tm.index);
+          const assigned = before.match(
+            /(?:\b(?:const|let|var)\s+)?(\w+)\s*=\s*$/,
+          );
+          const timerVar = assigned?.[1];
+          const cancelled =
+            timerVar !== undefined &&
+            new RegExp(`\\bclearTimeout\\s*\\(\\s*${timerVar}\\s*\\)`).test(
+              body,
+            );
+          if (!cancelled) {
+            isSleep = true;
+            break;
+          }
         }
       }
     } else if (/^setTimeout\s*\(/.test(stripped.slice(afterArrow))) {
