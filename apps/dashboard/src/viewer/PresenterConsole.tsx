@@ -282,7 +282,9 @@ function PresenterContent({
       </header>
       {!connected && (
         <p role="status" className="oa-presenter-connection">
-          Waiting for the audience window…
+          {state
+            ? "Audience window disconnected."
+            : "Waiting for the audience window…"}
         </p>
       )}
       {deckFailed && (

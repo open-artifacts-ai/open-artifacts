@@ -1,0 +1,150 @@
+/// <reference types="node" />
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { R } from "@oa/shared";
+import { APP, expect, loginAs, test, uniq } from "./fixtures";
+
+const root = fileURLToPath(new URL("./fixtures/slides-demo/", import.meta.url));
+
+function deckFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
+    const path = join(dir, item.name);
+    if (item.isDirectory()) return deckFiles(path);
+    return item.name === "README.md" || item.name === "FONT-LICENSE"
+      ? []
+      : [path];
+  });
+}
+
+test("editor presents from a second window with private notes and visual next preview", async ({
+  page,
+  member,
+  browser,
+}) => {
+  const uploaded: Record<string, { uploadId: string }> = {};
+  let artifactId = "";
+  for (const path of deckFiles(root)) {
+    const name = relative(root, path).replaceAll("\\", "/");
+    const bytes = readFileSync(path);
+    const reserved = await fetch(APP + R.uploads, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${member.pat}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        path: name,
+        size: bytes.length,
+        ...(artifactId && { artifactId }),
+      }),
+    });
+    expect(reserved.ok, reserved.ok ? "" : await reserved.text()).toBe(true);
+    const upload = (await reserved.json()) as {
+      artifactId: string;
+      uploadId: string;
+      url: string;
+    };
+    artifactId = upload.artifactId;
+    expect(
+      (await fetch(upload.url, { method: "PUT", body: bytes })).status,
+    ).toBe(204);
+    uploaded[name] = { uploadId: upload.uploadId };
+  }
+
+  const published = await fetch(APP + R.artifacts, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${member.pat}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      id: artifactId,
+      title: "Ideas Into Action",
+      format: "slides",
+      entry: "public-fixture.html",
+      files: uploaded,
+      presenterNotes: {
+        cover: "Open with the audience question.",
+        opportunity: "Pause on the alignment metric.",
+      },
+    }),
+  });
+  expect(published.ok, published.ok ? "" : await published.text()).toBe(true);
+  const deck = (await published.json()) as { id: string; version: number };
+
+  await page.goto(`/a/${deck.id}`);
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  const newWindow = page.context().waitForEvent("page");
+  await page.getByRole("button", { name: "Presenter view" }).click();
+  const presenter = await newWindow;
+  await expect(
+    presenter.getByRole("main", { name: "Presenter view" }),
+  ).toBeVisible();
+  await expect(
+    presenter.getByText("Open with the audience question."),
+  ).toBeVisible();
+  await expect(
+    presenter
+      .frameLocator('iframe[title="Current slide preview"]')
+      .locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
+  ).toBeVisible();
+  await expect(
+    presenter
+      .frameLocator('iframe[title="Next slide preview"]')
+      .locator('.os-page:not([hidden]) [data-slide-id="opportunity"]'),
+  ).toBeVisible();
+  if (process.env.OA_SLIDES_PRESENTER_SHOT)
+    await presenter.screenshot({
+      path: process.env.OA_SLIDES_PRESENTER_SHOT,
+      animations: "disabled",
+    });
+
+  await presenter.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page.getByText("Slide 2 of 4")).toBeVisible();
+  await expect(
+    presenter.getByText("Pause on the alignment metric."),
+  ).toBeVisible();
+  await presenter.getByLabel("JUMP").fill("4");
+  await presenter.getByRole("button", { name: "Go", exact: true }).click();
+  await expect(page.getByText("Slide 4 of 4")).toBeVisible();
+
+  await presenter.getByRole("button", { name: "Black" }).click();
+  await expect(
+    page.locator('.oa-slide-blank[data-color="black"]'),
+  ).toBeVisible();
+  await presenter.getByRole("button", { name: "White" }).click();
+  await expect(
+    page.locator('.oa-slide-blank[data-color="white"]'),
+  ).toBeVisible();
+  await presenter.getByRole("button", { name: "Reset" }).click();
+  await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
+
+  const viewerEmail = `slides-viewer-${uniq()}@x.com`;
+  const share = await fetch(APP + R.shares(deck.id), {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${member.pat}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email: viewerEmail, role: "viewer" }),
+  });
+  expect(share.ok, share.ok ? "" : await share.text()).toBe(true);
+  const viewerContext = await browser.newContext({ baseURL: APP });
+  const viewer = await viewerContext.newPage();
+  await loginAs(viewer, viewerEmail, "guest");
+  const refused = await viewer.request.get(APP + R.presenterNotes(deck.id, 1));
+  expect(refused.status()).toBe(404);
+  await viewer.goto(`/a/${deck.id}`);
+  await viewer.getByRole("button", { name: "Present", exact: true }).click();
+  await expect(
+    viewer.getByRole("button", { name: "Presenter view" }),
+  ).toHaveCount(0);
+  await viewerContext.close();
+
+  await page.getByRole("button", { name: "Exit presentation" }).click();
+  await expect(
+    presenter.getByText("Audience window disconnected."),
+  ).toBeVisible();
+  await presenter.close();
+});
