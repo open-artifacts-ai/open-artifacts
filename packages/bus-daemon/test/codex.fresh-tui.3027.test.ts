@@ -609,4 +609,219 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     await Promise.resolve();
     expect(h.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
   });
+
+  it("makes zero additional control requests across multiple relock cycles and flushCodexPending ticks on a quiet daemon", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-quiet-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // One fresh untouched TUI + one resumed TUI sharing the same app-server PID.
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    writeLock(w.codexDir, THREAD_RESUMED);
+    writeRollout(w.codexDir, THREAD_RESUMED);
+    w.state.locks.set(THREAD_RESUMED, [APP_PID]);
+
+    const calls: (readonly string[] | undefined)[] = [];
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          calls.push(opts?.only);
+          return w.controlThreads(home, opts);
+        },
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
+    });
+    // Initial discovery only queried the unmaterialized thread, never the resumed one.
+    expect(calls).toEqual([[THREAD_FRESH]]);
+
+    // Drive 6 full relock cycles (12 sync ticks) on a quiet daemon: zero new control calls.
+    for (let i = 0; i < 12; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(calls).toHaveLength(1);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
+
+    // A subagent lock is queried once when first seen; subsequent flushCodexPending
+    // and relock ticks make zero additional control requests.
+    writeLock(w.codexDir, THREAD_SUB);
+    w.state.locks.set(THREAD_SUB, [APP_PID]);
+    w.state.control.set(THREAD_SUB, {
+      id: THREAD_SUB,
+      cwd: CWD,
+      source: { subAgent: "worker" },
+      threadSource: "user",
+      parentThreadId: THREAD_FRESH,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    h.daemon.syncNow();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toEqual([THREAD_SUB]);
+
+    for (let i = 0; i < 12; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(calls).toHaveLength(2);
+    expect(h.daemon.agents.byRef(THREAD_SUB)).toBeUndefined();
+
+    // A newly appearing resumed TUI (rollout already on disk) on the same shared PID
+    // is admitted from disk with zero control requests.
+    const THREAD_RESUMED_2 = "01a2286d-4875-73c0-9862-b6556d957839";
+    writeLock(w.codexDir, THREAD_RESUMED_2);
+    writeRollout(w.codexDir, THREAD_RESUMED_2);
+    w.state.locks.set(THREAD_RESUMED_2, [APP_PID]);
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD_RESUMED_2)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD_RESUMED_2)?.pid).toBe(APP_PID);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("retries with bounded exponential backoff only after transient control failures, then goes quiet", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-backoff-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    let mode: "fail" | "succeed" = "fail";
+    let callCount = 0;
+    const waiters: (() => void)[] = [];
+    const nextCall = () =>
+      new Promise<void>((r) => {
+        waiters.push(r);
+      });
+
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          callCount++;
+          const res =
+            mode === "fail" ? undefined : await w.controlThreads(home, opts);
+          waiters.shift()?.();
+          return res;
+        },
+        controlRetryMs: 150,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+    // Empty startup: zero control requests.
+    expect(callCount).toBe(0);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Case 1: transient failure on attempts 0 and 1, then recovery on attempt 2 (150ms + 300ms).
+      writeLock(w.codexDir, THREAD_FRESH);
+      w.state.locks.set(THREAD_FRESH, [APP_PID]);
+      w.state.control.set(THREAD_FRESH, {
+        id: THREAD_FRESH,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+
+      const c1 = nextCall();
+      h.daemon.syncNow();
+      await c1;
+      expect(callCount).toBe(1);
+      expect(h.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
+
+      // Still waiting before 150ms backoff elapses.
+      await vi.advanceTimersByTimeAsync(149);
+      expect(callCount).toBe(1);
+
+      // First retry fires at 150ms and fails transiently -> schedules 300ms retry.
+      const c2 = nextCall();
+      await vi.advanceTimersByTimeAsync(1);
+      await c2;
+      expect(callCount).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(299);
+      expect(callCount).toBe(2);
+
+      // Second retry fires at +300ms and succeeds -> thread admitted.
+      mode = "succeed";
+      const c3 = nextCall();
+      await vi.advanceTimersByTimeAsync(1);
+      await c3;
+      expect(callCount).toBe(3);
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+
+      // Subsequent ticks and idle time produce zero additional control requests.
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 6; i++) h.daemon.syncNow();
+      expect(callCount).toBe(3);
+
+      // Case 2: persistent transient failure stops after 3 bounded retries (4 attempts total).
+      mode = "fail";
+      writeLock(w.codexDir, THREAD_FRESH_2);
+      w.state.locks.set(THREAD_FRESH_2, [APP_PID]);
+
+      const f1 = nextCall();
+      h.daemon.syncNow();
+      await f1;
+      expect(callCount).toBe(4);
+
+      const f2 = nextCall();
+      await vi.advanceTimersByTimeAsync(150);
+      await f2;
+      expect(callCount).toBe(5);
+
+      const f3 = nextCall();
+      await vi.advanceTimersByTimeAsync(300);
+      await f3;
+      expect(callCount).toBe(6);
+
+      const f4 = nextCall();
+      await vi.advanceTimersByTimeAsync(600);
+      await f4;
+      expect(callCount).toBe(7);
+
+      // Bounded: no 4th retry, and no relock-driven requests after giving up.
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 6; i++) h.daemon.syncNow();
+      expect(callCount).toBe(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
