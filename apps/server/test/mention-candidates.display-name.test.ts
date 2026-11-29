@@ -69,16 +69,30 @@ describe("person @mention candidates", () => {
     expect(await find(id, owner, "ordan")).toEqual([]);
   });
 
-  it("matches a handle prefix only for a reader", async () => {
+  it("matches a handle prefix for readers (canRead: true) and non-readers (canRead: false) (#3376 part 2)", async () => {
     const who = await mk("handle-reader", "Ana Ruiz");
     await api(app, R.me, who.cookie, {
       method: "PATCH",
       body: { handle: "ana-r_21" },
     });
-    expect(await find(await page([who]), owner, "ANA-R_")).toEqual([
-      who.userId,
+    const sharedRes = await api(
+      app,
+      R.artifactMentionCandidates(await page([who])),
+      owner.cookie,
+      { method: "POST", body: { q: "ANA-R_" } },
+    );
+    expect(((await sharedRes.json()) as MentionCandidates).items).toEqual([
+      expect.objectContaining({ id: who.userId, canRead: true }),
     ]);
-    expect(await find(await page([]), owner, "ana-r_")).toEqual([]);
+    const privateRes = await api(
+      app,
+      R.artifactMentionCandidates(await page([])),
+      owner.cookie,
+      { method: "POST", body: { q: "ana-r_" } },
+    );
+    expect(((await privateRes.json()) as MentionCandidates).items).toEqual([
+      expect.objectContaining({ id: who.userId, canRead: false }),
+    ]);
   });
 
   it("a reader is still found by the IdP name", async () => {
@@ -121,14 +135,26 @@ describe("person @mention candidates", () => {
       expect(res.status).toBe(200);
       return ((await res.json()) as MentionCandidates).items;
     };
-    expect(await search("broo")).toEqual([]);
-    expect(await search(local)).toEqual([]);
+    expect(await search("broo")).toEqual([
+      expect.objectContaining({
+        id: named.id,
+        name: "Alex Brooks",
+        canRead: false,
+      }),
+    ]);
+    expect(await search(local)).toEqual([
+      expect.objectContaining({ id: unnamed.id, canRead: false }),
+    ]);
     await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
       body: { visibility: "team" },
     });
     expect(await search("BROO")).toEqual([
-      expect.objectContaining({ id: named.id, name: "Alex Brooks" }),
+      expect.objectContaining({
+        id: named.id,
+        name: "Alex Brooks",
+        canRead: true,
+      }),
     ]);
     const faces = await search(local.slice(0, -1).toUpperCase());
     expect(faces).toEqual([
@@ -147,9 +173,16 @@ describe("person @mention candidates", () => {
     expect(await search("broo")).toEqual([]);
   });
 
-  it("a display name does not offer someone who cannot read the page", async () => {
+  it("a display name marks someone who cannot read the page as canRead: false (#3376 part 2)", async () => {
     const id = await page([editor]);
-    expect(await find(id, owner, "jordan")).toEqual([]);
+    const res = await api(app, R.artifactMentionCandidates(id), owner.cookie, {
+      method: "POST",
+      body: { q: "jordan" },
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as MentionCandidates).items).toEqual([
+      expect.objectContaining({ id: target.userId, canRead: false }),
+    ]);
   });
 
   it("a team-visible page offers a member with no share", async () => {
