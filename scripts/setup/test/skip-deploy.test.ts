@@ -21,9 +21,10 @@ const installed = async (o: Opts = {}) => {
 
 const activation = "--activate-upload-staging";
 const epochOf = (w: W) => {
-  const report = w.lines
+  const report = [...w.lines]
+    .reverse()
     .map((entry) => JSON.parse(entry))
-    .findLast((entry) => entry.step === "upload_activation");
+    .find((entry) => entry.step === "upload_activation");
   if (typeof report?.data?.epoch !== "string")
     throw new Error("Missing activation epoch");
   return report.data.epoch as string;
