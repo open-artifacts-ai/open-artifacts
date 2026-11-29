@@ -72,8 +72,23 @@ type TimerBindings = {
   namespaces: Set<ts.Node>;
 };
 
+function unwrapExpr(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isNonNullExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
 function isTimersImportExpr(expr: ts.Expression): boolean {
-  const inner = ts.isAwaitExpression(expr) ? expr.expression : expr;
+  const unwrapped = unwrapExpr(expr);
+  const inner = ts.isAwaitExpression(unwrapped)
+    ? unwrapExpr(unwrapped.expression)
+    : unwrapped;
   return (
     ts.isCallExpression(inner) &&
     (inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -153,6 +168,7 @@ function isTimerReceiver(
   expr: ts.Expression,
   bindings: TimerBindings,
 ): boolean {
+  if (isTimersImportExpr(expr)) return true;
   if (!ts.isIdentifier(expr)) return false;
   const resolved = resolveBinding(expr);
   if (resolved) return bindings.namespaces.has(resolved);
@@ -856,13 +872,14 @@ export function scanText(text: string, file = ""): Hit[] {
     ) {
       add(n, "timers/promises");
     } else if (
-      // `timers.promises` / `timers["promises"]` where `timers` is a `node:timers` namespace
+      // `timers.promises` / `(await import("node:timers")).promises` / `require("node:timers").promises`
       ((ts.isPropertyAccessExpression(n) && n.name.text === "promises") ||
         (ts.isElementAccessExpression(n) &&
           ts.isStringLiteral(n.argumentExpression) &&
           n.argumentExpression.text === "promises")) &&
-      ts.isIdentifier(n.expression) &&
-      bindings.namespaces.has(resolveBinding(n.expression) as ts.Node)
+      (isTimersImportExpr(n.expression) ||
+        (ts.isIdentifier(n.expression) &&
+          bindings.namespaces.has(resolveBinding(n.expression) as ts.Node)))
     ) {
       add(n, "timers/promises");
     } else if (
