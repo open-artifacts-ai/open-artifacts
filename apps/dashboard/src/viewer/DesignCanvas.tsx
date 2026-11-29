@@ -2640,9 +2640,11 @@ export function DesignCanvas({
                 label="Comments"
                 hint={openComments ? "Comments" : "Comments are unavailable"}
                 aria-disabled={!openComments}
-                onClick={() => {
+                onClick={(event) => {
+                  if (!openComments) return;
+                  event.currentTarget.focus({ preventScroll: true });
                   setDrawer(undefined);
-                  openComments?.();
+                  openComments();
                 }}
               >
                 <MessageSquare {...designIcon} />

@@ -821,7 +821,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(chooseAnother).toBeFocused();
     await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     await expect(field("Image description")).toHaveValue("Keep this draft");
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(
+      browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab",
+    );
     await expect(retrySave).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(retrySave).toBeFocused();
