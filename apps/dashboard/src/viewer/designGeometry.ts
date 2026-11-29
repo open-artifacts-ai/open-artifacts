@@ -13,9 +13,9 @@ export type ArtboardSize = { width: number; height: number };
 export type ArtboardRect = Point & ArtboardSize;
 export type Camera = Point & { scale: number };
 export const DESIGN_CANVAS_TOP = 56;
-// Keep fitted artboard handles above the bottom dock. The handle extends
-// 22px below the board, and the dock occupies the bottom 62px.
-const DESIGN_FIT_BOTTOM = 96;
+// The dock and its Artboard actions button occupy the bottom 106px.
+// Leave room for the handle's 22px overhang and a gap above those controls.
+const DESIGN_FIT_BOTTOM = 140;
 
 export function orderLayers(
   layers: Artboard["elements"],

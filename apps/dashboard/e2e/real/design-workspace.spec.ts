@@ -580,10 +580,16 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     .locator("..");
   const handleBox = await handle.boundingBox();
   const dockBox = await dock.boundingBox();
-  if (!handleBox || !dockBox) throw new Error("Missing resize or dock bounds");
+  const actionsBox = await dock
+    .getByRole("button", { name: "Artboard actions" })
+    .boundingBox();
+  if (!handleBox || !dockBox || !actionsBox)
+    throw new Error("Missing resize, dock or Artboard actions bounds");
   expect(handleBox.width).toBeCloseTo(44, 0);
   expect(handleBox.height).toBeCloseTo(44, 0);
-  expect(handleBox.y + handleBox.height).toBeLessThan(dockBox.y);
+  expect(handleBox.y + handleBox.height).toBeLessThan(
+    Math.min(dockBox.y, actionsBox.y),
+  );
   // Start from the edge that previously sat underneath the dock.
   const startX = handleBox.x + 4;
   const startY = handleBox.y + handleBox.height / 2;
