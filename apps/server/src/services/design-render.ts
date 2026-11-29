@@ -208,6 +208,7 @@ function renderNative(
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
       const size = board.size;
+      // Versioned HTML is the scrollable Preview; the editor renders its own clipped Canvas.
       const viewport = size
         ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
         : "";

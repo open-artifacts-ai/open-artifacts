@@ -1,6 +1,12 @@
 import { type DesignSource, designElementStyles, designMark } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Artboard } from "./designGeometry";
 
 export function ArtboardContent({
@@ -12,6 +18,7 @@ export function ArtboardContent({
   imageBase,
   version,
   selectedElement,
+  onClippedSelection,
   onSelect,
   onOpenArtboard,
   onReplaceImage,
@@ -24,11 +31,55 @@ export function ArtboardContent({
   imageBase?: string;
   version: number;
   selectedElement?: string;
+  onClippedSelection?: (element: string | undefined) => void;
   onSelect: (id: string) => void;
   onOpenArtboard: (id: string) => void;
   onReplaceImage?: (id: string) => void;
 }) {
   const [failedImages, setFailedImages] = useState<Record<string, string>>({});
+  const frame = useRef<HTMLDivElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these props can add, remove or move the rendered controls.
+  useLayoutEffect(() => {
+    const root = frame.current;
+    if (!root) return;
+    const controls = root.querySelectorAll("button");
+    const update = () => {
+      const bounds = root.getBoundingClientRect();
+      let clippedSelection: string | undefined;
+      for (const control of controls) {
+        const rect = control.getBoundingClientRect();
+        const clipped =
+          rect.bottom <= bounds.top ||
+          rect.top >= bounds.bottom ||
+          rect.right <= bounds.left ||
+          rect.left >= bounds.right;
+        if (clipped) {
+          control.tabIndex = -1;
+          if (control === document.activeElement)
+            root.parentElement
+              ?.querySelector<HTMLElement>("[data-artboard-select]")
+              ?.focus({ preventScroll: true });
+        } else {
+          control.removeAttribute("tabindex");
+        }
+        if (clipped && control.dataset.designElement === selectedElement)
+          clippedSelection = selectedElement;
+      }
+      onClippedSelection?.(clippedSelection);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(root);
+    for (const control of controls) observer.observe(control);
+    return () => observer.disconnect();
+  }, [
+    artboard,
+    elements,
+    appearance,
+    failedImages,
+    selectedElement,
+    onClippedSelection,
+  ]);
   const renderChildren = (parentId?: string): ReactNode =>
     artboard.elements
       .filter((item) => item.parentId === parentId)
@@ -142,8 +193,9 @@ export function ArtboardContent({
       });
   return (
     <div
+      ref={frame}
       data-artboard-content
-      className={`@container overflow-auto rounded-md border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"} ${outline ? "border-primary outline outline-primary" : "border-border"}`}
+      className={`@container overflow-clip rounded-md border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"} ${outline ? "border-primary outline outline-primary" : "border-border"}`}
       style={{ height, outlineWidth: outline }}
     >
       <div

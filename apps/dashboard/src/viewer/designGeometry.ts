@@ -85,8 +85,9 @@ export function startDrag(
   cameraScale: number,
   artboard?: string,
   resize?: ArtboardSize,
+  capture = true,
 ): CanvasDrag {
-  event.currentTarget.setPointerCapture(event.pointerId);
+  if (capture) event.currentTarget.setPointerCapture(event.pointerId);
   return {
     pointer: event.pointerId,
     start: { x: event.clientX, y: event.clientY },

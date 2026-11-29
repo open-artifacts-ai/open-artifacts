@@ -130,6 +130,7 @@ export function DesignCanvas({
   const canvas = useRef<HTMLDivElement>(null);
   const [camera, setCamera] = useState<Camera>();
   const [hand, setHand] = useState(false);
+  const [clippedSelection, setClippedSelection] = useState<string>();
   const [preview, setPreview] = useState<{
     id: string;
     position?: Point;
@@ -183,20 +184,7 @@ export function DesignCanvas({
       (artboard) => artboard.id === selectedArtboard,
     );
     if (index >= 0 && canvas.current) {
-      const bounds = fitArtboards(canvas.current, [rects[index]]);
-      setCamera(bounds);
-      if (selection.element) {
-        const control = canvas.current.querySelector<HTMLElement>(
-          `[data-design-element="${selection.element}"]`,
-        );
-        const body = control?.closest<HTMLElement>("[data-artboard-content]");
-        if (control && body) {
-          const offset =
-            control.getBoundingClientRect().top -
-            body.getBoundingClientRect().top;
-          body.scrollTop += offset / viewport.scale - body.clientHeight / 2;
-        }
-      }
+      setCamera(fitArtboards(canvas.current, [rects[index]]));
     }
   }, [selection]);
 
@@ -430,10 +418,6 @@ export function DesignCanvas({
         event.preventDefault();
         return;
       }
-      if (!event.ctrlKey && !event.metaKey && event.target instanceof Element) {
-        const body = event.target.closest("[data-artboard-content]");
-        if (body && body.scrollHeight > body.clientHeight) return;
-      }
       event.preventDefault();
       if (event.ctrlKey || event.metaKey) {
         const bounds = node.getBoundingClientRect();
@@ -520,18 +504,28 @@ export function DesignCanvas({
     }
   };
   const pan = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary || drag.current) return;
+    suppressClick.current = false;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const touchContent =
+      event.pointerType === "touch" &&
+      !!target.closest("[data-artboard-content]");
     if (
-      event.button !== 0 ||
-      !event.isPrimary ||
-      (!hand &&
-        !(
-          event.target instanceof HTMLElement &&
-          event.target.hasAttribute("data-canvas-pan-surface")
-        ))
+      !hand &&
+      !touchContent &&
+      !target.hasAttribute("data-canvas-pan-surface")
     )
       return;
-    suppressClick.current = false;
-    drag.current = startDrag(event, viewport, viewport.scale);
+    // Keep touch implicit capture on the original element so taps still select.
+    drag.current = startDrag(
+      event,
+      viewport,
+      viewport.scale,
+      undefined,
+      undefined,
+      !touchContent,
+    );
   };
   const nudgeArtboard = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -686,6 +680,12 @@ export function DesignCanvas({
                   {element?.kind}
                 </span>{" "}
                 · {selectionPath.join(" / ")}
+                {clippedSelection === element?.id && clippedSelection && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · Outside Artboard
+                  </span>
+                )}
               </>
             ) : selectedBoardName ? (
               <>
@@ -748,11 +748,13 @@ export function DesignCanvas({
             {error}
           </p>
         )}
-        {/* The background captures touch panning while Artboard content remains scrollable. */}
         <section
           ref={canvas}
           aria-label="Canvas"
-          className={`absolute inset-0 overflow-clip bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] bg-[length:16px_16px] ${hand ? "cursor-grab touch-none" : ""}`}
+          className={`absolute inset-0 touch-none overflow-clip bg-[radial-gradient(circle,var(--border)_1px,transparent_1px)] bg-[length:16px_16px] ${hand ? "cursor-grab" : ""}`}
+          onClickCapture={(event) => {
+            if (event.detail && suppressClick.current) event.stopPropagation();
+          }}
           onFocusCapture={(event) => {
             const target = event.target;
             if (
@@ -869,6 +871,11 @@ export function DesignCanvas({
                     imageBase={imageBase}
                     version={version}
                     selectedElement={element?.id}
+                    onClippedSelection={
+                      selectedArtboard === artboard.id
+                        ? setClippedSelection
+                        : undefined
+                    }
                     onSelect={(element) =>
                       onSelect({ page: page?.id, element })
                     }
