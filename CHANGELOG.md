@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.292.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.291.0...v0.292.0) (2026-11-29)
+
+
+### Features
+
+* **library:** add Who can see filters and column labels ([#3292](https://github.com/open-artifacts-ai/open-artifacts/issues/3292)) ([#3483](https://github.com/open-artifacts-ai/open-artifacts/issues/3483)) ([103e0b2](https://github.com/open-artifacts-ai/open-artifacts/commit/103e0b240e3e6055bf32489f6249694182ccaf23))
+* **oauth:** enable Client ID Metadata Documents (CIMD) (Refs [#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3500](https://github.com/open-artifacts-ai/open-artifacts/issues/3500)) ([27b2f5d](https://github.com/open-artifacts-ai/open-artifacts/commit/27b2f5d3224debb4a806e5f62c29e269e9add38b))
+* **roles:** add away-holder browser push and transfer counts to handover card ([#3497](https://github.com/open-artifacts-ai/open-artifacts/issues/3497)) ([5306181](https://github.com/open-artifacts-ai/open-artifacts/commit/5306181f404962d034b4f632101aeb21bbc91e0b))
+
 ## [0.291.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.290.0...v0.291.0) (2026-11-29)
 
 
