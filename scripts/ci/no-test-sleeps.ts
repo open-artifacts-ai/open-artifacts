@@ -559,24 +559,45 @@ function hasIndependentClear(
   return cleared;
 }
 
-/** Checks if an options object's array property (`apis` or `toFake`) allows `setTimeout`. */
+/** Checks if an options object's array property (`apis` or `toFake`) statically guarantees `setTimeout` is mocked. */
 function fakesSetTimeoutOption(
   arg: ts.Expression | undefined,
   propName: "apis" | "toFake",
 ): boolean {
   if (!arg) return true;
   if (!ts.isObjectLiteralExpression(arg)) return false;
-  const prop = arg.properties.find(
-    (p): p is ts.PropertyAssignment =>
-      ts.isPropertyAssignment(p) &&
-      ((ts.isIdentifier(p.name) && p.name.text === propName) ||
-        (ts.isStringLiteral(p.name) && p.name.text === propName)),
-  );
-  if (!prop) return true;
-  if (!ts.isArrayLiteralExpression(prop.initializer)) return false;
-  return prop.initializer.elements.some(
-    (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
-  );
+  // Walk properties in order (last-write-wins): spreads, shorthand, or computed
+  // keys may set `apis`/`toFake` to a non-setTimeout list, so clear `ok` unless
+  // an explicit literal property after them includes `"setTimeout"`.
+  let ok = true;
+  for (const p of arg.properties) {
+    if (ts.isSpreadAssignment(p)) {
+      ok = false;
+      continue;
+    }
+    if (ts.isShorthandPropertyAssignment(p)) {
+      if (p.name.text === propName) ok = false;
+      continue;
+    }
+    if (ts.isPropertyAssignment(p)) {
+      if (ts.isComputedPropertyName(p.name)) {
+        ok = false;
+        continue;
+      }
+      const key =
+        ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)
+          ? p.name.text
+          : undefined;
+      if (key === propName) {
+        ok =
+          ts.isArrayLiteralExpression(p.initializer) &&
+          p.initializer.elements.some(
+            (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
+          );
+      }
+    }
+  }
+  return ok;
 }
 
 /** Returns `"enable"` / `"disable"` if `call` toggles fake `setTimeout` timers. */
