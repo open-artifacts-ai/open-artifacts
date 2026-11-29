@@ -3,44 +3,87 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
-  DialogTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Input,
 } from "@oa/ui/shadcn";
-import { useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useId, useRef, useState } from "react";
 
 export function DesignPageDialog({
-  name,
+  rename,
   disabled,
   save,
 }: {
-  name?: string;
+  rename?: { name: string; save: (name: string) => Promise<boolean> };
   disabled: boolean;
   save: (name: string) => Promise<boolean>;
 }) {
   const inputId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [mode, setMode] = useState<"add" | "rename">("add");
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const title = name === undefined ? "Add page" : "Rename page";
+  const title = mode === "add" ? "Add page" : "Rename page";
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
         if (busy) return;
-        if (next) {
-          setDraft(name ?? "");
-          setFailed(false);
-        }
         setOpen(next);
       }}
     >
-      <DialogTrigger asChild>
-        <Button size="sm" variant="outline" disabled={disabled}>
-          {title}
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={trigger}
+            size="sm"
+            variant="ghost"
+            aria-label="Page management"
+          >
+            Pages <ChevronDown aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          onCloseAutoFocus={(event) => {
+            if (open) event.preventDefault();
+          }}
+        >
+          <DropdownMenuItem
+            disabled={disabled}
+            onSelect={() => {
+              setMode("add");
+              setDraft("");
+              setFailed(false);
+              setOpen(true);
+            }}
+          >
+            Add page
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={!rename}
+            onSelect={() => {
+              setMode("rename");
+              setDraft(rename?.name ?? "");
+              setFailed(false);
+              setOpen(true);
+            }}
+          >
+            Rename page
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DialogContent
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          trigger.current?.focus();
+        }}
+      >
         <DialogTitle>{title}</DialogTitle>
         <form
           className="grid gap-4"
@@ -50,7 +93,8 @@ export function DesignPageDialog({
             setBusy(true);
             setFailed(false);
             try {
-              if (await save(draft.trim())) setOpen(false);
+              if (await (mode === "add" ? save : rename?.save)?.(draft.trim()))
+                setOpen(false);
               else setFailed(true);
             } finally {
               setBusy(false);

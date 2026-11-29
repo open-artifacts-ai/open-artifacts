@@ -22,6 +22,7 @@ import {
   LayoutGrid,
   Maximize,
   Minus,
+  MoreHorizontal,
   MousePointer2,
   Play,
   Plus,
@@ -71,6 +72,8 @@ export function DesignCanvasToolbar({
   zoom: (factor: number) => void;
   onFit: () => void;
 }) {
+  const insertTrigger = useRef<HTMLButtonElement>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const [listOpen, setListOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -85,30 +88,53 @@ export function DesignCanvasToolbar({
         aria-label="Canvas tools"
         className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
       >
-        {addArtboard && (
+        {(addArtboard || addElement) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" disabled={addDisabled}>
-                Add Artboard <ChevronDown />
+              <Button
+                variant="default"
+                ref={insertTrigger}
+                disabled={addDisabled && addElementDisabled}
+              >
+                <Plus aria-hidden="true" /> Insert <ChevronDown />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                onSelect={() => {
-                  setHand(false);
-                  void addArtboard("desktop");
-                }}
-              >
-                Desktop Artboard
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => {
-                  setHand(false);
-                  void addArtboard("mobile");
-                }}
-              >
-                Mobile Artboard
-              </DropdownMenuItem>
+              {addArtboard && (
+                <>
+                  <DropdownMenuItem
+                    disabled={addDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void addArtboard("desktop");
+                    }}
+                  >
+                    Desktop Artboard
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={addDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void addArtboard("mobile");
+                    }}
+                  >
+                    Mobile Artboard
+                  </DropdownMenuItem>
+                </>
+              )}
+              {addElement &&
+                DesignElementKindSchema.options.map((kind) => (
+                  <DropdownMenuItem
+                    key={kind}
+                    disabled={addElementDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void addElement(kind);
+                    }}
+                  >
+                    {kind[0].toUpperCase() + kind.slice(1)}
+                  </DropdownMenuItem>
+                ))}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -133,51 +159,55 @@ export function DesignCanvasToolbar({
           <Hand />
         </Button>
       </fieldset>
-      {addElement && (
+      {selectedArtboard && (duplicateArtboard || deleteArtboard) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
-              variant="outline"
-              disabled={addElementDisabled}
-              title="Add element"
-              className="max-sm:w-9 max-sm:p-0"
+              variant="ghost"
+              size="icon"
+              ref={actionsTrigger}
+              aria-label="Artboard actions"
+              title="Artboard actions"
+              disabled={
+                (!duplicateArtboard || duplicateDisabled) &&
+                (!deleteArtboard || deleteArtboard.disabled)
+              }
             >
-              <Plus aria-hidden="true" className="sm:hidden" />
-              <span className="sr-only sm:not-sr-only">Add element</span>
-              <ChevronDown className="hidden sm:block" />
+              <MoreHorizontal />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {DesignElementKindSchema.options.map((kind) => (
+          <DropdownMenuContent
+            align="start"
+            onCloseAutoFocus={(event) => {
+              if (deleteOpen) event.preventDefault();
+            }}
+          >
+            {duplicateArtboard && (
               <DropdownMenuItem
-                key={kind}
+                disabled={duplicateDisabled}
                 onSelect={() => {
                   setHand(false);
-                  void addElement(kind);
+                  void duplicateArtboard();
                 }}
               >
-                {kind[0].toUpperCase() + kind.slice(1)}
+                <Copy /> Duplicate Artboard
               </DropdownMenuItem>
-            ))}
+            )}
+            {deleteArtboard && (
+              <DropdownMenuItem
+                disabled={deleteArtboard.disabled}
+                onSelect={() => {
+                  setDeleteError(false);
+                  setDeleteOpen(true);
+                }}
+              >
+                <Trash2 /> Delete Artboard
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {duplicateArtboard && (
-        <Button
-          variant="outline"
-          disabled={duplicateDisabled}
-          title="Duplicate Artboard"
-          className="max-sm:w-9 max-sm:p-0"
-          onClick={() => {
-            setHand(false);
-            void duplicateArtboard();
-          }}
-        >
-          <Copy aria-hidden="true" className="sm:hidden" />
-          <span className="sr-only sm:not-sr-only">Duplicate Artboard</span>
-        </Button>
-      )}
-      {artboards.length > 0 && (
+      {selectedArtboard && artboards.length > 0 && (
         <Dialog>
           <DialogTrigger asChild>
             <Button
@@ -220,18 +250,12 @@ export function DesignCanvasToolbar({
             setDeleteError(false);
           }}
         >
-          <DialogTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={deleteArtboard.disabled}
-              aria-label="Delete Artboard"
-              title="Delete Artboard"
-            >
-              <Trash2 />
-            </Button>
-          </DialogTrigger>
-          <DialogContent>
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              (actionsTrigger.current ?? insertTrigger.current)?.focus();
+            }}
+          >
             <DialogTitle>Delete {deleteArtboard.name}?</DialogTitle>
             <DialogDescription>
               This removes its layers and incoming prototype links. You can undo

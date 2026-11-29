@@ -794,31 +794,29 @@ export function DesignCanvas({
             ))}
           </nav>
           {editable && (
-            <>
-              <DesignPageDialog
-                disabled={saving || pages.length >= 12}
-                save={async (name) => {
-                  const next = { id: crypto.randomUUID(), name, boards: [] };
-                  if (!(await saveLayout([...pages, next]))) return false;
-                  setCamera(undefined);
-                  onSelect({ page: next.id });
-                  return true;
-                }}
-              />
-              {page && (
-                <DesignPageDialog
-                  name={page.name}
-                  disabled={saving}
-                  save={async (name) =>
-                    saveLayout(
-                      pages.map((entry) =>
-                        entry.id === page.id ? { ...entry, name } : entry,
-                      ),
-                    )
-                  }
-                />
-              )}
-            </>
+            <DesignPageDialog
+              rename={
+                page && !saving
+                  ? {
+                      name: page.name,
+                      save: async (name) =>
+                        saveLayout(
+                          pages.map((entry) =>
+                            entry.id === page.id ? { ...entry, name } : entry,
+                          ),
+                        ),
+                    }
+                  : undefined
+              }
+              disabled={saving || pages.length >= 12}
+              save={async (name) => {
+                const next = { id: crypto.randomUUID(), name, boards: [] };
+                if (!(await saveLayout([...pages, next]))) return false;
+                setCamera(undefined);
+                onSelect({ page: next.id });
+                return true;
+              }}
+            />
           )}
         </div>
         <DesignCanvasToolbar

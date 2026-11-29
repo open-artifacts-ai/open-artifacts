@@ -33,15 +33,13 @@ for (const scenario of [
     await page.getByRole("button", { name: "Create Design" }).click();
     await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
     const id = new URL(page.url()).pathname.split("/")[2];
-    await page
-      .getByRole("button", { name: "Add Artboard", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Insert", exact: true }).click();
     await page
       .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
       .click();
     const canvas = page.getByRole("region", { name: "Canvas", exact: true });
     const insert = page.getByRole("button", {
-      name: "Add element",
+      name: "Insert",
       exact: true,
     });
     const save = page.getByRole("button", {
