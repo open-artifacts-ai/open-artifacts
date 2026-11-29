@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.279.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.0...v0.279.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** return the required Antigravity pre-tool decision ([#3396](https://github.com/open-artifacts-ai/open-artifacts/issues/3396)) ([b562923](https://github.com/open-artifacts-ai/open-artifacts/commit/b562923c2556bab34ed2252a3c9ab9cb691e2e0a))
+
 ## [0.279.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.1...v0.279.0) (2026-11-28)
 
 
