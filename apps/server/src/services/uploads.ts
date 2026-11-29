@@ -28,6 +28,7 @@ import {
   admitStage,
   journalLegacy,
   putStaged,
+  reclaimStages,
   stageUnavailable,
   stagingActive,
   sweepLegacyJournal,
@@ -371,7 +372,11 @@ const EXPIRY_CLAIMED = 2;
  * Then deletes expired reservations with no artifact and no remaining upload.
  * Returns the number of uploads deleted.
  */
-export async function sweepUploads(env: Env, now: number): Promise<number> {
+export async function sweepUploads(
+  env: Env,
+  now: number,
+  maintenance: "all" | "legacy" | "daily" = "all",
+): Promise<number> {
   const staged = await stagingActive(env);
   const cutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const db = env.DB;
@@ -413,10 +418,27 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
     )
     .bind(cutoff)
     .run();
-  if (staged) {
-    deleted += await sweepStaging(env, now);
-    await sweepUploadMarkers(env);
+  if (staged && maintenance !== "legacy") {
+    // Daily-only schedulers alternate between one lease and a marker page.
+    // Persist the turn so a missed invocation cannot starve either queue.
+    const queue =
+      maintenance === "daily"
+        ? await db
+            .prepare(
+              `insert into settings (key, value) values ('upload_daily_queue', 'lease')
+               on conflict (key) do update set value =
+                 case settings.value when 'lease' then 'markers' else 'lease' end
+               returning value`,
+            )
+            .first<string>("value")
+        : undefined;
+    if (maintenance === "all" || queue === "lease")
+      deleted += await reclaimStages(env, now, undefined, {
+        nightly: queue === "lease",
+      });
+    if (maintenance === "all" || queue === "markers")
+      await sweepUploadMarkers(env, true);
   }
-  await sweepLegacyJournal(env);
+  await sweepLegacyJournal(env, staged);
   return deleted;
 }

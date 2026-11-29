@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scheduled } from "../src/cron.js";
+import { DAILY_CRON, RECOVERY_CRON, scheduled } from "../src/cron.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
@@ -23,6 +23,7 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
+import { admitStage } from "../src/services/upload-staging.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -218,6 +219,7 @@ function staleKv(kv: KVNamespace): KVNamespace {
 function countingDb(db: D1Database) {
   const sqls: string[] = [];
   const real = new WeakMap<object, D1PreparedStatement>();
+  const sqlOf = new WeakMap<object, string>();
   const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement => {
     const w = new Proxy(s, {
       get(t, p) {
@@ -235,17 +237,12 @@ function countingDb(db: D1Database) {
       },
     });
     real.set(w, s);
+    sqlOf.set(w, sql);
     return w;
   };
-  const sqlOf = new WeakMap<object, string>();
   const proxy = new Proxy(db, {
     get(t, p) {
-      if (p === "prepare")
-        return (sql: string) => {
-          const w = wrap(t.prepare(sql), sql);
-          sqlOf.set(w, sql);
-          return w;
-        };
+      if (p === "prepare") return (sql: string) => wrap(t.prepare(sql), sql);
       if (p === "batch")
         return (stmts: D1PreparedStatement[]) => {
           for (const s of stmts) sqls.push(sqlOf.get(s) ?? "<bound>");
@@ -325,9 +322,11 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * listed deliveries older than 30 days (one D1 batch, counted per statement),
  * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
  * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * With the lapse's 5 that makes 30 on the merged tree.
+ * The upload lifecycle adds 4 even with inactive staging: the protocol
+ * checks in purge, upload expiry and legacy journal recovery, and the
+ * legacy journal page select, which reads its cursor inline.
  */
-const NIGHTLY_QUERIES = 30;
+const NIGHTLY_QUERIES = 34;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -782,46 +781,234 @@ describe("#769 and revocation", () => {
     expect(await rowOf(d)).toBeNull();
   });
 
-  it("the nightly cron: the sweep stays in its slot, and the whole run's D1 queries are counted", async () => {
-    // A backlog past one night's slot: expired rows only.
-    const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
-    await env.DB.prepare(
-      "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
-    )
-      .bind(n, `token:nightly-${tag}:`, nowS() - 10)
-      .run();
-    const c = countingDb(env.DB);
-    const waits: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    const f = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response("", { status: 429 }));
-    try {
-      await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
-        ctx,
-      );
-      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
-      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
-    } finally {
-      f.mockRestore();
-    }
-    expect(c.oauthKv().length).toBe(OAUTH_SWEEP_QUERIES);
-    // Every nightly task's queries together, within D1's 50 per invocation.
-    expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(NIGHTLY_QUERIES);
-    const left = await env.DB.prepare(
-      "select count(*) n from oauth_kv where key like ?",
-    )
-      .bind(`token:nightly-${tag}:%`)
-      .first<{ n: number }>();
-    expect(left?.n).toBe(1);
-    await sweepOAuthStore(env, Date.now());
-  });
+  it.each([
+    {
+      path: "inactive",
+      active: false,
+      backlog: false,
+      queries: NIGHTLY_QUERIES,
+      leases: 0,
+      markers: 0,
+    },
+    {
+      path: "active idle",
+      active: true,
+      backlog: false,
+      queries: 37,
+      leases: 0,
+      markers: 0,
+    },
+    {
+      path: "daily-only lease night",
+      active: true,
+      backlog: true,
+      queries: 50,
+      leases: 1,
+      markers: 0,
+    },
+    {
+      path: "daily-only marker night",
+      active: true,
+      backlog: true,
+      queries: 46,
+      leases: 0,
+      markers: 3,
+    },
+    {
+      path: "winning daily slot",
+      active: true,
+      backlog: true,
+      queries: 46,
+      leases: 0,
+      markers: 0,
+    },
+    {
+      path: "regular recovery tick",
+      active: true,
+      backlog: true,
+      queries: 30,
+      leases: 3,
+      markers: 3,
+    },
+  ])(
+    "the scheduled D1 inventory stays within 50: $path ($queries statements)",
+    async ({ path, active, backlog, queries, leases, markers }) => {
+      const prefix = `token:nightly-${newId()}:`;
+      const stageIds: string[] = [];
+      const legacyKeys: string[] = [];
+      const orphanKeys: string[] = [];
+      const userId = backlog
+        ? (await login(email("nightly"))).userId
+        : undefined;
+      if (userId) {
+        // Both legacy branches have work: an ordinary expiry and a pending PUT
+        // that must be journaled before S3-compatible object deletion.
+        for (const receivedAt of [null, -1]) {
+          const id = newId();
+          const key = `nightly/${id}`;
+          legacyKeys.push(key);
+          await env.DB.prepare(
+            `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, received_at)
+           values (?, ?, ?, ?, 3, 'text/plain', 'a.txt', 0, ?)`,
+          )
+            .bind(id, newId(), userId, key, receivedAt)
+            .run();
+          await env.FILES.put(key, "old");
+        }
+      }
+      if (active)
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('upload_protocol', '2')",
+        ).run();
+      if (path === "daily-only marker night")
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('upload_daily_queue', 'lease')",
+        ).run();
+      if (userId) {
+        // One more than a full recovery tick's caps for leases and markers.
+        for (let i = 0; i < 4; i++) {
+          const id = newId();
+          expect(
+            await admitStage(env, {
+              id,
+              artifactId: newId(),
+              userId,
+              size: 3,
+              type: "text/plain",
+              path: "a.txt",
+              digest: null,
+              now: 0,
+              reserve: true,
+            }),
+          ).toBe(true);
+          stageIds.push(id);
+          const key = `upload-durable/v1/orphan/${id}`;
+          orphanKeys.push(key);
+          await env.FILES.put(key, crypto.randomUUID(), {
+            customMetadata: { kind: "ready" },
+          });
+        }
+      }
+      // A backlog past one night's OAuth slot: expired rows only.
+      const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
+      await env.DB.prepare(
+        "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+      )
+        .bind(n, prefix, nowS() - 10)
+        .run();
+      const fire = async (
+        cron: string,
+        scheduledTime: number,
+        db: D1Database = env.DB,
+      ) => {
+        const waits: Promise<unknown>[] = [];
+        const ctx = {
+          waitUntil: (p: Promise<unknown>) => waits.push(p),
+          passThroughOnException() {},
+        } as unknown as ExecutionContext;
+        await scheduled({ cron, scheduledTime }, inMode("d1", { DB: db }), ctx);
+        for (const result of await Promise.all(waits))
+          if (Array.isArray(result) && result.some((r) => r?.status))
+            expect(result.every((r) => r.status === "fulfilled")).toBe(true);
+      };
+      const day = 86_400_000;
+      const slot = 20_000 * day + (3 * 60 + 18) * 60_000;
+      const tickOnly = path === "regular recovery tick";
+      const cron =
+        tickOnly || path === "winning daily slot" ? RECOVERY_CRON : DAILY_CRON;
+      const at = tickOnly
+        ? slot + 60 * 60_000
+        : path === "daily-only marker night"
+          ? slot + day
+          : slot;
+      const remainingLeases = () =>
+        env.DB.prepare(
+          "select id, consumed, stage_charge from uploads where id in (select value from json_each(?))",
+        )
+          .bind(JSON.stringify(stageIds))
+          .all<{ id: string; consumed: number; stage_charge: number }>();
+      const remainingMarkers = async () =>
+        (
+          await Promise.all(orphanKeys.map((key) => env.FILES.head(key)))
+        ).filter(Boolean).length;
+      const c = countingDb(env.DB);
+      const f = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => new Response("", { status: 429 }));
+      try {
+        await fire(cron, at, c.db);
+        expect(c.oauthKv()).toHaveLength(tickOnly ? 0 : OAUTH_SWEEP_QUERIES);
+        expect(c.sqls.length).toBeLessThanOrEqual(50);
+        expect(c.sqls).toHaveLength(queries);
+        expect(
+          c.sqls.filter((sql) => sql.includes("and changes() = 1")),
+        ).toHaveLength(leases);
+        expect(
+          c.sqls.filter((sql) =>
+            sql.includes("select 1 from uploads where durable_key = ?"),
+          ),
+        ).toHaveLength(markers);
+        const held = (await remainingLeases()).results;
+        expect(held).toHaveLength(stageIds.length - leases);
+        for (const row of held)
+          expect(row).toMatchObject({ consumed: 0, stage_charge: 6 });
+        expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+        const left = await env.DB.prepare(
+          "select count(*) n from oauth_kv where key like ?",
+        )
+          .bind(`${prefix}%`)
+          .first<number>("n");
+        expect(left).toBe(tickOnly ? n : 1);
+        for (const key of legacyKeys)
+          expect(Boolean(await env.FILES.head(key))).toBe(tickOnly);
+
+        if (path === "daily-only lease night") {
+          // A dedicated daily trigger can reach both queues without a recovery
+          // trigger. Move the schedule forward through both lanes and past
+          // the initial caps without releasing any untouched lease early.
+          for (let i = 1; i <= 6; i++) await fire(DAILY_CRON, at + i * 2 * day);
+          expect((await remainingLeases()).results).toHaveLength(0);
+          expect(await remainingMarkers()).toBe(0);
+        } else if (path === "winning daily slot") {
+          const next = countingDb(env.DB);
+          await fire(RECOVERY_CRON, at + 2 * 60_000, next.db);
+          expect(next.sqls.length).toBeLessThanOrEqual(50);
+          expect((await remainingLeases()).results).toHaveLength(1);
+          expect(await remainingMarkers()).toBe(1);
+        }
+      } finally {
+        f.mockRestore();
+        // The Workers test binding persists across tests in this file.
+        await env.DB.prepare("delete from oauth_kv where key like ?")
+          .bind(`${prefix}%`)
+          .run();
+        if (userId) {
+          await env.DB.prepare(
+            "update uploads set stage_phase = 'released', stage_revision = stage_revision + 1 where user_id = ?",
+          )
+            .bind(userId)
+            .run();
+          await env.DB.prepare("delete from uploads where user_id = ?")
+            .bind(userId)
+            .run();
+          await env.DB.prepare(
+            "delete from reserved_artifacts where user_id = ?",
+          )
+            .bind(userId)
+            .run();
+          await env.DB.prepare(
+            "delete from upload_legacy_gc where r2_key in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(legacyKeys))
+            .run();
+          await env.FILES.delete([...orphanKeys, ...legacyKeys]);
+        }
+        await env.DB.prepare(
+          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran')",
+        ).run();
+      }
+    },
+  );
 });
 
 // ------------------------------------------------------------ query budget

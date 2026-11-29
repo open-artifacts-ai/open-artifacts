@@ -242,15 +242,19 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // The upload protocol check costs one indexed settings read when idle.
+    const nightly = inDailySlot(at) && (await claimDaily(env, at));
+    // Leave staged maintenance to the other ticks when this tick runs the
+    // whole daily inventory. waitUntil tasks share the invocation's budget.
     ctx.waitUntil(
       Promise.all([
         sweepLostIndexJobs(env, at, "tick").catch((e) =>
           logError("cron_task_failed", e),
         ),
-        sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
-          (e) => logError("cron_task_failed", e),
-        ),
+        nightly
+          ? undefined
+          : sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+              (e) => logError("cron_task_failed", e),
+            ),
       ]),
     );
     // #2719: the members a run-version change has not reached yet (one read
@@ -261,8 +265,7 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (!inDailySlot(at) || !(await claimDaily(env, at))) return;
-    daily(env, ctx, Date.now(), false, "slot");
+    if (nightly) daily(env, ctx, Date.now(), false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
@@ -355,7 +358,7 @@ function daily(
   ctx.waitUntil(
     Promise.allSettled([
       purgeDeleted(env, now),
-      sweepUploads(env, now),
+      sweepUploads(env, now, via === "slot" ? "legacy" : "daily"),
       sweepPictures(env, now),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),

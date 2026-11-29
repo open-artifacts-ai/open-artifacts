@@ -472,16 +472,33 @@ export async function sweepStaging(
   options?: { reconcileMarkers: boolean },
 ): Promise<number> {
   if (!(await stagingActive(env))) return 0;
+  return reclaimStages(env, now, member, options);
+}
+
+// Callers must have observed the active (one-way) protocol.
+export async function reclaimStages(
+  env: Env,
+  now: number,
+  member?: string,
+  options?: { reconcileMarkers?: boolean; nightly?: boolean },
+): Promise<number> {
   const cursorKey = "upload_stage_cursor";
-  const cursor = member ? -1 : Number((await counter(env, cursorKey)) ?? -1);
   const { results } = await env.DB.prepare(
     `select * from uploads where stage_cell is not null
        and (?1 is null or user_id = ?1)
        and (consumed in (1, 2) or created_at < case
           when stage_phase = 'ready' then ?2 else ?3 end)
-       order by stage_cell <= ?4, stage_cell limit 3`,
+       order by stage_cell <= coalesce((
+         select cast(value as integer) from settings where key = ?4
+       ), -1), stage_cell limit ?5`,
   )
-    .bind(member ?? null, expiryCutoff(now), putCutoff(now), cursor)
+    .bind(
+      member ?? null,
+      expiryCutoff(now),
+      putCutoff(now),
+      member ? null : cursorKey,
+      options?.nightly ? 1 : 3,
+    )
     .all<StagedUpload>();
   if (!member && results.length)
     await setCounter(env, cursorKey, String(results.at(-1)?.stage_cell ?? -1));
@@ -564,14 +581,15 @@ export async function journalLegacy(
   );
 }
 
-export async function sweepLegacyJournal(env: Env) {
-  await stagingActive(env);
+export async function sweepLegacyJournal(env: Env, active = false) {
+  if (!active) await stagingActive(env);
   const key = "upload_legacy_gc_cursor";
-  const cursor = (await counter(env, key)) ?? "";
   const { results } = await env.DB.prepare(
-    "select r2_key from upload_legacy_gc order by r2_key <= ?, r2_key limit 100",
+    `select r2_key from upload_legacy_gc
+     order by r2_key <= coalesce((select value from settings where key = ?), ''),
+       r2_key limit 100`,
   )
-    .bind(cursor)
+    .bind(key)
     .all<{ r2_key: string }>();
   if (!results.length) return;
   await setCounter(env, key, results.at(-1)?.r2_key ?? "");
