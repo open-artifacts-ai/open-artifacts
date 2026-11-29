@@ -328,6 +328,7 @@ export class Updater {
     i: Instruction,
     now: number,
     running: string,
+    seq?: number,
   ): Promise<Decision> {
     let server = this.effectiveServerVersion();
     let dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
@@ -341,12 +342,21 @@ export class Updater {
     ) {
       const baseBefore = this.d.serverVersion();
       const fresh = await this.d.refreshServerVersion().catch(() => undefined);
-      if (fresh !== undefined && parseVersion(fresh) !== undefined) {
-        const baseNow = this.d.serverVersion();
+      const baseNow = this.d.serverVersion();
+      // Discard an obsolete /healthz reply if a reconnect changed serverVersion
+      // or a newer authoritative notice/cancel already committed while in flight.
+      const obsolete =
+        baseNow !== baseBefore ||
+        (seq !== undefined && seq < this.committedSeq);
+      if (
+        !obsolete &&
+        fresh !== undefined &&
+        parseVersion(fresh) !== undefined
+      ) {
         const cur = this.freshServer;
         const prev = cur && cur.base === baseNow ? cur.version : undefined;
         this.freshServer = {
-          base: baseNow ?? baseBefore,
+          base: baseNow,
           version: prev && compareVersions(prev, fresh) === 1 ? prev : fresh,
         };
         server = this.effectiveServerVersion();
@@ -366,8 +376,14 @@ export class Updater {
     if (running === undefined) return { kind: "disabled" };
     const now = this.now();
     const s = readPolicy(home);
-    const dec = await this.validate(s, i, now, running);
     const fromInstance = opts?.fromInstance === true;
+    const dec = await this.validate(
+      s,
+      i,
+      now,
+      running,
+      fromInstance ? opts?.seq : undefined,
+    );
     // A newer authoritative notice, pin, cancel, or pause already committed
     // while we awaited /healthz: drop this stale completion untouched.
     if (fromInstance && opts?.seq !== undefined && opts.seq < this.committedSeq)
@@ -395,6 +411,7 @@ export class Updater {
           i,
           now,
           running,
+          opts?.seq,
         );
         if (opts?.seq !== undefined && opts.seq < this.committedSeq)
           return { kind: "disabled" };
@@ -809,7 +826,9 @@ export class Updater {
       const req = takeInstallRequest(this.d.home);
       // Reconcile the active target when policy unblocks (e.g. auto-update
       // toggled off -> on, rate limit or backoff expired) without waiting for
-      // another hub push.
+      // another hub push. Uses persisted stage metadata here (never hashes the
+      // staged launcher on every 5 s tick); `doSwitch()` verifies the full
+      // manifest right before swapping.
       if (
         !req &&
         !s.needsYou &&
@@ -821,8 +840,7 @@ export class Updater {
         const readyOnDisk =
           !this.namedStepBack &&
           s.staged?.version === this.named &&
-          s.staged.manifest !== undefined &&
-          treeMatches(versionDir(this.d.home, this.named), s.staged.manifest);
+          s.staged.manifest !== undefined;
         if (!readyOnDisk) {
           const out = await this.instruct(
             {

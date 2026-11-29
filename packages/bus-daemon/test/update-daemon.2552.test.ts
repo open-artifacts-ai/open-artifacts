@@ -796,9 +796,68 @@ describe("the loop on, end to end (#2552)", () => {
     expect(currentVersion(w.home)).toBe("1.1.0");
   });
 
-  it("property: shuffled sequences of releases, pins, duplicates, refusals, pause/resume, cancel, off/on, transient failures, and reconnects always converge to the expected install or a visible lag notice with retry", async () => {
-    // Runs directly against Updater (real update.json + stage/swap on disk, no
-    // per-trial TCP/Unix socket overhead) so 64 shuffled trials finish in < 300 ms.
+  it("obsolete /healthz reply from before reconnect is discarded and does not admit a version ahead of the new server", async () => {
+    const pending: Array<(v: string | undefined) => void> = [];
+    const w = await rig({
+      refreshServerVersion: () =>
+        new Promise<string | undefined>((resolve) => {
+          pending.push(resolve);
+        }),
+    });
+    await w.h.next("hello");
+    w.h.toDaemon({ ...hello(null), server_version: "1.1.0" });
+    await w.h.quiet();
+    // 1.3.0 starts a /healthz read while connected to server 1.1.0.
+    w.h.toDaemon({ id: "p1", type: "run_version", run_version: "1.3.0" });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    // Reconnect delivers hello_ok from server 1.0.1 naming running 1.0.0.
+    w.h.toDaemon({ ...hello("1.0.0"), server_version: "1.0.1" });
+    await w.h.quiet();
+    // The obsolete pre-reconnect /healthz reply arrives with 1.3.0 -> must be discarded.
+    pending[0]?.("1.3.0");
+    await w.h.quiet();
+    expect(readPolicy(w.home).staged).toBeUndefined();
+    // A subsequent 1.2.0 notice must trigger a fresh /healthz read against 1.0.1 and refuse ahead_of_server.
+    w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]?.("1.0.1");
+    await w.h.quiet();
+    expect(readPolicy(w.home).staged).toBeUndefined();
+    expect(w.fetched).toEqual([]);
+  });
+
+  it("busy ticks use persisted stage metadata without hashing staged files, while install still verifies the manifest", async () => {
+    const w = await rig();
+    await w.h.next("hello");
+    const busy = await w.h.adapter("busy-nohash", { kind: "pi" });
+    w.h.toDaemon({ ...hello("1.1.0"), server_version: "1.1.0" });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    expect(w.fetched).toEqual(["1.1.0"]);
+    // Tamper with staged file on disk; busy ticks must rely on persisted stage metadata
+    // (no hashing or re-fetching on every 5 s tick), while install still verifies manifest.
+    writeFileSync(
+      join(versionDir(w.home, "1.1.0"), "dist/index.js"),
+      "tampered",
+    );
+    await w.u.tick();
+    await w.u.tick();
+    await w.u.tick();
+    expect(w.fetched).toEqual(["1.1.0"]);
+    expect(readPolicy(w.home).staged?.version).toBe("1.1.0");
+    // At install time, doSwitch() still hashes and catches the tampered tree.
+    expect(await w.u.installNowFromInstance()).toEqual({
+      kind: "proof_refused",
+      code: "staged_changed",
+    });
+    busy.close();
+  });
+
+  describe("property: shuffled sequences of releases, pins, duplicates, refusals, pause/resume, cancel, off/on, busy ticks, transient failures, and reconnects", () => {
+    // Runs directly against Updater (real update.json + stage/swap on disk) with
+    // each deterministic trial as its own test case so failures name the seed and
+    // stay well under Vitest's 5 s budget on slow CI runners.
     const rng = (seed: number) => {
       let a = seed >>> 0;
       return () => {
@@ -825,165 +884,172 @@ describe("the loop on, end to end (#2552)", () => {
       | { kind: "cancel" }
       | { kind: "off" }
       | { kind: "on" }
+      | { kind: "tick" }
       | { kind: "reconnect" };
 
-    const rand = rng(3418);
     const validVersions = new Set(["1.1.0", "1.2.0", "1.3.0"]);
 
-    for (let trial = 0; trial < 64; trial++) {
-      // Every 8th trial injects a permanent needs_you failure on 1.3.0; other trials
-      // inject a transient fetch failure on the first attempt of one target.
-      const permanentNeedsYou = trial % 8 === 7;
-      const failOnceVersion = ["1.1.0", "1.2.0", "1.3.0"][trial % 3] as string;
-      const attempts = new Map<string, number>();
-      let inFlight = 0;
-      let maxInFlight = 0;
-      let clock = T0;
-      let busyNow = true;
-      let hubUp = true;
-      let currentPin: string | null = null;
-      const home = mkdtempSync(join(tmpdir(), "oa-prop-"));
-      installVersion(home, "1.0.0", fill("1.0.0"));
-      writeState(home, { armed: true, current: "1.0.0" });
-      const exit = vi.fn();
-      const switchedTo: string[] = [];
-      const u = new Updater({
-        home,
-        running: "1.0.0",
-        enabled: true,
-        busy: () => ({
-          pending: busyNow ? 1 : 0,
-          outbox: 0,
-          codexQueue: 0,
-        }),
-        loginActive: () => false,
-        hubReady: () => hubUp,
-        announceSwitch: async (_from, to) => {
-          if (!hubUp || to !== currentPin) return false;
-          switchedTo.push(to);
-          return true;
-        },
-        serverVersion: () => "1.3.0",
-        refreshServerVersion: async () => "1.3.0",
-        exit,
-        log: () => {},
-        every: () => () => {},
-        now: () => clock,
-        fetch: async (v) => {
-          inFlight += 1;
-          maxInFlight = Math.max(maxInFlight, inFlight);
-          try {
-            await Promise.resolve();
-            const n = (attempts.get(v) ?? 0) + 1;
-            attempts.set(v, n);
-            if (permanentNeedsYou && v === "1.3.0") {
-              throw new ReleaseError("node_too_old", "node too old");
+    it.each(Array.from({ length: 32 }, (_, i) => i))(
+      "trial %i converges to the expected install or a visible lag notice with retry",
+      async (trial) => {
+        const rand = rng(3418 + trial * 9973);
+        const permanentNeedsYou = trial % 8 === 7;
+        const failOnceVersion = ["1.1.0", "1.2.0", "1.3.0"][
+          trial % 3
+        ] as string;
+        const attempts = new Map<string, number>();
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let clock = T0;
+        let busyNow = true;
+        let hubUp = true;
+        let currentPin: string | null = null;
+        const home = mkdtempSync(join(tmpdir(), "oa-prop-"));
+        installVersion(home, "1.0.0", fill("1.0.0"));
+        writeState(home, { armed: true, current: "1.0.0" });
+        const exit = vi.fn();
+        const switchedTo: string[] = [];
+        const u = new Updater({
+          home,
+          running: "1.0.0",
+          enabled: true,
+          busy: () => ({
+            pending: busyNow ? 1 : 0,
+            outbox: 0,
+            codexQueue: 0,
+          }),
+          loginActive: () => false,
+          hubReady: () => hubUp,
+          announceSwitch: async (_from, to) => {
+            if (!hubUp || to !== currentPin) return false;
+            switchedTo.push(to);
+            return true;
+          },
+          serverVersion: () => "1.3.0",
+          refreshServerVersion: async () => "1.3.0",
+          exit,
+          log: () => {},
+          every: () => () => {},
+          now: () => clock,
+          fetch: async (v) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            try {
+              await Promise.resolve();
+              const n = (attempts.get(v) ?? 0) + 1;
+              attempts.set(v, n);
+              if (permanentNeedsYou && v === "1.3.0") {
+                throw new ReleaseError("node_too_old", "node too old");
+              }
+              if (!permanentNeedsYou && v === failOnceVersion && n === 1) {
+                throw new ReleaseError("fetch_failed", "transient");
+              }
+              return release(v).rel;
+            } finally {
+              inFlight -= 1;
             }
-            if (!permanentNeedsYou && v === failOnceVersion && n === 1) {
-              throw new ReleaseError("fetch_failed", "transient");
-            }
-            return release(v).rel;
-          } finally {
-            inFlight -= 1;
-          }
-        },
-        verify: (r) => release(r.version).ver,
-      });
+          },
+          verify: (r) => release(r.version).ver,
+        });
 
-      const pool: Ev[] = [
-        { kind: "notice", v: "1.1.0" },
-        { kind: "notice", v: "1.2.0" },
-        { kind: "notice", v: "1.3.0" },
-        { kind: "notice", v: "1.2.0" }, // duplicate or lower pin
-        { kind: "notice", v: "1.4.0" }, // ahead_of_server refusal
-        { kind: "notice", v: "0.9.0" }, // not_forward refusal
-        { kind: "notice", v: "not-a-version" }, // bad_version refusal
-        { kind: "pause" },
-        { kind: "cancel" },
-        { kind: "off" },
-        { kind: "on" },
-        { kind: "reconnect" },
-      ];
-      const events = shuffle(pool, rand);
-      if (permanentNeedsYou) {
-        events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
-      } else if (trial % 4 === 0) {
-        events.push({ kind: "on" }, { kind: "notice", v: "1.2.0" });
-      } else if (trial % 4 === 1) {
-        events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
-      } else if (trial % 4 === 2) {
-        events.push({ kind: "on" }, { kind: "notice", v: "1.1.0" });
-      }
-
-      // Reference oracle for the single authoritative target & policy state.
-      let expectedTarget: string | null = null;
-      let isOff = false;
-      const inflight: Promise<unknown>[] = [];
-      for (const ev of events) {
-        if (ev.kind === "notice") {
-          if (validVersions.has(ev.v)) {
-            expectedTarget = ev.v;
-            currentPin = ev.v;
-          }
-          inflight.push(u.instructFromInstance(ev.v));
-        } else if (ev.kind === "pause") {
-          expectedTarget = null;
-          currentPin = null;
-          u.clearNamed();
-        } else if (ev.kind === "cancel") {
-          expectedTarget = null;
-          currentPin = null;
-          inflight.push(u.instructFromInstance("1.0.0"));
-        } else if (ev.kind === "off") {
-          setOff(home, true);
-          isOff = true;
-        } else if (ev.kind === "on") {
-          setOff(home, false);
-          isOff = false;
-        } else if (ev.kind === "reconnect") {
-          hubUp = false;
-          await u.onIdle();
-          hubUp = true;
-          if (expectedTarget === null) u.clearNamed();
-          else inflight.push(u.instructFromInstance(expectedTarget));
+        const pool: Ev[] = [
+          { kind: "notice", v: "1.1.0" },
+          { kind: "notice", v: "1.2.0" },
+          { kind: "notice", v: "1.3.0" },
+          { kind: "notice", v: "1.2.0" }, // duplicate or lower pin
+          { kind: "notice", v: "1.4.0" }, // ahead_of_server refusal
+          { kind: "notice", v: "0.9.0" }, // not_forward refusal
+          { kind: "notice", v: "not-a-version" }, // bad_version refusal
+          { kind: "pause" },
+          { kind: "cancel" },
+          { kind: "off" },
+          { kind: "on" },
+          { kind: "tick" },
+          { kind: "reconnect" },
+        ];
+        const events = shuffle(pool, rand);
+        if (permanentNeedsYou) {
+          events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
+        } else if (trial % 4 === 0) {
+          events.push({ kind: "on" }, { kind: "notice", v: "1.2.0" });
+        } else if (trial % 4 === 1) {
+          events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
+        } else if (trial % 4 === 2) {
+          events.push({ kind: "on" }, { kind: "notice", v: "1.1.0" });
         }
-      }
-      await Promise.all(inflight);
 
-      // Advance past transient fetch retry backoff and run tick so retries settle.
-      clock += 11 * 60_000;
-      await u.tick();
-      expect(maxInFlight).toBeLessThanOrEqual(1);
+        // Reference oracle for the single authoritative target & policy state.
+        let expectedTarget: string | null = null;
+        let isOff = false;
+        const inflight: Promise<unknown>[] = [];
+        for (const ev of events) {
+          if (ev.kind === "notice") {
+            if (validVersions.has(ev.v)) {
+              expectedTarget = ev.v;
+              currentPin = ev.v;
+            }
+            inflight.push(u.instructFromInstance(ev.v));
+          } else if (ev.kind === "pause") {
+            expectedTarget = null;
+            currentPin = null;
+            u.clearNamed();
+          } else if (ev.kind === "cancel") {
+            expectedTarget = null;
+            currentPin = null;
+            inflight.push(u.instructFromInstance("1.0.0"));
+          } else if (ev.kind === "off") {
+            setOff(home, true);
+            isOff = true;
+          } else if (ev.kind === "on") {
+            setOff(home, false);
+            isOff = false;
+          } else if (ev.kind === "tick") {
+            inflight.push(u.tick());
+          } else if (ev.kind === "reconnect") {
+            hubUp = false;
+            await u.onIdle();
+            hubUp = true;
+            if (expectedTarget === null) u.clearNamed();
+            else inflight.push(u.instructFromInstance(expectedTarget));
+          }
+        }
+        await Promise.all(inflight);
 
-      if (expectedTarget === null || isOff) {
-        busyNow = false;
-        await u.onIdle();
+        // Advance past transient fetch retry backoff and run tick so retries settle.
+        clock += 11 * 60_000;
         await u.tick();
-        expect(exit).not.toHaveBeenCalled();
-        expect(currentVersion(home)).toBe("1.0.0");
-      } else if (permanentNeedsYou && expectedTarget === "1.3.0") {
-        // Must surface a visible lag notice ("Update needs you" + needs_you report), never spin.
-        expect(label(readPolicy(home), clock)).toBe("Update needs you");
-        expect(
-          readReports(home).some(
-            (r) => r.event === "needs_you" && r.to === "1.3.0",
-          ),
-        ).toBe(true);
-        const beforeFetches = attempts.get("1.3.0") ?? 0;
-        await u.tick();
-        expect(attempts.get("1.3.0")).toBe(beforeFetches);
-      } else {
-        // Must stage and install the exact authoritative target when idle.
-        expect(readPolicy(home).staged?.version).toBe(expectedTarget);
-        expect((u as unknown as { named?: string }).named).toBe(expectedTarget);
-        busyNow = false;
-        await u.onIdle();
-        expect(switchedTo).toEqual([expectedTarget]);
-        expect(exit).toHaveBeenCalledWith(1);
-        expect(currentVersion(home)).toBe(expectedTarget);
-      }
-      u.stop();
-    }
+        expect(maxInFlight).toBeLessThanOrEqual(1);
+
+        if (expectedTarget === null || isOff) {
+          busyNow = false;
+          await u.onIdle();
+          await u.tick();
+          expect(exit).not.toHaveBeenCalled();
+          expect(currentVersion(home)).toBe("1.0.0");
+        } else if (permanentNeedsYou && expectedTarget === "1.3.0") {
+          expect(label(readPolicy(home), clock)).toBe("Update needs you");
+          expect(
+            readReports(home).some(
+              (r) => r.event === "needs_you" && r.to === "1.3.0",
+            ),
+          ).toBe(true);
+          const beforeFetches = attempts.get("1.3.0") ?? 0;
+          await u.tick();
+          expect(attempts.get("1.3.0")).toBe(beforeFetches);
+        } else {
+          expect(readPolicy(home).staged?.version).toBe(expectedTarget);
+          expect((u as unknown as { named?: string }).named).toBe(
+            expectedTarget,
+          );
+          busyNow = false;
+          await u.onIdle();
+          expect(switchedTo).toEqual([expectedTarget]);
+          expect(exit).toHaveBeenCalledWith(1);
+          expect(currentVersion(home)).toBe(expectedTarget);
+        }
+        u.stop();
+      },
+    );
   });
 
   it("replacing a staged release with a newer one keeps the earlier readySince deadline", async () => {
