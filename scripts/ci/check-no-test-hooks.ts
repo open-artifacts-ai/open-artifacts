@@ -91,7 +91,7 @@ async function main(): Promise<Result> {
             path,
           })),
           compatibilityDate: "2026-01-01",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
           d1Databases: ["DB"],
           kvNamespaces: ["OAUTH_KV"],
           r2Buckets: ["FILES"],
