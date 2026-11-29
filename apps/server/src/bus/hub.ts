@@ -2925,9 +2925,11 @@ const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.ki
   a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
   exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id) as roleHolder,
   (select ro.name from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
-     and ro.namespace = a.namespace order by ro.set_at desc limit 1) as roleName,
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleName,
   (select ro.id from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
-     and ro.namespace = a.namespace order by ro.set_at desc limit 1) as roleId,
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleId,
+  (select ro.auto_name from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleAutoName,
   (exists (select 1 from role_moves rm where rm.org_id = a.org_id and rm.from_agent_id = a.id)
      and not exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id)) as handedOver,
   (select p.name from role_proposals p where p.org_id = a.org_id and p.agent_id = a.id
@@ -2980,8 +2982,8 @@ function agentList(
       .slice(0, cap);
   }
   // #1295 part C: away agents (closed, name still reserved) are listed only on
-  // request (the @ menu); Roster.tsx and ShareNotices would show them as Queued
-  // or offer them as targets, so every other reader gets open agents only.
+  // request (the @ menu); Roster.tsx would show them as Queued, so every
+  // other reader gets open agents only.
   if (withAway) {
     const away = all<AgentWithMachine>(
       sql,

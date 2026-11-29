@@ -9,7 +9,6 @@ export const AGENTS_TABS = [
   { to: "/agents", label: "Agents" },
   { to: "/agents/namespaces", label: "Namespaces" },
   { to: "/agents/roles", label: "Roles and access" },
-  { to: "/agents/share-notices", label: "Share notices" },
 ] as const;
 export type AgentsTab = (typeof AGENTS_TABS)[number]["to"];
 

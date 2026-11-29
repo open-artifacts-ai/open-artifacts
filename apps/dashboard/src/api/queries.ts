@@ -9,7 +9,6 @@ import {
   type AwayRoleAction,
   BUS_MACHINES_PAUSED_HEADER,
   BUS_MACHINES_VERSIONS_HEADER,
-  type BusAddress,
   BusAgentsSchema,
   type BusLinkPut,
   BusLinkSchema,
@@ -46,7 +45,6 @@ import {
   type SettingsPatch,
   SettingsSchema,
   type ShareInput,
-  ShareNoticeAgentsSchema,
   ShareResultSchema,
   ShareSchema,
   TokenSchema,
@@ -119,7 +117,6 @@ export const qk = {
   /** #1293: every bus query starts with ["bus"]. */
   busMachines: ["bus", "machines"] as const,
   busAgents: ["bus", "agents"] as const,
-  shareNotices: ["bus", "share-notices"] as const,
   busRoles: ["bus", "roles"] as const,
   busLinks: ["bus", "links"] as const,
   settings: ["settings"] as const,
@@ -387,25 +384,6 @@ export const useBusAgents = (enabled = true) =>
     queryFn: ({ signal }) => api.get(R.busAgents, BusAgentsSchema, signal),
     refetchInterval: BUS_POLL_MS,
   });
-/** The addresses that get share notices (GET R.shareNotices). */
-export const useShareNotices = (enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.shareNotices,
-    queryFn: ({ signal }) =>
-      api.get(R.shareNotices, ShareNoticeAgentsSchema, signal),
-  });
-/** Replace the share-notice addresses (PUT R.shareNotices); the list shows the answer. */
-export const useSetShareNotices = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (agents: BusAddress[]) =>
-      api.send("PUT", R.shareNotices, { agents }, ShareNoticeAgentsSchema),
-    onSuccess: (r) => qc.setQueryData(qk.shareNotices, r),
-    onError: (e: unknown) => failToast(e, "Couldn't save share notices."),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.shareNotices }),
-  });
-};
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */
 export const useBusRoles = (enabled = true) =>
   useQuery({

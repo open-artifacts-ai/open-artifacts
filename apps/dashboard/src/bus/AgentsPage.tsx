@@ -1,12 +1,11 @@
 // #1293: the Agents sidebar page (Design option 1, content from design B):
-// the roster, namespaces, roles and share notices.
+// the roster, namespaces and roles.
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { muted } from "../settings/ui";
 import { NamespacesTab } from "./NamespacesTab";
 import { AGENTS_TABS, type AgentsTab, BusLink } from "./nav";
 import { RolesTab } from "./Roles";
 import { Roster } from "./Roster";
-import { ShareNoticesTab } from "./ShareNotices";
 
 /** The settings tabs' look: line tabs on a hairline. */
 const TAB =
@@ -53,7 +52,6 @@ export function AgentsPage({
       {tab === "/agents" && <Roster scope={scope} />}
       {tab === "/agents/namespaces" && <NamespacesTab ns={ns} />}
       {tab === "/agents/roles" && <RolesTab />}
-      {tab === "/agents/share-notices" && <ShareNoticesTab />}
     </div>
   );
 }

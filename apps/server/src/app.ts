@@ -107,7 +107,6 @@ const SESSION_PATHS = [
   "/bus",
   "/bus/approve",
   "/bus/machines/*",
-  "/bus/share-notices",
   // #1372 the role proposal confirm page.
   "/bus/roles/*",
   // #1567 the link confirm page, the same.

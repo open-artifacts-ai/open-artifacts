@@ -1202,7 +1202,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * One agent on the caller's bus (#1291). `state`: live while its machine is
  * connected, queued otherwise, away (#1295) once its session closed: its
  * mailbox and name are kept for 7 days. `running` is true for open agents and
- * false for away ones; it is the field the share-notice picks match on.
+ * false for away ones.
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
@@ -1238,6 +1238,8 @@ export const BusAgentSchema = z.strictObject({
   /** #3132: the role it holds in its own namespace: the address to @-mention it by. */
   role: z.string().optional(),
   roleId: z.string().optional(),
+  /** #3479: true when `role` is an automatic session-name role (`auto_name = 1`), not an explicit role. */
+  roleAutoName: z.literal(true).optional(),
   /** #3132: it handed its role on and holds none: the @ list leaves it out (its mail follows the role). */
   handedOver: z.boolean().optional(),
   /** #3132: the role it asked to take over, while that waits: the @ list leaves it out (no "-2"). */

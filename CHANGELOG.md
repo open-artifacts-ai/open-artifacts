@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.290.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.2...v0.290.0) (2026-11-29)
+
+
+### Features
+
+* **bus:** add check-first and "Done?" ask rule to pushed bus habits ([#3079](https://github.com/open-artifacts-ai/open-artifacts/issues/3079)) ([#3476](https://github.com/open-artifacts-ai/open-artifacts/issues/3476)) ([28cc521](https://github.com/open-artifacts-ai/open-artifacts/commit/28cc521a60ed8bad5aab9345041830218067e460))
+* **mcp:** restore disk-upload rule in core skill and MCP instructions ([#3167](https://github.com/open-artifacts-ai/open-artifacts/issues/3167)) ([#3478](https://github.com/open-artifacts-ai/open-artifacts/issues/3478)) ([7480532](https://github.com/open-artifacts-ai/open-artifacts/commit/74805329eadc7f0b4abcbd151c1d9f783fb82339))
+* **mentions:** render requestFacts, askedBy, grant Undo, and editedAt held labels ([#3484](https://github.com/open-artifacts-ai/open-artifacts/issues/3484)) ([e8ea1c3](https://github.com/open-artifacts-ai/open-artifacts/commit/e8ea1c32ed2b5f945822447b3e8dcdd53c81e15b))
+
+
+### Bug Fixes
+
+* **mentions:** hide away auto_name=1 sessions from @ picker ([#3479](https://github.com/open-artifacts-ai/open-artifacts/issues/3479)) ([#3482](https://github.com/open-artifacts-ai/open-artifacts/issues/3482)) ([0359020](https://github.com/open-artifacts-ai/open-artifacts/commit/0359020dc3d827ddc7637f7a3894b1e3979c6eeb))
+* **pricing:** show Team 30-day and Business 400-day audit log windows ([#2458](https://github.com/open-artifacts-ai/open-artifacts/issues/2458)) ([#3481](https://github.com/open-artifacts-ai/open-artifacts/issues/3481)) ([a08628c](https://github.com/open-artifacts-ai/open-artifacts/commit/a08628c5c0f1e5c33778f3a7a997bd33b8f945aa))
+
 ## [0.289.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.1...v0.289.2) (2026-11-29)
 
 

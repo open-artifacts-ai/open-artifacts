@@ -574,3 +574,38 @@ describe("selfText owner away (#2759)", () => {
     ).not.toContain("away");
   });
 });
+
+describe("selfText link_issue (#3289)", () => {
+  const agent = {
+    name: "OA Design",
+    namespace: "ns",
+    kind: "claude-code",
+    live: true,
+  };
+  it("adds a plain 'not linked: <reason>, <what to do>' line and drops the raw field", () => {
+    const out = selfText({
+      ...agent,
+      link_issue: {
+        reason: "process_not_matched (could not read start time)",
+        action: "run /mcp -> Reconnect in Claude Code",
+      },
+    });
+    expect(out.split("\n\n").at(-1)).toBe(
+      "not linked: process_not_matched (could not read start time), run /mcp -> Reconnect in Claude Code",
+    );
+    expect(out).not.toContain("link_issue");
+  });
+  it("strips terminal controls and ignores malformed values", () => {
+    const out = selfText({
+      ...agent,
+      link_issue: {
+        reason: "bad\x1b[31m\nreason",
+        action: "fix\u202e it",
+      },
+    });
+    expect(out.split("\n\n").at(-1)).toBe("not linked: bad reason, fix it");
+    expect(
+      selfText({ ...agent, link_issue: { reason: "", action: "x" } }),
+    ).toBe(JSON.stringify(agent, null, 2));
+  });
+});

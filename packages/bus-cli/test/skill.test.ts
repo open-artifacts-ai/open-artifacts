@@ -21,6 +21,7 @@ import {
   installSkill,
   MAX_SKILL_BYTES,
   SKILL_MARKER,
+  savedSkill,
   skillDir,
   skillFolder,
   uninstallSkill,
@@ -141,6 +142,7 @@ describe("installSkill", () => {
     );
     expect(r.written).toEqual([]);
     expect(r.failedUrl).toBe(`${origin}/skill.md?harness=claude`);
+    expect(r.failedReason).toBe("offline");
     expect(existsSync(claudeSkill(h))).toBe(false);
   });
 
@@ -152,6 +154,7 @@ describe("installSkill", () => {
       ["claude"],
     );
     expect(r.failedUrl).toBe(`${origin}/skill.md?harness=claude`);
+    expect(r.failedReason).toBe("invalid skill name");
     expect(existsSync(claudeSkill(h))).toBe(false);
   });
 
@@ -267,6 +270,7 @@ describe("served text validation", () => {
         ["claude"],
       );
       expect(r.failedUrl).toBeDefined();
+      expect(r.failedReason).toBe("skill quotes managed marker");
       expect(existsSync(claudeSkill(h))).toBe(false);
     });
   }
@@ -476,5 +480,24 @@ describe("ownership and uninstall hardening", () => {
     );
     uninstallSkill({ home: h });
     expect(existsSync(f)).toBe(true);
+  });
+
+  it("savedSkill for codex ignores a pi/omp file when ~/.codex/skills is shared (#3248)", async () => {
+    const h = home();
+    const shared = join(h, ".agents", "skills");
+    mkdirSync(shared, { recursive: true });
+    mkdirSync(join(h, ".codex"), { recursive: true });
+    symlinkSync(shared, join(h, ".codex", "skills"));
+    await installSkill(
+      { home: h, fetchSkill: fakeFetch().fetchSkill },
+      origin,
+      ["pi"],
+    );
+    expect(savedSkill({ home: h }, "pi", "open-artifacts-oa-example")).toBe(
+      join(shared, "open-artifacts-oa-example", "SKILL.md"),
+    );
+    expect(
+      savedSkill({ home: h }, "codex", "open-artifacts-oa-example"),
+    ).toBeUndefined();
   });
 });

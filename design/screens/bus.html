@@ -1,29 +1,21 @@
 <!doctype html>
 <!--
-  Your machines and agents, GET /bus (#1300). Server-rendered by Backend; works with no JavaScript.
+  Your machines, GET /bus (#1300). Server-rendered by Backend; works with no JavaScript.
   Self-contained: tokens are inlined, no external requests. Theme follows prefers-color-scheme.
   Placeholders (HTML-escape every plain value):
     {{instance_host}}     app host, e.g. "artifacts.northwind.dev"
     {{message}}           "" or one inline message built from bus-snippets/message-ok.html or bus-snippets/message-error.html
     {{machines_summary}}  "3 machines · 1 live"; "3 machines" when live status is unknown
     {{machine_rows}}      rows built from bus-snippets/machine-row-{live,offline,revoked,unknown}.html
-    {{agent_rows}}        rows built from bus-snippets/agent-row.html, one per running agent
-    {{gone_rows}}         rows built from bus-snippets/agent-gone-row.html, one per picked address with no running agent
-    {{picked_rows}}       rows built from bus-snippets/agent-picked-row.html (hub-unknown state only)
-    {{share_action}}      POST target for share notices, "/bus/share-notices"
-    {{csrf_token}}        CSRF token for action "share-notices", posted as "csrf"
-  The four *_rows and {{message}} take HTML built in code from the snippet files with the escaping
+  {{machine_rows}} and {{message}} take HTML built in code from the snippet files with the escaping
   html tag; they are the only values not escaped again.
 
   Blocks: each pair of block:NAME and /block:NAME comments below is kept or removed whole, by state.
-    full page (canConnect, has machines):  machines_table, share_card > share_picker
-    no running agents:                     machines_table, share_card > share_none
-    no machines (canConnect):              machines_empty, share_card > share_none
-    revoke-only (capped, has machines):    machines_note, machines_table (no share_card)
-    hub unknown (no answer in 2 s):        hub_line, machines_table, share_card > share_hub_unknown
-  Forms: the Save form (id share-save) posts every checked "address" plus the hidden "address"
-  of each picked-but-gone row (they join it with form="share-save"). Remove is its own small
-  form posting remove=ADDRESS. Every POST carries "csrf". Revoke is a link to the confirm page.
+    full page (canConnect, has machines):  machines_table
+    no machines (canConnect):              machines_empty
+    revoke-only (capped, has machines):    machines_note, machines_table
+    hub unknown (no answer in 2 s):        hub_line, machines_table
+  Revoke is a link to the confirm page.
 -->
 <html lang="en">
 <head>
@@ -31,7 +23,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>Your machines and agents · Open Artifacts</title>
+<title>Your machines · Open Artifacts</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -88,25 +80,10 @@ th:last-child,td:last-child{padding-right:0;text-align:right}
 .pill{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:999px;border:1px solid var(--border);
 color:var(--danger);font-weight:500;text-decoration:none}
 .pill:hover{border-color:var(--danger)}
-.picks{list-style:none;margin:0;padding:0;display:grid;gap:2px}
-.picks label{display:flex;align-items:center;gap:10px;min-height:32px;cursor:pointer;min-width:0}
-input[type=checkbox]{width:16px;height:16px;margin:0;flex:none;accent-color:var(--text)}
-.ns,.on{color:var(--muted)}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
-.row span{min-width:0;overflow-wrap:anywhere}
-.row form{margin:0;flex:none}
-.gone{border-top:1px solid var(--divider);padding-top:8px}.picks:empty{display:none}
-.gone li+li{border:0;padding-top:0}
-button{height:36px;padding:0 16px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);
-font:inherit;font-size:14px;font-weight:500;line-height:1;cursor:pointer}
-button:hover{border-color:var(--border-strong)}
-button.primary{background:var(--text);border-color:var(--text);color:var(--surface)}
-button.link,a.link{height:auto;padding:4px 0;border:0;background:none;font-size:13px;text-decoration:underline;text-underline-offset:3px}
-a.link{color:inherit}
-.actions{display:flex;justify-content:flex-end}
+a.link{padding:4px 0;font-size:13px;color:inherit;text-decoration:underline;text-underline-offset:3px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (max-width:600px){
-.card{padding:16px}header span{display:none}.actions button{flex:1}
+.card{padding:16px}header span{display:none}
 table,tbody{display:block}thead{display:none}
 tr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;padding:12px 0;border-bottom:1px solid var(--divider);align-items:center}
 tr:first-child{padding-top:0}tr:last-child{border-bottom:0;padding-bottom:0}
@@ -123,7 +100,7 @@ td:last-child{text-align:right}
 <body>
 <header>Open Artifacts<span class="mono">{{instance_host}}</span></header>
 <main>
-  <h1>Your machines and agents</h1>
+  <h1>Your machines</h1>
   <p class="intro">Machines you've approved can reach each other's agents. Only you see this page.</p>
   <!-- block:hub_line -->
   <p class="line" role="status">Live status isn't available right now. Reload to try again.</p>
@@ -144,29 +121,6 @@ td:last-child{text-align:right}
     <div><p>No machines yet</p><p class="muted">Ask any AI agent to set up the Open Artifacts bus client and connect it to {{instance_host}}. You approve the machine in the browser.</p></div>
     <!-- /block:machines_empty -->
   </section>
-  <!-- block:share_card -->
-  <section class="card" aria-labelledby="s-h">
-    <div class="card-h"><h2 id="s-h">Share notices</h2></div>
-    <p class="copy">When someone shares an artifact with you, the agents you pick here get a note. With none picked, no agent is told; you still get the email, and it shows in Shared with me.</p>
-    <!-- block:share_picker -->
-    <form id="share-save" method="post" action="{{share_action}}">
-      <input type="hidden" name="csrf" value="{{csrf_token}}">
-      <ul class="picks">{{agent_rows}}</ul>
-    </form>
-    <ul class="picks gone">{{gone_rows}}</ul>
-    <p class="muted">Notes to agents that aren't running are dropped.</p>
-    <div class="actions"><button type="submit" form="share-save" class="primary">Save</button></div>
-    <!-- /block:share_picker -->
-    <!-- block:share_none -->
-    <p class="muted">Agents show up here while a session is running on one of your machines.</p>
-    <ul class="picks gone">{{gone_rows}}</ul>
-    <!-- /block:share_none -->
-    <!-- block:share_hub_unknown -->
-    <ul class="picks">{{picked_rows}}</ul>
-    <p class="muted">Running agents can't be listed right now, so you can only remove agents here. Reload to try again.</p>
-    <!-- /block:share_hub_unknown -->
-  </section>
-  <!-- /block:share_card -->
 </main>
 </body>
 </html>

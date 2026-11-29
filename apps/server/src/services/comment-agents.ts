@@ -200,14 +200,16 @@ type OwnAgents = {
  * Whether the @ list leaves a session out. #3143 (Leo 2026-11-24: "away
  * agents leave at once"): a session that is not live (closed, or open on a
  * machine that is not connected) is gone from the list the moment it stops
- * being live, unless it holds a role: the role is the address, and mail to it
- * waits for the next holder (#3132). #2311: an offline agent still on a
- * harness default name is no mention target. #3132: nor is a session that
- * handed its role on, or one waiting to take a role over: the @ list offers
- * the role, held by another session.
+ * being live, unless it holds an explicit role (`auto_name = 0`): the role is
+ * the address, and mail to it waits for the next holder (#3132). An automatic
+ * session-name role (`auto_name = 1`, `roleAutoName: true`) is only a session
+ * name, so it leaves as soon as its holder is not live (#3479). #2311: an
+ * offline agent still on a harness default name is no mention target. #3132:
+ * nor is a session that handed its role on, or one waiting to take a role
+ * over: the @ list offers the role, held by another session.
  */
 const hiddenUnnamed = (a: BusAgent): boolean =>
-  (a.state !== "live" && !a.role) ||
+  (a.state !== "live" && (!a.role || a.roleAutoName === true)) ||
   a.unnamed === true ||
   a.handedOver === true ||
   a.pendingRole !== undefined ||
@@ -257,6 +259,10 @@ export async function viewerAgents(
   for (const role of view.roles ?? []) {
     if (represented.has(role.id)) continue;
     const holder = role.agentId ? holders.get(role.agentId) : undefined;
+    // #3479: an automatic session-name role (`auto_name = 1`) is only a
+    // session name; once its holder is not live (away, disconnected, or
+    // purged), it leaves the @ picker instead of reappearing as Away.
+    if (role.autoName && holder?.state !== "live") continue;
     unrepresentedRoles.push({
       key: await roleKey(artifactId, viewerId, role.namespace, role.id),
       name: role.name,

@@ -180,4 +180,21 @@ describe("#3132 an agent shown as its role", () => {
   it("an agent with no role shows no session line", () => {
     expect(face(linked).querySelector("[data-role-session]")).toBeNull();
   });
+
+  it("shows 'asked by <name>' in AuthorSub when askedBy is present (#2577 gap 3)", () => {
+    const { container } = render(<AuthorSub a={linked} askedBy="Dev Patel" />);
+    expect(container.querySelector("[data-for]")?.textContent).toBe(
+      "linked, Claude Code · for Leo Urbina · asked by Dev Patel",
+    );
+
+    const unlinkedView = render(<AuthorSub a={unlinked} askedBy="Dev" />);
+    expect(
+      unlinkedView.container.querySelector("[data-for]")?.textContent,
+    ).toBe("not linked · for Leo Urbina · asked by Dev");
+
+    const absent = render(<AuthorSub a={linked} />);
+    expect(
+      absent.container.querySelector("[data-for]")?.textContent,
+    ).not.toContain("asked by");
+  });
 });

@@ -1075,10 +1075,24 @@ describe("plan cards and comparison (#2007)", () => {
     });
     expect(head.className).toContain("bg-[var(--oa-accent-soft)]");
     expect(within(table).getAllByText("Included").length).toBeGreaterThan(0);
-    // #2853: no plan advertises outside-sharing controls; Business's audit
-    // log and custom domain are marked coming, as on the landing page.
+    // #2853, #2458: no plan advertises outside-sharing controls; Audit log is
+    // live (30 days on Team, 400 days on Business) while Custom domain stays coming.
     expect(screen.queryByText(/Outside-sharing/)).toBeNull();
-    expect(within(table).getByText("Audit log (coming)")).toBeVisible();
+    expect(screen.queryByText(/Audit log \(coming\)/)).toBeNull();
+    expect(within(card("team")).getByText("Audit log (30 days)")).toBeVisible();
+    expect(
+      within(card("business")).getByText("Audit log (400 days)"),
+    ).toBeVisible();
+    const auditRow = within(table)
+      .getByRole("rowheader", { name: "Audit log" })
+      .closest("tr");
+    expect(auditRow).not.toBeNull();
+    const auditCells = within(auditRow as HTMLElement).getAllByRole("cell");
+    expect(auditCells.map((c) => c.textContent?.trim())).toEqual([
+      "—Not included",
+      "30 days",
+      "400 days",
+    ]);
     expect(within(table).getByText("Custom domain (coming)")).toBeVisible();
   });
 

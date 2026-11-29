@@ -39,6 +39,7 @@ import {
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
+import { firstName } from "../../foryou/held";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
@@ -635,17 +636,15 @@ function Composer({
     mentionable && wantAgents && api.canMention && api.canComment,
   );
   const agents = agentsQ.data;
+  const agentsNotFound =
+    agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
   // stays at the sheet's bottom for a long thread too. The outlet carries the
   // surface, the padding and the safe-area inset; the card keeps it elsewhere.
   const slot = useActionRowSlot(float && open);
   const retryAgents = () => {
     if (!wantAgents) setWantAgents(true);
-    if (
-      agentsQ.isError &&
-      !agentsQ.isFetching &&
-      !(agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404)
-    )
+    if (agentsQ.isError && !agentsQ.isFetching && !agentsNotFound)
       void agentsQ.refetch();
   };
   // #3376: people and agents share one list for any member who can comment.
@@ -666,6 +665,35 @@ function Composer({
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
   );
+  // #3479: whenever the @ picker opens or reopens in this composer, bypass the
+  // 30s cache and fetch a fresh roster before offering agent rows, so a session
+  // that just exited cannot reappear from stale cached data.
+  const pickerWanted =
+    peopleOn && query !== null && !menuOff && matchAgents(pool, query) !== null;
+  const [wasPickerWanted, setWasPickerWanted] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [settledNonce, setSettledNonce] = useState(0);
+  if (pickerWanted !== wasPickerWanted) {
+    setWasPickerWanted(pickerWanted);
+    if (pickerWanted && !agentsNotFound) {
+      if (!wantAgents) setWantAgents(true);
+      if (agentsQ.data !== undefined || agentsQ.isError) {
+        setRefreshNonce((n) => n + 1);
+      }
+    }
+  }
+  const refetchAgentsRef = useRef(agentsQ.refetch);
+  refetchAgentsRef.current = agentsQ.refetch;
+  useEffect(() => {
+    if (refreshNonce === 0) return;
+    const n = refreshNonce;
+    void refetchAgentsRef.current().finally(() => {
+      if (mounted.current) setSettledNonce((s) => (s < n ? n : s));
+    });
+  }, [refreshNonce]);
+  const waitingForFreshAgents = refreshNonce !== settledNonce;
+  const pickerAgents =
+    waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
   const unreadablePicked = picked.filter(
     (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
@@ -676,15 +704,20 @@ function Composer({
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const list = [
-      ...(matchAgents(agents ?? [], query) ?? []),
+      ...(matchAgents(pickerAgents, query) ?? []),
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
     if (list.length > 0) return list;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
-    if (query.trim() !== "" && (!peopleOn || candidatesSettled)) return list;
-    return agents?.length ? list : null;
+    if (
+      query.trim() !== "" &&
+      !waitingForFreshAgents &&
+      (!peopleOn || candidatesSettled)
+    )
+      return list;
+    return pickerAgents.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
@@ -719,6 +752,33 @@ function Composer({
     setActiveOpt(0);
     pickedAt.current = at;
   };
+  const mentionOwner = (owner: string) => {
+    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    setText(`${before}@${owner} ${text.slice(caret)}`);
+    const at = before.length + owner.length + 2;
+    setCaret(at);
+    setMenuOff(false);
+    setActiveOpt(0);
+    pickedAt.current = at;
+  };
+  // #2577 gap 2: owners whose agent will hold the mention until allowed.
+  const heldOwners = useMemo(() => {
+    const keys = new Set(mentionedKeys(text, pool));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const a of pool) {
+      if (
+        keys.has(a.key) &&
+        a.owner &&
+        a.askState === "held" &&
+        !seen.has(a.owner)
+      ) {
+        seen.add(a.owner);
+        out.push(a.owner);
+      }
+    }
+    return out;
+  }, [text, pool]);
   // Put the caret after the picked name in the same commit as the new text. A
   // frame later is too late: keys typed in between land before it (#1795).
   useLayoutEffect(() => {
@@ -1074,10 +1134,11 @@ function Composer({
         <MentionMenu
           id={menuId}
           matches={matches}
-          all={agents}
+          all={pickerAgents}
           active={activeIdx}
           query={query ?? ""}
           onPick={pick}
+          onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
           anchorRef={ref}
         />
@@ -1097,6 +1158,17 @@ function Composer({
             setText((t) => removeMention(t, a.name, pool));
           }}
         />
+      )}
+      {heldOwners.length > 0 && (
+        <p
+          role="status"
+          data-held-hint=""
+          className={`m-0 ${TXT} text-muted-foreground`}
+        >
+          {heldOwners
+            .map((owner) => `${owner}'s agent answers once ${owner} allows it.`)
+            .join(" ")}
+        </p>
       )}
       {!api.canShare && unreadablePicked.length > 0 && (
         <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
@@ -1281,11 +1353,13 @@ function Who({
   at,
   edited,
   hideTime = false,
+  askedBy,
 }: {
   a: CommentAuthor;
   at: string;
   edited: boolean;
   hideTime?: boolean;
+  askedBy?: string;
 }) {
   const isAgent = a.kind === "agent";
   return (
@@ -1318,10 +1392,24 @@ function Who({
           </span>
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
-        <AuthorSub a={a} />
+        <AuthorSub a={a} askedBy={askedBy} />
       </div>
     </div>
   );
+}
+
+const RATE_LIMIT_NOTICE =
+  "That's a lot of mentions. Try again in a few minutes.";
+
+/** #2577 gap 6: turns the server's generic hourly-limit notice into the named 10/hour line when an owner is known. */
+function formatCommentNotice(notice: string, c: CommentT): string {
+  if (notice !== RATE_LIMIT_NOTICE) return notice;
+  const owner = (c.mentions ?? []).find((m) => m.for)?.for;
+  if (!owner) {
+    return "You've asked other people's agents 10 times this hour. Try again in a few minutes.";
+  }
+  const name = firstName(owner);
+  return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
 function CommentRow({
@@ -1388,7 +1476,7 @@ function CommentRow({
             <div className="flex min-w-0 flex-col self-center">
               <AskFrom c={c} when className="m-0 min-w-0" />
               {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} />
+              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
             </div>
           </div>
         ) : (
@@ -1397,6 +1485,7 @@ function CommentRow({
             at={c.createdAt}
             edited={c.editedAt !== null}
             hideTime={tight.stage >= 1}
+            askedBy={c.askedBy?.name}
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
@@ -1404,6 +1493,7 @@ function CommentRow({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
+              requestFacts={c.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -1498,6 +1588,7 @@ function CommentRow({
                   <MentionedText
                     body={c.body}
                     mentions={mentionsWithPeople(c)}
+                    requestFacts={c.requestFacts}
                     guest={api.guest}
                     marks={marks}
                     createdAt={c.createdAt}
@@ -1513,6 +1604,7 @@ function CommentRow({
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
                   guest={api.guest}
                   marks={marks}
                   createdAt={c.createdAt}
@@ -1533,9 +1625,20 @@ function CommentRow({
         />
         {notice && (
           <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
-            {notice}
+            {formatCommentNotice(notice, c)}
           </p>
         )}
+        {!api.guest &&
+          !api.capped &&
+          c.author.kind === "agent" &&
+          (c.mentions ?? []).some((m) => m.for && m.for !== c.author.for) && (
+            <p
+              data-agent-no-ask=""
+              className={`m-0 ${TXT} text-muted-foreground`}
+            >
+              Agents can't ask other people's agents.
+            </p>
+          )}
         {mode === "delete" && (
           <div
             role="alertdialog"
