@@ -42,6 +42,8 @@ export type PolicyAction =
   | "storage"
   | "thumbnail.write"
   | "version.text"
+  /** Editor-only read of versioned private speaker notes. */
+  | "presenter.notes"
   | "publish"
   | "restore"
   | "upload"
@@ -228,7 +230,8 @@ const VIEW_ONLY_REFUSED: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
 
 /** Whether the instance's plan lock refuses `action` (reads never). */
 export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
-  if (!ctx.plan || READ.has(action)) return false;
+  if (!ctx.plan || READ.has(action) || action === "presenter.notes")
+    return false;
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
   if (ctx.plan === "viewOnly" && VIEW_ONLY_REFUSED.has(action)) return true;
@@ -433,6 +436,14 @@ export function can(
             ctx.inheritedCommentAccess === true;
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
+    case "presenter.notes":
+      // A billing plan cap blocks writes, not private editor reads.
+      return (
+        ctx.cap !== "guest" &&
+        ctx.cap !== "restricted" &&
+        !ctx.anonymous &&
+        level !== "viewer"
+      );
     case "storage":
     case "copy":
       return !capped && !ctx.anonymous;

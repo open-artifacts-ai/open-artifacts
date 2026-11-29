@@ -17,6 +17,7 @@ import {
   type Member,
   newId,
   type Page,
+  type PresenterNotes,
   type PublishInput,
   type PublishResult,
   R,
@@ -453,7 +454,7 @@ export async function publish(
     id,
     user.id,
     plan,
-    { digest: true },
+    { digest: true, presenterNotes: input.presenterNotes },
   );
   mark();
   // The inline content is in R2 now: drop the plan's copies so they don't
@@ -566,6 +567,10 @@ export async function publish(
       format: plan.format,
       entry: plan.entry,
       manifest: JSON.stringify(manifest),
+      presenterNotes:
+        plan.format === "slides"
+          ? JSON.stringify(input.presenterNotes ?? {})
+          : null,
       language: plan.language,
       message: input.message ?? null,
       extra,
@@ -784,6 +789,8 @@ type Alloc = {
   entry: string;
   /** JSON of ManifestEntry[] */
   manifest: string;
+  /** Editor-only, versioned notes JSON; absent on non-Slides versions. */
+  presenterNotes?: string | null;
   language: string | null;
   message: string | null;
   /** Further `col = ?` assignments on the artifact row. */
@@ -837,14 +844,15 @@ export function allocateVersion(
       .bind(...vals, a.id, ...beforeArgs, ...guardArgs),
     db
       .prepare(
-        `insert into versions (artifact_id, version, entry, manifest, language, message,
+        `insert into versions (artifact_id, version, entry, manifest, presenter_notes, language, message,
            agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
-         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
+         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
          where id = ? and deleted_at is null${after}${guard}`,
       )
       .bind(
         a.entry,
         a.manifest,
+        a.presenterNotes ?? null,
         a.language,
         a.message,
         a.agent?.name ?? null,
@@ -1863,6 +1871,25 @@ export async function readVersionFile(
   return { body, contentType: entry.contentType };
 }
 
+/** Editor-only speaker notes for one Slides version; never part of its files manifest. */
+export async function readPresenterNotes(
+  env: Env,
+  caller: Caller,
+  id: string,
+  v: number,
+): Promise<{ notes: PresenterNotes }> {
+  await authorize(env, caller, id, "presenter.notes");
+  const row = await env.DB.prepare(
+    `select v.presenter_notes as notes, coalesce(v.format, a.format) as format
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?`,
+  )
+    .bind(id, v)
+    .first<{ notes: string | null; format: Format }>();
+  if (row?.format !== "slides") throw notFound();
+  return { notes: JSON.parse(row.notes ?? "{}") as PresenterNotes };
+}
+
 /** Viewer+. The thumbnail object, or 404. */
 export async function readThumbnail(
   env: Env,
@@ -1972,7 +1999,8 @@ export async function restoreVersion(
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
   const src = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+    `select v.entry, v.manifest, v.presenter_notes as presenterNotes, v.language,
+       coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
@@ -1980,6 +2008,7 @@ export async function restoreVersion(
     .first<{
       entry: string;
       manifest: string;
+      presenterNotes: string | null;
       language: string | null;
       format: Format;
     }>();
@@ -1994,6 +2023,7 @@ export async function restoreVersion(
       format: src.format,
       entry: src.entry,
       manifest: src.manifest,
+      presenterNotes: src.presenterNotes,
       language: src.language,
       message: `Restored v${v}`,
     }),

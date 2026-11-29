@@ -449,6 +449,8 @@ export const versions = sqliteTable(
     entry: text("entry").notNull(),
     // JSON: [{path,key,size,contentType}]
     manifest: text("manifest").notNull().default("[]"),
+    /** Editor-only Slides notes, never listed in the downloadable manifest. */
+    presenterNotes: text("presenter_notes"),
     language: text("language"),
     message: text("message"),
     agentName: text("agent_name"),

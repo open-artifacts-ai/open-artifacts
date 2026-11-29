@@ -24,6 +24,7 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
+import { PresenterNotesSchema } from "./slides.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -190,6 +191,8 @@ const publishShape = (format: typeof FormatSchema) =>
     entry: z.string().optional(),
     language: z.string().optional(),
     message: z.string().max(500).optional(),
+    /** Editor-only, versioned speaker notes; never included in bundle files. */
+    presenterNotes: PresenterNotesSchema.optional(),
     visibility: VisibilitySchema.optional(),
     capabilities: CapabilitiesPatchSchema.optional(),
     /** #681: who may change live data. Wins over allowAnonymousWrites. */
@@ -236,6 +239,16 @@ const refinePublish =
     // The MCP tool takes neither with an id: a settings-only update (#681 D),
     // checked by the server (publishSettings).
     const hasEdits = v.edits !== undefined;
+    if (v.presenterNotes !== undefined) {
+      if (v.format !== "slides")
+        issue("presenterNotes require explicit format: slides", [
+          "presenterNotes",
+        ]);
+      if (!hasFiles)
+        issue("presenterNotes require a complete Slides files bundle", [
+          "presenterNotes",
+        ]);
+    }
     const settingsOnly =
       tool && v.id !== undefined && !hasContent && !hasFiles && !hasEdits;
     // #1100: a new doc may start empty (no content).

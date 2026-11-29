@@ -13,6 +13,7 @@ import {
   LIMITS,
   newId,
   normalizePath,
+  type PresenterNotes,
   type PublishInput,
   SLIDES_MANIFEST_PATH,
   SNIFF_BYTES,
@@ -580,7 +581,7 @@ export async function materialize(
   userId: string,
   plan: Plan,
   /** Record each inline file's digest (hosted: the free storage cap). */
-  o: { digest?: boolean } = {},
+  o: { digest?: boolean; presenterNotes?: PresenterNotes } = {},
 ): Promise<{
   manifest: ManifestEntry[];
   written: string[];
@@ -624,7 +625,8 @@ export async function materialize(
   }
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
   await checkUploadedEntry(env, plan, rows);
-  if (plan.format === "slides") await checkSlidesBundle(env, plan, rows);
+  if (plan.format === "slides")
+    await checkSlidesBundle(env, plan, rows, o.presenterNotes);
 
   const written: string[] = [];
   const manifest: ManifestEntry[] = [];
@@ -681,6 +683,7 @@ async function checkSlidesBundle(
   env: Env,
   plan: Plan,
   rows: Map<string, UploadRow>,
+  presenterNotes?: PresenterNotes,
 ): Promise<void> {
   const files = new Map(plan.files.map((file) => [file.path, file.source]));
   const source = files.get(SLIDES_MANIFEST_PATH);
@@ -711,5 +714,15 @@ async function checkSlidesBundle(
         "missing_slides_asset",
         `slides.json lists "${path}", but files does not include it. Upload that asset or fix slides.json.`,
       );
+  }
+  if (presenterNotes) {
+    const ids = new Set(manifest.slides.map((slide) => slide.id));
+    for (const id of Object.keys(presenterNotes))
+      if (!ids.has(id))
+        throw bad(
+          "presenterNotes",
+          "unknown_slide",
+          `Speaker note "${id}" has no matching slide ID in slides.json.`,
+        );
   }
 }

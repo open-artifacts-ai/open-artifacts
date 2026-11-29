@@ -1,0 +1,1 @@
+ALTER TABLE `versions` ADD `presenter_notes` text;

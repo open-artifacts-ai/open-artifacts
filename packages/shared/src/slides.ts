@@ -9,6 +9,34 @@ export const SLIDES_LIMITS = {
   textChars: 48_000,
 } as const;
 
+/** Kept outside the downloadable Slides bundle; only editors may read it. */
+export const PRESENTER_NOTES_LIMITS = {
+  bytes: 64 * 1024,
+  perSlideChars: 8_000,
+} as const;
+export const PresenterNotesSchema = z
+  .record(
+    z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
+    z.string().max(PRESENTER_NOTES_LIMITS.perSlideChars),
+  )
+  .superRefine((notes, ctx) => {
+    if (Object.keys(notes).length > SLIDES_LIMITS.slides)
+      ctx.addIssue({ code: "custom", message: "Too many speaker notes." });
+    if (
+      new TextEncoder().encode(JSON.stringify(notes)).byteLength >
+      PRESENTER_NOTES_LIMITS.bytes
+    )
+      ctx.addIssue({
+        code: "custom",
+        message: "Speaker notes exceed 64 KiB.",
+      });
+  });
+export type PresenterNotes = z.infer<typeof PresenterNotesSchema>;
+
 export const SlidesManifestSchema = z
   .strictObject({
     schemaVersion: z.literal(1),

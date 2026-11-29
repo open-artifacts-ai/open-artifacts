@@ -19,10 +19,13 @@ const manifestPath = "slides.json";
 const tag = newId().slice(0, 6).toLowerCase();
 let owner: string;
 let outsider: string;
+let editor: string;
+const editorEmail = `slides-editor-${tag}@x.com`;
 
 beforeAll(async () => {
   owner = (await login(`slides-${tag}@x.com`, "member")).cookie;
   outsider = (await login(`outsider-${tag}@x.com`, "member")).cookie;
+  editor = (await login(editorEmail, "member")).cookie;
 });
 
 function bundle(last: string) {
@@ -66,14 +69,109 @@ const hits = async (word: string, cookie: string | null) => {
   );
 };
 
+it("keeps versioned presenter notes editor-only and out of bundle, metadata and search", async () => {
+  const secret1 = `privatepresenterone${tag}`;
+  const secret2 = `privatepresentertwo${tag}`;
+  const first = await publish(R.artifacts, {
+    ...bundle("public slide text"),
+    presenterNotes: { cover: secret1, closing: "Pause for questions." },
+  });
+  const path = R.presenterNotes(first.id, 1);
+  const ownerNotes = await api(app, path, owner);
+  expect(ownerNotes.headers.get("cache-control")).toBe("private, no-store");
+  expect(await ownerNotes.json()).toEqual({
+    notes: { cover: secret1, closing: "Pause for questions." },
+  });
+  for (const caller of [outsider, null])
+    expect((await api(app, path, caller)).status).toBe(404);
+  const sharedViewer = await api(app, R.shares(first.id), owner, {
+    method: "PUT",
+    body: { email: editorEmail, role: "viewer" },
+  });
+  expect(sharedViewer.status).toBe(200);
+  expect((await api(app, path, editor)).status).toBe(404);
+  const sharedEditor = await api(app, R.shares(first.id), owner, {
+    method: "PUT",
+    body: { email: editorEmail, role: "editor" },
+  });
+  expect(sharedEditor.status).toBe(200);
+  expect(await (await api(app, path, editor)).json()).toMatchObject({
+    notes: { cover: secret1 },
+  });
+
+  for (const p of [R.artifact(first.id), R.versions(first.id)]) {
+    const body = await (await api(app, p, editor)).text();
+    expect(body).not.toContain(secret1);
+    expect(body).not.toContain("presenter_notes");
+  }
+  expect(
+    await (
+      await api(app, R.versionFile(first.id, 1, "presenter_notes.json"), owner)
+    ).status,
+  ).toBe(404);
+  await runIndex(first.id);
+  expect(await hits(secret1, owner)).not.toContain(first.id);
+  expect(await hits(secret1, editor)).not.toContain(first.id);
+
+  await publish(R.versions(first.id), {
+    ...bundle("new public slide text"),
+    presenterNotes: { cover: secret2 },
+  });
+  expect(
+    await (await api(app, R.presenterNotes(first.id, 1), editor)).json(),
+  ).toMatchObject({ notes: { cover: secret1 } });
+  expect(
+    await (await api(app, R.presenterNotes(first.id, 2), editor)).json(),
+  ).toMatchObject({ notes: { cover: secret2 } });
+  await publish(R.restoreVersion(first.id, 1));
+  expect(
+    await (await api(app, R.presenterNotes(first.id, 3), editor)).json(),
+  ).toMatchObject({ notes: { cover: secret1 } });
+  expect((await api(app, R.presenterNotes(first.id, 99), editor)).status).toBe(
+    404,
+  );
+  expect(
+    (
+      await api(app, R.artifact(first.id), owner, {
+        method: "PATCH",
+        body: { visibility: "public" },
+      })
+    ).status,
+  ).toBe(200);
+  for (const version of [1, 2, 3]) {
+    expect(
+      (await api(app, R.presenterNotes(first.id, version), null)).status,
+    ).toBe(404);
+  }
+});
+
+it("rejects speaker notes outside the Slides manifest without publishing", async () => {
+  const valid = bundle("visible");
+  const invalid = await post(R.artifacts, {
+    ...valid,
+    presenterNotes: { nonexistent: "private" },
+  });
+  expect(await errOf(invalid)).toMatchObject({
+    code: "bad_request",
+    details: { path: "presenterNotes", reason: "unknown_slide" },
+  });
+  const wrongFormat = await post(R.artifacts, {
+    title: "Not slides",
+    format: "html",
+    content: "<html></html>",
+    presenterNotes: { cover: "private" },
+  });
+  expect(wrongFormat.status).toBe(400);
+});
+
 it("serves Slides through the HTML sandbox, indexes only current text and restores the original bundle", async () => {
   const first = bundle(`closingfirst${tag}`);
   const second = bundle(`closingsecond${tag}`);
   const { id } = await publish(R.artifacts, first);
   const list = await api(app, `${R.artifacts}?format=slides`, owner);
-  expect(await list.json()).toMatchObject({
-    items: [{ id, format: "slides" }],
-  });
+  expect(((await list.json()) as { items: unknown[] }).items).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id, format: "slides" })]),
+  );
   for (const caller of [outsider, null]) {
     expect(
       (await api(app, R.versionFile(id, 1, manifestPath), caller)).status,

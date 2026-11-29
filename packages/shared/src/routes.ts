@@ -84,6 +84,9 @@ export const R = {
   /** GET raw file bytes (auth), for diff */
   versionFile: (id: string, v: number, path: string) =>
     `${A}/${seg(id)}/versions/${v}/files/${path.split("/").map(seg).join("/")}`,
+  /** GET editor-only, versioned speaker notes. Never part of bundle files. */
+  presenterNotes: (id: string, v: number) =>
+    `${A}/${seg(id)}/versions/${v}/presenter-notes`,
   /** POST -> PublishResult */
   restoreVersion: (id: string, v: number) =>
     `${A}/${seg(id)}/versions/${v}/restore`,

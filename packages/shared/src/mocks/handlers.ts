@@ -98,6 +98,7 @@ import {
   type VersionInfo,
 } from "../schemas.js";
 import {
+  type PresenterNotes,
   SLIDES_LIMITS,
   SLIDES_MANIFEST_PATH,
   SlidesManifestSchema,
@@ -300,6 +301,14 @@ function formatRefusal(
           path: SLIDES_MANIFEST_PATH,
           reason: "invalid_slides_manifest",
         });
+      const slideIds = new Set(parsed.data.slides.map((slide) => slide.id));
+      for (const id of Object.keys(input.presenterNotes ?? {}))
+        if (!slideIds.has(id))
+          return err(
+            "bad_request",
+            `Speaker note "${id}" has no matching slide ID in slides.json.`,
+            { path: "presenterNotes", reason: "unknown_slide" },
+          );
       for (const path of parsed.data.assets)
         if (!Object.hasOwn(input.files, path))
           return err(
@@ -493,6 +502,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         for (const v of versions[a.id] ?? []) v.format = opts.commentPins;
       }
   const files = new Map(Object.entries(f.files));
+  const presenterNotes = new Map<string, PresenterNotes>();
   const shares = f.shares;
   // ?mock=welcome is a fresh instance: nobody invited yet, and no agent token
   // until the connect tick is on (#2478).
@@ -735,6 +745,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       restoredFrom?: number;
       /** #1100: how a doc version was saved. */
       docSave?: VersionInfo["docSave"];
+      notes?: PresenterNotes;
     },
   ): Response => {
     const list = versions[a.id] ?? [];
@@ -755,6 +766,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       contentHash: fakeHash(version, v.entry),
       ...(v.docSave ? { docSave: v.docSave } : {}),
     });
+    if (v.format === "slides")
+      presenterNotes.set(`${a.id}/${version}`, v.notes ?? {});
     a.format = v.format;
     for (const [p, b] of v.bodies) files.set(`${a.id}/${version}/${p}`, b);
     a.currentVersion = version;
@@ -799,6 +812,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       entry,
       language: input.language ?? null,
       format: a.format,
+      notes: input.presenterNotes,
       bodies,
       list: [...bodies].map(([path, b]) => ({
         path,
@@ -1609,6 +1623,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : notFound();
       }),
     ),
+    http.get(
+      `${A}/versions/:v/presenter-notes`,
+      withArt((a, { params, request }) => {
+        if (isAnon(request)) return notFound();
+        const version = Number(params.v);
+        if (
+          !(versions[a.id] ?? []).some(
+            (entry) => entry.version === version && entry.format === "slides",
+          )
+        )
+          return notFound();
+        return HttpResponse.json({
+          notes: presenterNotes.get(`${a.id}/${version}`) ?? {},
+        });
+      }, "write"),
+    ),
     http.post(
       `${A}/versions/:v/restore`,
       withArt((a, { params }) => {
@@ -1627,6 +1657,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           list: structuredClone(src.files),
           bodies,
           restoredFrom: src.version,
+          notes: presenterNotes.get(`${a.id}/${src.version}`),
         });
       }, "write"),
     ),

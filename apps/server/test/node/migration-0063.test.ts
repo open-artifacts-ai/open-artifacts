@@ -137,6 +137,28 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       query("update artifacts set format='zip' where id='html'"),
       /CHECK constraint/,
     );
+    await apply(
+      readFileSync(join(migrations, "0064_presenter_notes.sql"), "utf8"),
+    );
+    assert.deepEqual(
+      await query(
+        "select version, presenter_notes from versions where artifact_id='html' order by version",
+      ),
+      [
+        { version: 1, presenter_notes: null },
+        { version: 2, presenter_notes: null },
+      ],
+    );
+    await query(
+      "update versions set presenter_notes='{\"cover\":\"private\"}' where artifact_id='html' and version=2",
+    );
+    assert.deepEqual(
+      await query(
+        "select presenter_notes from versions where artifact_id='html' and version=2",
+      ),
+      [{ presenter_notes: '{"cover":"private"}' }],
+    );
+    assert.deepEqual(await query("pragma foreign_key_check"), []);
   } finally {
     await platform.dispose();
   }
