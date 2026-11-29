@@ -9,11 +9,13 @@ import { originOf, readMachine } from "../machine.ts";
 import { checkAdapters, type Harness } from "../steps/adapters.ts";
 import { readCodexVersion } from "../steps/codex.ts";
 import {
+  ALL_HARNESSES,
   fetchSkillText,
   installSkill,
   savedSkill,
   skillFolder,
   skillVersion,
+  targetOf,
 } from "../steps/skill.ts";
 
 /** refresh (#3203, the daemon's run): rewrite only copies already saved for this instance. */
@@ -52,29 +54,39 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
     return 1;
   }
   let harnesses = detected(ctx);
-  if (opts.refresh && harnesses.length > 0) {
-    // Never adds a skill where none was saved: only the instance's own folder, already there.
-    let liveFolder: string | undefined;
+  let liveText: string | undefined;
+  let folder: string | undefined;
+  if (opts.refresh) {
+    // Never adds a skill where none was saved: only the instance's own folder,
+    // already there. Check every known harness so a daemon with a minimal PATH
+    // still refreshes saved copies (and exits 0 when none are saved).
     try {
-      liveFolder = skillFolder(
-        await fetchSkillText(ctx.fetch, `${origin}/skill.md`),
-      );
-    } catch {
-      liveFolder = undefined;
-    }
-    if (!liveFolder) {
+      liveText = await fetchSkillText(ctx.fetch, `${origin}/skill.md`);
+      folder = skillFolder(liveText);
+      if (!folder) throw new Error("no skill name in the file");
+    } catch (e) {
       sayErr(
         ctx,
-        `Could not read this instance's skill from ${origin}/skill.md.`,
+        `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}).`,
       );
       return 1;
     }
-    const folder = liveFolder;
-    harnesses = harnesses.filter(
-      (h) =>
-        savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder) !==
-        undefined,
-    );
+    const foundSet = new Set(harnesses);
+    const candidates = [
+      ...harnesses,
+      ...ALL_HARNESSES.filter((h) => !foundSet.has(h)),
+    ];
+    const seenPaths = new Set<string>();
+    const saved: Harness[] = [];
+    for (const h of candidates) {
+      const path = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
+      if (!path) continue;
+      const key = targetOf(path);
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      saved.push(h);
+    }
+    harnesses = saved;
     if (harnesses.length === 0) return 0;
   }
   if (harnesses.length === 0) {
@@ -102,21 +114,27 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
     const r = await installSkill(deps, origin, harnesses);
     for (const n of r.notes) sayErr(ctx, n);
     failedUrl = r.failedUrl;
-    if (failedUrl) sayErr(ctx, `Could not fetch the skill from ${failedUrl}.`);
+    if (failedUrl)
+      sayErr(
+        ctx,
+        r.failedReason
+          ? `Could not fetch the skill from ${failedUrl} (${r.failedReason}).`
+          : `Could not fetch the skill from ${failedUrl}.`,
+      );
   }
   // Only this instance's own copy counts, so its folder name must be known.
-  let liveText: string;
-  let folder: string | undefined;
-  try {
-    liveText = await deps.fetchSkill(`${origin}/skill.md`);
-    folder = skillFolder(liveText);
-    if (!folder) throw new Error("no skill name in the file");
-  } catch (e) {
-    sayErr(
-      ctx,
-      `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}), so I can't check it is the one saved.`,
-    );
-    return 1;
+  if (!liveText || !folder) {
+    try {
+      liveText = await deps.fetchSkill(`${origin}/skill.md`);
+      folder = skillFolder(liveText);
+      if (!folder) throw new Error("no skill name in the file");
+    } catch (e) {
+      sayErr(
+        ctx,
+        `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}), so I can't check it is the one saved.`,
+      );
+      return 1;
+    }
   }
   const liveVersion = skillVersion(liveText);
   const where = Object.fromEntries(

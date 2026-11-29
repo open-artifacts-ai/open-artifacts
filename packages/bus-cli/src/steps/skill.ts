@@ -120,7 +120,21 @@ export type SkillResult = {
   notes: string[];
   /** The URL whose fetch failed: the caller prints it and fails the run. */
   failedUrl?: string;
+  /** Why `failedUrl` was refused or could not be fetched. */
+  failedReason?: string;
 };
+
+/** Every harness the bus installer knows how to place skills for. */
+export const ALL_HARNESSES: readonly Harness[] = [
+  "claude",
+  "opencode",
+  "pi",
+  "omp",
+  "codex",
+  "hermes",
+  "openclaw",
+  "antigravity",
+];
 
 const env = (deps: Pick<SkillDeps, "env">) => deps.env ?? {};
 
@@ -523,15 +537,28 @@ export async function installSkill(
     let text: string;
     try {
       text = await deps.fetchSkill(url);
-    } catch {
-      return { written, notes, failedUrl: url };
-    }
-    const folder = skillFolder(text);
-    if (!folder?.startsWith("open-artifacts") || quotesMarker(text))
+    } catch (e) {
       return {
         written,
         notes,
         failedUrl: url,
+        failedReason: e instanceof Error ? e.message : String(e),
+      };
+    }
+    const folder = skillFolder(text);
+    if (!folder?.startsWith("open-artifacts"))
+      return {
+        written,
+        notes,
+        failedUrl: url,
+        failedReason: "invalid skill name",
+      };
+    if (quotesMarker(text))
+      return {
+        written,
+        notes,
+        failedUrl: url,
+        failedReason: "skill quotes managed marker",
       };
     if (h === "codex") {
       installCodex(deps, folder, text, written, notes);
@@ -565,16 +592,7 @@ export async function installSkill(
 /** Removes our marked files in every harness, and our Codex block, and nothing else. */
 export const uninstallSkill = (
   deps: Pick<SkillDeps, "home" | "env">,
-  harnesses: Harness[] = [
-    "claude",
-    "opencode",
-    "pi",
-    "omp",
-    "codex",
-    "hermes",
-    "openclaw",
-    "antigravity",
-  ],
+  harnesses: readonly Harness[] = ALL_HARNESSES,
 ): SkillResult => {
   const written: string[] = [];
   const notes: string[] = [];
@@ -709,8 +727,12 @@ export const savedSkill = (
 ): string | undefined => {
   if (h === "codex") {
     if (folder) {
-      const file = codexSkillFile(deps, folder);
-      if (ourSkillFile(targetOf(file), folder)) return file;
+      // When Codex shares its skills folder with pi/omp, installCodex writes to
+      // AGENTS.md instead — never mistake pi/omp's file there for Codex's copy.
+      if (!codexSkillsShared(deps)) {
+        const file = codexSkillFile(deps, folder);
+        if (ourSkillFile(targetOf(file), folder)) return file;
+      }
       const agents = skillDir(deps, "codex");
       try {
         const body = codexBlockBody(readFileSync(agents, "utf8"));
