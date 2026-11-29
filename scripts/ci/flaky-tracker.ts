@@ -1015,7 +1015,12 @@ function readStore(
       sightings.push(...m.sightings);
       for (const p of m.passed) passed.add(p);
       for (const u of m.unreadable) unreadable.add(u);
-      if (m.progress) progress.set(m.progress.key, m.progress.p);
+      if (m.progress) {
+        const { key, p } = m.progress;
+        // Checkpoints are cumulative. A predecessor store is read after its successor.
+        if (p.jobs.length > (progress.get(key)?.jobs.length ?? -1))
+          progress.set(key, p);
+      }
       if (m.pendingAt && m.pendingAt >= pendingAt) {
         pendingAt = m.pendingAt;
         pending = m.pending;

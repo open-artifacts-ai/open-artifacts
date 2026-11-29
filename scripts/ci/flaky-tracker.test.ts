@@ -25,6 +25,7 @@ import {
   parsePlaywright,
   parseStore,
   parseVitest,
+  progressComment,
   QUIET_DAYS,
   RECONCILE_CALLS,
   RECONCILE_LOGS,
@@ -2183,6 +2184,47 @@ describe("a run whose logs fail part way, or whose jobs span pages", () => {
       jobs: jobs.slice((p - 1) * per, p * per),
     });
   };
+
+  it("resumes the newest checkpoint across a store rollover", () => {
+    const jobs = Array.from({ length: 51 }, (_, i) => job(i + 1));
+    const g = fakeGh({
+      log: ONE_FAIL,
+      runs: [rerun(900)],
+      issues: [
+        { ...STORE, closed: true },
+        {
+          ...STORE,
+          number: 2,
+          body: storeBody(1),
+          created_at: iso(NOW - HOUR),
+        },
+      ],
+      storeComments: [25, 50].map((n, i) => ({
+        user: BOT,
+        issue: i + 1,
+        body: progressComment("900/2", {
+          jobs: jobs.slice(0, n).map((j) => j.id),
+        }),
+      })),
+    });
+    const reads: number[] = [];
+    const exec: Exec = (cmd, args) => {
+      const path = args.find((a) => a.startsWith("repos/")) ?? "";
+      if (path.includes("/runs/900/attempts/1/jobs?"))
+        return { code: 0, stdout: page(jobs, path), stderr: "" };
+      const log = /\/actions\/jobs\/(\d+)\/logs$/.exec(path);
+      if (log) {
+        reads.push(Number(log[1]));
+        return { code: 0, stdout: ONE_FAIL, stderr: "" };
+      }
+      return g.exec(cmd, args);
+    };
+    reconcile({ exec, repo: REPO, nowMs: NOW });
+    expect(reads).toEqual([51]);
+    reads.length = 0;
+    reconcile({ exec, repo: REPO, nowMs: NOW + HOUR });
+    expect(reads).toEqual([]);
+  });
 
   it("a 503 on the 25th log keeps the 24 before it, lets the next run go, and resumes at the 25th", () => {
     // Run 900 has 30 failed jobs; the 25th (job 124) answers 503 for now.
