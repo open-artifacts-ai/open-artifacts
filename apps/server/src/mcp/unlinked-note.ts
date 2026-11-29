@@ -33,6 +33,14 @@ const TABLE: Record<Exclude<UnlinkedWhy, "no_machine">, [string, string]> = {
     "this computer's approval was revoked",
     "Tell your person: run `oa-bus install` to approve this computer again, then restart this session.",
   ],
+  not_added: [
+    "this computer isn't connected to this instance's bus yet",
+    "Tell your person: run `oa-bus add` for this instance and restart the bus.",
+  ],
+  daemon_offline: [
+    "no bus daemon is connected to this instance",
+    `${CHECK} Tell your person: check that \`oa-bus\` is running and connected to this instance (\`oa-bus status\`), then restart the bus if you just added this instance.`,
+  ],
   no_hub: ["the bus couldn't be reached", RETRY],
   timeout: ["the link check timed out", RETRY],
   error: ["the link check failed", RETRY],

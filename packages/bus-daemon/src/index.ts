@@ -1678,6 +1678,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
    * A name from an adapter or the Codex index. The kind is a fallback for
@@ -1710,6 +1711,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     rec.nameChosen = chosen;
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
    * Tells the hub a name it has not heard, once the agent is registered on a
@@ -1866,25 +1868,42 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const h of hit.hashes) sendLink(rec, h);
   };
   /**
-   * A proof for another instance than the session's is never offered to any
-   * hub. #2793 S3b: for a Claude session and a link that exists, it is KEPT
-   * (in claude-links.json, for that instance only) and sent nothing: it is how
-   * a later proof_seen from that instance is matched to a session that has
-   * used its tools. It binds nothing and makes no guest by itself.
+   * #3290 / #2793 S3b: a proof for a live peer instance than the session's
+   * home is stashed in claude-stash.json for that instance only, never offered
+   * to any hub until the session actually uses that instance's tools (unless
+   * the session is already a guest there, in which case the new proof binds on
+   * that lane right away). Never pollutes unboundProofs or proofIssues.
    */
-  const dropProof = (want: string, rec: AgentRecord, hash?: string) => {
+  const stashPeerProof = (
+    want: string,
+    rec: AgentRecord,
+    hash: string,
+  ): boolean => {
+    const lane = lanes.get(want);
+    if (
+      !lane ||
+      lane.revoked ||
+      rec.kind !== "claude-code" ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return false;
+    stashProof(want, rec.pid, rec.procStart, hash);
+    const known = guestSet.get(
+      guestKey({ pid: rec.pid, procStart: rec.procStart, instance: want }),
+    );
+    if (known) {
+      announceGuest(known);
+      bindGuest(known, hash);
+    }
+    return true;
+  };
+  /** A proof for an unknown or revoked instance is dropped and never stashed. */
+  const dropProof = (want: string, rec: AgentRecord) => {
     log(
       `dropped a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
     );
     noteUnbound("wrong_instance", rec.pid);
-    if (
-      hash !== undefined &&
-      rec.kind === "claude-code" &&
-      rec.pid !== undefined &&
-      rec.procStart !== undefined &&
-      lanes.get(want) !== undefined
-    )
-      stashProof(want, rec.pid, rec.procStart, hash);
   };
   /** The hashes a replacing record keeps: only those of a record homed on the same instance. */
   const carryLinks = (
@@ -1956,14 +1975,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           continue;
         }
         if (p.instance !== homedOf(rec)) {
-          // One log line; every hash is stashed for that instance (#2793 S3b).
-          dropProof(p.instance, rec, p.hashes[0]);
           if (
-            rec.procStart !== undefined &&
-            lanes.get(p.instance) !== undefined
-          )
+            p.hashes.length > 0 &&
+            stashPeerProof(p.instance, rec, p.hashes[0] as string)
+          ) {
+            log(
+              `stashed a proof for the instance ${p.instance}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
             for (const h of p.hashes.slice(1))
-              stashProof(p.instance, pid, rec.procStart, h);
+              stashPeerProof(p.instance, rec, h);
+          } else dropProof(p.instance, rec);
           continue;
         }
         proofIssues.delete(pid);
@@ -1988,7 +2009,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const GUEST_BODY_MAX = 1024;
   const guestRate = new GuestRate(cl.guestRatePerMin ?? 10);
   /** A guest and the ref it is announced under on its instance (`guest:<session ref>`), once announced. */
-  type Guest = ClaudeGuest & { ref: string; sent?: string; name?: string };
+  type Guest = ClaudeGuest & {
+    ref: string;
+    sent?: string;
+    sentName?: string;
+    name?: string;
+  };
   const guestKey = (g: ClaudeGuest) => `${g.pid}:${g.procStart}:${g.instance}`;
   const guestSet = new Map<string, Guest>();
   /** guest_up ids awaiting the hub's answer, to their guest. */
@@ -2034,15 +2060,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           a.pid === g.pid &&
           a.procStart === g.procStart,
       );
-  /** Tells the guest's instance its name and kind; again after a /clear moved the ref. Only a ready link. */
+  /** The guest's name on peer instances: its current bus name, or a pending local rename. */
+  const guestProposedName = (rec: AgentRecord): string =>
+    fitName(
+      rec.sentName !== undefined && rec.sentName !== rec.proposedName
+        ? rec.proposedName
+        : rec.busName || rec.proposedName || rec.sessionName || rec.kind,
+      64,
+    );
+  /** Tells the guest's instance its name and kind; updates name in place without guest_down. Only a ready link. */
   const announceGuest = (g: Guest) => {
     const lane = lanes.get(g.instance);
     const rec = guestRecOf(g);
     if (!lane || !rec || !lane.guest || !lane.helloed || lane.revoked) return;
     // The ref is this guest's own on this instance, random and kept: no other instance sees it.
     const ref = g.ref;
-    if (g.sent === ref) return;
-    if (g.sent !== undefined)
+    const proposed_name = guestProposedName(rec);
+    if (g.sent === ref && g.sentName === proposed_name) return;
+    if (g.sent !== undefined && g.sent !== ref)
       sendOn(lane, {
         v: 1,
         id: frameId(),
@@ -2056,13 +2091,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       type: "guest_up",
       agent_ref: ref,
       kind: "claude-code",
-      proposed_name: fitName(rec.sessionName ?? rec.proposedName, 64),
+      proposed_name,
     });
     if (!sent) return;
     g.sent = ref;
+    g.sentName = proposed_name;
     guestReq.set(id, guestKey(g));
     while (guestReq.size > 256)
       guestReq.delete(guestReq.keys().next().value as string);
+  };
+  /** Propagates a session's new name to any peer instances where it is already a guest. */
+  const syncGuestsOf = (rec: AgentRecord) => {
+    if (
+      rec.kind !== "claude-code" ||
+      !rec.live ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return;
+    for (const g of guestSet.values())
+      if (g.pid === rec.pid && g.procStart === rec.procStart) announceGuest(g);
   };
   const bindGuest = (g: Guest, hash: string) => {
     const lane = lanes.get(g.instance);
@@ -2128,10 +2176,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
     // Only hashes held for THIS instance, never home's or another's.
-    const held = stashed.find(
-      (e) =>
-        (e.instance ?? MAIN_INSTANCE) === lane.name && e.hashes.includes(hash),
-    );
+    const findHeld = () =>
+      stashed.find(
+        (e) =>
+          (e.instance ?? MAIN_INSTANCE) === lane.name &&
+          e.hashes.includes(hash),
+      );
+    let held = findHeld();
+    if (!held && pendingProofs.size > 0) {
+      // #3290: a proof sent before the session file existed may still sit in
+      // pendingProofs until the next sync tick; claim it now before giving up.
+      syncClaude();
+      held = findHeld();
+    }
     if (!held) return ignore("no session holds it for this instance");
     const rec = agents
       .all()
@@ -2372,7 +2429,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** A link dropped: its guests are announced again on the next one. */
   const guestsLinkDown = (lane: Lane) => {
     for (const g of guestSet.values())
-      if (g.instance === lane.name) g.sent = undefined;
+      if (g.instance === lane.name) {
+        g.sent = undefined;
+        g.sentName = undefined;
+      }
   };
   // A bounded read may have lost the first title. Keep any evidence of a
   // rename from earlier ticks, and compare only actual index names.
@@ -2753,6 +2813,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   persistCodex();
                   trackAway();
                 }
+                syncGuestsOf(agent);
               }
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
@@ -2798,6 +2859,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 persistCodex();
                 trackAway();
               }
+              syncGuestsOf(agent);
             }
             return;
           }
@@ -3327,7 +3389,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return { bound: true };
         }
         if (want !== homedOf(rec)) {
-          dropProof(want, rec, req.hash);
+          if (stashPeerProof(want, rec, req.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            return { bound: true };
+          }
+          dropProof(want, rec);
           return { bound: false };
         }
         proofIssues.delete(req.pid);

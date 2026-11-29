@@ -159,7 +159,13 @@ export function mcpEntryNames(
   cwd: string,
 ): string[] {
   const want = mcpAddress(`${hub.replace(/\/+$/, "")}/mcp`);
-  if (want === undefined) return [];
+  let originMcp: string | undefined;
+  try {
+    originMcp = mcpAddress(
+      `${new URL(hub.replace(/^ws(s?):/i, "http$1:")).origin}/mcp`,
+    );
+  } catch {}
+  if (want === undefined && originMcp === undefined) return [];
   let doc: unknown;
   try {
     doc = JSON.parse(readFileSync(configFile, "utf8"));
@@ -170,13 +176,16 @@ export function mcpEntryNames(
   const names = new Set<string>();
   const scan = (servers: unknown) => {
     if (!isRecord(servers)) return;
-    for (const [name, entry] of Object.entries(servers))
+    for (const [name, entry] of Object.entries(servers)) {
       if (
-        isRecord(entry) &&
-        (entry.type === undefined || entry.type === "http") &&
-        mcpAddress(entry.url) === want
+        !isRecord(entry) ||
+        (entry.type !== undefined && entry.type !== "http")
       )
+        continue;
+      const got = mcpAddress(entry.url);
+      if (got !== undefined && (got === want || got === originMcp))
         names.add(name);
+    }
   };
   scan(doc.mcpServers);
   if (isRecord(doc.projects)) {

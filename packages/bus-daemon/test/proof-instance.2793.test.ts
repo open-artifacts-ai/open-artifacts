@@ -150,11 +150,12 @@ describe("one proof per instance (#2793 S4)", () => {
     expect(hubB.of("link_bind")).toEqual([]);
   });
 
-  it("a B proof for an A-homed session reaches no hub, and is logged", async () => {
+  it("a B proof for an A-homed session reaches no hub, and is stashed for guest linking", async () => {
     const { h, hubB, logs } = await setup();
-    expect(await proof(h, 4242, HASH_B, "b")).toBe(false);
+    // #3290: known peer lane is stashed (returns true so mcp-proof emits the header) without sending any hub frame.
+    expect(await proof(h, 4242, HASH_B, "b")).toBe(true);
     // And a main proof for the B-homed session.
-    expect(await proof(h, 4343, HASH_A)).toBe(false);
+    expect(await proof(h, 4343, HASH_A)).toBe(true);
     // The right ones still bind, each on its own hub.
     expect(await proof(h, 4242, HASH_A)).toBe(true);
     expect(await proof(h, 4343, HASH_B, "b")).toBe(true);
@@ -169,7 +170,7 @@ describe("one proof per instance (#2793 S4)", () => {
     expect(hubB.raw.join("\n")).not.toContain(HASH_A);
     expect(everything.split(HASH_A)).toHaveLength(2);
     expect(everything.split(HASH_B)).toHaveLength(2);
-    expect(logs.filter((l) => l.includes("dropped a proof"))).toHaveLength(2);
+    expect(logs.filter((l) => l.includes("stashed a proof"))).toHaveLength(2);
     // The log names instances and the session, never a hash.
     expect(logs.join("\n")).not.toContain(HASH_A);
     expect(logs.join("\n")).not.toContain(HASH_B);
@@ -188,13 +189,13 @@ describe("one proof per instance (#2793 S4)", () => {
     await expect(proof(h, 4343, HASH_B, "B/../x")).rejects.toBeDefined();
   });
 
-  it("a proof held for a session that appears later is dropped if it is homed elsewhere", async () => {
+  it("a proof held for a session that appears later is stashed without sending to any hub if homed elsewhere", async () => {
     const { h, hubB, logs } = await setup();
     // No record for this pid yet: the B proof waits.
     expect(await proof(h, 4545, HASH_B, "b")).toBe(true);
     session(h.sessionsDir, 4545, "sc", "/a/other");
     await vi.waitFor(() =>
-      expect(logs.some((l) => l.includes("dropped a proof"))).toBe(true),
+      expect(logs.some((l) => l.includes("stashed a proof"))).toBe(true),
     );
     await settled(h, hubB);
     expect(hubB.of("link_bind")).toEqual([]);
@@ -221,7 +222,7 @@ describe("one proof per instance (#2793 S4)", () => {
       const bind = await h.next("link_bind");
       expect(bind).toMatchObject({ agent_ref: "sc", hash: HASH_A });
       await vi.waitFor(() =>
-        expect(logs.some((l) => l.includes("dropped a proof"))).toBe(true),
+        expect(logs.some((l) => l.includes("stashed a proof"))).toBe(true),
       );
       await settled(h, hubB);
       expect(hubB.raw.join("\n")).not.toContain(HASH_B);

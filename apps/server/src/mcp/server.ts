@@ -30,7 +30,7 @@ import {
   clientVersionOf,
   lateVersion,
 } from "../services/agent-usage.js";
-import { hasConnectedMachine } from "../services/bus.js";
+import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
@@ -394,10 +394,13 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   };
 }
 
-/** The writes that carry the unlinked note (#2688): never a read. */
+/** The writes that carry the unlinked note (#2688, #3290): never a read. */
 const NOTE_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
+  "restore_version",
+  "edit_doc",
   "add_comment",
+  "place_ask",
   "artifact_data_set",
   "artifact_data_update",
   "artifact_data_delete",
@@ -416,11 +419,15 @@ async function withUnlinkedNote(
   const r = (await result) as CallToolResult | undefined;
   try {
     if (!r || r.isError || !name || !NOTE_TOOLS.has(name)) return r;
-    const why = t.agentNow()?.unlinked;
-    // No proof sent is only worth saying to a member who has a bus machine:
-    // someone who never connected one has nothing to link.
-    if (why === "no_proof" && !(await hasConnectedMachine(t.env, t.user.id)))
-      return r;
+    let why = t.agentNow()?.unlinked;
+    // No proof sent is silent for a member who never approved a bus machine on
+    // this instance; otherwise name the concrete machine/daemon state (#3290).
+    if (why === "no_proof") {
+      const st = await machineLinkState(t.env, t.user.id);
+      if (st === "none") return r;
+      if (st === "revoked") why = "revoked";
+      else if (st === "pending") why = "daemon_offline";
+    }
     const note = unlinkedNote(why);
     return note
       ? { ...r, content: [...r.content, { type: "text" as const, text: note }] }

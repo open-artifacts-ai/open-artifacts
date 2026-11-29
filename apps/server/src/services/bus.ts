@@ -186,10 +186,18 @@ export type BusHubRpc = {
   }>;
   /** #2793 S3b: tell this member's own daemons a tools/call carried a proof no session holds here (hub.ts). */
   proofSeen(hash: string): Promise<number>;
+  /** #3290: send proof_seen and wait event-driven for guest/session link_bind (hub.ts). */
+  awaitProofLink(hash: string): Promise<{
+    identity: AgentIdentity | null;
+    sent: number;
+    waited?: true;
+  }>;
   /** Why a proof resolved to no session, for the log only (hub.ts). */
   proofMissReason(
     hash: string,
-  ): Promise<"unbound" | "closed" | "unlinked" | "revoked" | "other">;
+  ): Promise<
+    "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
+  >;
   /** #1890: the identity id and kind of this member's agent at the address (live or away), else null. */
   identityOf(
     namespace: string,
@@ -625,6 +633,37 @@ export async function hasConnectedMachine(
 }
 
 /**
+ * #3290: coarse machine-connection state for `userId` on this instance, in one
+ * indexed D1 read:
+ * - `none`: never approved a bus machine on this instance
+ * - `revoked`: approved machine(s) exist, all revoked
+ * - `pending`: at least one active machine exists, none ever connected yet
+ * - `connected`: at least one active machine has connected
+ */
+export async function machineLinkState(
+  env: Pick<Env, "DB">,
+  userId: string,
+): Promise<"none" | "connected" | "pending" | "revoked"> {
+  const r = await stmt(
+    env.DB,
+    `select count(*) as total,
+            sum(case when revoked_at is null then 1 else 0 end) as active,
+            sum(case when revoked_at is null and last_used_at is not null then 1 else 0 end) as connected
+       from bus_machines where user_id = ?1`,
+  )
+    .bind(userId)
+    .first<{
+      total: number;
+      active: number | null;
+      connected: number | null;
+    }>();
+  if (!r || r.total === 0) return "none";
+  if ((r.active ?? 0) === 0) return "revoked";
+  if ((r.connected ?? 0) === 0) return "pending";
+  return "connected";
+}
+
+/**
  * #1890: the identity of `userId`'s own agent at `address`, from that member's
  * hub only (the caller takes `userId` from a roster entry the server
  * validated, never from client input). A miss, a slow or failing hub give
@@ -913,12 +952,14 @@ async function lookupProof(
       ...(why ? { why } : {}),
       ms: Date.now() - t0,
     });
-    // The tool result's note (#2688): a miss's own reason, else the failure's.
+    // The tool result's note (#2688, #3290): a miss's own reason, else the failure's.
     const known = [
       "unbound",
       "closed",
       "unlinked",
       "revoked",
+      "not_added",
+      "daemon_offline",
       "other",
       "no_hub",
     ];
@@ -944,24 +985,30 @@ async function lookupProof(
     // One bound for the whole lookup, the machine read included, so a slow
     // D1 read cannot slow /mcp either; a timeout is unlinked, like a miss.
     const r = await within(
-      (async (): Promise<
-        { id: AgentIdentity | null; why?: string } | "no_machine"
-      > => {
-        if (!(await hasConnectedMachine(env, userId))) return "no_machine";
+      (async (): Promise<{ id: AgentIdentity | null; why?: string }> => {
+        const state = await machineLinkState(env, userId);
+        if (state === "none") return { id: null, why: "not_added" };
+        if (state === "revoked") return { id: null, why: "revoked" };
+        if (state === "pending") return { id: null, why: "daemon_offline" };
         const hub = busHub(env, userId);
         if (!hub) return { id: null, why: "no_hub" };
         const hash = await sha256Hex(p.data);
         const id = await hub.agentByProof(hash);
-        // A miss is rare: one more read says why, for the log only.
         if (id) return { id };
-        // #2793 S3b: a tools/call (and only that) whose proof names no session
-        // here may be a guest's: this member's own hub tells this member's
-        // daemons, who decide. Nothing waits on it; the call is answered unlinked.
+        // #2793 S3b / #3290: a tools/call (and only that) whose proof names no
+        // session here may be a guest's. Notify this member's guest-capable
+        // daemons and wait event-driven for `link_bind` so the very first write
+        // links under the session's own name.
         if (isToolsCall()) {
-          const p = Promise.resolve()
-            .then(() => hub.proofSeen(hash))
-            .catch((e) => logError("bus_proof_seen_failed", e));
-          ctx?.waitUntil(p);
+          if (typeof hub.awaitProofLink === "function") {
+            const linked = await hub.awaitProofLink(hash);
+            if (linked.identity) return { id: linked.identity };
+          } else {
+            const p = Promise.resolve()
+              .then(() => hub.proofSeen(hash))
+              .catch((e) => logError("bus_proof_seen_failed", e));
+            ctx?.waitUntil(p);
+          }
         }
         let why: string;
         try {
@@ -974,7 +1021,6 @@ async function lookupProof(
       PROOF_LOOKUP_MS,
     );
     if (r === null) return none("timeout");
-    if (r === "no_machine") return none("no_machine");
     if (r.id === null) return none("miss", r.why);
     const ms = Date.now() - t0;
     if (ms >= LINK_LOOKUP_SLOW_MS) logInfo("bus_link_lookup_ok", { ms });
