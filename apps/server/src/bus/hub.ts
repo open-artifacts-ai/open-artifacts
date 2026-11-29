@@ -91,7 +91,11 @@ import {
   namedRecorded,
   noteAgentNamed,
 } from "../services/onboarding-firsts.js";
-import { dropPermissionPush, queuePermissionPush } from "../services/push.js";
+import {
+  dropPermissionPush,
+  dropPermissionPushesForAgents,
+  queuePermissionPush,
+} from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
@@ -9072,6 +9076,11 @@ export class BusHub extends DurableObject<Env> {
    */
   #closeSessions(agentIds: string[], capMail = false): void {
     if (agentIds.length === 0) return;
+    const owner = this.#userId();
+    if (owner)
+      this.ctx.waitUntil(
+        dropPermissionPushesForAgents(this.env, owner, agentIds),
+      );
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
@@ -10610,6 +10619,21 @@ export class BusHub extends DurableObject<Env> {
     // A full step: the rest go out a pace later (#1752), not at once.
     if (paced) this.#arm(now + NOTICE_PACE_MS);
     return gone || (!paced && due.length >= BATCH);
+  }
+
+  /** #3363: returns the subset of `permission:<agentId>:<since>` keys still live and waiting for that exact wait. */
+  activeWaitingKeys(keys: string[]): string[] {
+    if (keys.length === 0) return [];
+    const sql = this.ctx.storage.sql;
+    const rows = all<{ id: string; since: number }>(
+      sql,
+      `select a.id, a.waiting_since as since
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and m.revoked_at is null`,
+    );
+    const active = new Set(rows.map((r) => `permission:${r.id}:${r.since}`));
+    return keys.filter((k) => active.has(k));
   }
 
   // ------------------------------------------------------------------- alarm

@@ -12,6 +12,7 @@ import {
 import type { Env } from "../../src/env.js";
 import {
   DEFAULT_PERMISSION_BODY,
+  deliverMemberPush,
   dropPermissionPush,
   PERMISSION_PUSH_PREFIX,
   permissionPushBody,
@@ -386,6 +387,125 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
     expect(
       snapAfter.agents.find((a) => a.name === "LiveBuilder")?.waiting,
     ).toBeUndefined();
+    d.close();
+    await d.closed;
+  });
+
+  it("drops and revalidates quiet-hours permission push when session closes or starts a new wait", async () => {
+    const namespace = ns();
+    const { token, userId } = await machine("Laptop");
+    const hub = await hubOf();
+    const d = await daemon(token, { [WAITING_PERMISSION_HEADER]: "1" });
+    d.send({
+      v: 1,
+      id: "h-q",
+      type: "hello",
+      machine_label: "Laptop",
+      client_version: "0.1.0",
+    });
+    await d.next();
+
+    const ref = `claude-qh-${newId().slice(0, 8)}`;
+    d.send(up("u-q", ref, "QuietBuilder", namespace));
+    await d.next();
+
+    // Enroll a push subscription and enable quiet hours (22:00-08:00 UTC).
+    const t0 = Date.UTC(2026, 10, 28, 23, 0, 0);
+    await E.DB.prepare(
+      "insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, label, created_at) values (?1, ?2, ?3, 'k', 'a', 'phone', ?4)",
+    )
+      .bind(newId(), userId, `https://push.example/qh-${ref}`, t0)
+      .run();
+    await E.DB.prepare(
+      `insert or replace into notification_prefs (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, 1, 1, '22:00', '08:00', 'UTC', 1, ?2)`,
+    )
+      .bind(userId, t0)
+      .run();
+
+    // Start a permission wait and queue its quiet-hours-held push.
+    d.send({
+      v: 1,
+      id: "w-q1",
+      type: "agent_waiting",
+      from_ref: ref,
+      waiting: { kind: "permission", label: "run a command" },
+    });
+    d.send({ v: 1, id: "l-q1", type: "list", from_ref: ref });
+    await d.next();
+
+    const snap = await hub.snapshot();
+    const agent = snap.agents.find((a) => a.name === "QuietBuilder");
+    expect(agent?.waiting).toBeDefined();
+    const firstSince = Date.parse(agent?.waiting?.since as string);
+    const firstKey = `${PERMISSION_PUSH_PREFIX}${agent?.id}:${firstSince}`;
+
+    // Verify activeWaitingKeys recognizes the exact live wait key, not a different since.
+    expect(
+      await hub.activeWaitingKeys([
+        firstKey,
+        `${PERMISSION_PUSH_PREFIX}${agent?.id}:${firstSince - 1000}`,
+      ]),
+    ).toEqual([firstKey]);
+
+    await queuePush(
+      E,
+      [userId],
+      {
+        key: firstKey,
+        kind: "ask",
+        artifactId: "",
+        threadId: "",
+        askerName: "QuietBuilder",
+        excerpt: permissionPushBody("QuietBuilder", "Laptop", "run a command"),
+        askerRef: null,
+        agentKey: null,
+      },
+      t0 + WAITING_NOTIFY_MS,
+    );
+
+    // Close the session via agent_down during quiet hours -> held row is dropped.
+    d.send({ v: 1, id: "down-q", type: "agent_down", agent_ref: ref });
+    d.send({ v: 1, id: "l-q2", type: "list", from_ref: ref });
+    await d.next();
+
+    // activeWaitingKeys no longer includes the closed session's wait.
+    expect(await hub.activeWaitingKeys([firstKey])).toEqual([]);
+
+    // Even if a stale row survived in D1 (e.g. eviction), delivery after quiet
+    // hours revalidates against BusHub and sends 0 notifications.
+    const afterQuiet = Date.UTC(2026, 10, 29, 8, 1, 0);
+    await E.DB.prepare(
+      `insert or replace into push_pending
+         (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, send_after, created_at)
+       values (?1, ?2, ?3, 'ask', '', '', 'QuietBuilder', 'QuietBuilder is waiting for your OK on Laptop (run a command)', null, null, ?4, ?5)`,
+    )
+      .bind(
+        newId(),
+        userId,
+        firstKey,
+        afterQuiet - 1000,
+        t0 + WAITING_NOTIFY_MS,
+      )
+      .run();
+
+    const res = await deliverMemberPush(E, userId, afterQuiet);
+    expect(res.sent).toBe(0);
+
+    // Reopening the session with a new wait (new since) does not revive firstKey.
+    d.send(up("u-q2", ref, "QuietBuilder", namespace));
+    await d.next();
+    d.send({
+      v: 1,
+      id: "w-q2",
+      type: "agent_waiting",
+      from_ref: ref,
+      waiting: { kind: "permission", label: "edit a file" },
+    });
+    d.send({ v: 1, id: "l-q3", type: "list", from_ref: ref });
+    await d.next();
+    expect(await hub.activeWaitingKeys([firstKey])).toEqual([]);
+
     d.close();
     await d.closed;
   });

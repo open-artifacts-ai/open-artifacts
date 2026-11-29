@@ -657,10 +657,24 @@ async function stillWanted(
     }
   }
   const out: Pending[] = [];
+  // #3363: revalidate permission pushes against the member's BusHub at send
+  // time so a wait cleared or closed during quiet hours/bundling never sends,
+  // and a later wait (different `since`) cannot revive an old notice.
+  const permRows = kept.filter(isPermissionPush);
+  const activePerm = new Set<string>();
+  if (permRows.length > 0 && env.BUS_HUB) {
+    try {
+      const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
+      const keys = await hub.activeWaitingKeys(permRows.map((r) => r.key));
+      for (const k of keys) activePerm.add(k);
+    } catch (e) {
+      logWarn("push_waiting_revalidate_failed", e, { userId });
+    }
+  }
   for (const r of kept) {
     if (r.kind === "update") continue;
     if (isPermissionPush(r)) {
-      out.push(r);
+      if (activePerm.has(r.key)) out.push(r);
     } else if (isHeldPush(r)) {
       if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
     } else if (isPersonMention(r)) {
@@ -978,6 +992,31 @@ export async function dropPermissionPush(
     )
       .bind(userId, `${PERMISSION_PUSH_PREFIX}${agentId}:${since}`)
       .run();
+  } catch (e) {
+    logWarn("push_drop_permission_failed", e, { userId });
+  }
+}
+
+/** #3363: drops any queued permission pushes for closed/revoked sessions. */
+export async function dropPermissionPushesForAgents(
+  env: Env,
+  userId: string,
+  agentIds: readonly string[],
+): Promise<void> {
+  if (agentIds.length === 0) return;
+  try {
+    await env.DB.batch(
+      agentIds.map((agentId) =>
+        stmt(
+          env.DB,
+          "delete from push_pending where user_id = ?1 and key >= ?2 and key < ?3",
+        ).bind(
+          userId,
+          `${PERMISSION_PUSH_PREFIX}${agentId}:`,
+          `${PERMISSION_PUSH_PREFIX}${agentId};`,
+        ),
+      ),
+    );
   } catch (e) {
     logWarn("push_drop_permission_failed", e, { userId });
   }
