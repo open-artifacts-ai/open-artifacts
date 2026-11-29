@@ -9,8 +9,10 @@
 #                      blob-report/<suite>/ for the e2e job's merge
 #   e2e.sh spaces    -> the real-server suite with spaces on (its own server); with
 #                      E2E_SHARD set, whole, as a blob for the merge
-#   e2e.sh merge     -> merges the shards' blob reports (mock, real, spaces) into
-#                      playwright-report/<suite>
+#   e2e.sh stage-blobs <src> -> validates every *.zip under <src> with unzip -tqq,
+#                      copies intact archives into blob-report/<suite>/, and clears <src>
+#   e2e.sh merge     -> validates and merges the shards' blob reports (mock, real, spaces)
+#                      into playwright-report/<suite>
 #   e2e.sh ui       -> @oa/ui real-browser checks (axe contrast, focus outlines)
 #   e2e.sh landing  -> landing real-browser checks (no horizontal overflow)
 #
@@ -55,6 +57,11 @@ skip_in_smoke() {
     echo "e2e $1: not part of the pull request smoke (the merge queue runs it)"
     exit 0
   fi
+}
+
+# Tests ZIP integrity (end-of-central-directory + entry CRCs) before merge (#3414).
+valid_zip() {
+  [ -f "$1" ] && unzip -tqq "$1" > /dev/null 2>&1
 }
 
 case "${1:-}" in
@@ -109,13 +116,80 @@ case "${1:-}" in
         pnpm --filter @oa/dashboard exec playwright test ${args[@]+"${args[@]}"}
     fi
     ;;
+  stage-blobs)
+    src="${2:-}"
+    src="${src%/}"
+    if [ -z "$src" ]; then
+      echo "usage: e2e.sh stage-blobs <src-dir>" >&2
+      exit 2
+    fi
+    if [ -L "$src" ]; then
+      echo "e2e stage-blobs: refusing symlink source $src" >&2
+      exit 2
+    fi
+    if [ -d "$src" ]; then
+      real_src="$(cd "$src" && pwd -P)"
+      mkdir -p "$blob_dir"
+      real_dest="$(cd "$blob_dir" && pwd -P)"
+      if [ "$real_src" = "$real_dest" ]; then
+        while IFS= read -r -d '' z; do
+          rel="${z#"$real_src"/}"
+          if ! valid_zip "$z"; then
+            echo "e2e stage-blobs: removing incomplete archive $rel" >&2
+            rm -f "$z"
+          fi
+        done < <(find "$real_src" -type f -name '*.zip' -print0)
+      else
+        case "$real_dest" in
+          "$real_src"/*)
+            echo "e2e stage-blobs: destination $real_dest overlaps source $real_src" >&2
+            exit 2
+            ;;
+        esac
+        case "$real_src" in
+          "$real_dest"/*)
+            echo "e2e stage-blobs: source $real_src overlaps destination $real_dest" >&2
+            exit 2
+            ;;
+        esac
+        while IFS= read -r -d '' z; do
+          rel="${z#"$real_src"/}"
+          if valid_zip "$z"; then
+            dest="$real_dest/$rel"
+            mkdir -p "$(dirname "$dest")"
+            cp "$z" "$dest.tmp"
+            mv "$dest.tmp" "$dest"
+          else
+            echo "e2e stage-blobs: skipping incomplete archive $rel" >&2
+          fi
+        done < <(find "$real_src" -type f -name '*.zip' -print0)
+        rm -rf "$src"
+      fi
+    fi
+    ;;
   merge)
     # Each suite's shards, from the e2e job's downloaded artifacts.
+    # Only intact ZIPs reach playwright merge-reports (#3414).
     for suite in mock real spaces; do
       dir="$blob_dir/$suite"
       [ -d "$dir" ] || continue
-      PLAYWRIGHT_HTML_OUTPUT_DIR="playwright-report/$suite" \
-        pnpm --filter @oa/dashboard exec playwright merge-reports --reporter=html "$dir"
+      stage="$(mktemp -d)"
+      count=0
+      while IFS= read -r -d '' z; do
+        if valid_zip "$z"; then
+          cp "$z" "$stage/$(basename "$z")"
+          count=$((count + 1))
+        else
+          echo "e2e merge: skipping incomplete archive $z" >&2
+        fi
+      done < <(find "$dir" -maxdepth 1 -type f -name '*.zip' -print0)
+      if [ "$count" -gt 0 ]; then
+        PLAYWRIGHT_HTML_OUTPUT_DIR="playwright-report/$suite" \
+          pnpm --filter @oa/dashboard exec playwright merge-reports --reporter=html "$stage"
+      else
+        echo "e2e merge: no intact archives for $suite; skipping" >&2
+      fi
+      rm -rf "$stage"
     done
     ;;
   spaces)
@@ -139,7 +213,7 @@ case "${1:-}" in
     pnpm --filter @oa/landing test:browser
     ;;
   *)
-    echo "usage: e2e.sh version|install|hosts|mock|real|spaces|merge|ui|landing" >&2
+    echo "usage: e2e.sh version|install|hosts|mock|real|spaces|stage-blobs|merge|ui|landing" >&2
     exit 2
     ;;
 esac
