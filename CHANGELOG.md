@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.284.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.2...v0.284.0) (2026-11-29)
+
+
+### Features
+
+* **mentions:** app and machine icons, folder, start time, unnamed footer and Connections links ([#3143](https://github.com/open-artifacts-ai/open-artifacts/issues/3143)) ([#3382](https://github.com/open-artifacts-ai/open-artifacts/issues/3382)) ([996be33](https://github.com/open-artifacts-ai/open-artifacts/commit/996be33c25653618dbfb89f169dc1e9a0372def5))
+
 ## [0.283.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.1...v0.283.2) (2026-11-29)
 
 
