@@ -377,6 +377,7 @@ export async function copyArtifact(
     ];
 
     const bump = stmts.length;
+    const manifest = JSON.stringify(newManifest);
     stmts.push(
       ...allocateVersion(env.DB, {
         id: newArtifactId,
@@ -385,7 +386,7 @@ export async function copyArtifact(
         userId: user.id,
         format,
         entry,
-        manifest: JSON.stringify(newManifest),
+        manifest,
         language: asDoc ? null : srcVersion.language,
         message: null,
       }),
@@ -453,7 +454,14 @@ export async function copyArtifact(
     }
 
     stmts.push(seedSearchStmt(env.DB, newArtifactId));
-    const creator = creatorStmt(env, user.id, newArtifactId, now);
+    const creator = creatorStmt(
+      env,
+      user.id,
+      newArtifactId,
+      now,
+      storage.nativeDesign,
+      manifest,
+    );
     if (creator) stmts.push(creator);
 
     // A lost D1 reply can follow a committed copy. Keep files that may

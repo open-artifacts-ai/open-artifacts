@@ -226,6 +226,42 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     expect((await api(app, designPath(copy.id), owner.cookie)).status).toBe(
       404,
     );
+    await runIndex(copy.id);
+    const search = async (cookie: string, query: string) => {
+      const response = await api(
+        app,
+        `${R.search}?q=${encodeURIComponent(query)}`,
+        cookie,
+      );
+      expect(response.status).toBe(200);
+      return (await response.json<{ items: ArtifactSummary[] }>()).items;
+    };
+    const copyHit = (hits: ArtifactSummary[]) =>
+      hits.find(({ id }) => id === copy.id);
+    expect(copyHit(await search(viewer.cookie, "Saved version"))?.format).toBe(
+      "design",
+    );
+    expect(
+      copyHit(await search(viewer.cookie, "Newer version")),
+    ).toBeUndefined();
+    expect(
+      copyHit(await search(owner.cookie, "Saved version")),
+    ).toBeUndefined();
+    expect(
+      (
+        await api(app, R.shares(copy.id), viewer.cookie, {
+          method: "PUT",
+          body: { email: stranger.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      copyHit(await search(stranger.cookie, "Saved version")),
+    ).toMatchObject({
+      format: "design",
+      description: null,
+    });
+    expect((await api(app, designPath(id), stranger.cookie)).status).toBe(404);
     const paths = [DESIGN_SOURCE, designBoardPath(board), asset];
     const bytes = (
       artifact: string,
