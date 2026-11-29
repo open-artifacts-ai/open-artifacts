@@ -105,7 +105,7 @@ export const DESIGN_HYBRID_CSS = `
     max-height: none;
     z-index: 1;
   }
-  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"] {
+  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"][data-design-free] {
     min-height: 36px;
     width: max-content;
     border: 1px solid #cbd5e1;
@@ -115,7 +115,7 @@ export const DESIGN_HYBRID_CSS = `
     padding: 0 12px;
     align-content: center;
   }
-  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"] input {
+  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"][data-design-free] input {
     box-sizing: border-box;
     display: block;
     width: 100%;
