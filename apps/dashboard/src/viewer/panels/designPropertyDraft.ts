@@ -270,6 +270,34 @@ export function draftTarget(base: Snapshot, draft: Draft): DesignTarget {
   };
 }
 
+// Advance only across our own immediately following layer creation. Skipping
+// any intervening version could bypass the server's full-restore guard.
+export function propertyDraftBase(
+  snapshot: Snapshot,
+  state: DesignEditorState,
+  createdVersion?: number,
+) {
+  const { base, draft, request } = state;
+  if (!base) return snapshot;
+  if (
+    request ||
+    createdVersion !== snapshot.version ||
+    snapshot.version !== base.version + 1
+  )
+    return base;
+  return (Object.keys(draft) as EditableField[]).every((field) => {
+    const original = fieldOf(base, field);
+    const next = fieldOf(snapshot, field);
+    return (
+      original?.value != null &&
+      next?.value != null &&
+      original.revision === next.revision
+    );
+  })
+    ? snapshot
+    : base;
+}
+
 export function updatePropertyDraft(
   base: Snapshot,
   previous: DesignEditorState,

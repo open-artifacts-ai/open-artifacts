@@ -11,7 +11,7 @@ import {
   DESIGN_ASSET,
   DESIGN_CREATE_PATH,
   DESIGN_PREVIEW,
-  type DesignApplySchema,
+  DesignApplySchema,
   DesignCommitSchema,
   DesignHandoffSchema,
   type DesignLayout,
@@ -354,11 +354,11 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
   });
   const field = (label: string) => page.getByLabel(label, { exact: true });
   const layer = (id: string) => canvas.locator(`[data-design-select="${id}"]`);
-  const selected = canvas.locator('[data-design-select][aria-pressed="true"]');
   const addLayer = async (
     kind: string,
     label?: string,
     style: Record<string, string> = {},
+    probe?: { pending: () => Promise<void>; beforeSave: () => Promise<void> },
   ) => {
     const insert = tools.getByRole("button", {
       name:
@@ -370,13 +370,36 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       exact: true,
     });
     await insert.click();
+    const request = page.waitForRequest(
+      (r) =>
+        r.method() === "POST" && new URL(r.url()).pathname === designPath(id),
+    );
     await page
       .getByRole("menuitem", {
         name: kind[0].toUpperCase() + kind.slice(1),
         exact: true,
       })
       .click();
-    await expect(add).toBeEnabled();
+    const command = DesignApplySchema.parse((await request).postDataJSON());
+    const newField = command.changes.find(({ field }) =>
+      field.startsWith("element."),
+    );
+    if (!newField || typeof newField.value !== "string")
+      throw new Error("Missing inserted layer identity");
+    const layerId = newField.field.slice("element.".length);
+    await probe?.pending();
+    await expect(layer(layerId)).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      properties.getByRole("heading", { name: newField.value, exact: true }),
+    ).toBeVisible();
+    const form = properties.locator(
+      `form[data-design-properties-target="${layerId}"]`,
+    );
+    const target = form.getByRole("group", { name: "Element", exact: true });
+    await expect(target.locator(`[name="${newField.field}"]`)).toBeEnabled();
+    const targetField = (name: string) =>
+      target.getByLabel(name, { exact: true });
+
     if (label !== undefined) {
       const control =
         kind === "image"
@@ -384,23 +407,22 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
           : ["container", "ellipse", "rectangle"].includes(kind)
             ? "Layer name"
             : "Element text";
-      await field(control).fill(label);
+      await targetField(control).fill(label);
     }
     for (const [name, value] of Object.entries(style)) {
-      const control = field(name);
+      const control = targetField(name);
       if (await control.evaluate((node) => node.tagName === "SELECT"))
         await control.selectOption(value);
       else await control.fill(value);
     }
     if (label !== undefined || Object.keys(style).length) {
+      await probe?.beforeSave();
       await save.click();
       await expect(save).toBeDisabled();
       await expect(
         properties.getByRole("button", { name: "Cancel", exact: true }),
       ).toHaveCount(0);
     }
-    const layerId = await selected.getAttribute("data-design-select");
-    if (!layerId) throw new Error("No selected layer");
     return layerId;
   };
   const selectBoard = async (name: string) => {
@@ -510,17 +532,91 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(layer(title)).toHaveAccessibleName("Workspace profile");
 
     await selectBoard("Desktop Artboard 1");
-    await addLayer("container", "Workspace settings layout", {
+    const parent = await addLayer("container", "Workspace settings layout", {
       "Layout direction": "row",
       "Gap (px)": "16",
       "Padding (px)": "0",
     });
-    await addLayer("container", "Settings navigation", {
-      "Width (px)": "146",
-      "Padding (px)": "12",
-      "Fill (hex)": "#e9eff8",
-      "Corner radius (px)": "10",
+    const beforeInsert = await inspect();
+    await field("Layer name").fill("Retained parent draft");
+    let releaseCreate = () => {};
+    const allowCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
     });
+    await page.route(`**${designPath(id)}`, async (route) => {
+      if (route.request().method() === "POST") await allowCreate;
+      await route.continue();
+    });
+    let navigation: string;
+    try {
+      navigation = await addLayer(
+        "container",
+        "Settings navigation",
+        {
+          "Width (px)": "146",
+          "Padding (px)": "12",
+          "Fill (hex)": "#e9eff8",
+          "Corner radius (px)": "10",
+        },
+        {
+          pending: async () => {
+            try {
+              await expect(
+                properties.getByText("Loading properties…", { exact: true }),
+              ).toBeAttached();
+              await expect(
+                properties.getByLabel("Layer name", { exact: true }),
+              ).toHaveCount(0);
+              await expect(
+                properties.getByLabel("Width (px)", { exact: true }),
+              ).toHaveCount(0);
+              if (screenshotDir)
+                await page.screenshot({
+                  path: `${screenshotDir}/nested-create-properties-loading.png`,
+                });
+            } finally {
+              releaseCreate();
+            }
+          },
+          beforeSave: async () => {
+            const parentDraft = properties
+              .getByRole("group", {
+                name: "Draft for Workspace settings layout",
+              })
+              .getByLabel("Element text", { exact: true });
+            await expect(parentDraft).toHaveValue("Retained parent draft");
+            if (screenshotDir)
+              await page.screenshot({
+                path: `${screenshotDir}/nested-create-properties-ready.png`,
+              });
+            await parentDraft.fill("Workspace settings layout");
+          },
+        },
+      );
+    } finally {
+      releaseCreate();
+      await page.unroute(`**${designPath(id)}`);
+    }
+    const afterInsert = await inspect();
+    expect(afterInsert.native?.elements[parent]).toEqual(
+      beforeInsert.native?.elements[parent],
+    );
+    expect(afterInsert.native?.appearance?.[parent]).toEqual(
+      beforeInsert.native?.appearance?.[parent],
+    );
+    expect(afterInsert.native?.elements[navigation].value).toBe(
+      "Settings navigation",
+    );
+    expect(afterInsert.native?.appearance?.[navigation]?.value).toMatchObject({
+      width: 146,
+      padding: 12,
+      fill: "#e9eff8",
+      radius: 10,
+    });
+    if (screenshotDir)
+      await page.screenshot({
+        path: `${screenshotDir}/nested-create-properties-saved.png`,
+      });
     await addLayer("text", "Workspace");
     await addLayer("text", "Members");
     await addLayer("text", "Notifications");
