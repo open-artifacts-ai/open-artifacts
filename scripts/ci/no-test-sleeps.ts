@@ -1861,13 +1861,18 @@ function resolveArrayElementsBefore(
   return undefined;
 }
 
-/** True if `expr` is a known immediately-rejected promise (`Promise.reject(...)` or an unmutated const initialized with one). */
-function isRejectedPromiseExpr(
+/**
+ * True if `expr` is a statically non-settling (or, when `ignoreReject` is true for `Promise.any`,
+ * non-fulfilling) promise such as `new Promise(() => {})`, `Promise.reject(...)`, or a const alias of one.
+ */
+function isNeverFulfillingExpr(
   expr: ts.Expression,
+  ignoreReject: boolean,
   seen = new Set<ts.Node>(),
 ): boolean {
   const u = unwrapExpr(expr);
   if (
+    ignoreReject &&
     ts.isCallExpression(u) &&
     ts.isPropertyAccessExpression(u.expression) &&
     u.expression.name.text === "reject" &&
@@ -1875,17 +1880,64 @@ function isRejectedPromiseExpr(
   ) {
     return true;
   }
+  if (ts.isNewExpression(u) && isPromiseCtor(u.expression)) {
+    const exec = resolveFunction(u.arguments?.[0]);
+    if (exec?.body) {
+      const checkedParams = ignoreReject
+        ? exec.parameters.slice(0, 1)
+        : exec.parameters.slice(0, 2);
+      const paramBindings = new Set<ts.Node>();
+      for (const param of checkedParams) {
+        if (ts.isIdentifier(param.name)) paramBindings.add(param.name);
+      }
+      if (
+        paramBindings.size === 0 ||
+        !referencesAnyBinding(exec.body, paramBindings)
+      ) {
+        return true;
+      }
+    }
+  }
+  if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression)) {
+    const method = u.expression.name.text;
+    if (method === "then" || method === "catch" || method === "finally") {
+      return isNeverFulfillingExpr(u.expression.expression, false, seen);
+    }
+  }
   if (ts.isIdentifier(u)) {
     const b = resolveBinding(u);
-    if (
-      b &&
-      !seen.has(b) &&
-      b.parent &&
-      ts.isVariableDeclaration(b.parent) &&
-      b.parent.initializer
-    ) {
-      seen.add(b);
-      return isRejectedPromiseExpr(b.parent.initializer, seen);
+    if (b && !seen.has(b) && b.parent) {
+      if (ts.isVariableDeclaration(b.parent) && b.parent.initializer) {
+        seen.add(b);
+        return isNeverFulfillingExpr(b.parent.initializer, ignoreReject, seen);
+      }
+      if (
+        ts.isBindingElement(b.parent) &&
+        b.parent.parent &&
+        ts.isObjectBindingPattern(b.parent.parent) &&
+        b.parent.parent.parent &&
+        ts.isVariableDeclaration(b.parent.parent.parent) &&
+        b.parent.parent.parent.initializer &&
+        ts.isCallExpression(unwrapExpr(b.parent.parent.parent.initializer)) &&
+        isPromiseWithResolversCall(
+          unwrapExpr(b.parent.parent.parent.initializer) as ts.CallExpression,
+        )
+      ) {
+        const hasSettle = b.parent.parent.elements.some((el) => {
+          const prop = el.propertyName
+            ? ts.isIdentifier(el.propertyName) ||
+              ts.isStringLiteral(el.propertyName)
+              ? el.propertyName.text
+              : undefined
+            : ts.isIdentifier(el.name)
+              ? el.name.text
+              : undefined;
+          return ignoreReject
+            ? prop === "resolve"
+            : prop === "resolve" || prop === "reject";
+        });
+        if (!hasSettle) return true;
+      }
     }
   }
   return false;
@@ -1947,10 +1999,9 @@ function firstPromiseAwaitEnd(
         u.arguments[0]
       ) {
         const elems = resolveArrayElementsBefore(u.arguments[0], atPos, scope);
-        const contenders =
-          method === "any" && elems
-            ? elems.filter((el) => !isRejectedPromiseExpr(el))
-            : elems;
+        const contenders = elems?.filter(
+          (el) => !isNeverFulfillingExpr(el, method === "any"),
+        );
         if (contenders && contenders.length > 0) {
           return contenders.every((el) => awaitsPromiseDirectly(el, atPos));
         }
@@ -2035,15 +2086,15 @@ function finallyClearCutoff(
           isPromiseCtor(u.expression.expression) &&
           u.arguments[0]
         ) {
+          const isAny = u.expression.name.text === "any";
           const elems = resolveArrayElementsBefore(
             u.arguments[0],
             node.getStart(),
             scope,
           );
-          const contenders =
-            u.expression.name.text === "any" && elems
-              ? elems.filter((el) => !isRejectedPromiseExpr(el))
-              : elems;
+          const contenders = elems?.filter(
+            (el) => !isNeverFulfillingExpr(el, isAny),
+          );
           if (contenders?.some((el) => !isDeferredRef(el))) {
             return undefined;
           }

@@ -907,6 +907,38 @@ describe("no-test-sleeps", () => {
       scanText(promiseAnyWithRejectedParticipant).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const promiseAnyWithNeverSettlingParticipant = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const never = new Promise<void>(() => {});",
+      "const id = setTimeout(() => resolve(), 50);",
+      "try {",
+      "  await Promise.any([promise, never]);",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(
+      scanText(promiseAnyWithNeverSettlingParticipant).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const promiseAnyWithUnsettledWithResolvers = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const { promise: never } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const id = setTimeout(() => resolve(), 50);",
+      "try {",
+      "  await Promise.any([promise, never]);",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(
+      scanText(promiseAnyWithUnsettledWithResolvers).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
     const pendingRaceAndReturnThenAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
