@@ -23,7 +23,11 @@ import {
   setup,
   summarize,
 } from "../../scripts/bench.js";
-import { FakeSocket, meterDo } from "../../scripts/bench-env.js";
+import {
+  copyNativeIngressChunks,
+  FakeSocket,
+  meterDo,
+} from "../../scripts/bench-env.js";
 import { createPat } from "../../src/auth/pat.js";
 import { getDb } from "../../src/db/client.js";
 import { users } from "../../src/db/schema.js";
@@ -284,15 +288,32 @@ async function upload(env: BenchEnv, page: string, put = true) {
   return { ...up, putReq };
 }
 
-// The Worker-side code still uses its real stream pipeline. Node lacks
-// workerd's FixedLengthStream; the binary framing invariant is tested on R2.
+// Workerd v1.20261012.1: HTTP ingress and FixedLengthStream both use
+// internal byte sources/sinks with our compatibility flags. Only the
+// actual native request-to-fixed-length pipe is modeled as native below.
+const fixedLengthSinks = new WeakSet<WritableStream>();
 class BenchFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
-  constructor(_length: number) {
-    super();
+  constructor(length: number) {
+    let remaining = length;
+    super({
+      transform(chunk, controller) {
+        remaining -= chunk.byteLength;
+        if (remaining < 0) throw new Error("Fixed-length overflow");
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (remaining !== 0) throw new Error("Fixed-length underflow");
+      },
+    });
+    fixedLengthSinks.add(this.writable);
   }
 }
 
-function stagedUploadPut(bytes: number, label: string): Scenario {
+function stagedUploadPut(
+  bytes: number,
+  label: string,
+  chunkSize: number,
+): Scenario {
   const name = `staged upload PUT with native SHA (${label})`;
   let body: Uint8Array;
   let sha256: string;
@@ -352,24 +373,42 @@ function stagedUploadPut(bytes: number, label: string): Scenario {
       ).json()) as { url: string; uploadId: string };
       previous = up.uploadId;
       const url = new URL(up.url);
-      return step(
-        env,
-        new Request(`${APP}${url.pathname}${url.search}`, {
-          method: "PUT",
-          // The native HTTP ingress hands the Worker a stream of bytes.
-          // Avoid charging the mock for deferred string-to-buffer encoding.
-          body: new ReadableStream<Uint8Array>({
-            start(controller) {
-              for (let offset = 0; offset < body.length; offset += 64 * 1024)
-                controller.enqueue(body.subarray(offset, offset + 64 * 1024));
-              controller.close();
-            },
-          }),
-          duplex: "half",
-          headers: { "content-length": String(body.length) },
-        } as RequestInit),
-        name,
-      );
+      const chunks: Uint8Array[] = [];
+      for (let offset = 0; offset < body.length; offset += chunkSize)
+        chunks.push(body.subarray(offset, offset + chunkSize));
+      const request = new Request(`${APP}${url.pathname}${url.search}`, {
+        method: "PUT",
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        duplex: "half",
+        headers: { "content-length": String(body.length) },
+      } as RequestInit);
+      const ingress = request.body;
+      if (!ingress) throw new Error("Missing benchmark HTTP body");
+      let nativePipes = 0;
+      const standardPipe = ingress.pipeTo.bind(ingress);
+      ingress.pipeTo = (destination, options) => {
+        if (!fixedLengthSinks.has(destination))
+          return standardPipe(destination, options);
+        nativePipes++;
+        const bytes = copyNativeIngressChunks(chunks, body.length);
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }).pipeTo(destination, options);
+      };
+      const fetch = step(env, request, name);
+      return async () => {
+        await fetch();
+        if (nativePipes !== 1)
+          throw new Error("Expected exactly one internal HTTP body pipe");
+      };
     },
   };
 }
@@ -444,8 +483,9 @@ function routes(): Scenario[] {
         "upload create",
       ),
     ),
-    stagedUploadPut(250 * 1024, "250 KB"),
-    stagedUploadPut(LIMITS.fileBytes, "25 MiB"),
+    stagedUploadPut(250 * 1024, "250 KB, 4 KiB ingress", 4096),
+    stagedUploadPut(LIMITS.fileBytes, "25 MiB, 4 KiB ingress", 4096),
+    stagedUploadPut(LIMITS.fileBytes, "25 MiB, 64 KiB ingress", 65536),
     w("upload PUT 250 KB", async () => {
       const up = await upload(env, page, false);
       return step(env, up.putReq(), "upload PUT");
@@ -632,8 +672,9 @@ describe(`code CPU ≤ ${BAR_MS} ms per route (p95, median of ${REPEATS})`, () =
     "search (spaces)",
     "inline publish 128 KB escape-heavy",
     "upload create",
-    "staged upload PUT with native SHA (250 KB)",
-    "staged upload PUT with native SHA (25 MiB)",
+    "staged upload PUT with native SHA (250 KB, 4 KiB ingress)",
+    "staged upload PUT with native SHA (25 MiB, 4 KiB ingress)",
+    "staged upload PUT with native SHA (25 MiB, 64 KiB ingress)",
     "upload PUT 250 KB",
     "publish { uploadId } 250 KB html",
     "data doc write 256 KB (worker)",

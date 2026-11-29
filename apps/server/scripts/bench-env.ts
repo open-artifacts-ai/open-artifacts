@@ -65,6 +65,20 @@ function metered<T>(bucket: "external" | "durableObject", fn: () => T): T {
   }
 }
 
+// Model only byte movement inside a workerd internal-stream pump. This
+// helper cannot execute callbacks or include the Worker route in the meter.
+export const copyNativeIngressChunks = (chunks: Uint8Array[], length: number) =>
+  metered("external", () => {
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset !== length) throw new Error("Incomplete native ingress");
+    return bytes;
+  });
+
 /**
  * Meters `fn` as a DO invocation of its own (e.g. an alarm): its CPU minus
  * D1/R2 shim time goes to the DO bucket.

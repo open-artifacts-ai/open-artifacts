@@ -716,6 +716,69 @@ it("distinguishes lost verifier acknowledgement from a recoverable durable copy 
   expect(await row(second.uploadId)).toBeNull();
 });
 
+it("keeps each failed terminal DELETE charged until the atomic retry can reclaim its cell", async () => {
+  const { cookie, userId } = await owner();
+  const cutoff = Date.now() + 25 * 3_600_000;
+  const held: { id: string; cell: number | null }[] = [];
+  // An actual SQLite error after the release UPDATE exercises transaction
+  // rollback, rather than a proxy that prevents the whole batch starting.
+  await env.DB.prepare(
+    `create trigger test_fail_terminal_upload_delete before delete on uploads
+       when old.user_id = '${userId}' and old.consumed = 2
+       begin select raise(abort, 'terminal DELETE unavailable'); end`,
+  ).run();
+  try {
+    for (let i = 0; i < 4; i++) {
+      const up = await create(cookie, { size: 3 });
+      const current = await row(up.uploadId);
+      if (!current) throw new Error("Missing admitted row");
+      expect(held.every(({ cell }) => cell !== current.stage_cell)).toBe(true);
+      held.push({ id: up.uploadId, cell: current.stage_cell });
+      expect(await sweepStaging(env, cutoff, userId)).toBe(0);
+      expect(await row(up.uploadId)).toMatchObject({
+        // The sweep intentionally examines at most three cells per pass.
+        consumed: i < 3 ? 2 : 0,
+        stage_cell: current.stage_cell,
+        stage_charge: 6,
+      });
+    }
+    expect(
+      await env.DB.prepare(`select count(*) as n from uploads where user_id = ?
+      and consumed = 2 and stage_cell is null`)
+        .bind(userId)
+        .first("n"),
+    ).toBe(0);
+  } finally {
+    await env.DB.prepare("drop trigger test_fail_terminal_upload_delete").run();
+  }
+  let lost = false;
+  const uncertain = {
+    ...env,
+    DB: override(
+      env.DB,
+      "batch",
+      async <T>(statements: D1PreparedStatement[]) => {
+        const result = await env.DB.batch<T>(statements);
+        if (!lost) {
+          lost = true;
+          throw new Error("terminal transaction reply lost");
+        }
+        return result;
+      },
+    ),
+  };
+  expect(await sweepStaging(uncertain, cutoff, userId)).toBe(2);
+  // All three transactions committed, including the one whose response
+  // was lost. Only the fourth, unvisited lease remains.
+  for (const { id } of held.slice(0, 3)) expect(await row(id)).toBeNull();
+  expect(await sweepStaging(env, cutoff, userId)).toBe(1);
+  for (const { id } of held) expect(await row(id)).toBeNull();
+  const reused = await create(cookie, { size: 3 });
+  expect(await row(reused.uploadId)).toMatchObject({
+    stage_cell: held[0]?.cell,
+  });
+});
+
 it("rejects installation saturation without allocating a dangling reservation", async () => {
   const { userId: seeder } = await owner();
   const { cookie, userId } = await owner();
