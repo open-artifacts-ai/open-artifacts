@@ -72,7 +72,7 @@ import {
 } from "./doc/useDocRoom";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
-import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
+import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
 import {
@@ -87,7 +87,13 @@ import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
 import { SlidesControls } from "./SlidesControls";
 import { SlowNotice } from "./SlowNotice";
-import type { SlideCommand, SlideState } from "./slides";
+import {
+  connectSlidesPresenterChannel,
+  type SlideBlank,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
@@ -96,7 +102,7 @@ import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
-import { fullPath } from "./paths";
+import { fullPath, presenterPath } from "./paths";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -305,18 +311,41 @@ function Viewer({
     vformat ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const slides = fmt === "slides";
+  const can = useCan(artifact);
   const [readingSlides, setReadingSlides] = useState(false);
   const [presentingSlides, setPresentingSlides] = useState(false);
+  const [presenterToken, setPresenterToken] = useState<string | null>(null);
+  const presenterTokenRef = useRef<string | null>(null);
+  const [presenterError, setPresenterError] = useState<string | null>(null);
+  const [slideBlank, setSlideBlank] = useState<SlideBlank>(null);
+  const presenterChannel = useRef<ReturnType<
+    typeof connectSlidesPresenterChannel
+  > | null>(null);
   const viewerElement = useRef<HTMLDivElement>(null);
   const [slideReport, setSlideReport] = useState<{
     frame: HTMLIFrameElement;
     state: SlideState;
   }>();
-  const sendSlideCommand = useCallback((command: SlideCommand) => {
-    bridge.current?.slide(command);
-  }, []);
+  const latestPresenterState = useRef<{
+    state?: SlideState;
+    blank: SlideBlank;
+  }>({ blank: null });
+  latestPresenterState.current = {
+    state: slideReport?.state,
+    blank: slideBlank,
+  };
+  const sendSlideCommand = useCallback(
+    (command: SlideCommand, target?: SlideTarget) => {
+      bridge.current?.slide(command, target);
+    },
+    [],
+  );
   const stopPresentation = useCallback(() => {
     setPresentingSlides(false);
+    presenterTokenRef.current = null;
+    setPresenterToken(null);
+    setPresenterError(null);
+    setSlideBlank(null);
     if (document.fullscreenElement === viewerElement.current)
       void document.exitFullscreen?.();
   }, []);
@@ -334,7 +363,10 @@ function Viewer({
   useEffect(() => {
     if (!presentingSlides) return;
     const onFullscreenChange = () => {
-      if (document.fullscreenElement !== viewerElement.current)
+      if (
+        document.fullscreenElement !== viewerElement.current &&
+        !presenterTokenRef.current
+      )
         setPresentingSlides(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -383,6 +415,87 @@ function Viewer({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [presentingSlides, sendSlideCommand, stopPresentation]);
+
+  useEffect(() => {
+    if (!slides || !presentingSlides || !presenterToken) return;
+    const channel = connectSlidesPresenterChannel(
+      artifact.id,
+      version,
+      presenterToken,
+      "audience",
+      (message) => {
+        if (message.type === "ready") {
+          const { state, blank } = latestPresenterState.current;
+          if (state) channel.send({ type: "state", state, blank });
+        } else if (message.type === "command") {
+          sendSlideCommand(message.command, message.target);
+        } else if (message.type === "blank") {
+          setSlideBlank(message.color);
+        }
+      },
+    );
+    presenterChannel.current = channel;
+    return () => {
+      channel.close();
+      presenterChannel.current = null;
+    };
+  }, [
+    slides,
+    presentingSlides,
+    presenterToken,
+    artifact.id,
+    version,
+    sendSlideCommand,
+  ]);
+
+  useEffect(() => {
+    if (slideReport?.state)
+      presenterChannel.current?.send({
+        type: "state",
+        state: slideReport.state,
+        blank: slideBlank,
+      });
+  }, [slideReport, slideBlank]);
+
+  const openPresenter = useCallback(() => {
+    if (
+      !slides ||
+      !presentingSlides ||
+      !can.edit ||
+      typeof BroadcastChannel === "undefined"
+    )
+      return;
+    const token = presenterToken ?? newNonce();
+    presenterTokenRef.current = token;
+    setPresenterToken(token);
+    const popup = window.open(
+      new URL(
+        `${presenterPath(artifact.id, version)}#session=${token}`,
+        location.origin,
+      ).href,
+      "_blank",
+    );
+    if (!popup) {
+      presenterTokenRef.current = null;
+      setPresenterToken(null);
+      setPresenterError("Allow pop-ups to open Presenter view.");
+      return;
+    }
+    try {
+      popup.opener = null;
+    } catch {
+      // A browser may sever the opener before the window becomes scriptable.
+    }
+    popup.focus();
+    setPresenterError(null);
+  }, [
+    slides,
+    presentingSlides,
+    can.edit,
+    presenterToken,
+    artifact.id,
+    version,
+  ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -589,7 +702,6 @@ function Viewer({
   // that frame is another navigation and brings a dismissed notice back.
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
-  const can = useCan(artifact);
   // #1100: a collaborative doc is edited in place of the frame. An older
   // version of it (opened from Versions) shows what was saved, read-only, in
   // the frame like any version.
@@ -1254,6 +1366,19 @@ function Viewer({
                   onInteract={touch}
                   presenting={presentingSlides}
                   onPresent={togglePresentation}
+                  canPresenter={
+                    can.edit && typeof BroadcastChannel !== "undefined"
+                  }
+                  onOpenPresenter={openPresenter}
+                  presenterError={presenterError}
+                />
+              )}
+              {slides && presentingSlides && slideBlank && (
+                <div
+                  className="oa-slide-blank"
+                  data-color={slideBlank}
+                  role="img"
+                  aria-label={`${slideBlank} presentation screen`}
                 />
               )}
             </div>

@@ -1,6 +1,12 @@
 import type { SlidesManifest } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  PanelsTopLeft,
+} from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
 
@@ -18,6 +24,9 @@ export function SlidesControls({
   onInteract,
   presenting,
   onPresent,
+  canPresenter,
+  onOpenPresenter,
+  presenterError,
 }: {
   id: string;
   version: number;
@@ -29,6 +38,9 @@ export function SlidesControls({
   onInteract: () => void;
   presenting: boolean;
   onPresent: () => void;
+  canPresenter?: boolean;
+  onOpenPresenter?: () => void;
+  presenterError?: string | null;
 }) {
   const [deck, setDeck] = useState<SlidesManifest | null>(null);
   const [manifestFailed, setManifestFailed] = useState(false);
@@ -202,6 +214,20 @@ export function SlidesControls({
             )}
             {presenting ? "Exit presentation" : "Present"}
           </Button>
+        )}
+        {presenting && canPresenter && (
+          <Button
+            variant="outline"
+            className={CONTROL}
+            onClick={onOpenPresenter}
+          >
+            <PanelsTopLeft aria-hidden="true" /> Presenter view
+          </Button>
+        )}
+        {presenting && presenterError && (
+          <span className="oa-slide-problem" role="alert">
+            {presenterError}
+          </span>
         )}
         {presenting && current && !canNext && (
           <span className="oa-slide-end" role="status">

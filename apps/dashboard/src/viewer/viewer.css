@@ -1381,6 +1381,16 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   outline-offset: 2px;
 }
 
+.oa-slide-blank {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #000;
+}
+.oa-slide-blank[data-color="white"] {
+  background: #fff;
+}
+
 @media (max-width: 600px) {
   .oa-viewer[data-presenting] .oa-slide-controls {
     justify-content: space-between;

@@ -46,6 +46,7 @@ import { Spaces } from "./settings/spaces/Spaces";
 import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
+import { PresenterConsole } from "./viewer/PresenterConsole";
 import { Shell } from "./viewer/Shell";
 
 // Placeholders; later tasks replace each with the real page.
@@ -107,6 +108,23 @@ function ViewerRoute() {
 function FullRoute() {
   const { id } = useParams({ strict: false }) as { id: string };
   return <Shell id={id} chromeless />;
+}
+
+function PresenterRoute() {
+  const { id, v } = useParams({ strict: false }) as { id: string; v: string };
+  // A fragment keeps the random session token out of server logs and Referer.
+  const session = new URLSearchParams(location.hash.replace(/^#/, "")).get(
+    "session",
+  );
+  const version = Number(v);
+  if (
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    !session ||
+    !/^[A-Za-z0-9_-]{22,128}$/.test(session)
+  )
+    return <NotFound />;
+  return <PresenterConsole id={id} version={version} session={session} />;
 }
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
@@ -358,6 +376,7 @@ const routeTree = root.addChildren([
   route("/a/$id", ViewerRoute),
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),
+  route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),

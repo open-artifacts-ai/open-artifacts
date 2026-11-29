@@ -113,6 +113,7 @@ it("offers a presentation action, keeps progress visible, and announces the end"
     ),
   );
   const onPresent = vi.fn();
+  const onOpenPresenter = vi.fn();
   const { rerender } = render(
     <SlidesControls
       id="deck"
@@ -141,8 +142,14 @@ it("offers a presentation action, keeps progress visible, and announces the end"
       onInteract={() => {}}
       presenting
       onPresent={onPresent}
+      canPresenter
+      onOpenPresenter={onOpenPresenter}
+      presenterError="Allow pop-ups to open Presenter view."
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "Presenter view" }));
+  expect(onOpenPresenter).toHaveBeenCalledOnce();
+  expect(screen.getByRole("alert")).toHaveTextContent("Allow pop-ups");
   expect(
     screen.getByRole("button", { name: "Exit presentation" }),
   ).toBeVisible();
