@@ -154,11 +154,13 @@ describe("check-bus-bundle (#2999)", () => {
     const installed = join(clean, "node_modules", "@open-artifacts", "bus");
     const esmOnlyDir = join(clean, "node_modules", "installed-esm-only");
     const brokenExportDir = join(clean, "node_modules", "broken-export-pkg");
+    const dirExportDir = join(clean, "node_modules", "dir-export-pkg");
     const cjsDir = join(clean, "node_modules", "installed-cjs-pkg");
     mkdirSync(dist, { recursive: true });
     mkdirSync(installed, { recursive: true });
     mkdirSync(esmOnlyDir, { recursive: true });
     mkdirSync(brokenExportDir, { recursive: true });
+    mkdirSync(join(dirExportDir, "sub"), { recursive: true });
     mkdirSync(cjsDir, { recursive: true });
 
     writeFileSync(
@@ -181,6 +183,15 @@ describe("check-bus-bundle (#2999)", () => {
         name: "broken-export-pkg",
         type: "module",
         exports: { ".": { import: "./missing.js" } },
+      }),
+    );
+
+    writeFileSync(
+      join(dirExportDir, "package.json"),
+      JSON.stringify({
+        name: "dir-export-pkg",
+        type: "module",
+        exports: { ".": { import: "./sub" } },
       }),
     );
 
@@ -231,6 +242,15 @@ describe("check-bus-bundle (#2999)", () => {
     );
     const missingTarget = runCli();
     expect(missingTarget.status).toBe(1);
-    expect(missingTarget.stderr).toMatch(/resolved target not found/);
+    expect(missingTarget.stderr).toMatch(/resolved target is not a file/);
+
+    // 4. Export pointing to a directory fails (Node refuses directory imports).
+    writeFileSync(
+      join(dist, "index.js"),
+      'const dirPkg = await import("dir-export-pkg");\nconsole.log(dirPkg);\n',
+    );
+    const dirTarget = runCli();
+    expect(dirTarget.status).toBe(1);
+    expect(dirTarget.stderr).toMatch(/resolved target is not a file/);
   });
 });
