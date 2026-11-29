@@ -1371,8 +1371,11 @@ const RATE_LIMIT_NOTICE =
 function formatCommentNotice(notice: string, c: CommentT): string {
   if (notice !== RATE_LIMIT_NOTICE) return notice;
   const owner = (c.mentions ?? []).find((m) => m.for)?.for;
-  const who = owner ? `${firstName(owner)}'s` : "other people's";
-  return `You've asked ${who} agents 10 times this hour. Try again in a few minutes.`;
+  if (!owner) {
+    return "You've asked other people's agents 10 times this hour. Try again in a few minutes.";
+  }
+  const name = firstName(owner);
+  return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
 function CommentRow({

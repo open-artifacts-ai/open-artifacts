@@ -149,7 +149,7 @@ describe("#2577 client-only comment UI gaps (2 & 6)", () => {
     await openComments();
     expect(
       await screen.findByText(
-        "You've asked Sam's agents 10 times this hour. Try again in a few minutes.",
+        "You've asked Sam's agents 10 times this hour. Try again in a few minutes, or mention Sam.",
       ),
     ).toBeInTheDocument();
     expect(

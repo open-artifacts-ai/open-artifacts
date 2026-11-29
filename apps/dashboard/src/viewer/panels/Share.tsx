@@ -358,10 +358,10 @@ export function Share({
   const noTickReason =
     people && hasListens && typed && !showTick
       ? typedOutside
-        ? "No tick box: outside guests can't ask your agents."
+        ? "No tick box: people outside your team can't ask your agents."
         : openToGuests
-          ? "No tick box: anyone with the link or a guest can open this page, so the list doesn't apply here."
-          : "No tick box: only editors can wake agents on a page."
+          ? "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first."
+          : "No tick box: viewers can't mention agents."
       : null;
 
   const save = (p: ArtifactPatch) =>

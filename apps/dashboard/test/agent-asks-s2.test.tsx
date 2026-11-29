@@ -377,7 +377,7 @@ describe("Share: the tick box", () => {
     ).toBeNull();
     expect(
       await screen.findByText(
-        /No tick box: anyone with the link or a guest can open this page/,
+        "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first.",
       ),
     ).toBeInTheDocument();
   });
@@ -391,7 +391,7 @@ describe("Share: the tick box", () => {
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
     expect(
-      await screen.findByText(/No tick box: only editors can wake agents/),
+      await screen.findByText("No tick box: viewers can't mention agents."),
     ).toBeInTheDocument();
   });
 
@@ -407,7 +407,7 @@ describe("Share: the tick box", () => {
     ).toBeNull();
     expect(
       await screen.findByText(
-        /No tick box: outside guests can't ask your agents/,
+        "No tick box: people outside your team can't ask your agents.",
       ),
     ).toBeInTheDocument();
   });
