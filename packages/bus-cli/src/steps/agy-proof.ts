@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -8,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { mcpUrl } from "@oa/bus-adapter-claude-code";
 import {
@@ -20,24 +19,18 @@ import {
   removeAgyMcp,
   setAgyEntryText,
 } from "@oa/bus-adapter-mcp-json";
-import { BUS_CMD } from "@oa/bus-protocol";
 import { setAgyPageGrants } from "./agy-rule.ts";
 
 /**
- * agy S5: Antigravity's http MCP entries take static headers only, so the
- * instance's entry (`serverUrl` = `<instance>/mcp`) cannot carry a session's
- * link proof. Install swaps it, in its place and under its name, for the
- * local proxy (`oa-bus mcp-proxy --for antigravity`), which adds the proof of
- * the calling conversation to each call. The token stays in the same file:
- * the entry's `Authorization` header becomes the proxy's env variable
- * AGY_TOKEN_ENV, never an argument. An entry with no header gets the PAT
- * file (#2954) when there is one. An added instance's entry names the
- * instance (`--name <instance>`, the #2793 S4 form). The user's entry text is
- * kept in the bus home (0600) with the token taken out; uninstall puts it
- * back exactly.
+ * #3393: Antigravity sessions now link directly on the server via
+ * `_meta["antigravity.google/conversation_id"]`, so no local proxy is needed.
+ * Install adds a direct `{ serverUrl: "<origin>/mcp" }` entry when Antigravity
+ * has none for an instance, leaves existing direct HTTP entries (OAuth or PAT)
+ * intact, and unwraps any legacy `mcp-proxy --for antigravity` entry left by an
+ * earlier bus version back to its direct HTTP entry.
  */
 
-/** The env variable the proxy reads the entry's token from. */
+/** The env variable the removed agy proxy read the entry's token from (kept for upgrade unwrap/restore). */
 export const AGY_TOKEN_ENV = "OA_PAGES_TOKEN";
 const PROXY_CMD = "mcp-proxy";
 /** Stands for the token in the kept text: the token is never written twice. */
@@ -51,31 +44,19 @@ export type AgyEntryIo = {
   /** agy's mcp_config.json. */
   file: string;
   settings?: string;
-  /** Where the user's entries are kept (0600, in the bus home). */
+  /** Where installer-owned entries (and any legacy swapped originals) are recorded (0600). */
   moved: string;
   write: (text: string) => void;
   writeMoved: (data: string) => void;
-  /** The proxy's command line start: [oa-bus] or [node, entry]. */
-  busBin: string[];
   /** OA_BUS_HOME when the bus lives elsewhere. */
   busHome?: string;
-  /** #2954: the PAT file for an origin, when the entry has no header. */
-  patFile?: (origin: string) => string;
-  /**
-   * #3075: another bus's proxy entry for an added instance is taken over when
-   * this says that bus has stopped. Main's entries never are: two buses may
-   * share one hub.
-   */
-  stopped?: (owner: string | undefined) => boolean;
-  /** The kept-entries file of the bus at `owner`, so a takeover carries the user's original. */
-  keptOf?: (owner: string | undefined) => string;
 };
 
 type Moved = {
   name: string;
   origin: string;
   instance?: string;
-  /** The user's entry text, with TOKEN_MARK for the token when it had one. */
+  /** The user's entry text, with TOKEN_MARK for the token when a legacy proxy swapped it. */
   original: string | null;
   /** Digest of an installer-created entry, to preserve later user edits. */
   createdDigest?: string;
@@ -200,7 +181,10 @@ export function isAgyInstanceEntry(e: Doc, origin: string): boolean {
 
 type Cred = { tokenEnv: true } | { tokenFile: string };
 
-/** Our proxy entry for this origin: its credential, instance name and owning bus home. */
+/**
+ * Legacy `mcp-proxy --for antigravity` entry for this origin: recognized so
+ * `install` migrates it back to direct HTTP, `doctor` warns, and `uninstall` restores it.
+ */
 export function ourAgyEntry(
   e: Doc,
   origin: string,
@@ -238,64 +222,6 @@ export function ourAgyEntry(
   return undefined;
 }
 
-/** The entry's bearer token, when its headers are exactly one Authorization. */
-function bearerOf(e: Doc): string | null | undefined {
-  if (e.headers === undefined) return null;
-  if (!isRecord(e.headers)) return undefined;
-  const keys = Object.keys(e.headers);
-  if (keys.length === 0) return null;
-  if (
-    keys.length !== 1 ||
-    (keys[0] as string).toLowerCase() !== "authorization"
-  )
-    return undefined;
-  const v = e.headers[keys[0] as string];
-  const m = typeof v === "string" ? /^Bearer (\S+)$/.exec(v) : null;
-  return m && PLAIN_TOKEN.test(m[1] as string) ? (m[1] as string) : undefined;
-}
-
-/** The keys install takes off the user's entry; everything else of theirs stays on it. */
-const HTTP_KEYS = ["serverUrl", "url", "headers"];
-/** Keys a stdio proxy cannot sit beside. */
-const BLOCKING = ["command", "args", "env", "cwd", "oauth", "auth"];
-
-function proxyEntry(
-  io: AgyEntryIo,
-  base: Doc,
-  t: AgyTarget,
-  cred: Cred,
-  token: string | undefined,
-): Doc & { command: string; args: string[] } {
-  const kept = Object.fromEntries(
-    Object.entries(base).filter(
-      ([k]) => !HTTP_KEYS.includes(k) && !BLOCKING.includes(k),
-    ),
-  );
-  const env: Doc = {
-    ...("tokenEnv" in cred && token !== undefined
-      ? { [AGY_TOKEN_ENV]: token }
-      : {}),
-    ...(io.busHome ? { OA_BUS_HOME: io.busHome } : {}),
-  };
-  return {
-    ...kept,
-    command: io.busBin[0] as string,
-    args: [
-      ...io.busBin.slice(1),
-      PROXY_CMD,
-      "--instance",
-      t.origin,
-      "--for",
-      "antigravity",
-      ...(t.name === undefined ? [] : ["--name", t.name]),
-      ...("tokenEnv" in cred
-        ? ["--token-env", AGY_TOKEN_ENV]
-        : ["--token-file", cred.tokenFile]),
-    ],
-    ...(Object.keys(env).length > 0 ? { env } : {}),
-  };
-}
-
 /** `v` as JSON text laid out like the entry it replaces (indented from its line). */
 function render(text: string, name: string, v: unknown): string {
   const at = agyEntryAt(text, name);
@@ -304,126 +230,8 @@ function render(text: string, name: string, v: unknown): string {
     .join((at?.eol ?? "\n") + (at?.indent ?? ""));
 }
 
-/** One instance entry and what install does with it. */
-type Plan =
-  | { kind: "ours"; name: string; entry: Doc; cred: Cred; token?: string }
-  | { kind: "swap"; name: string; entry: Doc; cred: Cred; token?: string }
-  | {
-      kind: "adopt";
-      name: string;
-      entry: Doc;
-      cred: Cred;
-      token?: string;
-      owner?: string;
-    }
-  | { kind: "left"; name: string; note: string };
-
-const leftNote = (name: string, file: string, why: string) =>
-  `left the ${name} entry in ${file} as it is: ${why} Its tools still work, but Antigravity won't show as its own session on pages.`;
-const left = (name: string, file: string, why: string): Plan => ({
-  kind: "left",
-  name,
-  note: leftNote(name, file, why),
-});
-
-function plans(io: AgyEntryIo, doc: Doc, t: AgyTarget): Plan[] {
-  const out: Plan[] = [];
-  for (const [name, e] of Object.entries(servers(doc))) {
-    if (!isRecord(e)) continue;
-    const ours = ourAgyEntry(e, t.origin);
-    if (ours) {
-      if (ours.owner !== io.busHome) {
-        // #3075: only an added instance's entry is taken over; main's stays
-        // with its bus, which keeps the user's original for its uninstall.
-        if (t.name !== undefined && io.stopped?.(ours.owner))
-          out.push({
-            kind: "adopt",
-            name,
-            entry: e,
-            cred: ours.cred,
-            ...(ours.token === undefined ? {} : { token: ours.token }),
-            ...(ours.owner === undefined ? {} : { owner: ours.owner }),
-          });
-        else
-          out.push(
-            left(
-              name,
-              io.file,
-              `it belongs to the bus at ${ours.owner ?? "the default home"}.`,
-            ),
-          );
-        continue;
-      }
-      if ("tokenFile" in ours.cred && !existsSync(ours.cred.tokenFile)) {
-        out.push({
-          kind: "left",
-          name,
-          note: `the ${name} entry in ${io.file} reaches Open Artifacts through oa-bus, but its PAT file ${ours.cred.tokenFile} is gone, so Antigravity has no token and its tools fail. Save a PAT for this instance there.`,
-        });
-        continue;
-      }
-      if ("tokenEnv" in ours.cred && !ours.token) {
-        out.push({
-          kind: "left",
-          name,
-          note: `the ${name} entry in ${io.file} reaches Open Artifacts through oa-bus, but its ${AGY_TOKEN_ENV} is empty, so Antigravity has no token and its tools fail. Run ${BUS_CMD} uninstall to put your own entry back, then add your token to it and run ${BUS_CMD} install again.`,
-        });
-        continue;
-      }
-      out.push({
-        kind: "ours",
-        name,
-        entry: e,
-        cred: ours.cred,
-        ...(ours.token === undefined ? {} : { token: ours.token }),
-      });
-      continue;
-    }
-    if (!isAgyInstanceEntry(e, t.origin) || e.disabled === true) continue;
-    try {
-      mcpUrl(t.origin);
-    } catch {
-      out.push(
-        left(
-          name,
-          io.file,
-          "oa-bus only passes on https addresses, or http to localhost.",
-        ),
-      );
-      continue;
-    }
-    if (BLOCKING.some((k) => e[k] !== undefined)) {
-      out.push(
-        left(name, io.file, "it is written in a form oa-bus can't edit."),
-      );
-      continue;
-    }
-    const token = bearerOf(e);
-    if (typeof token === "string") {
-      out.push({
-        kind: "swap",
-        name,
-        entry: e,
-        cred: { tokenEnv: true },
-        token,
-      });
-      continue;
-    }
-    if (token === null) {
-      out.push({
-        kind: "left",
-        name,
-        note: `Antigravity uses its own sign-in for ${name} at ${t.origin}.`,
-      });
-      continue;
-    }
-    out.push(left(name, io.file, "it sends headers oa-bus cannot pass on."));
-  }
-  return out;
-}
-
-/** The http entry `agy mcp add` writes, for a proxy entry this bus takes over (#3075). */
-const adoptedOriginal = (origin: string, cred: Cred) =>
+/** Fallback direct http entry if a legacy proxy record is missing. */
+const directFallback = (origin: string, cred: Cred) =>
   JSON.stringify(
     {
       disabled: false,
@@ -439,10 +247,10 @@ const adoptedOriginal = (origin: string, cred: Cred) =>
 export type AgyOutcome = { notes: string[]; changed: string[] };
 
 /**
- * Swaps each instance entry in agy's config for the proxy, brings this
- * bus's proxy entries up to date, and takes over one a stopped bus left
- * (#3075). The kept text is written before the config is. Throws for a
- * config that cannot be read.
+ * Ensures Antigravity has a direct HTTP entry (`serverUrl`) for each target
+ * instance: leaves existing direct entries untouched (OAuth or PAT), unwraps
+ * any legacy `mcp-proxy --for antigravity` entry of this bus back to direct
+ * HTTP, and adds a direct native entry when none exists.
  */
 export function installAgyEntries(
   io: AgyEntryIo,
@@ -453,22 +261,112 @@ export function installAgyEntries(
   let text = before;
   const moved = readMoved(io.moved);
   let keep = [...moved];
+  const releasedGrants: { name: string; digest?: string }[] = [];
+
   for (const t of targets) {
     const doc = parseAgyMcp(text, io.file);
     const entries = servers(doc);
-    const existing = plans(io, doc, t);
-    if (
-      !existing.length &&
-      !Object.values(entries).some(
-        (e) => isRecord(e) && isAgyInstanceEntry(e, t.origin),
-      )
-    ) {
-      const pat = io.patFile?.(t.origin);
+    let hasInstance = false;
+
+    for (const [name, e] of Object.entries(entries)) {
+      if (!isRecord(e)) continue;
+      const ours = ourAgyEntry(e, t.origin);
+      if (ours) {
+        hasInstance = true;
+        if (ours.owner !== io.busHome) {
+          out.notes.push(
+            `left the ${name} entry in ${io.file} as it is: it belongs to the bus at ${ours.owner ?? "the default home"}.`,
+          );
+          continue;
+        }
+        const prior = keep.find(
+          (m) => m.name === name && m.origin === t.origin,
+        );
+        const curDigest = entryDigest(text, name);
+        if (prior?.original === null) {
+          // Installer-created legacy `--token-file` proxy: convert to direct HTTP if unmodified.
+          if (prior.createdDigest !== curDigest) continue;
+          let url: URL;
+          try {
+            url = mcpUrl(t.origin);
+          } catch {
+            continue;
+          }
+          const want = { serverUrl: url.href };
+          const raw = render(text, name, want);
+          text = setAgyEntryText(text, name, raw, want);
+          keep = keep.filter((m) => m.name !== name);
+          keep.push({
+            name,
+            origin: t.origin,
+            ...(t.name ? { instance: t.name } : {}),
+            original: null,
+            createdDigest: digest(raw),
+            native: true,
+          });
+          out.changed.push(name);
+          out.notes.push(
+            `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
+          );
+          continue;
+        }
+        // Swapped user entry: put their original direct HTTP entry back, token intact.
+        let raw = prior?.original ?? directFallback(t.origin, ours.cred);
+        if (raw.includes(TOKEN_MARK)) {
+          if (!ours.token || !PLAIN_TOKEN.test(ours.token)) {
+            out.notes.push(
+              `could not put the ${name} entry in ${io.file} back: its ${AGY_TOKEN_ENV} is gone. Add it again with: agy mcp add --header "Authorization: Bearer <your token>" ${name} ${t.origin}/mcp`,
+            );
+            continue;
+          }
+          raw = raw.replace(TOKEN_MARK, ours.token);
+        }
+        let want: unknown;
+        try {
+          want = parseAgyMcp(`{"x":${raw}}`, "kept entry").x;
+        } catch {
+          continue;
+        }
+        text = setAgyEntryText(text, name, raw, want);
+        keep = keep.filter((m) => !(m.name === name && m.origin === t.origin));
+        releasedGrants.push({ name, digest: curDigest });
+        out.changed.push(name);
+        out.notes.push(
+          `Antigravity's ${name} entry in ${io.file} now connects directly to ${t.origin} (no proxy needed).`,
+        );
+        continue;
+      }
+
+      if (!isAgyInstanceEntry(e, t.origin)) continue;
+      hasInstance = true;
+      if (e.disabled === true) continue;
+      const fingerprint = entryDigest(text, name);
+      if (
+        fingerprint &&
+        nativeClaim(io, name, fingerprint).owners().length &&
+        !keep.some(
+          (m) => m.name === name && m.native && m.createdDigest === fingerprint,
+        )
+      ) {
+        keep = keep.filter((m) => m.name !== name);
+        keep.push({
+          name,
+          origin: t.origin,
+          ...(t.name ? { instance: t.name } : {}),
+          original: null,
+          native: true,
+          createdDigest: fingerprint,
+        });
+      }
+    }
+
+    if (!hasInstance) {
+      let url: URL;
       try {
-        mcpUrl(t.origin);
+        url = mcpUrl(t.origin);
       } catch {
         out.notes.push(
-          `Skipped Antigravity page tools for ${t.origin}: the proxy requires HTTPS or localhost.`,
+          `Skipped Antigravity page tools for ${t.origin}: requires HTTPS or localhost.`,
         );
         continue;
       }
@@ -476,10 +374,7 @@ export function installAgyEntries(
       let name = base;
       for (let suffix = 2; Object.hasOwn(entries, name); suffix++)
         name = `${base}-${suffix}`;
-      const want =
-        pat && existsSync(pat)
-          ? proxyEntry(io, {}, t, { tokenFile: pat }, undefined)
-          : { serverUrl: mcpUrl(t.origin).href };
+      const want = { serverUrl: url.href };
       text = insertAgyEntry(text, name, want);
       const body = agyEntryText(text, name) as string;
       keep = keep.filter((m) => m.name !== name);
@@ -489,119 +384,16 @@ export function installAgyEntries(
         ...(t.name ? { instance: t.name } : {}),
         original: null,
         createdDigest: digest(body),
-        ...("serverUrl" in want ? { native: true } : {}),
+        native: true,
       });
       out.changed.push(name);
     }
-    for (const p of existing) {
-      if (p.kind === "left") {
-        const cur = entries[p.name];
-        const fingerprint = entryDigest(text, p.name);
-        if (
-          fingerprint &&
-          isRecord(cur) &&
-          isAgyInstanceEntry(cur, t.origin) &&
-          nativeClaim(io, p.name, fingerprint).owners().length &&
-          !keep.some(
-            (m) =>
-              m.name === p.name && m.native && m.createdDigest === fingerprint,
-          )
-        ) {
-          keep = keep.filter((m) => m.name !== p.name);
-          keep.push({
-            name: p.name,
-            origin: t.origin,
-            original: null,
-            native: true,
-            createdDigest: fingerprint,
-          });
-        }
-        out.notes.push(p.note);
-        continue;
-      }
-      const prior = keep.find(
-        (m) => m.name === p.name && m.origin === t.origin,
-      );
-      if (
-        p.kind === "ours" &&
-        prior?.original === null &&
-        prior.createdDigest !== entryDigest(text, p.name)
-      )
-        continue;
-      const want = proxyEntry(io, p.entry, t, p.cred, p.token);
-      if (p.kind === "ours" && isDeepStrictEqual(p.entry, want)) {
-        if (prior && !prior.createdDigest)
-          keep = keep.map((m) =>
-            m === prior
-              ? { ...m, createdDigest: entryDigest(text, p.name) }
-              : m,
-          );
-        continue;
-      }
-      const raw = render(text, p.name, want);
-      let original: string | null | undefined;
-      if (p.kind === "swap") {
-        const cur = agyEntryText(text, p.name) as string;
-        if (p.token !== undefined) {
-          // The token must appear once, as itself, and the mark not at all.
-          if (cur.split(p.token).length !== 2 || cur.includes(TOKEN_MARK)) {
-            out.notes.push(
-              leftNote(
-                p.name,
-                io.file,
-                "it is written in a form oa-bus can't edit.",
-              ),
-            );
-            continue;
-          }
-          original = cur.replace(p.token, TOKEN_MARK);
-        } else original = cur;
-      } else if (p.kind === "adopt") {
-        // The stopped bus kept the user's own entry: carry it, else rebuild
-        // the http entry `agy mcp add` writes.
-        const theirs =
-          io.keptOf === undefined
-            ? undefined
-            : readMoved(io.keptOf(p.owner)).find(
-                (m) => m.name === p.name && m.origin === t.origin,
-              );
-        if (
-          theirs?.original === null &&
-          theirs.createdDigest !== entryDigest(text, p.name)
-        )
-          continue;
-        original = theirs ? theirs.original : adoptedOriginal(t.origin, p.cred);
-        out.notes.push(
-          `took over the ${p.name} entry in ${io.file}: the bus at ${p.owner ?? "the default home"} no longer runs`,
-        );
-      }
-      text = setAgyEntryText(text, p.name, raw, want);
-      keep = keep.filter((m) => m.name !== p.name);
-      const source =
-        original !== undefined
-          ? original
-          : prior
-            ? prior.original
-            : adoptedOriginal(t.origin, p.cred);
-      keep.push({
-        name: p.name,
-        origin: t.origin,
-        ...(t.name === undefined ? {} : { instance: t.name }),
-        original: source,
-        createdDigest: digest(raw),
-      });
-      out.changed.push(p.name);
-      if (p.kind === "swap")
-        out.notes.push(
-          `Antigravity now reaches Open Artifacts through oa-bus (the ${p.name} entry in ${io.file}), so its pages show as the session that made them. ${
-            "tokenEnv" in p.cred
-              ? `Its token stays in that file, as ${AGY_TOKEN_ENV}.`
-              : `Its calls go out with the PAT in ${p.cred.tokenFile}.`
-          } To undo, run ${BUS_CMD} uninstall: it puts your entry back.`,
-        );
-    }
   }
-  if (!isDeepStrictEqual(keep, moved)) io.writeMoved(movedText(keep));
+
+  if (!isDeepStrictEqual(keep, moved)) {
+    if (keep.length > 0) io.writeMoved(movedText(keep));
+    else rmSync(io.moved, { force: true });
+  }
   // Persist intent and claims before publishing the entry to another home.
   for (const m of keep) {
     if (
@@ -613,6 +405,8 @@ export function installAgyEntries(
   }
   if (text !== before) io.write(text);
   if (io.settings) {
+    for (const r of releasedGrants)
+      setAgyPageGrants(io.settings, r.name, io.moved, "release", r.digest);
     for (const m of keep) {
       const current = entryDigest(text, m.name);
       setAgyPageGrants(
@@ -628,10 +422,9 @@ export function installAgyEntries(
 }
 
 /**
- * Puts each kept entry back, byte for byte, unless the user has since made it
- * something that is not this proxy (then it stays theirs). A token the kept
- * text needs comes from the proxy entry's env. Returns notes for what could
- * not be put back; the kept file goes only once every entry is settled.
+ * Removes installer-created native entries (once the last claiming bus
+ * uninstalls) and restores any legacy proxy entries still present, byte for
+ * byte. The kept file goes only once every entry is settled.
  */
 export function restoreAgyEntries(io: AgyEntryIo): {
   restored: string[];
@@ -668,8 +461,6 @@ export function restoreAgyEntries(io: AgyEntryIo): {
       continue;
     }
     if (ours.owner !== io.busHome) {
-      // Another bus took the entry over (#3075): keep the original, so it is
-      // not lost while that bus holds the entry.
       stay.push(m);
       continue;
     }
@@ -723,51 +514,46 @@ export function restoreAgyEntries(io: AgyEntryIo): {
 export type AgyPagesLine =
   | { state: "linked"; name: string; origin: string; instance?: string }
   | { state: "left"; name: string; note: string }
-  | { state: "pending"; name: string; origin: string }
-  | { state: "missing"; name: string; program: string };
+  | { state: "pending"; name: string; origin: string };
 
 /**
  * Read-only, for doctor: each instance entry in agy's config and its state.
- * `linked`: our proxy, for this bus, with its token. `pending`: install would
- * swap it. `left`: install leaves it (the note says why and the fix).
- * `missing`: the proxy's program is gone (oa-bus moved or removed).
+ * `linked`: direct HTTP entry (links natively via `_meta` session ID).
+ * `pending`: legacy `mcp-proxy --for antigravity` entry of this bus (`install` migrates it to direct HTTP).
+ * `left`: legacy proxy entry owned by another bus home.
  */
 export function agyPagesState(
   io: AgyEntryIo,
   targets: AgyTarget[],
-  which: (cmd: string) => boolean,
 ): AgyPagesLine[] {
   const text = readFile(io.file);
   if (text.trim() === "") return [];
   const doc = parseAgyMcp(text, io.file);
   const out: AgyPagesLine[] = [];
-  for (const t of targets)
-    for (const p of plans(io, doc, t)) {
-      if (p.kind === "left") {
-        out.push({ state: "left", name: p.name, note: p.note });
+  for (const t of targets) {
+    for (const [name, e] of Object.entries(servers(doc))) {
+      if (!isRecord(e)) continue;
+      const ours = ourAgyEntry(e, t.origin);
+      if (ours) {
+        if (ours.owner === io.busHome) {
+          out.push({ state: "pending", name, origin: t.origin });
+        } else {
+          out.push({
+            state: "left",
+            name,
+            note: `left the ${name} entry in ${io.file} as it is: it belongs to the bus at ${ours.owner ?? "the default home"}.`,
+          });
+        }
         continue;
       }
-      if (p.kind === "swap" || p.kind === "adopt") {
-        out.push({ state: "pending", name: p.name, origin: t.origin });
-        continue;
-      }
-      const e = p.entry;
-      const a = e.args as unknown[];
-      const program = [e.command, ...a.slice(0, a.lastIndexOf(PROXY_CMD))].find(
-        (part) =>
-          typeof part === "string" &&
-          (isAbsolute(part) ? !existsSync(part) : !which(part)),
-      );
-      if (typeof program === "string") {
-        out.push({ state: "missing", name: p.name, program });
-        continue;
-      }
+      if (!isAgyInstanceEntry(e, t.origin) || e.disabled === true) continue;
       out.push({
         state: "linked",
-        name: p.name,
+        name,
         origin: t.origin,
         ...(t.name === undefined ? {} : { instance: t.name }),
       });
     }
+  }
   return out;
 }

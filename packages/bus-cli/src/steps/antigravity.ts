@@ -111,17 +111,6 @@ export function agyPluginFiles(
     [AGY_HOOK_NAME]: {
       SessionStart: [handler],
       PreInvocation: [handler],
-      PreToolUse: [
-        {
-          matcher: "call_mcp_tool",
-          hooks: [
-            {
-              ...handler,
-              command: `export OA_BUS_HOME=${sh(busHome)}; exec ${[...busBin, "agy-call"].map(sh).join(" ")}`,
-            },
-          ],
-        },
-      ],
     },
   };
   return {
@@ -189,12 +178,19 @@ export function agyPluginState(
   const dir = agyPluginDir(home);
   if (!present(dir)) return "absent";
   if (!isDir(dir) || !present(join(dir, AGY_PLUGIN_MARKER))) return "foreign";
-  if (files === undefined)
-    // The bus's argv unknown: only that the hook runs `agy-hello`, pinned to
-    // a home (an earlier build's unpinned hook is stale, agy S2b).
-    return parseAgyPluginHome(readOr(join(dir, "hooks.json")) ?? "")?.pinned
-      ? "current"
-      : "stale";
+  if (files === undefined) {
+    // The bus's argv unknown: check that the hook runs `agy-hello`, pinned to
+    // a home (agy S2b), and no longer carries the removed PreToolUse hook (#3393).
+    const raw = readOr(join(dir, "hooks.json")) ?? "";
+    if (!parseAgyPluginHome(raw)?.pinned) return "stale";
+    try {
+      const doc = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+      if (doc?.[AGY_HOOK_NAME]?.PreToolUse !== undefined) return "stale";
+    } catch {
+      return "stale";
+    }
+    return "current";
+  }
   return Object.entries(files).every(
     ([name, text]) => readOr(join(dir, name)) === text,
   )

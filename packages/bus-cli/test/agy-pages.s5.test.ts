@@ -1,7 +1,7 @@
-// agy S5: `oa-bus install` points
-// Antigravity's Open Artifacts entry at the local proxy, which adds each
-// conversation's link proof; added instances get the `--name` form; doctor
-// reports each entry; uninstall puts the user's entry back byte for byte.
+// agy native MCP config (#3393): `oa-bus install` creates direct native HTTP
+// `{ serverUrl }` entries for Antigravity, leaves user-configured direct HTTP
+// entries alone, migrates legacy `mcp-proxy --for antigravity` entries back to
+// direct HTTP on upgrade, and uninstall removes only entries the installer created.
 // A fake agy on PATH (deps.which) and a scratch HOME only: no real agy runs.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -11,7 +11,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  statSync,
   watch,
   writeFileSync,
 } from "node:fs";
@@ -35,7 +34,6 @@ import {
   AGY_TOKEN_ENV,
   agyPagesState,
   installAgyEntries,
-  restoreAgyEntries,
 } from "../src/steps/agy-proof.ts";
 import { TOKEN } from "./fake.ts";
 
@@ -329,41 +327,34 @@ describe("Antigravity pages entry (agy S5)", () => {
       });
       await Promise.all(done);
       expect(existsSync(file) ? entry(read(file)) : undefined).toBeUndefined();
-      expect(existsSync(file + ".oa-bus-claims")).toBe(false);
+      expect(existsSync(`${file}.oa-bus-claims`)).toBe(false);
     } finally {
       for (const child of children) child.kill();
       await Promise.allSettled(done);
     }
   }, 20_000);
 
-  it("installs and removes the main pages proxy on a fresh machine", async () => {
+  it("installs a direct native entry on a fresh machine even when a PAT file exists, and removes it on uninstall", async () => {
     const { deps, file, h } = setup();
     put(join(h, ".open-artifacts/pats", encodeURIComponent(HUB)), PAT);
     await installAdapters(deps);
     const config = read(file);
-    expect(entry(config)).toEqual({
-      command: BIN[0],
-      args: [
-        ...PROXY_ARGS.slice(0, -2),
-        "--token-file",
-        join(h, ".open-artifacts/pats", encodeURIComponent(HUB)),
-      ],
-    });
+    expect(entry(config)).toEqual({ serverUrl: `${HUB}/mcp` });
     await installAdapters(deps);
     expect(read(file)).toBe(config);
     await uninstallAdapters(deps);
     expect(entry(read(file))).toBeUndefined();
   });
-  it("keeps an occupied name and preserves changes to the generated proxy", async () => {
-    const { deps, file, h } = setup();
+
+  it("keeps an occupied name and preserves user edits to a generated native entry", async () => {
+    const { deps, file } = setup();
     const other = { command: "mine", args: [] };
     put(file, JSON.stringify({ mcpServers: { "open-artifacts": other } }));
-    put(join(h, ".open-artifacts/pats", encodeURIComponent(HUB)), PAT);
     await installAdapters(deps);
     const config = JSON.parse(read(file));
     expect(config.mcpServers["open-artifacts"]).toEqual(other);
     const generated = config.mcpServers["open-artifacts-2"];
-    expect(generated.args).toContain(HUB);
+    expect(generated).toEqual({ serverUrl: `${HUB}/mcp` });
     generated.disabled = true;
     put(file, JSON.stringify(config));
     await installAdapters({ ...deps, busBin: ["/new/node", "/new/cli"] });
@@ -379,34 +370,23 @@ describe("Antigravity pages entry (agy S5)", () => {
     expect(read(file)).toBe(THEIRS());
   });
 
-  it("swaps the instance's entry for the proxy, the token in env only, and uninstall puts the file back byte for byte", async () => {
+  it("leaves direct HTTP PAT entries intact without wrapping in a proxy, and doctor reports them linked (#3393)", async () => {
     const { deps, file, moved } = setup();
     put(file, THEIRS());
     const r = await installAdapters(deps);
     expect(r.installed).toContain("antigravity");
     const text = read(file);
-    const e = entry(text);
-    expect(e).toEqual({
-      disabled: false,
-      command: BIN[0],
-      args: PROXY_ARGS,
-      env: { [AGY_TOKEN_ENV]: PAT },
-    });
-    // The rest of the file is the user's, comment included.
+    expect(entry(text)).toEqual(entry(THEIRS()));
     expect(text).toContain("// mine");
     expect(entry(text, "fs")).toEqual({
       command: "npx",
       args: ["-y", "server-fs", "/work"],
     });
-    // The token is never an argument, nor copied to the bus home.
-    expect(JSON.stringify(e.args)).not.toContain(PAT);
-    expect(read(moved)).not.toContain(PAT);
-    expect(statSync(moved).mode & 0o777).toBe(0o600);
-    // A second install changes nothing.
-    await installAdapters(deps);
-    expect(read(file)).toBe(text);
+    expect(existsSync(moved)).toBe(false);
+    expect(agyPagesState(agyEntryIo(deps), agyTargets(deps))).toEqual([
+      { state: "linked", name: "open-artifacts", origin: HUB },
+    ]);
     await uninstallAdapters(deps);
-    // oa_bus is gone and the user's entry is back exactly.
     expect(read(file)).toBe(THEIRS());
   });
 
@@ -437,48 +417,79 @@ describe("Antigravity pages entry (agy S5)", () => {
     }
   });
 
-  it("gives an added instance's entry the --name form", async () => {
-    const bus = mkdtempSync(join(tmpdir(), "ob-agy5-bus-"));
-    saveInstance(
-      {
-        name: "mit-ai",
-        hub: MIT,
-        machine_id: "",
-        label: "m",
-        machine_token: TOKEN,
+  it("migrates legacy mcp-proxy --for antigravity entries back to direct HTTP on install (#3393)", async () => {
+    const { deps, file, moved } = setup();
+    // 1. Legacy swapped user entry (token in OA_PAGES_TOKEN, original saved with TOKEN_MARK).
+    const mine = `{
+      "disabled": false,
+      "headers": {
+        "Authorization": "Bearer {{oa-bus:pages-token}}"
       },
-      bus,
+      "serverUrl": "${HUB}/mcp"
+    }`;
+    put(
+      moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: mine }] }, null, 2)}\n`,
     );
-    const { deps, file } = setup({ busHome: bus });
     put(
       file,
-      THEIRS().replace(
-        '"fs":',
-        `"oa-mit": { "serverUrl": "${MIT}/mcp", "headers": { "Authorization": "Bearer ${PAT}" } },\n    "fs":`,
-      ),
+      `{\n  // mine\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify({
+        disabled: false,
+        command: BIN[0],
+        args: PROXY_ARGS,
+        env: { [AGY_TOKEN_ENV]: PAT },
+      })}\n  }\n}\n`,
     );
-    expect(agyTargets(deps)).toEqual([
-      { origin: HUB },
-      { origin: MIT, name: "mit-ai" },
+    expect(agyPagesState(agyEntryIo(deps), agyTargets(deps))).toEqual([
+      { state: "pending", name: "open-artifacts", origin: HUB },
     ]);
-    await installAdapters(deps);
-    const e = entry(read(file), "oa-mit");
-    expect(e.args).toEqual([
-      BIN[1],
-      "mcp-proxy",
-      "--instance",
-      MIT,
-      "--for",
-      "antigravity",
-      "--name",
-      "mit-ai",
-      "--token-env",
-      AGY_TOKEN_ENV,
+    const r = await installAdapters(deps);
+    expect(r.notes.join("\n")).toContain("connects directly");
+    expect(entry(read(file))).toEqual({
+      disabled: false,
+      headers: { Authorization: `Bearer ${PAT}` },
+      serverUrl: `${HUB}/mcp`,
+    });
+    expect(read(file)).toContain("// mine");
+    expect(existsSync(moved)).toBe(false);
+    expect(agyPagesState(agyEntryIo(deps), agyTargets(deps))).toEqual([
+      { state: "linked", name: "open-artifacts", origin: HUB },
     ]);
-    expect(e.env).toEqual({ [AGY_TOKEN_ENV]: PAT, OA_BUS_HOME: bus });
+
+    // 2. Legacy installer-created --token-file proxy converts to direct native HTTP.
+    const s2 = setup();
+    const legacyEntry = {
+      command: BIN[0],
+      args: [
+        ...PROXY_ARGS.slice(0, -2),
+        "--token-file",
+        join(s2.h, ".open-artifacts/pats", encodeURIComponent(HUB)),
+      ],
+    };
+    const legacyRaw = JSON.stringify(legacyEntry);
+    const { createHash } = await import("node:crypto");
+    const legacyDigest = createHash("sha256").update(legacyRaw).digest("hex");
+    put(
+      s2.moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: null, createdDigest: legacyDigest }] }, null, 2)}\n`,
+    );
+    put(
+      s2.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${legacyRaw}\n  }\n}\n`,
+    );
+    expect(agyPagesState(agyEntryIo(s2.deps), agyTargets(s2.deps))).toEqual([
+      { state: "pending", name: "open-artifacts", origin: HUB },
+    ]);
+    await installAdapters(s2.deps);
+    expect(entry(read(s2.file))).toEqual({ serverUrl: `${HUB}/mcp` });
+    expect(agyPagesState(agyEntryIo(s2.deps), agyTargets(s2.deps))).toEqual([
+      { state: "linked", name: "open-artifacts", origin: HUB },
+    ]);
+    await uninstallAdapters(s2.deps);
+    expect(entry(read(s2.file))).toBeUndefined();
   });
 
-  it("leaves another running bus's proxy entry, and main's even when its bus has stopped (#3075)", async () => {
+  it("leaves another bus's legacy proxy entry alone and reports it in doctor", async () => {
     const other = mkdtempSync(join(tmpdir(), "ob-agy5-other-"));
     const theirs = (home: string) =>
       `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify({
@@ -486,125 +497,35 @@ describe("Antigravity pages entry (agy S5)", () => {
         args: PROXY_ARGS,
         env: { [AGY_TOKEN_ENV]: PAT, OA_BUS_HOME: home },
       })}\n  }\n}\n`;
-    // A running bus holds its daemon socket.
     put(daemonSocketPath(other), "");
     const a = setup();
     put(a.file, theirs(other));
     const r = await installAdapters(a.deps);
     expect(entry(read(a.file)).env).toMatchObject({ OA_BUS_HOME: other });
     expect(r.notes.join("\n")).toContain(`belongs to the bus at ${other}`);
-    // Main's entry stays with its bus even with no socket: that bus keeps
-    // the user's original for its own uninstall.
-    const gone = join(other, "gone");
-    const b = setup();
-    put(b.file, theirs(gone));
-    const rb = await installAdapters(b.deps);
-    expect(entry(read(b.file))).toEqual(entry(theirs(gone)));
-    expect(rb.notes.join("\n")).toContain(`belongs to the bus at ${gone}`);
-  });
-
-  it("takes an added instance's entry whose bus has stopped, carrying the user's original, and the old bus's uninstall keeps it (#3075)", async () => {
-    const bus = mkdtempSync(join(tmpdir(), "ob-agy5-bus-"));
-    saveInstance(
+    expect(agyPagesState(agyEntryIo(a.deps), agyTargets(a.deps))).toEqual([
       {
-        name: "mit-ai",
-        hub: MIT,
-        machine_id: "",
-        label: "m",
-        machine_token: TOKEN,
+        state: "left",
+        name: "open-artifacts",
+        note: expect.stringContaining(`belongs to the bus at ${other}`),
       },
-      bus,
-    );
-    // The stopped bus has no socket, but kept the user's own entry text.
-    const old = mkdtempSync(join(tmpdir(), "ob-agy5-old-"));
-    const mine = `{ "serverUrl": "${MIT}/mcp", "headers": { "Authorization": "Bearer {{oa-bus:pages-token}}" } }`;
-    const keptOld = `${JSON.stringify({ entries: [{ name: "oa-mit", origin: MIT, instance: "mit-ai", original: mine }] }, null, 2)}\n`;
-    put(join(old, "agy-pages-entries.json"), keptOld);
-    const args = [
-      BIN[1],
-      "mcp-proxy",
-      "--instance",
-      MIT,
-      "--for",
-      "antigravity",
-      "--name",
-      "mit-ai",
-      "--token-env",
-      AGY_TOKEN_ENV,
-    ];
-    const { deps, file } = setup({ busHome: bus });
-    put(
-      file,
-      `{\n  "mcpServers": {\n    "oa-mit": ${JSON.stringify({
-        command: BIN[0],
-        args,
-        env: { [AGY_TOKEN_ENV]: PAT, OA_BUS_HOME: old },
-      })}\n  }\n}\n`,
-    );
-    const r = await installAdapters(deps);
-    expect(entry(read(file), "oa-mit").env).toEqual({
-      [AGY_TOKEN_ENV]: PAT,
-      OA_BUS_HOME: bus,
-    });
-    expect(r.notes.join("\n")).toContain("took over the oa-mit entry");
-    // The old bus's uninstall leaves the entry and keeps its kept file.
-    const o = setup({ busHome: old });
-    expect(restoreAgyEntries({ ...agyEntryIo(o.deps), file }).restored).toEqual(
-      [],
-    );
-    expect(read(join(old, "agy-pages-entries.json"))).toBe(keptOld);
-    // This bus's uninstall puts the user's own text back, token in place.
-    await uninstallAdapters(deps);
-    expect(entry(read(file), "oa-mit")).toEqual({
-      serverUrl: `${MIT}/mcp`,
-      headers: { Authorization: `Bearer ${PAT}` },
-    });
-    expect(read(file)).toContain(mine.replace("{{oa-bus:pages-token}}", PAT));
-  });
-
-  it("doctor's state: pending, linked, then missing program", async () => {
-    const { deps, file } = setup();
-    put(file, THEIRS());
-    const state = (which = deps.which) =>
-      agyPagesState(agyEntryIo(deps), agyTargets(deps), which);
-    expect(state()).toEqual([
-      { state: "pending", name: "open-artifacts", origin: HUB },
-    ]);
-    await installAdapters(deps);
-    expect(state()).toEqual([
-      { state: "missing", name: "open-artifacts", program: BIN[0] },
-    ]);
-    const bin = join(deps.home, "oa-bus.js");
-    put(bin, "");
-    const d2 = { ...deps, busBin: ["node", bin] };
-    await installAdapters(d2);
-    expect(agyPagesState(agyEntryIo(d2), agyTargets(d2), d2.which)).toEqual([
-      { state: "linked", name: "open-artifacts", origin: HUB },
     ]);
   });
 
-  it("parses mcp-proxy --for antigravity with --name and --token-env", () => {
-    expect(
+  it("refuses removed mcp-proxy --for antigravity and --name flags (#3393)", () => {
+    expect(() =>
       parse([
         "mcp-proxy",
         "--instance",
         MIT,
         "--for",
         "antigravity",
-        "--name",
-        "mit-ai",
         "--token-env",
         AGY_TOKEN_ENV,
       ]),
-    ).toMatchObject({
-      cmd: "mcp-proxy",
-      hub: MIT,
-      for: "antigravity",
-      name: "mit-ai",
-      tokenEnv: AGY_TOKEN_ENV,
-    });
+    ).toThrow(/opencode or codex/);
     expect(() =>
       parse(["mcp-proxy", "--instance", MIT, "--name", "mit-ai"]),
-    ).toThrow(/--name needs --for antigravity/);
+    ).toThrow(/--name does not apply/);
   });
 });
