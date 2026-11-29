@@ -2070,8 +2070,8 @@ describe("a run with more job logs than one reconcile may read", () => {
       "2026-11-25T16:10:09.0000000Z  RUN  v4.1.12 /home/runner/work/open-artifacts/open-artifacts/apps/server",
       `2026-11-25T16:27:12.0000000Z  FAIL  test/big.test.ts > case ${n}`,
     ].join("\n");
-  const setup = () => {
-    const g = fakeGh({ log: ONE_FAIL, runs: [rerun(900)] });
+  const setup = (readLog = logOf, seedLog = ONE_FAIL) => {
+    const g = fakeGh({ log: seedLog, runs: [rerun(900)] });
     let logs = 0;
     const exec: Exec = (cmd, args) => {
       if (args.some((a) => /\/runs\/900\/attempts\/1\/jobs/.test(a)))
@@ -2092,7 +2092,7 @@ describe("a run with more job logs than one reconcile may read", () => {
         .find(Boolean);
       if (m) {
         logs++;
-        return { code: 0, stdout: logOf(Number(m[1]) - 100), stderr: "" };
+        return { code: 0, stdout: readLog(Number(m[1]) - 100), stderr: "" };
       }
       return g.exec(cmd, args);
     };
@@ -2128,6 +2128,36 @@ describe("a run with more job logs than one reconcile may read", () => {
     g.clock.now = NOW + 2 * HOUR;
     reconcile({ exec, repo: REPO, nowMs: NOW + 2 * HOUR });
     expect(logs()).toBe(0);
+  });
+  it("files one summary when three tests qualify in each part", () => {
+    const seed = Array.from({ length: 6 }, (_, i) => logOf(i)).join("\n");
+    const { g, exec } = setup(
+      (i) => logOf(i < RECONCILE_LOGS ? i % 3 : 3 + (i % 3)),
+      seed,
+    );
+    track({ exec: g.exec, run: { ...RUN, runId: 899 }, nowMs: NOW });
+    const filings = () => g.created.filter((issue) => issue.label === "flaky");
+    reconcile({ exec, repo: REPO, nowMs: NOW });
+    expect(filings()).toHaveLength(0);
+    reconcile({ exec, repo: REPO, nowMs: NOW + HOUR });
+    expect(filings()).toHaveLength(1);
+    const body = filings()[0]?.body;
+    for (let i = 0; i < 6; i++) expect(body).toContain(`case ${i}`);
+    expect(body).toContain("/899/");
+    expect(body).toContain("/900/");
+  });
+
+  it("marks a duplicate-only final part and skips its logs on the next event", () => {
+    const { g, exec, logs, reset } = setup(() => logOf(0));
+    for (const expected of [RECONCILE_LOGS, JOBS - RECONCILE_LOGS, 0]) {
+      reset();
+      reconcile({ exec, repo: REPO, nowMs: NOW });
+      expect(logs()).toBe(expected);
+    }
+    expect(g.comments.flatMap((c) => parseStore(c.body))).toHaveLength(1);
+    expect(g.comments.flatMap((c) => parseMarks(c.body).passed)).toEqual([
+      "900/2",
+    ]);
   });
 });
 

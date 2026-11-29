@@ -150,6 +150,8 @@ export type Suite = "vitest" | "playwright";
 export type Failure = { suite: Suite; id: string; title: string; file: string };
 export type Sighting = { at: string; run: number; attempt: number };
 
+type Found = { f: Failure; sighting: Sighting };
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escapes in job logs
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/;
@@ -288,6 +290,7 @@ export type Marks = {
   summary?: number;
   prev?: number;
   seen: Sighting[];
+  filingParts?: string[];
   sightings: Recorded[];
   passed: Passed[];
   /** A pending list's time (the reconcile that wrote it), and its runs. */
@@ -343,6 +346,10 @@ export function parseMarks(text: string): Marks {
   if (progress) out.progress = progress;
   for (const raw of inner) {
     const l = raw.trim();
+    if (l.startsWith("filing ")) {
+      out.filingParts ??= [];
+      out.filingParts.push(l.slice(7));
+    }
     let m = KEY_RE.exec(l);
     if (m) out.key = m[1];
     m = SUMMARY_RE.exec(l);
@@ -441,7 +448,7 @@ export const pendingComment = (
 
 /**
  * A run read in parts: the jobs whose logs were read, and whose sightings are
- * recorded (and filed) already.
+ * recorded already.
  */
 export type Progress = { jobs: number[] };
 
@@ -753,6 +760,7 @@ export function collect(
   /** The tests found in the jobs read this time. */
   found: { f: Failure; sighting: Sighting }[];
   notes: string[];
+  earliest?: number;
   /** Set when it stopped part way: every job read so far. */
   partial?: Progress;
   /** Why it stopped part way, when a read failed (else canRead stopped it). */
@@ -760,6 +768,7 @@ export function collect(
 } {
   const base = `repos/${run.repo}/actions/runs/${run.runId}`;
   const found = new Map<string, { f: Failure; sighting: Sighting }>();
+  let earliest: number | undefined;
   const read = new Set(resume?.jobs ?? []);
   const notes: string[] = [];
   const partial = (): Progress => ({ jobs: [...read] });
@@ -777,7 +786,7 @@ export function collect(
       error: e as Error,
     };
   }
-  return { found: [...found.values()], notes };
+  return { found: [...found.values()], notes, earliest };
 
   /** Reads one earlier attempt; true when canRead stopped it. */
   function readAttempt(a: number): boolean {
@@ -793,6 +802,8 @@ export function collect(
       FAILED.has(j.conclusion ?? ""),
     );
     for (const j of jobs) {
+      if (j.completed_at)
+        earliest = Math.min(earliest ?? Infinity, Date.parse(j.completed_at));
       if (read.has(j.id)) continue;
       if (!canRead()) return true;
       const log = jobLog(exec, run.repo, j.id);
@@ -968,6 +979,7 @@ function readStore(
   nowMs: number,
   fromMs = nowMs - WINDOW_DAYS * DAY_MS,
 ): {
+  filingParts: string[];
   sightings: Recorded[];
   passed: Set<Passed>;
   pending: Passed[];
@@ -978,6 +990,7 @@ function readStore(
   progress: Map<Passed, Progress>;
 } {
   const since = new Date(fromMs).toISOString();
+  const filingParts: string[] = [];
   const sightings: Recorded[] = [];
   const passed = new Set<Passed>();
   const unreadable = new Set<Passed>();
@@ -998,6 +1011,7 @@ function readStore(
     for (const l of lines.split("\n")) {
       if (!l.trim()) continue;
       const m = parseMarks(JSON.parse(l) as string);
+      if (m.filingParts) filingParts.push(...m.filingParts);
       sightings.push(...m.sightings);
       for (const p of m.passed) passed.add(p);
       for (const u of m.unreadable) unreadable.add(u);
@@ -1012,6 +1026,7 @@ function readStore(
     }
   }
   return {
+    filingParts,
     sightings,
     passed,
     pending,
@@ -1163,6 +1178,70 @@ export function summaryIssue(
   };
 }
 
+function firstSightings(found: Found[]): Found[] {
+  const first = new Map<string, Found>();
+  for (const row of found) {
+    const prior = first.get(row.f.id);
+    if (!prior || row.sighting.attempt < prior.sighting.attempt)
+      first.set(row.f.id, row);
+  }
+  return [...first.values()];
+}
+
+// Save the test identities separately from the compact job cursor. Base64 keeps
+// arbitrary log text inert. Numbered pieces bound even a single very long title.
+function filingParts(run: RunInfo, rows: Found[]): string[] {
+  const data = Buffer.from(JSON.stringify(rows)).toString("base64");
+  const batch = createHash("sha256").update(data).digest("hex");
+  const pieces = data.match(/.{1,48000}/g) ?? [];
+  return pieces.map((piece, index) => {
+    const field = `${run.runId}/${run.attempt} ${batch} ${index}/${pieces.length} ${piece}`;
+    return `Tests from a partial read, saved for filing when the run finishes.\n\n${markerBlock([`filing ${field}`])}`;
+  });
+}
+
+function earlierTests(run: RunInfo, parts: string[]): Found[] {
+  const batches = new Map<
+    string,
+    { count: number; pieces: Map<number, string> }
+  >();
+  for (const part of parts) {
+    const [key, batch, position, piece] = part.split(" ");
+    if (key !== `${run.runId}/${run.attempt}` || !batch || !position || !piece)
+      continue;
+    const [index, count] = position.split("/").map(Number);
+    if (
+      index === undefined ||
+      count === undefined ||
+      index < 0 ||
+      index >= count
+    )
+      continue;
+    const group = batches.get(batch) ?? {
+      count,
+      pieces: new Map<number, string>(),
+    };
+    group.pieces.set(index, piece);
+    batches.set(batch, group);
+  }
+  const rows: Found[] = [];
+  for (const [batch, group] of batches) {
+    // An interruption before the last piece leaves the job cursor unchanged.
+    if (group.pieces.size !== group.count) continue;
+    const data = [...group.pieces]
+      .sort(([a], [b]) => a - b)
+      .map(([, piece]) => piece)
+      .join("");
+    if (createHash("sha256").update(data).digest("hex") !== batch)
+      throw new Error("Invalid partial filing data");
+    for (const row of JSON.parse(
+      Buffer.from(data, "base64").toString(),
+    ) as Found[])
+      rows.push(row);
+  }
+  return rows;
+}
+
 export function track(o: {
   exec: Exec;
   run: RunInfo;
@@ -1175,21 +1254,28 @@ export function track(o: {
   done: Done[];
   notes: string[];
   /**
-   * Stopped by canRead part way: what it read is recorded (and filed), and
+   * Stopped by canRead part way: what it read is recorded, and
    * the run is not marked yet; save this and resume later.
    */
   partial?: Progress;
 } {
   const { exec, run } = o;
   const got = collect(exec, run, o.resume, o.canRead);
-  // A run read in parts records (and files) each part's sightings as it is
+  // A run read in parts records each part's sightings as it is
   // read, deduped by run and test like any sighting; it is marked only once
   // every job is read.
   const whole = !got.partial;
   // A part that found nothing writes nothing (no read, no call spent).
   const r =
     whole || got.found.length
-      ? trackFound(o, got.found, got.notes, whole, !!o.resume?.jobs.length)
+      ? trackFound(
+          o,
+          got.found,
+          got.notes,
+          whole,
+          !!o.resume?.jobs.length,
+          got.earliest,
+        )
       : { done: [], notes: got.notes };
   if (got.error && got.partial)
     throw new PartialError(got.error.message, got.partial);
@@ -1203,6 +1289,7 @@ function trackFound(
   notes: string[],
   whole: boolean,
   resumed: boolean,
+  earliest?: number,
 ): { done: Done[]; notes: string[] } {
   const { exec, run, nowMs } = o;
 
@@ -1210,10 +1297,16 @@ function trackFound(
   // not before now: a run tracked days late still sees the sightings it
   // pairs with (decide() judges by the failures' own times).
   const fromMs =
-    Math.min(nowMs, ...found.map(({ sighting }) => Date.parse(sighting.at))) -
+    Math.min(
+      nowMs,
+      earliest ?? nowMs,
+      ...found.map(({ sighting }) => Date.parse(sighting.at)),
+    ) -
     WINDOW_DAYS * DAY_MS;
   const { store, read } = openStore(exec, run.repo, nowMs, fromMs, notes);
   const kept = readStore(exec, run.repo, read, nowMs, fromMs);
+  if (whole && resumed)
+    found = firstSightings([...earlierTests(run, kept.filingParts), ...found]);
   const stored = kept.sightings;
   const marked = kept.passed.has(`${run.runId}/${run.attempt}`);
   // No failed test, only failures outside the tests: nothing to record, but
@@ -1233,6 +1326,13 @@ function trackFound(
     ({ f, sighting }) =>
       !stored.some((r) => r.key === keyOf(f.id) && r.run === sighting.run),
   );
+  if (!whole) {
+    for (const body of storeComments(run, fresh, false))
+      comment(exec, run.repo, store, body);
+    for (const body of filingParts(run, found))
+      comment(exec, run.repo, store, body);
+    return { done: [], notes };
+  }
   const recorded: Recorded[] = [
     ...stored,
     ...fresh.map(({ f, sighting }) => ({ key: keyOf(f.id), ...sighting })),
@@ -1268,10 +1368,10 @@ function trackFound(
   // the last store part. With filings it is written last (finish), so a
   // failed create or bump leaves the run unmarked and the next reconcile
   // tracks it again, where decide() sees the stored sightings.
-  for (const body of storeComments(run, fresh, !filed.length && whole))
+  for (const body of storeComments(run, fresh, !filed.length))
     comment(exec, run.repo, store, body);
   const finish = () => {
-    if (!marked && filed.length && whole)
+    if (!marked && (filed.length || !fresh.length))
       comment(exec, run.repo, store, runDoneComment(run));
     return { done, notes };
   };
@@ -1461,7 +1561,11 @@ function passedRuns(
       progress: new Map(),
     };
   const from = reconcileFrom(nowMs);
-  const { sightings: _s, ...rest } = readStore(
+  const {
+    sightings: _s,
+    filingParts: _f,
+    ...rest
+  } = readStore(
     exec,
     repo,
     storeChain(exec, repo, open, nowMs, from),
