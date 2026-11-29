@@ -1983,7 +1983,9 @@ export function MentionMenu({
       className={
         pos
           ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-          : "rounded-md border border-border bg-background"
+          : anchorRef
+            ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+            : "rounded-md border border-border bg-background"
       }
       style={
         pos

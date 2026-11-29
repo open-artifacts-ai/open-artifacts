@@ -156,11 +156,17 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
     await replyBox.waitFor({ state: "visible" });
     await replyBox.click();
     await expect(sheet).toHaveAttribute("data-sheet-height", "full");
-    // Wait for the sheet's height transition to finish, then scroll to the bottom
-    // so the composer (and its action row) sits deterministically inside the viewport.
-    await sheet.evaluate((s) =>
-      Promise.all(s.getAnimations().map((a) => a.finished.catch(() => {}))),
-    );
+    // Wait for the sheet's height transition (50dvh -> 90dvh) to finish before
+    // scrolling to the bottom so the composer sits deterministically inside the viewport.
+    await expect
+      .poll(() =>
+        sheet.evaluate(
+          (s) =>
+            s.getBoundingClientRect().height >= window.innerHeight * 0.85 &&
+            s.getAnimations().length === 0,
+        ),
+      )
+      .toBe(true);
     await sheet.evaluate((s) => {
       for (const el of s.querySelectorAll<HTMLElement>("*")) {
         const o = getComputedStyle(el).overflowY;
