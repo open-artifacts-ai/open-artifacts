@@ -559,16 +559,22 @@ function hasIndependentClear(
   return cleared;
 }
 
-const MUTATING_ARRAY_METHODS = new Set([
-  "push",
-  "pop",
-  "shift",
-  "unshift",
-  "splice",
-  "sort",
-  "reverse",
-  "fill",
-  "copyWithin",
+const READ_ONLY_METHODS = new Set([
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "slice",
+  "join",
+  "map",
+  "filter",
+  "some",
+  "every",
+  "find",
+  "findIndex",
+  "at",
+  "concat",
+  "toString",
+  "hasOwnProperty",
 ]);
 
 /** True if a call expression is a known read-only assertion/inspection (`expect(...)`, `assert.*(...)`, `console.*(...)`, `JSON.stringify(...)`, `Array.isArray(...)`). */
@@ -627,16 +633,16 @@ function isUnmutatedConstBinding(
         mutated = true;
         return false;
       }
-      // Calling a method on `opts` or `opts.apis` (e.g., `opts.apis.pop()`).
+      // Calling a method on `opts` or `opts.apis`: only statically known read-only dot methods are safe.
       if (ts.isCallExpression(p) && p.expression === cur) {
         if (
           ts.isPropertyAccessExpression(cur) &&
-          MUTATING_ARRAY_METHODS.has(cur.name.text)
+          READ_ONLY_METHODS.has(cur.name.text)
         ) {
-          mutated = true;
-          return false;
+          return undefined;
         }
-        return undefined;
+        mutated = true;
+        return false;
       }
       // Spread `{ ...opts }`: safe only if the enclosing object literal is not assigned to a mutated binding.
       if (ts.isSpreadAssignment(p) && p.expression === cur) {
