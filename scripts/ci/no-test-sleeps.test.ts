@@ -597,4 +597,85 @@ describe("no-test-sleeps", () => {
       ["standalone-esm.test.mjs", "timers/promises"],
     ]);
   });
+
+  it("flags Promise.withResolvers timer sleeps while allowing real deadlines and active fake clocks", () => {
+    const destructuredInterval = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const id = setInterval(() => {",
+      "  clearInterval(id);",
+      "  resolve();",
+      "}, 10);",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(destructuredInterval).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const deferredObjectTimeout = [
+      "const d = Promise.withResolvers<void>();",
+      "setTimeout(d.resolve, 10);",
+      "await d.promise;",
+    ].join("\n");
+    expect(scanText(deferredObjectTimeout).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const finallyClearWithoutOtherSettle = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const id = setInterval(() => {",
+      "  clearInterval(id);",
+      "  resolve();",
+      "}, 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearInterval(id);",
+      "}",
+    ].join("\n");
+    expect(scanText(finallyClearWithoutOtherSettle).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const forwardedHelperInterval = [
+      "function later(done: () => void) {",
+      "  const id = setInterval(() => { clearInterval(id); done(); }, 10);",
+      "}",
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "later(resolve);",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(forwardedHelperInterval).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const fakeTimeoutOnlyDoesNotAllowInterval = [
+      'mock.timers.enable({ apis: ["setTimeout"] });',
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const id = setInterval(() => { clearInterval(id); resolve(); }, 10);",
+      "await promise;",
+    ].join("\n");
+    expect(
+      scanText(fakeTimeoutOnlyDoesNotAllowInterval).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const fakeIntervalAllowed = [
+      'mock.timers.enable({ apis: ["setInterval"] });',
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const id = setInterval(() => { clearInterval(id); resolve(); }, 10);",
+      "mock.timers.tick(10);",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(fakeIntervalAllowed)).toEqual([]);
+
+    const realDeadlineAllowed = [
+      "const { promise, resolve, reject } = Promise.withResolvers<string>();",
+      'const timer = setTimeout(() => reject(new Error("timeout")), 5000);',
+      'emitter.once("done", (v: string) => {',
+      "  clearTimeout(timer);",
+      "  resolve(v);",
+      "});",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(realDeadlineAllowed)).toEqual([]);
+  });
 });

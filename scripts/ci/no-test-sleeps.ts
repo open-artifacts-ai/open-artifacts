@@ -1327,6 +1327,424 @@ function isBareTimeoutPromise(
   return bad;
 }
 
+/** True if `expr` refers to the built-in `Promise` constructor (`Promise` or `globalThis.Promise`). */
+function isPromiseCtor(expr: ts.Expression): boolean {
+  const e = unwrapExpr(expr);
+  if (ts.isIdentifier(e)) return e.text === "Promise" && !resolveBinding(e);
+  if (
+    (ts.isPropertyAccessExpression(e) && e.name.text === "Promise") ||
+    (ts.isElementAccessExpression(e) &&
+      ts.isStringLiteral(e.argumentExpression) &&
+      e.argumentExpression.text === "Promise")
+  ) {
+    return (
+      ts.isIdentifier(e.expression) &&
+      GLOBAL_RECEIVERS.has(e.expression.text) &&
+      !resolveBinding(e.expression)
+    );
+  }
+  return false;
+}
+
+/** True if `call` invokes `Promise.withResolvers()` (including `globalThis.Promise.withResolvers` or `.call`/`.apply`). */
+function isPromiseWithResolversCall(call: ts.CallExpression): boolean {
+  const e = unwrapExpr(call.expression);
+  const isWithResolversProp = (node: ts.Expression): boolean => {
+    const u = unwrapExpr(node);
+    if (
+      (ts.isPropertyAccessExpression(u) && u.name.text === "withResolvers") ||
+      (ts.isElementAccessExpression(u) &&
+        ts.isStringLiteral(u.argumentExpression) &&
+        u.argumentExpression.text === "withResolvers")
+    ) {
+      return isPromiseCtor(u.expression);
+    }
+    return false;
+  };
+  if (isWithResolversProp(e)) return true;
+  if (
+    ts.isPropertyAccessExpression(e) &&
+    (e.name.text === "call" || e.name.text === "apply")
+  ) {
+    return isWithResolversProp(e.expression);
+  }
+  return false;
+}
+
+/** True if `node` accesses `.resolve` or `.reject` on a binding in `deferred`. */
+function isDeferredSettleAccess(
+  node: ts.Node,
+  deferred: Set<ts.Node>,
+): boolean {
+  if (deferred.size === 0) return false;
+  if (
+    ts.isPropertyAccessExpression(node) &&
+    (node.name.text === "resolve" || node.name.text === "reject") &&
+    ts.isIdentifier(node.expression)
+  ) {
+    const b = resolveBinding(node.expression);
+    return !!(b && deferred.has(b));
+  }
+  if (
+    ts.isElementAccessExpression(node) &&
+    ts.isStringLiteral(node.argumentExpression) &&
+    (node.argumentExpression.text === "resolve" ||
+      node.argumentExpression.text === "reject") &&
+    ts.isIdentifier(node.expression)
+  ) {
+    const b = resolveBinding(node.expression);
+    return !!(b && deferred.has(b));
+  }
+  return false;
+}
+
+/** True if `expr` references a settle function binding or `.resolve`/`.reject` on a deferred binding. */
+function referencesSettleOrDeferred(
+  expr: ts.Node,
+  settle: Set<ts.Node>,
+  deferred: Set<ts.Node>,
+): boolean {
+  let hit = false;
+  visit(expr, (n) => {
+    if (hit) return false;
+    if (isDeferredSettleAccess(n, deferred)) {
+      hit = true;
+      return false;
+    }
+    if (ts.isIdentifier(n)) {
+      const b = resolveBinding(n);
+      if (b && settle.has(b)) {
+        hit = true;
+        return false;
+      }
+      if (b && deferred.has(b)) {
+        const p = n.parent;
+        const isPromiseOnlyProp =
+          p &&
+          ((ts.isPropertyAccessExpression(p) &&
+            p.expression === n &&
+            p.name.text === "promise") ||
+            (ts.isElementAccessExpression(p) &&
+              p.expression === n &&
+              ts.isStringLiteral(p.argumentExpression) &&
+              p.argumentExpression.text === "promise"));
+        if (!isPromiseOnlyProp) {
+          hit = true;
+          return false;
+        }
+      }
+    }
+    return undefined;
+  });
+  return hit;
+}
+
+/** Collects `const r = d.resolve` / `const { resolve } = d` / `const d2 = d` aliases inside `body`. */
+function collectDeferredAliases(
+  body: ts.Node,
+  settle: Set<ts.Node>,
+  deferred: Set<ts.Node>,
+): Set<ts.Node> {
+  const aliasDecls = new Set<ts.Node>();
+  if (deferred.size === 0) return aliasDecls;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    visit(body, (n) => {
+      if (!ts.isVariableDeclaration(n) || !n.initializer) return undefined;
+      const init = unwrapExpr(n.initializer);
+      if (isDeferredSettleAccess(init, deferred) && ts.isIdentifier(n.name)) {
+        if (!settle.has(n.name)) {
+          settle.add(n.name);
+          aliasDecls.add(n);
+          changed = true;
+        }
+      } else if (ts.isIdentifier(init)) {
+        const b = resolveBinding(init);
+        if (b && deferred.has(b)) {
+          if (ts.isIdentifier(n.name) && !deferred.has(n.name)) {
+            deferred.add(n.name);
+            aliasDecls.add(n);
+            changed = true;
+          } else if (ts.isObjectBindingPattern(n.name)) {
+            for (const el of n.name.elements) {
+              if (!ts.isIdentifier(el.name)) continue;
+              const prop = el.propertyName
+                ? ts.isIdentifier(el.propertyName) ||
+                  ts.isStringLiteral(el.propertyName)
+                  ? el.propertyName.text
+                  : undefined
+                : el.name.text;
+              if (
+                (prop === "resolve" || prop === "reject") &&
+                !settle.has(el.name)
+              ) {
+                settle.add(el.name);
+                aliasDecls.add(n);
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+      return undefined;
+    });
+  }
+  return aliasDecls;
+}
+
+/** True if `scope` references `resolve`/`reject` outside `timerCall` and declaration/alias statements. */
+function hasNonTimerSettle(
+  scope: ts.Node,
+  timerCall: ts.CallExpression,
+  skipNodes: Set<ts.Node>,
+  settle: Set<ts.Node>,
+  deferred: Set<ts.Node>,
+): boolean {
+  let hit = false;
+  visit(scope, (n) => {
+    if (hit || n === timerCall || skipNodes.has(n)) return false;
+    if (isDeferredSettleAccess(n, deferred)) {
+      hit = true;
+      return false;
+    }
+    if (ts.isIdentifier(n)) {
+      const b = resolveBinding(n);
+      if (b && settle.has(b) && n !== b) {
+        hit = true;
+        return false;
+      }
+    }
+    return undefined;
+  });
+  return hit;
+}
+
+/** True when `Promise.withResolvers()` is settled by `setTimeout` or `setInterval` without a real signal cancel or active fake clock. */
+function isBareWithResolversPromise(
+  call: ts.CallExpression,
+  bindings: TimerBindings,
+): boolean {
+  const initialSettle = new Set<ts.Node>();
+  const initialDeferred = new Set<ts.Node>();
+  const skipNodes = new Set<ts.Node>([call]);
+
+  let cur: ts.Node = call;
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  ) {
+    cur = cur.parent;
+  }
+  const p = cur.parent;
+  if (p && ts.isVariableDeclaration(p) && p.initializer === cur) {
+    skipNodes.add(p);
+    if (ts.isIdentifier(p.name)) {
+      initialDeferred.add(p.name);
+    } else if (ts.isObjectBindingPattern(p.name)) {
+      for (const el of p.name.elements) {
+        if (!ts.isIdentifier(el.name)) continue;
+        const prop = el.propertyName
+          ? ts.isIdentifier(el.propertyName) ||
+            ts.isStringLiteral(el.propertyName)
+            ? el.propertyName.text
+            : undefined
+          : el.name.text;
+        if (prop === "resolve" || prop === "reject") initialSettle.add(el.name);
+      }
+    }
+  } else if (
+    p &&
+    ts.isBinaryExpression(p) &&
+    p.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    p.right === cur
+  ) {
+    skipNodes.add(p);
+    if (ts.isIdentifier(p.left)) {
+      const b = resolveBinding(p.left);
+      if (b) initialDeferred.add(b);
+    } else if (ts.isObjectLiteralExpression(p.left)) {
+      for (const prop of p.left.properties) {
+        if (
+          ts.isShorthandPropertyAssignment(prop) &&
+          (prop.name.text === "resolve" || prop.name.text === "reject")
+        ) {
+          const b = resolveBinding(prop.name);
+          if (b) initialSettle.add(b);
+        } else if (
+          ts.isPropertyAssignment(prop) &&
+          (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+          (prop.name.text === "resolve" || prop.name.text === "reject") &&
+          ts.isIdentifier(prop.initializer)
+        ) {
+          const b = resolveBinding(prop.initializer);
+          if (b) initialSettle.add(b);
+        }
+      }
+    }
+  }
+
+  if (initialSettle.size === 0 && initialDeferred.size === 0) return false;
+
+  let scope: ts.Node | undefined = call.parent;
+  while (
+    scope &&
+    !ts.isBlock(scope) &&
+    !ts.isCaseClause(scope) &&
+    !ts.isDefaultClause(scope) &&
+    !ts.isModuleBlock(scope) &&
+    !ts.isSourceFile(scope)
+  ) {
+    scope = scope.parent;
+  }
+  if (!scope) return false;
+
+  const entryTimeoutClock = hasFakeSetTimeoutActive(
+    scope,
+    false,
+    undefined,
+    "setTimeout",
+  );
+  const entryIntervalClock = hasFakeSetTimeoutActive(
+    scope,
+    false,
+    undefined,
+    "setInterval",
+  );
+
+  const queue: Array<{
+    body: ts.Node;
+    settle: Set<ts.Node>;
+    deferred: Set<ts.Node>;
+    timeoutClock: boolean;
+    intervalClock: boolean;
+    isRootScope: boolean;
+  }> = [
+    {
+      body: scope,
+      settle: initialSettle,
+      deferred: initialDeferred,
+      timeoutClock: entryTimeoutClock,
+      intervalClock: entryIntervalClock,
+      isRootScope: true,
+    },
+  ];
+  const seen = new Map<ts.Node, Set<string>>();
+  const markSeen = (b: ts.Node, tc: boolean, ic: boolean): boolean => {
+    const key = `${tc ? 1 : 0}${ic ? 1 : 0}`;
+    let set = seen.get(b);
+    if (!set) {
+      set = new Set();
+      seen.set(b, set);
+    }
+    if (set.has(key)) return false;
+    set.add(key);
+    return true;
+  };
+  markSeen(scope, entryTimeoutClock, entryIntervalClock);
+
+  let bad = false;
+  while (queue.length > 0 && !bad) {
+    const item = queue.shift() as {
+      body: ts.Node;
+      settle: Set<ts.Node>;
+      deferred: Set<ts.Node>;
+      timeoutClock: boolean;
+      intervalClock: boolean;
+      isRootScope: boolean;
+    };
+    const { body, settle, deferred, timeoutClock, intervalClock, isRootScope } =
+      item;
+    const aliasDecls = collectDeferredAliases(body, settle, deferred);
+    const localSkips = new Set<ts.Node>([...skipNodes, ...aliasDecls]);
+
+    visit(body, (n) => {
+      if (bad) return false;
+      if (ts.isCallExpression(n)) {
+        const timerApi: ScheduleTimerApi | undefined = isTimerCallee(
+          n.expression,
+          "setTimeout",
+          bindings,
+        )
+          ? "setTimeout"
+          : isTimerCallee(n.expression, "setInterval", bindings)
+            ? "setInterval"
+            : undefined;
+        if (timerApi) {
+          if (!referencesSettleOrDeferred(n, settle, deferred))
+            return undefined;
+          const clock =
+            timerApi === "setTimeout" ? timeoutClock : intervalClock;
+          if (isMockedTimerCall(n, body, clock, timerApi)) return undefined;
+          const timerBinding = timerAssignedBinding(n);
+          const independentClear =
+            !!timerBinding &&
+            hasIndependentClear(body, n, timerBinding, bindings);
+          const nonTimerSettle =
+            !isRootScope ||
+            hasNonTimerSettle(body, n, localSkips, settle, deferred);
+          if (!independentClear || !nonTimerSettle) {
+            bad = true;
+            return false;
+          }
+        } else if (
+          ts.isIdentifier(n.expression) &&
+          !isTimerCallee(n.expression, "clearTimeout", bindings) &&
+          !isTimerCallee(n.expression, "clearInterval", bindings)
+        ) {
+          const target = resolveFunction(n.expression);
+          if (target?.body) {
+            const nextTc = hasFakeSetTimeoutActive(
+              n,
+              timeoutClock,
+              body,
+              "setTimeout",
+            );
+            const nextIc = hasFakeSetTimeoutActive(
+              n,
+              intervalClock,
+              body,
+              "setInterval",
+            );
+            const nextSettle = new Set<ts.Node>();
+            const nextDeferred = new Set<ts.Node>();
+            for (let i = 0; i < n.arguments.length; i++) {
+              const arg = unwrapExpr(n.arguments[i]);
+              const param = target.parameters[i];
+              if (!param || !ts.isIdentifier(param.name)) continue;
+              if (
+                ts.isIdentifier(arg) &&
+                deferred.has(resolveBinding(arg) as ts.Node)
+              ) {
+                nextDeferred.add(param.name);
+              } else if (referencesSettleOrDeferred(arg, settle, deferred)) {
+                nextSettle.add(param.name);
+              }
+            }
+            if (
+              (nextSettle.size > 0 || nextDeferred.size > 0) &&
+              markSeen(target.body, nextTc, nextIc)
+            ) {
+              queue.push({
+                body: target.body,
+                settle: nextSettle,
+                deferred: nextDeferred,
+                timeoutClock: nextTc,
+                intervalClock: nextIc,
+                isRootScope: false,
+              });
+            }
+          }
+        }
+      }
+      return undefined;
+    });
+  }
+  return bad;
+}
+
 const scriptKindFor = (file: string): ts.ScriptKind => {
   if (file.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (file.endsWith(".jsx")) return ts.ScriptKind.JSX;
@@ -2222,13 +2640,19 @@ export function scanText(text: string, file = ""): Hit[] {
     ) {
       add(n, "waitForTimeout");
     } else if (
-      // `new Promise(...)` calling `setTimeout` without an independent clearTimeout
+      // `new Promise(...)` calling `setTimeout` / `setInterval` without an independent clear
       ts.isNewExpression(n) &&
-      ts.isIdentifier(n.expression) &&
-      n.expression.text === "Promise" &&
+      isPromiseCtor(n.expression) &&
       isBareTimeoutPromise(n, bindings)
     ) {
       add(n, "setTimeout promise");
+    } else if (
+      // `Promise.withResolvers()` settled by `setTimeout` / `setInterval` without an independent clear
+      ts.isCallExpression(n) &&
+      isPromiseWithResolversCall(n) &&
+      isBareWithResolversPromise(n, bindings)
+    ) {
+      add(n, "Promise.withResolvers timer");
     }
     return undefined;
   });
