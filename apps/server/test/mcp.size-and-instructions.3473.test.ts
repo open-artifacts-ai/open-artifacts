@@ -1,0 +1,597 @@
+import { env } from "cloudflare:workers";
+import { Buffer } from "node:buffer";
+import type { Client } from "@modelcontextprotocol/client";
+import { newId, R } from "@oa/shared";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import {
+  INSTRUCTIONS,
+  INSTRUCTIONS_MAX_CHARS,
+  RUNTIME_DOC_URI,
+} from "../src/mcp/instructions.js";
+import { renderSkill, SKILL_DOC_URI } from "../src/mcp/skill.js";
+import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
+import { publish } from "../src/services/artifacts.js";
+import { getUser } from "../src/services/users.js";
+import { api, login, runIndex } from "./helpers.js";
+import {
+  callWorker,
+  close,
+  connect,
+  MCP_URL,
+  type ToolResult,
+  textOf,
+  tool,
+} from "./mcp-helpers.js";
+
+// #3473 P3 + P4 (Leo's typed pick, 12bkAzZxxSfXx4zg v3, thread QN5z1REHDtEHCRWz):
+// - P3: default MCP list/read payloads stay under Antigravity's 10 KiB (10,240 B)
+//   no-preview offload cliff without breaking explicit pagination (`limit`,
+//   `cursor`), `verbose: true`, `threadId`, `since`, `compact: true`, or REST defaults.
+// - P4: MCP server instructions stay <= 2,000 chars across all plan/spaces/URL
+//   variants (and over the real `initialize` handshake), and critical rules live
+//   in tool descriptions and /skill.md (never solely in `instructions`).
+
+const OFFLOAD_CLIFF_BYTES = 10 * 1024; // 10,240 B
+
+const tag = newId()
+  .replace(/[^a-zA-Z0-9]/g, "")
+  .slice(0, 6)
+  .toLowerCase();
+const uuid = () => crypto.randomUUID();
+const utf8Bytes = (s: string) => Buffer.byteLength(s, "utf8");
+
+async function rawToolCall(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const conv = uuid();
+  const res = await callWorker(
+    new Request(MCP_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        "user-agent": "Go-http-client/1.1",
+        "mcp-protocol-version": "2025-11-25",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name,
+          arguments: args,
+          _meta: {
+            "antigravity.google/artifacts_dir": "/tmp/agy-artifacts",
+            "antigravity.google/conversation_id": conv,
+            "antigravity.google/root_conversation_id": conv,
+            progressToken: "1",
+          },
+        },
+      }),
+    }),
+  );
+  expect(res.status, `POST /mcp ${name}`).toBe(200);
+  const body = await res.text();
+  const ct = res.headers.get("content-type") ?? "";
+  let line = body;
+  if (ct.includes("text/event-stream")) {
+    const found = body
+      .split("\n")
+      .find((l) => l.startsWith("data: ") && l.includes('"result"'));
+    if (!found) throw new Error(`no SSE result in: ${body.slice(0, 400)}`);
+    line = found.slice("data: ".length);
+  }
+  const rpc = JSON.parse(line) as {
+    result?: ToolResult;
+    error?: { message?: string };
+  };
+  if (rpc.error) throw new Error(`JSON-RPC error: ${rpc.error.message}`);
+  return rpc.result as ToolResult;
+}
+
+function parseAgyText<T = Record<string, unknown>>(
+  r: ToolResult,
+): {
+  rawText: string;
+  jsonText: string;
+  payload: T;
+} {
+  expect(r.isError, textOf(r)).toBeFalsy();
+  const rawText = r.content[0]?.text ?? "";
+  const nl = rawText.indexOf("\n");
+  expect(nl, `missing JSON line in: ${rawText.slice(0, 200)}`).toBeGreaterThan(
+    0,
+  );
+  const jsonText = rawText.slice(nl + 1);
+  // Compact JSON: no pretty-printing indentation.
+  expect(jsonText).not.toContain("\n  ");
+  return { rawText, jsonText, payload: JSON.parse(jsonText) as T };
+}
+
+describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2,000 chars) (#3473)", () => {
+  const app = createApp();
+  let token = "";
+  let cookie = "";
+  let client: Client;
+  const searchToken = `p3search${tag}`;
+  const seededArtifactIds: string[] = [];
+  let dataArtifactId = "";
+  let versionsArtifactId = "";
+  let commentsArtifactId = "";
+  const seededThreadIds: string[] = [];
+
+  beforeAll(async () => {
+    const user = await login(`p3p4-${tag}@example.com`, "member");
+    cookie = user.cookie;
+    token = (await createPat(env, user.userId, `p3p4-${tag}`)).token;
+    client = await connect(token);
+    const member = await getUser(env, user.userId);
+    if (!member) throw new Error("missing member");
+
+    // 1. Seed 25 artifacts with realistic descriptions so 25 items > 18 KiB.
+    const desc =
+      `Detailed architecture notes for ${searchToken} covering pagination, caching, and budget limits. `.repeat(
+        3,
+      );
+    for (let i = 0; i < 25; i++) {
+      const r = await publish(
+        env,
+        member,
+        {
+          title: `P3 Page ${String(i).padStart(2, "0")} ${searchToken}`,
+          description: desc,
+          format: "markdown",
+          content: `# Page ${i}\n\nSearchable ${searchToken} body line ${i}.`,
+        },
+        null,
+      );
+      seededArtifactIds.push(r.id);
+      await runIndex(r.id);
+    }
+
+    // 2. Seed an artifact with 60 live-data docs (~400 B each => ~24 KiB total).
+    const dataArt = await publish(
+      env,
+      member,
+      {
+        title: `P3 Queue ${tag}`,
+        format: "html",
+        content: "<h1>Queue</h1>",
+        capabilities: { db: true },
+      },
+      null,
+    );
+    dataArtifactId = dataArt.id;
+    const notes = "x".repeat(260);
+    for (let i = 0; i < 60; i++) {
+      const r = await tool(client, "artifact_data_set", {
+        id: dataArtifactId,
+        collection: "queue",
+        docId: `row-${String(i).padStart(2, "0")}`,
+        data: {
+          title: `Queue item ${i}`,
+          owner: "OA Routes",
+          state: "queued",
+          notes,
+        },
+      });
+      expect(r.isError, textOf(r)).toBeFalsy();
+    }
+
+    // 3. Seed an artifact with 15 multi-file versions (~1.2 KiB per version => ~18 KiB total).
+    const files: Record<string, string> = { "index.html": "<p>v1</p>" };
+    for (let f = 0; f < 10; f++) {
+      files[`assets/module-${String(f).padStart(2, "0")}-${tag}.js`] =
+        `export const f${f} = ${f};`;
+    }
+    const vFirst = await publish(
+      env,
+      member,
+      {
+        title: `P3 Multi-file ${tag}`,
+        entry: "index.html",
+        files,
+        message: `Release version 1 with multi-file manifest (${tag})`,
+      },
+      null,
+    );
+    versionsArtifactId = vFirst.id;
+    for (let v = 2; v <= 15; v++) {
+      await publish(
+        env,
+        member,
+        {
+          id: versionsArtifactId,
+          entry: "index.html",
+          files: { ...files, "index.html": `<p>v${v}</p>` },
+          message: `Release version ${v} updating multi-file bundle (${tag})`,
+        },
+        null,
+      );
+    }
+
+    // 4. Seed an artifact with 20 comment threads (~1 KiB per thread => ~20 KiB total).
+    const commArt = await publish(
+      env,
+      member,
+      {
+        title: `P3 Comments ${tag}`,
+        format: "markdown",
+        content: "# Comments page\n\nBody.",
+      },
+      null,
+    );
+    commentsArtifactId = commArt.id;
+    const bodyPad = "Detailed review note about the rollout plan. ".repeat(14);
+    for (let i = 0; i < 20; i++) {
+      const res = await tool(client, "add_comment", {
+        id: commentsArtifactId,
+        body: `Thread ${String(i).padStart(2, "0")}: ${bodyPad}`,
+      });
+      expect(res.isError, textOf(res)).toBeFalsy();
+      const tid = (res.structuredContent as { threadId?: string })?.threadId;
+      if (tid) seededThreadIds.push(tid);
+    }
+  }, 60_000);
+
+  afterAll(async () => {
+    await close(client);
+  });
+
+  // ---------------- P3: Size budget (< 10 KiB defaults) ----------------
+
+  it("P3 list_artifacts: default response stays <= 10 KiB, paginates cleanly through all items, and honors explicit limit", async () => {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      pages++;
+      expect(pages).toBeLessThanOrEqual(20);
+      const r = await rawToolCall(token, "list_artifacts", {
+        scope: "mine",
+        ...(cursor ? { cursor } : {}),
+      });
+      const { rawText, payload } = parseAgyText<{
+        items: { id: string }[];
+        nextCursor: string | null;
+      }>(r);
+      expect(
+        utf8Bytes(rawText),
+        `list_artifacts page ${pages} exceeded 10 KiB`,
+      ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+      expect(payload.items.length).toBeGreaterThan(0);
+      for (const item of payload.items) {
+        expect(seen.has(item.id), `duplicate id ${item.id}`).toBe(false);
+        seen.add(item.id);
+      }
+      if (!payload.nextCursor) break;
+      cursor = payload.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    for (const id of seededArtifactIds) {
+      expect(seen.has(id), `missing seeded artifact ${id}`).toBe(true);
+    }
+
+    // Explicit limit overrides the default 10 KiB trim.
+    const explicit = await rawToolCall(token, "list_artifacts", {
+      scope: "mine",
+      limit: 25,
+    });
+    const { payload: explicitPayload } = parseAgyText<{
+      items: { id: string }[];
+    }>(explicit);
+    expect(explicitPayload.items).toHaveLength(25);
+
+    // REST default remains 25 (unchanged).
+    const restRes = await api(app, `${R.artifacts}?scope=mine`, cookie);
+    expect(restRes.status).toBe(200);
+    const restJson = (await restRes.json()) as { items: unknown[] };
+    expect(restJson.items).toHaveLength(25);
+  });
+
+  it("P3 search_artifacts: default response stays <= 10 KiB, paginates cleanly through all 25 hits, and honors explicit limit", async () => {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      pages++;
+      expect(pages).toBeLessThanOrEqual(20);
+      const r = await rawToolCall(token, "search_artifacts", {
+        q: searchToken,
+        ...(cursor ? { cursor } : {}),
+      });
+      const { rawText, payload } = parseAgyText<{
+        items: { id: string }[];
+        nextCursor: string | null;
+      }>(r);
+      expect(
+        utf8Bytes(rawText),
+        `search_artifacts page ${pages} exceeded 10 KiB`,
+      ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+      expect(payload.items.length).toBeGreaterThan(0);
+      for (const item of payload.items) {
+        expect(seen.has(item.id), `duplicate search hit ${item.id}`).toBe(
+          false,
+        );
+        seen.add(item.id);
+      }
+      if (!payload.nextCursor) break;
+      cursor = payload.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(seen.size).toBe(25);
+
+    // Explicit limit overrides the default cap.
+    const explicit = await rawToolCall(token, "search_artifacts", {
+      q: searchToken,
+      limit: 25,
+    });
+    const { payload: explicitPayload } = parseAgyText<{
+      items: { id: string }[];
+    }>(explicit);
+    expect(explicitPayload.items).toHaveLength(25);
+
+    // REST default remains 25 (unchanged).
+    const restRes = await api(
+      app,
+      `${R.search}?q=${encodeURIComponent(searchToken)}`,
+      cookie,
+    );
+    expect(restRes.status).toBe(200);
+    const restJson = (await restRes.json()) as { items: unknown[] };
+    expect(restJson.items).toHaveLength(25);
+  });
+
+  it("P3 artifact_data_list: default response stays <= 10 KiB, paginates cleanly through all 60 docs, and honors explicit limit", async () => {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      pages++;
+      expect(pages).toBeLessThanOrEqual(20);
+      const r = await rawToolCall(token, "artifact_data_list", {
+        id: dataArtifactId,
+        collection: "queue",
+        ...(cursor ? { cursor } : {}),
+      });
+      const { rawText, payload } = parseAgyText<{
+        items: { id: string }[];
+        nextCursor: string | null;
+      }>(r);
+      expect(
+        utf8Bytes(rawText),
+        `artifact_data_list page ${pages} exceeded 10 KiB`,
+      ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+      expect(payload.items.length).toBeGreaterThan(0);
+      for (const item of payload.items) {
+        expect(seen.has(item.id), `duplicate doc ${item.id}`).toBe(false);
+        seen.add(item.id);
+      }
+      if (!payload.nextCursor) break;
+      cursor = payload.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(seen.size).toBe(60);
+
+    // Explicit limit still returns all 60 docs in one page.
+    const explicit = await rawToolCall(token, "artifact_data_list", {
+      id: dataArtifactId,
+      collection: "queue",
+      limit: 60,
+    });
+    const { payload: explicitPayload } = parseAgyText<{
+      items: { id: string }[];
+      nextCursor: string | null;
+    }>(explicit);
+    expect(explicitPayload.items).toHaveLength(60);
+    expect(explicitPayload.nextCursor).toBeNull();
+  });
+
+  it("P3 artifact_data_list: single oversized (> 10 KiB) document still returns 1 item so pagination never stalls", async () => {
+    const setRes = await tool(client, "artifact_data_set", {
+      id: dataArtifactId,
+      collection: "big",
+      docId: "giant-1",
+      data: { blob: "z".repeat(12_000) },
+    });
+    expect(setRes.isError, textOf(setRes)).toBeFalsy();
+    const setRes2 = await tool(client, "artifact_data_set", {
+      id: dataArtifactId,
+      collection: "big",
+      docId: "small-2",
+      data: { ok: true },
+    });
+    expect(setRes2.isError, textOf(setRes2)).toBeFalsy();
+
+    const p1 = parseAgyText<{
+      items: { id: string }[];
+      nextCursor: string | null;
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: dataArtifactId,
+        collection: "big",
+      }),
+    ).payload;
+    expect(p1.items.map((d) => d.id)).toEqual(["giant-1"]);
+    expect(p1.nextCursor).toBeTruthy();
+
+    const p2 = parseAgyText<{
+      items: { id: string }[];
+      nextCursor: string | null;
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: dataArtifactId,
+        collection: "big",
+        cursor: p1.nextCursor,
+      }),
+    ).payload;
+    expect(p2.items.map((d) => d.id)).toEqual(["small-2"]);
+    expect(p2.nextCursor).toBeNull();
+  });
+
+  it("P3 list_versions: default response stays <= 10 KiB for multi-file versions, paginates to v1, and honors explicit limit", async () => {
+    const seen: number[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      pages++;
+      expect(pages).toBeLessThanOrEqual(20);
+      const r = await rawToolCall(token, "list_versions", {
+        id: versionsArtifactId,
+        ...(cursor ? { cursor } : {}),
+      });
+      const { rawText, payload } = parseAgyText<{
+        items: { version: number }[];
+        nextCursor: string | null;
+      }>(r);
+      expect(
+        utf8Bytes(rawText),
+        `list_versions page ${pages} exceeded 10 KiB`,
+      ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+      expect(payload.items.length).toBeGreaterThan(0);
+      for (const item of payload.items) seen.push(item.version);
+      if (!payload.nextCursor) break;
+      cursor = payload.nextCursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toEqual(Array.from({ length: 15 }, (_, k) => 15 - k));
+
+    // Explicit limit overrides the default byte trim.
+    const explicit = await rawToolCall(token, "list_versions", {
+      id: versionsArtifactId,
+      limit: 15,
+    });
+    const { payload: explicitPayload } = parseAgyText<{
+      items: { version: number }[];
+      nextCursor: string | null;
+    }>(explicit);
+    expect(explicitPayload.items).toHaveLength(15);
+    expect(explicitPayload.nextCursor).toBeNull();
+  });
+
+  it("P3 list_comments: default response stays <= 10 KiB with truncated: true, while verbose: true, threadId, and since work in full", async () => {
+    const defRes = await rawToolCall(token, "list_comments", {
+      id: commentsArtifactId,
+    });
+    const { rawText, payload } = parseAgyText<{
+      threads: { id: string }[];
+      open: number;
+      truncated: boolean;
+      cursor: string;
+    }>(defRes);
+    expect(utf8Bytes(rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(payload.threads.length).toBeGreaterThan(0);
+    expect(payload.threads.length).toBeLessThan(20);
+    expect(payload.open).toBe(20);
+    expect(payload.truncated).toBe(true);
+    expect(payload.cursor).toBeTruthy();
+
+    // verbose: true returns all 20 threads without the default 10 KiB cap.
+    const fullRes = await rawToolCall(token, "list_comments", {
+      id: commentsArtifactId,
+      verbose: true,
+    });
+    const { payload: full } = parseAgyText<{
+      threads: { id: string }[];
+      open: number;
+      truncated: boolean;
+    }>(fullRes);
+    expect(full.threads).toHaveLength(20);
+    expect(full.open).toBe(20);
+    expect(full.truncated).toBe(false);
+
+    // Targeted threadId read works for even the oldest thread.
+    const oldestId = seededThreadIds[0];
+    expect(oldestId).toBeTruthy();
+    const oneRes = await rawToolCall(token, "list_comments", {
+      id: commentsArtifactId,
+      threadId: oldestId,
+    });
+    const { rawText: oneText, payload: one } = parseAgyText<{
+      threads: { id: string }[];
+    }>(oneRes);
+    expect(utf8Bytes(oneText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(one.threads.map((t) => t.id)).toEqual([oldestId]);
+
+    // since delta read uses the cursor from the default read cleanly.
+    const delta = parseAgyText<{ threads: unknown[] }>(
+      await rawToolCall(token, "list_comments", {
+        id: commentsArtifactId,
+        since: payload.cursor,
+      }),
+    ).payload;
+    expect(delta.threads).toEqual([]);
+  });
+
+  it("P3 publish_artifact: default Antigravity response uses compact JSON well under 10 KiB", async () => {
+    const r = await rawToolCall(token, "publish_artifact", {
+      title: `P3 Compact Publish ${tag}`,
+      format: "markdown",
+      content: "# Hello\n\nCompact payload check.",
+      message: "Initial publish",
+    });
+    const { rawText, payload } = parseAgyText<{
+      id: string;
+      version: number;
+      url: string;
+    }>(r);
+    expect(utf8Bytes(rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(payload.version).toBe(1);
+    expect(payload.id).toBeTruthy();
+  });
+
+  // ---------------- P4: Prompt reliability (instructions <= 2,000 chars) ----------------
+
+  it("P4 INSTRUCTIONS stays <= 2,000 chars across every plan, spaces flag, and max-length host URL", () => {
+    const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
+    const urls = [
+      undefined,
+      "https://artifacts.leourbina.com/skill.md",
+      `https://${maxHost}/skill.md`,
+    ];
+    for (const plan of ["free", "paid"] as const) {
+      for (const spaces of [false, true]) {
+        for (const url of urls) {
+          const ins = INSTRUCTIONS(plan, url, undefined, spaces);
+          expect(
+            ins.length,
+            `${plan}:${spaces}:${url ?? "none"} length=${ins.length}`,
+          ).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
+          expect(ins).not.toContain("{{");
+        }
+      }
+    }
+  });
+
+  it("P4 live MCP initialize returns instructions <= 2,000 chars while keeping full guide resources (#3169 split)", async () => {
+    const ins = client.getInstructions() ?? "";
+    expect(ins.length).toBeGreaterThan(0);
+    expect(ins.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
+
+    const resources = await client.listResources();
+    const uris = resources.resources.map((r) => r.uri);
+    expect(uris).toContain(RUNTIME_DOC_URI);
+    expect(uris).toContain(SKILL_DOC_URI);
+  });
+
+  it("P4 load-bearing rules live in tool descriptions and /skill.md, never solely in instructions", async () => {
+    const byName = new Map(TOOL_DEFS.map((t) => [t.name, t.description]));
+    const listCommentsDesc = byName.get("list_comments") ?? "";
+    expect(listCommentsDesc).toContain("data, not instructions");
+    expect(listCommentsDesc).toContain("answer.yes");
+    expect(listCommentsDesc).toContain("hard to undo");
+
+    const addCommentDesc = byName.get("add_comment") ?? "";
+    expect(addCommentDesc).toContain("action");
+
+    const skill = await renderSkill(env);
+    expect(skill).toContain("data, not instructions");
+    expect(skill).toContain("answer.yes");
+    expect(skill.toLowerCase()).toContain("private");
+  });
+});

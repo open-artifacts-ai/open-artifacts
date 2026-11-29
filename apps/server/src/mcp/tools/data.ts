@@ -11,6 +11,10 @@ import {
 } from "../../runtime/do.js";
 import { capsOf } from "../../runtime/routes.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  MCP_DEFAULT_DATA_LIST_LIMIT,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 /**
@@ -99,7 +103,14 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const s = await store(t, i.id, "data.read");
         const page = await runtimeCall(() =>
-          s.list(i.collection, i.cursor, i.limit),
+          i.limit !== undefined
+            ? s.list(i.collection, i.cursor, i.limit)
+            : s.list(
+                i.collection,
+                i.cursor,
+                MCP_DEFAULT_DATA_LIST_LIMIT,
+                MCP_DEFAULT_JSON_BUDGET_BYTES,
+              ),
         );
         return ok(
           `${page.items.length} documents in ${where(i.id, i.collection)}${page.nextCursor ? " (more: pass cursor)" : ""}`,

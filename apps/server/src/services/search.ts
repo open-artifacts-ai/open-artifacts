@@ -20,6 +20,7 @@ import { artifacts, shares, spaces, users } from "../db/schema.js";
 import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { fitItemsToBudget } from "../mcp/size-budget.js";
 import {
   agentViaSql,
   decorate,
@@ -587,6 +588,7 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
+  opts?: { maxBytes?: number },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -606,11 +608,12 @@ export async function search(
   const page = rows.slice(0, limit);
   const next = offset + limit;
   const items: SearchHit[] = [];
+  const itemOffsets: number[] = [];
   const copiedPairs: {
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
-  for (const r of page) {
+  for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
     const out = toSummary(
@@ -634,8 +637,23 @@ export async function search(
     };
     copiedPairs.push({ row: r.a, out: hit });
     items.push(hit);
+    itemOffsets.push(offset + idx + 1);
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
+  if (opts?.maxBytes !== undefined && items.length > 1) {
+    const { items: kept, trimmed } = fitItemsToBudget(
+      items,
+      128,
+      opts.maxBytes,
+    );
+    if (trimmed) {
+      const nextOff = itemOffsets[kept.length - 1] ?? offset + kept.length;
+      return {
+        items: kept,
+        nextCursor: nextOff <= MAX_OFFSET ? encodeOffset(nextOff) : null,
+      };
+    }
+  }
   return {
     // Built in SearchHitSchema's key order (summary fields, then snippet);
     // validated by the tests, not per hit in production.

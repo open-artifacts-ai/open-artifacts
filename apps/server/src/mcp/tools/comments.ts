@@ -23,6 +23,11 @@ import {
 import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 // #682 part 2: the comments service over /mcp. The same service functions
@@ -59,6 +64,22 @@ function threadForTool(thread: CommentThread) {
 
 function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
   return { ...list, threads: list.threads.map(threadForTool) };
+}
+
+/** #3473 P3: trim default thread lists to fit under 10 KiB unless `verbose` is set. */
+function budgetThreads<
+  T extends { threads: ReturnType<typeof threadForTool>[]; truncated: boolean },
+>(list: T, verbose: boolean | undefined): T {
+  if (verbose || list.threads.length <= 1) return list;
+  const wrapperBytes = utf8Bytes(
+    JSON.stringify({ ...list, threads: [], truncated: true }),
+  );
+  const { items: threads, trimmed } = fitItemsToBudget(
+    list.threads,
+    wrapperBytes,
+    MCP_DEFAULT_JSON_BUDGET_BYTES,
+  );
+  return trimmed ? { ...list, threads, truncated: true } : list;
 }
 
 /**
@@ -194,11 +215,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           withCursor: true,
         });
         if ("threads" in found) {
+          const capped = budgetThreads(threadsForTool(found), i.verbose);
           return ok(
-            `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
-              found.truncated ? ", more exist than are shown" : ""
+            `${plural(capped.threads.length, "thread")} on ${i.id} since your time (${capped.open} open)${
+              capped.truncated ? ", more exist than are shown" : ""
             }.`,
-            threadsForTool(found),
+            capped,
           );
         }
         return ok(
@@ -209,11 +231,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       const out = await listComments(env, i.id, i.status ?? "all", viewer, {
         withCursor: true,
       });
+      const capped = budgetThreads(threadsForTool(out), i.verbose);
       return ok(
-        `${plural(out.threads.length, "thread")} on ${i.id} (${out.open} open)${
-          out.truncated ? ", more exist than are shown" : ""
+        `${plural(capped.threads.length, "thread")} on ${i.id} (${capped.open} open)${
+          capped.truncated ? ", more exist than are shown" : ""
         }.`,
-        threadsForTool(out),
+        capped,
       );
     }),
   );

@@ -39,6 +39,13 @@ import {
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  MCP_DEFAULT_LIST_LIMIT,
+  MCP_OFFLOAD_CLIFF_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 /** get_artifact inlines text files up to this size. */
@@ -242,7 +249,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
-        const page = await list(env, caller, input);
+        const explicit = input.limit !== undefined;
+        const page = await list(
+          env,
+          caller,
+          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
+          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
+        );
         return ok(
           `${plural(page.items.length, "artifact")}${more(page.nextCursor)}: ${appOrigin(env)}/`,
           page,
@@ -255,14 +268,27 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        const explicit = input.limit !== undefined;
+        const searchBudget = Math.min(
+          MCP_DEFAULT_JSON_BUDGET_BYTES,
+          Math.max(
+            1024,
+            MCP_OFFLOAD_CLIFF_BYTES -
+              128 -
+              utf8Bytes(
+                `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
+              ),
+          ),
+        );
         const page = await search(
           env,
           caller,
           input.q,
           input.cursor,
-          input.limit,
+          input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
+          explicit ? undefined : { maxBytes: searchBudget },
         );
         return ok(
           `${plural(page.items.length, "match")}${more(page.nextCursor)}: ${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
@@ -276,14 +302,18 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_versions", sp),
     (input) =>
       guard(async () => {
-        const items = await listVersions(
+        const raw = await listVersions(
           env,
           caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
+        const items =
+          input.limit !== undefined
+            ? raw.slice(0, input.limit)
+            : fitItemsToBudget(raw, 64, MCP_DEFAULT_JSON_BUDGET_BYTES).items;
         // The REST cursor: page on with before = the last version. A page may stop
-        // short of 20 on manifest bytes, so only version 1 (or nothing) ends it.
+        // short of 20 on manifest/size bytes, so only version 1 (or nothing) ends it.
         const last = items[items.length - 1];
         const nextCursor =
           last && last.version > 1 ? String(last.version) : null;

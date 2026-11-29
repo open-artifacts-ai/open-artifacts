@@ -146,12 +146,24 @@ describe("list_comments cursor and since (#3168)", () => {
         });
     });
 
-    const full = await tool(owner.client, "list_comments", { id });
+    // #3473 P3: default read stays under 10 KiB with truncated: true; verbose: true returns all 30.
+    const initial = await tool(owner.client, "list_comments", { id });
+    const initialData = sc<CommentList>(initial);
+    expect(initialData.threads.length).toBeGreaterThan(0);
+    expect(initialData.threads.length).toBeLessThan(30);
+    expect(initialData.open).toBe(30);
+    expect(initialData.truncated).toBe(true);
+    expect(typeof initialData.cursor).toBe("string");
+    expect(initialData.cursor?.startsWith("c1.")).toBe(true);
+
+    const full = await tool(owner.client, "list_comments", {
+      id,
+      verbose: true,
+    });
     const fullData = sc<CommentList>(full);
     expect(fullData.threads).toHaveLength(30);
     expect(fullData.open).toBe(30);
-    expect(typeof fullData.cursor).toBe("string");
-    expect(fullData.cursor?.startsWith("c1.")).toBe(true);
+    expect(fullData.cursor).toBe(initialData.cursor);
 
     // Second read with the cursor: nothing changed -> under 200 chars total.
     const second = await tool(owner.client, "list_comments", {

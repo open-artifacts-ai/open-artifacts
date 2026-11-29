@@ -65,6 +65,7 @@ import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { fitItemsToBudget } from "../mcp/size-budget.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -1431,6 +1432,7 @@ export async function list(
   env: Env,
   caller: Caller,
   q: ListQuery,
+  opts?: { maxBytes?: number },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1497,6 +1499,22 @@ export async function list(
           count: m.count,
           oldestSince: new Date(m.oldestSince).toISOString(),
         };
+    }
+  }
+  if (opts?.maxBytes !== undefined && items.length > 1) {
+    const { items: kept, trimmed } = fitItemsToBudget(
+      items,
+      160,
+      opts.maxBytes,
+    );
+    if (trimmed) {
+      const lastKept = copiedPairs[kept.length - 1]?.row;
+      return {
+        items: kept,
+        nextCursor: lastKept
+          ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+          : null,
+      };
     }
   }
   return {

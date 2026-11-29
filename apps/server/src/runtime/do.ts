@@ -34,6 +34,7 @@ import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
+import { fitItemsToBudget } from "../mcp/size-budget.js";
 import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
@@ -982,7 +983,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Docs in (updated_at, id) order, keyset-paginated. */
-  list(collection: string, cursor?: string, limit?: number): Page<DataDoc> {
+  list(
+    collection: string,
+    cursor?: string,
+    limit?: number,
+    maxBytes?: number,
+  ): Page<DataDoc> {
     const c = dataName(collection, "collection");
     const n = limitOf(limit);
     const cur = decodeCursor(cursor, ["u", "i"] as const);
@@ -998,9 +1004,22 @@ export class ArtifactRuntime extends DurableObject<Env> {
       )
       .toArray();
     const items = rows.slice(0, n);
+    const docs = items.map(toDoc);
+    if (maxBytes !== undefined && docs.length > 1) {
+      const { items: kept, trimmed } = fitItemsToBudget(docs, 160, maxBytes);
+      if (trimmed) {
+        const lastKept = items[kept.length - 1];
+        return {
+          items: kept,
+          nextCursor: lastKept
+            ? encodeCursor({ u: lastKept.updated_at, i: lastKept.id })
+            : null,
+        };
+      }
+    }
     const last = items[items.length - 1];
     return {
-      items: items.map(toDoc),
+      items: docs,
       nextCursor:
         rows.length > n && last
           ? encodeCursor({ u: last.updated_at, i: last.id })
