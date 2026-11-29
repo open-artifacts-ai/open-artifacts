@@ -105,7 +105,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
                         parentId: card,
                         label: "Available",
                         appearance: { width: 86, height: 24 },
-                        placement: { mode: "free", x: 285, y: 14 },
+                        placement: { mode: "free", x: 154, y: 124 },
                       },
                     ],
                   },
@@ -236,7 +236,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     await page.getByRole("textbox", { name: "Add a comment" }).fill(reviewNote);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await expect(page.getByText(reviewNote, { exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: /^Comments, 1 open/ }).click();
 
     await selectPage("Directory");
     await locateBoard("Portal desktop");
@@ -248,7 +248,9 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       beforeFree.native.components?.value?.instances ?? {},
     ).find((id) => id !== card && id !== phoneMarker);
     if (!freeMarker) throw new Error("Missing second desktop instance");
-    await cardForm.getByLabel("Position", { exact: true }).selectOption("free");
+    await cardForm
+      .getByRole("combobox", { name: "Position", exact: true })
+      .selectOption("free");
     await cardForm.getByLabel("X (px)", { exact: true }).fill("421");
     await cardForm.getByLabel("Y (px)", { exact: true }).fill("54");
     await cardForm.getByLabel("Width (px)", { exact: true }).fill("296");
@@ -274,7 +276,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       .getByRole("button", { name: "Save properties" })
       .click();
     await mainWorkspace
-      .getByRole("button", { name: "Artboard and container", exact: true })
+      .getByRole("button", { name: "Insert container", exact: true })
       .click();
     await mainWorkspace
       .getByRole("menuitem", { name: "Container", exact: true })
@@ -288,6 +290,34 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     await expect(
       mainWorkspace.getByRole("button", { name: /Link group/ }).first(),
     ).toBeVisible();
+    await mainWorkspace
+      .getByRole("button", { name: "Shapes and controls", exact: true })
+      .click();
+    await mainWorkspace
+      .getByRole("menuitem", { name: "Image", exact: true })
+      .click();
+    await mainProperties
+      .getByLabel("Image description", { exact: true })
+      .fill("Service icon");
+    await mainProperties.getByLabel("Width (px)", { exact: true }).fill("20");
+    await mainProperties.getByLabel("Height (px)", { exact: true }).fill("20");
+    await mainProperties.locator("input[type=file]").setInputFiles({
+      name: "service-icon.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    });
+    await expect(
+      mainProperties.getByText("service-icon.png selected"),
+    ).toBeVisible();
+    await mainProperties
+      .getByRole("button", { name: "Save properties" })
+      .click();
+    await expect(
+      mainWorkspace.getByAltText("Service icon", { exact: true }),
+    ).toHaveAttribute("src", /^blob:/);
     await select(ctaMember, mainWorkspace);
     await mainWorkspace
       .getByLabel("Parent layer")
@@ -373,6 +403,21 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
         await expect(
           review.getByRole("button", { name: "Edit Main" }),
         ).toHaveCount(0);
+        await phoneWorkspace
+          .getByRole("button", { name: "Comments", exact: true })
+          .tap();
+        await expect(
+          review.getByText(reviewNote, { exact: true }),
+        ).toBeVisible();
+        await review
+          .getByRole("button", {
+            name: "Show in page: Mobile account services",
+            exact: true,
+          })
+          .tap();
+        await expect(
+          phoneWorkspace.locator(`[data-design-select="${phoneTitle}"]`),
+        ).toHaveAttribute("aria-pressed", "true");
         const output = process.env.OA_DESIGN_SCREENSHOTS;
         if (output)
           await review.screenshot({

@@ -49,7 +49,7 @@ export function ArtboardContent({
   onClippedSelection?: (element: string | undefined) => void;
   selectedIds?: readonly string[];
   onSelect: (id: string, extend: boolean, keyboard: boolean) => void;
-  onOpenArtboard: (id: string) => void;
+  onOpenArtboard?: (id: string) => void;
   onReplaceImage?: (id: string) => void;
   onLayerPointerDown?: (
     event: React.PointerEvent<HTMLButtonElement>,
@@ -253,7 +253,7 @@ export function ArtboardContent({
                   Replace image
                 </Button>
               )}
-              {selected && item.targetBoardId && (
+              {selected && item.targetBoardId && onOpenArtboard && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -367,7 +367,7 @@ export function ArtboardContent({
                 Replace image
               </Button>
             )}
-            {selected && target && (
+            {selected && target && onOpenArtboard && (
               <Button
                 size="sm"
                 variant="outline"

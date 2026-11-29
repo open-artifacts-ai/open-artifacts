@@ -207,6 +207,11 @@ export function DesignCanvas({
   const [componentDirty, setComponentDirty] = useState(false);
   const [componentName, setComponentName] = useState<string>();
   const [editingDefinition, setEditingDefinition] = useState<string>();
+  const mainOrigin = useRef<{
+    page?: string;
+    artboard?: string;
+    ancestry: string[];
+  }>(undefined);
   const [creatingLayer, setCreatingLayer] = useState(false);
   const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
@@ -826,7 +831,6 @@ export function DesignCanvas({
       if (nextId && intent.target.operation === "component-insert")
         changeSelection({
           page: intent.target.page,
-          artboard: intent.target.artboard,
           element: nextId,
           focus: true,
         });
@@ -2348,6 +2352,17 @@ export function DesignCanvas({
   );
   const openMain = (id: string) => {
     if (propertiesDirty || saving) return;
+    const ancestry: string[] = [];
+    let ancestor = element;
+    while (ancestor) {
+      ancestry.push(ancestor.id);
+      ancestor = selectedLayers?.find(({ id }) => id === ancestor?.parentId);
+    }
+    mainOrigin.current = {
+      page: page?.id,
+      artboard: selectedArtboard,
+      ancestry,
+    };
     setCamera(viewport);
     setEditingDefinition(id);
   };
@@ -2366,22 +2381,32 @@ export function DesignCanvas({
         onClose={(savedVersion, survivingNodes) => {
           setEditingDefinition(undefined);
           if (savedVersion !== undefined) setComponentUntil(savedVersion);
-          let next = selectedEffective;
-          while (
-            next?.lineage &&
-            survivingNodes &&
-            next.lineage.definitionId === editingDefinition &&
-            !survivingNodes.has(next.lineage.definitionNodeId)
-          ) {
-            next = next.layer.parentId
-              ? projection?.layer(next.layer.parentId)
-              : undefined;
-          }
-          const artboard =
-            next?.boardId ?? selectedArtboard ?? artboards[0]?.id;
+          const origin = mainOrigin.current;
+          mainOrigin.current = undefined;
+          const next = origin?.ancestry
+            .map((id) => projection?.layer(id))
+            .find(
+              (node) =>
+                node &&
+                (!node.lineage ||
+                  !survivingNodes ||
+                  node.lineage.definitionId !== editingDefinition ||
+                  survivingNodes.has(node.lineage.definitionNodeId)),
+            );
+          const artboard = next?.boardId ?? origin?.artboard;
+          const restoredPage =
+            pages.find(({ boards }) =>
+              boards.some(({ id }) => id === artboard),
+            ) ??
+            pages.find(({ id }) => id === origin?.page) ??
+            pages[0];
           changeSelection({
-            page: page?.id,
-            artboard,
+            page: restoredPage?.id,
+            artboard: next
+              ? undefined
+              : restoredPage?.boards.some(({ id }) => id === artboard)
+                ? artboard
+                : restoredPage?.boards[0]?.id,
             element: next?.layer.id,
             focus: true,
           });
@@ -2929,18 +2954,21 @@ export function DesignCanvas({
                           }
                         : undefined
                     }
-                    onOpenArtboard={(artboardId) => {
-                      if (workbenchRoot) return;
-                      const target = pages.find(({ boards }) =>
-                        boards.some(({ id }) => id === artboardId),
-                      );
-                      if (target)
-                        onSelect({
-                          page: target.id,
-                          artboard: artboardId,
-                          focus: true,
-                        });
-                    }}
+                    onOpenArtboard={
+                      workbenchRoot
+                        ? undefined
+                        : (artboardId) => {
+                            const target = pages.find(({ boards }) =>
+                              boards.some(({ id }) => id === artboardId),
+                            );
+                            if (target)
+                              onSelect({
+                                page: target.id,
+                                artboard: artboardId,
+                                focus: true,
+                              });
+                          }
+                    }
                   />
                   {editable &&
                     !workbenchRoot &&
