@@ -10,7 +10,11 @@ import {
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { CAPTURE_HEADER, verifyCapture } from "../src/content/signing.js";
+import {
+  CAPTURE_HEADER,
+  signCapture,
+  verifyCapture,
+} from "../src/content/signing.js";
 import type { Env } from "../src/env.js";
 import { contentOrigin } from "../src/http/errors.js";
 import {
@@ -34,6 +38,7 @@ import {
 } from "../src/services/thumbs.js";
 import { getUser } from "../src/services/users.js";
 import { decodeBase64 } from "../src/util/base64.js";
+import { contentCall } from "./assets-stub.js";
 import { api, fetchAndWait, login } from "./helpers.js";
 import { connect, tool } from "./mcp-helpers.js";
 
@@ -904,6 +909,36 @@ describe("captureThumbnail", () => {
       expect(navigation?.params.url).toEqual(
         expect.stringContaining(`/v1/design/${boardId}.html`),
       );
+      // Use the exact URL and header issued by the MCP operation against the
+      // real content Worker. The CDP fake alone cannot catch a redirect here.
+      const url = new URL(String(navigation?.params.url));
+      const continued = browser.calls.find(
+        (call) => call.method === "Fetch.continueRequest",
+      );
+      const headers = continued?.params.headers as
+        | { name: string; value: string }[]
+        | undefined;
+      const capture = headers?.find(
+        ({ name }) => name === CAPTURE_HEADER,
+      )?.value;
+      expect(capture).toBeTruthy();
+      const load = (captureHeader?: string) =>
+        contentCall(url.pathname, {
+          headers: {
+            "sec-fetch-dest": "document",
+            ...(captureHeader && { [CAPTURE_HEADER]: captureHeader }),
+          },
+        });
+      expect((await load()).status).toBe(303);
+      expect((await load(await signCapture(env, design.id, 2))).status).toBe(
+        303,
+      );
+      const document = await load(capture);
+      expect(document.status).toBe(200);
+      expect(document.headers.get("cache-control")).toBe("no-store");
+      const html = await document.text();
+      expect(html).toContain(`id="board-${boardId}"`);
+      expect(html).toContain(`data-design-element="${elementId}"`);
       expect(browser.closed).toBe(1);
       expect((await tool(client, "design_inspect", input)).isError).toBe(true);
       expect(browser.launched).toBe(1);
