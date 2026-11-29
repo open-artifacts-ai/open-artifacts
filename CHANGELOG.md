@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.282.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.281.0...v0.282.0) (2026-11-29)
+
+
+### Features
+
+* **comments:** list all inside members in @-mentions and add share-on-mention ([#3376](https://github.com/open-artifacts-ai/open-artifacts/issues/3376)) ([#3383](https://github.com/open-artifacts-ai/open-artifacts/issues/3383)) ([e66d3e7](https://github.com/open-artifacts-ai/open-artifacts/commit/e66d3e7400bbefd74d45eda95ebc398fcd12f28c))
+
 ## [0.281.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.280.0...v0.281.0) (2026-11-29)
 
 
