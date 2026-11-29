@@ -92,7 +92,9 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(cur) ||
     ts.isAsExpression(cur) ||
-    ts.isNonNullExpression(cur)
+    ts.isNonNullExpression(cur) ||
+    ts.isTypeAssertionExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
   ) {
     cur = cur.expression;
   }
@@ -478,10 +480,13 @@ function localFunctions(
     if (
       ts.isVariableDeclaration(n) &&
       ts.isIdentifier(n.name) &&
-      isFunctionLike(n.initializer)
+      n.initializer
     ) {
-      map.set(n.name, n.initializer);
-      return false;
+      const fn = unwrapExpr(n.initializer);
+      if (isFunctionLike(fn)) {
+        map.set(n.name, fn);
+        return false;
+      }
     }
     return undefined;
   });
@@ -1169,17 +1174,16 @@ function resolveFunction(
   | ts.FunctionDeclaration
   | undefined {
   if (!arg) return undefined;
-  if (isFunctionLike(arg)) return arg;
-  if (ts.isIdentifier(arg)) {
-    const binding = resolveBinding(arg);
+  const e = unwrapExpr(arg);
+  if (isFunctionLike(e)) return e;
+  if (ts.isIdentifier(e)) {
+    const binding = resolveBinding(e);
     const parent = binding?.parent;
     if (parent && ts.isFunctionDeclaration(parent)) return parent;
-    if (
-      parent &&
-      ts.isVariableDeclaration(parent) &&
-      isFunctionLike(parent.initializer)
-    )
-      return parent.initializer;
+    if (parent && ts.isVariableDeclaration(parent) && parent.initializer) {
+      const init = unwrapExpr(parent.initializer);
+      if (isFunctionLike(init)) return init;
+    }
   }
   return undefined;
 }
@@ -1481,7 +1485,24 @@ function collectDeferredAliases(
     visit(body, (n) => {
       if (!ts.isVariableDeclaration(n) || !n.initializer) return undefined;
       const init = unwrapExpr(n.initializer);
-      if (isDeferredSettleAccess(init, deferred) && ts.isIdentifier(n.name)) {
+      const isSettleBindCall =
+        ts.isCallExpression(init) &&
+        ts.isPropertyAccessExpression(init.expression) &&
+        init.expression.name.text === "bind" &&
+        (isDeferredSettleAccess(
+          unwrapExpr(init.expression.expression),
+          deferred,
+        ) ||
+          (ts.isIdentifier(unwrapExpr(init.expression.expression)) &&
+            settle.has(
+              resolveBinding(
+                unwrapExpr(init.expression.expression) as ts.Identifier,
+              ) as ts.Node,
+            )));
+      if (
+        (isDeferredSettleAccess(init, deferred) || isSettleBindCall) &&
+        ts.isIdentifier(n.name)
+      ) {
         if (!settle.has(n.name)) {
           settle.add(n.name);
           aliasDecls.add(n);
@@ -1593,7 +1614,9 @@ function isBareWithResolversPromise(
     cur.parent &&
     (ts.isParenthesizedExpression(cur.parent) ||
       ts.isAsExpression(cur.parent) ||
-      ts.isNonNullExpression(cur.parent))
+      ts.isNonNullExpression(cur.parent) ||
+      ts.isTypeAssertionExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent))
   ) {
     cur = cur.parent;
   }

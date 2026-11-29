@@ -693,6 +693,34 @@ describe("no-test-sleeps", () => {
       scanText(namedFnDeclCallbackWithFinallyClear).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const typeAssertedArrowWithFinallyClear = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const finish = (() => resolve()) as () => void;",
+      "const id = setTimeout(finish, 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+    ].join("\n");
+    expect(
+      scanText(typeAssertedArrowWithFinallyClear).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const typeAssertedResolverWithFinallyClear = [
+      "const { promise, resolve } = Promise.withResolvers<void>() satisfies { promise: Promise<void>; resolve: () => void };",
+      "const finish = resolve.bind(null) as () => void;",
+      "const id = setTimeout(finish, 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+    ].join("\n");
+    expect(
+      scanText(typeAssertedResolverWithFinallyClear).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
     const realDeadlineAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 5000);',
