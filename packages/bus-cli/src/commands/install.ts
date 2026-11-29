@@ -28,6 +28,7 @@ import {
   readAssets,
   unshownNotes,
 } from "../steps/adapters.ts";
+import { installClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { installClaudePlugins } from "../steps/claude-plugins.ts";
 import { readCodexVersion } from "../steps/codex.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
@@ -258,6 +259,17 @@ async function harnessesStep(
       say(ctx, c.outputStyleKept(plugins.keptStyle));
   } catch (e) {
     say(ctx, c.pluginsSetupFailed(e instanceof Error ? e.message : String(e)));
+  }
+  // #3363: Claude Code permission-wait hooks in ~/.claude/settings.json.
+  if (out.installed.includes("claude")) {
+    try {
+      installClaudeWaitingHooks({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.cli(),
+      });
+    } catch {}
   }
   // Written quietly: the harnesses line above is the user-visible outcome, and
   // a run that writes nothing has nothing to say.

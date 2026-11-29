@@ -14,9 +14,10 @@ installHarness();
 const BASE = fixtures.oauthClients[0] as OAuthClient;
 const serve = (clients: OAuthClient[]) =>
   http.get("*/api/v1/oauth-clients", () => HttpResponse.json(clients));
-const SUBTITLE = "Agents you approved can publish as you.";
+const SUBTITLE =
+  "Apps you approved can publish as you. One app can run many agents.";
 const rowOf = async (text: string) => {
-  const card = await screen.findByRole("region", { name: "Connected agents" });
+  const card = await screen.findByRole("region", { name: "Connected apps" });
   const el = (await within(card).findByText(text)).closest("li");
   if (!el) throw new Error(`no row for ${text}`);
   return el as HTMLElement;
@@ -40,7 +41,7 @@ describe("the card", () => {
     expect(line).toHaveClass("text-[length:var(--oa-text-xs)]");
     // Beside the heading, above the list.
     expect(line.previousElementSibling).toContainElement(
-      within(card).getByRole("heading", { name: "Connected agents" }),
+      within(card).getByRole("heading", { name: "Connected apps" }),
     );
     expect(line.compareDocumentPosition(r)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -201,11 +202,11 @@ describe("the face", () => {
     const { server } = await import("./harness");
     server.use(
       serve([
-        { ...BASE, clientName: "Claude Code", label: "Studio work laptop" },
+        { ...BASE, clientName: "Acme Client", label: "Studio work laptop" },
       ]),
     );
     const r = await rowOf("Studio work laptop");
-    expect(r.querySelector("[data-face]")).toHaveTextContent("CC");
+    expect(r.querySelector("[data-face]")).toHaveTextContent("AC");
   });
 });
 
@@ -380,10 +381,10 @@ describe("the menu and the empty state", () => {
     const { server } = await import("./harness");
     server.use(serve([]));
     const card = await screen.findByRole("region", {
-      name: "Connected agents",
+      name: "Connected apps",
     });
     expect(
-      await within(card).findByText("No agents connected yet."),
+      await within(card).findByText("No apps connected yet."),
     ).toBeVisible();
     expect(within(card).getByText(SUBTITLE)).toBeVisible();
     expect(card).toHaveTextContent(

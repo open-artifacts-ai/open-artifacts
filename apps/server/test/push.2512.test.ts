@@ -2100,12 +2100,18 @@ describe("checked again at send time", () => {
 });
 
 describe("the topic and bad keys", () => {
-  it("the topic follows the payload's tag: Needs you only", async () => {
+  it("omits Topic for Apple while preserving the notification tag and the FCM Topic", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E);
+    const iphone = await browser("web.push.apple.com");
+    expect((await subscribe(E, u.cookie, iphone.body)).status).toBe(201);
     const { sent } = fakePush();
     await queuePush(E, [u.userId], item("ask:tp1"), T0);
     await drainPush(E, T0);
+    const apple = sent.find((x) => x.url === iphone.body.endpoint);
+    if (!apple) throw new Error("missing Apple push");
+    expect(apple.headers.has("topic")).toBe(false);
+    expect(JSON.parse(await decrypt(apple.body, iphone)).tag).toBe("needs-you");
     const mine = sent.filter((x) => x.url === b.body.endpoint);
     expect(mine.map((x) => x.headers.get("topic"))).toEqual(["needs-you"]);
   });

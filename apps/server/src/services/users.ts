@@ -94,13 +94,14 @@ export function toMember(
   r: Pick<
     UserRow,
     "id" | "email" | "name" | "displayName" | "role" | "lastSeenAt"
-  >,
+  > & { handle?: string | null },
 ): Member {
   const email = normalizeEmail(r.email) ?? r.email;
   return {
     id: r.id,
     email,
     name: shownEffectiveName({ ...r, email }),
+    ...(r.handle !== undefined ? { handle: r.handle } : {}),
     role: r.role as Role,
     lastSeenAt:
       r.lastSeenAt == null ? null : new Date(r.lastSeenAt).toISOString(),

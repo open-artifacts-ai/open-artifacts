@@ -233,7 +233,7 @@ describe("AgentSetupCard", () => {
     ],
   ])("not for %s on Settings › Connections", async (_who, me) => {
     mountHosted("/settings/connections", true, me);
-    await screen.findByRole("heading", { name: "Connected agents" });
+    await screen.findByRole("heading", { name: "Connected apps" });
     await meLoaded();
     expect(
       screen.queryByRole("heading", { name: "Set up with an agent" }),
@@ -270,7 +270,7 @@ describe("AgentSetupCard", () => {
       instance: { ...m.instance, mcpUrl: "" },
     });
     mountHosted("/settings/connections", true, none_);
-    await screen.findByRole("heading", { name: "Connected agents" });
+    await screen.findByRole("heading", { name: "Connected apps" });
     expect(screen.queryByRole("heading", { name: "MCP server" })).toBeNull();
     expect(screen.queryByLabelText("Setup prompt")).toBeNull();
   });

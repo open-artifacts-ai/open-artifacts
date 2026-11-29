@@ -391,6 +391,132 @@ describe("Agents settings", () => {
       await screen.findAllByText("boom");
     },
   );
+
+  it("shows live bus agents under each Connected app row, unnamed link, Show all >3, and footer (#3143)", async () => {
+    const now = new Date("2026-11-28T13:05:00.000Z").toISOString();
+    const earlier = new Date("2026-11-28T08:10:00.000Z").toISOString();
+    const baseClient = fixtures.oauthClients[0];
+    if (!baseClient) throw new Error("missing fixture");
+    server.use(
+      http.get(`*${R.oauthClients}`, () =>
+        HttpResponse.json([
+          {
+            ...baseClient,
+            grantId: "g-cc",
+            clientName: "Claude Code",
+            clientVersion: "2.1.0",
+            label: undefined,
+            createdAt: earlier,
+            lastUsedAt: now,
+          },
+          {
+            ...baseClient,
+            grantId: "g-cx",
+            clientName: "Codex",
+            clientVersion: "0.171.0",
+            label: undefined,
+            createdAt: earlier,
+            lastUsedAt: now,
+          },
+        ]),
+      ),
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          agents: [
+            {
+              id: "a1",
+              namespace: "github.com/open-artifacts-ai/open-artifacts",
+              name: "OA Manager L",
+              kind: "claude-code",
+              product: "Claude Code",
+              machineId: "m1",
+              machineLabel: "MacBook.local",
+              global: false,
+              state: "live",
+              running: true,
+              since: null,
+              startedAt: now,
+              updatedAt: now,
+            },
+            {
+              id: "a2",
+              namespace: "github.com/open-artifacts-ai/open-artifacts",
+              name: "claude-2",
+              kind: "claude-code",
+              product: "Claude Code",
+              machineId: "m1",
+              machineLabel: "MacBook.local",
+              global: false,
+              state: "live",
+              running: true,
+              since: null,
+              startedAt: earlier,
+              updatedAt: earlier,
+              unnamed: true,
+            },
+            {
+              id: "a3",
+              namespace: "subtitles",
+              name: "OA Subtitles",
+              kind: "claude-code",
+              product: "Claude Code",
+              machineId: "m1",
+              machineLabel: "MacBook.local",
+              global: false,
+              state: "live",
+              running: true,
+              since: null,
+              startedAt: earlier,
+              updatedAt: earlier,
+            },
+            {
+              id: "a4",
+              namespace: "docs",
+              name: "OA Docs",
+              kind: "claude-code",
+              product: "Claude Code",
+              machineId: "m2",
+              machineLabel: "workstation.local",
+              global: false,
+              state: "live",
+              running: true,
+              since: null,
+              startedAt: "2026-11-28T06:00:00.000Z",
+              updatedAt: "2026-11-28T06:00:00.000Z",
+            },
+          ],
+          live: true,
+          droppedNotices: 0,
+        }),
+      ),
+    );
+    mount("/settings/connections");
+    const card = await screen.findByRole("region", { name: "Connected apps" });
+    expect(
+      within(card).getByText(
+        "Apps you approved can publish as you. One app can run many agents.",
+      ),
+    ).toBeInTheDocument();
+    expect(await within(card).findByText("OA Manager L")).toBeInTheDocument();
+    expect(within(card).getByText(/not named yet/)).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: "Name" })).toHaveAttribute(
+      "href",
+      "/agents",
+    );
+    // 4th agent hidden behind "Show all 4"
+    expect(within(card).queryByText("OA Docs")).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Show all 4" }));
+    expect(within(card).getByText("OA Docs")).toBeInTheDocument();
+    // Codex has 0 live agents
+    expect(within(card).getByText("No agents here now")).toBeInTheDocument();
+    // Footer links to @ and /agents
+    expect(
+      within(card).getByText(/Talk to any of them with @ on any page\./),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("link", { name: "View all agents" }),
+    ).toHaveAttribute("href", "/agents");
+  });
 });
 
 describe("snippets parse in their target format", () => {

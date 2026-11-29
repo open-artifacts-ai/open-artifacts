@@ -148,6 +148,7 @@ import {
 import {
   isGuestMember,
   isOutsideMember,
+  isOutsideUser,
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
@@ -2036,6 +2037,10 @@ export type CommentExtras = {
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
   moderator?: boolean;
+  /** #3376 part 2: caller has "share" permission on the artifact. */
+  canShare?: boolean;
+  /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
+  allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
@@ -2321,6 +2326,7 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const unsharedPeople: string[] = [];
   let personLabels = x.personLabels;
   if (wantsPeople) {
     if (
@@ -2334,12 +2340,15 @@ async function resolveExtras(
       );
     for (const id of new Set(x.people)) {
       const user = isId(id) ? await getUser(env, id) : null;
-      if (
-        !user ||
-        (user.status ?? "active") !== "active" ||
-        !(await accessLevel(env, callerOf(user), artifactId))
-      )
-        throw unknownKey(id);
+      if (!user || (user.status ?? "active") !== "active") throw unknownKey(id);
+      const canRead = Boolean(
+        await accessLevel(env, callerOf(user), artifactId),
+      );
+      if (!canRead) {
+        if (!opts.allowUnsharedPeople || isOutsideUser(env, user))
+          throw unknownKey(id);
+        unsharedPeople.push(user.id);
+      }
       people.push(user.id);
     }
     if (!personLabels) {
@@ -2500,6 +2509,15 @@ async function resolveExtras(
       }
       if (!wake) agents.delete(e.agent.key);
     }
+  }
+  if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
+    const faces = await askerFaces(
+      env,
+      { userId: viewerId, short: null, guest: false },
+      unsharedPeople.map((ref) => ({ kind: "user", ref })),
+    );
+    const names = faces.map((f) => f.name).join(", ");
+    notice = `${names} can't see this page. Ask the owner to share it.`;
   }
   // #3164: a mention no longer creates a page follow; later replies reach the
   // mentioned agent through thread_reply participants (#1900).
@@ -3644,6 +3662,10 @@ export async function artifactAgents(
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.product && !masked ? { product: a.product } : {}),
+      ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      folder: masked ? null : (a.folder ?? null),
+      startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });

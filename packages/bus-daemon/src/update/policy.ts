@@ -117,8 +117,7 @@ export type Refusal =
   | "ahead_of_server"
   | "rate_limited"
   | "nothing_staged"
-  | "login_in_progress"
-  | "not_a_terminal";
+  | "login_in_progress";
 
 export type Decision = { ok: true } | { ok: false; reason: Refusal };
 const no = (reason: Refusal): Decision => ({ ok: false, reason });
@@ -240,19 +239,16 @@ export function installNow(
 }
 
 /**
- * `oa-bus update`, run by a person. Installs only the staged version; needs a
- * terminal (stdin and stdout); may pass the 6 h limit; still refuses off and
- * a failed version. It cannot see a login in progress (that lives in the
- * daemon): PR 4 asks the daemon before it installs. Not a security boundary:
- * an agent with a terminal can run it.
+ * `oa-bus update` (#3388): installs only the staged version; works in a
+ * terminal or non-interactively for an agent; may pass the 6 h limit; still
+ * refuses off and a failed version.
  */
 export function updateCommand(
   s: PolicyState,
-  o: { stdinTTY: boolean; stdoutTTY: boolean; now?: number },
+  o: { stdinTTY?: boolean; stdoutTTY?: boolean; now?: number } = {},
 ): Decision {
   if (s.unreadable || !s.armed)
     return no(s.unreadable ? "unreadable" : "not_armed");
-  if (!o.stdinTTY || !o.stdoutTTY) return no("not_a_terminal");
   if (s.off) return no("off");
   const st = s.staged;
   if (!st) return no("nothing_staged");

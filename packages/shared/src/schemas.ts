@@ -720,6 +720,8 @@ export const MemberSchema = z.object({
   directoryManaged: z.boolean().optional(),
   /** GET R.members, owners and admins only, on every row but a guest's: that person's setup (#2632). */
   setup: MemberSetupSchema.optional(),
+  /** The person's @-mention handle (#3375), or null when not yet set. Optional: older servers omit it. */
+  handle: z.string().nullable().optional(),
 });
 export type Member = z.infer<typeof MemberSchema>;
 
@@ -1167,6 +1169,8 @@ export const BusAgentSchema = z.strictObject({
   state: z.enum(BUS_AGENT_STATES),
   running: z.boolean(),
   since: z.string().nullable(),
+  /** #3143: when the current session started (ISO); absent on older servers. */
+  startedAt: z.string().optional(),
   updatedAt: z.string(),
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),

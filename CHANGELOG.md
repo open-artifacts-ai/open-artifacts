@@ -1,5 +1,103 @@
 # Changelog
 
+## [0.284.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.2...v0.284.0) (2026-11-29)
+
+
+### Features
+
+* **mentions:** app and machine icons, folder, start time, unnamed footer and Connections links ([#3143](https://github.com/open-artifacts-ai/open-artifacts/issues/3143)) ([#3382](https://github.com/open-artifacts-ai/open-artifacts/issues/3382)) ([996be33](https://github.com/open-artifacts-ai/open-artifacts/commit/996be33c25653618dbfb89f169dc1e9a0372def5))
+
+## [0.283.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.1...v0.283.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** register fresh Codex sessions before their first OA write ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3403](https://github.com/open-artifacts-ai/open-artifacts/issues/3403)) ([cfdca2d](https://github.com/open-artifacts-ai/open-artifacts/commit/cfdca2df7faa977d70e7932774c6c88b5290da5a))
+
+## [0.283.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.0...v0.283.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** wait event-driven on agent_up for unknown native session IDs ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3410](https://github.com/open-artifacts-ai/open-artifacts/issues/3410)) ([f8544f4](https://github.com/open-artifacts-ai/open-artifacts/commit/f8544f4a9673db13be5da395d121c1ef3651c552))
+
+## [0.283.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.282.0...v0.283.0) (2026-11-29)
+
+
+### Features
+
+* **bus:** resolve agy, Codex and OpenCode sessions by harness metadata ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3399](https://github.com/open-artifacts-ai/open-artifacts/issues/3399)) ([d428fea](https://github.com/open-artifacts-ai/open-artifacts/commit/d428fea3a706df52a9215e83d31097465b01357b))
+
+## [0.282.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.281.0...v0.282.0) (2026-11-29)
+
+
+### Features
+
+* **comments:** list all inside members in @-mentions and add share-on-mention ([#3376](https://github.com/open-artifacts-ai/open-artifacts/issues/3376)) ([#3383](https://github.com/open-artifacts-ai/open-artifacts/issues/3383)) ([e66d3e7](https://github.com/open-artifacts-ai/open-artifacts/commit/e66d3e7400bbefd74d45eda95ebc398fcd12f28c))
+
+## [0.281.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.280.0...v0.281.0) (2026-11-29)
+
+
+### Features
+
+* **bus:** notify owner after 5m permission wait ([#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363) slice 2) ([#3384](https://github.com/open-artifacts-ai/open-artifacts/issues/3384)) ([3dad2a6](https://github.com/open-artifacts-ai/open-artifacts/commit/3dad2a6b1359a927f158e5bdfdc5518ede658003))
+
+## [0.280.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.4...v0.280.0) (2026-11-29)
+
+
+### Features
+
+* **bus-cli:** add Claude Code permission-wait hooks ([#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363) slice 3) ([#3387](https://github.com/open-artifacts-ai/open-artifacts/issues/3387)) ([e6d66ac](https://github.com/open-artifacts-ai/open-artifacts/commit/e6d66ac11a6c831643ab0e5272955ba463d2e580))
+
+
+### Bug Fixes
+
+* **test:** wait for Share rows and expect 140px role width in share-layout e2e ([#3406](https://github.com/open-artifacts-ai/open-artifacts/issues/3406)) ([#3407](https://github.com/open-artifacts-ai/open-artifacts/issues/3407)) ([1c047b6](https://github.com/open-artifacts-ai/open-artifacts/commit/1c047b63ad83a29653bf20c3ead8e1a4a0fcc348))
+
+## [0.279.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.3...v0.279.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** allow agents to run oa-bus upgrade and update non-interactively ([#3388](https://github.com/open-artifacts-ai/open-artifacts/issues/3388)) ([#3390](https://github.com/open-artifacts-ai/open-artifacts/issues/3390)) ([248f34f](https://github.com/open-artifacts-ai/open-artifacts/commit/248f34fbb2ca17b16c3ae49090c2dc3e6af7e499))
+* **ci:** judge release checks by latest run and stop cancelling pr-title ([#3398](https://github.com/open-artifacts-ai/open-artifacts/issues/3398)) ([45552c0](https://github.com/open-artifacts-ai/open-artifacts/commit/45552c0ebf892d0c73766870909c9efb6bc9c830))
+
+## [0.279.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.2...v0.279.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** require browser confirmation for role handover over MCP ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3401](https://github.com/open-artifacts-ai/open-artifacts/issues/3401)) ([c85e042](https://github.com/open-artifacts-ai/open-artifacts/commit/c85e042064209e7a7ff1eba23aad6f78d92f581e))
+
+## [0.279.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.1...v0.279.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** count Antigravity /rename as person-named ([#3386](https://github.com/open-artifacts-ai/open-artifacts/issues/3386)) ([#3394](https://github.com/open-artifacts-ai/open-artifacts/issues/3394)) ([7b37f7d](https://github.com/open-artifacts-ai/open-artifacts/commit/7b37f7d7e4bac380303005fe9afdff9f7bdcf08c))
+
+## [0.279.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.0...v0.279.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** return the required Antigravity pre-tool decision ([#3396](https://github.com/open-artifacts-ai/open-artifacts/issues/3396)) ([b562923](https://github.com/open-artifacts-ai/open-artifacts/commit/b562923c2556bab34ed2252a3c9ab9cb691e2e0a))
+
+## [0.279.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.1...v0.279.0) (2026-11-28)
+
+
+### Features
+
+* **inbox:** add /inbox page, sidebar Inbox row, bell footer, and Library link ([#3017](https://github.com/open-artifacts-ai/open-artifacts/issues/3017)) ([#3380](https://github.com/open-artifacts-ai/open-artifacts/issues/3380)) ([15ec05f](https://github.com/open-artifacts-ai/open-artifacts/commit/15ec05fd3c8489196a67306b69d724062b7bd670))
+* **members:** show each person's [@handle](https://github.com/handle) on Settings &gt; Members ([#3375](https://github.com/open-artifacts-ai/open-artifacts/issues/3375)) ([#3378](https://github.com/open-artifacts-ai/open-artifacts/issues/3378)) ([f443cc3](https://github.com/open-artifacts-ai/open-artifacts/commit/f443cc3ace8da150cb398fc46e7df7ffe888f7f0))
+* **provisioning-contract:** allow invite-only no-domains email-code test fixtures ([#3379](https://github.com/open-artifacts-ai/open-artifacts/issues/3379)) ([8faea67](https://github.com/open-artifacts-ai/open-artifacts/commit/8faea672bb0131149e5994cf233baa016d3e6618))
+
+
+### Bug Fixes
+
+* **ci:** every shipped change needs a releasable PR title ([#3370](https://github.com/open-artifacts-ai/open-artifacts/issues/3370)) ([88f31a7](https://github.com/open-artifacts-ai/open-artifacts/commit/88f31a78f2bfd5554df0c5e631745c732ae4ead5))
+* **push:** omit the optional Topic header for Apple ([#3381](https://github.com/open-artifacts-ai/open-artifacts/issues/3381)) ([76bbfa7](https://github.com/open-artifacts-ai/open-artifacts/commit/76bbfa73f6effbdc62fbd0ab00b27e7ffb2adb43))
+
 ## [0.278.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.0...v0.278.1) (2026-11-28)
 
 

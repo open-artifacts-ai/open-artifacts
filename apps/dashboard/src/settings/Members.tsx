@@ -497,8 +497,15 @@ function Row({
       <div className="flex min-w-0 items-center gap-[10px]">
         <UserAvatar name={m.name} email={m.email} />
         <div className="min-w-0">
-          <b className="flex min-w-0 items-center gap-[6px] font-medium">
+          <b className="flex min-w-0 items-center gap-x-[6px] font-medium max-[600px]:flex-wrap">
             <span className="truncate">{label}</span>
+            {m.handle && (
+              <span
+                className={`truncate font-normal ${muted} max-[600px]:order-last max-[600px]:basis-full`}
+              >
+                @{m.handle}
+              </span>
+            )}
             {you && <span className="text-muted-foreground"> (you)</span>}
             {why && (
               <Badge
@@ -921,6 +928,13 @@ function RemovedRow({
       <div className="min-w-0 flex-1">
         <b className="flex min-w-0 flex-wrap items-center gap-x-[6px] font-medium">
           <span className="min-w-0 break-words">{label}</span>
+          {m.handle && (
+            <span
+              className={`truncate font-normal ${muted} max-[600px]:order-last max-[600px]:basis-full`}
+            >
+              @{m.handle}
+            </span>
+          )}
           <Badge variant="outline" className="flex-none">
             Removed
           </Badge>
@@ -1125,6 +1139,13 @@ function DepartedRow({
       </div>
       <b className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-x-[6px] gap-y-[2px] self-end font-medium max-[600px]:self-center">
         <span className="min-w-0 break-words">{label}</span>
+        {m.handle && (
+          <span
+            className={`truncate font-normal ${muted} max-[600px]:order-last max-[600px]:basis-full`}
+          >
+            @{m.handle}
+          </span>
+        )}
         <Badge variant="outline" className="flex-none">
           {STATUS[m.status]}
         </Badge>

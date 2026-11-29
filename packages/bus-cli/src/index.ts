@@ -31,6 +31,7 @@ export type Command = (
   | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
   | { cmd: "agy-watch" }
+  | { cmd: "waiting-hook" }
   | {
       cmd: "mcp-proxy";
       hub: string;
@@ -85,6 +86,7 @@ const COMMANDS = new Set([
   "agy-call",
   "agy-hello",
   "agy-watch",
+  "waiting-hook",
   "mcp-proxy",
   "status",
   "logs",
@@ -368,6 +370,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "agy-call":
     case "agy-hello":
     case "agy-watch":
+    case "waiting-hook":
       return { cmd };
     case "mcp": {
       const harness = positionals[0] ?? "";

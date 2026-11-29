@@ -371,8 +371,10 @@ export async function sendPush(
         "content-type": "application/octet-stream",
         ttl: String(TTL_SECONDS),
         urgency: "high",
-        // By kind, so an Updates push can't replace a waiting Needs-you one.
-        topic: payload.tag,
+        // APNs rejected "needs-you" with BadWebPushTopic. Its coalescing header is optional.
+        ...(new URL(sub.endpoint).hostname.endsWith(".push.apple.com")
+          ? {}
+          : { topic: payload.tag }),
       },
       body,
     });

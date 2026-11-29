@@ -70,35 +70,22 @@ describe("oa-bus update", () => {
     expect(await main(["update"], () => c)).toBe(0);
     expect(c.out()[0]).toMatch(/^Up to date\. Nothing is waiting/);
   });
-  it("through main: not in a terminal, exit 2", async () => {
+  it("through main: without a terminal installs without prompting (#3388)", async () => {
     const c = world(false);
     setStaged(c.home, "1.6.0", 1);
-    expect(await main(["update"], () => c)).toBe(2);
-  });
-  it("refuses without a terminal, exit 2", async () => {
-    const c = world(false);
-    setStaged(c.home, "1.6.0", 1);
-    expect(
-      await update(
-        c,
-        vi.fn(async () => true),
-      ),
-    ).toBe(2);
-    expect(c.err()).toContain(
-      "Run this yourself in a terminal. It's not for an agent to run.",
-    );
+    const install = vi.fn(async () => true);
+    expect(await update(c, install)).toBe(0);
+    expect(install).toHaveBeenCalledWith("1.6.0");
     expect(c.readLine).not.toHaveBeenCalled();
+    expect(c.out()).toContain("Installed 1.6.0.");
   });
-  it("an env override changes nothing", async () => {
-    const c = world(false);
-    c.env = { OA_BUS_YES: "1", CI: "1", YES: "1" };
+  it("runs non-interactively without a terminal (no typed yes needed, #3388)", async () => {
+    const c = world(false, "no");
     setStaged(c.home, "1.6.0", 1);
-    expect(
-      await update(
-        c,
-        vi.fn(async () => true),
-      ),
-    ).toBe(2);
+    const install = vi.fn(async () => true);
+    expect(await update(c, install)).toBe(0);
+    expect(install).toHaveBeenCalledWith("1.6.0");
+    expect(c.readLine).not.toHaveBeenCalled();
   });
   it("nothing staged says the state", async () => {
     const c = world();

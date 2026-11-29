@@ -753,7 +753,10 @@ export const useUpdateMe = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
-    onSuccess: (me) => qc.setQueryData(qk.me, me),
+    onSuccess: (me) => {
+      qc.setQueryData(qk.me, me);
+      void qc.invalidateQueries({ queryKey: qk.members });
+    },
     onError: (error, patch) => {
       if (
         patch.handle &&

@@ -60,6 +60,7 @@ create table if not exists agents (
   waiting_kind text,
   waiting_label text,
   waiting_since integer,
+  waiting_notified_at integer,
   unique(machine_id, native_ref)
 );
 create unique index if not exists agents_live_name
@@ -509,6 +510,7 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["waiting_kind", "text"],
     ["waiting_label", "text"],
     ["waiting_since", "integer"],
+    ["waiting_notified_at", "integer"],
   ] as const)
     if (!agentCols.has(col))
       sql.exec(`alter table agents add column ${col} ${type}`);
@@ -719,6 +721,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   sql.exec("drop trigger if exists agent_proofs_close");
   sql.exec(
     "create trigger if not exists agent_proofs_close_unaway after update of live on agents when new.live = 0 and new.away_since is null begin delete from agent_proofs where agent_id = new.id; end",
+  );
+  // #3393: direct lookup of live sessions by harness-set native_ref (agy, Codex, OpenCode).
+  sql.exec(
+    "create index if not exists agents_live_native_ref on agents(org_id, kind, native_ref) where live = 1",
   );
   // B14: send_keys.final (1 once the key's receipt left pending), set
   // wherever a receipt is finalized (settle, #expire). Backfilled from

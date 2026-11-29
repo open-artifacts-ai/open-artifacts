@@ -9,6 +9,7 @@
 // by default only "An agent is waiting for your answer"; the asker and the
 // question show only with lockScreenDetail.
 import {
+  BUS_PERMISSION_WAIT_LABELS,
   newId,
   type PushPayload,
   type PushSubscribeBody,
@@ -392,6 +393,34 @@ export const DEFAULT_HELD_BODY = "A request is waiting for you to allow it";
 const isHeldPush = (r: { key: string }): boolean =>
   r.key.startsWith(HELD_PUSH_PREFIX);
 
+/** #3363: an agent waiting on a permission prompt for 5+ min: key is "permission:<agent id>:<since>". */
+export const PERMISSION_PUSH_PREFIX = "permission:";
+export const DEFAULT_PERMISSION_BODY = "An agent is waiting for your OK";
+export const isPermissionPush = (r: { key: string }): boolean =>
+  r.key.startsWith(PERMISSION_PUSH_PREFIX);
+
+const ALLOWED_PERMISSION_LABELS = new Set<string>(BUS_PERMISSION_WAIT_LABELS);
+
+/**
+ * #3363: formats the stuck-agent push body strictly from agent name, machine
+ * label, and the fixed permission-wait enum (never prompt text or arguments).
+ */
+export function permissionPushBody(
+  agentName: string,
+  machineLabel: string,
+  label?: string | null,
+): string {
+  const name = stripNameControls(agentName).trim() || "An agent";
+  const machine = stripNameControls(machineLabel).trim() || "your machine";
+  const safeLabel =
+    typeof label === "string" && ALLOWED_PERMISSION_LABELS.has(label)
+      ? label
+      : undefined;
+  return safeLabel
+    ? `${name} is waiting for your OK on ${machine} (${safeLabel})`
+    : `${name} is waiting for your OK on ${machine}`;
+}
+
 /** A Needs-you item of a person @mentioned (#2770, #2781): its key is "person:<comment id>". */
 const isPersonMention = (r: { key: string }): boolean =>
   r.key.startsWith("person:");
@@ -422,10 +451,12 @@ export function pushPayload(
   let body: string;
   let heading = title;
   const mentions = items.filter(isMention).length;
+  const waiting = items.filter(isPermissionPush).length;
   if (n > 1) {
     // Design v10, "Several at once": counts only, safe on a lock screen too.
-    const asks = n - mentions;
+    const asks = n - mentions - waiting;
     const parts = [
+      waiting > 0 ? `${waiting} waiting for OK` : "",
       asks > 0 ? `${asks} ${asks === 1 ? "ask" : "asks"}` : "",
       mentions > 0
         ? `${mentions} ${mentions === 1 ? "mention" : "mentions"}`
@@ -441,21 +472,28 @@ export function pushPayload(
         : `${lead.asker_name} asks: ${lead.excerpt}`
       : "";
     // One item (several are the counts above).
-    body = isHeldPush(lead)
-      ? DEFAULT_HELD_BODY
-      : detail
-        ? asks
-        : mention
-          ? DEFAULT_MENTION_BODY
-          : DEFAULT_BODY;
+    body = isPermissionPush(lead)
+      ? detail
+        ? lead.excerpt
+        : DEFAULT_PERMISSION_BODY
+      : isHeldPush(lead)
+        ? DEFAULT_HELD_BODY
+        : detail
+          ? asks
+          : mention
+            ? DEFAULT_MENTION_BODY
+            : DEFAULT_BODY;
   }
+  const href = isPermissionPush(lead)
+    ? "/agents"
+    : lead.thread_id
+      ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
+      : viewerPath(lead.artifact_id);
   return {
     v: 1,
     title: heading,
     body: [...body].slice(0, 200).join(""),
-    href: lead.thread_id
-      ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
-      : viewerPath(lead.artifact_id),
+    href,
     tag: "needs-you",
     ...(n > 1 ? { count: n } : {}),
   };
@@ -535,11 +573,13 @@ async function stillWanted(
   if (!user || capsReads(capOfCaller(callerOf(user)))) return [];
   const caller = callerOf(user);
   const readable = new Set<string>();
-  for (const id of new Set(rows.map((r) => r.artifact_id))) {
+  for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
     if (lvl?.artifact) readable.add(id);
   }
-  const kept = rows.filter((r) => readable.has(r.artifact_id));
+  const kept = rows.filter(
+    (r) => isPermissionPush(r) || readable.has(r.artifact_id),
+  );
   // "ask:<comment id>" and "later:ask:<comment id>:<until>" both wait on an open ask.
   const cid = (r: Pending): string =>
     r.kind === "later" ? (r.key.split(":")[2] ?? "") : r.key.slice(4);
@@ -547,7 +587,8 @@ async function stillWanted(
     (r) =>
       (r.kind === "ask" || r.kind === "later") &&
       !isMention(r) &&
-      !isHeldPush(r),
+      !isHeldPush(r) &&
+      !isPermissionPush(r),
   );
   // A held request waits on its own items: at least one still held and in time.
   const stillHeld = new Set<string>();
@@ -616,9 +657,25 @@ async function stillWanted(
     }
   }
   const out: Pending[] = [];
+  // #3363: revalidate permission pushes against the member's BusHub at send
+  // time so a wait cleared or closed during quiet hours/bundling never sends,
+  // and a later wait (different `since`) cannot revive an old notice.
+  const permRows = kept.filter(isPermissionPush);
+  const activePerm = new Set<string>();
+  if (permRows.length > 0 && env.BUS_HUB) {
+    try {
+      const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
+      const keys = await hub.activeWaitingKeys(permRows.map((r) => r.key));
+      for (const k of keys) activePerm.add(k);
+    } catch (e) {
+      logWarn("push_waiting_revalidate_failed", e, { userId });
+    }
+  }
   for (const r of kept) {
     if (r.kind === "update") continue;
-    if (isHeldPush(r)) {
+    if (isPermissionPush(r)) {
+      if (activePerm.has(r.key)) out.push(r);
+    } else if (isHeldPush(r)) {
       if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
     } else if (isPersonMention(r)) {
       const m = byKey.get(r.key);
@@ -893,3 +950,74 @@ export const queueMentionPush = (
     askerRef: null,
     agentKey: null,
   });
+
+/**
+ * #3363: queues one Needs-you browser push when an agent has been waiting for
+ * permission for 5 minutes. Covered by Settings > Notifications "Needs you",
+ * quiet hours, and bundling; keyed by (agentId, since) so at most one per wait.
+ */
+export const queuePermissionPush = (
+  env: Env,
+  userId: string,
+  opts: {
+    agentId: string;
+    agentName: string;
+    machineLabel: string;
+    label?: string | null;
+    since: number;
+  },
+): Promise<void> =>
+  deliverPushEvent(env, [userId], {
+    key: `${PERMISSION_PUSH_PREFIX}${opts.agentId}:${opts.since}`,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: opts.agentName,
+    excerpt: permissionPushBody(opts.agentName, opts.machineLabel, opts.label),
+    askerRef: null,
+    agentKey: null,
+  });
+
+/** #3363: drops a queued (e.g. quiet-hours-held) permission push once the wait clears. */
+export async function dropPermissionPush(
+  env: Env,
+  userId: string,
+  agentId: string,
+  since: number,
+): Promise<void> {
+  try {
+    await stmt(
+      env.DB,
+      "delete from push_pending where user_id = ?1 and key = ?2",
+    )
+      .bind(userId, `${PERMISSION_PUSH_PREFIX}${agentId}:${since}`)
+      .run();
+  } catch (e) {
+    logWarn("push_drop_permission_failed", e, { userId });
+  }
+}
+
+/** #3363: drops any queued permission pushes for closed/revoked sessions. */
+export async function dropPermissionPushesForAgents(
+  env: Env,
+  userId: string,
+  agentIds: readonly string[],
+): Promise<void> {
+  if (agentIds.length === 0) return;
+  try {
+    await env.DB.batch(
+      agentIds.map((agentId) =>
+        stmt(
+          env.DB,
+          "delete from push_pending where user_id = ?1 and key >= ?2 and key < ?3",
+        ).bind(
+          userId,
+          `${PERMISSION_PUSH_PREFIX}${agentId}:`,
+          `${PERMISSION_PUSH_PREFIX}${agentId};`,
+        ),
+      ),
+    );
+  } catch (e) {
+    logWarn("push_drop_permission_failed", e, { userId });
+  }
+}

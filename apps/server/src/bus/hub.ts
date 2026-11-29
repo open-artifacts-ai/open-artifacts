@@ -4,6 +4,7 @@ import {
   AGENT_CAP_MESSAGES,
   AGY_CHECK_HEADER,
   type AgentKind,
+  AgentRefSchema,
   type AgentUpFrame,
   BUS_CAPS,
   BusNameSchema,
@@ -64,7 +65,7 @@ import {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
+import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
@@ -73,6 +74,7 @@ import {
   type BusCloseKind,
   busCloseKind,
   MAX_ACTIVE_MACHINES,
+  NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
@@ -91,6 +93,11 @@ import {
   namedRecorded,
   noteAgentNamed,
 } from "../services/onboarding-firsts.js";
+import {
+  dropPermissionPush,
+  dropPermissionPushesForAgents,
+  queuePermissionPush,
+} from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
@@ -184,10 +191,13 @@ import {
   applyStatus,
   applyWaiting,
   clearStatus,
+  dueWaitingNotifications,
   nextStatusDue,
+  nextWaitingNotifyDue,
   STATUS_CLEAR,
   type StatusChange,
   statusWire,
+  WAITING_NOTIFY_MS,
   waitingWire,
 } from "./status.js";
 import {
@@ -444,6 +454,13 @@ const CODEX_CHECK_WINDOW_MS = 60_000;
 const CODEX_ITEM_LINKS = 50;
 const CODEX_MISS_MS = 5_000;
 const CODEX_MAP_MAX = 2048;
+
+/** #3393: bounds for the event-driven `agent_up` waiter in `agentByNativeRef`. */
+const NATIVE_WAIT_MISS_MS = 60_000;
+const NATIVE_WAIT_MISS_MAX = 256;
+const NATIVE_WAITERS_MAX = 64;
+const nativeWaitKey = (kind: string, nativeRef: string) =>
+  `${kind}\0${nativeRef}`;
 
 /** #3108: `codex_call_check` goes to, and `codex_call_checked` comes from, only a socket whose hello listed BUS_CAPS.codexCheck. */
 const codexCheckGated = (ws: WebSocket): boolean => {
@@ -2204,10 +2221,13 @@ function agentUp(
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
-    // session name from /rename or /fork, never an auto prose title, so its
-    // agent_up is the user's choice (a fork title is still cut to "<parent>
-    // fork" by candidateName itself).
+    // session name from /rename or /fork, never an auto prose title, and
+    // #3386: any harness whose agent_up explicitly carries `name_chosen: true`
+    // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
+    // person's choice, so neither prose rule clobbers it (a fork title is still
+    // cut to "<parent> fork" by candidateName itself).
     f.kind !== "claude-code" &&
+      f.name_chosen !== true &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
@@ -2281,19 +2301,22 @@ function agentUp(
   // served to it (fetch, flush, ack and the inbox cap take rowid > it).
   if (existing)
     sql.exec(
-      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
       f.namespace,
       name,
       f.kind,
       f.global ? 1 : 0,
       now,
       awayKept ? 1 : 0,
+      now,
+      now,
+      awayKept ? 1 : 0,
       id,
     );
   else
     sql.exec(
-      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_start_rowid)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, (select coalesce(max(rowid), 0) from receipts))`,
+      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, session_start_rowid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
       id,
       OWNER_ORG_ID,
       f.namespace,
@@ -2302,6 +2325,7 @@ function agentUp(
       machineId,
       f.agent_ref,
       f.global ? 1 : 0,
+      now,
       now,
     );
   // #2311: the harness says a user or a peer named this session. Never undone here.
@@ -2789,7 +2813,7 @@ function byNamespaceName(
 
 const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.kind,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
-  a.updated_at as updatedAt, m.label as machineLabel, a.status,
+  a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
   a.status_label as statusLabel, a.status_at as statusAt, a.away_since as awaySince,
   a.waiting_kind as waitingKind, a.waiting_label as waitingLabel, a.waiting_since as waitingSince,
   a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
@@ -3999,6 +4023,7 @@ function senderRef(f: ClientFrame): string | null {
     f.type === "list" ||
     f.type === "fetch" ||
     f.type === "status" ||
+    f.type === "agent_waiting" ||
     f.type === "follow" ||
     f.type === "unfollow" ||
     f.type === "following"
@@ -4263,6 +4288,11 @@ export class BusHub extends DurableObject<Env> {
   /** Tests only, like setTestClock: holds queued follow work until `gate` settles. */
   static setTestFollowGate(hub: BusHub, gate: Promise<void> | null): void {
     hub.#followGate = gate;
+  }
+
+  /** Tests only, like setTestClock: number of in-flight native-ref `agent_up` waiters. */
+  static nativeWaiterCount(hub: BusHub): number {
+    return hub.#nativeWaiterCount;
   }
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -4790,12 +4820,12 @@ export class BusHub extends DurableObject<Env> {
       if (q.priorAgentId && q.agentName)
         this.#say(
           q.priorAgentId,
-          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${q.namespace}", name "${q.name}" and agent "${q.agentName}". To keep it, tell ${q.agentName} on the bus.`,
+          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
         );
     }
     this.#say(
       a.id,
-      `"${role.name}" is another session's role. You asked to take it over: its holder hands it over, or the person approves if the holder is gone. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
     );
   }
 
@@ -5431,6 +5461,194 @@ export class BusHub extends DurableObject<Env> {
         hash,
       );
     return found ?? asGuest;
+  }
+
+  #nativeWaiters = new Map<string, Set<(reason: "up" | "gone") => void>>();
+  #nativeWaiterCount = 0;
+  #nativeWaitMiss = new Map<string, number>();
+
+  #hasLiveDaemon(except?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws === except) continue;
+      const a = attachmentOf(ws);
+      if (
+        ws.readyState === OPEN &&
+        a !== null &&
+        !a.replaced &&
+        !a.revoked &&
+        !a.rateLimited
+      )
+        return true;
+    }
+    return false;
+  }
+
+  #lookupNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): {
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+  } {
+    const sql = this.ctx.storage.sql;
+    const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
+      sql,
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind
+         from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (rows.length > 1) return { identity: null, why: "ambiguous" };
+    const hit = rows[0];
+    if (hit) {
+      let identityId = hit.identityId;
+      if (identityId === null) {
+        const minted = randomHex(32);
+        sql.exec(
+          "update agents set identity_id = ? where id = ? and identity_id is null",
+          minted,
+          hit.id,
+        );
+        identityId =
+          one<{ identityId: string | null }>(
+            sql,
+            "select identity_id as identityId from agents where id = ?",
+            hit.id,
+          )?.identityId ?? minted;
+      }
+      return {
+        identity: {
+          identityId,
+          namespace: hit.namespace,
+          name: hit.name,
+          kind: hit.kind,
+        },
+      };
+    }
+    const any = all<{ live: number; revoked: number | null }>(
+      sql,
+      `select a.live, m.revoked_at as revoked
+         from agents a
+         left join machines m on m.id = a.machine_id
+        where a.org_id = ? and a.kind = ? and a.native_ref = ?
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (any.length === 0) return { identity: null, why: "unbound" };
+    if (any.every((r) => r.revoked !== null))
+      return { identity: null, why: "revoked" };
+    return { identity: null, why: "closed" };
+  }
+
+  #waitNativeRef(key: string): Promise<"up" | "gone" | "timeout"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (reason: "up" | "gone" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.#nativeWaiters.get(key);
+        if (set?.delete(onWake)) {
+          this.#nativeWaiterCount--;
+          if (set.size === 0) this.#nativeWaiters.delete(key);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason: "up" | "gone") => done(reason);
+      let set = this.#nativeWaiters.get(key);
+      if (!set) {
+        set = new Set();
+        this.#nativeWaiters.set(key, set);
+      }
+      set.add(onWake);
+      this.#nativeWaiterCount++;
+      timer = setTimeout(() => done("timeout"), NATIVE_ARRIVE_WAIT_MS);
+    });
+  }
+
+  #wakeNativeWaiters(kind: string, nativeRef: string): void {
+    const key = nativeWaitKey(kind, nativeRef);
+    this.#nativeWaitMiss.delete(key);
+    const set = this.#nativeWaiters.get(key);
+    if (!set) return;
+    for (const wake of [...set]) wake("up");
+  }
+
+  #wakeAllNativeWaiters(): void {
+    for (const set of [...this.#nativeWaiters.values()]) {
+      for (const wake of [...set]) wake("gone");
+    }
+  }
+
+  /**
+   * #3393: direct lookup of a live session by harness-set native_ref
+   * (Antigravity, Codex, OpenCode) in this member's own hub. Fails closed
+   * unless exactly one live eligible row on an unrevoked machine matches.
+   * When an unknown-but-well-formed ID arrives while a daemon is connected
+   * (e.g. a fresh session's first write beating `agent_up`), waits event-driven
+   * on `agent_up` for up to `NATIVE_ARRIVE_WAIT_MS` before returning `unbound`.
+   * Mints `identity_id` on first link if not yet set. Worker only.
+   */
+  async agentByNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    waited?: true;
+  }> {
+    if (
+      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
+      !AgentRefSchema.safeParse(nativeRef).success
+    )
+      return { identity: null, why: "other" };
+    const first = this.#lookupNativeRef(kind, nativeRef);
+    if (first.identity !== null || first.why !== "unbound") return first;
+
+    // Fast-path guards: never wait if this ref is already live under another
+    // harness, no daemon is connected, a recent wait for this key already timed
+    // out, or the hub's concurrent waiter cap is reached.
+    const otherKind = one<{ ok: number }>(
+      this.ctx.storage.sql,
+      `select 1 as ok from agents
+        where org_id = ? and native_ref = ? and kind != ? and live = 1
+        limit 1`,
+      OWNER_ORG_ID,
+      nativeRef,
+      kind,
+    );
+    if (otherKind !== null) return first;
+    if (!this.#hasLiveDaemon()) return first;
+
+    const key = nativeWaitKey(kind, nativeRef);
+    const now = this.#now();
+    const missUntil = this.#nativeWaitMiss.get(key);
+    if (missUntil !== undefined) {
+      if (missUntil > now) return first;
+      this.#nativeWaitMiss.delete(key);
+    }
+    if (this.#nativeWaiterCount >= NATIVE_WAITERS_MAX) return first;
+
+    const reason = await this.#waitNativeRef(key);
+    const after = this.#lookupNativeRef(kind, nativeRef);
+    if (after.identity !== null)
+      return { identity: after.identity, waited: true };
+    if (reason === "timeout" && after.why === "unbound") {
+      this.#nativeWaitMiss.delete(key);
+      this.#nativeWaitMiss.set(key, this.#now() + NATIVE_WAIT_MISS_MS);
+      if (this.#nativeWaitMiss.size > NATIVE_WAIT_MISS_MAX) {
+        const oldest = this.#nativeWaitMiss.keys().next().value;
+        if (oldest !== undefined) this.#nativeWaitMiss.delete(oldest);
+      }
+    }
+    return after;
   }
 
   /**
@@ -6202,7 +6420,7 @@ export class BusHub extends DurableObject<Env> {
     if (p?.action === "repoint" && p.priorAgentId && p.agentName)
       this.#say(
         p.priorAgentId,
-        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${p.namespace}", name "${p.name}" and agent "${p.agentName}".`,
+        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
       );
     return r;
   }
@@ -6502,6 +6720,8 @@ export class BusHub extends DurableObject<Env> {
     // The instance stays usable (empty), as on a first wake.
     this.ctx.storage.sql.exec(HUB_SCHEMA);
     migrateHub(this.ctx.storage.sql);
+    this.#nativeWaitMiss.clear();
+    this.#wakeAllNativeWaiters();
     logEvent("wiped");
     if (closed > 0) await this.#goneFromIndex();
   }
@@ -6538,6 +6758,7 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "access changed");
       n++;
     }
+    this.#wakeAllNativeWaiters();
     // #1350: a revocation's machines never come back: their offline clock
     // starts now (the sockets above are marked, so none counts as online),
     // and the 24 h reap closes their agents. Not at once: queued mail keeps
@@ -6599,6 +6820,7 @@ export class BusHub extends DurableObject<Env> {
       }
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
+    if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
 
     // The roster change is read while the agents are still open.
     const change = machineChange(sql, id);
@@ -6939,6 +7161,7 @@ export class BusHub extends DurableObject<Env> {
       logEvent("rate_limited", { kind: "frames", machineId });
     }
     closeSocket(ws, LIMITS.rateLimitCloseCode, "rate limited");
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     return true;
   }
 
@@ -7030,6 +7253,12 @@ export class BusHub extends DurableObject<Env> {
 
     // #2079: as unknown as it is to an older hub without the cap.
     if (f.type === "waiting_query" && !waitingQueryGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
+    // #3363: as unknown as it is to an older hub without the cap.
+    if (f.type === "agent_waiting" && !waitingPermissionGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
       return;
     }
@@ -7261,6 +7490,8 @@ export class BusHub extends DurableObject<Env> {
         if (f.name_chosen === true && f.name_kind !== "default")
           this.#noteNamed();
         const a = registeredAgent(sql, machineId, f.agent_ref);
+        // #3393: wake any in-flight `agentByNativeRef` waiting for this session.
+        if (a) this.#wakeNativeWaiters(a.kind, a.nativeRef);
         // #3132: it asked for a name another session holds.
         if (a && pending) this.#askTakeover(a, pending);
         else if (a) this.#syncChosenRole(before, a, f);
@@ -8442,8 +8673,27 @@ export class BusHub extends DurableObject<Env> {
     f: Extract<ClientFrame, { type: "agent_waiting" }>,
     sender: AgentRow,
   ): void {
-    if (applyWaiting(this.ctx.storage.sql, sender.id, f.waiting, this.#now()))
-      this.#statusChanged([sender], ws);
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    const prevSince =
+      f.waiting === null
+        ? (one<{ since: number | null }>(
+            sql,
+            "select waiting_since as since from agents where id = ? and live = 1",
+            sender.id,
+          )?.since ?? null)
+        : null;
+    if (!applyWaiting(sql, sender.id, f.waiting, now)) return;
+    this.#statusChanged([sender], ws);
+    if (f.waiting !== null) {
+      this.#arm(now + WAITING_NOTIFY_MS);
+    } else if (prevSince !== null) {
+      const owner = this.#userId();
+      if (owner)
+        this.ctx.waitUntil(
+          dropPermissionPush(this.env, owner, sender.id, prevSince),
+        );
+    }
   }
 
   /** Applied status changes: one roster_changed per namespace. */
@@ -8516,6 +8766,7 @@ export class BusHub extends DurableObject<Env> {
 
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     const machineId = machineOf(ws);
     if (!machineId || isReplaced(ws)) return;
     if (machineOnline(this.ctx, machineId, ws)) return;
@@ -9042,6 +9293,11 @@ export class BusHub extends DurableObject<Env> {
    */
   #closeSessions(agentIds: string[], capMail = false): void {
     if (agentIds.length === 0) return;
+    const owner = this.#userId();
+    if (owner)
+      this.ctx.waitUntil(
+        dropPermissionPushesForAgents(this.env, owner, agentIds),
+      );
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
@@ -10582,6 +10838,21 @@ export class BusHub extends DurableObject<Env> {
     return gone || (!paced && due.length >= BATCH);
   }
 
+  /** #3363: returns the subset of `permission:<agentId>:<since>` keys still live and waiting for that exact wait. */
+  activeWaitingKeys(keys: string[]): string[] {
+    if (keys.length === 0) return [];
+    const sql = this.ctx.storage.sql;
+    const rows = all<{ id: string; since: number }>(
+      sql,
+      `select a.id, a.waiting_since as since
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and m.revoked_at is null`,
+    );
+    const active = new Set(rows.map((r) => `permission:${r.id}:${r.since}`));
+    return keys.filter((k) => active.has(k));
+  }
+
   // ------------------------------------------------------------------- alarm
 
   /** Asks for the alarm at `t` (the earliest ask wins); committed after the event. */
@@ -10705,6 +10976,26 @@ export class BusHub extends DurableObject<Env> {
     // 5c. #1317: server notices due or expired.
     if (this.#sweepNotices(now)) more = true;
 
+    // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.
+    const dueWaits = dueWaitingNotifications(sql, now, BATCH);
+    if (dueWaits.length >= BATCH) more = true;
+    const owner = this.#userId();
+    if (owner && dueWaits.length > 0) {
+      for (const a of dueWaits) {
+        try {
+          await queuePermissionPush(this.env, owner, {
+            agentId: a.id,
+            agentName: a.name,
+            machineLabel: a.machineLabel,
+            label: a.waitingLabel,
+            since: a.waitingSince,
+          });
+        } catch (e) {
+          logWarn("bus_waiting_push_failed", e, { agentId: a.id });
+        }
+      }
+    }
+
     // 6. Housekeeping: B14 send keys
     // past SEND_KEY_RETAIN_MS, and final receipts told over 24 h ago (or never told, final over 24 h ago: keyed
     // on final_at, so a receipt finalized in this run is never deleted in it).
@@ -10820,6 +11111,7 @@ export class BusHub extends DurableObject<Env> {
       this.#purgeDeadline(),
       this.#defaultPurgeDeadline(),
       nextStatusDue(sql),
+      nextWaitingNotifyDue(sql),
       min("select min(expires_at) as t from former_names"),
       min("select min(not_before) as t from notices where parked = 0"),
       min("select min(expires_at) as t from notices"),

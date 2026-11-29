@@ -13,6 +13,7 @@ import {
   AdapterFrame,
   type DaemonFrame,
   Habits,
+  type HabitsRequest,
   type Hello,
   LinkProofRequest,
   MAX_BODY_BYTES,
@@ -70,7 +71,7 @@ export type ServeOptions = {
   /** #3363: answers a `set_waiting` request from a local harness hook; needs no hello. */
   onSetWaiting?: (req: SetWaitingRequest) => { applied: boolean };
   /** #3043: answers an un-helloed `habits` request (for the Codex SessionStart hook CLI). */
-  onHabits?: () => string | null;
+  onHabits?: (req: HabitsRequest) => string | null;
   /** Answers a `status` request; without it, status needs a hello like anything else. */
   onStatus?: (
     req: StatusRequest,
@@ -240,7 +241,7 @@ function handle(sock: Socket, opts: ServeOptions) {
         sock.pause();
         let rules: string | null = null;
         try {
-          rules = opts.onHabits();
+          rules = opts.onHabits(habits.data);
         } catch {}
         send({ type: "habits", id: habits.data.id, rules });
         sock.end();

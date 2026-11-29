@@ -522,6 +522,11 @@ const extras = {
    * causes at most 200 such items a day; over it the comment posts and no more items are written.
    */
   people: z.array(key).max(MENTIONS_MAX).optional(),
+  /**
+   * #3376 part 2: grant share access to mentioned people who can't read the
+   * artifact yet before posting. Interactive browser session + share permission only.
+   */
+  sharePeople: z.enum(["commenter", "viewer"]).optional(),
 };
 
 /** POST R.comments body. */
@@ -593,6 +598,14 @@ export const ArtifactAgentSchema = z.object({
   lastActiveAt: z.string().nullable().optional(),
   /** The machine's short name, for the viewer's own agents only; null otherwise. */
   machine: z.string().nullable().optional(),
+  /** #3143: the app the agent runs ("Claude Code", "Codex", "pi"...); absent when unknown. */
+  product: z.string().optional(),
+  /** #3143: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
+  appKind: z.string().optional(),
+  /** #3143: short project folder/repo name, for the viewer's own agents only; null otherwise. */
+  folder: z.string().nullable().optional(),
+  /** #3143: when the current session started (ISO), for the viewer's own agents only; null otherwise. */
+  startedAt: z.string().nullable().optional(),
   /** The owner's public name for another member's agent; null for the viewer's own. */
   owner: z.string().nullable().optional(),
   /** #2577: what asking this agent does for the viewer here and now: "listening" (it hears them: their own agents always, or an owner who lists them), "held" (the request waits for the owner to allow it), "off" (the owner's agents hear nobody outside; a mention is refused). Absent for a guest or signed-out viewer. */
@@ -609,9 +622,15 @@ export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().min(1).max(MENTION_CANDIDATES_Q_MAX),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
-/** The answer to POST R.artifactMentionCandidates (#2770): people who can read the artifact, as faces (kind user, id, name; never an email). */
+/** One candidate from POST R.artifactMentionCandidates (#2770, #3376 part 2). */
+export const MentionCandidateSchema = CommentAuthorSchema.extend({
+  /** #3376 part 2: whether this member can read the artifact right now. Absent on older servers (treat as true). */
+  canRead: z.boolean().optional(),
+});
+export type MentionCandidate = z.infer<typeof MentionCandidateSchema>;
+/** The answer to POST R.artifactMentionCandidates (#2770, #3376): members matching q (readers first), as faces (kind user, id, name; never an email). */
 export const MentionCandidatesSchema = z.object({
-  items: z.array(CommentAuthorSchema).max(MENTION_CANDIDATES_MAX),
+  items: z.array(MentionCandidateSchema).max(MENTION_CANDIDATES_MAX),
 });
 export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
 

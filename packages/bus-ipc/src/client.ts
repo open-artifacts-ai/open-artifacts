@@ -421,6 +421,8 @@ export function daemonLinkProof(opts: {
 export function daemonHabits(opts: {
   path: string;
   timeoutMs?: number;
+  /** #3393: Codex thread id from SessionStart stdin, nudging discovery. */
+  codexThread?: string;
 }): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const sock = connect(opts.path);
@@ -439,7 +441,14 @@ export function daemonHabits(opts: {
       done(() => reject(new Error("daemon connection closed"))),
     );
     sock.once("connect", () =>
-      sock.write(`${JSON.stringify({ v: 1, id: "habits", type: "habits" })}\n`),
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "habits",
+          type: "habits",
+          ...(opts.codexThread ? { codex_thread: opts.codexThread } : {}),
+        })}\n`,
+      ),
     );
     sock.on("data", (chunk) => {
       try {
