@@ -247,7 +247,7 @@ export function DesignProperties({
       lock.current ||
       state.busy ||
       uploading ||
-      blocked ||
+      (!undo && blocked) ||
       !editable ||
       (!undo && state.conflict)
     )
@@ -361,7 +361,9 @@ export function DesignProperties({
     }
   };
   const rebase = async () => {
-    if (lock.current || blocked || !editable) return;
+    // Rebase explicitly fetches the latest source, including while the normal
+    // version query is still showing a placeholder after a conflict.
+    if (lock.current || !commit.canSubmit || canvasDraft || !editable) return;
     lock.current = true;
     setState((s) => ({ ...s, busy: true }));
     try {

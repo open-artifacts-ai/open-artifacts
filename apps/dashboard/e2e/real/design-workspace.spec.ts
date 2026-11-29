@@ -14,6 +14,7 @@ import { expect, test } from "./fixtures";
 
 test("Design workspace supports canvas navigation, inspection and phone review", async ({
   page,
+  browserName,
   member: _member,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -288,7 +289,7 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   for (let tabs = 0; tabs < 40; tabs++) {
     if (await cancel.evaluate((button) => button === document.activeElement))
       break;
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
   }
   await expect(cancel).toBeFocused();
   await page.keyboard.press("Escape");

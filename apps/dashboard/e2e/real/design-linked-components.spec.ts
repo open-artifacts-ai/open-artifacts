@@ -278,7 +278,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     await mainWorkspace
       .getByRole("button", { name: "Insert container", exact: true })
       .click();
-    await mainWorkspace
+    await page
       .getByRole("menuitem", { name: "Container", exact: true })
       .click();
     await mainProperties
@@ -293,9 +293,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     await mainWorkspace
       .getByRole("button", { name: "Shapes and controls", exact: true })
       .click();
-    await mainWorkspace
-      .getByRole("menuitem", { name: "Image", exact: true })
-      .click();
+    await page.getByRole("menuitem", { name: "Image", exact: true }).click();
     await mainProperties
       .getByLabel("Image description", { exact: true })
       .fill("Service icon");
