@@ -12,6 +12,7 @@ import {
   type Dispatch,
   type SetStateAction,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -136,6 +137,33 @@ export function DesignProperties({
   const [styleName, setStyleName] = useState("");
   const [newStyleName, setNewStyleName] = useState("");
   const lock = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const lastEditedField = useRef("");
+  const restoreCancelFocus = useRef(false);
+  // The draft groups and Cancel button can disappear in the same commit.
+  useLayoutEffect(() => {
+    if (!restoreCancelFocus.current || Object.keys(state.draft).length) return;
+    restoreCancelFocus.current = false;
+    const form = formRef.current;
+    if (!form) return;
+    const visibleFields = [
+      ...form.querySelectorAll<HTMLElement>(
+        "input:not([type=hidden]):not([type=file]), select, textarea",
+      ),
+    ].filter(
+      (field) =>
+        field.tabIndex >= 0 &&
+        !field.matches(":disabled, [readonly]") &&
+        !field.closest("[hidden], [inert], details:not([open])") &&
+        field.getClientRects().length > 0 &&
+        getComputedStyle(field).visibility === "visible",
+    );
+    const target =
+      visibleFields.find((field) => field.id === lastEditedField.current) ??
+      visibleFields[0] ??
+      form;
+    target.focus();
+  }, [state.draft]);
   const uploading = Object.values(state.imageSelections ?? {}).some(
     (selection) => selection?.busy,
   );
@@ -496,13 +524,25 @@ export function DesignProperties({
     ...designGroups,
   ];
 
-  const cancelDraft = () => {
+  const cancelDraft = (restoreFocus: boolean) => {
+    restoreCancelFocus.current = restoreFocus;
     commit.clearError("properties");
     setState({ draft: {} });
   };
 
   return (
     <form
+      ref={formRef}
+      onChangeCapture={(event) => {
+        const { target } = event;
+        if (
+          target instanceof HTMLElement &&
+          event.currentTarget.contains(target) &&
+          target.matches("input, select, textarea")
+        ) {
+          lastEditedField.current = target.id;
+        }
+      }}
       className="flex flex-col gap-4 py-2"
       tabIndex={-1}
       aria-label="Design properties"
@@ -524,10 +564,7 @@ export function DesignProperties({
           return;
         event.preventDefault();
         event.stopPropagation();
-        cancelDraft();
-        if (event.target instanceof HTMLButtonElement) {
-          event.currentTarget.focus({ preventScroll: true });
-        }
+        cancelDraft(event.target instanceof HTMLButtonElement);
       }}
       onSubmit={(event) => {
         event.preventDefault();
@@ -997,7 +1034,7 @@ export function DesignProperties({
                 variant="ghost"
                 type="button"
                 disabled={state.busy || uploading}
-                onClick={cancelDraft}
+                onClick={() => cancelDraft(true)}
               >
                 Cancel
               </Button>

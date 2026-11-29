@@ -273,6 +273,8 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await expect(draft).toHaveValue("Unsaved release summary");
   await draft.dispatchEvent("keydown", { key: "Escape", isComposing: true });
   await expect(draft).toHaveValue("Unsaved release summary");
+  await draft.dispatchEvent("keydown", { key: "Escape", keyCode: 229 });
+  await expect(draft).toHaveValue("Unsaved release summary");
   await draft.press("Escape");
   await expect(draft).toHaveValue("Release summary");
   await expect(draft).toBeFocused();
@@ -283,11 +285,23 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     form.locator("details").filter({ hasText: "Shared styles" }),
   ).not.toHaveAttribute("open", "");
   const cancel = form.getByRole("button", { name: "Cancel", exact: true });
-  await cancel.focus();
-  await cancel.press("Escape");
+  for (let tabs = 0; tabs < 40; tabs++) {
+    if (await cancel.evaluate((button) => button === document.activeElement))
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Escape");
   await expect(draft).toHaveValue("Release summary");
-  await expect(form).toBeFocused();
+  await expect(draft).toBeFocused();
   await shot("property-escape-cancel-focus");
+
+  const width = form.getByLabel("Width (px)", { exact: true });
+  await width.fill("240");
+  await cancel.click();
+  await expect(width).toHaveValue("210");
+  await expect(width).toBeFocused();
+  await shot("property-click-cancel-focus");
   await inspectTab.click();
 
   await search.fill("");
@@ -305,6 +319,18 @@ test("Design workspace supports canvas navigation, inspection and phone review",
       .getByRole("button", { name: "Preview Artboard" }),
   ).toHaveCount(0);
   await shot("desktop-artboard-design");
+  const boardWidth = form.getByLabel("Width", { exact: true });
+  await boardWidth.fill("420");
+  await preview.click();
+  const boardPreview = page.getByRole("dialog", { name: "Mobile Artboard 2" });
+  await expect(boardPreview).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(boardPreview).toBeHidden();
+  await expect(preview).toBeFocused();
+  await expect(boardWidth).toHaveValue("420");
+  await boardWidth.press("Escape");
+  await expect(boardWidth).toHaveValue("390");
+  await expect(boardWidth).toBeFocused();
   await inspectTab.click();
   await expect(
     workspace.getByRole("tabpanel", { name: "Inspect" }),
