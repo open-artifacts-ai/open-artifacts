@@ -410,6 +410,10 @@ export function DesignProperties({
     .flatMap(({ elements }) => elements)
     .find(({ id }) => id === selectedElement);
   const kind = selectedLayer?.kind;
+  const shape = kind === "rectangle" || kind === "ellipse";
+  const isShapeControl = ([field]: Field) =>
+    isAppearance(field) &&
+    ["width", "height", "fill", "radius"].includes(appearanceParts(field).key);
   const keys: AppearanceKey[] = [
     "style",
     "widthMode",
@@ -649,7 +653,15 @@ export function DesignProperties({
     : fieldGroups;
   const groups: ReadonlyArray<readonly [string, readonly Field[]]> = [
     ...(selected.length
-      ? [[selectedField ? "Element" : "Artboard", selected] as const]
+      ? shape
+        ? [
+            ["Shape", selected.filter(isShapeControl)] as const,
+            [
+              "Layer settings",
+              selected.filter((field) => !isShapeControl(field)),
+            ] as const,
+          ]
+        : [[selectedField ? "Element" : "Artboard", selected] as const]
       : []),
     ...otherDrafts.values(),
     ...designGroups,
