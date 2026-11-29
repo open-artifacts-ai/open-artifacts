@@ -50,6 +50,10 @@ describe("no-test-sleeps", () => {
           "await new Promise((resolve) => { function dead() { clearTimeout(timer); } const timer = setTimeout(resolve, 5); });",
           "await new Promise((resolve) => globalThis.setTimeout(resolve, 5));",
           "await new Promise((resolve) => { const t = setTimeout(resolve, 5); { const t = setInterval(() => {}, 50); clearTimeout(t); } });",
+          "function later(resolve: () => void) { setTimeout(resolve, 5); }",
+          "await new Promise(later);",
+          'import { setTimeout as schedule } from "node:timers";',
+          "await new Promise((resolve) => schedule(resolve, 5));",
           'import { setTimeout } from "node:timers/promises";',
           'import { setTimeout as pause } from "timers/promises";',
           'const { setTimeout: t } = await import("node:timers/promises");',
@@ -59,6 +63,8 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual([
+      "setTimeout promise",
+      "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
@@ -82,6 +88,7 @@ describe("no-test-sleeps", () => {
     expect(
       found(
         [
+          'import { setTimeout as sched, clearTimeout as cancel } from "node:timers";',
           "await waitFor(() => expect(x).toBe(1));",
           "vi.useFakeTimers({ toFake: ['Date'] });",
           "// never await new Promise((r) => setTimeout(r, 1));",
@@ -99,6 +106,10 @@ describe("no-test-sleeps", () => {
           "const doneGlobal = new Promise((resolve, reject) => {",
           "  const timer = globalThis.setTimeout(() => reject(Error()), 100);",
           "  signal.onabort = () => { globalThis.clearTimeout(timer); resolve(); };",
+          "});",
+          "const doneImported = new Promise((resolve, reject) => {",
+          "  const timer = sched(() => reject(Error()), 100);",
+          "  signal.onabort = () => { cancel(timer); resolve(); };",
           "});",
           "await new Promise((resolve) => {",
           "  const onDone = () => { clearTimeout(timer); resolve(); };",

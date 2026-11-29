@@ -45,6 +45,9 @@ export type Hit = { file: string; line: number; why: string; text: string };
 const isTimersPromises = (spec: string) =>
   spec === "node:timers/promises" || spec === "timers/promises";
 
+const isTimersModule = (spec: string) =>
+  spec === "node:timers" || spec === "timers" || isTimersPromises(spec);
+
 const isSleepName = (name: string) => /^sleep\w*$/.test(name);
 
 const isFunctionLike = (
@@ -63,24 +66,120 @@ function visit(node: ts.Node, fn: (n: ts.Node) => boolean | undefined): void {
 
 const GLOBAL_RECEIVERS = new Set(["globalThis", "window", "global", "self"]);
 
+type TimerBindings = {
+  setTimeout: Set<ts.Node>;
+  clearTimeout: Set<ts.Node>;
+  namespaces: Set<ts.Node>;
+};
+
+function isTimersImportExpr(expr: ts.Expression): boolean {
+  const inner = ts.isAwaitExpression(expr) ? expr.expression : expr;
+  return (
+    ts.isCallExpression(inner) &&
+    (inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(inner.expression) &&
+        inner.expression.text === "require")) &&
+    !!inner.arguments[0] &&
+    ts.isStringLiteral(inner.arguments[0]) &&
+    isTimersModule(inner.arguments[0].text)
+  );
+}
+
+/** Collects imported/aliased `setTimeout`, `clearTimeout`, and `node:timers` namespace bindings. */
+function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
+  const bindings: TimerBindings = {
+    setTimeout: new Set(),
+    clearTimeout: new Set(),
+    namespaces: new Set(),
+  };
+  const recordProp = (prop: string, target: ts.Node) => {
+    if (prop === "setTimeout") bindings.setTimeout.add(target);
+    else if (prop === "clearTimeout") bindings.clearTimeout.add(target);
+  };
+  const recordObjectPattern = (pat: ts.ObjectBindingPattern) => {
+    for (const el of pat.elements) {
+      if (!ts.isIdentifier(el.name)) continue;
+      const prop = el.propertyName
+        ? ts.isIdentifier(el.propertyName) ||
+          ts.isStringLiteral(el.propertyName)
+          ? el.propertyName.text
+          : undefined
+        : el.name.text;
+      if (prop) recordProp(prop, el.name);
+    }
+  };
+  visit(sf, (n) => {
+    if (
+      ts.isImportDeclaration(n) &&
+      ts.isStringLiteral(n.moduleSpecifier) &&
+      isTimersModule(n.moduleSpecifier.text) &&
+      n.importClause
+    ) {
+      if (n.importClause.name) bindings.namespaces.add(n.importClause.name);
+      const nb = n.importClause.namedBindings;
+      if (nb) {
+        if (ts.isNamespaceImport(nb)) bindings.namespaces.add(nb.name);
+        else if (ts.isNamedImports(nb)) {
+          for (const el of nb.elements) {
+            const orig = el.propertyName ? el.propertyName.text : el.name.text;
+            recordProp(orig, el.name);
+          }
+        }
+      }
+    } else if (ts.isVariableDeclaration(n) && n.initializer) {
+      if (isTimersImportExpr(n.initializer)) {
+        if (ts.isIdentifier(n.name)) bindings.namespaces.add(n.name);
+        else if (ts.isObjectBindingPattern(n.name)) recordObjectPattern(n.name);
+      } else if (
+        ts.isObjectBindingPattern(n.name) &&
+        ts.isIdentifier(n.initializer) &&
+        (GLOBAL_RECEIVERS.has(n.initializer.text) ||
+          bindings.namespaces.has(resolveBinding(n.initializer) as ts.Node))
+      ) {
+        recordObjectPattern(n.name);
+      } else if (ts.isIdentifier(n.name)) {
+        if (isTimerCallee(n.initializer, "setTimeout", bindings))
+          bindings.setTimeout.add(n.name);
+        else if (isTimerCallee(n.initializer, "clearTimeout", bindings))
+          bindings.clearTimeout.add(n.name);
+      }
+    }
+    return undefined;
+  });
+  return bindings;
+}
+
+function isTimerReceiver(
+  expr: ts.Expression,
+  bindings: TimerBindings,
+): boolean {
+  if (!ts.isIdentifier(expr)) return false;
+  const resolved = resolveBinding(expr);
+  if (resolved) return bindings.namespaces.has(resolved);
+  return GLOBAL_RECEIVERS.has(expr.text);
+}
+
 function isTimerCallee(
   expr: ts.Expression,
   name: "setTimeout" | "clearTimeout",
+  bindings: TimerBindings,
 ): boolean {
-  if (ts.isIdentifier(expr)) return expr.text === name;
+  if (ts.isIdentifier(expr)) {
+    const resolved = resolveBinding(expr);
+    if (resolved) return bindings[name].has(resolved);
+    return expr.text === name;
+  }
   if (
     ts.isPropertyAccessExpression(expr) &&
     expr.name.text === name &&
-    ts.isIdentifier(expr.expression) &&
-    GLOBAL_RECEIVERS.has(expr.expression.text)
+    isTimerReceiver(expr.expression, bindings)
   )
     return true;
   if (
     ts.isElementAccessExpression(expr) &&
     ts.isStringLiteral(expr.argumentExpression) &&
     expr.argumentExpression.text === name &&
-    ts.isIdentifier(expr.expression) &&
-    GLOBAL_RECEIVERS.has(expr.expression.text)
+    isTimerReceiver(expr.expression, bindings)
   )
     return true;
   return false;
@@ -151,6 +250,18 @@ function findBindingInScope(scope: ts.Node, name: string): ts.Node | undefined {
         stmt.name?.text === name
       ) {
         return stmt.name;
+      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        const ic = stmt.importClause;
+        if (ic.name?.text === name) return ic.name;
+        const nb = ic.namedBindings;
+        if (nb) {
+          if (ts.isNamespaceImport(nb) && nb.name.text === name) return nb.name;
+          if (ts.isNamedImports(nb)) {
+            for (const el of nb.elements) {
+              if (el.name.text === name) return el.name;
+            }
+          }
+        }
       }
     }
     if (ts.isSourceFile(scope)) return findHoistedVar(scope, name);
@@ -263,6 +374,7 @@ function hasIndependentClear(
   execBody: ts.Node,
   timerCall: ts.CallExpression,
   timerBinding: ts.Node,
+  bindings: TimerBindings,
 ): boolean {
   const locals = localFunctions(execBody);
   const localNodes = new Set<ts.Node>(locals.values());
@@ -290,7 +402,7 @@ function hasIndependentClear(
       if (n !== rootNode && localNodes.has(n)) return false;
       if (
         ts.isCallExpression(n) &&
-        isTimerCallee(n.expression, "clearTimeout") &&
+        isTimerCallee(n.expression, "clearTimeout", bindings) &&
         n.arguments[0] &&
         ts.isIdentifier(n.arguments[0]) &&
         resolveBinding(n.arguments[0]) === timerBinding
@@ -312,17 +424,50 @@ function hasIndependentClear(
   return cleared;
 }
 
+/** Resolves a `new Promise(exec)` argument (inline or named function binding) to its function node. */
+function resolveExecutor(
+  arg: ts.Expression | undefined,
+):
+  | ts.ArrowFunction
+  | ts.FunctionExpression
+  | ts.FunctionDeclaration
+  | undefined {
+  if (!arg) return undefined;
+  if (isFunctionLike(arg)) return arg;
+  if (ts.isIdentifier(arg)) {
+    const binding = resolveBinding(arg);
+    const parent = binding?.parent;
+    if (parent && ts.isFunctionDeclaration(parent)) return parent;
+    if (
+      parent &&
+      ts.isVariableDeclaration(parent) &&
+      isFunctionLike(parent.initializer)
+    )
+      return parent.initializer;
+  }
+  return undefined;
+}
+
 /** True when a `new Promise(exec)` uses `setTimeout` without a real signal cancel. */
-function isBareTimeoutPromise(node: ts.NewExpression): boolean {
-  const exec = node.arguments?.[0];
-  if (!isFunctionLike(exec) || !exec.body) return false;
+function isBareTimeoutPromise(
+  node: ts.NewExpression,
+  bindings: TimerBindings,
+): boolean {
+  const exec = resolveExecutor(node.arguments?.[0]);
+  if (!exec?.body) return false;
   const execBody = exec.body;
   let bad = false;
   visit(execBody, (n) => {
     if (bad) return false;
-    if (ts.isCallExpression(n) && isTimerCallee(n.expression, "setTimeout")) {
+    if (
+      ts.isCallExpression(n) &&
+      isTimerCallee(n.expression, "setTimeout", bindings)
+    ) {
       const timerBinding = timerAssignedBinding(n);
-      if (!timerBinding || !hasIndependentClear(execBody, n, timerBinding)) {
+      if (
+        !timerBinding ||
+        !hasIndependentClear(execBody, n, timerBinding, bindings)
+      ) {
         bad = true;
         return false;
       }
@@ -349,6 +494,7 @@ export function scanText(text: string, file = ""): Hit[] {
     true,
     scriptKindFor(file),
   );
+  const bindings = collectTimerBindings(sf);
   const byLine = new Map<number, Hit>();
   const add = (node: ts.Node, why: string) => {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -416,7 +562,7 @@ export function scanText(text: string, file = ""): Hit[] {
       ts.isNewExpression(n) &&
       ts.isIdentifier(n.expression) &&
       n.expression.text === "Promise" &&
-      isBareTimeoutPromise(n)
+      isBareTimeoutPromise(n, bindings)
     ) {
       add(n, "setTimeout promise");
     }
