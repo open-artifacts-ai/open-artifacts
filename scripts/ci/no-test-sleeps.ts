@@ -1755,6 +1755,13 @@ function firstPromiseAwaitEnd(
         return awaitsPromiseDirectly(u.expression.expression);
       }
       if (
+        method === "resolve" &&
+        isPromiseCtor(u.expression.expression) &&
+        u.arguments[0]
+      ) {
+        return awaitsPromiseDirectly(u.arguments[0]);
+      }
+      if (
         (method === "all" || method === "allSettled") &&
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
@@ -1762,6 +1769,18 @@ function firstPromiseAwaitEnd(
         const arg = unwrapExpr(u.arguments[0]);
         if (ts.isArrayLiteralExpression(arg)) {
           return arg.elements.some((el) =>
+            ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
+          );
+        }
+      }
+      if (
+        (method === "race" || method === "any") &&
+        isPromiseCtor(u.expression.expression) &&
+        u.arguments[0]
+      ) {
+        const arg = unwrapExpr(u.arguments[0]);
+        if (ts.isArrayLiteralExpression(arg) && arg.elements.length > 0) {
+          return arg.elements.every((el) =>
             ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
           );
         }

@@ -811,6 +811,21 @@ describe("no-test-sleeps", () => {
       "Promise.withResolvers timer",
     ]);
 
+    const postAwaitSingleElementRace = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await Promise.race([promise]);",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(scanText(postAwaitSingleElementRace).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
     const promiseRacePendingAssertionAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
