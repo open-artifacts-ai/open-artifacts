@@ -274,23 +274,51 @@ describe("no-test-sleeps", () => {
     ]);
   });
 
-  it("knows which files are tests, including root-level and .js/.mjs (#3091)", () => {
+  it("knows which files are tests, including root-level, .cjs, .mjs, .py, and .sh (#3091)", () => {
     expect(isTest("prover-3474.test.ts")).toBe(true);
+    expect(isTest("prover-3474.test.cjs")).toBe(true);
     expect(isTest("apps/dashboard/test/a.tsx")).toBe(true);
     expect(isTest("apps/dashboard/e2e/a.spec.ts")).toBe(true);
     expect(isTest("apps/dashboard/e2e/doc-room.mjs")).toBe(true);
     expect(isTest("packages/shared/test/a.test.ts")).toBe(true);
+    expect(isTest("packages/bus-adapter-hermes/tests/test_delivery.py")).toBe(
+      true,
+    );
+    expect(isTest("packages/bus-daemon/test/docker/run.sh")).toBe(true);
     expect(isTest("scripts/foo.test.mjs")).toBe(true);
     expect(isTest("scripts/foo.spec.js")).toBe(true);
     expect(isTest("apps/dashboard/src/a.tsx")).toBe(false);
     expect(isTest("apps/dashboard/src/a.mjs")).toBe(false);
+    expect(isTest("scripts/ci/e2e.sh")).toBe(false);
   });
 
-  it("scans root-level test files and scripts/ci/no-test-sleeps.test.ts with no exemptions (#3115)", () => {
+  it("scans root-level .test.mjs/.test.cjs, Python/shell tests, and scripts/ci/no-test-sleeps.test.ts with no exemptions (#3115)", () => {
     const dir = mkdtempSync(join(tmpdir(), "no-sleeps-"));
     writeFileSync(
       join(dir, "root-plant.test.ts"),
       "await new Promise((r) => setTimeout(r, 5));\n",
+    );
+    writeFileSync(
+      join(dir, "standalone-esm.test.mjs"),
+      'await (await import("node:timers")).promises.setTimeout(5);\n',
+    );
+    writeFileSync(
+      join(dir, "cjs-plant.test.cjs"),
+      'const { setTimeout: delay } = require("node:timers/promises");\n',
+    );
+    mkdirSync(join(dir, "packages", "bus-adapter-hermes", "tests"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(dir, "packages", "bus-adapter-hermes", "tests", "plant.py"),
+      "import time\ntime.sleep(0.01)\n",
+    );
+    mkdirSync(join(dir, "packages", "bus-daemon", "test", "docker"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(dir, "packages", "bus-daemon", "test", "docker", "plant.sh"),
+      '#!/usr/bin/env bash\necho "sleep 5"\nsleep 0.1\n',
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
     writeFileSync(
@@ -298,9 +326,15 @@ describe("no-test-sleeps", () => {
       "await new Promise((r) => { const ms = 5; setTimeout(r, ms); });\n",
     );
     const hits = scan(dir);
-    expect(hits.map((h) => [h.file, h.why])).toEqual([
+    expect(
+      hits.map((h) => [h.file, h.why]).sort(([a], [b]) => a.localeCompare(b)),
+    ).toEqual([
+      ["cjs-plant.test.cjs", "timers/promises"],
+      ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant.sh", "shell sleep"],
       ["root-plant.test.ts", "setTimeout promise"],
       ["scripts/ci/no-test-sleeps.test.ts", "setTimeout promise"],
+      ["standalone-esm.test.mjs", "timers/promises"],
     ]);
   });
 });

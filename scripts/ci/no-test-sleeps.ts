@@ -19,13 +19,14 @@ import ts from "typescript";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-const TEST_EXT = /\.(ts|tsx|mts|js|mjs)$/;
+const TEST_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|sh)$/;
 
-/** Test files: a folder named test or e2e, or a *.test / *.spec file anywhere. */
+/** Test files: a folder named test/tests/e2e, or a *.test / *.spec / test_* / *_test file anywhere. */
 export const isTest = (path: string) =>
-  /(^|\/)(test|e2e)\//.test(path) ||
-  /\.(test|spec)\.(ts|tsx|mts|js|mjs)$/.test(path) ||
-  /(^|\/)tests\/[^/]+\.(ts|tsx|mts|js|mjs)$/.test(path);
+  TEST_EXT.test(path) &&
+  (/(^|\/)(test|tests|e2e)\//.test(path) ||
+    /\.(test|spec)\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(path) ||
+    /(^|\/)(test_[^/]+|[^/]+_test)\.(py|sh)$/.test(path));
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -794,16 +795,154 @@ function isBareTimeoutPromise(
 const scriptKindFor = (file: string): ts.ScriptKind => {
   if (file.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (file.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (file.endsWith(".js") || file.endsWith(".mjs")) return ts.ScriptKind.JS;
+  if (file.endsWith(".js") || file.endsWith(".mjs") || file.endsWith(".cjs"))
+    return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 };
 
+/** Masks Python comments (`#...`) and string literals while keeping line breaks intact. */
+function maskPython(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const delim = triple ? ch.repeat(3) : ch;
+      out.push(" ".repeat(delim.length));
+      i += delim.length;
+      while (i < text.length) {
+        if (text[i] === "\\" && i + 1 < text.length) {
+          out.push(text[i + 1] === "\n" ? " \n" : "  ");
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === delim : text[i] === delim) {
+          out.push(" ".repeat(delim.length));
+          i += delim.length;
+          break;
+        }
+        out.push(text[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      continue;
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
+/** Scans Python test files for `time.sleep`, `asyncio.sleep`, `trio.sleep`, `anyio.sleep`, or imported `sleep`. */
+function scanPython(text: string, file: string): Hit[] {
+  const rawLines = text.split("\n");
+  const maskedLines = maskPython(text).split("\n");
+  const hits: Hit[] = [];
+  let importedSleep = false;
+  for (let i = 0; i < maskedLines.length; i++) {
+    const line = maskedLines[i] ?? "";
+    const fromSleep =
+      /\bfrom\s+(?:time|asyncio|trio|anyio)\s+import\b[^#\n]*\bsleep\b/.test(
+        line,
+      );
+    if (fromSleep) importedSleep = true;
+    const directSleep =
+      /\b(?:time|asyncio|trio|anyio)\.sleep\s*\(/.test(line) ||
+      /\bawait\s+sleep\s*\(/.test(line) ||
+      (importedSleep && /(?:^|[^.\w])sleep\s*\(/.test(line));
+    if (fromSleep || directSleep) {
+      hits.push({
+        file,
+        line: i + 1,
+        why: "python sleep",
+        text: (rawLines[i] ?? "").trim(),
+      });
+    }
+  }
+  return hits;
+}
+
+/** Masks shell `#` comments with spaces and quoted strings with `x` (keeping `\n`) so args like `sleep "$s"` stay visible. */
+function maskShell(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out.push("x");
+      i++;
+      while (i < text.length) {
+        if (quote === '"' && text[i] === "\\" && i + 1 < text.length) {
+          out.push(text[i + 1] === "\n" ? "x\n" : "xx");
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) {
+          out.push("x");
+          i++;
+          break;
+        }
+        out.push(text[i] === "\n" ? "\n" : "x");
+        i++;
+      }
+      continue;
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
+/** Scans shell test scripts for `sleep <duration>` commands. */
+function scanShell(text: string, file: string): Hit[] {
+  const rawLines = text.split("\n");
+  const maskedLines = maskShell(text).split("\n");
+  const hits: Hit[] = [];
+  const SHELL_SLEEP_RE =
+    /(?:^|[;&|{(]\s*|\b(?:then|do|else|exec)\s+)sleep\s+\S/;
+  for (let i = 0; i < maskedLines.length; i++) {
+    const line = maskedLines[i] ?? "";
+    if (SHELL_SLEEP_RE.test(line)) {
+      hits.push({
+        file,
+        line: i + 1,
+        why: "shell sleep",
+        text: (rawLines[i] ?? "").trim(),
+      });
+    }
+  }
+  return hits;
+}
+
 /** Every bare wait in `text`, in line order. No exemptions (#3115). */
 export function scanText(text: string, file = ""): Hit[] {
+  if (file.endsWith(".py")) return scanPython(text, file);
+  if (file.endsWith(".sh")) return scanShell(text, file);
+
   const rawLines = text.split("\n");
+  // Force ESM parsing for standalone files with top-level `await` (e.g., a
+  // single-line `.test.mjs` with no static `import`/`export` declaration) so
+  // TypeScript parses `await` as `AwaitExpression` instead of an identifier.
+  const isCjs = file.endsWith(".cjs") || file.endsWith(".cts");
+  const parseText = isCjs ? text : `${text}\nexport {};\n`;
   const sf = ts.createSourceFile(
     file || "test.ts",
-    text,
+    parseText,
     ts.ScriptTarget.Latest,
     true,
     scriptKindFor(file),
