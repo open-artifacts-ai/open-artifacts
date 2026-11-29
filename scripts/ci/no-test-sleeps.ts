@@ -1054,6 +1054,25 @@ function shellReadsStdinAsCode(nonRedir: string[]): boolean {
   return operands.length === 0;
 }
 
+/** Returns the logical shell line prefix before `idx`, joining `\\\n` continuations. */
+const logicalLinePrefix = (src: string, idx: number): string => {
+  let start = idx;
+  while (start > 0) {
+    const nl = src.lastIndexOf("\n", start - 1);
+    if (nl === -1) {
+      start = 0;
+      break;
+    }
+    if (nl > 0 && src[nl - 1] === "\\") {
+      start = nl - 1;
+      continue;
+    }
+    start = nl + 1;
+    break;
+  }
+  return src.slice(start, idx).replace(/\\\n/g, "");
+};
+
 /** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` or a script file is given). */
 function isShellInterpreterCmd(linePrefix: string): boolean {
   const parts = splitShellSegments(collapseQuotedArgs(linePrefix));
@@ -1242,6 +1261,12 @@ function maskShell(text: string): string {
         scanArithmetic();
         continue;
       }
+      if (ch === "\\" && text[i + 1] === "\n") {
+        // Line continuation: preserve `\n` for line numbers, mark with `\u0000` so `scanShell` joins logical lines.
+        out.push("\u0000\n");
+        i += 2;
+        continue;
+      }
       if (ch === "\n") {
         out.push("\n");
         i++;
@@ -1255,8 +1280,7 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
-        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        const execShell = isShellInterpreterCmd(text.slice(lineStart, i));
+        const execShell = isShellInterpreterCmd(logicalLinePrefix(text, i));
         out.push("<<");
         i += 2;
         let stripTabs = false;
@@ -1312,8 +1336,7 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === "'") {
-        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        const prefix = text.slice(lineStart, i);
+        const prefix = logicalLinePrefix(text, i);
         const execInline = isShellInlineCodePrefix(prefix);
         const cmdPos = !execInline && isCommandWordPosition(prefix);
         i++;
@@ -1336,8 +1359,7 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === '"') {
-        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        const prefix = text.slice(lineStart, i);
+        const prefix = logicalLinePrefix(text, i);
         const execInline = isShellInlineCodePrefix(prefix);
         const cmdPos = !execInline && isCommandWordPosition(prefix);
         if (execInline || cmdPos) {
@@ -1441,14 +1463,19 @@ function scanShell(text: string, file: string): Hit[] {
   const maskedLines = maskShell(text).split("\n");
   const hits: Hit[] = [];
   for (let i = 0; i < maskedLines.length; i++) {
-    const line = maskedLines[i] ?? "";
-    const segments = splitShellSegments(line);
+    const startLine = i;
+    let logical = maskedLines[i] ?? "";
+    while (logical.endsWith("\u0000") && i + 1 < maskedLines.length) {
+      i++;
+      logical = logical.slice(0, -1) + (maskedLines[i] ?? "");
+    }
+    const segments = splitShellSegments(logical);
     if (segments.some(segmentInvokesSleep)) {
       hits.push({
         file,
-        line: i + 1,
+        line: startLine + 1,
         why: "shell sleep",
-        text: (rawLines[i] ?? "").trim(),
+        text: (rawLines[startLine] ?? "").trim(),
       });
     }
   }
