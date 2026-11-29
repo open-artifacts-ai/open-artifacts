@@ -559,44 +559,84 @@ function hasIndependentClear(
   return cleared;
 }
 
+/** Resolves an inline object literal or a `const` identifier initialized with one. */
+function resolveStaticObjectLiteral(
+  expr: ts.Expression,
+  seen = new Set<ts.Node>(),
+): ts.ObjectLiteralExpression | undefined {
+  const e = unwrapExpr(expr);
+  if (ts.isObjectLiteralExpression(e)) return e;
+  if (ts.isIdentifier(e)) {
+    const binding = resolveBinding(e);
+    if (
+      binding &&
+      !seen.has(binding) &&
+      binding.parent &&
+      ts.isVariableDeclaration(binding.parent) &&
+      binding.parent.parent &&
+      ts.isVariableDeclarationList(binding.parent.parent) &&
+      binding.parent.parent.flags & ts.NodeFlags.Const &&
+      binding.parent.initializer
+    ) {
+      seen.add(binding);
+      return resolveStaticObjectLiteral(binding.parent.initializer, seen);
+    }
+  }
+  return undefined;
+}
+
 /** Checks if an options object's array property (`apis` or `toFake`) statically guarantees `setTimeout` is mocked. */
 function fakesSetTimeoutOption(
   arg: ts.Expression | undefined,
   propName: "apis" | "toFake",
 ): boolean {
   if (!arg) return true;
-  if (!ts.isObjectLiteralExpression(arg)) return false;
-  // Walk properties in order (last-write-wins): spreads, shorthand, or computed
-  // keys may set `apis`/`toFake` to a non-setTimeout list, so clear `ok` unless
-  // an explicit literal property after them includes `"setTimeout"`.
+  const rootObj = resolveStaticObjectLiteral(arg);
+  if (!rootObj) return false;
   let ok = true;
-  for (const p of arg.properties) {
-    if (ts.isSpreadAssignment(p)) {
-      ok = false;
-      continue;
-    }
-    if (ts.isShorthandPropertyAssignment(p)) {
-      if (p.name.text === propName) ok = false;
-      continue;
-    }
-    if (ts.isPropertyAssignment(p)) {
-      if (ts.isComputedPropertyName(p.name)) {
-        ok = false;
+  const applyObj = (
+    obj: ts.ObjectLiteralExpression,
+    seen: Set<ts.Node>,
+  ): void => {
+    for (const p of obj.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        const spreadObj = resolveStaticObjectLiteral(p.expression, seen);
+        if (!spreadObj || seen.has(spreadObj)) {
+          ok = false;
+        } else {
+          seen.add(spreadObj);
+          applyObj(spreadObj, seen);
+          seen.delete(spreadObj);
+        }
         continue;
       }
-      const key =
-        ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)
-          ? p.name.text
-          : undefined;
-      if (key === propName) {
-        ok =
-          ts.isArrayLiteralExpression(p.initializer) &&
-          p.initializer.elements.some(
-            (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
-          );
+      if (ts.isShorthandPropertyAssignment(p)) {
+        if (p.name.text === propName) ok = false;
+        continue;
       }
+      if (ts.isPropertyAssignment(p)) {
+        if (ts.isComputedPropertyName(p.name)) {
+          ok = false;
+          continue;
+        }
+        const key =
+          ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)
+            ? p.name.text
+            : undefined;
+        if (key === propName) {
+          ok =
+            ts.isArrayLiteralExpression(p.initializer) &&
+            p.initializer.elements.some(
+              (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
+            );
+        }
+        continue;
+      }
+      // Getters / methods / unknown property kinds cannot be statically trusted.
+      ok = false;
     }
-  }
+  };
+  applyObj(rootObj, new Set<ts.Node>([rootObj]));
   return ok;
 }
 

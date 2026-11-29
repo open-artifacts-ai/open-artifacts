@@ -151,6 +151,30 @@ describe("no-test-sleeps", () => {
       found(
         [
           'import { mock } from "node:test";',
+          'mock.timers.enable({ get apis() { return ["Date"]; } });',
+          "await new Promise((resolve) => setTimeout(resolve, 10));",
+          "mock.timers.reset();",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          'mock.timers.enable({ ...{ apis: ["setTimeout"] } });',
+          "const done = new Promise((resolve) => setTimeout(resolve, 60_000));",
+          "mock.timers.tick(60_000);",
+          "await done;",
+          "mock.timers.reset();",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
           'if (process.argv.includes("--fake")) mock.timers.enable({ apis: ["setTimeout"] });',
           "await new Promise((resolve) => setTimeout(resolve, 5));",
         ].join("\n"),
