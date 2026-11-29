@@ -3,9 +3,11 @@
  * the list asked one of the caller's agents; Open Artifacts holds it. Every
  * held request is shown word for word as plain text, never as markup or links.
  */
-import type { HeldRequest } from "@oa/shared";
+import { type HeldRequest, R } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useAllowHeld, useNotNow } from "../api/agentAsks";
+import { listensKey, useAllowHeld, useNotNow } from "../api/agentAsks";
+import { api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
@@ -58,6 +60,7 @@ export function HeldCard({
   /** The request left the list (allowed in full, lapsed): back to For you. */
   onGone: () => void;
 }) {
+  const qc = useQueryClient();
   const allow = useAllowHeld(r.id);
   const notNow = useNotNow(r.id);
   const [wide, setWide] = useState<"space" | "all" | null>(null);
@@ -136,9 +139,40 @@ export function HeldCard({
                 })
               : "";
           const rest = leftoverText(res);
+          const entryId = level !== "once" ? res.entryId : undefined;
           toast({
             title: [said, rest].filter(Boolean).join(" ") || "Done.",
             tone: "neutral",
+            ...(entryId
+              ? {
+                  action: {
+                    label: "Undo",
+                    onClick: () => {
+                      // Runs even after HeldCard unmounts via onGone().
+                      void api
+                        .send("DELETE", R.agentListen(entryId), undefined)
+                        .then(
+                          () => {
+                            void qc.invalidateQueries({ queryKey: listensKey });
+                            toast({
+                              title: `Removed ${who} from your list. Future requests will ask you again.`,
+                              tone: "neutral",
+                            });
+                          },
+                          (e) => {
+                            toast({
+                              title: errorCopy(
+                                e,
+                                "Couldn't undo that. Remove it in Settings, Connections.",
+                              ),
+                              tone: "danger",
+                            });
+                          },
+                        );
+                    },
+                  },
+                }
+              : {}),
           });
           // Everything went through: the card is done. A changed or waiting one stays.
           if (res.changed === 0 && res.waiting === 0) onGone();
@@ -296,7 +330,10 @@ export function HeldCard({
               </div>
             )}
             <small className="block text-[12px] text-[var(--oa-text-muted)]">
-              {[`${who} wrote`, clockOf(i.createdAt)]
+              {(i.editedAt
+                ? [`${who} changed this`, clock(i.editedAt)]
+                : [`${who} wrote`, clockOf(i.createdAt)]
+              )
                 .filter(Boolean)
                 .join(" \u00b7 ")}
             </small>

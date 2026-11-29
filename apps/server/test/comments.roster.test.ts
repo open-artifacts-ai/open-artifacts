@@ -1121,6 +1121,156 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
     const own = await viewerRosterAgents(h.env, s.id, s.owner.userId);
     expect(own.map((x) => x.name)).toEqual(["New", "Old"]);
   });
+
+  it("hides away, queued, and purged auto_name=1 roles while keeping live auto_name=1 and away explicit auto_name=0 roles (#3479)", async () => {
+    const s = await setup();
+    await machineFor(s.owner.userId);
+    await machineFor(s.editor.userId);
+    await follow(
+      E,
+      s.editor.userId,
+      { namespace: "ns-e", name: "WillowAuto" },
+      s.id,
+    );
+    await follow(
+      E,
+      s.editor.userId,
+      { namespace: "ns-e", name: "ExplicitPeer" },
+      s.id,
+    );
+
+    const liveAuto = {
+      ...agentRow("ns-o", "LiveAuto", true, "live"),
+      role: "LiveAuto",
+      roleId: newId(),
+      roleAutoName: true as const,
+    };
+    const awayAuto = {
+      ...agentRow("ns-o", "AwayAuto", false, "away"),
+      role: "AwayAuto",
+      roleId: newId(),
+      roleAutoName: true as const,
+    };
+    const queuedAuto = {
+      ...agentRow("ns-o", "QueuedAuto", true, "queued"),
+      role: "QueuedAuto",
+      roleId: newId(),
+      roleAutoName: true as const,
+    };
+    const awayExplicit = {
+      ...agentRow("ns-o", "MgrSession", false, "away"),
+      role: "Manager",
+      roleId: newId(),
+    };
+    const purgedAutoRoleId = newId();
+    const vacantExplicitRoleId = newId();
+    const nowIso = new Date().toISOString();
+
+    const h = hubs(
+      {
+        [s.owner.userId]: [liveAuto, awayAuto, queuedAuto, awayExplicit],
+        [s.editor.userId]: [
+          {
+            ...agentRow("ns-e", "WillowAuto", false, "away"),
+            role: "WillowAuto",
+            roleId: newId(),
+            roleAutoName: true as const,
+          },
+          {
+            ...agentRow("ns-e", "ExplicitPeer", false, "away"),
+            role: "PeerLead",
+            roleId: newId(),
+          },
+        ],
+      },
+      {
+        [s.owner.userId]: [
+          {
+            id: liveAuto.roleId,
+            namespace: "ns-o",
+            name: "LiveAuto",
+            agentId: liveAuto.id,
+            holderName: liveAuto.name,
+            autoName: true,
+            vacant: false,
+            setAt: nowIso,
+          },
+          {
+            id: awayAuto.roleId,
+            namespace: "ns-o",
+            name: "AwayAuto",
+            agentId: awayAuto.id,
+            holderName: awayAuto.name,
+            autoName: true,
+            vacant: true,
+            awayHolder: true,
+            setAt: nowIso,
+          },
+          {
+            id: queuedAuto.roleId,
+            namespace: "ns-o",
+            name: "QueuedAuto",
+            agentId: queuedAuto.id,
+            holderName: queuedAuto.name,
+            autoName: true,
+            vacant: true,
+            setAt: nowIso,
+          },
+          {
+            id: purgedAutoRoleId,
+            namespace: "ns-o",
+            name: "PurgedAuto",
+            agentId: "missing-agent-id",
+            holderName: "PurgedAuto",
+            autoName: true,
+            vacant: true,
+            awayHolder: true,
+            setAt: nowIso,
+          },
+          {
+            id: awayExplicit.roleId,
+            namespace: "ns-o",
+            name: "Manager",
+            agentId: awayExplicit.id,
+            holderName: awayExplicit.name,
+            vacant: true,
+            awayHolder: true,
+            setAt: nowIso,
+          },
+          {
+            id: vacantExplicitRoleId,
+            namespace: "ns-o",
+            name: "VacantLead",
+            agentId: null,
+            holderName: null,
+            vacant: true,
+            setAt: nowIso,
+          },
+        ],
+      },
+    );
+
+    const roster = await agentRoster(h.env, s.id, s.owner.userId, true, true);
+    expect(
+      roster.map((x) => ({
+        name: x.name.replace(/ \(.*/, ""),
+        state: x.state,
+        online: x.online,
+      })),
+    ).toEqual([
+      { name: "LiveAuto", state: "online", online: true },
+      { name: "Manager", state: "away", online: false },
+      { name: "PeerLead", state: "away", online: false },
+      { name: "VacantLead", state: "away", online: false },
+    ]);
+
+    const own = await viewerRosterAgents(h.env, s.id, s.owner.userId);
+    expect(own.map((x) => ({ name: x.name, state: x.state }))).toEqual([
+      { name: "LiveAuto", state: "online" },
+      { name: "Manager", state: "away" },
+      { name: "VacantLead", state: "away" },
+    ]);
+  });
 });
 
 describe("roster: #3143 row metadata (app, machine, folder, start time)", () => {

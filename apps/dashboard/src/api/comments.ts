@@ -545,7 +545,8 @@ export const useArtifactAgents = (id: string, enabled: boolean) =>
     staleTime: 30_000,
     // A server without the route (404) stays answered: no refetch on mount or focus.
     refetchOnMount: (q) => q.state.status !== "error",
-    refetchOnWindowFocus: (q) => q.state.status !== "error",
+    refetchOnWindowFocus: (q) =>
+      q.state.status === "error" ? false : "always",
     queryFn: ({ signal }) => api.get(R.artifactAgents(id), AgentList, signal),
   });
 

@@ -84,6 +84,7 @@ export const ERROR_CODES = [
   "already_replaced",
   "replaced",
   "withdrawn",
+  "slot_taken",
   // Publish with expectedVersion or edits (#1216, #1540).
   "version_conflict",
   "edit_failed",
@@ -238,6 +239,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   replaced: 409,
   /** #2511: the ask was withdrawn, so it takes no more picks. */
   withdrawn: 409,
+  /** #2536: the requested ask slot key is already occupied on this page. */
+  slot_taken: 409,
   /** Publish with an expectedVersion that is no longer current, or an edits publish whose base version was replaced first (#1216, #1540); details { currentVersion }. Nothing is published. */
   version_conflict: 409,
   /** Publish with edits where an edit's `old` is not found or found more than once; details { index, reason: "not_found" | "ambiguous", count }. Nothing is published. */

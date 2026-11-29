@@ -42,9 +42,11 @@ import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
+  getCachedAskSlots,
   pageTitles,
   placeAskSlot,
   removeAskSlot,
+  setCachedAskSlots,
   slotsOfPage,
   userDisplayNames,
 } from "../services/ask-slots.js";
@@ -339,8 +341,14 @@ export function mountComments(app: AppType): void {
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
+    c.header("Cache-Control", "private, max-age=5");
+    const cached = getCachedAskSlots(id, c.var.user.id);
+    if (cached !== null) return c.json(cached);
     const slots = await slotsOfPage(c.env, id);
-    if (!slots.length) return c.json([]);
+    if (!slots.length) {
+      setCachedAskSlots(id, c.var.user.id, []);
+      return c.json([]);
+    }
     const placerNames = await userDisplayNames(
       c.env,
       slots.map((s) => s.placedBy ?? "").filter(Boolean),
@@ -475,6 +483,7 @@ export function mountComments(app: AppType): void {
     }
     // Key order, so a page's slots read the same way every time.
     out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    setCachedAskSlots(id, c.var.user.id, out);
     return c.json(out);
   });
 

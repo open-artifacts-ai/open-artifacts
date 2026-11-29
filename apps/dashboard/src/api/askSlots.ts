@@ -18,6 +18,7 @@ export const useAskSlots = (artifactId: string, enabled = true) =>
   useQuery({
     enabled,
     queryKey: askSlotsKey(artifactId),
+    staleTime: 5_000,
     retry: (n, e) =>
       !(e instanceof ApiClientError && e.status === 404) && n < 1,
     queryFn: async ({ signal }): Promise<AskSlot[]> => {

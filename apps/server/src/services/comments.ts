@@ -82,6 +82,11 @@ import {
 } from "./agent-requests.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
+import {
+  assertSlotAvailable,
+  insertOwnAskSlot,
+  invalidateAskSlotsCache,
+} from "./ask-slots-cache.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
 import {
   addresseeOf,
@@ -2189,6 +2194,8 @@ type Resolved = {
   gate?: MentionGate;
   /** #2511: an ask on another artifact this comment's ask replaces; it is withdrawn once this one is posted. */
   crossReplace?: ReplacesRef;
+  /** #2536: optional same-page `[data-oa-ask="<key>"]` slot key requested on `ask.slot`. */
+  slot?: string;
 };
 
 /** The people whose agent an ask is held for: their rows in the asks index open only when they allow it. */
@@ -2501,6 +2508,7 @@ async function resolveExtras(
   if (parsed && !parsed.success)
     throw new ApiError("bad_request", "Invalid ask", parsed.error.issues);
   const askIn = parsed?.success ? parsed.data : undefined;
+  if (askIn?.slot) await assertSlotAvailable(env, artifactId, askIn.slot);
   const viewerId = who.kind === "user" ? who.id : null;
   const roster = await agentRoster(env, artifactId, viewerId, false);
   // The viewer's own running agents (#1535) are keyed by a hash of their
@@ -2765,6 +2773,7 @@ async function resolveExtras(
     ...(notice ? { notice } : {}),
     ...(gate ? { gate } : {}),
     ...(crossReplace ? { crossReplace } : {}),
+    ...(askIn?.slot ? { slot: askIn.slot } : {}),
   };
 }
 
@@ -3079,6 +3088,34 @@ async function addThreadInner(
     throw e;
   }
   const root = t.comments[0];
+  if (root?.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId: a.id,
+        key: r.slot,
+        threadId: t.id,
+        commentId: root.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, a.id)
+        .commentsDelete({
+          threadId: t.id,
+          commentId: root.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId: a.id,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
@@ -3098,8 +3135,10 @@ async function addThreadInner(
       heldAskOwners(r.held),
     );
   // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
-  if (root?.ask?.replaces)
+  if (root?.ask?.replaces) {
     await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
+    invalidateAskSlotsCache(a.id);
+  }
   let crossNotice: string | undefined;
   if (root?.ask && r.crossReplace)
     crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
@@ -3527,6 +3566,34 @@ async function addReplyInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
+  if (c.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId,
+        key: r.slot,
+        threadId,
+        commentId: c.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, artifactId)
+        .commentsDelete({
+          threadId,
+          commentId: c.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) await bindPictures(env, claim.holder, threadId, c.id);
   opts.written?.(c);
   if (who.kind === "user" && r.held?.length)
@@ -3542,8 +3609,10 @@ async function addReplyInner(
       askInfo(c),
       heldAskOwners(r.held),
     );
-  if (c.ask?.replaces)
+  if (c.ask?.replaces) {
     await indexDeleted(env, artifactId, threadId, c.ask.replaces, false);
+    invalidateAskSlotsCache(artifactId);
+  }
   if (c.ask && r.crossReplace) {
     const n = await finishCrossReplace(env, who, viewer, r.crossReplace, {
       artifactId,
@@ -3750,6 +3819,7 @@ export async function answerAsk(
   if (decided) await indexAnswered(env, artifactId, commentId);
   else if (who.kind === "user")
     await indexWeighed(env, artifactId, commentId, who.id);
+  invalidateAskSlotsCache(artifactId);
   // #2478: the owner's own typed answer on an ask one of their own agents posted.
   if (
     !unchanged &&
@@ -4003,6 +4073,7 @@ export async function withdrawAsk(
   );
   if (out.changed) {
     await indexDeleted(env, artifactId, threadId, commentId, false);
+    invalidateAskSlotsCache(artifactId);
     try {
       await env.DB.batch([
         audit(
@@ -4362,6 +4433,7 @@ export async function deleteComment(
     }),
   );
   await indexDeleted(env, artifactId, threadId, commentId, r?.root === true);
+  invalidateAskSlotsCache(artifactId);
   // #2508: the comment's pictures go with it (the whole thread's with a root).
   await deleteCommentPictures(env, threadId, commentId, r?.root === true).catch(
     (e) => logWarn("comment_pictures_delete_failed", e, { artifactId }),

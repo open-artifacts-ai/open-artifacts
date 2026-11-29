@@ -103,4 +103,18 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
       "Never comment, pick an option on an ask or approve anything through your user's signed-in browser, even to test",
     );
   });
+
+  it('carries the check-first and "Done?" ask rules in both BRIEF_RULES and the agents skill (#3079)', () => {
+    expect(BRIEF_RULES).toContain(
+      '- Before asking your user, look for an earlier answer and check the real state read-only. End each step they do outside Open Artifacts with a "Done?" ask.',
+    );
+    const agents = renderSkillPartTemplate("agents");
+    expect(agents).toContain("look for an earlier answer");
+    expect(agents).toContain(
+      "Check the real state yourself first when you can do it read-only.",
+    );
+    expect(agents).toContain(
+      'end it with an ask on the page where the step is: "Done?"',
+    );
+  });
 });

@@ -510,6 +510,11 @@ export const AskInputSchema = z
      * one is posted.
      */
     replaces: z.union([key, ReplacesRefSchema]).optional(),
+    /** #2536: optional `[data-oa-ask="<key>"]` slot on this same page; 409 slot_taken if already occupied. */
+    slot: z
+      .string()
+      .regex(/^[a-z0-9-]{1,64}$/)
+      .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg);
 export type AskInput = z.infer<typeof AskInputSchema>;

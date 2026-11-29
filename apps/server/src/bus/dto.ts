@@ -33,6 +33,8 @@ export type AgentWithMachine = Omit<AgentRow, "sessionStartRowid"> & {
   /** #3132: the role it holds in its own namespace, by name. */
   roleName?: string | null;
   roleId?: string | null;
+  /** #3479: 1 when the held role in its own namespace is an automatic session-name role (`auto_name = 1`). */
+  roleAutoName?: number | null;
   /** #3132: it handed a role on and holds none now. */
   handedOver?: number;
   /** #3132: the role it asked to take over, while that ask is pending. */
@@ -78,6 +80,9 @@ export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
     ...waitingFields(a),
     ...(a.roleName ? { role: a.roleName } : {}),
     ...(a.roleId ? { roleId: a.roleId } : {}),
+    ...(a.roleName && a.roleAutoName === 1
+      ? { roleAutoName: true as const }
+      : {}),
     ...(a.handedOver === 1 ? { handedOver: true } : {}),
     ...(a.privateSessionName === 1 ? { privateSessionName: true } : {}),
     ...(a.pendingRole ? { pendingRole: a.pendingRole } : {}),
