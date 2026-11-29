@@ -385,15 +385,20 @@ export async function validateDesignR2Image(
 
   // R2 serves a byte stream. Read into a bounded reusable buffer so a large
   // object does not require a JS continuation for every small runtime chunk.
-  const reader = body.getReader({
-    mode: "byob",
-  }) as ReadableStreamBYOBReader & {
+  let reader: ReadableStreamBYOBReader & {
     // Workers extension missing from the DOM reader type.
     readAtLeast?(
       minBytes: number,
       view: Uint8Array<ArrayBuffer>,
     ): Promise<ReadableStreamReadResult<Uint8Array<ArrayBuffer>>>;
   };
+  try {
+    reader = body.getReader({ mode: "byob" });
+  } catch (error) {
+    // A non-byte stream rejects BYOB before any bytes have been consumed.
+    if (!(error instanceof TypeError) || body.locked) throw error;
+    return validateDesignImage(body, size, type, path);
+  }
   if (!reader.readAtLeast) {
     reader.releaseLock();
     return validateDesignImage(body, size, type, path);
@@ -426,6 +431,7 @@ async function validateImageReader(
   path: string,
 ) {
   const input = new ImageReader(reader, size);
+  let validationFailed = false;
   try {
     const parser =
       type === "image/png"
@@ -452,6 +458,7 @@ async function validateImageReader(
         },
       );
   } catch (error) {
+    validationFailed = true;
     if (error instanceof InvalidImage)
       throw new ApiError(
         "bad_request",
@@ -463,7 +470,13 @@ async function validateImageReader(
       );
     throw error;
   } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+    try {
+      await reader.cancel();
+    } catch (error) {
+      // Preserve the primary failure if the stream also fails during cleanup.
+      if (!validationFailed) throw error;
+    } finally {
+      reader.releaseLock();
+    }
   }
 }

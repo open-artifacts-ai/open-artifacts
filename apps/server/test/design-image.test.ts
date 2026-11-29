@@ -277,3 +277,144 @@ it("validates PNG chunks and a short tail across reusable R2 reader buffers", as
     await env.FILES.delete(key);
   }
 });
+
+function largePng() {
+  const original = bytes(fixtures["image/png"]);
+  const png = new Uint8Array(131_073);
+  const offset = 33;
+  const payloadLength = png.length - original.length - 12;
+  const crcOffset = offset + 8 + payloadLength;
+  const view = new DataView(png.buffer);
+  png.set(original.subarray(0, offset));
+  view.setUint32(offset, payloadLength);
+  view.setUint32(offset + 4, 0x72614e64);
+  view.setUint32(crcOffset, crc32(png.subarray(offset + 4, crcOffset)));
+  png.set(original.subarray(offset), crcOffset + 4);
+  return png;
+}
+
+function imageObject(body: unknown, size: number): R2ObjectBody {
+  return { body, size } as R2ObjectBody;
+}
+
+it("uses the default reader on a large ordinary non-byte stream", async () => {
+  const png = largePng();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(png);
+      controller.close();
+    },
+  });
+  await expect(
+    validateDesignR2Image(imageObject(body, png.length), "image/png", "image"),
+  ).resolves.toBeUndefined();
+  expect(body.locked).toBe(false);
+});
+
+it("releases an unused BYOB reader without readAtLeast before falling back", async () => {
+  const png = largePng();
+  const body = new ReadableStream({
+    type: "bytes",
+    start(controller) {
+      controller.enqueue(png.slice());
+      controller.close();
+    },
+  });
+  const withoutExtension = {
+    getReader(options?: ReadableStreamGetReaderOptions) {
+      if (!options) return body.getReader();
+      const reader = body.getReader({ mode: "byob" });
+      return { releaseLock: () => reader.releaseLock() };
+    },
+  };
+  await expect(
+    validateDesignR2Image(
+      imageObject(withoutExtension, png.length),
+      "image/png",
+      "image",
+    ),
+  ).resolves.toBeUndefined();
+  expect(body.locked).toBe(false);
+});
+
+it("preserves locked-stream acquisition errors without attempting another reader", async () => {
+  const body = new ReadableStream({ type: "bytes" });
+  const existingReader = body.getReader();
+  const modes: (string | undefined)[] = [];
+  const locked = {
+    get locked() {
+      return body.locked;
+    },
+    getReader(options?: ReadableStreamGetReaderOptions) {
+      modes.push(options?.mode);
+      return body.getReader({ mode: "byob" });
+    },
+  };
+  try {
+    await expect(
+      validateDesignR2Image(imageObject(locked, 131_073), "image/png", "image"),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(modes).toEqual(["byob"]);
+    expect(body.locked).toBe(true);
+  } finally {
+    existingReader.releaseLock();
+  }
+});
+
+it.each(["early EOF", "read failure", "cancel failure"] as const)(
+  "does not reacquire a reader on %s and always releases the lock",
+  async (failure) => {
+    const png = largePng();
+    const readError = new Error("controlled read failure");
+    const cancelError = new Error("controlled cancel failure");
+    const modes: (string | undefined)[] = [];
+    const reads: number[] = [];
+    let cleanedUp = false;
+    let released = false;
+    const body = {
+      getReader(options?: ReadableStreamGetReaderOptions) {
+        modes.push(options?.mode);
+        return {
+          async readAtLeast(minimum: number, buffer: Uint8Array) {
+            const offset = reads.length * minimum;
+            reads.push(minimum);
+            if (failure === "read failure") throw readError;
+            if (failure === "early EOF" && offset >= 131_072) {
+              return { done: true };
+            }
+            const part = png.subarray(offset, offset + minimum);
+            buffer.set(part);
+            return { done: false, value: buffer.subarray(0, part.length) };
+          },
+          async cancel() {
+            cleanedUp = true;
+            if (failure !== "early EOF") throw cancelError;
+          },
+          releaseLock() {
+            released = true;
+          },
+        };
+      },
+    };
+    const validation = validateDesignR2Image(
+      imageObject(body, png.length),
+      "image/png",
+      "image",
+    );
+    if (failure === "early EOF") {
+      await expect(validation).rejects.toMatchObject({
+        details: { reason: "design_image_invalid" },
+      });
+    } else {
+      await expect(validation).rejects.toBe(
+        failure === "read failure" ? readError : cancelError,
+      );
+    }
+    expect(modes).toEqual(["byob"]);
+    expect(reads).toEqual(
+      failure === "read failure" ? [65_536] : [65_536, 65_536, 65_536],
+    );
+    expect(cleanedUp).toBe(true);
+    expect(released).toBe(true);
+  },
+);
