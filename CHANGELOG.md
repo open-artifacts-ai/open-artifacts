@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.285.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.284.0...v0.285.0) (2026-11-29)
+
+
+### Features
+
+* **viewer:** show the page publisher in the title bar and notify the page agent by default ([#2610](https://github.com/open-artifacts-ai/open-artifacts/issues/2610)) ([#3372](https://github.com/open-artifacts-ai/open-artifacts/issues/3372)) ([a4ceb8f](https://github.com/open-artifacts-ai/open-artifacts/commit/a4ceb8fd52b32d58e4cdacb0c86769705fe14991))
+
 ## [0.284.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.283.2...v0.284.0) (2026-11-29)
 
 
