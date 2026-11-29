@@ -407,6 +407,7 @@ async function emailShare(
     title: string;
     format: string;
     doc: number;
+    nativeDesign: number;
   },
   email: string,
   role: ShareRole,

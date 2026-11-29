@@ -137,7 +137,7 @@ it.each(["fresh install", "upgrade from 0061"])(
         "listed_deliveries",
       ];
       const snapshot = () =>
-        DB.batch([
+        DB.batch<Record<string, unknown>>([
           prepare("select rowid, * from artifacts order by rowid"),
           prepare(
             "select * from space_members order by space_id, user_id, source",

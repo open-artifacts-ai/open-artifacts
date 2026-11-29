@@ -7,16 +7,110 @@ import {
   PageSchema,
   PublishResultSchema,
   R,
+  UploadCreatedSchema,
   VersionInfoSchema,
 } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { allocateVersion } from "../src/services/artifacts.js";
 import { api, login } from "./helpers.js";
 import { connect, E, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const page = PageSchema(ArtifactSummarySchema);
+
+it("rejects old and wrong-kind writers without changing pinned bytes or accounting", async () => {
+  const owner = await login(`design-downgrade-${crypto.randomUUID()}@x.com`);
+  const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+    method: "POST",
+    body: { title: "Preserved Design", requestId: crypto.randomUUID() },
+  });
+  expect(created.status).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const pinned = async () => {
+    const response = await api(
+      app,
+      R.versionFile(id, 1, DESIGN_SOURCE),
+      owner.cookie,
+    );
+    expect(response.status).toBe(200);
+    return response.text();
+  };
+  const oldBytes = await pinned();
+  const slotResponse = await api(app, R.uploads, owner.cookie, {
+    method: "POST",
+    body: { artifactId: id, path: "index.html", size: 32 },
+  });
+  expect(slotResponse.status).toBe(201);
+  const { uploadId } = UploadCreatedSchema.parse(await slotResponse.json());
+  const { id: token } = await createPat(env, owner.userId, "Former writer");
+
+  // The shipped allocation SQL omitted both flags and would otherwise see HTML.
+  await expect(
+    env.DB.batch([
+      env.DB.prepare(
+        "update artifacts set current_version = current_version + 1, updated_at = ?, last_agent_name = ?, last_agent_version = ?, format = ? where id = ? and deleted_at is null returning current_version",
+      ).bind(2, null, null, "html", id),
+      env.DB.prepare(
+        "insert into versions (artifact_id, version, entry, manifest, language, message, agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format) select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts where id = ? and deleted_at is null",
+      ).bind(
+        "index.html",
+        "[]",
+        null,
+        "legacy restore",
+        null,
+        null,
+        null,
+        null,
+        owner.userId,
+        2,
+        "html",
+        id,
+      ),
+      env.DB.prepare("update uploads set consumed = 1 where id = ?").bind(
+        uploadId,
+      ),
+    ]),
+  ).rejects.toThrow(/invalid native Design version/);
+
+  const wrong = await env.DB.batch(
+    allocateVersion(env.DB, {
+      id,
+      now: 2,
+      agent: {
+        name: "Wrong kind",
+        version: null,
+        via: { kind: "token", id: token },
+      },
+      userId: owner.userId,
+      format: "html",
+      entry: "index.html",
+      manifest: "[]",
+      language: null,
+      message: null,
+    }),
+  );
+  expect(wrong.map(({ meta }) => meta.changes)).toEqual([0, 0, 0]);
+  const actual = await env.DB.prepare(
+    `select current_version as head,
+       (select count(*) from versions where artifact_id = artifacts.id) as versions,
+       (select count(*) from design_requests where artifact_id = artifacts.id) as receipts,
+       (select consumed from uploads where id = ?) as consumed,
+       (select versions_published from tokens where id = ?) as published
+     from artifacts where id = ?`,
+  )
+    .bind(uploadId, token, id)
+    .first();
+  expect(actual).toEqual({
+    head: 1,
+    versions: 1,
+    receipts: 1,
+    consumed: 0,
+    published: 0,
+  });
+  expect(await pinned()).toBe(oldBytes);
+});
 
 it.each(["0", "1"])(
   "keeps Design and HTML filters distinct with DOCS_PREVIEW=%s",
