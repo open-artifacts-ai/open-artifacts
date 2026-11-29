@@ -9,7 +9,6 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
-import { AppLink } from "./AppLink";
 import { BAR } from "./ui";
 
 const LABEL: Record<Format, string> = {
@@ -34,7 +33,10 @@ const FORMATS = [
     .filter((value) => value !== "doc")
     .map((value) => ({ value, label: LABEL[value] })),
 ];
-const WAITING = [{ value: ALL, label: "All" }];
+const WAITING = [
+  { value: ALL, label: "All" },
+  { value: "needs_answer", label: "Needs your answer" },
+] as const;
 const TEXT = "text-[length:var(--oa-text-sm)]";
 const ITEM = `h-[30px] px-[var(--oa-space-3)] ${TEXT}`;
 
@@ -174,19 +176,15 @@ export function Filters(p: FilterProps) {
                 key={o.value}
                 type="button"
                 aria-pressed={on}
-                onClick={() => p.onWaiting(undefined)}
+                onClick={() =>
+                  p.onWaiting(o.value === ALL ? undefined : o.value)
+                }
                 className={`h-7 rounded-full border px-[var(--oa-space-3)] ${TEXT} transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${on ? "border-transparent bg-[var(--oa-accent)] text-[var(--oa-accent-text)]" : "border-input bg-background text-foreground hover:bg-muted"}`}
               >
                 {o.label}
               </button>
             );
           })}
-          <AppLink
-            href="/inbox"
-            className={`inline-flex h-7 items-center rounded-full border border-input bg-background px-[var(--oa-space-3)] ${TEXT} text-foreground no-underline transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
-          >
-            Needs your answer
-          </AppLink>
         </div>
       )}
       {(p.format || p.agent || p.via || p.waiting) && (
