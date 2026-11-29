@@ -201,83 +201,110 @@ describe("oa-bus rules codex-hook (#3043)", () => {
     }
   });
 
-  it("subprocesses `rules codex-hook` against a real daemon socket with piped JSON, EOF, oversized, and silent stdin (#3393)", async () => {
-    const home = mkdtempSync(
-      join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
-    );
-    dirs.push(home);
-    const seen: (string | undefined)[] = [];
-    const srv = await serveDaemon({
-      path: daemonSocketPath(home),
-      onHello: () => ({ error: "no" }),
-      onFrame: () => undefined,
-      onHabits: (req) => {
-        seen.push(req.codex_thread);
-        return "SUBPROCESS_RULES";
-      },
-    });
-    const jiti = fileURLToPath(
-      new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url),
-    );
-    const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
-    const runHook = (mode: "json" | "eof" | "oversized" | "silent") =>
-      new Promise<{ code: number | null; out: string }>((resolve, reject) => {
-        const child = spawn(
-          process.execPath,
-          [jiti, cli, "rules", "codex-hook"],
-          {
-            env: { ...process.env, OA_BUS_HOME: home },
-            stdio: ["pipe", "pipe", "pipe"],
-          },
-        );
-        child.stdin.on("error", () => {});
-        let out = "";
-        child.stdout.on("data", (d) => {
-          out += d;
-        });
-        child.on("error", reject);
-        child.on("close", (code) => resolve({ code, out: out.trim() }));
-        if (mode === "json") {
-          child.stdin.end(
-            JSON.stringify({
-              session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
-            }),
-          );
-        } else if (mode === "eof") {
-          child.stdin.end();
-        } else if (mode === "oversized") {
-          child.stdin.end(
-            JSON.stringify({
-              session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
-              pad: "x".repeat(70_000),
-            }),
-          );
-        }
-        // mode === "silent": leave child.stdin open without writing
-      });
-
-    try {
-      const wantLine = JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "SessionStart",
-          additionalContext: "SUBPROCESS_RULES",
+  it.each([
+    {
+      label: "piped JSON",
+      mode: "json" as const,
+      wantThread: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+    },
+    { label: "EOF stdin", mode: "eof" as const, wantThread: undefined },
+    {
+      label: "oversized stdin (>64 KiB)",
+      mode: "oversized" as const,
+      wantThread: undefined,
+    },
+    {
+      label: "silent open stdin",
+      mode: "silent" as const,
+      wantThread: undefined,
+    },
+  ])(
+    "subprocesses `rules codex-hook` against a real daemon socket with $label (#3393)",
+    async ({ mode, wantThread }) => {
+      const home = mkdtempSync(
+        join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
+      );
+      dirs.push(home);
+      const seen: (string | undefined)[] = [];
+      const srv = await serveDaemon({
+        path: daemonSocketPath(home),
+        onHello: () => ({ error: "no" }),
+        onFrame: () => undefined,
+        onHabits: (req) => {
+          seen.push(req.codex_thread);
+          return "SUBPROCESS_RULES";
         },
       });
-      for (const mode of ["json", "eof", "oversized", "silent"] as const) {
-        const r = await runHook(mode);
-        expect(r.code).toBe(0);
-        expect(r.out).toBe(wantLine);
+      const jiti = fileURLToPath(
+        new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url),
+      );
+      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const child = spawn(
+        process.execPath,
+        [jiti, cli, "rules", "codex-hook"],
+        {
+          env: { ...process.env, OA_BUS_HOME: home },
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+      try {
+        const result = await new Promise<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+          out: string;
+          err: string;
+        }>((resolve, reject) => {
+          child.stdin.on("error", () => {});
+          let out = "";
+          let err = "";
+          child.stdout.on("data", (d) => {
+            out += d;
+          });
+          child.stderr.on("data", (d) => {
+            err += d;
+          });
+          child.on("error", reject);
+          child.on("close", (code, signal) =>
+            resolve({ code, signal, out: out.trim(), err: err.trim() }),
+          );
+          if (mode === "json") {
+            child.stdin.end(
+              JSON.stringify({
+                session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+              }),
+            );
+          } else if (mode === "eof") {
+            child.stdin.end();
+          } else if (mode === "oversized") {
+            child.stdin.end(
+              JSON.stringify({
+                session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
+                pad: "x".repeat(70_000),
+              }),
+            );
+          }
+          // mode === "silent": leave child.stdin open without writing;
+          // child must still exit 0 after readCodexHookStdin's bound.
+        });
+
+        const wantLine = JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "SessionStart",
+            additionalContext: "SUBPROCESS_RULES",
+          },
+        });
+        expect(result.signal, result.err).toBeNull();
+        expect(result.code, result.err).toBe(0);
+        expect(result.out, result.err).toBe(wantLine);
+        expect(seen).toEqual([wantThread]);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await srv.close();
       }
-      expect(seen).toEqual([
-        "01a224c5-5dca-7683-b529-1b005a61a2a8",
-        undefined,
-        undefined,
-        undefined,
-      ]);
-    } finally {
-      await srv.close();
-    }
-  });
+    },
+    // Covers jiti cold transpile on a loaded CI runner (see service.test.ts #1478).
+    15_000,
+  );
 });
 
 describe("Codex hooks.json management (#3043)", () => {

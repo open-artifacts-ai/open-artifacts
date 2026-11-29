@@ -36,6 +36,7 @@ export function readCodexHookStdin(
   stream: NodeJS.ReadableStream & {
     isTTY?: boolean;
     readableEnded?: boolean;
+    unref?: () => void;
   } = process.stdin,
   timeoutMs = CODEX_HOOK_STDIN_TIMEOUT_MS,
 ): Promise<string> {
@@ -53,6 +54,7 @@ export function readCodexHookStdin(
       stream.off("end", finish);
       stream.off("error", finish);
       stream.pause();
+      stream.unref?.();
       resolve(overflow ? "" : Buffer.concat(chunks).toString("utf8"));
     };
     const onData = (c: Buffer | string) => {
