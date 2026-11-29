@@ -575,8 +575,6 @@ const RunVersionPush = z.strictObject({
   type: z.literal("run_version"),
   /** null: the owner cleared it, the instance names none (#2719). */
   run_version: RunVersionSchema.nullable(),
-  /** The instance's current version (BUS_CAPS.runVersionServer); updates the daemon's cached server version on persistent sockets. */
-  server_version: WellFormedText.pipe(z.string().max(1024)).optional(),
 });
 
 /** The owner's quiet hours began, ended or changed (BUS_CAPS.ownerAway). */

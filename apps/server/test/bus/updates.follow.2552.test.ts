@@ -151,29 +151,6 @@ describe("following the instance (#2552)", () => {
     },
   );
 
-  it("includes server_version on run_version push only for sockets advertising run_version_server", async () => {
-    const legacy = await open("1.1.0", "1.1.0");
-    const modernM = await machine("modern", legacy.who.userId);
-    const modern = await daemon(modernM.token);
-    modern.send({
-      ...hello("modern"),
-      client_version: "1.1.0",
-      caps: [BUS_CAPS.runVersion, BUS_CAPS.runVersionServer],
-    } as ClientFrame);
-    const modernHello = await waitFor(modern, "hello_ok");
-    expect(modernHello.caps).toContain(BUS_CAPS.runVersionServer);
-    const observer = await hubOf("~release-lag");
-    await observer.observeRelease("2.4.0", "1.1.0");
-    const legacyPush = await waitFor(legacy.d, "run_version");
-    const modernPush = await waitFor(modern, "run_version");
-    expect(legacyPush.run_version).toBe("2.4.0");
-    expect(legacyPush).not.toHaveProperty("server_version");
-    expect(modernPush.run_version).toBe("2.4.0");
-    expect(modernPush.server_version).toBe("2.4.0");
-    legacy.d.close();
-    modern.close();
-  });
-
   it("offers the running release when an offline daemon reconnects after deployment", async () => {
     const { d, m, stub, target } = await open("1.1.0", "1.1.0");
     expect(target).toBeNull();

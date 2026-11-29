@@ -128,13 +128,6 @@ export const BUS_CAPS = {
    */
   runVersion: "run_version",
   /**
-   * Server version on `run_version` push: the hub includes `server_version` on
-   * `run_version` pushes only to a socket whose hello listed this cap, and
-   * lists it in `hello_ok.caps` (`RunVersionPush` is a strict object, so an
-   * older daemon would drop the frame otherwise).
-   */
-  runVersionServer: "run_version_server",
-  /**
    * Notice fields (#2768): a deliver frame from the reserved sender may carry
    * `meta` (kind, ids, user id, `until`) as data beside its text. The hub sends
    * it only to a socket whose hello listed this cap and lists it in

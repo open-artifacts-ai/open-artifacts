@@ -422,7 +422,6 @@ const HUB_CAPS = [
   BUS_CAPS.nameChosen,
   BUS_CAPS.ackConfirm,
   BUS_CAPS.runVersion,
-  BUS_CAPS.runVersionServer,
   BUS_CAPS.noticeMeta,
   BUS_CAPS.ownerAway,
   BUS_CAPS.guest,
@@ -497,12 +496,6 @@ const ownerAwayFrame = (until: number | null) =>
 const runVersionGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.runVersion);
-};
-
-/** `run_version.server_version` goes only to a socket whose hello listed BUS_CAPS.runVersionServer. */
-const runVersionServerGated = (ws: WebSocket): boolean => {
-  const caps = attachmentOf(ws)?.caps;
-  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.runVersionServer);
 };
 
 /** How long the hub keeps the instance's named version before it asks D1 again. */
@@ -7327,7 +7320,6 @@ export class BusHub extends DurableObject<Env> {
           hasCap(f, BUS_CAPS.waitingQuery) ||
           hasCap(f, BUS_CAPS.ackConfirm) ||
           hasCap(f, BUS_CAPS.runVersion) ||
-          hasCap(f, BUS_CAPS.runVersionServer) ||
           hasCap(f, BUS_CAPS.noticeMeta) ||
           hasCap(f, BUS_CAPS.ownerAway) ||
           hasCap(f, BUS_CAPS.guest) ||
@@ -7345,7 +7337,6 @@ export class BusHub extends DurableObject<Env> {
                     (c !== BUS_CAPS.ownerAway &&
                       c !== BUS_CAPS.guest &&
                       c !== BUS_CAPS.mailExpiry &&
-                      c !== BUS_CAPS.runVersionServer &&
                       c !== BUS_CAPS.sessionsGone &&
                       c !== BUS_CAPS.codexCheck &&
                       c !== BUS_CAPS.agyCheck &&
@@ -7922,9 +7913,6 @@ export class BusHub extends DurableObject<Env> {
       id: frameId(),
       type: "run_version",
       run_version: this.#targetFor(ws),
-      ...(runVersionServerGated(ws)
-        ? { server_version: this.#serverVersion }
-        : {}),
     });
   }
 

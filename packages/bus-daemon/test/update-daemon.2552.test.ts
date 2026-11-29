@@ -14,6 +14,7 @@ import {
   writeState,
 } from "../src/index.ts";
 import type { FetchedRelease } from "../src/update/fetch.ts";
+import { fetchHealthzVersion } from "../src/update/updater.ts";
 import type { VerifiedRelease } from "../src/update/verify.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
@@ -158,7 +159,13 @@ describe("the loop on, end to end (#2552)", () => {
     ...(run === undefined ? {} : { run_version: run }),
   });
   /** A daemon running 1.0.0 whose ticks the test drives by hand. */
-  async function rig(opts: { armed?: boolean; defaultHome?: boolean } = {}) {
+  async function rig(
+    opts: {
+      armed?: boolean;
+      defaultHome?: boolean;
+      refreshServerVersion?: () => Promise<string | undefined>;
+    } = {},
+  ) {
     const home = mkdtempSync(join(tmpdir(), "oa-ue-"));
     process.env.OA_BUS_HOME = home;
     installVersion(home, "1.0.0", fill("1.0.0"));
@@ -180,6 +187,8 @@ describe("the loop on, end to end (#2552)", () => {
         now: () => clock,
         fetch,
         verify: (r) => release(r.version).ver,
+        refreshServerVersion:
+          opts.refreshServerVersion ?? (async () => undefined),
       },
     });
     const u = h.daemon.updater as Updater;
@@ -345,25 +354,29 @@ describe("the loop on, end to end (#2552)", () => {
     expect(currentVersion(w.home)).toBe("1.0.0");
   });
 
-  it("persistent socket: a run_version push carrying server_version updates the daemon's serverVersion and swaps", async () => {
-    const w = await rig();
-    await w.h.next("hello");
+  it("new daemon stays within the 16-cap hub limit and refreshes stale serverVersion via /healthz on a persistent-socket run_version push", async () => {
+    let liveVersion = "1.0.0";
+    const refresh = vi.fn(async () => liveVersion);
+    const w = await rig({ refreshServerVersion: refresh });
+    const hFrame = await w.h.next("hello");
+    // Released hubs accept at most 16 caps in hello.
+    expect((hFrame.caps as string[]).length).toBeLessThanOrEqual(16);
     // Connected while server is on 1.0.0 (same as daemon).
     w.h.toDaemon({
       ...hello(null),
       server_version: "1.0.0",
-      caps: ["run_version", "run_version_server"],
     });
     await w.h.quiet();
     expect(w.fetched).toEqual([]);
     // Server deploys 1.1.0 and pushes run_version over the same persistent socket.
+    liveVersion = "1.1.0";
     w.h.toDaemon({
       id: "p1",
       type: "run_version",
       run_version: "1.1.0",
-      server_version: "1.1.0",
     });
     await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    expect(refresh).toHaveBeenCalledTimes(1);
     const sw = switching(w.h)[0] as { id: string; to: string };
     expect(sw.to).toBe("1.1.0");
     w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
@@ -372,9 +385,8 @@ describe("the loop on, end to end (#2552)", () => {
   });
 
   it("a refused ahead_of_server push does not clobber the already-staged named version", async () => {
-    const w = await rig();
+    const w = await rig({ refreshServerVersion: async () => "1.1.0" });
     await w.h.next("hello");
-    // Hold swap by making hub not ack yet; stage 1.1.0 when server is 1.1.0.
     w.h.toDaemon({
       ...hello("1.1.0"),
       server_version: "1.1.0",
@@ -383,7 +395,7 @@ describe("the loop on, end to end (#2552)", () => {
       expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
     );
     expect(w.named()).toBe("1.1.0");
-    // An older hub pushes 1.2.0 without server_version -> refused as ahead_of_server.
+    // Hub pushes 1.2.0 while /healthz still reports 1.1.0 -> refused as ahead_of_server.
     w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
     await w.h.quiet();
     // 1.1.0 must remain named so it is not deadlocked forever.
@@ -391,20 +403,20 @@ describe("the loop on, end to end (#2552)", () => {
   });
 
   it("replacing a staged release with a newer one keeps the earlier readySince deadline", async () => {
-    const w = await rig();
+    let liveVersion = "1.0.0";
+    const w = await rig({ refreshServerVersion: async () => liveVersion });
     await w.h.next("hello");
     w.h.toDaemon({
       ...hello(null),
       server_version: "1.0.0",
-      caps: ["run_version", "run_version_server"],
     });
     await w.h.quiet();
     // Stage 1.1.0 at T0.
+    liveVersion = "1.1.0";
     w.h.toDaemon({
       id: "p1",
       type: "run_version",
       run_version: "1.1.0",
-      server_version: "1.1.0",
     });
     await vi.waitFor(() =>
       expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
@@ -413,15 +425,44 @@ describe("the loop on, end to end (#2552)", () => {
     expect(firstReady).toBe(T0);
     // 15 minutes later, 1.2.0 ships before 1.1.0 switched.
     w.advance(15 * 60_000);
+    liveVersion = "1.2.0";
     w.h.toDaemon({
       id: "p2",
       type: "run_version",
       run_version: "1.2.0",
-      server_version: "1.2.0",
     });
     await vi.waitFor(() =>
       expect(readPolicy(w.home).staged?.version).toBe("1.2.0"),
     );
     expect(readPolicy(w.home).staged?.readySince).toBe(firstReady);
+  });
+
+  it("fetchHealthzVersion reads same-origin version and ignores cross-origin or failed responses", async () => {
+    const okFetch = (async () =>
+      ({
+        ok: true,
+        url: "https://oa.example.com/healthz",
+        json: async () => ({ ok: true, version: "0.285.0" }),
+      }) as Response) as unknown as typeof fetch;
+    expect(await fetchHealthzVersion("https://oa.example.com", okFetch)).toBe(
+      "0.285.0",
+    );
+
+    const crossOrigin = (async () =>
+      ({
+        ok: true,
+        url: "https://evil.example.net/healthz",
+        json: async () => ({ ok: true, version: "9.9.9" }),
+      }) as Response) as unknown as typeof fetch;
+    expect(
+      await fetchHealthzVersion("https://oa.example.com", crossOrigin),
+    ).toBeUndefined();
+
+    const failFetch = (async () => {
+      throw new Error("network down");
+    }) as unknown as typeof fetch;
+    expect(
+      await fetchHealthzVersion("https://oa.example.com", failFetch),
+    ).toBeUndefined();
   });
 });

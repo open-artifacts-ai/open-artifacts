@@ -115,7 +115,6 @@ describe("hello caps", () => {
       nameChosen: "name_chosen",
       ackConfirm: "ack_confirm",
       runVersion: "run_version",
-      runVersionServer: "run_version_server",
       noticeMeta: "notice_meta",
       ownerAway: "owner_away",
       guest: "guest",

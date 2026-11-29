@@ -90,6 +90,8 @@ export type UpdaterDeps = {
   ) => Promise<boolean>;
   /** The hub's version from its last hello_ok, when known. */
   serverVersion: () => string | undefined;
+  /** Refreshes the hub's version (e.g. from same-origin /healthz) when a persistent-socket push looks ahead_of_server. */
+  refreshServerVersion?: () => Promise<string | undefined>;
   /** Ends the daemon non-zero so the service starts the new version. */
   exit: (code: number) => void;
   log: (msg: string) => void;
@@ -106,6 +108,28 @@ export type UpdateOutcome =
   | { kind: "proof_refused"; code: string }
   | { kind: "retry_later" }
   | { kind: "switching"; version: string };
+
+/** Reads the instance's current version from same-origin /healthz (5 s timeout). */
+export async function fetchHealthzVersion(
+  hub: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<string | undefined> {
+  try {
+    const target = `${hub.replace(/\/+$/, "")}/healthz`;
+    const res = await fetchImpl(target, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return undefined;
+    if (new URL(res.url || target).origin !== new URL(hub).origin)
+      return undefined;
+    const body = (await res.json()) as { version?: unknown };
+    return typeof body?.version === "string" && body.version.length > 0
+      ? body.version
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** `oaBus.settingsKinds` of a package.json, read as data: undefined when malformed. */
 export function settingsKinds(pkg: unknown): string[] | undefined {
@@ -272,8 +296,22 @@ export class Updater {
     if (running === undefined) return { kind: "disabled" };
     const now = this.now();
     const s = readPolicy(home);
-    const server = this.d.serverVersion();
-    const dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
+    let server = this.d.serverVersion();
+    let dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
+    // A persistent socket's cached hello_ok.server_version goes stale when the
+    // hub deploys a newer release without disconnecting. Refresh from /healthz
+    // before refusing as ahead_of_server.
+    if (
+      !dec.ok &&
+      dec.reason === "ahead_of_server" &&
+      this.d.refreshServerVersion
+    ) {
+      const fresh = await this.d.refreshServerVersion().catch(() => undefined);
+      if (fresh !== undefined && fresh !== server) {
+        server = fresh;
+        dec = accept(s, i, now, { running, server });
+      }
+    }
     if (!dec.ok) {
       const delay = startupRetryAt(s, i.version) - now;
       if (
