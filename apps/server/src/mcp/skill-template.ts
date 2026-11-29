@@ -192,33 +192,33 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, re-fetch ${T("origin")}/skill.md.
+Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Hosts pages, docs and code with versions, sharing and live data. Content publishes add a version at the same URL; settings-only updates in place.
+${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, sharing and live data. Content publishes add a version at the same URL; settings-only updates in place.
 
 ## Connect
 
-- Endpoint: \`${T("origin")}/mcp\` (Streamable HTTP). OAuth (preferred) or PAT from ${T("origin")}/settings/connections in \`${PAT_FILE}\`. Members only. Setup, curl, bus \`doctor\`: ${T("origin")}/skill/setup.md.
+- \`${T("origin")}/mcp\` (Streamable HTTP). OAuth or PAT from ${T("origin")}/settings/connections in \`${PAT_FILE}\`. Members only. Setup/curl/bus \`doctor\`: ${T("origin")}/skill/setup.md.
 
 ## Publishing
 
 - Use only these tools (\`publish_artifact\` etc.), never your harness's page tool.
-- File on disk (<=${FILE_MB}): upload; never read, print, check (\`cat\`,\`head\`,\`ls\`,\`wc\`,\`get_artifact\`) or paste as \`content\`. Only files you wrote or were asked to publish (no credentials/keys/\`.env\`; outside cwd needs user's yes):
+- Disk file (<=${FILE_MB}): upload; never read, print, check (\`cat\`,\`head\`,\`ls\`,\`wc\`,\`get_artifact\`) or paste as \`content\`. Only files you wrote/were asked to publish (no credentials/keys/\`.env\`; outside cwd needs yes):
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
   3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (no disk file, <${INLINE}): \`publish_artifact { title, format, content }\`. Pass \`id\` for a new version, \`edits\` (\`[{ old, new }]\`, each \`old\` once), \`expectedVersion\` to prevent overwrites.
-- Settings only (title, description, visibility, capabilities, dataWriters): pass \`id\` with no content/files.
-- Visibility defaults to private (or team if admin-set). Make public only when asked.${
+- Inline (<${INLINE}, no disk file): \`publish_artifact { title, format, content }\`. Pass \`id\` for a new version, \`edits\` (\`[{ old, new }]\`, each \`old\` once), \`expectedVersion\`.
+- Settings only (title, description, visibility, capabilities, dataWriters): \`id\` without content/files.
+- Visibility defaults to private (or team if admin-set); make public only when asked.${
     spaces
-      ? "\n- Default: personal space. For a shared space, call `list_spaces` and pass `spaceId` (new artifacts only)."
+      ? "\n- Personal space by default; for a shared space, call `list_spaces` and pass `spaceId` (new only)."
       : ""
   }
 
 ## Reading
 
-- \`get_artifact { id }\` returns metadata and text <=1 MB (else 10-min \`downloadUrl\`). Unless editing HTML, use \`view: "text"\`, \`find: "<words>"\` or \`sinceVersion: n\`.
-- \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page with \`cursor\`; \`restore_version\` republishes an old version.
+- \`get_artifact { id }\` returns metadata and text <=1 MB (else 10-min \`downloadUrl\`). Unless you are editing the HTML, read with \`view: "text"\` (visible text only), \`find: "<words>"\` (just the matching parts) or \`sinceVersion: n\` (a diff).
+- \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` restores an old version.
 
 ## Asks and comments
 
@@ -256,10 +256,10 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 ## More
 
 - ${T("origin")}/skill/setup.md: OAuth/PAT, curl, bus doctor.
-- ${T("origin")}/skill/tools.md: MCP tool params and examples.
-- ${T("origin")}/skill/files.md: formats, uploads, pages, sharing, errors.
-- ${T("origin")}/skill/live-data.md: live data, window.openArtifacts, public interactive pages.
-- ${T("origin")}/skill/agents.md: peers, status pages, bus, handoffs.
+- ${T("origin")}/skill/tools.md: tool params and examples.
+- ${T("origin")}/skill/files.md: formats, uploads, pages, sharing.
+- ${T("origin")}/skill/live-data.md: live data, window.openArtifacts, public pages.
+- ${T("origin")}/skill/agents.md: peers, status, bus, handoffs.
 - ${T("origin")}/skill/import.md: import artifacts from past chats, wrapping React components as working pages.
 `;
 }
