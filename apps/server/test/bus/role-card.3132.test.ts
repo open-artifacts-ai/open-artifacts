@@ -105,9 +105,8 @@ async function makeAway(s: Awaited<ReturnType<typeof setup>>) {
   const t = base();
   await runInDurableObject(s.hub, (_: BusHub, st) =>
     st.storage.sql.exec(
-      "update agents set live = 0, away_since = ? where name = ?",
+      "update agents set live = 0, away_since = ? where name = 'platform'",
       t,
-      s.names[0] as string,
     ),
   );
   return t;
@@ -165,7 +164,7 @@ describe("the handover card (#3132)", () => {
         name: "platform",
         namespace: s.namespace,
         agentName: s.names[1],
-        priorHolderName: s.names[0],
+        priorHolderName: "platform",
         holder: { state: "away", since: new Date(t).toISOString() },
         expiresAt: proposal.expiresAt,
       },
@@ -214,7 +213,7 @@ describe("the handover card (#3132)", () => {
     expect((await decide(s.who.cookie, "bad id!")).status).toBe(400);
     expect((await decide(s.who.cookie, proposal.id, "bogus")).status).toBe(400);
     const roles = await rolesOf(s.who.cookie);
-    expect(roles[0]?.holderName).toBe(s.names[0]);
+    expect(roles[0]?.holderName).toBe("platform");
     s.d.close();
   });
 
@@ -235,7 +234,7 @@ describe("the handover card (#3132)", () => {
     });
     const roles = await rolesOf(s.who.cookie);
     expect(roles).toHaveLength(1);
-    expect(roles[0]?.holderName).toBe(s.names[1]);
+    expect(roles[0]?.holderName).toBe("platform");
     expect(await rows(s.who.userId)).toEqual(
       expect.arrayContaining(["bus.role.confirmed", "bus.role.moved"]),
     );
@@ -257,7 +256,7 @@ describe("the handover card (#3132)", () => {
       status: "refused",
       reason: "rejected",
     });
-    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe(s.names[0]);
+    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe("platform");
     const a = await rows(s.who.userId);
     expect(a).toContain("bus.role.refused");
     expect(a).not.toContain("bus.role.moved");
@@ -314,10 +313,12 @@ describe("the handover card (#3132)", () => {
     ).toBe(true);
     const r = await decide(s.who.cookie, a.proposal.id);
     expect(r.status).toBe(200);
-    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe(s.names[1]);
+    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe("platform");
 
     // A second request, a day on: the card answers expired too, and leaves For you.
-    const b = await s.propose("unheld", s.names[1] as string);
+    s.d.send(up("u2", "ref2", uniq("PlatC"), s.namespace));
+    const third = (await waitFor(s.d, "agent_ok")).bus_name;
+    const b = await s.propose("unheld", third);
     await setClock(
       s.who.userId,
       t0 + BUS_ROLE_PROPOSAL_TTL_MS + BUS_ROLE_PROPOSAL_CARD_TTL_MS,
@@ -328,7 +329,7 @@ describe("the handover card (#3132)", () => {
     const late = await decide(s.who.cookie, b.proposal.id);
     expect(late.status).toBe(409);
     expect((await errOf(late)).details).toEqual({ reason: "expired" });
-    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe(s.names[1]);
+    expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe("platform");
     s.d.close();
   });
 });

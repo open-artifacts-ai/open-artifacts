@@ -27,6 +27,8 @@ import { reachOfRole } from "./reach.js";
 import {
   checkRole,
   deleteRole,
+  type PutRoleEffects,
+  type PutRoleOptions,
   putRole,
   type RoleMove,
   type RoleRefusal,
@@ -88,6 +90,7 @@ export type ProposalRefusalReason =
   | "expired"
   | "changed"
   | "invalid"
+  | "holds_role"
   | "name_taken"
   | "agent_not_open"
   | "role_limit";
@@ -130,6 +133,10 @@ export type DecideResult =
       audit: ProposalAudit | null;
       expired: ProposalAudit[];
     };
+
+export type DecideOutcome =
+  | (Extract<DecideResult, { ok: true }> & { effects?: PutRoleEffects })
+  | Exclude<DecideResult, { ok: true }>;
 
 type StoredProposal = {
   id: string;
@@ -522,7 +529,8 @@ export function decideProposal(
   now: number,
   newId: () => string,
   maxRoles: number = BUS_ROLE_MAX,
-): DecideResult {
+  opts?: PutRoleOptions,
+): DecideOutcome {
   const expired = expireProposals(sql, orgId, now);
   return decideStored(
     sql,
@@ -534,6 +542,7 @@ export function decideProposal(
     newId,
     maxRoles,
     expired,
+    opts,
   );
 }
 
@@ -550,7 +559,8 @@ export function decideProposalById(
   now: number,
   newId: () => string,
   maxRoles: number = BUS_ROLE_MAX,
-): DecideResult {
+  opts?: PutRoleOptions,
+): DecideOutcome {
   const expired = expireProposals(sql, orgId, now);
   const p = byId(sql, orgId, id);
   // A card already open in a browser can outlive an away interval.
@@ -583,6 +593,7 @@ export function decideProposalById(
     newId,
     maxRoles,
     expired,
+    opts,
   );
 }
 
@@ -597,7 +608,8 @@ function decideStored(
   newId: () => string,
   maxRoles: number,
   expired: ProposalAudit[],
-): DecideResult {
+  opts?: PutRoleOptions,
+): DecideOutcome {
   if (p === null)
     return {
       ok: false,
@@ -636,7 +648,7 @@ function decideStored(
   };
   const refuse = (
     reason: ProposalRefusalReason | "rejected",
-  ): DecideResult => ({
+  ): DecideOutcome => ({
     ok: false,
     reason,
     proposal: settle("refused", reason),
@@ -648,9 +660,23 @@ function decideStored(
   if (why !== null) return refuse(why);
   let role: BusRole | null = null;
   let moved: RoleMove | null = null;
+  let effects: PutRoleEffects | undefined;
   if (p.action === "clear") {
     if (p.roleId === null) throw new Error("clear proposal without a role id");
-    deleteRole(sql, orgId, p.roleId);
+    const clearEffects: PutRoleEffects = {
+      renames: [],
+      arms: [],
+      followMove: null,
+    };
+    deleteRole(
+      sql,
+      orgId,
+      p.roleId,
+      opts?.mintRoute
+        ? { now, mintRoute: opts.mintRoute, effects: clearEffects }
+        : undefined,
+    );
+    effects = clearEffects;
   } else {
     const r = putRole(
       sql,
@@ -661,16 +687,19 @@ function decideStored(
       now,
       newId,
       maxRoles,
+      opts,
     );
     if (!r.ok) return refuse(r.reason);
     role = r.role;
     moved = r.moved;
+    effects = r.effects;
   }
   return {
     ok: true,
     proposal: settle("applied", null),
     role,
     moved,
+    ...(effects ? { effects } : {}),
     audit: auditOf(p),
     expired,
   };

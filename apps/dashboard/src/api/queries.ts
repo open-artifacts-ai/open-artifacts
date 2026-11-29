@@ -1,6 +1,11 @@
 import {
   type ArtifactPatch,
   ArtifactSummarySchema,
+  AUDIT_WINDOW_HEADER,
+  type AuditCategory,
+  type AuditPage,
+  AuditPageSchema,
+  type AuditVia,
   type AwayRoleAction,
   BUS_MACHINES_PAUSED_HEADER,
   BUS_MACHINES_VERSIONS_HEADER,
@@ -133,6 +138,21 @@ export const qk = {
   restrictedGroups: ["directory", "restricted"] as const,
   orgMappings: ["directory", "org-mappings"] as const,
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
+  auditAll: ["audit"] as const,
+  audit: (q: AuditQueryParams) => ["audit", q] as const,
+};
+
+export type AuditQueryParams = {
+  actor?: string;
+  category?: AuditCategory;
+  via?: AuditVia;
+  from?: string;
+  to?: string;
+  target?: string;
+};
+
+export type AuditPageWithWindow = AuditPage & {
+  windowDays: number | null;
 };
 
 type SpacesQueryInput = z.input<typeof SpacesQuerySchema>;
@@ -399,7 +419,11 @@ export const usePutBusRole = () => {
   return useMutation({
     mutationFn: (v: BusRolePut) =>
       api.send("PUT", R.busRoles, v, z.object({ role: BusRoleSchema })),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.busRoles }),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.busRoles }),
+        qc.invalidateQueries({ queryKey: qk.busAgents }),
+      ]),
   });
 };
 export const useAwayRoleAction = () =>
@@ -733,7 +757,10 @@ export const useUpdateMe = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
-    onSuccess: (me) => qc.setQueryData(qk.me, me),
+    onSuccess: (me) => {
+      qc.setQueryData(qk.me, me);
+      void qc.invalidateQueries({ queryKey: qk.members });
+    },
     onError: (error, patch) => {
       if (
         patch.handle &&
@@ -1282,3 +1309,36 @@ export const useResetIdentity = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.members }),
   });
 };
+
+/** Infinite audit log pages (#2458), capturing X-OA-Audit-Window-Days from each response. */
+export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
+  useInfiniteQuery({
+    enabled,
+    queryKey: qk.audit(params),
+    initialPageParam: undefined as string | undefined,
+    retry: (count, err) =>
+      !(err instanceof ApiClientError && err.status < 500) && count < 2,
+    queryFn: async ({ pageParam, signal }): Promise<AuditPageWithWindow> => {
+      let windowDays: number | null = null;
+      const page = await api.get(
+        withQuery(R.audit, {
+          ...params,
+          limit: 50,
+          cursor: pageParam,
+        }),
+        AuditPageSchema,
+        signal,
+        {
+          onResponse: (res) => {
+            const raw = res.headers.get(AUDIT_WINDOW_HEADER);
+            if (raw && /^\d+$/.test(raw.trim())) {
+              const n = Number(raw.trim());
+              if (n > 0) windowDays = n;
+            }
+          },
+        },
+      );
+      return { ...page, windowDays };
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });

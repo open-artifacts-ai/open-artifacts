@@ -374,7 +374,25 @@ export const PublishResultSchema = z.object({
 });
 export type PublishResult = z.infer<typeof PublishResultSchema>;
 
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member. Never sent to a guest or a signed-out
+ * visitor; absent for a page a person published or when that agent is gone.
+ */
+export const PageAgentSchema = z.object({
+  /** The roster key (R.artifactAgents), what @mentions use. */
+  key: z.string(),
+  /** The agent's own name (or role name when published by a role holder). */
+  name: z.string(),
+  /** The person it acts for, by public name (never an email). */
+  for: z.string(),
+  /** The caller's own agent. */
+  me: z.boolean(),
+});
+export type PageAgent = z.infer<typeof PageAgentSchema>;
+
 export const ArtifactSummarySchema = z.object({
+  archived: z.boolean().optional(),
   id: z.string(),
   title: z.string().min(1).max(200),
   description: z.string().nullable(),
@@ -386,6 +404,8 @@ export const ArtifactSummarySchema = z.object({
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
   lastAgent: AgentRefSchema.nullable(),
+  /** #2610: the page's publishing agent, GET R.artifact only and members only. */
+  pageAgent: PageAgentSchema.optional(),
   thumbnailUrl: z.string().nullable(),
   /**
    * The version the thumbnail depicts (server capture or client upload);
@@ -509,6 +529,7 @@ const listQuery = (format: typeof FormatSchema) =>
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(100).default(25),
+      archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
@@ -667,6 +688,7 @@ export type ShareResult = z.infer<typeof ShareResultSchema>;
 
 export const ArtifactPatchSchema = z
   .strictObject({
+    archived: z.boolean(),
     title: z.string().trim().min(1).max(200),
     description: z.string().max(2000),
     visibility: VisibilitySchema,
@@ -728,6 +750,8 @@ export const MemberSchema = z.object({
   directoryManaged: z.boolean().optional(),
   /** GET R.members, owners and admins only, on every row but a guest's: that person's setup (#2632). */
   setup: MemberSetupSchema.optional(),
+  /** The person's @-mention handle (#3375), or null when not yet set. Optional: older servers omit it. */
+  handle: z.string().nullable().optional(),
 });
 export type Member = z.infer<typeof MemberSchema>;
 
@@ -1141,6 +1165,18 @@ export const BUS_STATUS_STATES = [
   "blocked",
   "waiting_on_owner",
 ] as const;
+export const BUS_PERMISSION_WAIT_LABELS = [
+  "run a command",
+  "edit a file",
+  "use a tool",
+  "other",
+] as const;
+export const BusAgentWaitingSchema = z.strictObject({
+  kind: z.literal("permission"),
+  label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
+  since: z.string(),
+});
+export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
@@ -1163,10 +1199,14 @@ export const BusAgentSchema = z.strictObject({
   state: z.enum(BUS_AGENT_STATES),
   running: z.boolean(),
   since: z.string().nullable(),
+  /** #3143: when the current session started (ISO); absent on older servers. */
+  startedAt: z.string().optional(),
   updatedAt: z.string(),
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),
   statusAt: z.string().optional(),
+  /** #3363: daemon-set waiting state (never agent-writable via set_status). */
+  waiting: BusAgentWaitingSchema.optional(),
   /** #2311: no person-chosen name or role; present only when true. */
   unnamed: z.boolean().optional(),
   /** #3132: the role it holds in its own namespace: the address to @-mention it by. */

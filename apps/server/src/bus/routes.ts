@@ -16,6 +16,7 @@ import {
   newMachineToken,
   newUserCode,
   normalizeUserCode,
+  WAITING_PERMISSION_HEADER,
 } from "@oa/bus-protocol";
 import {
   AUTH,
@@ -766,6 +767,9 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
         ...(c.req.header(CODEX_VERDICT_HEADER) === "1"
           ? { [CODEX_VERDICT_HEADER]: "1" }
           : {}),
+        ...(c.req.header(WAITING_PERMISSION_HEADER) === "1"
+          ? { [WAITING_PERMISSION_HEADER]: "1" }
+          : {}),
       },
     }),
   );
@@ -920,6 +924,7 @@ export function mountBus(app: AppType): void {
         body.namespace,
         body.name,
         body.agentId,
+        body.replace,
       ),
     });
   });

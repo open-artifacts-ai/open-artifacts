@@ -44,6 +44,7 @@ import { LIVE_DOWN, StatusBadge } from "./ui";
 export const ROLE_REFUSALS: Record<string, string> = {
   name_taken: "That name is taken in this namespace. Pick another.",
   agent_not_open: "That agent isn't open in this namespace anymore.",
+  holds_role: "That session already holds another role.",
   role_limit: "You have the most roles allowed. Remove one first.",
   no_bus: "Connect a machine first.",
 };
@@ -92,11 +93,13 @@ export function cardOf(p: BusRoleProposal, agents: BusAgent[]): RoleCardData {
 
 function RoleDialog({
   role,
+  roles,
   agents,
   onClose,
 }: {
   /** null: Add a role. */
   role: BusRole | null;
+  roles: BusRole[];
   agents: BusAgent[];
   onClose: () => void;
 }) {
@@ -106,104 +109,154 @@ function RoleDialog({
   const [ns, setNs] = useState<string | null>(role?.namespace ?? null);
   const [holder, setHolder] = useState<string | null>(role?.agentId ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmReplace, setConfirmReplace] = useState<string | null>(null);
   const holders = agents.filter(
     (a) => ns !== null && (a.namespace === ns || a.global),
   );
   const ok = name.trim() !== "" && ns !== null && holder !== null;
-  const save = async () => {
+  const save = async (forceReplace = false) => {
     if (!ok) return;
+    const targetName = name.trim();
+    if (!forceReplace) {
+      const held = roles.find(
+        (r) =>
+          r.agentId === holder &&
+          !r.autoName &&
+          (role
+            ? r.id !== role.id
+            : r.namespace !== ns ||
+              r.name.toLowerCase() !== targetName.toLowerCase()),
+      );
+      if (held) {
+        setConfirmReplace(held.name);
+        return;
+      }
+    }
     setError(null);
     try {
       await put.mutateAsync({
         namespace: ns,
-        name: name.trim(),
+        name: targetName,
         agentId: holder,
+        ...(forceReplace ? { replace: true } : {}),
       });
       onClose();
     } catch (e) {
+      if (e instanceof ApiClientError) {
+        const details = e.details as
+          | { reason?: unknown; currentRole?: unknown }
+          | undefined;
+        if (
+          details?.reason === "holds_role" &&
+          typeof details.currentRole === "string"
+        ) {
+          setConfirmReplace(details.currentRole);
+          return;
+        }
+      }
       setError(roleError(e));
     }
   };
   return (
-    <Modal
-      onClose={onClose}
-      title={role ? `Change holder of ${role.name}` : "Add a role"}
-      description="A message to a role goes to its holder at send time."
-      footer={
-        <>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!ok || put.isPending} onClick={() => void save()}>
-            {role ? "Save" : "Add role"}
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-[var(--oa-space-3)]">
-        {!role && (
+    <>
+      <Modal
+        onClose={onClose}
+        title={role ? `Change holder of ${role.name}` : "Add a role"}
+        description="A message to a role goes to its holder at send time."
+        footer={
           <>
-            <div className="grid gap-[4px]">
-              <Label htmlFor="oa-role-name">Name</Label>
-              <Input
-                id="oa-role-name"
-                value={name}
-                autoComplete="off"
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-            <div className="grid gap-[4px]">
-              <span className="text-[length:var(--oa-text-sm)] font-medium">
-                Namespace
-              </span>
-              <OptionSelect
-                label="Namespace"
-                value={ns}
-                placeholder="Pick a namespace"
-                options={all.map((n) => ({
-                  value: n,
-                  label: shortName(n, all),
-                }))}
-                onChange={(v) => {
-                  setNs(v);
-                  setHolder(null);
-                }}
-              />
-            </div>
+            <Button variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button disabled={!ok || put.isPending} onClick={() => void save()}>
+              {role ? "Save" : "Add role"}
+            </Button>
           </>
-        )}
-        <div className="grid gap-[4px]">
-          <span className="text-[length:var(--oa-text-sm)] font-medium">
-            Held by
-          </span>
-          <OptionSelect
-            label="Held by"
-            value={holder}
-            disabled={ns === null}
-            placeholder={
-              ns === null
-                ? "Pick a namespace first"
-                : "Pick an agent open there"
-            }
-            options={holders.map((a) => ({
-              value: a.id,
-              label: sessionLabel(a, true),
-            }))}
-            onChange={setHolder}
-          />
-          {ns !== null && holders.length === 0 && (
-            <p className={`m-0 ${muted}`}>
-              No agent is open in this namespace.
+        }
+      >
+        <div className="grid gap-[var(--oa-space-3)]">
+          {!role && (
+            <>
+              <div className="grid gap-[4px]">
+                <Label htmlFor="oa-role-name">Name</Label>
+                <Input
+                  id="oa-role-name"
+                  value={name}
+                  autoComplete="off"
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+              <div className="grid gap-[4px]">
+                <span className="text-[length:var(--oa-text-sm)] font-medium">
+                  Namespace
+                </span>
+                <OptionSelect
+                  label="Namespace"
+                  value={ns}
+                  placeholder="Pick a namespace"
+                  options={all.map((n) => ({
+                    value: n,
+                    label: shortName(n, all),
+                  }))}
+                  onChange={(v) => {
+                    setNs(v);
+                    setHolder(null);
+                  }}
+                />
+              </div>
+            </>
+          )}
+          <div className="grid gap-[4px]">
+            <span className="text-[length:var(--oa-text-sm)] font-medium">
+              Held by
+            </span>
+            <OptionSelect
+              label="Held by"
+              value={holder}
+              disabled={ns === null}
+              placeholder={
+                ns === null
+                  ? "Pick a namespace first"
+                  : "Pick an agent open there"
+              }
+              options={holders.map((a) => ({
+                value: a.id,
+                label: sessionLabel(a, true),
+              }))}
+              onChange={setHolder}
+            />
+            {ns !== null && holders.length === 0 && (
+              <p className={`m-0 ${muted}`}>
+                No agent is open in this namespace.
+              </p>
+            )}
+          </div>
+          {error && (
+            <p role="alert" className={`m-0 ${errorText}`}>
+              {error}
             </p>
           )}
         </div>
-        {error && (
-          <p role="alert" className={`m-0 ${errorText}`}>
-            {error}
-          </p>
-        )}
-      </div>
-    </Modal>
+      </Modal>
+      {confirmReplace !== null && (
+        <ConfirmDialog
+          open
+          onClose={() => setConfirmReplace(null)}
+          title={`Replace ${confirmReplace} with ${name.trim()} on this session?`}
+          body={
+            <p>
+              {confirmReplace} will become vacant and this session will hold{" "}
+              {name.trim()} instead.
+            </p>
+          }
+          confirm="Replace"
+          onConfirm={() => {
+            setConfirmReplace(null);
+            void save(true);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -372,6 +425,7 @@ export function RolesTab() {
       {editing && (
         <RoleDialog
           role={editing === "new" ? null : editing}
+          roles={list}
           agents={live}
           onClose={() => setEditing(null)}
         />

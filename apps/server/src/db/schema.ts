@@ -265,6 +265,8 @@ export const directoryGroups = sqliteTable(
   {
     groupId: text("group_id").primaryKey(),
     email: text("email").notNull(),
+    /** Display name from Google Directory (never an email); null until synced/looked up (#2458). */
+    name: text("name"),
     parentIds: text("parent_ids").notNull().default("[]"),
     gen: integer("gen").notNull().default(0),
   },
@@ -312,7 +314,20 @@ export const auditEvents = sqliteTable(
     actorCredKind: text("actor_cred_kind"),
     actorCredId: text("actor_cred_id"),
   },
-  (t) => [index("audit_events_at_idx").on(t.at)],
+  (t) => [
+    index("audit_events_at_idx").on(t.at),
+    index("audit_events_actor_at_idx")
+      .on(t.actorId, t.at)
+      .where(sql`${t.actorId} is not null`),
+    index("audit_events_action_at_idx").on(t.action, t.at),
+    index("audit_events_target_at_idx").on(t.targetType, t.targetId, t.at),
+    index("audit_events_cred_at_idx")
+      .on(t.actorCredKind, t.at)
+      .where(sql`${t.actorCredKind} in ('oauth_grant', 'pat')`),
+    index("audit_events_space_at_idx")
+      .on(t.spaceId, t.at)
+      .where(sql`${t.spaceId} is not null`),
+  ],
 );
 
 export const artifacts = sqliteTable(
@@ -378,6 +393,7 @@ export const artifacts = sqliteTable(
     /** Failed purge runs so far; each failure defers the next try (cron backoff). */
     purgeAttempts: integer("purge_attempts").notNull().default(0),
     /** Not retried by the purge cron before this time (ms); null = due. */
+    archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
   },
   (t) => [
@@ -534,6 +550,8 @@ export const shares = sqliteTable(
       .notNull()
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
+    /** Opaque per-share id (#2458) so deleted-share rowid reuse never misattributes audit rows. */
+    shareId: text("share_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.email] }),
@@ -900,8 +918,17 @@ export const pushSubscriptions = sqliteTable(
     updates: integer("updates").notNull().default(0),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
+    installationId: text("installation_id"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
   },
-  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+  (t) => [
+    index("push_subscriptions_user_idx").on(t.userId),
+    uniqueIndex("push_subscriptions_installation_idx").on(
+      t.userId,
+      t.installationId,
+    ),
+  ],
 );
 
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);

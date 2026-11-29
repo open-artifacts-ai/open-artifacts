@@ -217,6 +217,13 @@ export function addReach(
     viaMachine === null ? "member" : "request",
     viaMachine,
   );
+  // #3389/#1346: a role with explicit reach is no longer a throwaway auto name-role.
+  sql.exec(
+    "update roles set auto_name = 0 where org_id = ? and namespace = ? and lname = ?",
+    orgId,
+    roleNs,
+    lname,
+  );
   const grant = read();
   if (!grant) throw new Error("reach grant not stored");
   return { ok: true, grant, created: true };

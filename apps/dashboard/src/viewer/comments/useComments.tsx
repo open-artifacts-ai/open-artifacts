@@ -56,6 +56,8 @@ export type CommentsApi = {
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
+  /** #3376 part 2: owner or editor with share rights: may share when @-mentioning a non-reader. */
+  canShare: boolean;
   /** A guest or restricted member: the server refuses their writes as read-only. */
   capped: boolean;
   /** Not signed in: composers ask for a display name. */
@@ -587,12 +589,10 @@ export function useCommentsController({
     () => ({
       enabled,
       canComment: mayComment,
-      canMention:
-        authed &&
-        !readOnly &&
-        !outsider &&
-        (artifact.can?.edit ??
-          (artifact.access === "owner" || artifact.access === "editor")),
+      // #3376: any signed-in non-guest member who can comment may @-mention
+      // people and their own agents.
+      canMention: authed && !readOnly && !outsider && mayComment,
+      canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,
       guest: !authed,
       outsider,
@@ -678,11 +678,11 @@ export function useCommentsController({
     [
       enabled,
       mayComment,
-      artifact.can?.edit,
-      artifact.access,
       readOnly,
       authed,
       outsider,
+      artifact.can?.share,
+      artifact.access,
       id,
       version,
       older,

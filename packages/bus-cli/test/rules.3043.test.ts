@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -10,8 +11,26 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexHookOutput } from "../src/commands/rules.ts";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import { serveDaemon } from "@oa/bus-ipc";
+import { build } from "esbuild";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  codexHookOutput,
+  parseCodexHookThread,
+  readCodexHookStdin,
+  rules,
+} from "../src/commands/rules.ts";
 import { parse } from "../src/index.ts";
 import {
   codexHookCommand,
@@ -70,6 +89,268 @@ describe("oa-bus rules codex-hook (#3043)", () => {
         throw new Error("daemon down");
       }),
     ).toBe("");
+  });
+
+  it("extracts session_id (or thread_id) from Codex SessionStart stdin JSON (#3393)", () => {
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    expect(
+      parseCodexHookThread(
+        JSON.stringify({
+          hook_event_name: "SessionStart",
+          session_id: id,
+          cwd: "/work/project",
+          source: "startup",
+          transcript_path: null,
+          model: "gpt-5",
+          permission_mode: "default",
+        }),
+      ),
+    ).toBe(id);
+    expect(parseCodexHookThread(JSON.stringify({ thread_id: id }))).toBe(id);
+    expect(parseCodexHookThread("")).toBeUndefined();
+    expect(parseCodexHookThread("{bad json")).toBeUndefined();
+    expect(parseCodexHookThread("[]")).toBeUndefined();
+    expect(
+      parseCodexHookThread(JSON.stringify({ session_id: "not-a-uuid" })),
+    ).toBeUndefined();
+  });
+
+  it("forwards the SessionStart session_id to daemonHabits and prints rules (#3393)", async () => {
+    const dir = makeDir();
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    const seen: (string | undefined)[] = [];
+    const chunks: string[] = [];
+    const stdout = {
+      write(s: string) {
+        chunks.push(s);
+        return true;
+      },
+    } as NodeJS.WritableStream;
+
+    const code = await rules(
+      { sub: "codex-hook" },
+      { home: dir, stdout },
+      {
+        stdin: async () =>
+          JSON.stringify({
+            hook_event_name: "SessionStart",
+            session_id: id,
+            cwd: "/work/project",
+            source: "startup",
+            transcript_path: null,
+          }),
+        habits: async ({ codexThread }) => {
+          seen.push(codexThread);
+          return "RULES v3";
+        },
+      },
+    );
+    expect(code).toBe(0);
+    expect(seen).toEqual([id]);
+    expect(JSON.parse(chunks.join(""))).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: "RULES v3",
+      },
+    });
+
+    // Empty / invalid stdin still fetches rules without a codexThread.
+    const code2 = await rules(
+      { sub: "codex-hook" },
+      { home: dir, stdout },
+      {
+        stdin: async () => "",
+        habits: async ({ codexThread }) => {
+          seen.push(codexThread);
+          return null;
+        },
+      },
+    );
+    expect(code2).toBe(0);
+    expect(seen).toEqual([id, undefined]);
+  });
+
+  it("readCodexHookStdin handles buffers, string-encoded streams, TTY, already-ended streams, overflow, and timeout (#3393)", async () => {
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    // String-encoded stream (e.g. setEncoding("utf8")) must not throw in Buffer.concat.
+    const strStream = new PassThrough();
+    strStream.setEncoding("utf8");
+    const pStr = readCodexHookStdin(strStream);
+    strStream.end(JSON.stringify({ session_id: id }));
+    expect(parseCodexHookThread(await pStr)).toBe(id);
+
+    // Already-ended stream resolves immediately without waiting for timeout.
+    const ended = new PassThrough();
+    const endedDone = new Promise<void>((r) => ended.once("end", r));
+    ended.resume();
+    ended.end();
+    await endedDone;
+    expect(ended.readableEnded).toBe(true);
+    expect(await readCodexHookStdin(ended)).toBe("");
+
+    // TTY stream resolves immediately.
+    const tty = Object.assign(new PassThrough(), { isTTY: true });
+    expect(await readCodexHookStdin(tty)).toBe("");
+
+    // Oversized (>64 KiB) stream resolves "" cleanly.
+    const big = new PassThrough();
+    const pBig = readCodexHookStdin(big);
+    big.end(JSON.stringify({ session_id: id, pad: "x".repeat(70_000) }));
+    expect(await pBig).toBe("");
+
+    // Open silent stream resolves cleanly on timeout (controlled with fake timers).
+    vi.useFakeTimers();
+    try {
+      const silent = new PassThrough();
+      const pSilent = readCodexHookStdin(silent, 200);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await pSilent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("real CLI subprocess against daemon socket (#3393)", () => {
+    let bundleDir = "";
+    let cliBundle = "";
+
+    beforeAll(async () => {
+      // Bundle src/cli.ts once via esbuild (matching scripts/bundle.mjs) into a
+      // private temp dir so each subprocess exercises the real CLI + Unix socket
+      // without jiti's cold TS transpile racing a loaded CI runner.
+      bundleDir = mkdtempSync(join(tmpdir(), "oa-codex-cli-bundle-"));
+      cliBundle = join(bundleDir, "cli.mjs");
+      await build({
+        entryPoints: [fileURLToPath(new URL("../src/cli.ts", import.meta.url))],
+        outfile: cliBundle,
+        bundle: true,
+        platform: "node",
+        target: "node22",
+        format: "esm",
+        mainFields: ["module", "main"],
+        banner: {
+          js: [
+            'import { createRequire as __obCreateRequire } from "node:module";',
+            "const require = __obCreateRequire(import.meta.url);",
+          ].join("\n"),
+        },
+        alias: {
+          "@oa/shared/harness-skills": fileURLToPath(
+            new URL("../../shared/src/harness-skills.ts", import.meta.url),
+          ),
+          "@oa/shared/secrets": fileURLToPath(
+            new URL("../../shared/src/secrets.ts", import.meta.url),
+          ),
+        },
+        define: { __OA_BUS_VERSION__: JSON.stringify("0.0.0-test") },
+        external: ["bufferutil", "utf-8-validate"],
+        logLevel: "warning",
+      });
+    }, 30_000);
+
+    afterAll(() => {
+      if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
+    });
+
+    it.each([
+      {
+        label: "piped JSON",
+        mode: "json" as const,
+        wantThread: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+      },
+      { label: "EOF stdin", mode: "eof" as const, wantThread: undefined },
+      {
+        label: "oversized stdin (>64 KiB)",
+        mode: "oversized" as const,
+        wantThread: undefined,
+      },
+      {
+        label: "silent open stdin",
+        mode: "silent" as const,
+        wantThread: undefined,
+      },
+    ])(
+      "subprocesses `rules codex-hook` against a real daemon socket with $label (#3393)",
+      async ({ mode, wantThread }) => {
+        const home = mkdtempSync(
+          join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
+        );
+        dirs.push(home);
+        const seen: (string | undefined)[] = [];
+        const srv = await serveDaemon({
+          path: daemonSocketPath(home),
+          onHello: () => ({ error: "no" }),
+          onFrame: () => undefined,
+          onHabits: (req) => {
+            seen.push(req.codex_thread);
+            return "SUBPROCESS_RULES";
+          },
+        });
+        const child = spawn(
+          process.execPath,
+          [cliBundle, "rules", "codex-hook"],
+          {
+            env: { ...process.env, OA_BUS_HOME: home },
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        );
+        try {
+          const result = await new Promise<{
+            code: number | null;
+            signal: NodeJS.Signals | null;
+            out: string;
+            err: string;
+          }>((resolve, reject) => {
+            child.stdin.on("error", () => {});
+            let out = "";
+            let err = "";
+            child.stdout.on("data", (d) => {
+              out += d;
+            });
+            child.stderr.on("data", (d) => {
+              err += d;
+            });
+            child.on("error", reject);
+            child.on("close", (code, signal) =>
+              resolve({ code, signal, out: out.trim(), err: err.trim() }),
+            );
+            if (mode === "json") {
+              child.stdin.end(
+                JSON.stringify({
+                  session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+                }),
+              );
+            } else if (mode === "eof") {
+              child.stdin.end();
+            } else if (mode === "oversized") {
+              child.stdin.end(
+                JSON.stringify({
+                  session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
+                  pad: "x".repeat(70_000),
+                }),
+              );
+            }
+            // mode === "silent": leave child.stdin open without writing;
+            // child must still exit 0 after readCodexHookStdin's bound.
+          });
+
+          const wantLine = JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "SessionStart",
+              additionalContext: "SUBPROCESS_RULES",
+            },
+          });
+          expect(result.signal, result.err).toBeNull();
+          expect(result.code, result.err).toBe(0);
+          expect(result.out, result.err).toBe(wantLine);
+          expect(seen).toEqual([wantThread]);
+        } finally {
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill();
+          await srv.close();
+        }
+      },
+    );
   });
 });
 

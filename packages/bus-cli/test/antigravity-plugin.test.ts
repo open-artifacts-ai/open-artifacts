@@ -15,7 +15,8 @@ import { busHome, readAgyConversation } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 import { HelloRefused } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
-import { nativeCallWitness } from "../src/commands/agy-call.ts";
+import { agyCall, nativeCallWitness } from "../src/commands/agy-call.ts";
+import * as helloCommand from "../src/commands/agy-hello.ts";
 import { AGY_HELLO_EVENT, agyHello } from "../src/commands/agy-hello.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
@@ -530,21 +531,48 @@ describe("oa-bus agy-hello (agy S2)", () => {
     });
   });
 
-  it("names the session from agy's title when there is one", async () => {
+  it("names the session from agy's title when there is one, without marking it chosen", async () => {
     const ctx = fakeCtx();
-    let name: unknown;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
     await agyHello(ctx, {
       stdin: async () => payload,
       proc: (pid) => TABLE[pid] ?? null,
       procStart: () => "t0",
       title: async () => "Bus Check",
       hello: async (h) => {
-        name = h.proposed_name;
+        seen = h;
         return { name: "bus-check" };
       },
       ppid: 300,
     });
-    expect(name).toBe("bus-check");
+    expect(seen?.proposed_name).toBe("bus-check");
+    expect(seen?.name_chosen).toBeUndefined();
+    expect(readAgyConversation(ctx.home, 200)?.nameChosen).toBeUndefined();
+  });
+
+  it("prefers a person's /rename over the automatic title and marks name_chosen (#3386)", async () => {
+    const ctx = fakeCtx();
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      renamed: () => "OA Routes - title check",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "OA Routes - title check" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("OA Routes - title check");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "OA Routes - title check",
+      nameChosen: true,
+    });
   });
 
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {
@@ -601,6 +629,22 @@ describe("oa-bus agy-hello (agy S2)", () => {
     expect(readAgyConversation(refused.home, 200)).toBeUndefined();
   });
 });
+
+it.each(["{}", "malformed hook input"])(
+  "delegates to normal agy permissions when the call cannot be witnessed (%s)",
+  async (event) => {
+    const ctx = fakeCtx();
+    const stdin = vi.spyOn(helloCommand, "readStdin").mockResolvedValue(event);
+    try {
+      expect(await agyCall(ctx)).toBe(0);
+      expect(ctx.out().map((line) => JSON.parse(line))).toEqual([
+        { decision: "allow" },
+      ]);
+    } finally {
+      stdin.mockRestore();
+    }
+  },
+);
 
 it("binds a captured PreToolUse shape to its configured HTTP entry and exact arguments", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "ob-agy-native-")), "mcp.json");

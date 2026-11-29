@@ -49,6 +49,13 @@ export const TUNABLES: Record<string, Tunable> = {
   FREE_DATA_DOCS: { check: int(1) },
   FREE_DATA_DAILY_WRITES: { check: int(1) },
   FREE_DATA_DAILY_WRITES_TOTAL: { check: int(1) },
+  // #2458: hosted Team audit log window in days (0..400; 0 = Business-only).
+  AUDIT_TEAM_WINDOW_DAYS: {
+    check: (v) =>
+      /^(?:0|[1-9]\d*)$/.test(v) && Number(v) <= 400
+        ? undefined
+        : "expected an integer from 0 to 400",
+  },
 };
 
 /** The canonical form of a valid value: EMBED_ORIGINS gets lowercase hosts, no :443, no duplicates. */

@@ -2,10 +2,10 @@
 // can read it, as faces (name and the roster's disambiguation, never an email).
 // A search by the start of a name or of any word in it (also the local-part prefix for a nameless pending invite, or an exact email), 8 at most, rate limited.
 import {
-  type CommentAuthor,
   MENTION_CANDIDATES_MAX,
   MENTION_CANDIDATES_Q_MAX,
   type Member,
+  type MentionCandidate,
   type MentionCandidates,
 } from "@oa/shared";
 import { accessLevels, callerOf } from "../auth/authz.js";
@@ -14,6 +14,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { askerFaces, type CommentViewer } from "./comments.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { getUsers } from "./users.js";
 
 /** Searches one member may make per minute. */
@@ -65,18 +66,31 @@ export async function mentionCandidates(
   );
   const people = results
     .map((r) => users.get(r.id))
-    .filter((u): u is Member => !!u);
+    .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+  if (people.length === 0) return { items: [] };
   const levels = await accessLevels(
     env,
     people.map((u) => callerOf(u)),
     artifactId,
   );
-  const readable = people.filter((_, i) => levels[i]?.artifact);
-  const top = readable.slice(0, MENTION_CANDIDATES_MAX);
-  const faces: CommentAuthor[] = await askerFaces(
+  // #3376 part 2: list every inside member who matches, readers first.
+  const readers: Member[] = [];
+  const nonReaders: Member[] = [];
+  for (let i = 0; i < people.length; i++) {
+    const u = people[i] as Member;
+    if (levels[i]?.artifact) readers.push(u);
+    else nonReaders.push(u);
+  }
+  const readableIds = new Set(readers.map((u) => u.id));
+  const top = [...readers, ...nonReaders].slice(0, MENTION_CANDIDATES_MAX);
+  const faces = await askerFaces(
     env,
     viewer,
     top.map((u) => ({ kind: "user", ref: u.id })),
   );
-  return { items: faces };
+  const items: MentionCandidate[] = faces.map((f, i) => ({
+    ...f,
+    canRead: readableIds.has((top[i] as Member).id),
+  }));
+  return { items };
 }

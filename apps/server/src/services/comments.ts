@@ -23,6 +23,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type MentionDelivery,
+  type PageAgent,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -71,6 +72,7 @@ import {
   shownName,
 } from "./agent-display.js";
 import {
+  agentRequestsOn,
   decide,
   heldAfterEdit,
   onlyAnswers,
@@ -99,7 +101,10 @@ import {
   type AgentFaceRow,
   agentFacesOf,
   agentIdentityOf,
+  agentsBusyOn,
+  type BusyLookupResult,
   busHub,
+  busView,
   type RoleFaceRow,
   roleFacesOf,
   roleHolderFor,
@@ -148,6 +153,7 @@ import {
 import {
   isGuestMember,
   isOutsideMember,
+  isOutsideUser,
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
@@ -875,7 +881,7 @@ const threadAgentView = (
         : iv.machine
       : undefined;
   const session =
-    holder && !masked
+    holder && !masked && holder.toLowerCase() !== rawName.toLowerCase()
       ? plainAgentName(holder, holderKind ? productOf(holderKind) : undefined)
       : undefined;
   const machine =
@@ -972,6 +978,12 @@ async function threadViews(
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withBusy(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
   await withRequestFacts(
     env,
     viewer,
@@ -1025,6 +1037,114 @@ async function withWaiting(
     const ask = views[i]?.ask;
     if (since !== undefined && ask)
       ask.waitingSince = new Date(since).toISOString();
+  }
+}
+
+/**
+ * #3425: marks queued mention/notified targets whose agent is currently live on
+ * a connected machine (busy in its current step, not away/offline), plus
+ * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * distinct owner of queued targets, none when no target is queued. Outsiders
+ * and unauthenticated viewers learn nothing of an agent's state (#2004).
+ */
+async function withBusy(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (outsider(viewer) || viewer.userId === null) return;
+  const byOwner = new Map<
+    string,
+    { identities: Set<string>; roles: Set<string>; names: Set<string> }
+  >();
+  const pending: {
+    commentId: string;
+    field: "mentions" | "notified";
+    key: string;
+    owner: string;
+    roleId?: string;
+    identityId?: string;
+    lname?: string;
+  }[] = [];
+
+  for (const c of stored) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
+    );
+    const collect = (
+      list: StoredTarget[] | undefined,
+      field: "mentions" | "notified",
+    ) => {
+      for (const m of list ?? []) {
+        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        let q = byOwner.get(m.owner);
+        if (!q) {
+          q = { identities: new Set(), roles: new Set(), names: new Set() };
+          byOwner.set(m.owner, q);
+        }
+        const roleId = roleIdFromKey(m.key);
+        const identityId = !roleId ? m.identity?.identityId : undefined;
+        const lname = !roleId && !identityId ? m.name.toLowerCase() : undefined;
+        if (roleId) q.roles.add(roleId);
+        else if (identityId) q.identities.add(identityId);
+        else if (lname) q.names.add(lname);
+        else continue;
+        pending.push({
+          commentId: c.id,
+          field,
+          key: m.key,
+          owner: m.owner,
+          ...(roleId ? { roleId } : {}),
+          ...(identityId ? { identityId } : {}),
+          ...(lname ? { lname } : {}),
+        });
+      }
+    };
+    collect(c.mentions, "mentions");
+    collect(c.notified, "notified");
+  }
+
+  if (pending.length === 0) return;
+
+  const results = new Map<string, BusyLookupResult>();
+  await Promise.all(
+    [...byOwner].map(async ([owner, q]) => {
+      results.set(
+        owner,
+        await agentsBusyOn(env, owner, {
+          identities: [...q.identities],
+          roles: [...q.roles],
+          names: [...q.names],
+        }),
+      );
+    }),
+  );
+
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
+  for (const p of pending) {
+    const res = results.get(p.owner);
+    if (!res) continue;
+    let isBusy = false;
+    let since: number | undefined;
+    if (p.roleId && res.roles.has(p.roleId)) {
+      isBusy = true;
+      since = res.roles.get(p.roleId);
+    } else if (p.identityId && res.identities.has(p.identityId)) {
+      isBusy = true;
+      since = res.identities.get(p.identityId);
+    } else if (p.lname && res.names.has(p.lname)) {
+      isBusy = true;
+      since = res.names.get(p.lname);
+    }
+    if (!isBusy) continue;
+    const list = viewOf.get(p.commentId)?.[p.field];
+    const target = list?.find((t) => t.key === p.key);
+    if (target?.delivery !== "queued") continue;
+    target.busy = true;
+    if (since !== undefined && Number.isFinite(since)) {
+      target.busySince = new Date(since).toISOString();
+    }
   }
 }
 
@@ -1614,6 +1734,7 @@ async function commentView(
   await fillReplacedTitles(env, [out], viewer);
   await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
   await withWaiting(env, viewer, [c], [out]);
+  await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
   return out;
 }
@@ -2036,6 +2157,10 @@ export type CommentExtras = {
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
   moderator?: boolean;
+  /** #3376 part 2: caller has "share" permission on the artifact. */
+  canShare?: boolean;
+  /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
+  allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
@@ -2181,43 +2306,109 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  if (typeof id.identityId === "string") {
-    const face = (await agentFacesOf(env, row.userId, [id.identityId])).get(
-      id.identityId,
-    );
-    const role = face?.intervals?.find(
-      (r) =>
-        r.since <= row.createdAt &&
-        (r.until === null || row.createdAt < r.until),
-    );
-    if (role) {
-      if (
-        who.kind === "user" &&
-        who.id === row.userId &&
-        who.agent?.identity &&
-        (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
-          .get(who.agent.identity.identityId)
-          ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
-      )
-        return null;
-      const roleAddr = { namespace: role.namespace, name: role.role };
-      if (BusAddressSchema.safeParse(roleAddr).success)
-        return {
-          key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
-          name: role.role,
-          online: false,
-          userId: row.userId,
-          address: roleAddr,
-        };
-    }
+  const [view, faces] = await Promise.all([
+    busView(env, row.userId, { roles: true }),
+    typeof id.identityId === "string"
+      ? agentFacesOf(env, row.userId, [id.identityId])
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+  ]);
+  if (!view.read) return null;
+  const face =
+    typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
+  const role = face?.intervals?.find(
+    (r) =>
+      r.since <= row.createdAt && (r.until === null || row.createdAt < r.until),
+  );
+  if (role && (!view.roles || view.roles.some((r) => r.id === role.roleId))) {
+    if (
+      who.kind === "user" &&
+      who.id === row.userId &&
+      who.agent?.identity &&
+      (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
+        .get(who.agent.identity.identityId)
+        ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
+    )
+      return null;
+    const roleAddr = { namespace: role.namespace, name: role.role };
+    if (BusAddressSchema.safeParse(roleAddr).success)
+      return {
+        key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
+        name: role.role,
+        online: false,
+        userId: row.userId,
+        address: roleAddr,
+      };
   }
-  return {
-    key: await agentKey(a.id, row.userId, address.data),
-    name: address.data.name,
-    online: false,
-    userId: row.userId,
-    address: address.data,
-  };
+  // #2610 / #3372: only offer or notify a publishing agent that still exists
+  // on its owner's bus (open on a connected or temporarily offline unrevoked
+  // machine). A closed, revoked, or absent session would drop immediately as
+  // "gone", and a different session that later took the same name must never
+  // inherit the publisher's threads.
+  if (typeof id.identityId === "string" && !face?.name) return null;
+  const targetName = (face?.name ?? address.data.name).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, row.userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+    }
+    return {
+      key: await agentKey(a.id, row.userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId: row.userId,
+      address: liveAddr,
+    };
+  }
+  return null;
+}
+
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member: its roster key and name, the person it
+ * acts for by public name, and whether it is the viewer's own. Null for a page
+ * a person published, an agent that is gone (see pagePublisher), or a viewer
+ * who may not wake it (outside member or owner's outside requests turned off).
+ * Never throws.
+ */
+export async function pageAgentFor(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  viewerId: string,
+): Promise<PageAgent | null> {
+  try {
+    const p = await pagePublisher(env, a, {
+      kind: "user",
+      id: viewerId,
+      typed: true,
+    });
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The key of a roster agent (comment-agents.ts agentKey). */
@@ -2255,11 +2446,26 @@ async function resolveExtras(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
     );
-  // An ask notifies agents too: the same rule as mentions.
-  if ((wantsTargets || x.ask) && !opts.moderator)
+  // Asks stay owner/editor only; mentions are open to signed-in members who can comment (#3376).
+  if (x.ask && !opts.moderator)
     throw new ApiError(
       "forbidden",
-      "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
+      "Only the owner and editors can ask. Drop it, or post a plain comment.",
+    );
+  if (wantsTargets && who.kind !== "user")
+    throw new ApiError(
+      "forbidden",
+      "Only signed-in members can mention. Drop it, or post a plain comment.",
+    );
+  if (
+    wantsTargets &&
+    !opts.moderator &&
+    who.kind === "user" &&
+    ((await isGuestMember(env, who.id)) || (await isOutsideMember(env, who.id)))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only team members can mention here. Drop it, or post a plain comment.",
     );
   if (x.ask && who.kind !== "user")
     throw new ApiError("forbidden", "Log in to ask a question");
@@ -2306,6 +2512,7 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const unsharedPeople: string[] = [];
   let personLabels = x.personLabels;
   if (wantsPeople) {
     if (
@@ -2319,12 +2526,15 @@ async function resolveExtras(
       );
     for (const id of new Set(x.people)) {
       const user = isId(id) ? await getUser(env, id) : null;
-      if (
-        !user ||
-        (user.status ?? "active") !== "active" ||
-        !(await accessLevel(env, callerOf(user), artifactId))
-      )
-        throw unknownKey(id);
+      if (!user || (user.status ?? "active") !== "active") throw unknownKey(id);
+      const canRead = Boolean(
+        await accessLevel(env, callerOf(user), artifactId),
+      );
+      if (!canRead) {
+        if (!opts.allowUnsharedPeople || isOutsideUser(env, user))
+          throw unknownKey(id);
+        unsharedPeople.push(user.id);
+      }
       people.push(user.id);
     }
     if (!personLabels) {
@@ -2442,6 +2652,12 @@ async function resolveExtras(
       "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
     );
   if (others.length > 0) {
+    // #3376: other people's agents stay owner and editor only.
+    if (!opts.moderator)
+      throw new ApiError(
+        "forbidden",
+        "Only the owner and editors can mention other people's agents.",
+      );
     // 1: an outside member names only their own agents.
     if (viewerId && (await isOutsideMember(env, viewerId)))
       throw new ApiError("forbidden", OWN_AGENTS_ONLY);
@@ -2479,6 +2695,15 @@ async function resolveExtras(
       }
       if (!wake) agents.delete(e.agent.key);
     }
+  }
+  if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
+    const faces = await askerFaces(
+      env,
+      { userId: viewerId, short: null, guest: false },
+      unsharedPeople.map((ref) => ({ kind: "user", ref })),
+    );
+    const names = faces.map((f) => f.name).join(", ");
+    notice = `${names} can't see this page. Ask the owner to share it.`;
   }
   // #3164: a mention no longer creates a page follow; later replies reach the
   // mentioned agent through thread_reply participants (#1900).
@@ -2707,7 +2932,11 @@ async function addThreadInner(
   a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
   who: CommentWho,
   viewer: CommentViewer,
-  raw: { anchor: unknown; body: unknown } & CommentExtras,
+  raw: {
+    anchor: unknown;
+    body: unknown;
+    notifyPageAgent?: boolean;
+  } & CommentExtras,
   opts: ExtrasOpts = {},
 ): Promise<Thread> {
   const pics = raw.pictures ?? [];
@@ -2734,7 +2963,8 @@ async function addThreadInner(
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
-    anchor.kind === "note" &&
+    // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
+    raw.notifyPageAgent !== false &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
@@ -3589,12 +3819,15 @@ export async function artifactAgents(
   artifactId: string,
   viewerId: string | null,
   guest = false,
+  opts?: { ownOnly?: boolean },
 ): Promise<ArtifactAgent[]> {
   const masked = guest || viewerId === null;
   // #2559: an outside member's @ list holds only their own agents.
-  // A guest's holds none.
+  // A guest's holds none. #3376: a non-editor commenter sees only their own
+  // agents, and outside members keep no mentions when not editor.
   if (viewerId !== null && (await isGuestMember(env, viewerId))) return [];
   const outside = viewerId !== null && (await isOutsideMember(env, viewerId));
+  if (opts?.ownOnly && (viewerId === null || outside)) return [];
   // #2577: what asking each agent does for this viewer, once per owner.
   const verdicts = new Map<string, "listening" | "held" | "off">();
   const askState = async (ownerId: string) => {
@@ -3610,7 +3843,7 @@ export async function artifactAgents(
   };
   const out: ArtifactAgent[] = [];
   for (const a of await agentRoster(env, artifactId, viewerId, true, true)) {
-    if (outside && a.userId !== viewerId) continue;
+    if ((outside || opts?.ownOnly) && a.userId !== viewerId) continue;
     const st = await askState(a.userId);
     out.push({
       key: a.key,
@@ -3620,6 +3853,10 @@ export async function artifactAgents(
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.product && !masked ? { product: a.product } : {}),
+      ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      folder: masked ? null : (a.folder ?? null),
+      startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });

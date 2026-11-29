@@ -93,3 +93,44 @@ export function AgentApp({ a }: { a: { kind: string; product?: string } }) {
     </span>
   );
 }
+
+/** Small crisp machine glyph (#3143): laptop, cloud box, or desktop/workstation monitor. */
+export function MachineIcon({
+  machine,
+  className,
+}: {
+  machine: string;
+  className?: string;
+}) {
+  const lower = machine.toLowerCase();
+  const kind = /cloud|box|vm|ec2|fly|render|modal|sprite/.test(lower)
+    ? "cloud"
+    : /macbook|laptop|air|pro|notebook|mbp/.test(lower)
+      ? "laptop"
+      : "desktop";
+  return (
+    <svg
+      data-machine-icon={kind}
+      aria-hidden="true"
+      viewBox="0 0 12 12"
+      className={cn("inline-block size-[12px] flex-none", className)}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.15"
+    >
+      {kind === "laptop" ? (
+        <>
+          <rect x="2" y="2" width="8" height="6" rx="1" />
+          <path d="M1 10h10" />
+        </>
+      ) : kind === "cloud" ? (
+        <path d="M3.5 9.5a2.5 2.5 0 010-5 3 3 0 015.7.8 2.1 2.1 0 01-.2 4.2z" />
+      ) : (
+        <>
+          <rect x="1" y="2" width="10" height="6" rx="1" />
+          <path d="M4 10h4M6 8v2" />
+        </>
+      )}
+    </svg>
+  );
+}

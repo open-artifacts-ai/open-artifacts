@@ -29,6 +29,7 @@ import {
 } from "../src/services/mention-guards.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { listenEachOther } from "./held-listens.js";
 import { login } from "./helpers.js";
 
@@ -74,6 +75,10 @@ beforeAll(async () => {
   owner = await mk("mg-owner");
   editor = await mk("mg-editor");
   await listenEachOther(E, [owner.userId, editor.userId]);
+  await connectBusAgents(owner.userId, [
+    { identityId: "id-pub-mg-1", namespace: "ns-o", name: "Claude" },
+    { identityId: "id-pi-mg-1", namespace: "ns-o", name: "Pi" },
+  ]);
 });
 
 const typed = (u: U): CommentWho => ({

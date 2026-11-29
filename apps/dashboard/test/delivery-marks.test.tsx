@@ -469,3 +469,118 @@ describe("a queued notice is sending until the comment is 30s old", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("#3425 busy live session vs away vs delivered", () => {
+  const T0 = Date.parse("2026-11-29T08:30:00Z");
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  afterEach(() => vi.useRealTimers());
+
+  it("mention chip, Delivery line, and DeliveryFaces show busy wording immediately with duration", () => {
+    vi.useFakeTimers({ now: T0 });
+    const busyMention: CommentNotified = {
+      ...ag("OA Agy Link", "queued"),
+      busy: true,
+      busySince: at(-25 * 60_000),
+    };
+    const { container, rerender } = render(
+      <>
+        <MentionedText
+          body="hi @OA Agy Link"
+          mentions={[busyMention]}
+          marks
+          createdAt={at(-2_000)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(-2_000), mentions: [busyMention] })}
+        />
+        <DeliveryFaces mentions={[busyMention]} createdAt={at(-2_000)} />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(true);
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Will reach OA Agy Link when it finishes its current step (busy for 25 min)",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:OA Agy Link"]')
+        ?.textContent,
+    ).toBe(
+      "Will reach OA Agy Link when it finishes its current step (busy for 25 min)",
+    );
+    // Flip to delivered without reload: busy wording and Delivery line disappear.
+    const delivered: CommentNotified = ag("OA Agy Link", "delivered");
+    rerender(
+      <>
+        <MentionedText
+          body="hi @OA Agy Link"
+          mentions={[delivered]}
+          marks
+          createdAt={at(-2_000)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(-2_000), mentions: [delivered] })}
+        />
+        <DeliveryFaces mentions={[delivered]} createdAt={at(-2_000)} />
+      </>,
+    );
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "OA Agy Link: delivered",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:OA Agy Link"]'),
+    ).toBeNull();
+  });
+
+  it("busy live session without busySince omits duration and never shows bare queued or offline", () => {
+    vi.useFakeTimers({ now: T0 });
+    const busyMention: CommentNotified = {
+      ...ag("OA Agy Link", "queued"),
+      busy: true,
+    };
+    const { container } = render(
+      <MentionedText
+        body="hi @OA Agy Link"
+        mentions={[busyMention]}
+        marks
+        createdAt={at(-1_000)}
+      />,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    fireEvent.mouseEnter(chip);
+    const text = screen.getByRole("tooltip").textContent ?? "";
+    expect(text).toBe(
+      "Will reach OA Agy Link when it finishes its current step",
+    );
+    expect(text.toLowerCase()).not.toContain("queued");
+    expect(text.toLowerCase()).not.toContain("offline");
+  });
+
+  it("away or offline session keeps its own wording and never shows busy", () => {
+    vi.useFakeTimers({ now: T0 + HELD_AFTER_MS + 1_000 });
+    const awayMention = ag("Sirius", "queued");
+    const { container } = render(
+      <>
+        <MentionedText
+          body="hi @Sirius"
+          mentions={[awayMention]}
+          marks
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(0), mentions: [awayMention] })}
+        />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Sirius: held until it's back",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:Sirius"]')?.textContent,
+    ).toBe("Sirius is offline. Held until it's back.");
+  });
+});

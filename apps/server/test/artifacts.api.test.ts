@@ -80,6 +80,48 @@ beforeAll(async () => {
 });
 
 describe("list", () => {
+  it("archives discovery while preserving direct access, sharing, comments and publishing", async () => {
+    const title = "Archivecheck" + tag;
+    const { id } = await pub(owner, title);
+    const path = R.artifact(id);
+    const toggle = (u: U, archived: boolean) =>
+      api(app, path, u.cookie, { method: "PATCH", body: { archived } });
+    const search = async () =>
+      Page.parse(
+        await (await api(app, R.search + "?q=" + title, owner.cookie)).json(),
+      ).items.map((a) => a.id);
+    expect(await search()).toContain(id);
+    expect((await toggle(owner, true)).status).toBe(200);
+    expect(
+      (await items(owner, "scope=mine")).items.map((a) => a.id),
+    ).not.toContain(id);
+    expect(await search()).not.toContain(id);
+    expect(
+      (await items(owner, "archived=true")).items.map((a) => a.id),
+    ).toContain(id);
+    expect(
+      (await items(member, "archived=true")).items.map((a) => a.id),
+    ).not.toContain(id);
+    await share(id, editor.email, "editor");
+    expect((await api(app, path, editor.cookie)).status).toBe(200);
+    expect((await toggle(editor, false)).ok).toBe(false);
+    expect(
+      (
+        await api(app, R.comments(id), editor.cookie, {
+          method: "POST",
+          body: { anchor: { kind: "note" }, body: "Still open" },
+        })
+      ).status,
+    ).toBe(201);
+    await pub(editor, title, { id }, "second version");
+    expect(await search()).not.toContain(id);
+    expect((await toggle(owner, false)).status).toBe(200);
+    expect(await search()).toContain(id);
+    expect((await items(owner, "scope=mine")).items.map((a) => a.id)).toContain(
+      id,
+    );
+  });
+
   it("paginates 30 items as 25 + 5 with a keyset cursor", async () => {
     const pager = await mk("pager");
     for (let i = 0; i < 30; i++) await pub(pager, `p${i}`);

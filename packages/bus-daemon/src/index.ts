@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  type FSWatcher,
   lstatSync,
+  readdirSync,
   realpathSync,
   unlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   AGY_DEFAULT_NAME,
   claudeSessionsDir,
@@ -46,10 +49,12 @@ import {
   BUS_ROUTES,
   type ClientFrame,
   ClientFrameSchema,
+  CodexThreadIdSchema,
   type DeliverFrame,
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
+  isFallbackName,
   MAX_WAITING_QUERY,
   type SendFrame,
   type ServerFrame,
@@ -63,6 +68,7 @@ import {
   LINK_HASHES_MAX,
   withLinkHash,
 } from "./agents.ts";
+import { agyCliHome, agyRenamedNames } from "./agy-names.ts";
 import {
   type AgyPluginRoute,
   type AgyProc,
@@ -116,10 +122,12 @@ import {
   type CodexAttestDeps,
   type CodexRestore,
   codexAttestor,
+  codexConfigHome,
   codexEntryNamespace,
   codexHome,
   codexOaEntries,
   codexProxyNamespaces,
+  type DiscoveredCodex,
   instanceOrigin,
 } from "./codex-attest.ts";
 import {
@@ -247,6 +255,7 @@ import { startSelfCheck } from "./update/selfcheck.ts";
 import { Updater, type UpdaterDeps } from "./update/updater.ts";
 
 export * from "./agents.ts";
+export * from "./agy-names.ts";
 export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
 export * from "./codex-attest.ts";
@@ -524,6 +533,8 @@ export type DaemonDeps = {
     pluginHome?: () => AgyPluginRoute | null;
     /** Tests only: this daemon's bus home, as discovery compares it; default home(). */
     home?: string;
+    /** #3386: Antigravity's CLI data folder (`history.jsonl`); default ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity-cli. */
+    cliHome?: string;
     /** agy S2b: a pid's working directory, null when unreadable; default cwdOfPid. */
     cwdOf?: (pid: number) => string | null;
     /** agy S2b: the bus home a pid was started for (procBusHome). */
@@ -556,6 +567,16 @@ export type DaemonDeps = {
     wakeCheckMs?: number;
     /** Test seam: called when a wake pass finished (it did its work or found none). */
     onWakePass?: () => void;
+    /** #3393: discover live Codex user threads before their first oa_bus call; default true. */
+    discover?: boolean;
+    /** #3393: tests only: this daemon's bus home for Codex discovery routing; default home(). */
+    busHome?: string;
+    /** #3393: the OA_BUS_HOME `$CODEX_HOME/config.toml` routes oa_bus to; default codexConfigHome(). */
+    configHome?: () => string | null;
+    /** #3393: watch `$CODEX_HOME/thread-writer-locks` for newly created locks; default true. */
+    watchLocks?: boolean;
+    /** #3393: debounce delay (ms) after a lock watch event before probing; default 50 ms. */
+    discoverDebounceMs?: number;
   };
   pi?: {
     /** How long the extension has to hand a message to Pi and ack it. */
@@ -1177,11 +1198,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   // home that lists (the plugin's), so two running daemons never both do.
   const agDiscover = ag.discover ?? true;
   const agHome = ag.home ?? home();
+  const agyCliDir = ag.cliHome ?? agyCliHome();
   const agPids = ag.pids ?? agyPids;
   const agCwd = ag.cwdOf ?? cwdOfPid;
   const agHomeOf = ag.homeOf ?? procBusHome;
   const agPluginHome = ag.pluginHome ?? (() => agyPluginHome());
   const cx = deps.codex ?? {};
+  const cxDiscover = cx.discover ?? true;
+  const cxHome = cx.home ?? codexHome();
+  const cxBusHome = cx.busHome ?? home();
+  const cxConfigHome = cx.configHome ?? (() => codexConfigHome(cxHome));
+  const cxWatchLocks = cx.watchLocks ?? true;
+  const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 15;
+  let onCodexHookThread: (thread: string) => void = () => {};
+  let discoverCodexNow: (only?: readonly string[]) => boolean = () => false;
   /** One per daemon: it pins each Codex process's start and the call ids used. */
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
@@ -1688,7 +1718,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         rec.kind === "claude-code" ||
         rec.kind === "pi" ||
         rec.kind === "omp" ||
-        rec.kind === "codex"
+        rec.kind === "codex" ||
+        rec.kind === "antigravity"
       ) ||
       !rec.live ||
       rec.sentName === undefined ||
@@ -2224,16 +2255,22 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   ): Promise<void> => {
     let ok = false;
     try {
-      const rec = agents
-        .all()
-        .find(
-          (a) =>
-            a.kind === (frame.harness ?? "codex") &&
-            a.live &&
-            a.ref === frame.thread_id &&
-            a.pid !== undefined &&
-            homedOf(a) === lane.name,
-        );
+      const findRec = () =>
+        agents
+          .all()
+          .find(
+            (a) =>
+              a.kind === (frame.harness ?? "codex") &&
+              a.live &&
+              a.ref === frame.thread_id &&
+              a.pid !== undefined &&
+              homedOf(a) === lane.name,
+          );
+      let rec = findRec();
+      if (!rec && frame.harness !== "antigravity") {
+        discoverCodexNow([frame.thread_id]);
+        rec = findRec();
+      }
       if (frame.harness === "antigravity") {
         if (
           rec?.pid &&
@@ -2383,6 +2420,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const title = names.get(rec.ref);
       if (title === undefined) continue;
       renameFromAdapter(rec, title.name, codexNameChosen(rec, title));
+    }
+  };
+  /** #3386: Antigravity `/rename` commands appear in `history.jsonl` and count as person-named. */
+  const renameAntigravityConversations = () => {
+    const live = agents
+      .all()
+      .filter((a) => a.kind === "antigravity" && a.live && !a.starting);
+    if (!live.length) return;
+    const names = agyRenamedNames(agyCliDir);
+    for (const rec of live) {
+      const renamed = names.get(rec.ref);
+      if (renamed === undefined) continue;
+      renameFromAdapter(rec, renamed, true);
     }
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
@@ -2722,7 +2772,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             clearLimited(frame.agent_ref);
             const agent = agents.byRef(frame.agent_ref);
             if (agent) {
+              const changed = agent.busName !== frame.bus_name;
               agent.busName = frame.bus_name;
+              if (changed) {
+                if (agent.kind === "antigravity") persistAgy();
+                if (agent.kind === "codex") {
+                  persistCodex();
+                  trackAway();
+                }
+              }
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
               // agy S2b: every agent_up of a starting session (a reopen clears
@@ -2745,9 +2803,29 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           }
           case "renamed": {
-            lane.renameIds.delete(frame.id);
+            const own = lane.renameIds.delete(frame.id);
             const agent = agents.byRef(frame.agent_ref);
-            if (agent) agent.busName = frame.bus_name;
+            if (agent) {
+              agent.busName = frame.bus_name;
+              if (!own) {
+                // #3389: hub-initiated rename (e.g. role assigned or handed over).
+                // Keep the harness's last local title in sessionName so the next
+                // poll does not bounce a rename back, and update proposedName and
+                // sentName so reconnects re-announce the role name.
+                if (agent.sessionName === undefined)
+                  agent.sessionName = agent.proposedName;
+                agent.proposedName = frame.bus_name;
+                agent.sentName = frame.bus_name;
+                // Only mark non-fallback role names as chosen; minted personal
+                // routes (e.g. claude-code-ab12) are hub defaults, not user-chosen.
+                agent.nameChosen = !isFallbackName(frame.bus_name, agent.kind);
+              }
+              if (agent.kind === "antigravity") persistAgy();
+              if (agent.kind === "codex") {
+                persistCodex();
+                trackAway();
+              }
+            }
             return;
           }
           case "receipt": {
@@ -3290,9 +3368,35 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // A codex hello proves one call id, so it buys one request: `hello.pid`
     // is a claim (no peer credentials), and a won race must not become a session.
     oneRequest: (h) => h.kind === "codex",
-    // #3043: un-helloed rules query for the Codex SessionStart hook CLI.
-    onHabits: () =>
-      (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
+    // #3043, #3393: un-helloed rules query for the Codex SessionStart hook CLI.
+    // When Codex sends its session_id, immediately probe & register the thread
+    // (verified against lock + rollout) before its first OA write.
+    onHabits: (req) => {
+      if (req.codex_thread) {
+        try {
+          onCodexHookThread(req.codex_thread);
+        } catch {}
+      }
+      return (deps.habitsOff ?? (() => habitsOff(home())))()
+        ? null
+        : BRIEF_RULES;
+    },
+    // #3363: harness hook reporting a live agent waiting on a permission prompt.
+    onSetWaiting: (req) => {
+      const rec = agents.byRef(req.agent_ref);
+      if (!rec || !rec.live) return { applied: false };
+      const lane = laneOfRef(rec.ref);
+      if (!lane || !lane.hub.open || !lane.waitingPermission)
+        return { applied: false };
+      const ok = sendOn(lane, {
+        v: 1,
+        id: frameId(),
+        type: "agent_waiting",
+        from_ref: rec.ref,
+        waiting: req.waiting,
+      });
+      return { applied: ok };
+    },
     // #1822: `oa-bus mcp-proof` names the Claude process it runs under. The pid
     // in the request is the caller's claim, not attested (no peer credentials):
     // any process of this OS user can bind. The owner accepted that. What the
@@ -3450,6 +3554,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   ...(a.status_at === undefined
                     ? {}
                     : { status_at: a.status_at }),
+                  ...(a.waiting_permission === undefined
+                    ? {}
+                    : { waiting: a.waiting_permission }),
                 }))
             : local.map((a) => ({
                 name: a.busName,
@@ -3729,6 +3836,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               hello.proposed_name,
               hello.name_chosen === true,
             );
+          if (prev.kind === "antigravity") {
+            const agyRenamed = agyRenamedNames(agyCliDir).get(prev.ref);
+            if (agyRenamed !== undefined)
+              renameFromAdapter(prev, agyRenamed, true);
+            else if (
+              hello.name_chosen === true &&
+              hello.proposed_name !== undefined
+            )
+              renameFromAdapter(prev, hello.proposed_name, true);
+            persistAgy();
+          }
           return {
             bus_name: prev.busName,
             namespace: prev.namespace,
@@ -3764,15 +3882,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           hello.kind === "codex"
             ? (codexTitle?.name ?? prev?.sessionName)
             : undefined;
+        // #3386: an Antigravity conversation renamed by a person (/rename in
+        // history.jsonl) registers under that chosen name, never an auto title.
+        const agyRenamed =
+          hello.kind === "antigravity"
+            ? agyRenamedNames(agyCliDir).get(hello.agent_ref)
+            : undefined;
+        const agyChosenName =
+          hello.kind === "antigravity"
+            ? (agyRenamed ??
+              (hello.name_chosen === true ? hello.proposed_name : undefined) ??
+              (prev?.nameChosen === true
+                ? (prev.sessionName ?? prev.proposedName)
+                : undefined))
+            : undefined;
         const proposedName =
-          codexName ?? hello.proposed_name ?? hello.agent_ref;
+          codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
         const adapterChoseName =
           hello.kind === "codex"
             ? codexNameChosen(prev, codexTitle)
-            : hello.kind === "pi" &&
-              (hello.name_chosen === true ||
-                (prev?.nameChosen === true &&
-                  prev.proposedName === proposedName));
+            : hello.kind === "antigravity"
+              ? agyChosenName !== undefined
+              : hello.kind === "pi" &&
+                (hello.name_chosen === true ||
+                  (prev?.nameChosen === true &&
+                    prev.proposedName === proposedName));
         // /clear (#1295): this new session runs in the process of a live
         // one whose session file is gone; it takes over that address.
         const files =
@@ -3798,6 +3932,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : agyStart !== undefined && !prev
               ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
               : undefined;
+        // #3386: a resumed Antigravity conversation with its own person-chosen
+        // /rename keeps that name rather than inheriting a starting `agy-N`.
+        const keepOldName =
+          old !== undefined &&
+          !(hello.kind === "antigravity" && adapterChoseName);
         seenAt.set(hello.agent_ref, ++seenSeq);
         if (old) takenOver.add(old.ref);
         const rec = agents.up({
@@ -3806,8 +3945,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
-          proposedName: old?.busName ?? proposedName,
-          busName: prev?.busName ?? old?.busName ?? proposedName,
+          proposedName: keepOldName ? old.busName : proposedName,
+          busName: prev?.busName ?? (keepOldName ? old.busName : proposedName),
           namespace: ns.namespace,
           namespaceSource: ns.source,
           global: ns.global,
@@ -3828,6 +3967,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             ? { linkHashes: carryLinks(instance, prev, old) as string[] }
             : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
+          ...(agyChosenName !== undefined
+            ? { sessionName: agyChosenName }
+            : {}),
           cwd,
           live: true,
         });
@@ -4120,9 +4262,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         pid: a.pid,
         procStart: a.procStart,
         cwd: a.cwd,
-        proposedName: a.proposedName,
-        ...(a.sentName !== undefined ? { sentName: a.sentName } : {}),
-        busName: a.busName,
+        proposedName: fitName(a.proposedName, 200),
+        ...(a.sentName !== undefined
+          ? { sentName: fitName(a.sentName, 200) }
+          : {}),
+        busName: fitName(a.busName, 200),
+        ...(a.nameChosen === true ? { nameChosen: true as const } : {}),
+        ...(a.sessionName !== undefined
+          ? { sessionName: fitName(a.sessionName, 200) }
+          : {}),
       });
     }
     for (const [ref, p] of agyPending)
@@ -4189,10 +4337,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       agyPending.delete(r.ref);
       noteFolder(r.cwd);
+      const agyRenamed = agyRenamedNames(agyCliDir).get(r.ref);
+      const proposedName = agyRenamed ?? r.proposedName;
+      const nameChosen = r.nameChosen === true || agyRenamed !== undefined;
+      const sessionName = agyRenamed ?? r.sessionName;
       const rec = agents.up({
         ref: r.ref,
         kind: "antigravity",
-        proposedName: r.proposedName,
+        proposedName,
         busName: r.busName,
         namespace: ns.namespace,
         namespaceSource: ns.source,
@@ -4202,6 +4354,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         procStart: r.procStart,
         cwd: r.cwd,
         live: true,
+        ...(nameChosen ? { nameChosen: true } : {}),
+        ...(sessionName !== undefined ? { sessionName } : {}),
         ...(r.sentName !== undefined ? { sentName: r.sentName } : {}),
       });
       seenAt.set(r.ref, ++seenSeq);
@@ -4630,6 +4784,356 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   /**
+   * #3393: automatic discovery of live user Codex threads before their first
+   * `oa_bus` tool call (or `/hooks` trust), gated to the one bus home that
+   * `$CODEX_HOME/config.toml` routes `[mcp_servers.oa_bus]` to.
+   */
+  const CODEX_DISCOVER_TRIES = 8;
+  const CODEX_PENDING_MAX = 32;
+  const CODEX_SEEN_LOCKS_MAX = 4096;
+  const codexPending = new Map<string, number>();
+  const codexSeenLocks = new Set<string>();
+  const rememberCodexLock = (name: string): void => {
+    codexSeenLocks.add(name);
+    if (codexSeenLocks.size > CODEX_SEEN_LOCKS_MAX) {
+      const oldest = codexSeenLocks.values().next().value;
+      if (oldest !== undefined) codexSeenLocks.delete(oldest);
+    }
+  };
+  let codexDiscoverStarted = false;
+  let codexLockWatcher: FSWatcher | undefined;
+  let codexHomeWatcher: FSWatcher | undefined;
+  let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let codexStopped = false;
+
+  const codexRoutedHere = (): boolean => {
+    if (!cxDiscover || deps.attest) return false;
+    const routed = cxConfigHome();
+    return routed !== null && resolve(routed) === resolve(cxBusHome);
+  };
+
+  const codexKnownRefs = (): Set<string> => {
+    const known = new Set<string>(restorePending.keys());
+    for (const a of agents.all())
+      if (a.kind === "codex" && a.live) known.add(a.ref);
+    return known;
+  };
+
+  const admitDiscoveredCodex = (found: DiscoveredCodex[]): void => {
+    let changed = false;
+    for (const { thread, pid, start, cwd } of found) {
+      codexPending.delete(thread);
+      const prev = agents.byRef(thread);
+      if (prev && prev.kind !== "codex") continue;
+      if (prev?.live) {
+        if (prev.pid !== pid || prev.procStart !== start) {
+          prev.pid = pid;
+          prev.procStart = start;
+          changed = true;
+        }
+        continue;
+      }
+      const instance = homeInstance(cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(cwd, true, { instance });
+      } catch {
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
+      noteFolder(cwd);
+      const codexTitle = codexThreadNames(codexIndexHome).get(thread);
+      const codexName = codexTitle?.name ?? prev?.sessionName;
+      const proposedName = codexName ?? "codex";
+      const busName =
+        prev?.busName ?? awayRows.get(thread)?.name ?? proposedName;
+      const nameChosen = codexNameChosen(prev, codexTitle);
+      seenAt.set(thread, ++seenSeq);
+      const rec = agents.up({
+        ref: thread,
+        kind: "codex",
+        proposedName,
+        busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        ...(instance !== undefined ? { instance } : {}),
+        pid,
+        procStart: start,
+        ...(nameChosen ? { nameChosen: true } : {}),
+        ...(codexName !== undefined ? { sessionName: codexName } : {}),
+        cwd,
+        live: true,
+      });
+      ev("codex_discovered", {
+        thread: rec.ref,
+        pid: rec.pid,
+        ns: rec.namespace,
+      });
+      changed = true;
+      if (laneOfRef(rec.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(rec.ref);
+      }
+      if (debug)
+        log(`discovered codex thread ${thread.slice(0, 8)} pid ${pid}`);
+    }
+    if (changed) {
+      persistCodex();
+      trackAway();
+    }
+  };
+
+  /**
+   * #3073/#3393: a live Codex thread started in an untied folder moves onto
+   * its instance once `oa-bus use` binds that folder, matching `syncClaude`.
+   */
+  const rehomeCodex = (): void => {
+    let changed = false;
+    for (const a of agents.all()) {
+      if (
+        a.kind !== "codex" ||
+        !a.live ||
+        a.instance !== undefined ||
+        !isAbsolute(a.cwd)
+      )
+        continue;
+      const instance = connectedHome(a.cwd);
+      if (instance === undefined) continue;
+      let ns: Namespace;
+      try {
+        ns = resolveNs(a.cwd, true, { instance });
+      } catch {
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
+      noteFolder(a.cwd);
+      seenAt.set(a.ref, ++seenSeq);
+      const rec = agents.up({
+        ref: a.ref,
+        kind: "codex",
+        proposedName: a.proposedName,
+        busName: a.busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        instance,
+        pid: a.pid,
+        ...(a.procStart !== undefined ? { procStart: a.procStart } : {}),
+        ...(a.nameChosen ? { nameChosen: true } : {}),
+        ...(a.sessionName !== undefined ? { sessionName: a.sessionName } : {}),
+        cwd: a.cwd,
+        live: true,
+      });
+      changed = true;
+      if (laneOfRef(rec.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(rec.ref);
+      }
+    }
+    if (changed) {
+      persistCodex();
+      trackAway();
+    }
+  };
+
+  const queueCodexPending = (thread: string): void => {
+    if (codexPending.has(thread)) return;
+    if (codexPending.size >= CODEX_PENDING_MAX) {
+      const oldest = codexPending.keys().next().value;
+      if (oldest !== undefined) codexPending.delete(oldest);
+    }
+    codexPending.set(thread, 0);
+  };
+
+  const discoverCodex = (only?: readonly string[]): boolean => {
+    if (!codexRoutedHere()) return false;
+    const found = codexCheck.discover(codexKnownRefs(), only);
+    if (found === undefined) return false;
+    if (found.length > 0) admitDiscoveredCodex(found);
+    return true;
+  };
+  discoverCodexNow = discoverCodex;
+
+  const readCodexLockNames = (): string[] => {
+    try {
+      return readdirSync(join(cxHome, "thread-writer-locks"));
+    } catch {
+      return [];
+    }
+  };
+
+  const scanNewCodexLocks = (): void => {
+    if (!codexRoutedHere()) return;
+    const fresh: string[] = [];
+    for (const name of readCodexLockNames()) {
+      if (!name.endsWith(".lock") || codexSeenLocks.has(name)) continue;
+      rememberCodexLock(name);
+      const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+      if (parsed.success) fresh.push(parsed.data);
+    }
+    if (fresh.length === 0) return;
+    const found = codexCheck.discover(codexKnownRefs(), fresh);
+    if (found && found.length > 0) admitDiscoveredCodex(found);
+    // A brand-new lock may briefly precede rollout flush: retry a few ticks.
+    for (const t of fresh) if (!agents.byRef(t)?.live) queueCodexPending(t);
+  };
+
+  const flushCodexPending = (): void => {
+    if (!codexRoutedHere() || codexPending.size === 0) return;
+    const list = [...codexPending.keys()];
+    const found = codexCheck.discover(codexKnownRefs(), list);
+    if (found === undefined) return;
+    if (found.length > 0) admitDiscoveredCodex(found);
+    for (const t of list) {
+      if (agents.byRef(t)?.live) {
+        codexPending.delete(t);
+        continue;
+      }
+      const next = (codexPending.get(t) ?? 0) + 1;
+      if (next >= CODEX_DISCOVER_TRIES) codexPending.delete(t);
+      else codexPending.set(t, next);
+    }
+  };
+
+  const scheduleCodexDiscover = (
+    thread?: string,
+    delayMs = cxDiscoverDebounceMs,
+  ): void => {
+    if (codexStopped || !codexRoutedHere()) return;
+    if (thread) queueCodexPending(thread);
+    if (codexDiscoverTimer !== undefined) return;
+    codexDiscoverTimer = setTimeout(() => {
+      codexDiscoverTimer = undefined;
+      if (codexStopped) return;
+      scanNewCodexLocks();
+      flushCodexPending();
+      if (codexPending.size > 0 && cxWatchLocks && cxDiscoverDebounceMs > 0) {
+        let minTries = CODEX_DISCOVER_TRIES;
+        for (const tries of codexPending.values())
+          if (tries < minTries) minTries = tries;
+        const nextDelay = Math.min(cxDiscoverDebounceMs * 2 ** minTries, 2_000);
+        scheduleCodexDiscover(undefined, nextDelay);
+      }
+    }, delayMs);
+    codexDiscoverTimer.unref?.();
+  };
+
+  const closeCodexHomeWatch = (): void => {
+    if (!codexHomeWatcher) return;
+    try {
+      codexHomeWatcher.close();
+    } catch {}
+    codexHomeWatcher = undefined;
+  };
+
+  const closeCodexLockWatch = (): void => {
+    closeCodexHomeWatch();
+    if (!codexLockWatcher) return;
+    try {
+      codexLockWatcher.close();
+    } catch {}
+    codexLockWatcher = undefined;
+  };
+
+  const ensureCodexLockWatch = (): void => {
+    if (codexStopped || !cxWatchLocks || !codexRoutedHere()) return;
+    if (codexLockWatcher) {
+      closeCodexHomeWatch();
+      return;
+    }
+    const locksDir = join(cxHome, "thread-writer-locks");
+    try {
+      const w = watch(locksDir, (_event, filename) => {
+        if (typeof filename === "string" && filename.endsWith(".lock")) {
+          const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
+          if (parsed.success) {
+            rememberCodexLock(filename);
+            scheduleCodexDiscover(parsed.data);
+            return;
+          }
+        }
+        scheduleCodexDiscover();
+      });
+      w.on("error", () => {
+        try {
+          w.close();
+        } catch {}
+        if (codexLockWatcher === w) codexLockWatcher = undefined;
+      });
+      if ("unref" in w && typeof w.unref === "function") w.unref();
+      codexLockWatcher = w;
+      closeCodexHomeWatch();
+      return;
+    } catch {}
+    // Brand-new Codex profile: thread-writer-locks does not exist yet. Watch
+    // $CODEX_HOME so directory creation immediately attaches the lock watcher
+    // and probes without waiting for the periodic sync tick (#3393).
+    if (codexHomeWatcher) return;
+    try {
+      const onParent = () => {
+        if (codexStopped || !existsSync(locksDir)) return;
+        closeCodexHomeWatch();
+        ensureCodexLockWatch();
+        scheduleCodexDiscover(undefined, 0);
+      };
+      const hw = watch(cxHome, onParent);
+      hw.on("error", () => {
+        try {
+          hw.close();
+        } catch {}
+        if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+      });
+      if ("unref" in hw && typeof hw.unref === "function") hw.unref();
+      codexHomeWatcher = hw;
+      if (existsSync(locksDir)) onParent();
+    } catch {}
+  };
+
+  onCodexHookThread = (thread) => {
+    const parsed = CodexThreadIdSchema.safeParse(thread);
+    if (!parsed.success || !codexRoutedHere()) return;
+    rememberCodexLock(`${parsed.data}.lock`);
+    const prev = agents.byRef(parsed.data);
+    let sweptDead = false;
+    if (
+      prev?.live &&
+      prev.kind === "codex" &&
+      !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
+    ) {
+      prev.live = false;
+      sweptDead = true;
+    }
+    discoverCodex([parsed.data]);
+    if (!agents.byRef(parsed.data)?.live) {
+      if (sweptDead) {
+        announceSessions();
+        persistCodex();
+      }
+      if (cxWatchLocks) scheduleCodexDiscover(parsed.data);
+      else queueCodexPending(parsed.data);
+    }
+  };
+
+  const discoverCodexTick = (relockTick: boolean): void => {
+    if (!codexRoutedHere()) {
+      closeCodexLockWatch();
+      return;
+    }
+    ensureCodexLockWatch();
+    if (!codexDiscoverStarted) {
+      const names = readCodexLockNames();
+      if (!discoverCodex()) return;
+      codexDiscoverStarted = true;
+      for (const name of names) rememberCodexLock(name);
+      return;
+    }
+    flushCodexPending();
+    scanNewCodexLocks();
+    if (relockTick) discoverCodex();
+  };
+
+  /**
    * A Codex thread is live while its process is the one pinned at its first
    * call (lstart, every sync) and still holds the thread's lock (lsof, every
    * `relockEvery` syncs: 30 s by default). Holding the lock means Codex has the
@@ -4645,7 +5149,6 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   let relockTickNow = false;
   const syncCodexInner = () => {
-    renameCodexThreads();
     // Not-live threads join only on a relock tick: a thread that dropped its
     // lock keeps its proof, and comes back when the same process holds it again.
     codexTicks = (codexTicks + 1) % relockEvery;
@@ -4656,23 +5159,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       .filter((a) => a.kind === "codex" && (a.live || relockTick))
       .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
     // Stubbed attestation leaves no proofs to sweep.
-    if (!all.length || deps.attest) return persistCodex();
-    const still = codexCheck.sweep(all, relockTick);
-    let changed = false;
-    for (const { thread, live } of all) {
-      if (still.has(thread) === live) continue;
-      const a = agents.byRef(thread);
-      if (!a) continue;
-      a.live = !live;
-      if (!live) {
-        // Back: the hub only learns of a revival from an agent_up, and mail waits.
-        announceUp(a);
-        tellOwed(a.ref);
-      } else changed = true;
-      ev("codex_liveness", { thread, state: live ? "not_live" : "live" });
-      log(`codex thread ${thread} ${live ? "not live" : "live again"}`);
+    if (all.length && !deps.attest) {
+      const still = codexCheck.sweep(all, relockTick);
+      const dropped: string[] = [];
+      for (const { thread, live } of all) {
+        if (still.has(thread) === live) continue;
+        const a = agents.byRef(thread);
+        if (!a) continue;
+        a.live = !live;
+        if (!live) {
+          // Back: the hub only learns of a revival from an agent_up, and mail waits.
+          announceUp(a);
+          tellOwed(a.ref);
+        } else dropped.push(thread);
+        ev("codex_liveness", { thread, state: live ? "not_live" : "live" });
+        log(`codex thread ${thread} ${live ? "not live" : "live again"}`);
+      }
+      if (dropped.length > 0) {
+        // Immediate `codex resume` under a new PID revives on the same tick.
+        discoverCodex(dropped);
+        if (dropped.some((t) => !agents.byRef(t)?.live)) announceSessions();
+      }
     }
-    if (changed) announceSessions();
+    discoverCodexTick(relockTick);
+    rehomeCodex();
+    renameCodexThreads();
     // persistCodex keeps only live threads: a restart during a drop still needs a hello.
     persistCodex();
   };
@@ -4876,6 +5387,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         [...agyPending.values()].map((p) => p.row),
         true,
       );
+    renameAntigravityConversations();
     if (agDiscover) discoverAgy();
     persistAgy();
   };
@@ -5070,6 +5582,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     syncNow: () => sync(),
     stop: async () => {
       agyStopped = true;
+      codexStopped = true;
+      if (codexDiscoverTimer !== undefined) {
+        clearTimeout(codexDiscoverTimer);
+        codexDiscoverTimer = undefined;
+      }
+      closeCodexLockWatch();
       ev("daemon_stop", { pid: process.pid });
       selfCheck?.stop();
       updater?.stop();

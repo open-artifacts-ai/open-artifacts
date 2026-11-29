@@ -120,6 +120,14 @@ describe("the conversation record", () => {
     expect(readAgyConversation(h, 200)).toEqual(conv);
     expect(statSync(join(agyStateDir(h), "200.json")).mode & 0o777).toBe(0o600);
     expect(readdirSync(agyStateDir(h))).toEqual(["200.json"]);
+
+    const chosen = {
+      ...conv,
+      name: "OA Routes - title check",
+      nameChosen: true as const,
+    };
+    writeAgyConversation(h, chosen, () => true);
+    expect(readAgyConversation(h, 200)).toEqual(chosen);
   });
 
   it("is never read through a symlink, nor for another pid", () => {
@@ -161,8 +169,9 @@ describe("names", () => {
     expect(await agyTitle(REF, join(home(), "none.db"))).toBeUndefined();
   });
 
-  it("proposes agy until a title is known", () => {
-    expect(agyHello(conv)).toMatchObject({
+  it("proposes agy until a title is known, forwards name_chosen only when chosen, and fits long names", () => {
+    const plain = agyHello(conv);
+    expect(plain).toMatchObject({
       kind: "antigravity",
       agent_ref: REF,
       pid: 200,
@@ -170,9 +179,29 @@ describe("names", () => {
       proposed_name: "agy",
       attest: { proc_start: "t0" },
     });
-    expect(agyHello({ ...conv, name: "bus-check" })?.proposed_name).toBe(
-      "bus-check",
-    );
+    expect(plain).not.toHaveProperty("name_chosen");
+
+    const auto = agyHello({ ...conv, name: "bus-check" });
+    expect(auto?.proposed_name).toBe("bus-check");
+    expect(auto).not.toHaveProperty("name_chosen");
+
+    const chosen = agyHello({
+      ...conv,
+      name: "OA Routes - title check",
+      nameChosen: true,
+    });
+    expect(chosen).toMatchObject({
+      proposed_name: "OA Routes - title check",
+      name_chosen: true,
+    });
+
+    const long = agyHello({
+      ...conv,
+      name: "n".repeat(120),
+      nameChosen: true,
+    });
+    expect(long?.proposed_name).toBe("n".repeat(64));
+    expect(long?.name_chosen).toBe(true);
   });
 });
 

@@ -86,7 +86,7 @@ describe("roles REST (#1296)", () => {
       namespace: n,
       name: "backend-lead",
       agentId,
-      holderName: name,
+      holderName: "backend-lead",
       vacant: false,
     });
     expect(Object.keys(role).sort()).toEqual(
@@ -507,7 +507,7 @@ describe("roles REST (#1296)", () => {
     }
     expect([...l.counts.keys()]).toEqual([]);
     const put = (name: string) =>
-      call(R.busRoles, "PUT", { namespace: n, name, agentId });
+      call(R.busRoles, "PUT", { namespace: n, name, agentId, replace: true });
     expect((await put("lead-a")).status).toBe(200);
     expect((await call(R.busRole("nope"), "DELETE")).status).toBe(204);
     expect((await put("lead-b")).status).toBe(200);
