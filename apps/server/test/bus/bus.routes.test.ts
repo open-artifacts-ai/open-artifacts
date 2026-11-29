@@ -552,11 +552,14 @@ describe("approval page: the person types the code (RFC 8628 5.4)", () => {
     expect(html).toContain(
       `Requested just now from Germany · code <span class="mono nw">${d.user_code}</span>`,
     );
-    // The random user code (A-Z, 2-9) can itself spell "FRA": drop it first.
-    const noCode = html.split(d.user_code).join("");
-    expect(noCode).not.toContain("FRA");
-    expect(noCode).not.toContain("Frankfurt");
-    expect(noCode).not.toContain("3320");
+    const csrf = csrfOf(html);
+    expect(csrf).not.toBe("");
+    // Drop the random values (user code and form CSRF token) before checking
+    // that neither colo, city nor ASN leaked into the page (#1428).
+    const noRandom = html.split(d.user_code).join("").split(csrf).join("");
+    expect(noRandom).not.toContain("FRA");
+    expect(noRandom).not.toContain("Frankfurt");
+    expect(noRandom).not.toContain("3320");
     const row = await env.DB.prepare(
       "select origin_network as n from bus_device_codes where user_code = ?",
     )
