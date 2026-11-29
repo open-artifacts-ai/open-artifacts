@@ -457,6 +457,16 @@ export const AgentInfo = z.object({
   config_files: z.array(ConfigFile).optional(),
   /** `self` only (#2759): when the owner's quiet hours end, ISO UTC, while they last. */
   owner_away_until: z.string().max(40).optional(),
+  /**
+   * `self` with `row` only (#3289): why a Claude Code session still cannot
+   * link to its Open Artifacts MCP connection, and what to do.
+   */
+  link_issue: z
+    .object({
+      reason: z.string().min(1).max(200),
+      action: z.string().min(1).max(300),
+    })
+    .optional(),
 });
 
 export const Welcome = z.object({
@@ -706,6 +716,8 @@ export const LinkProofed = z.object({
   ...base,
   type: z.literal("link_proofed"),
   bound: z.boolean(),
+  /** #3289: why `bound` is false (e.g. `no_process_start`, `process_mismatch`, `wrong_instance`). Absent from older daemons. */
+  reason: z.string().max(64).optional(),
 });
 
 /** The reply to `set_waiting` (#3363): whether a live agent's waiting state was forwarded. */
