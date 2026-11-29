@@ -706,10 +706,16 @@ function isSafeCallbackReadCall(
 /** True if a call expression is a known read-only assertion/inspection (`expect(...)`, `assert.*(...)`, `console.*(...)`, `JSON.stringify(...)`, `Array.isArray(...)`). */
 function isReadOnlyCall(call: ts.CallExpression): boolean {
   const e = call.expression;
-  if (ts.isIdentifier(e)) return e.text === "expect" || e.text === "assert";
+  if (ts.isIdentifier(e))
+    return (
+      e.text === "expect" ||
+      e.text === "assert" ||
+      e.text === "Boolean" ||
+      e.text === "String"
+    );
   if (ts.isPropertyAccessExpression(e)) {
     const obj = ts.isIdentifier(e.expression) ? e.expression.text : "";
-    if (obj === "assert" || obj === "console") return true;
+    if (obj === "assert" || obj === "console" || obj === "expect") return true;
     if (obj === "JSON" && e.name.text === "stringify") return true;
     if (obj === "Array" && e.name.text === "isArray") return true;
     if (e.name.text === "enable" || e.name.text === "useFakeTimers")
@@ -1548,7 +1554,55 @@ function collectDeferredAliases(
   return aliasDecls;
 }
 
-/** True if `scope` reaches a `resolve`/`reject` reference from a path outside `timerCall` (ignoring local helpers only referenced by `timerCall`). */
+/** True if `node` is used in a position that can invoke or register it as a callback (not a read-only inspection like `expect(resolve)` or `typeof resolve`). */
+function isInvocableUse(node: ts.Node): boolean {
+  let cur = node;
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent) ||
+      ts.isTypeAssertionExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent))
+  ) {
+    cur = cur.parent;
+  }
+  const p = cur.parent;
+  if (!p) return false;
+  if (ts.isCallExpression(p)) {
+    if (p.expression === cur) return true;
+    if (p.arguments.includes(cur as ts.Expression)) return !isReadOnlyCall(p);
+    return false;
+  }
+  if (
+    ts.isPropertyAccessExpression(p) &&
+    p.expression === cur &&
+    (p.name.text === "call" || p.name.text === "apply") &&
+    p.parent &&
+    ts.isCallExpression(p.parent) &&
+    p.parent.expression === p
+  ) {
+    return true;
+  }
+  if (
+    ts.isBinaryExpression(p) &&
+    p.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    p.right === cur
+  ) {
+    return true;
+  }
+  if (
+    ts.isReturnStatement(p) ||
+    (ts.isPropertyAssignment(p) && p.initializer === cur) ||
+    ts.isShorthandPropertyAssignment(p) ||
+    ts.isArrayLiteralExpression(p)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** True if `scope` reaches an invocable `resolve`/`reject` use from a path outside `timerCall` (ignoring read-only assertions and local helpers only referenced by `timerCall`). */
 function hasNonTimerSettle(
   scope: ts.Node,
   timerCall: ts.CallExpression,
@@ -1578,18 +1632,18 @@ function hasNonTimerSettle(
     visit(rootNode, (n) => {
       if (hit || n === timerCall || skipNodes.has(n)) return false;
       if (n !== rootNode && localNodes.has(n)) return false;
-      if (isDeferredSettleAccess(n, deferred)) {
+      if (isDeferredSettleAccess(n, deferred) && isInvocableUse(n)) {
         hit = true;
         return false;
       }
       if (ts.isIdentifier(n) && !isPropertyOrDeclName(n)) {
         const b = resolveBinding(n);
-        if (b && settle.has(b) && n !== b) {
+        if (b && settle.has(b) && n !== b && isInvocableUse(n)) {
           hit = true;
           return false;
         }
         const fn = b ? locals.get(b) : undefined;
-        if (fn && !visited.has(fn)) {
+        if (fn && !visited.has(fn) && isInvocableUse(n)) {
           visited.add(fn);
           queue.push(fn);
         }
