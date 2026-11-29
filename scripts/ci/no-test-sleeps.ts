@@ -1010,16 +1010,68 @@ function maskShell(text: string): string {
   return out.join("");
 }
 
+const SHELL_CONTROL_KW = new Set([
+  "if",
+  "elif",
+  "then",
+  "else",
+  "while",
+  "until",
+  "do",
+  "!",
+  "time",
+]);
+
+/** True if a single masked shell command segment invokes `sleep <duration>`. */
+function segmentInvokesSleep(seg: string): boolean {
+  const words = seg.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
+  while (i < words.length) {
+    const w = words[i] ?? "";
+    if (/^[A-Za-z_]\w*=/.test(w)) {
+      i++;
+      continue;
+    }
+    if (w === "env") {
+      i++;
+      while (i < words.length && /^-/.test(words[i] ?? "")) {
+        const flag = words[i] ?? "";
+        i++;
+        if (flag === "-u" || flag === "-C" || flag === "-S") i++;
+      }
+      continue;
+    }
+    if (w === "command") {
+      // `command -v sleep` / `command -V sleep` only queries PATH, does not sleep.
+      const next = words[i + 1] ?? "";
+      if (next === "-v" || next === "-V") return false;
+      i++;
+      if (words[i] === "-p" || words[i] === "--") i++;
+      continue;
+    }
+    if (w === "exec" || w === "nohup") {
+      i++;
+      continue;
+    }
+    break;
+  }
+  const cmd = words[i] ?? "";
+  return (
+    (cmd === "sleep" || cmd === "/bin/sleep" || cmd === "/usr/bin/sleep") &&
+    i + 1 < words.length
+  );
+}
+
 /** Scans shell test scripts for `sleep <duration>` commands. */
 function scanShell(text: string, file: string): Hit[] {
   const rawLines = text.split("\n");
   const maskedLines = maskShell(text).split("\n");
   const hits: Hit[] = [];
-  const SHELL_SLEEP_RE =
-    /(?:^\s*|[;&|{(`!]\s*|\b(?:if|elif|then|else|while|until|do|exec|time)\s+)(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
-    if (SHELL_SLEEP_RE.test(line)) {
+    const segments = line.split(/&&|\|\||[;&|{(`]/);
+    if (segments.some(segmentInvokesSleep)) {
       hits.push({
         file,
         line: i + 1,

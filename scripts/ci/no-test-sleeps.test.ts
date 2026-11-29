@@ -336,7 +336,7 @@ describe("no-test-sleeps", () => {
     );
     writeFileSync(
       join(dir, "packages", "bus-daemon", "test", "docker", "plant-if.sh"),
-      "#!/usr/bin/env bash\nif sleep 0.01; then echo ready; fi\n",
+      "#!/usr/bin/env bash\necho if sleep 0.01\nif sleep 0.01; then echo ready; fi\nenv LC_ALL=C sleep 0.01\n",
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
     writeFileSync(
@@ -351,6 +351,7 @@ describe("no-test-sleeps", () => {
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-sub.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant.sh", "shell sleep"],
