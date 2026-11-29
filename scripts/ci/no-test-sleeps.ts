@@ -979,7 +979,7 @@ function segmentCommandWord(seg: string): {
     break;
   }
   return {
-    cmd: words[i] ?? "",
+    cmd: (words[i] ?? "").replace(/\\/g, ""),
     argCount: Math.max(0, words.length - i - 1),
     args: words.slice(i + 1),
   };
@@ -1050,7 +1050,7 @@ function shellReadsStdinAsCode(nonRedir: string[]): boolean {
 
 /** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` or a script file is given). */
 function isShellInterpreterCmd(linePrefix: string): boolean {
-  const parts = splitShellSegments(linePrefix);
+  const parts = splitShellSegments(collapseQuotedArgs(linePrefix));
   const last = parts[parts.length - 1] ?? "";
   const { cmd, args } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
@@ -1058,9 +1058,20 @@ function isShellInterpreterCmd(linePrefix: string): boolean {
   return shellReadsStdinAsCode(stripRedirections(args));
 }
 
+/** True when a quoted token right after `linePrefix` is (part of) the command name itself (`'sleep'`, `s"l"eep`, `'sh'`). */
+function isCommandWordPosition(linePrefix: string): boolean {
+  const parts = splitShellSegments(collapseQuotedArgs(linePrefix));
+  const last = parts[parts.length - 1] ?? "";
+  if (/(?:^|\s|\S)\d*(?:<<<|<<-?|>>|<>|<&|>&|&>|&>>|<|>)\s*$/.test(last))
+    return false;
+  const { cmd, args } = segmentCommandWord(last);
+  if (cmd === "") return true;
+  return args.length === 0 && !/\s$/.test(last);
+}
+
 /** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `sh <<< '...'`, `eval "..."`). */
 function isShellInlineCodePrefix(linePrefix: string): boolean {
-  const parts = splitShellSegments(linePrefix);
+  const parts = splitShellSegments(collapseQuotedArgs(linePrefix));
   const last = parts[parts.length - 1] ?? "";
   const { cmd, args } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
@@ -1296,7 +1307,9 @@ function maskShell(text: string): string {
       }
       if (ch === "'") {
         const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        const execInline = isShellInlineCodePrefix(text.slice(lineStart, i));
+        const prefix = text.slice(lineStart, i);
+        const execInline = isShellInlineCodePrefix(prefix);
+        const cmdPos = !execInline && isCommandWordPosition(prefix);
         i++;
         let inner = "";
         while (i < text.length) {
@@ -1309,6 +1322,8 @@ function maskShell(text: string): string {
         }
         if (execInline) {
           out.push("; ", maskShell(inner), " ;");
+        } else if (cmdPos && !/[\s;&|<>()`]/.test(inner)) {
+          out.push(inner);
         } else {
           out.push("x", inner.replace(/[^\n]/g, "x"), "x");
         }
@@ -1316,7 +1331,11 @@ function maskShell(text: string): string {
       }
       if (ch === '"') {
         const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        if (isShellInlineCodePrefix(text.slice(lineStart, i))) {
+        const prefix = text.slice(lineStart, i);
+        const execInline = isShellInlineCodePrefix(prefix);
+        const cmdPos = !execInline && isCommandWordPosition(prefix);
+        if (execInline || cmdPos) {
+          const savedIdx = i;
           i++;
           let inner = "";
           while (i < text.length) {
@@ -1332,8 +1351,19 @@ function maskShell(text: string): string {
             inner += text[i];
             i++;
           }
-          out.push("; ", maskShell(inner), " ;");
-          continue;
+          if (execInline) {
+            out.push("; ", maskShell(inner), " ;");
+            continue;
+          }
+          if (
+            !inner.includes("$(") &&
+            !inner.includes("`") &&
+            !/[\s;&|<>()`]/.test(inner)
+          ) {
+            out.push(inner);
+            continue;
+          }
+          i = savedIdx;
         }
         scanDoubleQuoted();
         continue;
