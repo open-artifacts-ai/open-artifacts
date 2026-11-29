@@ -122,6 +122,8 @@ describe("no-test-sleeps", () => {
       "  controller.abort();",
       "  await wait;",
       "  Atomics.wait(shared, 0, 0);",
+      "  Atomics.wait(shared, 0, 0, undefined);",
+      "  Atomics.wait(shared, 0, 0, Infinity);",
       "});",
     ].join("\n");
     expect(scanText(explicitAbortAndFetchDeadline)).toEqual([]);

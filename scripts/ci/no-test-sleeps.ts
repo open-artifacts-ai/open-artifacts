@@ -701,10 +701,14 @@ export function scanText(text: string, file = ""): Hit[] {
       (n.expression.name.text === "wait" ||
         n.expression.name.text === "waitAsync") &&
       n.arguments.length >= 4 &&
-      !(
-        ts.isIdentifier(unwrap(n.arguments[3])) &&
-        (unwrap(n.arguments[3]) as ts.Identifier).text === "Infinity"
-      )
+      !((arg) =>
+        (ts.isIdentifier(arg) &&
+          (arg.text === "Infinity" || arg.text === "undefined")) ||
+        ts.isVoidExpression(arg) ||
+        (ts.isPropertyAccessExpression(arg) &&
+          ts.isIdentifier(arg.expression) &&
+          arg.expression.text === "Number" &&
+          arg.name.text === "POSITIVE_INFINITY"))(unwrap(n.arguments[3]))
     ) {
       add(n, "Atomics.wait");
     } else if (
