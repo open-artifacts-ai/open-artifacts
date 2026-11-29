@@ -19,6 +19,7 @@ import {
   type BusRolePut,
   BusRoleSchema,
   BusRolesSchema,
+  type CopyArtifactInput,
   DocVersionResultSchema,
   HandleAvailabilitySchema,
   type ListQueryInput,
@@ -610,6 +611,13 @@ export const usePatchArtifact = (id: string) =>
 export const useDeleteArtifact = (id: string) =>
   useInvalidating(
     () => api.send("DELETE", R.artifact(id), undefined),
+    () => [["artifacts"]],
+  );
+/** #3461: make a copy of a page as v1 in the chosen space. */
+export const useCopyArtifact = (id: string) =>
+  useInvalidating(
+    (input: CopyArtifactInput) =>
+      api.send("POST", R.copyArtifact(id), input, ArtifactSummarySchema),
     () => [["artifacts"]],
   );
 export const usePutShare = (id: string) =>

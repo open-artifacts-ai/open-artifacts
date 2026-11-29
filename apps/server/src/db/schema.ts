@@ -347,6 +347,8 @@ export const artifacts = sqliteTable(
     spaceId: text("space_id").references(() => spaces.id),
     title: text("title").notNull(),
     description: text("description"),
+    /** #3461: source artifact id when created via Make a copy; used to build description only for viewers who can read the original. */
+    copiedFromId: text("copied_from_id"),
     format: text("format").notNull(),
     visibility: text("visibility").notNull().default("private"),
     currentVersion: integer("current_version").notNull().default(0),

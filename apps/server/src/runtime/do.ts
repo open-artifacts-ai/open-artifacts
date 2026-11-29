@@ -75,6 +75,8 @@ import {
   heldOf,
   heldScan,
   heldTargets,
+  type ImportThread,
+  importThreads,
   insertComment,
   insertExtras,
   insertThread,
@@ -3219,6 +3221,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return out;
   }
 
+  /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
+  commentsImport(threads: ImportThread[]): void {
+    if (threads.length === 0) return;
+    this.ensureSchema();
+    this.ctx.storage.transactionSync(() => {
+      importThreads(this.sql, threads);
+    });
+  }
+
   /** Wipes all data (called by purge). The schema is recreated lazily on next use. */
   async destroy(): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) {
@@ -3289,6 +3300,7 @@ type RpcMethods =
   | "commentsStatus"
   | "commentsEdit"
   | "commentsDelete"
+  | "commentsImport"
   | "destroy";
 
 /**

@@ -53,6 +53,7 @@ export type PolicyAction =
   | "data.reset"
   | "move"
   | "transfer"
+  | "copy"
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
@@ -219,6 +220,7 @@ const VIEW_ONLY_REFUSED: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "publish",
   "restore",
   "upload",
+  "copy",
   "data.write",
   "data.reset",
   "data.seed",
@@ -230,6 +232,10 @@ export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
   if (ctx.plan === "viewOnly" && VIEW_ONLY_REFUSED.has(action)) return true;
+  // Copying reads the source and creates in the target space: plan-capped
+  // callers are refused by `!capped` in can() (403 via allowedUncapped), and
+  // the uncapped owner's target shared space is checked by requireTeamPlan.
+  if (action === "copy") return false;
   if (PLAN_EXEMPT.has(action) && !(ctx.suspended && action === "visibility"))
     return false;
   if (!ctx.personal) return true;
@@ -428,6 +434,7 @@ export function can(
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
     case "storage":
+    case "copy":
       return !capped && !ctx.anonymous;
     case "thumbnail.write":
       if (capped || ctx.anonymous) return false;

@@ -1893,3 +1893,60 @@ export const rootId = (sql: SqlStorage, threadId: string): string | null =>
       threadId,
     )
     .toArray()[0]?.id ?? null;
+
+/** #3461: one copied thread imported into a fresh copy's DO (fresh ids/times, authors kept). */
+export type ImportThread = {
+  id: string;
+  anchor: Anchor;
+  version: number;
+  status: CommentStatus;
+  resolvedBy: StoredActor | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  activityAt: string;
+  comments: {
+    id: string;
+    body: string;
+    author: StoredActor;
+    createdAt: string;
+  }[];
+};
+
+/**
+ * #3461: bulk-imports copied comment threads into a newly created artifact's
+ * DO inside the caller's transaction. Keeps authors and open/resolved state
+ * with fresh ids and timestamps, and writes no asks, targets, participants,
+ * or notice history.
+ */
+export function importThreads(
+  sql: SqlStorage,
+  threads: readonly ImportThread[],
+): void {
+  for (const t of threads) {
+    if (t.comments.length === 0) continue;
+    sql.exec(
+      `insert into comment_threads
+         (id, anchor, version, status, resolved_by, resolved_at, created_at, activity_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      t.id,
+      JSON.stringify(t.anchor),
+      t.version,
+      t.status,
+      t.resolvedBy ? JSON.stringify(t.resolvedBy) : null,
+      t.resolvedAt,
+      t.createdAt,
+      t.activityAt,
+    );
+    for (const c of t.comments) {
+      sql.exec(
+        `insert into comments (id, thread_id, body, author, created_at, edited_at)
+         values (?, ?, ?, ?, ?, null)`,
+        c.id,
+        t.id,
+        c.body,
+        JSON.stringify(c.author),
+        c.createdAt,
+      );
+    }
+  }
+}

@@ -25,6 +25,7 @@ import {
   decorate,
   lastPublisherSql,
   redact,
+  resolveCopiedDescriptions,
   shownLastAgent,
   spaceCols,
   toSummary,
@@ -604,43 +605,42 @@ export async function search(
   );
   const page = rows.slice(0, limit);
   const next = offset + limit;
+  const items: SearchHit[] = [];
+  const copiedPairs: {
+    row: { copiedFromId: string | null; description: string | null };
+    out: SearchHit;
+  }[] = [];
+  for (const r of page) {
+    const { level } = r;
+    if (!level) continue;
+    const out = toSummary(
+      env,
+      r.a,
+      redact(
+        {
+          id: r.a.ownerId,
+          email: r.ownerEmail,
+          name: r.ownerName,
+          displayName: r.ownerDisplayName,
+        },
+        caller,
+      ),
+      level,
+    );
+    out.lastAgent = shownLastAgent(r.lastPub, caller);
+    const hit: SearchHit = {
+      ...decorate(env, caller, out, level, r.a.spaceId, r.space, r.shareRole),
+      snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
+    };
+    copiedPairs.push({ row: r.a, out: hit });
+    items.push(hit);
+  }
+  await resolveCopiedDescriptions(env, caller, copiedPairs);
   return {
     // Built in SearchHitSchema's key order (summary fields, then snippet);
     // validated by the tests, not per hit in production.
     // Rows the policy denies are dropped (belt and braces with listFilterSql).
-    items: page.flatMap((r): SearchHit[] => {
-      const { level } = r;
-      if (!level) return [];
-      const out = toSummary(
-        env,
-        r.a,
-        redact(
-          {
-            id: r.a.ownerId,
-            email: r.ownerEmail,
-            name: r.ownerName,
-            displayName: r.ownerDisplayName,
-          },
-          caller,
-        ),
-        level,
-      );
-      out.lastAgent = shownLastAgent(r.lastPub, caller);
-      return [
-        {
-          ...decorate(
-            env,
-            caller,
-            out,
-            level,
-            r.a.spaceId,
-            r.space,
-            r.shareRole,
-          ),
-          snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
-        },
-      ];
-    }),
+    items,
     nextCursor:
       rows.length > limit && next <= MAX_OFFSET ? encodeOffset(next) : null,
   };
