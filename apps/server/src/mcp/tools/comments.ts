@@ -20,6 +20,7 @@ import {
   setStatus,
   withdrawAsk,
 } from "../../services/comments.js";
+import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
@@ -249,7 +250,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     guard(async () => {
       const { artifact, viewer, who } = await open(i.id, "comments.write");
       const labels =
-        viewer.moderator && !viewer.guest && !viewer.capped
+        !viewer.guest &&
+        !viewer.capped &&
+        !(await isOutsideMember(env, t.user.id))
           ? await mentionedHandles(env, i.body, i.id)
           : {};
       const targets = { people: Object.keys(labels), personLabels: labels };
