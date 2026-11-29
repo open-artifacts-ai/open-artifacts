@@ -829,6 +829,9 @@ async function startMocks() {
     .addEventListener("connection", ({ client }) => {
       urls.push(client.url.href);
     });
+  const { copiedHostedParam, copyMockHandlers } = await import("./mockCopy");
+  const hostedRaw =
+    params.get("hosted") ?? copiedHostedParam(location.pathname);
   const mainHandlers = createHandlers({
     quotaExceeded,
     emailEnabled,
@@ -844,7 +847,7 @@ async function startMocks() {
             : undefined,
     update,
     // ?hosted=1 (or tokens, see hostedParam.ts): the hosted M1 mocks.
-    hosted: parseHostedParam(params.get("hosted")),
+    hosted: parseHostedParam(hostedRaw),
     events,
     // ?mock=welcome (#2287): Welcome is seeded and named by the onboarding state.
     // &ticks=connect,name,publish,mention,ask (or stalled) sets how far it is; &opened=1 skips the first-open redirect; &bus=0 hides name and mention (never connected the bus).
@@ -1029,6 +1032,7 @@ async function startMocks() {
         asked: params.get("asked") === "1",
       }),
     );
+  extra.unshift(...copyMockHandlers(mainHandlers, hostedRaw));
   // #1910: &waiting=1 carries the waiting fields.
   extra.unshift(
     ...(await import("./mockWaiting")).waitingHandlers(mainHandlers, params),

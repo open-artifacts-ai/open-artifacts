@@ -871,6 +871,26 @@ export const SURFACES: readonly Surface[] = [
     "access",
   ),
   withReal(
+    rest(
+      "rest copy",
+      "copy",
+      [`POST ${ARTS}/copy`],
+      // Empty title fails schema validation after the route-policy access check: writes nothing.
+      exact(
+        "POST",
+        (id) => `${A(id)}/copy`,
+        () => ({ body: { title: "" } }),
+        badRequest,
+      ),
+    ),
+    exact(
+      "POST",
+      (id) => `${A(id)}/copy`,
+      () => ({ body: {} }),
+      status(201),
+    ),
+  ),
+  withReal(
     rest("rest move", "move", [`POST ${ARTS}/move`], byCookie(moveInPlace)),
     // The copy moves into the real move target (200).
     (base, cred, id, io) =>

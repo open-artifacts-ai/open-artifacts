@@ -273,6 +273,7 @@ function Viewer({
     panel?: string;
     tab?: string;
     thread?: unknown;
+    copied?: unknown;
   };
   const panelOpen = search.panel === "open";
   const requestedTab: PanelTab = isPanelTab(search.tab)
@@ -798,6 +799,19 @@ function Viewer({
       ? { count: asksForMe(all).length }
       : undefined;
   }, [cmt.ordered, cmt.orphans]);
+  // #3461: landing on a newly copied page (?copied=1) shows "Copy made" once
+  // and drops the parameter so reloads or Back do not repeat the toast.
+  const copiedDone = useRef(false);
+  useEffect(() => {
+    if (search.copied !== "1" || !shown || copiedDone.current) return;
+    copiedDone.current = true;
+    toast({ title: "Copy made", tone: "success", id: "oa-copy-made" });
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (({ copied: _, ...p }: Record<string, unknown>) => p) as never,
+    });
+  }, [search.copied, shown, navigate]);
   // #1467 / #2458: a comment email (?thread=<id>) or audit link (#thread-<id>)
   // opens the comments at that thread (showing resolved ones if it is), then
   // drops the parameter/hash so a reload or Back doesn't jump again. Only the
