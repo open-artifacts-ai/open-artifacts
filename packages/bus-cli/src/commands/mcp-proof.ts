@@ -16,7 +16,7 @@ import {
   type LinkProofReply,
   systemTool,
 } from "@oa/bus-ipc";
-import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
+import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 
@@ -258,6 +258,12 @@ export async function mcpProof(
         const reason = typeof reply === "boolean" ? undefined : reply.reason;
         if (bound) {
           headers[LINK_PROOF_HEADER] = proof;
+        } else if (reason === "not_added" || reason === "revoked") {
+          // #3290: permanent refusal for this instance — emit the non-secret
+          // LINK_WHY_HEADER (never a proof and never spooled) so writes on that
+          // instance report the failed link while non-bus users stay silent.
+          headers[LINK_WHY_HEADER] = reason;
+          why = reason;
         } else if (reason === "wrong_instance") {
           why = "wrong_instance";
         } else {

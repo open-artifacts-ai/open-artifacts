@@ -1,4 +1,10 @@
-export { BRIEF_RULES, BUS_CMD, LINK_PROOF_HEADER } from "@oa/bus-protocol";
+export {
+  BRIEF_RULES,
+  BUS_CMD,
+  LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  type LinkProofReason,
+} from "@oa/bus-protocol";
 export {
   connectDaemon,
   type DaemonClient,

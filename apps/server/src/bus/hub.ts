@@ -488,6 +488,12 @@ const NATIVE_WAITERS_MAX = 64;
 const nativeWaitKey = (kind: string, nativeRef: string) =>
   `${kind}\0${nativeRef}`;
 
+/** #3290: bounds for the event-driven `link_bind` waiter after `proof_seen`. */
+const PROOF_GUEST_WAIT_MS = 1_800;
+const PROOF_WAIT_MISS_MS = 5_000;
+const PROOF_WAIT_MISS_MAX = 256;
+const PROOF_WAITERS_MAX = 64;
+
 /** #3108: `codex_call_check` goes to, and `codex_call_checked` comes from, only a socket whose hello listed BUS_CAPS.codexCheck. */
 const codexCheckGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
@@ -5957,6 +5963,77 @@ export class BusHub extends DurableObject<Env> {
     return after;
   }
 
+  #proofWaiters = new Map<string, Set<(reason: "bound" | "gone") => void>>();
+  #proofWaiterCount = 0;
+  #proofWaitMiss = new Map<string, number>();
+
+  #hasLiveGuestDaemon(except?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws === except) continue;
+      const a = attachmentOf(ws);
+      if (
+        ws.readyState === OPEN &&
+        a !== null &&
+        !a.replaced &&
+        !a.revoked &&
+        !a.rateLimited &&
+        guestGated(ws)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  #sendProofSeen(hash: string): number {
+    let n = 0;
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws.readyState !== OPEN || isReplaced(ws) || !guestGated(ws)) continue;
+      if (trySendFrame(ws, { v: 1, id: frameId(), type: "proof_seen", hash }))
+        n++;
+    }
+    return n;
+  }
+
+  #waitProofHash(hash: string): Promise<"bound" | "gone" | "timeout"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (reason: "bound" | "gone" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.#proofWaiters.get(hash);
+        if (set?.delete(onWake)) {
+          this.#proofWaiterCount--;
+          if (set.size === 0) this.#proofWaiters.delete(hash);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason: "bound" | "gone") => done(reason);
+      let set = this.#proofWaiters.get(hash);
+      if (!set) {
+        set = new Set();
+        this.#proofWaiters.set(hash, set);
+      }
+      set.add(onWake);
+      this.#proofWaiterCount++;
+      timer = setTimeout(() => done("timeout"), PROOF_GUEST_WAIT_MS);
+    });
+  }
+
+  #wakeProofWaiters(hash: string): void {
+    this.#proofWaitMiss.delete(hash);
+    const set = this.#proofWaiters.get(hash);
+    if (!set) return;
+    for (const wake of [...set]) wake("bound");
+  }
+
+  #wakeAllProofWaiters(): void {
+    for (const set of [...this.#proofWaiters.values()]) {
+      for (const wake of [...set]) wake("gone");
+    }
+  }
+
   /**
    * #2793 S3b: a tools/call by this member carried a proof that resolved to no
    * session. Tells this member's own daemons (this hub is theirs alone, so no
@@ -5966,13 +6043,48 @@ export class BusHub extends DurableObject<Env> {
    */
   async proofSeen(hash: string): Promise<number> {
     if (!LinkProofHashSchema.safeParse(hash).success) return 0;
-    let n = 0;
-    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
-      if (ws.readyState !== OPEN || isReplaced(ws) || !guestGated(ws)) continue;
-      if (trySendFrame(ws, { v: 1, id: frameId(), type: "proof_seen", hash }))
-        n++;
+    return this.#sendProofSeen(hash);
+  }
+
+  /**
+   * #3290: on a tools/call whose proof resolved to no session, sends
+   * `proof_seen` to this member's connected guest-capable daemons and waits
+   * event-driven (up to `PROOF_GUEST_WAIT_MS`) for `link_bind` on `hash`, so a
+   * session's very first write on a second instance links immediately under
+   * its own name. Returns immediately with `sent: 0` when no guest-capable
+   * daemon is connected. Worker only.
+   */
+  async awaitProofLink(hash: string): Promise<{
+    identity: AgentIdentity | null;
+    sent: number;
+    waited?: true;
+  }> {
+    if (!LinkProofHashSchema.safeParse(hash).success)
+      return { identity: null, sent: 0 };
+    const already = await this.agentByProof(hash);
+    if (already) return { identity: already, sent: 0 };
+    const sent = this.#sendProofSeen(hash);
+    if (sent === 0) return { identity: null, sent: 0 };
+    const now = this.#now();
+    const missUntil = this.#proofWaitMiss.get(hash);
+    if (missUntil !== undefined) {
+      if (missUntil > now) return { identity: null, sent };
+      this.#proofWaitMiss.delete(hash);
     }
-    return n;
+    if (this.#proofWaiterCount >= PROOF_WAITERS_MAX)
+      return { identity: null, sent };
+    const reason = await this.#waitProofHash(hash);
+    const after = await this.agentByProof(hash);
+    if (after) return { identity: after, sent, waited: true };
+    if (reason === "timeout") {
+      this.#proofWaitMiss.delete(hash);
+      this.#proofWaitMiss.set(hash, this.#now() + PROOF_WAIT_MISS_MS);
+      if (this.#proofWaitMiss.size > PROOF_WAIT_MISS_MAX) {
+        const oldest = this.#proofWaitMiss.keys().next().value;
+        if (oldest !== undefined) this.#proofWaitMiss.delete(oldest);
+      }
+    }
+    return { identity: null, sent };
   }
 
   // ------------------------------------------------- #3108 Codex call check
@@ -6343,7 +6455,9 @@ export class BusHub extends DurableObject<Env> {
    */
   async proofMissReason(
     hash: string,
-  ): Promise<"unbound" | "closed" | "unlinked" | "revoked" | "other"> {
+  ): Promise<
+    "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
+  > {
     if (!LinkProofHashSchema.safeParse(hash).success) return "other";
     const r = one<{
       live: number;
@@ -6360,15 +6474,39 @@ export class BusHub extends DurableObject<Env> {
       hash,
       OWNER_ORG_ID,
     );
-    if (!r) return "unbound";
-    if (r.revoked !== null) return "revoked";
-    if (r.identity === null) return "unlinked";
-    if (
-      r.live !== 1 &&
-      (r.away === null || r.away <= this.#now() - PROOF_AWAY_GRACE_MS)
-    )
-      return "closed";
-    return "other";
+    if (r) {
+      if (r.revoked !== null) return "revoked";
+      if (r.identity === null) return "unlinked";
+      if (
+        r.live !== 1 &&
+        (r.away === null || r.away <= this.#now() - PROOF_AWAY_GRACE_MS)
+      )
+        return "closed";
+      return "other";
+    }
+    const g = one<{ identity: string | null; revoked: number | null }>(
+      this.ctx.storage.sql,
+      `select g.identity_id as identity, m.revoked_at as revoked
+         from agent_proofs p join guests g on g.id = p.agent_id
+         left join machines m on m.id = g.machine_id
+        where p.hash = ? limit 1`,
+      hash,
+    );
+    if (g) {
+      if (g.revoked !== null) return "revoked";
+      if (g.identity === null) return "unlinked";
+      return "other";
+    }
+    const mach = one<{ total: number; active: number | null }>(
+      this.ctx.storage.sql,
+      `select count(*) as total,
+              sum(case when revoked_at is null then 1 else 0 end) as active
+         from machines where org_id = ?`,
+      OWNER_ORG_ID,
+    );
+    if (mach && mach.total > 0 && (mach.active ?? 0) === 0) return "revoked";
+    if (!this.#hasLiveDaemon()) return "daemon_offline";
+    return "unbound";
   }
 
   /**
@@ -7360,6 +7498,8 @@ export class BusHub extends DurableObject<Env> {
     migrateHub(this.ctx.storage.sql);
     this.#nativeWaitMiss.clear();
     this.#wakeAllNativeWaiters();
+    this.#proofWaitMiss.clear();
+    this.#wakeAllProofWaiters();
     logEvent("wiped");
     if (closed > 0) await this.#goneFromIndex();
   }
@@ -7397,6 +7537,7 @@ export class BusHub extends DurableObject<Env> {
       n++;
     }
     this.#wakeAllNativeWaiters();
+    this.#wakeAllProofWaiters();
     // #1350: a revocation's machines never come back: their offline clock
     // starts now (the sockets above are marked, so none counts as online),
     // and the 24 h reap closes their agents. Not at once: queued mail keeps
@@ -7459,6 +7600,7 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
     if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon()) this.#wakeAllProofWaiters();
 
     // The roster change is read while the agents are still open.
     const change = machineChange(sql, id);
@@ -7807,6 +7949,7 @@ export class BusHub extends DurableObject<Env> {
     }
     closeSocket(ws, LIMITS.rateLimitCloseCode, "rate limited");
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     return true;
   }
 
@@ -8294,6 +8437,7 @@ export class BusHub extends DurableObject<Env> {
       case "link_bind":
         if (guest) {
           bindGuestProof(sql, guest.id, f.hash);
+          this.#wakeProofWaiters(f.hash);
           sendFrame(ws, { v: 1, id: f.id, type: "link_bound" });
           return;
         }
@@ -8301,6 +8445,7 @@ export class BusHub extends DurableObject<Env> {
         // can bind a proof only for a session it hosts.
         if (sender) {
           bindProof(sql, sender.id, f.hash);
+          this.#wakeProofWaiters(f.hash);
           sendFrame(ws, { v: 1, id: f.id, type: "link_bound" });
         }
         return;
@@ -9429,6 +9574,7 @@ export class BusHub extends DurableObject<Env> {
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     const machineId = machineOf(ws);
     if (!machineId || isReplaced(ws)) return;
     if (machineOnline(this.ctx, machineId, ws)) return;

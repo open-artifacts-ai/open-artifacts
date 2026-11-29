@@ -55,6 +55,8 @@ export type UnlinkedWhy =
   | "malformed"
   | "timeout"
   | "no_machine"
+  | "not_added"
+  | "daemon_offline"
   | "error";
 
 /** `versions.agent_via` for a publish: `g:<grantId>` or `t:<tokenId>` (a scrubbed row: SCRUBBED_VIA). */

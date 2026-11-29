@@ -716,7 +716,7 @@ export const LinkProofed = z.object({
   ...base,
   type: z.literal("link_proofed"),
   bound: z.boolean(),
-  /** #3289: why `bound` is false (e.g. `no_process_start`, `process_mismatch`, `wrong_instance`). Absent from older daemons. */
+  /** #3289 / #3290: why `bound` is false (e.g. `no_process_start`, `process_mismatch`, `wrong_instance`, `not_added`, `revoked`). Absent from older daemons. */
   reason: z.string().max(64).optional(),
 });
 

@@ -103,6 +103,7 @@ import {
   readClaudeGuests,
   toolPrefixOf,
   usedToolOf,
+  watchUsedToolOf,
   writeClaudeGuests,
 } from "./claude-guests.ts";
 import {
@@ -506,6 +507,8 @@ export type DaemonDeps = {
     mcpConfigFile?: string;
     /** #2793 S3b: the most proof_seen frames one link may have acted on a minute; default 10. */
     guestRatePerMin?: number;
+    /** #3290: how long proof_seen watches an existing transcript file for a flushing tool_use; default 500ms. */
+    transcriptWaitMs?: number;
     /** #2806: adopt sessions found only in the sessions dir; default: this is the default home. */
     discover?: boolean;
     /** #2806: the bus home a session's process was started for (procBusHome). */
@@ -1713,6 +1716,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
    * A name from an adapter or the Codex index. The kind is a fallback for
@@ -1745,6 +1749,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     rec.nameChosen = chosen;
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
    * Tells the hub a name it has not heard, once the agent is registered on a
@@ -1901,25 +1906,42 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const h of hit.hashes) sendLink(rec, h);
   };
   /**
-   * A proof for another instance than the session's is never offered to any
-   * hub. #2793 S3b: for a Claude session and a link that exists, it is KEPT
-   * (in claude-links.json, for that instance only) and sent nothing: it is how
-   * a later proof_seen from that instance is matched to a session that has
-   * used its tools. It binds nothing and makes no guest by itself.
+   * #3290 / #2793 S3b: a proof for a live peer instance than the session's
+   * home is stashed in claude-stash.json for that instance only, never offered
+   * to any hub until the session actually uses that instance's tools (unless
+   * the session is already a guest there, in which case the new proof binds on
+   * that lane right away). Never pollutes unboundProofs or proofIssues.
    */
-  const dropProof = (want: string, rec: AgentRecord, hash?: string) => {
+  const stashPeerProof = (
+    want: string,
+    rec: AgentRecord,
+    hash: string,
+  ): boolean => {
+    const lane = lanes.get(want);
+    if (
+      !lane ||
+      lane.revoked ||
+      rec.kind !== "claude-code" ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return false;
+    stashProof(want, rec.pid, rec.procStart, hash);
+    const known = guestSet.get(
+      guestKey({ pid: rec.pid, procStart: rec.procStart, instance: want }),
+    );
+    if (known) {
+      announceGuest(known);
+      bindGuest(known, hash);
+    }
+    return true;
+  };
+  /** A proof for an unknown or revoked instance is dropped and never stashed. */
+  const dropProof = (want: string, rec: AgentRecord) => {
     log(
       `dropped a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
     );
     noteUnbound("wrong_instance", rec.pid);
-    if (
-      hash !== undefined &&
-      rec.kind === "claude-code" &&
-      rec.pid !== undefined &&
-      rec.procStart !== undefined &&
-      lanes.get(want) !== undefined
-    )
-      stashProof(want, rec.pid, rec.procStart, hash);
   };
   /** The hashes a replacing record keeps: only those of a record homed on the same instance. */
   const carryLinks = (
@@ -2009,14 +2031,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           continue;
         }
         if (p.instance !== homedOf(rec)) {
-          // One log line; every hash is stashed for that instance (#2793 S3b).
-          dropProof(p.instance, rec, p.hashes[0]);
           if (
-            rec.procStart !== undefined &&
-            lanes.get(p.instance) !== undefined
-          )
+            p.hashes.length > 0 &&
+            stashPeerProof(p.instance, rec, p.hashes[0] as string)
+          ) {
+            log(
+              `stashed a proof for the instance ${p.instance}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
             for (const h of p.hashes.slice(1))
-              stashProof(p.instance, pid, rec.procStart, h);
+              stashPeerProof(p.instance, rec, h);
+          } else dropProof(p.instance, rec);
           continue;
         }
         proofIssues.delete(pid);
@@ -2039,9 +2063,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const projectsDir = cl.projectsDir ?? claudeProjectsDir();
   const mcpConfigFile = cl.mcpConfigFile ?? claudeConfigFile();
   const GUEST_BODY_MAX = 1024;
+  // Claude Code flushes assistant tool_use JSONL lines on a ~1 s cadence
+  // (measured ~620 ms after tools/call arrives); keep below hub's 1.8 s wait.
+  const TRANSCRIPT_WAIT_MS = cl.transcriptWaitMs ?? 1_500;
+  const TRANSCRIPT_WATCHES_MAX = 16;
+  const transcriptWatches = new Set<() => void>();
+  let guestsStopped = false;
   const guestRate = new GuestRate(cl.guestRatePerMin ?? 10);
   /** A guest and the ref it is announced under on its instance (`guest:<session ref>`), once announced. */
-  type Guest = ClaudeGuest & { ref: string; sent?: string; name?: string };
+  type Guest = ClaudeGuest & {
+    ref: string;
+    sent?: string;
+    sentName?: string;
+    name?: string;
+  };
   const guestKey = (g: ClaudeGuest) => `${g.pid}:${g.procStart}:${g.instance}`;
   const guestSet = new Map<string, Guest>();
   /** guest_up ids awaiting the hub's answer, to their guest. */
@@ -2087,15 +2122,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           a.pid === g.pid &&
           a.procStart === g.procStart,
       );
-  /** Tells the guest's instance its name and kind; again after a /clear moved the ref. Only a ready link. */
+  /** The guest's name on peer instances: its current bus name, or a pending local rename. */
+  const guestProposedName = (rec: AgentRecord): string =>
+    fitName(
+      rec.sentName !== undefined && rec.sentName !== rec.proposedName
+        ? rec.proposedName
+        : rec.busName || rec.proposedName || rec.sessionName || rec.kind,
+      64,
+    );
+  /** Tells the guest's instance its name and kind; updates name in place without guest_down. Only a ready link. */
   const announceGuest = (g: Guest) => {
     const lane = lanes.get(g.instance);
     const rec = guestRecOf(g);
     if (!lane || !rec || !lane.guest || !lane.helloed || lane.revoked) return;
     // The ref is this guest's own on this instance, random and kept: no other instance sees it.
     const ref = g.ref;
-    if (g.sent === ref) return;
-    if (g.sent !== undefined)
+    const proposed_name = guestProposedName(rec);
+    if (g.sent === ref && g.sentName === proposed_name) return;
+    if (g.sent !== undefined && g.sent !== ref)
       sendOn(lane, {
         v: 1,
         id: frameId(),
@@ -2109,13 +2153,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       type: "guest_up",
       agent_ref: ref,
       kind: "claude-code",
-      proposed_name: fitName(rec.sessionName ?? rec.proposedName, 64),
+      proposed_name,
     });
     if (!sent) return;
     g.sent = ref;
+    g.sentName = proposed_name;
     guestReq.set(id, guestKey(g));
     while (guestReq.size > 256)
       guestReq.delete(guestReq.keys().next().value as string);
+  };
+  /** Propagates a session's new name to any peer instances where it is already a guest. */
+  const syncGuestsOf = (rec: AgentRecord) => {
+    if (
+      rec.kind !== "claude-code" ||
+      !rec.live ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return;
+    for (const g of guestSet.values())
+      if (g.pid === rec.pid && g.procStart === rec.procStart) announceGuest(g);
   };
   const bindGuest = (g: Guest, hash: string) => {
     const lane = lanes.get(g.instance);
@@ -2181,10 +2238,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
     // Only hashes held for THIS instance, never home's or another's.
-    const held = stashed.find(
-      (e) =>
-        (e.instance ?? MAIN_INSTANCE) === lane.name && e.hashes.includes(hash),
-    );
+    const findHeld = () =>
+      stashed.find(
+        (e) =>
+          (e.instance ?? MAIN_INSTANCE) === lane.name &&
+          e.hashes.includes(hash),
+      );
+    let held = findHeld();
+    if (!held && pendingProofs.size > 0) {
+      // #3290: a proof sent before the session file existed may still sit in
+      // pendingProofs until the next sync tick; claim it now before giving up.
+      syncClaude();
+      held = findHeld();
+    }
     if (!held) return ignore("no session holds it for this instance");
     const rec = agents
       .all()
@@ -2222,14 +2288,34 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const prefixes = mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).map(
       toolPrefixOf,
     );
-    const used =
-      file !== undefined && prefixes.length > 0
-        ? await usedToolOf(file, prefixes)
-        : false;
+    let used = false;
+    if (!guestsStopped && file !== undefined && prefixes.length > 0) {
+      if (
+        TRANSCRIPT_WAIT_MS > 0 &&
+        transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
+      ) {
+        const w = watchUsedToolOf(file, prefixes, TRANSCRIPT_WAIT_MS);
+        transcriptWatches.add(w.cancel);
+        try {
+          used = await w.promise;
+        } finally {
+          transcriptWatches.delete(w.cancel);
+        }
+      } else {
+        used = await usedToolOf(file, prefixes);
+      }
+    }
+    if (guestsStopped) return;
     if (!used)
       return ignore("the session's transcript shows no call of its tools");
     // Settled while the transcript was read: still the same running session, and still no guest.
-    if (!guestRecOf(g) || guestSet.has(guestKey(g)) || lane.revoked) return;
+    if (
+      guestsStopped ||
+      !guestRecOf(g) ||
+      guestSet.has(guestKey(g)) ||
+      lane.revoked
+    )
+      return;
     const made: Guest = { ...g, ref: newGuestRef() };
     guestSet.set(guestKey(made), made);
     persistGuests();
@@ -2425,7 +2511,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** A link dropped: its guests are announced again on the next one. */
   const guestsLinkDown = (lane: Lane) => {
     for (const g of guestSet.values())
-      if (g.instance === lane.name) g.sent = undefined;
+      if (g.instance === lane.name) {
+        g.sent = undefined;
+        g.sentName = undefined;
+      }
   };
   // A bounded read may have lost the first title. Keep any evidence of a
   // rename from earlier ticks, and compare only actual index names.
@@ -2494,9 +2583,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Only the default home adopts one it has not met; a second home keeps
       // to the sessions its own adapter said hello for, so it never announces
       // another bus's sessions to its hub or delivers into them.
-      // #2861: a pid whose helper just reached THIS home's socket skips only
-      // the discover gate; the OA_BUS_HOME check below still applies to it.
-      const adopt = !prev && s.pid === adoptPid;
+      // #2861, #3290: a pid whose helper reached THIS home's socket (now or in
+      // pendingProofs before the session file existed) skips only the discover
+      // gate; the OA_BUS_HOME check below still applies to it.
+      const hasPending =
+        !prev &&
+        [...pendingProofs.values()].some(
+          (p) => p.pid === s.pid && p.procStart === s.procStart,
+        );
+      const adopt = !prev && (s.pid === adoptPid || hasPending);
       if (!prev && !discoverClaude && !adopt) continue;
       // A session started for another home is left alone, where the process's
       // OA_BUS_HOME can be read (an undefined home still adopts).
@@ -2857,7 +2952,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           continue;
         }
         if (want !== homedOf(rec)) {
-          dropProof(want, rec, entry.hash);
+          if (stashPeerProof(want, rec, entry.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            ev("claude_proof_retried", {
+              pid: entry.pid,
+              ref: rec.ref,
+              ...(entry.reason ? { reason: entry.reason } : {}),
+            });
+          } else {
+            dropProof(want, rec);
+          }
           removePendingProof(file);
           pendingFirstSeen.delete(file);
           continue;
@@ -3023,6 +3129,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   persistCodex();
                   trackAway();
                 }
+                syncGuestsOf(agent);
               }
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
@@ -3068,6 +3175,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 persistCodex();
                 trackAway();
               }
+              syncGuestsOf(agent);
             }
             return;
           }
@@ -3601,8 +3709,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return { bound: true };
         }
         if (want !== homedOf(rec)) {
-          dropProof(want, rec, req.hash);
-          return { bound: false, reason: "wrong_instance" };
+          if (stashPeerProof(want, rec, req.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            return { bound: true };
+          }
+          dropProof(want, rec);
+          const peer = lanes.get(want);
+          return !peer
+            ? { bound: false, reason: "not_added" as const }
+            : peer.revoked
+              ? { bound: false, reason: "revoked" as const }
+              : { bound: false, reason: "wrong_instance" };
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
@@ -3610,8 +3729,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         sendLink(rec, req.hash);
         return { bound: true };
       }
-      // Still no record: hold it for the one that may appear (same pid and
-      // start time only). Bounded, and a proof nobody claims expires.
+      // Still no record: only hold a proof for a live non-revoked lane. An
+      // unknown or revoked instance can never link even after adoption (#3290).
+      const wantLane = lanes.get(want);
+      if (!wantLane) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "not_added" as const };
+      }
+      if (wantLane.revoked) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "revoked" as const };
+      }
+      // Hold it for the record that may appear (same pid and start time only).
+      // Bounded, and a proof nobody claims expires.
       // #2861: keep the first hash and the newest (Claude sends the first).
       const key = pendingKey(req.pid, want);
       const held = pendingProofs.get(key);
@@ -6089,6 +6219,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     stop: async () => {
       agyStopped = true;
       codexStopped = true;
+      guestsStopped = true;
+      for (const cancel of [...transcriptWatches]) cancel();
+      transcriptWatches.clear();
       pendingStopped = true;
       pendingStop?.();
       pendingStop = undefined;

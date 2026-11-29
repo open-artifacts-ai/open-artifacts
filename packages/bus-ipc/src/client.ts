@@ -363,7 +363,7 @@ export function daemonStatus(opts: {
 export type LinkProofReply = { bound: boolean; reason?: string };
 
 /**
- * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822, #3289).
+ * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822, #3289, #3290).
  * Returns `{ bound, reason? }`. Rejects when the daemon is down, silent, or too
  * old to know the frame; the caller fails open or spools for retry.
  */

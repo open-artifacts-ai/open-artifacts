@@ -2,14 +2,17 @@ import { randomBytes } from "node:crypto";
 import {
   createReadStream,
   existsSync,
+  type FSWatcher,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { readOwnFile } from "./own-file.ts";
@@ -159,7 +162,13 @@ export function mcpEntryNames(
   cwd: string,
 ): string[] {
   const want = mcpAddress(`${hub.replace(/\/+$/, "")}/mcp`);
-  if (want === undefined) return [];
+  let originMcp: string | undefined;
+  try {
+    originMcp = mcpAddress(
+      `${new URL(hub.replace(/^ws(s?):/i, "http$1:")).origin}/mcp`,
+    );
+  } catch {}
+  if (want === undefined && originMcp === undefined) return [];
   let doc: unknown;
   try {
     doc = JSON.parse(readFileSync(configFile, "utf8"));
@@ -170,13 +179,16 @@ export function mcpEntryNames(
   const names = new Set<string>();
   const scan = (servers: unknown) => {
     if (!isRecord(servers)) return;
-    for (const [name, entry] of Object.entries(servers))
+    for (const [name, entry] of Object.entries(servers)) {
       if (
-        isRecord(entry) &&
-        (entry.type === undefined || entry.type === "http") &&
-        mcpAddress(entry.url) === want
+        !isRecord(entry) ||
+        (entry.type !== undefined && entry.type !== "http")
       )
+        continue;
+      const got = mcpAddress(entry.url);
+      if (got !== undefined && (got === want || got === originMcp))
         names.add(name);
+    }
   };
   scan(doc.mcpServers);
   if (isRecord(doc.projects)) {
@@ -267,4 +279,101 @@ export async function usedToolOf(
     }
   } catch {}
   return false;
+}
+
+/**
+ * #3290: Claude Code can dispatch an HTTP MCP tools/call milliseconds before it
+ * flushes the matching assistant `tool_use` line to its JSONL transcript. Check
+ * once right away; if not yet present and `waitMs > 0`, watch the transcript
+ * file (event-driven, zero polling) for up to `waitMs` until the line lands.
+ * Returns a `{ promise, cancel }` handle so daemon shutdown leaves no watcher.
+ */
+export function watchUsedToolOf(
+  transcript: string,
+  prefixes: string[],
+  waitMs: number,
+): { promise: Promise<boolean>; cancel: () => void } {
+  let cancelled = false;
+  let stop: (() => void) | undefined;
+  const cancel = () => {
+    cancelled = true;
+    stop?.();
+  };
+  const promise = (async () => {
+    if (prefixes.length === 0 || cancelled) return false;
+    let real = transcript;
+    try {
+      real = realpathSync(transcript);
+    } catch {}
+    if (await usedToolOf(real, prefixes)) return !cancelled;
+    if (cancelled || !(waitMs > 0)) return false;
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let checking = false;
+      let dirty = false;
+      const watchers: FSWatcher[] = [];
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        for (const w of watchers)
+          try {
+            w.close();
+          } catch {}
+        resolve(ok && !cancelled);
+      };
+      stop = () => finish(false);
+      // One final read on deadline covers OS watchers (e.g. macOS FSEvents)
+      // that coalesce or drop an append notification.
+      const timer = setTimeout(() => {
+        void usedToolOf(real, prefixes).then(finish, () => finish(false));
+      }, waitMs);
+      timer.unref?.();
+      if (cancelled) {
+        finish(false);
+        return;
+      }
+      const recheck = async () => {
+        if (settled || cancelled) return;
+        if (checking) {
+          dirty = true;
+          return;
+        }
+        checking = true;
+        try {
+          do {
+            dirty = false;
+            if (await usedToolOf(real, prefixes)) {
+              finish(true);
+              return;
+            }
+          } while (dirty && !settled && !cancelled);
+        } finally {
+          checking = false;
+        }
+      };
+      const fileName = basename(real);
+      try {
+        const fw = watch(real, () => {
+          void recheck();
+        });
+        fw.on("error", () => {});
+        watchers.push(fw);
+      } catch {}
+      try {
+        const dw = watch(dirname(real), (_ev, name) => {
+          if (name === null || name === fileName) void recheck();
+        });
+        dw.on("error", () => {});
+        watchers.push(dw);
+      } catch {}
+      if (watchers.length === 0) {
+        finish(false);
+        return;
+      }
+      // Close the race window between the initial read and watch() attach.
+      void recheck();
+    });
+  })();
+  return { promise, cancel };
 }
