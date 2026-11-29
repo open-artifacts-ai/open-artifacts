@@ -392,9 +392,9 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     await expect
       .poll(async () => (await inspect()).native.elements[freeMarker]?.value)
       .toBe("Service card");
+    const latest = await inspect();
     expect(
-      projectDesignComponents((await inspect()).native).layer(freeMarker)
-        ?.lineage,
+      projectDesignComponents(latest.native).layer(freeMarker)?.lineage,
     ).toBeUndefined();
 
     for (const width of [320, 390]) {
@@ -406,7 +406,17 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       });
       try {
         const review = await context.newPage();
-        await review.goto(viewerPath(created.id, overridden.version));
+        await review.goto(viewerPath(created.id));
+        await review
+          .getByRole("button", {
+            name: `v${latest.version}, the latest version`,
+            exact: true,
+          })
+          .tap();
+        await review
+          .getByRole("list", { name: "Versions", exact: true })
+          .getByRole("button", { name: new RegExp(`^v${overridden.version},`) })
+          .tap();
         const phoneWorkspace = review.getByRole("region", {
           name: "Design workspace",
           exact: true,
@@ -447,6 +457,23 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
           await review.screenshot({
             path: join(output, `linked-${browserName}-pinned-${width}.png`),
           });
+        const closeComments = review.getByRole("button", {
+          name: "Close comments",
+          exact: true,
+        });
+        if (await closeComments.isVisible()) await closeComments.tap();
+        await review
+          .getByRole("button", { name: "Back to current", exact: true })
+          .tap();
+        await expect(
+          review.getByRole("button", {
+            name: `v${latest.version}, the latest version`,
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          review.getByRole("button", { name: "Edit Main" }),
+        ).toHaveCount(0);
       } finally {
         await context.close();
       }
