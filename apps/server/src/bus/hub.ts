@@ -6,6 +6,8 @@ import {
   AgentRefSchema,
   type AgentUpFrame,
   BUS_CAPS,
+  BUS_MAX_CAPS_HEADER,
+  type BusCap,
   BusNameSchema,
   type ClientFrame,
   CODEX_VERDICT_HEADER,
@@ -28,11 +30,13 @@ import {
   impersonates,
   isFallbackName,
   isId,
+  LEGACY_MAX_CAPS,
   LIMITS,
   LinkProofHashSchema,
   MAILBOX_BYTES_CAP,
   MAILBOX_PENDING_CAP,
   MAILBOX_RETAIN_MS,
+  MAX_CAPS,
   MachineLabelSchema,
   type NameKind,
   type NoticeMeta,
@@ -40,6 +44,8 @@ import {
   newId,
   PING,
   PONG,
+  PRIOR_MAX_CAPS,
+  parseMaxCapsHeader,
   REFUSAL_REASONS,
   RENAME_MESSAGES,
   type RefusalReason,
@@ -364,6 +370,8 @@ type ErrorCode = Extract<ServerFrame, { type: "error" }>["code"];
  */
 type Attachment = {
   waitingPermission?: true;
+  /** #3242: cap ceiling declared by the client via BUS_MAX_CAPS_HEADER on upgrade. */
+  clientMaxCaps?: number;
   machineId: string;
   codexVerdicts?: true;
   replaced?: true;
@@ -408,8 +416,11 @@ const idsGated = (ws: WebSocket | null): boolean => {
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.ids);
 };
 
-/** What this hub supports, listed in `hello_ok.caps` to a hello that listed ids. */
-const HUB_CAPS = [
+/**
+ * Base 16 caps always listed in `hello_ok.caps` to any cap'd hello (fits
+ * pre-#2759 daemons whose decoder caps hello_ok.caps at LEGACY_MAX_CAPS = 16).
+ */
+const BASE_HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.rename,
   BUS_CAPS.roles,
   BUS_CAPS.ids,
@@ -426,6 +437,16 @@ const HUB_CAPS = [
   BUS_CAPS.ackConfirm,
   BUS_CAPS.runVersion,
   BUS_CAPS.noticeMeta,
+];
+const BASE_HUB_CAP_SET = new Set<string>(BASE_HUB_CAPS);
+
+/**
+ * What this hub supports. Caps beyond BASE_HUB_CAPS are echoed in
+ * `hello_ok.caps` only when the client requested them (and within the client's
+ * cap ceiling), so adding future caps never breaks older 16-cap or 32-cap daemons.
+ */
+const HUB_CAPS: readonly BusCap[] = [
+  ...BASE_HUB_CAPS,
   BUS_CAPS.ownerAway,
   BUS_CAPS.guest,
   BUS_CAPS.mailExpiry,
@@ -433,6 +454,7 @@ const HUB_CAPS = [
   BUS_CAPS.codexCheck,
   BUS_CAPS.waitingPermission,
 ];
+const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
 /** #3363: waiting_permission status goes to sockets that advertised the upgrade header or hello cap. */
 const waitingPermissionGated = (ws: WebSocket): boolean => {
@@ -7302,11 +7324,15 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(old, 1000, "replaced");
     }
 
+    const clientMaxCaps = parseMaxCapsHeader(
+      req.headers.get(BUS_MAX_CAPS_HEADER),
+    );
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, machineId]);
     server.serializeAttachment({
       machineId,
+      ...(clientMaxCaps !== undefined ? { clientMaxCaps } : {}),
       ...(req.headers.get(WAITING_PERMISSION_HEADER) === "1"
         ? { waitingPermission: true }
         : {}),
@@ -7330,7 +7356,11 @@ export class BusHub extends DurableObject<Env> {
     // After the accept: a closeInstall that runs meanwhile finds this hub in
     // the index, and one that missed this report gets it on its later pass.
     await this.#reportToIndex();
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return new Response(null, {
+      status: 101,
+      webSocket: pair[0],
+      headers: { [BUS_MAX_CAPS_HEADER]: String(MAX_CAPS) },
+    });
   }
 
   /** When this instance last reported to the socket index (ms; memory only). */
@@ -7645,9 +7675,12 @@ export class BusHub extends DurableObject<Env> {
         // replaces them. Other attachment fields are kept.
         {
           const { caps: _old, ...rest } = attachmentOf(ws) ?? { machineId };
+          // #3242: keep only caps this hub recognizes so up to MAX_CAPS (128)
+          // unknown/future tokens cannot blow Cloudflare DO's 2 KiB attachment limit.
+          const knownCaps = f.caps?.filter((c) => HUB_CAP_SET.has(c));
           ws.serializeAttachment({
             ...rest,
-            ...(f.caps === undefined ? {} : { caps: [...f.caps] }),
+            ...(knownCaps === undefined ? {} : { caps: knownCaps }),
             clientVersion: f.client_version,
           } satisfies Attachment);
         }
@@ -7657,6 +7690,41 @@ export class BusHub extends DurableObject<Env> {
           hasCap(f, BUS_CAPS.ownerAway) && this.#awayFresh()
             ? this.#away
             : undefined;
+        const att = attachmentOf(ws);
+        // Only to a hello that listed ids/newer caps (or upgrade cap headers):
+        // pre-ids clients (none, rename-only, roles-only) decode hello_ok strictly.
+        const wantsHelloCaps =
+          att?.clientMaxCaps !== undefined ||
+          att?.waitingPermission === true ||
+          (f.caps?.some(
+            (c) =>
+              c !== BUS_CAPS.rename &&
+              c !== BUS_CAPS.roles &&
+              HUB_CAP_SET.has(c),
+          ) ??
+            false);
+        const clientListedExtended =
+          att?.waitingPermission === true ||
+          (f.caps?.some(
+            (c) => !BASE_HUB_CAP_SET.has(c) && HUB_CAP_SET.has(c),
+          ) ??
+            false);
+        // #3242: cap hello_ok.caps to the client's ceiling (16 pre-#2759,
+        // 32 #2759..0.289.0, or explicit x-oa-bus-max-caps).
+        const clientMaxCaps = Math.min(
+          att?.clientMaxCaps ??
+            (clientListedExtended ? PRIOR_MAX_CAPS : LEGACY_MAX_CAPS),
+          MAX_CAPS,
+        );
+        const negotiatedCaps = wantsHelloCaps
+          ? HUB_CAPS.filter(
+              (c) =>
+                BASE_HUB_CAP_SET.has(c) ||
+                (c === BUS_CAPS.waitingPermission
+                  ? att?.waitingPermission === true || hasCap(f, c)
+                  : hasCap(f, c)),
+            ).slice(0, clientMaxCaps)
+          : undefined;
         sendFrame(ws, {
           v: 1,
           id: f.id,
@@ -7664,46 +7732,8 @@ export class BusHub extends DurableObject<Env> {
           machine_id: machine.id,
           machine_label: machine.label,
           server_version: this.#serverVersion,
-          // Only to a hello that listed ids: any other client decodes hello_ok
-          // strictly, a rename-only one included.
-          ...(hasCap(f, BUS_CAPS.ids) ||
-          hasCap(f, BUS_CAPS.mailbox) ||
-          hasCap(f, BUS_CAPS.links) ||
-          hasCap(f, BUS_CAPS.reach) ||
-          hasCap(f, BUS_CAPS.follow) ||
-          hasCap(f, BUS_CAPS.noticeAck) ||
-          hasCap(f, BUS_CAPS.link) ||
-          hasCap(f, BUS_CAPS.waiting) ||
-          hasCap(f, BUS_CAPS.waitingQuery) ||
-          hasCap(f, BUS_CAPS.ackConfirm) ||
-          hasCap(f, BUS_CAPS.runVersion) ||
-          hasCap(f, BUS_CAPS.noticeMeta) ||
-          hasCap(f, BUS_CAPS.ownerAway) ||
-          hasCap(f, BUS_CAPS.guest) ||
-          hasCap(f, BUS_CAPS.mailExpiry) ||
-          hasCap(f, BUS_CAPS.sessionsGone) ||
-          hasCap(f, BUS_CAPS.codexCheck) ||
-          hasCap(f, BUS_CAPS.waitingPermission) ||
-          attachmentOf(ws)?.waitingPermission
-            ? // Everything the hub always listed, plus caps added after 16
-              // only to a daemon that listed them: an older daemon decodes at
-              // most 16 caps, and HUB_CAPS outgrew that (#2759).
-              {
-                caps: HUB_CAPS.filter(
-                  (c) =>
-                    (c !== BUS_CAPS.ownerAway &&
-                      c !== BUS_CAPS.guest &&
-                      c !== BUS_CAPS.mailExpiry &&
-                      c !== BUS_CAPS.sessionsGone &&
-                      c !== BUS_CAPS.codexCheck &&
-                      c !== BUS_CAPS.waitingPermission) ||
-                    (c === BUS_CAPS.waitingPermission
-                      ? !!attachmentOf(ws)?.waitingPermission ||
-                        hasCap(f, BUS_CAPS.waitingPermission)
-                      : hasCap(f, c)),
-                ),
-              }
-            : {}),
+          ...(negotiatedCaps !== undefined ? { caps: negotiatedCaps } : {}),
+          ...(att?.clientMaxCaps !== undefined ? { max_caps: MAX_CAPS } : {}),
           ...(awayUntil !== undefined
             ? {
                 owner_away_until:

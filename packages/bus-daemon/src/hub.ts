@@ -1,13 +1,17 @@
 import {
   BUS_CAPS,
+  BUS_MAX_CAPS_HEADER,
   type ClientFrame,
   CODEX_VERDICT_HEADER,
   decodeServerFrame,
   encodeFrame,
   frameId,
+  LEGACY_MAX_CAPS,
   LIMITS,
+  MAX_CAPS,
   PING,
   PONG,
+  parseMaxCapsHeader,
   type ServerFrame,
   WAITING_PERMISSION_HEADER,
 } from "@oa/bus-protocol";
@@ -45,9 +49,14 @@ export type HubOptions = {
   onDropped?: (frame: ClientFrame) => void;
   /** Test override of the cooldown floor after a rate limit; default `LIMITS.rateLimitCooldownMs`. */
   rateLimitedMs?: number;
+  /** #3242: test seam for caps beyond the 16 legacy core caps; defaults to HUB_EXTRA_CAPS. */
+  extraCaps?: readonly string[];
 };
 
-/** What the daemon lists in its hello (the hub then gates new fields on them). */
+/**
+ * Legacy-safe core caps listed in every initial hello (at most LEGACY_MAX_CAPS = 16,
+ * so pre-#2759 hubs never reject the handshake).
+ */
 export const HUB_HELLO_CAPS = [
   BUS_CAPS.ids,
   BUS_CAPS.mailbox,
@@ -66,6 +75,41 @@ export const HUB_HELLO_CAPS = [
   BUS_CAPS.sessionsGone,
   BUS_CAPS.codexCheck,
 ] as const;
+
+/**
+ * #3242: caps beyond the 16-cap legacy ceiling, sent automatically whenever
+ * the hub advertises a higher cap limit (via 101 `x-oa-bus-max-caps` or
+ * `hello_ok.max_caps`). Add future daemon caps here rather than adding new
+ * per-feature upgrade headers.
+ */
+export const HUB_EXTRA_CAPS = [BUS_CAPS.waitingPermission] as const;
+
+/** Full list of capabilities this daemon can negotiate with a modern hub. */
+export const HUB_ALL_CAPS = [...HUB_HELLO_CAPS, ...HUB_EXTRA_CAPS] as const;
+
+/**
+ * #3242: selects the distinct caps this daemon may send to a hub advertising
+ * `hubMaxCaps` (defaults to LEGACY_MAX_CAPS = 16 when unknown), clamped to MAX_CAPS.
+ */
+export function selectHelloCaps(
+  hubMaxCaps: number | undefined,
+  core: readonly string[] = HUB_HELLO_CAPS,
+  extra: readonly string[] = HUB_EXTRA_CAPS,
+): string[] {
+  const limit = Math.min(
+    Math.max(LEGACY_MAX_CAPS, hubMaxCaps ?? LEGACY_MAX_CAPS),
+    MAX_CAPS,
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const c of [...core, ...extra]) {
+    if (seen.has(c)) continue;
+    if (out.length >= limit) break;
+    seen.add(c);
+    out.push(c);
+  }
+  return out;
+}
 
 export class HubConnection {
   #ws?: WebSocket;
@@ -170,6 +214,7 @@ export class HubConnection {
     const ws = new WebSocket(this.opts.url, {
       headers: {
         authorization: `Bearer ${this.opts.token}`,
+        [BUS_MAX_CAPS_HEADER]: String(MAX_CAPS),
         [CODEX_VERDICT_HEADER]: "1",
         [WAITING_PERMISSION_HEADER]: "1",
       },
@@ -177,6 +222,14 @@ export class HubConnection {
     });
     this.#ws = ws;
     let lastRx = Date.now();
+    // #3242: hub cap limit learned from the 101 upgrade response (0-RTT), or
+    // via hello_ok.max_caps fallback (1-RTT) if a proxy stripped 101 headers.
+    let hubMaxCaps: number | undefined;
+    let sentCaps: string[] = [];
+    let upgradedCaps = false;
+    let upgradeHelloId: string | undefined;
+    let pendingHelloOk: Extract<ServerFrame, { type: "hello_ok" }> | undefined;
+    const extraCaps = this.opts.extraCaps ?? HUB_EXTRA_CAPS;
     // The upgrade itself was answered 429: the cooldown, not a failure.
     let limitedUpgrade = false;
     let keepalive: NodeJS.Timeout | undefined;
@@ -186,6 +239,9 @@ export class HubConnection {
       clearTimeout(stable);
     };
 
+    ws.on("upgrade", (res) => {
+      hubMaxCaps = parseMaxCapsHeader(res.headers[BUS_MAX_CAPS_HEADER]);
+    });
     ws.on("unexpected-response", (_req, res) => {
       res.resume();
       limitedUpgrade = res.statusCode === 429;
@@ -205,6 +261,7 @@ export class HubConnection {
       this.reconnecting = false;
       this.lastError = undefined;
       lastRx = Date.now();
+      sentCaps = selectHelloCaps(hubMaxCaps, HUB_HELLO_CAPS, extraCaps);
       this.send({
         v: 1,
         id: frameId(),
@@ -214,7 +271,7 @@ export class HubConnection {
         // Reply ids: the hub then names each sender's agent (deliver.from_id).
         // Mailboxes: the hub then sends queued/since, away rows and the new
         // refusals, and honours agent_up.replaces (#1295).
-        caps: [...HUB_HELLO_CAPS],
+        caps: sentCaps,
       });
       this.#guard("sessions", () => {
         this.send({
@@ -255,6 +312,53 @@ export class HubConnection {
         return;
       }
       markStable();
+      // #3242: if the 101 response header was absent (e.g. stripped by a proxy)
+      // and hello_ok reports a higher cap ceiling, send one follow-up hello
+      // with the full cap list and suppress this intermediate hello_ok. If the
+      // follow-up hello is unexpectedly rejected, fall back to the first hello_ok.
+      if (
+        r.frame.type === "error" &&
+        upgradeHelloId !== undefined &&
+        r.frame.id === upgradeHelloId &&
+        pendingHelloOk !== undefined
+      ) {
+        const fallback = pendingHelloOk;
+        upgradeHelloId = undefined;
+        pendingHelloOk = undefined;
+        this.#guard("onFrame", () => this.opts.onFrame(fallback));
+        return;
+      }
+      if (r.frame.type === "hello_ok") {
+        if (r.frame.max_caps !== undefined && !upgradedCaps) {
+          const desired = selectHelloCaps(
+            r.frame.max_caps,
+            HUB_HELLO_CAPS,
+            extraCaps,
+          );
+          if (desired.length > sentCaps.length) {
+            upgradedCaps = true;
+            sentCaps = desired;
+            const id = frameId();
+            upgradeHelloId = id;
+            pendingHelloOk = r.frame;
+            if (
+              this.send({
+                v: 1,
+                id,
+                type: "hello",
+                machine_label: this.opts.label,
+                client_version: this.opts.version,
+                caps: desired,
+              })
+            )
+              return;
+            upgradeHelloId = undefined;
+            pendingHelloOk = undefined;
+          }
+        }
+        upgradeHelloId = undefined;
+        pendingHelloOk = undefined;
+      }
       this.#guard("onFrame", () => this.opts.onFrame(r.frame));
     });
     ws.on("close", (code, reason) => {

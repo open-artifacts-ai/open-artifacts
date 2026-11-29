@@ -1,4 +1,5 @@
 import {
+  BUS_MAX_CAPS_HEADER,
   BUS_ROUTES,
   BusNameSchema,
   CODEX_VERDICT_HEADER,
@@ -15,6 +16,7 @@ import {
   newMachineToken,
   newUserCode,
   normalizeUserCode,
+  parseMaxCapsHeader,
   WAITING_PERMISSION_HEADER,
 } from "@oa/bus-protocol";
 import {
@@ -751,6 +753,7 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
         .run()
         .then(() => undefined),
     );
+  const clientMaxCaps = parseMaxCapsHeader(c.req.header(BUS_MAX_CAPS_HEADER));
   const ns = env.BUS_HUB;
   const hub = ns.get(ns.idFromName(busHubName(user.id)));
   return hub.fetch(
@@ -760,6 +763,9 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
         [MACHINE_ID_HEADER]: m.id,
         [MACHINE_LABEL_HEADER]: m.label,
         [AUTHZ_AT_HEADER]: String(authzAt),
+        ...(clientMaxCaps !== undefined
+          ? { [BUS_MAX_CAPS_HEADER]: String(clientMaxCaps) }
+          : {}),
         ...(c.req.header(CODEX_VERDICT_HEADER) === "1"
           ? { [CODEX_VERDICT_HEADER]: "1" }
           : {}),
