@@ -1554,8 +1554,13 @@ function collectDeferredAliases(
   return aliasDecls;
 }
 
-/** True if `node` is used in a position that can invoke or register it as a callback (not a read-only inspection like `expect(resolve)` or `typeof resolve`). */
-function isInvocableUse(node: ts.Node): boolean {
+/** True if `node` is used in a position that can invoke or register it as a callback (not a read-only inspection like `expect(resolve)`, `expect({ resolve })`, or `typeof resolve`). */
+function isInvocableUse(
+  node: ts.Node,
+  scope: ts.Node,
+  timerCall: ts.CallExpression,
+  seen = new Set<ts.Node>(),
+): boolean {
   let cur = node;
   while (
     cur.parent &&
@@ -1585,19 +1590,57 @@ function isInvocableUse(node: ts.Node): boolean {
     return true;
   }
   if (
+    ts.isPropertyAccessExpression(p) &&
+    p.expression === cur &&
+    !PURE_READ_METHODS.has(p.name.text) &&
+    p.name.text !== "bind" &&
+    p.name.text !== "valueOf"
+  ) {
+    return isInvocableUse(p, scope, timerCall, seen);
+  }
+  if (ts.isElementAccessExpression(p) && p.expression === cur) {
+    return isInvocableUse(p, scope, timerCall, seen);
+  }
+  if (
     ts.isBinaryExpression(p) &&
     p.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
     p.right === cur
   ) {
     return true;
   }
+  if (ts.isReturnStatement(p)) return true;
   if (
-    ts.isReturnStatement(p) ||
     (ts.isPropertyAssignment(p) && p.initializer === cur) ||
     ts.isShorthandPropertyAssignment(p) ||
-    ts.isArrayLiteralExpression(p)
+    ts.isSpreadAssignment(p)
   ) {
-    return true;
+    return p.parent ? isInvocableUse(p.parent, scope, timerCall, seen) : false;
+  }
+  if (ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p)) {
+    return isInvocableUse(p, scope, timerCall, seen);
+  }
+  if (
+    ts.isVariableDeclaration(p) &&
+    p.initializer === cur &&
+    ts.isIdentifier(p.name) &&
+    !seen.has(p.name)
+  ) {
+    seen.add(p.name);
+    let invoked = false;
+    visit(scope, (ref) => {
+      if (invoked || ref === timerCall) return false;
+      if (
+        ts.isIdentifier(ref) &&
+        ref !== p.name &&
+        resolveBinding(ref) === p.name &&
+        isInvocableUse(ref, scope, timerCall, seen)
+      ) {
+        invoked = true;
+        return false;
+      }
+      return undefined;
+    });
+    return invoked;
   }
   return false;
 }
@@ -1632,18 +1675,26 @@ function hasNonTimerSettle(
     visit(rootNode, (n) => {
       if (hit || n === timerCall || skipNodes.has(n)) return false;
       if (n !== rootNode && localNodes.has(n)) return false;
-      if (isDeferredSettleAccess(n, deferred) && isInvocableUse(n)) {
+      if (
+        isDeferredSettleAccess(n, deferred) &&
+        isInvocableUse(n, scope, timerCall)
+      ) {
         hit = true;
         return false;
       }
       if (ts.isIdentifier(n) && !isPropertyOrDeclName(n)) {
         const b = resolveBinding(n);
-        if (b && settle.has(b) && n !== b && isInvocableUse(n)) {
+        if (
+          b &&
+          settle.has(b) &&
+          n !== b &&
+          isInvocableUse(n, scope, timerCall)
+        ) {
           hit = true;
           return false;
         }
         const fn = b ? locals.get(b) : undefined;
-        if (fn && !visited.has(fn) && isInvocableUse(n)) {
+        if (fn && !visited.has(fn) && isInvocableUse(n, scope, timerCall)) {
           visited.add(fn);
           queue.push(fn);
         }

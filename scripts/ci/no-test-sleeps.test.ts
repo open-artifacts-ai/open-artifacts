@@ -749,6 +749,24 @@ describe("no-test-sleeps", () => {
       scanText(expectDeferredResolveWithFinallyClear).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const expectObjectPropertyWithFinallyClear = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      'expect({ resolve }).toHaveProperty("resolve");',
+      "const box = { resolve };",
+      'expect(box).toHaveProperty("resolve");',
+      "expect([resolve]).toHaveLength(1);",
+      "void resolve.toString();",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+    ].join("\n");
+    expect(
+      scanText(expectObjectPropertyWithFinallyClear).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
     const realDeadlineAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 5000);',
