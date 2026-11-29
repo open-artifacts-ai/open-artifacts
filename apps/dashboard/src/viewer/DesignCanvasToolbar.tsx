@@ -107,7 +107,10 @@ export function DesignCanvasToolbar({
                 <Plus aria-hidden="true" /> Insert <ChevronDown />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
+            <DropdownMenuContent
+              align="start"
+              className="data-[state=open]:animate-none!"
+            >
               {addArtboard && (
                 <>
                   <DropdownMenuItem
@@ -186,6 +189,7 @@ export function DesignCanvasToolbar({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"
+            className="data-[state=open]:animate-none!"
             onCloseAutoFocus={(event) => {
               if (deleteOpen) event.preventDefault();
             }}

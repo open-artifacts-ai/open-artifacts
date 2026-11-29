@@ -3004,9 +3004,34 @@ test("keyboard users create, resize, and preview a Design at phone width", async
     await expect(touchBoard).toBeVisible();
     await expect(insert).toBeEnabled();
     await insert.tap();
-    await touchPage
-      .getByRole("menuitem", { name: "Heading", exact: true })
-      .tap();
+    const hitTargets = await touchPage.getByRole("menu").evaluate((menu) => {
+      // Hold the opening frame, as a fast touch can arrive before it finishes.
+      const animations = menu.getAnimations();
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = 0;
+      }
+      const heading = [
+        ...menu.querySelectorAll<HTMLElement>("[role=menuitem]"),
+      ].find((item) => item.textContent?.trim() === "Heading");
+      if (!heading) throw new Error("Heading menu item missing");
+      const box = heading.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + 1;
+      const before = document
+        .elementFromPoint(x, y)
+        ?.closest("[role=menuitem]")
+        ?.textContent?.trim();
+      for (const animation of animations) animation.finish();
+      const after = document
+        .elementFromPoint(x, y)
+        ?.closest("[role=menuitem]")
+        ?.textContent?.trim();
+      return { before, after, x, y: box.top + box.height / 2 };
+    });
+    expect(hitTargets).toMatchObject({ before: "Heading", after: "Heading" });
+    // Tap the original coordinates without locator stability auto-waits.
+    await touchPage.touchscreen.tap(hitTargets.x, hitTargets.y);
     await expect(
       touchBoard.getByRole("heading", { name: "Heading", exact: true }),
     ).toBeVisible();

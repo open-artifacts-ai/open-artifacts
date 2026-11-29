@@ -50,6 +50,7 @@ export function DesignPageDialog({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
+          className="data-[state=open]:animate-none!"
           onCloseAutoFocus={(event) => {
             if (open) event.preventDefault();
           }}
