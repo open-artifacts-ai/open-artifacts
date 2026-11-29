@@ -49,7 +49,7 @@ import {
   useSignInDomains,
 } from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
-import { endDate } from "../../foryou/held";
+import { endDate, firstName } from "../../foryou/held";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { CopyLink } from "../../layout/CopyLink";
 import { LabelledCheckbox } from "../../layout/LabelledCheckbox";
@@ -311,8 +311,11 @@ export function Share({
     codes: sends && providers.some((p) => p.id === "email"),
   };
   // With no login domains, an address is outside unless it's a known member
-  // (#2590). Only owners and admins can list members.
-  const listMembers = isOrgAdmin(me) && domainList.length === 0;
+  // (#2590). Only owners and admins can list members. Also read when typing an
+  // address so the #2577 share tick box names the person rather than their email.
+  const typed = parseEmail(email);
+  const listMembers =
+    isOrgAdmin(me) && (domainList.length === 0 || (people && !!typed));
   const memberList = useMembers(undefined, listMembers).data;
   const known = memberList
     ? new Set(
@@ -324,27 +327,42 @@ export function Share({
       )
     : null;
   const typedOutside =
-    outsideAddress(email, domainList, listMembers ? known : null) === true;
+    outsideAddress(
+      email,
+      domainList,
+      isOrgAdmin(me) && domainList.length === 0 ? known : null,
+    ) === true;
   const outsideNote = typedOutside ? outsideLine(email.trim(), methods) : null;
   // #2577: sharing for editing with a teammate can also let them ask the caller's agents here.
   // The box shows only on a server that has the list routes; the person is
   // known (memberId) once the share is saved.
   const addListens = useAddListens();
   const [askTick, setAskTick] = useState(false);
-  const typed = parseEmail(email);
-  // Only when the tick could show: Editor picked and an address typed.
-  const hasListens = useMyTeammates(
-    people && pick === "editor" && !!typed && !typedOutside,
-  ).isSuccess;
+  // Read teammates once a valid address is typed so we can show the tick or the
+  // "No tick box: …" explanation (#2577 gap 8).
+  const hasListens = useMyTeammates(people && !!typed).isSuccess;
+  const openToGuests =
+    artifact.visibility === "public" ||
+    Boolean(shares.data?.some((x) => x.guest === true));
   const showTick =
     people &&
     hasListens &&
     pick === "editor" &&
     !typedOutside &&
     !!typed &&
-    artifact.visibility !== "public" &&
-    // The server refuses a list entry on a page with a guest on it too.
-    !shares.data?.some((x) => x.guest === true);
+    !openToGuests;
+  const matchedMember = typed
+    ? memberList?.find((m) => m.email.toLowerCase() === typed.toLowerCase())
+    : undefined;
+  const tickWho = matchedMember?.name ? firstName(matchedMember.name) : typed;
+  const noTickReason =
+    people && hasListens && typed && !showTick
+      ? typedOutside
+        ? "No tick box: people outside your team can't ask your agents."
+        : openToGuests
+          ? "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first."
+          : "No tick box: viewers can't mention agents."
+      : null;
 
   const save = (p: ArtifactPatch) =>
     patch.mutate(p, { onError: (e) => fail(e, "Couldn't save") });
@@ -612,16 +630,24 @@ export function Share({
               <LabelledCheckbox
                 id="oa-ask-tick"
                 describedBy="oa-ask-tick-hint"
-                label={`${typed} can ask my agents about this page`}
+                label={`${tickWho} can ask my agents about this page`}
                 checked={askTick}
                 onCheckedChange={setAskTick}
               />
               <small id="oa-ask-tick-hint" className="oa-muted">
                 {askTick
                   ? `Until ${endDate(Date.now() + 30 * 24 * 3600_000)}. Change or remove it in Settings, Connections.`
-                  : `Without asking me each time, for 30 days. My agents treat their words as a teammate's, not mine.`}
+                  : `Without asking me each time, for 30 days. They treat their words as a teammate's, not mine.`}
               </small>
             </div>
+          )}
+          {noTickReason && (
+            <p
+              data-no-ask-tick=""
+              className={`mt-[var(--oa-space-2)] mb-0 ${MUTED}`}
+            >
+              {noTickReason}
+            </p>
           )}
           {outsideNote && (
             <p className={`mt-[var(--oa-space-3)] mb-0 ${MUTED}`}>
