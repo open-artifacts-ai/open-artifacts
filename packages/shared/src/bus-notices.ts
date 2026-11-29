@@ -1,14 +1,12 @@
 import { z } from "zod";
 
 // Collaboration suite, follows and notices (#1292): the bus address the
-// server stores for follows and share-notice picks, and the share-notice
-// setting's wire shape. The bus packages own the full name rules; these
-// match OpenBus's wire rules (names.ts NAME_RE, WireNamespaceSchema).
+// server stores for follows, and the bus notice shapes. The bus packages own
+// the full name rules; these match OpenBus's wire rules (names.ts NAME_RE,
+// WireNamespaceSchema).
 
 /** Follows one member may hold across all their agents. */
 export const FOLLOW_LIMIT = 200;
-/** Addresses one member may pick for share notices. */
-export const SHARE_NOTICE_MAX = 10;
 /**
  * The sender name of every server notice. Reserved: the bus refuses any
  * agent that proposes it or a look-alike (isNoticeSenderName). The same
@@ -22,7 +20,6 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `ask_answered` (#1535): a person answered an ask the agent's member posted. */
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
 export type NoticeKind =
-  | "shared"
   | "changed"
   | "comment"
   | "commented"
@@ -108,12 +105,6 @@ export const BusAddressSchema = z.strictObject({
     .refine((s) => !isNoticeSenderName(s), "reserved name"),
 });
 export type BusAddress = z.infer<typeof BusAddressSchema>;
-
-/** GET/PUT R.shareNotices. A repeated address is stored once. */
-export const ShareNoticeAgentsSchema = z.strictObject({
-  agents: z.array(BusAddressSchema).max(SHARE_NOTICE_MAX),
-});
-export type ShareNoticeAgents = z.infer<typeof ShareNoticeAgentsSchema>;
 
 /** Role addresses one member may hold (#1296). */
 export const BUS_ROLE_MAX = 100;

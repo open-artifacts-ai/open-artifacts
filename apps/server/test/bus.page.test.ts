@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import type { BusAddress, BusAgent, BusMachine } from "@oa/shared";
+import type { BusMachine } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import designPage from "../../../design/screens/bus.html?raw";
 import designRevoke from "../../../design/screens/bus-revoke.html?raw";
@@ -8,8 +8,6 @@ import { createPat } from "../src/auth/pat.js";
 import {
   type BusPageDeps,
   dayOf,
-  decodeAddress,
-  encodeAddress,
   lastUsedOf,
   mountBusPage,
   renderTemplate,
@@ -46,36 +44,17 @@ const machine = (over: Partial<BusMachine> = {}): BusMachine => ({
   ...over,
 });
 
-const agent = (over: Partial<BusAgent> = {}): BusAgent => ({
-  id: `a${n++}`,
-  namespace: "leo-work",
-  name: "claude",
-  kind: "claude",
-  machineId: "m1",
-  machineLabel: "leo-macbook-pro",
-  global: false,
-  state: "live",
-  running: true,
-  since: null,
-  updatedAt: "2026-11-04T09:00:00Z",
-  ...over,
-});
-
 type Calls = {
   busView: string[];
   machine: [string, string][];
   revoke: [string, string][];
-  get: string[];
-  set: [string, unknown][];
 };
 
-/** Test doubles for the four deps; each records its calls. */
+/** Test doubles for the three deps; each records its calls. */
 function doubles(
   o: {
     view?: Partial<BusView>;
-    picked?: BusAddress[];
     revoke?: () => Promise<boolean>;
-    set?: (agents: unknown) => Promise<BusAddress[]>;
     /** busView and busMachine reject (a D1 failure). */
     readFails?: true;
   } = {},
@@ -84,8 +63,6 @@ function doubles(
     busView: [],
     machine: [],
     revoke: [],
-    get: [],
-    set: [],
   };
   const deps: BusPageDeps = {
     busView: async (_e, uid) => {
@@ -103,14 +80,6 @@ function doubles(
       // Awaited here: a rejected promise passed through un-awaited is reported
       // as unhandled by workerd before the caller attaches.
       return o.revoke ? await o.revoke() : true;
-    },
-    getShareNotices: async (_e, uid) => {
-      calls.get.push(uid);
-      return o.picked ?? [];
-    },
-    setShareNotices: async (_e, uid, agents) => {
-      calls.set.push([uid, agents]);
-      return o.set ? await o.set(agents) : (agents as BusAddress[]);
     },
   };
   return { deps, calls };
@@ -158,11 +127,8 @@ const post = (
   );
 };
 
-const shareToken = (uid: string) =>
-  formCsrf(env, "bus-share-notices", uid, "share-notices");
 const revokeToken = (uid: string, id: string) =>
   formCsrf(env, "bus-revoke", uid, id);
-const SHARE = "/bus/share-notices";
 const revokeUrl = (id: string) => `/bus/machines/${id}/revoke`;
 const loc = (r: Response) => r.headers.get("location");
 
@@ -200,22 +166,15 @@ describe("bus page templates", () => {
     expect(dayOf("2026-10-21T23:59:00Z", now)).toBe("Oct 21");
     expect(dayOf("2025-10-21T12:00:00Z", now)).toBe("Oct 21, 2025");
   });
-
-  it("addresses round trip and anything else decodes to null", () => {
-    const a = { namespace: "leo-work", name: "clé" };
-    expect(decodeAddress(encodeAddress(a))).toEqual(a);
-    for (const bad of ["", "!!", btoa('["only"]'), btoa("{}"), btoa("[1,2]")])
-      expect(decodeAddress(bad)).toBeNull();
-  });
 });
 
 describe("GET /bus: who loads it", () => {
   it("no session: 302 to login with next, and no hub read", async () => {
     const { deps, calls } = doubles();
-    const r = await get(deps, "/bus?done=saved", null);
+    const r = await get(deps, "/bus?done=revoked&m=m1", null);
     expect(r.status).toBe(302);
     expect(loc(r)).toBe(
-      `/auth/login?next=${encodeURIComponent("/bus?done=saved")}`,
+      `/auth/login?next=${encodeURIComponent("/bus?done=revoked&m=m1")}`,
     );
     expect(calls.busView).toEqual([]);
   });
@@ -243,9 +202,9 @@ describe("GET /bus: who loads it", () => {
     expect((await get(deps, "/bus", g.cookie)).status).toBe(404);
   });
 
-  it("a capped caller with an unrevoked machine: revoke-only, no share notices", async () => {
+  it("a capped caller with an unrevoked machine: revoke-only", async () => {
     const g = await login(email("capped"), "guest");
-    const { deps, calls } = doubles({ view: { machines: [machine()] } });
+    const { deps } = doubles({ view: { machines: [machine()] } });
     const r = await get(deps, "/bus", g.cookie);
     expect(r.status).toBe(200);
     const body = await r.text();
@@ -254,10 +213,9 @@ describe("GET /bus: who loads it", () => {
     );
     expect(body).toContain("Revoke");
     expect(body).not.toContain("Share notices");
-    expect(calls.get).toEqual([]);
   });
 
-  it("a member with no machines: the empty state and the no-agents share card", async () => {
+  it("a member with no machines: the empty state, with no share notices card", async () => {
     const m = await login(email("empty"), "member");
     const { deps } = doubles();
     const body = await (await get(deps, "/bus", m.cookie)).text();
@@ -269,7 +227,7 @@ describe("GET /bus: who loads it", () => {
     expect(body).not.toContain("say yes when it asks");
     expect(body).not.toContain("{{");
     expect(body).not.toContain("<table>");
-    expect(body).toContain("Agents show up here while a session is running");
+    expect(body).not.toContain("Share notices");
     expect(body).not.toContain("You can't connect new machines");
   });
 
@@ -284,16 +242,10 @@ describe("GET /bus: who loads it", () => {
       (await post(deps, revokeUrl("m1"), m.cookie, [["csrf", t]], { env: H }))
         .status,
     ).toBe(404);
-    const s = await shareToken(m.userId);
-    expect(
-      (await post(deps, SHARE, m.cookie, [["csrf", s]], { env: H })).status,
-    ).toBe(404);
     expect(calls).toEqual({
       busView: [],
       machine: [],
       revoke: [],
-      get: [],
-      set: [],
     });
   });
 });
@@ -311,15 +263,13 @@ describe("GET /bus: the page", () => {
     expect(body).not.toContain("block:");
   });
 
-  it("escapes a label, agent name and namespace with <script> and quotes", async () => {
+  it("escapes a machine label with <script> and quotes", async () => {
     const m = await login(email("esc"), "member");
     const evil = `"'><script>alert(1)</script>`;
     const { deps } = doubles({
       view: {
         machines: [machine({ label: evil })],
-        agents: [agent({ name: evil, namespace: evil, machineLabel: evil })],
       },
-      picked: [{ namespace: evil, name: "gone" }],
     });
     const body = await (await get(deps, "/bus", m.cookie)).text();
     expect(body).not.toContain("<script>");
@@ -357,33 +307,11 @@ describe("GET /bus: the page", () => {
     // Revoked rows have no Revoke link.
     expect(body.match(/class="pill"/g)?.length).toBe(3);
     expect(body).not.toContain("Live status isn't available");
+    expect(body).not.toContain("Share notices");
   });
 
-  it("the picker: running agents as checkboxes, picked ones checked, picked-but-gone rows", async () => {
-    const m = await login(email("pick"), "member");
-    const claude = agent({ name: "claude" });
-    const codex = agent({ name: "codex", machineLabel: "build-box" });
-    const quiet = agent({ name: "sleeper", running: false });
-    const gone = { namespace: "leo-work", name: "planner" };
-    const { deps } = doubles({
-      view: { machines: [machine()], agents: [claude, codex, quiet] },
-      picked: [{ namespace: "leo-work", name: "claude" }, gone],
-    });
-    const body = await (await get(deps, "/bus", m.cookie)).text();
-    expect(body).toContain(`value="${encodeAddress(claude)}" checked>`);
-    expect(body).toContain(`value="${encodeAddress(codex)}" >`);
-    expect(body).not.toContain("sleeper");
-    expect(body).toContain("· leo-work · not running");
-    expect(body).toContain(`name="remove" value="${encodeAddress(gone)}"`);
-    expect(body).toContain(
-      `form="share-save" name="address" value="${encodeAddress(gone)}"`,
-    );
-    expect(body).toContain(">Save</button>");
-  });
-
-  it("hub unknown: Unknown rows, no live count, the hub line, picked rows with Remove only", async () => {
+  it("hub unknown: Unknown rows, no live count, the hub line", async () => {
     const m = await login(email("hub"), "member");
-    const picked = { namespace: "leo-work", name: "claude" };
     const { deps } = doubles({
       view: {
         live: false,
@@ -394,7 +322,6 @@ describe("GET /bus: the page", () => {
           machine({ revokedAt: "2026-10-30T00:00:00Z", connected: null }),
         ],
       },
-      picked: [picked],
     });
     const body = await (await get(deps, "/bus", m.cookie)).text();
     expect(body).toContain(
@@ -403,10 +330,7 @@ describe("GET /bus: the page", () => {
     expect(body).toContain(">3 machines<");
     expect(body.match(/>Unknown</g)?.length).toBe(2);
     expect(body).not.toMatch(/>(Live|Offline)<\/span>/);
-    expect(body).toContain("Running agents can't be listed right now");
-    expect(body).toContain(`name="remove" value="${encodeAddress(picked)}"`);
-    expect(body).not.toContain('type="checkbox"');
-    expect(body).not.toContain(">Save</button>");
+    expect(body).not.toContain("Share notices");
   });
 
   it("shows the done and error lines from the redirect; an unknown code shows nothing", async () => {
@@ -418,19 +342,16 @@ describe("GET /bus: the page", () => {
     expect(await text("done=revoked&m=mx")).toContain(
       "&lt;b&gt;box&lt;/b&gt; revoked.",
     );
-    expect(await text("done=saved")).toContain("Share notices saved.");
-    expect(await text("error=too_many")).toContain(
-      "You can pick up to 10 agents. Remove one, then save.",
+    expect(await text("error=not_found")).toContain(
+      "That machine isn&#39;t on your list.",
     );
     expect(await text("error=expired")).toContain(
       "This page expired. Reload it and try again.",
     );
-    expect(await text("error=not_allowed")).toContain(
-      "You can&#39;t change share notices. You can still revoke machines here.",
-    );
     expect(await text("error=failed")).toContain(
       "Something went wrong and nothing changed. Try again in a minute.",
     );
+    expect(await text("done=saved")).not.toContain('class="msg');
     expect(await text("error=__proto__")).not.toContain('class="msg');
   });
 });
@@ -642,221 +563,101 @@ describe("revoke", () => {
     ])
       expect((await get(deps, q, g.cookie)).status).toBe(404);
   });
-});
-
-describe("share notices", () => {
-  const a1 = { namespace: "leo-work", name: "claude" };
-  const a2 = { namespace: "ops", name: "reviewer" };
-
-  it("Save replaces the set with the checked and kept addresses, deduped", async () => {
-    const m = await login(email("save"), "member");
-    const { deps, calls } = doubles();
-    const t = await shareToken(m.userId);
-    const r = await post(deps, SHARE, m.cookie, [
-      ["csrf", t],
-      ["address", encodeAddress(a1)],
-      ["address", encodeAddress(a2)],
-      ["address", encodeAddress(a1)],
-    ]);
-    expect(loc(r)).toBe("/bus?done=saved");
-    expect(calls.set).toEqual([[m.userId, [a1, a2]]]);
-  });
-
-  it("Save with nothing checked clears the set", async () => {
-    const m = await login(email("clear"), "member");
-    const { deps, calls } = doubles();
-    const t = await shareToken(m.userId);
-    await post(deps, SHARE, m.cookie, [["csrf", t]]);
-    expect(calls.set).toEqual([[m.userId, []]]);
-  });
-
-  it("Remove posts the stored set minus that one", async () => {
-    const m = await login(email("rm"), "member");
-    const { deps, calls } = doubles({ picked: [a1, a2] });
-    const t = await shareToken(m.userId);
-    const r = await post(deps, SHARE, m.cookie, [
-      ["csrf", t],
-      ["remove", encodeAddress(a1)],
-    ]);
-    expect(loc(r)).toBe("/bus?done=saved");
-    expect(calls.set).toEqual([[m.userId, [a2]]]);
-  });
-
-  it("a bad encoded address: bad_form, nothing set", async () => {
-    const m = await login(email("bad"), "member");
-    const { deps, calls } = doubles({ picked: [a1] });
-    const t = await shareToken(m.userId);
-    for (const f of [
-      ["address", "!!"],
-      ["address", btoa("[1]")],
-      ["remove", "!!"],
-    ] as [string, string][]) {
-      const r = await post(deps, SHARE, m.cookie, [["csrf", t], f]);
-      expect(loc(r)).toBe("/bus?error=bad_form");
-    }
-    expect(calls.set).toEqual([]);
-  });
-
-  it("over the cap: too_many; invalid or reserved: bad_form; anything else: failed", async () => {
-    const m = await login(email("cap"), "member");
-    const t = await shareToken(m.userId);
-    const refusing = (e: unknown) =>
-      doubles({
-        set: async () => {
-          throw e;
-        },
-      }).deps;
-    const reason = (r: string) =>
-      new ApiError("bad_request", "x", { path: "agents", reason: r });
-    const fields: [string, string][] = [
-      ["csrf", t],
-      ["address", encodeAddress(a1)],
-    ];
-    expect(
-      loc(await post(refusing(reason("too_many")), SHARE, m.cookie, fields)),
-    ).toBe("/bus?error=too_many");
-    expect(
-      loc(await post(refusing(reason("invalid")), SHARE, m.cookie, fields)),
-    ).toBe("/bus?error=bad_form");
-    expect(
-      loc(await post(refusing(reason("reserved")), SHARE, m.cookie, fields)),
-    ).toBe("/bus?error=bad_form");
-    expect(
-      loc(await post(refusing(new Error("d1")), SHARE, m.cookie, fields)),
-    ).toBe("/bus?error=failed");
-  });
-
-  it("a revoke-only caller gets not_allowed; a guest with nothing gets 404; neither writes", async () => {
-    const g = await login(email("sg"), "guest");
-    const t = await shareToken(g.userId);
-    const fields: [string, string][] = [
-      ["csrf", t],
-      ["address", encodeAddress(a1)],
-    ];
-    const has = doubles({ view: { machines: [machine()] } });
-    expect(loc(await post(has.deps, SHARE, g.cookie, fields))).toBe(
-      "/bus?error=not_allowed",
-    );
-    const none = doubles();
-    expect((await post(none.deps, SHARE, g.cookie, fields)).status).toBe(404);
-    expect([...has.calls.set, ...none.calls.set]).toEqual([]);
-  });
-
-  it("a read failure on a capped caller's POST answers the HTML failure page, not the JSON API error", async () => {
+  it("a read failure on a capped caller's revoke POST answers the HTML failure page, not the JSON API error", async () => {
     const g = await login(email("sf"), "guest");
     const { deps, calls } = doubles({ readFails: true });
-    const html = async (r: Response) => {
-      expect(r.status).toBe(500);
-      expect(r.headers.get("content-type")).toMatch(/^text\/html/);
-      expect(await r.text()).toContain("Something went wrong");
-    };
-    await html(
-      await post(deps, SHARE, g.cookie, [
-        ["csrf", await shareToken(g.userId)],
-        ["address", encodeAddress(a1)],
-      ]),
-    );
-    await html(
-      await post(deps, revokeUrl("m1"), g.cookie, [
-        ["csrf", await revokeToken(g.userId, "m1")],
-      ]),
-    );
-    expect(calls.busView.length + calls.machine.length).toBe(2);
-    expect([...calls.set, ...calls.revoke]).toEqual([]);
+    const r = await post(deps, revokeUrl("m1"), g.cookie, [
+      ["csrf", await revokeToken(g.userId, "m1")],
+    ]);
+    expect(r.status).toBe(500);
+    expect(r.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(await r.text()).toContain("Something went wrong");
+    expect(calls.machine).toHaveLength(1);
+    expect(calls.revoke).toEqual([]);
   });
 });
 
 describe("every POST: cross-site, size, CSRF", () => {
-  const cases = [
-    { path: SHARE, scope: "bus-share-notices", handle: "share-notices" },
-    { path: revokeUrl("m1"), scope: "bus-revoke", handle: "m1" },
-  ];
-  for (const { path, scope, handle } of cases) {
-    it(`${path}: missing, malformed, expired, another user's or another scope's token: expired, no write`, async () => {
-      const m = await login(email("csrf"), "member");
-      const other = await login(email("csrf-o"), "member");
-      const good = await formCsrf(env, scope, m.userId, handle);
-      const otherScope =
-        scope === "bus-revoke" ? "bus-share-notices" : "bus-revoke";
-      const tokens: (string | null)[] = [
-        null,
-        "1.x",
-        `${Math.floor(Date.now() / 1000) - 1}${good.slice(good.indexOf("."))}`,
-        await formCsrf(env, scope, other.userId, handle),
-        await formCsrf(env, otherScope, m.userId, handle),
-        await formCsrf(env, scope, m.userId, "m2"),
-      ];
-      const { deps, calls } = doubles({ view: { machines: [machine()] } });
-      for (const t of tokens) {
-        const r = await post(
-          deps,
-          path,
-          m.cookie,
-          t === null ? [] : [["csrf", t]],
-        );
-        expect(r.status).toBe(303);
-        expect(loc(r)).toBe("/bus?error=expired");
-      }
-      expect(calls.revoke).toEqual([]);
-      expect(calls.set).toEqual([]);
-      // The good token goes through: the cases above failed on CSRF alone.
-      const ok = await post(deps, path, m.cookie, [["csrf", good]]);
-      expect(loc(ok)).toMatch(/done=/);
-    });
+  const path = revokeUrl("m1");
+  const scope = "bus-revoke";
+  const handle = "m1";
 
-    it(`${path}: cross-site 403, oversized body 400, Bearer 401, logged out 401; no write`, async () => {
-      const m = await login(email("xs"), "member");
-      const good = await formCsrf(env, scope, m.userId, handle);
-      const { deps, calls } = doubles();
-      const f: [string, string][] = [["csrf", good]];
-      expect(
-        (
-          await post(deps, path, m.cookie, f, {
-            headers: { "sec-fetch-site": "cross-site" },
-          })
-        ).status,
-      ).toBe(403);
-      expect(
-        (
-          await post(deps, path, m.cookie, [
-            ...f,
-            ["pad", "x".repeat(17 * 1024)],
-          ])
-        ).status,
-      ).toBe(400);
-      const { token } = await createPat(env, m.userId, "t");
-      expect(
-        (
-          await post(deps, path, null, f, {
-            headers: { authorization: `Bearer ${token}` },
-          })
-        ).status,
-      ).toBe(401);
-      expect((await post(deps, path, null, f)).status).toBe(401);
-      // A chunked body (no content-length) fails closed before it's read.
-      const chunked = await fetchAndWait(
-        appWith(deps),
-        new Request(`${APP}${path}`, {
-          method: "POST",
-          headers: {
-            cookie: m.cookie,
-            "content-type": "application/x-www-form-urlencoded",
-          },
-          body: new ReadableStream({
-            start(ctl) {
-              ctl.enqueue(
-                new TextEncoder().encode(`csrf=${encodeURIComponent(good)}`),
-              );
-              ctl.close();
-            },
-          }),
-          duplex: "half",
-        } as RequestInit),
-        env,
+  it(`${path}: missing, malformed, expired, another user's or another scope's token: expired, no write`, async () => {
+    const m = await login(email("csrf"), "member");
+    const other = await login(email("csrf-o"), "member");
+    const good = await formCsrf(env, scope, m.userId, handle);
+    const tokens: (string | null)[] = [
+      null,
+      "1.x",
+      `${Math.floor(Date.now() / 1000) - 1}${good.slice(good.indexOf("."))}`,
+      await formCsrf(env, scope, other.userId, handle),
+      await formCsrf(env, "other-scope", m.userId, handle),
+      await formCsrf(env, scope, m.userId, "m2"),
+    ];
+    const { deps, calls } = doubles({ view: { machines: [machine()] } });
+    for (const t of tokens) {
+      const r = await post(
+        deps,
+        path,
+        m.cookie,
+        t === null ? [] : [["csrf", t]],
       );
-      expect(chunked.status).toBe(400);
-      expect(calls.revoke).toEqual([]);
-      expect(calls.set).toEqual([]);
-    });
-  }
+      expect(r.status).toBe(303);
+      expect(loc(r)).toBe("/bus?error=expired");
+    }
+    expect(calls.revoke).toEqual([]);
+    // The good token goes through: the cases above failed on CSRF alone.
+    const ok = await post(deps, path, m.cookie, [["csrf", good]]);
+    expect(loc(ok)).toMatch(/done=/);
+  });
+
+  it(`${path}: cross-site 403, oversized body 400, Bearer 401, logged out 401; no write`, async () => {
+    const m = await login(email("xs"), "member");
+    const good = await formCsrf(env, scope, m.userId, handle);
+    const { deps, calls } = doubles();
+    const f: [string, string][] = [["csrf", good]];
+    expect(
+      (
+        await post(deps, path, m.cookie, f, {
+          headers: { "sec-fetch-site": "cross-site" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await post(deps, path, m.cookie, [...f, ["pad", "x".repeat(17 * 1024)]]))
+        .status,
+    ).toBe(400);
+    const { token } = await createPat(env, m.userId, "t");
+    expect(
+      (
+        await post(deps, path, null, f, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(401);
+    expect((await post(deps, path, null, f)).status).toBe(401);
+    // A chunked body (no content-length) fails closed before it's read.
+    const chunked = await fetchAndWait(
+      appWith(deps),
+      new Request(`${APP}${path}`, {
+        method: "POST",
+        headers: {
+          cookie: m.cookie,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new ReadableStream({
+          start(ctl) {
+            ctl.enqueue(
+              new TextEncoder().encode(`csrf=${encodeURIComponent(good)}`),
+            );
+            ctl.close();
+          },
+        }),
+        duplex: "half",
+      } as RequestInit),
+      env,
+    );
+    expect(chunked.status).toBe(400);
+    expect(calls.revoke).toEqual([]);
+  });
 });

@@ -226,7 +226,7 @@ export function copy(
       done(`Token saved to ${path}`, tokenTail(token, more)),
     /**
      * After approval: the instance, and its /bus page, where this machine is
-     * revoked and share notices are picked. One line when it fits in 80.
+     * revoked. One line when it fits in 80.
      */
     connected: (origin: string) => {
       const page = `${origin}${BUS_ROUTES.page}`;

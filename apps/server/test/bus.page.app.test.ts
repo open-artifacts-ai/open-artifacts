@@ -1,19 +1,15 @@
 import { env } from "cloudflare:workers";
-import { NOTICE_SENDER } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { sessionCookieName, signSession } from "../src/auth/session.js";
-import { encodeAddress } from "../src/bus/page.js";
 import { formCsrf } from "../src/http/pages.js";
-import { getShareNotices } from "../src/services/follows.js";
 import { machine, member } from "./bus/helpers.js";
 import { fetchAndWait } from "./helpers.js";
 
 // #1300: the /bus page through the real app (createApp() with mountRoutes),
-// on the real services: busView and revokeBusMachine (services/bus.ts) and
-// get/setShareNotices (services/follows.ts), against D1. bus.page.test.ts
-// covers the page's logic with injected deps; this file proves it is mounted,
-// policied, session-wired and calls the real functions.
+// on the real services: busView and revokeBusMachine (services/bus.ts)
+// against D1. bus.page.test.ts covers the page's logic with injected deps;
+// this file proves it is mounted, policied, session-wired and calls the real
+// functions.
 
 const APP = "http://app.localhost";
 const app = createApp();
@@ -84,7 +80,7 @@ async function revokeThroughPage(cookie: string, id: string) {
 }
 
 describe("/bus on the real app", () => {
-  it("BUS_HUB unbound: every /bus page route is the bus-off 404, and a valid token revokes and saves nothing", async () => {
+  it("BUS_HUB unbound: every /bus page route is the bus-off 404, and a valid token revokes nothing", async () => {
     const m = await member();
     const { id } = await machine("off-box", m.userId);
     const off = async (r: Response) => {
@@ -104,28 +100,7 @@ describe("/bus on the real app", () => {
         UNBOUND,
       ),
     );
-    const st = await formCsrf(
-      env,
-      "bus-share-notices",
-      m.userId,
-      "share-notices",
-    );
-    await off(
-      await post(
-        "/bus/share-notices",
-        m.cookie,
-        [
-          ["csrf", st],
-          [
-            "address",
-            encodeAddress({ namespace: "test.local/off", name: "a" }),
-          ],
-        ],
-        UNBOUND,
-      ),
-    );
     expect(await revokedAt(id)).toBeNull();
-    expect(await getShareNotices(env, m.userId)).toEqual([]);
     // The same member and machine with the bus on: the page loads.
     expect((await get("/bus", m.cookie)).status).toBe(200);
   });
@@ -136,7 +111,7 @@ describe("/bus on the real app", () => {
     expect(loc(r)).toBe(`/auth/login?next=${encodeURIComponent("/bus")}`);
   });
 
-  it("a member sees their own machine (not another member's) and the share card", async () => {
+  it("a member sees their own machine (not another member's) and no share notices", async () => {
     const m = await member();
     const other = await member();
     const mine = `mine-${crypto.randomUUID().slice(0, 6)}`;
@@ -154,8 +129,7 @@ describe("/bus on the real app", () => {
     expect(body).toContain('<span class="status s-offline">');
     expect(body).not.toContain('<span class="status s-unknown">');
     expect(body).not.toContain("Live status isn't available");
-    expect(body).not.toContain("Running agents can't be listed");
-    expect(body).toContain("Share notices");
+    expect(body).not.toContain("Share notices");
   });
 
   it("revoke with the page's CSRF token revokes in D1 and shows the revoked line", async () => {
@@ -213,46 +187,6 @@ describe("/bus on the real app", () => {
     expect(await revokedAt(id)).not.toBeNull();
   });
 
-  it("share notices save through the real setShareNotices; a reserved name and over the cap are refused by its validation", async () => {
-    const m = await member();
-    await machine("share-box", m.userId);
-    // No hub in this pool, so no running agents and no picker form on the
-    // page: the token the page would render (bus.page.test.ts covers that).
-    expect((await get("/bus", m.cookie)).status).toBe(200);
-    const csrf = await formCsrf(
-      env,
-      "bus-share-notices",
-      m.userId,
-      "share-notices",
-    );
-    const a = { namespace: "test.local/page", name: "claude" };
-    const ok = await post("/bus/share-notices", m.cookie, [
-      ["csrf", csrf],
-      ["address", encodeAddress(a)],
-    ]);
-    expect(loc(ok)).toBe("/bus?done=saved");
-    expect(await getShareNotices(env, m.userId)).toEqual([a]);
-
-    const reserved = await post("/bus/share-notices", m.cookie, [
-      ["csrf", csrf],
-      [
-        "address",
-        encodeAddress({ namespace: "test.local/page", name: NOTICE_SENDER }),
-      ],
-    ]);
-    expect(loc(reserved)).toBe("/bus?error=bad_form");
-    const many = await post("/bus/share-notices", m.cookie, [
-      ["csrf", csrf],
-      ...Array.from({ length: 11 }, (_, i): [string, string] => [
-        "address",
-        encodeAddress({ namespace: "test.local/page", name: `a${i}` }),
-      ]),
-    ]);
-    expect(loc(many)).toBe("/bus?error=too_many");
-    // Neither refused save changed the stored set.
-    expect(await getShareNotices(env, m.userId)).toEqual([a]);
-  });
-
   it("an own machine past the 100 listed rows: its confirm page loads and a capped member can revoke it", async () => {
     const m = await member();
     const old = await machine("old-box", m.userId);
@@ -277,31 +211,10 @@ describe("/bus on the real app", () => {
     expect(loc(r)).toBe(`/bus?done=revoked&m=${old.id}`);
   });
 
-  it("share notices take an interactive login: a dev session's valid-token save is 404 and stores nothing", async () => {
+  it("POST /bus/share-notices is gone (404, #3293)", async () => {
     const m = await member();
-    const dev = `${sessionCookieName(env)}=${await signSession(
-      env,
-      m.userId,
-      Date.now(),
-      { provider: "dev", epoch: 0 },
-    )}`;
-    const csrf = await formCsrf(
-      env,
-      "bus-share-notices",
-      m.userId,
-      "share-notices",
-    );
-    const fields: [string, string][] = [
-      ["csrf", csrf],
-      ["address", encodeAddress({ namespace: "test.local/dev", name: "a" })],
-    ];
-    const r = await post("/bus/share-notices", dev, fields);
+    const r = await post("/bus/share-notices", m.cookie, []);
     expect(r.status).toBe(404);
-    expect(await getShareNotices(env, m.userId)).toEqual([]);
-    // The same save from the member's interactive session goes through.
-    expect(loc(await post("/bus/share-notices", m.cookie, fields))).toBe(
-      "/bus?done=saved",
-    );
   });
 
   it("embed requests are 404 on every page route (no login redirect loop), and revoke nothing", async () => {
