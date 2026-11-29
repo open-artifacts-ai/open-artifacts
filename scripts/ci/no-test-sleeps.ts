@@ -61,20 +61,155 @@ function visit(node: ts.Node, fn: (n: ts.Node) => boolean | undefined): void {
   ts.forEachChild(node, (child) => visit(child, fn));
 }
 
-/** Collects named local functions declared directly in `execBody`. */
+const GLOBAL_RECEIVERS = new Set(["globalThis", "window", "global", "self"]);
+
+function isTimerCallee(
+  expr: ts.Expression,
+  name: "setTimeout" | "clearTimeout",
+): boolean {
+  if (ts.isIdentifier(expr)) return expr.text === name;
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    expr.name.text === name &&
+    ts.isIdentifier(expr.expression) &&
+    GLOBAL_RECEIVERS.has(expr.expression.text)
+  )
+    return true;
+  if (
+    ts.isElementAccessExpression(expr) &&
+    ts.isStringLiteral(expr.argumentExpression) &&
+    expr.argumentExpression.text === name &&
+    ts.isIdentifier(expr.expression) &&
+    GLOBAL_RECEIVERS.has(expr.expression.text)
+  )
+    return true;
+  return false;
+}
+
+/** Finds a binding with `name` declared in a `BindingName` (ident or destructuring). */
+function findInBindingName(
+  binding: ts.BindingName,
+  name: string,
+): ts.Node | undefined {
+  if (ts.isIdentifier(binding)) {
+    return binding.text === name ? binding : undefined;
+  }
+  for (const el of binding.elements) {
+    if (ts.isOmittedExpression(el)) continue;
+    const hit = findInBindingName(el.name, name);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Finds a `var` binding hoisted to `fnBody` without entering nested functions. */
+function findHoistedVar(node: ts.Node, name: string): ts.Node | undefined {
+  let found: ts.Node | undefined;
+  visit(node, (n) => {
+    if (found) return false;
+    if (n !== node && isFunctionLike(n)) return false;
+    if (
+      ts.isVariableDeclarationList(n) &&
+      !(n.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))
+    ) {
+      for (const d of n.declarations) {
+        const hit = findInBindingName(d.name, name);
+        if (hit) {
+          found = hit;
+          return false;
+        }
+      }
+    }
+    return undefined;
+  });
+  return found;
+}
+
+/** Checks bindings declared directly by `scope`. */
+function findBindingInScope(scope: ts.Node, name: string): ts.Node | undefined {
+  if (
+    ts.isBlock(scope) ||
+    ts.isSourceFile(scope) ||
+    ts.isCaseClause(scope) ||
+    ts.isDefaultClause(scope)
+  ) {
+    for (const stmt of scope.statements) {
+      if (ts.isVariableStatement(stmt)) {
+        const list = stmt.declarationList;
+        const isBlockScoped = !!(
+          list.flags &
+          (ts.NodeFlags.Let | ts.NodeFlags.Const)
+        );
+        if (isBlockScoped || ts.isSourceFile(scope)) {
+          for (const d of list.declarations) {
+            const hit = findInBindingName(d.name, name);
+            if (hit) return hit;
+          }
+        }
+      } else if (
+        (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+        stmt.name?.text === name
+      ) {
+        return stmt.name;
+      }
+    }
+    if (ts.isSourceFile(scope)) return findHoistedVar(scope, name);
+  }
+  if (
+    ts.isForStatement(scope) ||
+    ts.isForInStatement(scope) ||
+    ts.isForOfStatement(scope)
+  ) {
+    const init = scope.initializer;
+    if (init && ts.isVariableDeclarationList(init)) {
+      for (const d of init.declarations) {
+        const hit = findInBindingName(d.name, name);
+        if (hit) return hit;
+      }
+    }
+  }
+  if (ts.isCatchClause(scope) && scope.variableDeclaration) {
+    const hit = findInBindingName(scope.variableDeclaration.name, name);
+    if (hit) return hit;
+  }
+  if (isFunctionLike(scope)) {
+    for (const p of scope.parameters) {
+      const hit = findInBindingName(p.name, name);
+      if (hit) return hit;
+    }
+    if (scope.body) {
+      const hit = findHoistedVar(scope.body, name);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+/** Resolves `ident` to its lexically enclosing declaration node (if any). */
+function resolveBinding(ident: ts.Identifier): ts.Node | undefined {
+  let cur: ts.Node | undefined = ident.parent;
+  while (cur) {
+    const hit = findBindingInScope(cur, ident.text);
+    if (hit) return hit;
+    cur = cur.parent;
+  }
+  return undefined;
+}
+
+/** Collects named local functions declared directly in `execBody`, keyed by binding node. */
 function localFunctions(
   execBody: ts.Node,
 ): Map<
-  string,
+  ts.Node,
   ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
 > {
   const map = new Map<
-    string,
+    ts.Node,
     ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
   >();
   visit(execBody, (n) => {
     if (n !== execBody && isFunctionLike(n)) {
-      if (ts.isFunctionDeclaration(n) && n.name) map.set(n.name.text, n);
+      if (ts.isFunctionDeclaration(n) && n.name) map.set(n.name, n);
       return false;
     }
     if (
@@ -82,15 +217,16 @@ function localFunctions(
       ts.isIdentifier(n.name) &&
       isFunctionLike(n.initializer)
     ) {
-      map.set(n.name.text, n.initializer);
+      map.set(n.name, n.initializer);
       return false;
     }
+    return undefined;
   });
   return map;
 }
 
-/** Unwraps `.unref()` / `.ref()` chains around a `setTimeout(...)` call. */
-function timerAssignedVar(call: ts.CallExpression): string | undefined {
+/** Unwraps `.unref()` / `.ref()` chains around a `setTimeout(...)` call and returns the target binding node. */
+function timerAssignedBinding(call: ts.CallExpression): ts.Node | undefined {
   let cur: ts.Node = call;
   while (
     cur.parent &&
@@ -105,7 +241,7 @@ function timerAssignedVar(call: ts.CallExpression): string | undefined {
   }
   const p = cur.parent;
   if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name))
-    return p.name.text;
+    return p.name;
   if (
     p &&
     ts.isBinaryExpression(p) &&
@@ -113,19 +249,20 @@ function timerAssignedVar(call: ts.CallExpression): string | undefined {
     p.right === cur &&
     ts.isIdentifier(p.left)
   )
-    return p.left.text;
+    return resolveBinding(p.left);
   return undefined;
 }
 
 /**
- * True if `execBody` contains a `clearTimeout(timerVar)` reachable from a path
- * outside `timerCall` (ignoring unreferenced local functions and local
- * functions only referenced inside `timerCall`).
+ * True if `execBody` contains a `clearTimeout(timer)` referencing the same
+ * lexical binding as `timerBinding`, reachable from a path outside `timerCall`
+ * (ignoring unreferenced local functions and local functions only referenced
+ * inside `timerCall`).
  */
 function hasIndependentClear(
   execBody: ts.Node,
   timerCall: ts.CallExpression,
-  timerVar: string,
+  timerBinding: ts.Node,
 ): boolean {
   const locals = localFunctions(execBody);
   const localNodes = new Set<ts.Node>(locals.values());
@@ -133,7 +270,7 @@ function hasIndependentClear(
   const queue: ts.Node[] = [execBody];
   let cleared = false;
 
-  const isPropertyName = (id: ts.Identifier): boolean => {
+  const isPropertyOrDeclName = (id: ts.Identifier): boolean => {
     const p = id.parent;
     if (!p) return false;
     return (
@@ -153,22 +290,23 @@ function hasIndependentClear(
       if (n !== rootNode && localNodes.has(n)) return false;
       if (
         ts.isCallExpression(n) &&
-        ts.isIdentifier(n.expression) &&
-        n.expression.text === "clearTimeout" &&
+        isTimerCallee(n.expression, "clearTimeout") &&
         n.arguments[0] &&
         ts.isIdentifier(n.arguments[0]) &&
-        n.arguments[0].text === timerVar
+        resolveBinding(n.arguments[0]) === timerBinding
       ) {
         cleared = true;
         return false;
       }
-      if (ts.isIdentifier(n) && !isPropertyName(n)) {
-        const fn = locals.get(n.text);
+      if (ts.isIdentifier(n) && !isPropertyOrDeclName(n)) {
+        const binding = resolveBinding(n);
+        const fn = binding ? locals.get(binding) : undefined;
         if (fn && !visited.has(fn)) {
           visited.add(fn);
           queue.push(fn);
         }
       }
+      return undefined;
     });
   }
   return cleared;
@@ -178,20 +316,18 @@ function hasIndependentClear(
 function isBareTimeoutPromise(node: ts.NewExpression): boolean {
   const exec = node.arguments?.[0];
   if (!isFunctionLike(exec) || !exec.body) return false;
+  const execBody = exec.body;
   let bad = false;
-  visit(exec.body, (n) => {
+  visit(execBody, (n) => {
     if (bad) return false;
-    if (
-      ts.isCallExpression(n) &&
-      ts.isIdentifier(n.expression) &&
-      n.expression.text === "setTimeout"
-    ) {
-      const timerVar = timerAssignedVar(n);
-      if (!timerVar || !hasIndependentClear(exec.body, n, timerVar)) {
+    if (ts.isCallExpression(n) && isTimerCallee(n.expression, "setTimeout")) {
+      const timerBinding = timerAssignedBinding(n);
+      if (!timerBinding || !hasIndependentClear(execBody, n, timerBinding)) {
         bad = true;
         return false;
       }
     }
+    return undefined;
   });
   return bad;
 }
@@ -234,10 +370,8 @@ export function scanText(text: string, file = ""): Hit[] {
       isTimersPromises(n.moduleSpecifier.text)
     ) {
       add(n, "timers/promises");
-      return;
-    }
-    // `import("node:timers/promises")` or `require("node:timers/promises")`
-    if (
+    } else if (
+      // `import("node:timers/promises")` or `require("node:timers/promises")`
       ts.isCallExpression(n) &&
       (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(n.expression) && n.expression.text === "require")) &&
@@ -246,15 +380,15 @@ export function scanText(text: string, file = ""): Hit[] {
       isTimersPromises(n.arguments[0].text)
     ) {
       add(n, "timers/promises");
-      return;
-    }
-    // `function sleep*(...)`
-    if (ts.isFunctionDeclaration(n) && n.name && isSleepName(n.name.text)) {
+    } else if (
+      // `function sleep*(...)`
+      ts.isFunctionDeclaration(n) &&
+      n.name &&
+      isSleepName(n.name.text)
+    ) {
       add(n, "sleep");
-      return;
-    }
-    // `const sleep* = ...`
-    if (
+    } else if (
+      // `const sleep* = ...`
       ts.isVariableDeclaration(n) &&
       ts.isIdentifier(n.name) &&
       isSleepName(n.name.text) &&
@@ -262,37 +396,31 @@ export function scanText(text: string, file = ""): Hit[] {
       isFunctionLike(n.initializer)
     ) {
       add(n, "sleep");
-      return;
-    }
-    // `await sleep*(...)`
-    if (
+    } else if (
+      // `await sleep*(...)`
       ts.isAwaitExpression(n) &&
       ts.isCallExpression(n.expression) &&
       ts.isIdentifier(n.expression.expression) &&
       isSleepName(n.expression.expression.text)
     ) {
       add(n, "sleep");
-      return;
-    }
-    // `.waitForTimeout(...)`
-    if (
+    } else if (
+      // `.waitForTimeout(...)`
       ts.isCallExpression(n) &&
       ts.isPropertyAccessExpression(n.expression) &&
       n.expression.name.text === "waitForTimeout"
     ) {
       add(n, "waitForTimeout");
-      return;
-    }
-    // `new Promise(...)` calling `setTimeout` without an independent clearTimeout
-    if (
+    } else if (
+      // `new Promise(...)` calling `setTimeout` without an independent clearTimeout
       ts.isNewExpression(n) &&
       ts.isIdentifier(n.expression) &&
       n.expression.text === "Promise" &&
       isBareTimeoutPromise(n)
     ) {
       add(n, "setTimeout promise");
-      return;
     }
+    return undefined;
   });
 
   return [...byLine.entries()].sort(([a], [b]) => a - b).map(([, hit]) => hit);
