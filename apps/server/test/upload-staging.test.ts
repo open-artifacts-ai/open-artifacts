@@ -751,7 +751,26 @@ it("keeps each failed terminal DELETE charged until the atomic retry can reclaim
   } finally {
     await env.DB.prepare("drop trigger test_fail_terminal_upload_delete").run();
   }
-  expect(await sweepStaging(env, cutoff, userId)).toBe(3);
+  let lost = false;
+  const uncertain = {
+    ...env,
+    DB: override(
+      env.DB,
+      "batch",
+      async <T>(statements: D1PreparedStatement[]) => {
+        const result = await env.DB.batch<T>(statements);
+        if (!lost) {
+          lost = true;
+          throw new Error("terminal transaction reply lost");
+        }
+        return result;
+      },
+    ),
+  };
+  expect(await sweepStaging(uncertain, cutoff, userId)).toBe(2);
+  // All three transactions committed, including the one whose response
+  // was lost. Only the fourth, unvisited lease remains.
+  for (const { id } of held.slice(0, 3)) expect(await row(id)).toBeNull();
   expect(await sweepStaging(env, cutoff, userId)).toBe(1);
   for (const { id } of held) expect(await row(id)).toBeNull();
   const reused = await create(cookie, { size: 3 });
