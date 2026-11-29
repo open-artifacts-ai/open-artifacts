@@ -17,11 +17,13 @@ import {
 } from "@oa/ui/shadcn";
 import {
   ChevronDown,
+  Copy,
   Hand,
   LayoutGrid,
   Maximize,
   Minus,
   MousePointer2,
+  Play,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -134,8 +136,15 @@ export function DesignCanvasToolbar({
       {addElement && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" disabled={addElementDisabled}>
-              Add element <ChevronDown />
+            <Button
+              variant="outline"
+              disabled={addElementDisabled}
+              title="Add element"
+              className="max-sm:w-9 max-sm:p-0"
+            >
+              <Plus aria-hidden="true" className="sm:hidden" />
+              <span className="sr-only sm:not-sr-only">Add element</span>
+              <ChevronDown className="hidden sm:block" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
@@ -157,19 +166,28 @@ export function DesignCanvasToolbar({
         <Button
           variant="outline"
           disabled={duplicateDisabled}
+          title="Duplicate Artboard"
+          className="max-sm:w-9 max-sm:p-0"
           onClick={() => {
             setHand(false);
             void duplicateArtboard();
           }}
         >
-          Duplicate Artboard
+          <Copy aria-hidden="true" className="sm:hidden" />
+          <span className="sr-only sm:not-sr-only">Duplicate Artboard</span>
         </Button>
       )}
       {artboards.length > 0 && (
         <Dialog>
           <DialogTrigger asChild>
-            <Button variant="outline" disabled={!artboardPreview}>
-              Preview Artboard
+            <Button
+              variant="outline"
+              disabled={!artboardPreview}
+              title="Preview Artboard"
+              className="max-sm:w-9 max-sm:p-0"
+            >
+              <Play aria-hidden="true" className="sm:hidden" />
+              <span className="sr-only sm:not-sr-only">Preview Artboard</span>
             </Button>
           </DialogTrigger>
           {artboardPreview && (
