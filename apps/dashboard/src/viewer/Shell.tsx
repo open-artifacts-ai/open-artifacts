@@ -3,6 +3,7 @@ import {
   type Capabilities,
   isExpiredMessage,
   type Me,
+  projectDesignComponents,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -332,8 +333,10 @@ function Viewer({
     search.panel === "open" && !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
-    const page = native?.layout.value.find(({ boards }) =>
-      boards.some(({ elements }) => elements.some(({ id }) => id === element)),
+    if (!native) return;
+    const boardId = projectDesignComponents(native).layer(element)?.boardId;
+    const page = native.layout.value.find(({ boards }) =>
+      boards.some(({ id }) => id === boardId),
     );
     if (page) setSelection({ page: page.id, element, focus: true });
   };
@@ -1159,6 +1162,7 @@ function Viewer({
           {!isDoc && native && snapshot.data ? (
             <div className="oa-vmain relative">
               <DesignCanvas
+                artifactId={artifact.id}
                 commit={designCommit}
                 propertyState={designState[0]}
                 setPropertyState={designState[1]}

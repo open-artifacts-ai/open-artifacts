@@ -317,6 +317,7 @@ test("ordered layer selection saves one guarded appearance batch and supports ac
 test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", async ({
   page,
   member,
+  browserName,
 }) => {
   test.setTimeout(180_000);
   page.setDefaultTimeout(12_000);
@@ -380,7 +381,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         exact: true,
       })
       .click();
-    const command = DesignApplyChangesSchema.parse((await request).postDataJSON());
+    const command = DesignApplyChangesSchema.parse(
+      (await request).postDataJSON(),
+    );
     const newField = command.changes.find(({ field }) =>
       field.startsWith("element."),
     );
@@ -802,7 +805,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       name: "Choose another image",
     });
     const openPicker = async () => {
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
       await expect(chooseAnother).toBeFocused();
       const opened = page.waitForEvent("filechooser");
       await page.keyboard.press("Enter");
@@ -818,7 +821,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(chooseAnother).toBeFocused();
     await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     await expect(field("Image description")).toHaveValue("Keep this draft");
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(
+      browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab",
+    );
     await expect(retrySave).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(retrySave).toBeFocused();
@@ -1490,15 +1495,22 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     const widthAtZoom = (await desktop.boundingBox())?.width;
     if (!input || !widthAtZoom) throw new Error("Missing resize bounds");
     const scale = widthAtZoom / 768;
-    const resizeX = input.x + input.width / 2;
-    const resizeY = input.y + input.height / 2;
+    const resizeX = Math.round(input.x + input.width / 2);
+    const resizeY = Math.round(input.y + input.height / 2);
+    const dx = Math.round(-280 * scale);
+    const dy = Math.round(48 * scale);
+    const resizedWidth = Math.round(768 + dx / scale);
+    const resizedHeight = Math.round(432 + dy / scale);
     await page.mouse.move(resizeX, resizeY);
     await page.mouse.down();
-    await page.mouse.move(resizeX - 280 * scale, resizeY + 48 * scale, {
+    await page.mouse.move(resizeX + dx, resizeY + dy, {
       steps: 6,
     });
     await page.mouse.up();
-    await expect(desktop).toHaveAttribute("data-artboard-size", "488,480");
+    await expect(desktop).toHaveAttribute(
+      "data-artboard-size",
+      `${resizedWidth},${resizedHeight}`,
+    );
     await ready();
     await expect(desktop.getByRole("heading")).toHaveCSS("font-size", "36px");
 
@@ -1742,7 +1754,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       exact: true,
     });
     await expect(properties.getByLabel("Width", { exact: true })).toHaveValue(
-      "488",
+      String(resizedWidth),
     );
     await properties
       .getByLabel("Name", { exact: true })
@@ -1807,7 +1819,10 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       name: "Release desktop",
       exact: true,
     });
-    await expect(renamed).toHaveAttribute("data-artboard-size", "512,480");
+    await expect(renamed).toHaveAttribute(
+      "data-artboard-size",
+      `512,${resizedHeight}`,
+    );
     await expect(mobile).toHaveAttribute("data-artboard-position", "920,192");
     if (shot) await page.screenshot({ path: `${shot}/properties.png` });
 
@@ -3065,7 +3080,9 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       afterDelete.native?.layout.value
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
-        .some(({ targetBoardId }) => targetBoardId === details),
+        .some(
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
+        ),
     ).toBe(false);
     await page
       .getByRole("button", { name: `Undo v${afterDelete.version}` })
@@ -3085,7 +3102,9 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       afterUndo.native?.layout.value
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
-        .some(({ targetBoardId }) => targetBoardId === details),
+        .some(
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
+        ),
     ).toBe(true);
     const reviewNote = "手機版請把 AdGuard 改成 AdGuard DNS。";
     await board("手機目錄")
@@ -3195,6 +3214,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
 
 test("keyboard users create, resize, and preview a Design at desktop width", async ({
   browser,
+  browserName,
   page,
   member: _member,
 }) => {
@@ -3210,7 +3230,7 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
         await expect(target).toBeFocused();
         return;
       }
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
     }
     await expect(target).toBeFocused();
   };
@@ -3578,7 +3598,7 @@ test("duplicating a container preserves descendants and appearance after reopeni
     const child = layers.find((layer) => layer.parentId === copy?.id);
     assert(child);
     expect(child.id).not.toBe(button);
-    expect(child?.targetBoardId).toBe(board);
+    expect(child).toMatchObject({ kind: "button", targetBoardId: board });
     expect(snapshot.native.elements[child.id].value).toBe("Open service");
     expect(snapshot.native.appearance?.[copy.id].value).toMatchObject({
       fill: "#123456",

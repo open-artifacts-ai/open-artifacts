@@ -343,12 +343,12 @@ test("stages cross-parent grouping at tablet width and leaves review read-only",
       name: "Pages and layers",
       exact: true,
     });
-    await toolbar.click();
     const drawer = page.getByRole("dialog", { name: "Pages and layers" });
     const row = (id: string) =>
-      drawer.locator(`[data-design-layer-row="${id}"]`);
+      page.locator(`[data-design-layer-row="${id}"]:visible`);
+    if (!(await row(x).isVisible())) await toolbar.click();
     await row(x).click();
-    if (!(await drawer.isVisible())) await toolbar.click();
+    if (!(await row(y).isVisible())) await toolbar.click();
     await row(y).click({ modifiers: ["Shift"] });
     if (await drawer.isVisible()) await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Group", exact: true }).click();
@@ -384,6 +384,210 @@ test("stages cross-parent grouping at tablet width and leaves review read-only",
       page.getByRole("button", { name: "Ungroup", exact: true }),
     ).toHaveCount(0);
     expect((await inspect()).version).toBe(grouped.version);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test("preserves realized IDs through mixed grouping and measured Edit Main", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  test.setTimeout(120_000);
+  page.setDefaultTimeout(12_000);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const mcp = new Client({ name: "Measured linked editing", version: "1" });
+  await mcp.connect(
+    new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+      requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+    }),
+  );
+  try {
+    const [
+      pageId,
+      board,
+      root,
+      title,
+      text,
+      badge,
+      definition,
+      mainRoot,
+      mainTitle,
+      mainText,
+    ] = Array.from({ length: 10 }, () => randomUUID());
+    const created = DesignCommitSchema.parse(
+      (
+        await mcp.callTool({
+          name: "design_create",
+          arguments: {
+            requestId: randomUUID(),
+            title: "Linked editing scope",
+            pages: [
+              {
+                id: pageId,
+                name: "Linked",
+                boards: [
+                  {
+                    id: board,
+                    name: "Linked card",
+                    device: "mobile",
+                    background: "#ffffff",
+                    elements: [
+                      {
+                        id: root,
+                        kind: "container",
+                        label: "Service card",
+                        appearance: { width: 220, height: 168, padding: 14 },
+                      },
+                      {
+                        id: title,
+                        kind: "heading",
+                        parentId: root,
+                        label: "Services",
+                      },
+                      {
+                        id: text,
+                        kind: "text",
+                        parentId: root,
+                        label: "Service details",
+                      },
+                      {
+                        id: badge,
+                        kind: "rectangle",
+                        label: "Badge",
+                        placement: { mode: "free", x: 260, y: 160 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        })
+      ).structuredContent,
+    );
+    const inspect = async () => {
+      const parsed = DesignSnapshotSchema.parse(
+        (
+          await mcp.callTool({
+            name: "design_inspect",
+            arguments: { id: created.id },
+          })
+        ).structuredContent,
+      );
+      if (!parsed.native) throw new Error("Missing native state");
+      return { ...parsed, native: parsed.native };
+    };
+    const baseline = await inspect();
+    const promotion = await mcp.callTool({
+      name: "design_apply",
+      arguments: {
+        id: created.id,
+        requestId: randomUUID(),
+        baseVersion: baseline.version,
+        componentOp: {
+          kind: "createFromSelection",
+          boardId: board,
+          rootLayerId: root,
+          definitionId: definition,
+          name: "Service card Main",
+          layoutRevision: baseline.native.layout.revision,
+          componentsRevision: baseline.native.components?.revision ?? null,
+          nodeIdsByLayerId: {
+            [root]: mainRoot,
+            [title]: mainTitle,
+            [text]: mainText,
+          },
+        },
+      },
+    });
+    expect(promotion.isError, JSON.stringify(promotion.content)).not.toBe(true);
+    await page.goto(viewerPath(created.id));
+    const row = (id: string) =>
+      page.locator(`[data-design-layer-row="${id}"]:visible`);
+    await row(title).click();
+    const instance = page.getByRole("form", { name: "Instance properties" });
+    await instance.getByLabel(/^Label/).fill("Local services");
+    await page
+      .getByRole("button", { name: "Edit text on Canvas", exact: true })
+      .click();
+    const inline = page.getByRole("form", { name: "Edit Services" });
+    await expect(inline.getByRole("textbox")).toHaveValue("Local services");
+    await inline.getByRole("textbox").fill("Local services revised");
+    await expect(instance.getByLabel(/^Label/)).toHaveValue(
+      "Local services revised",
+    );
+    await inline.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native.components?.value?.instances[root].overrides[
+            mainTitle
+          ]?.label,
+      )
+      .toBe("Local services revised");
+    await row(root).click();
+    await row(badge).click({ modifiers: ["Shift"] });
+    await page.getByRole("button", { name: "Group", exact: true }).click();
+    const group = page.getByRole("dialog", { name: "Group layers" });
+    await group.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(group).toHaveCount(0);
+    const grouped = await inspect();
+    expect(grouped.native.components?.value?.instances[root].layerIds).toEqual({
+      [mainRoot]: root,
+      [mainTitle]: title,
+      [mainText]: text,
+    });
+    expect(
+      grouped.native.layout.value[0].boards[0].elements.find(
+        ({ id }) => id === root,
+      )?.kind,
+    ).toBe("instance");
+    await row(root).click();
+    await instance
+      .getByRole("button", { name: "Edit Main", exact: true })
+      .click();
+    const main = page.getByRole("region", { name: "Edit Main", exact: true });
+    await main
+      .locator(`[data-design-layer-row="${mainTitle}"]:visible`)
+      .click();
+    await main
+      .locator(`[data-design-layer-row="${mainText}"]:visible`)
+      .click({ modifiers: ["Shift"] });
+    await main.getByRole("button", { name: "Group", exact: true }).click();
+    const mainGroup = page.getByRole("dialog", { name: "Group layers" });
+    await expect(
+      mainGroup.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
+    const screenshots = process.env.OA_DESIGN_SCREENSHOTS;
+    if (screenshots)
+      await page.screenshot({
+        path: join(screenshots, `remaining-main-group-${browserName}.png`),
+        animations: "disabled",
+      });
+    await mainGroup.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(main).toHaveCount(0);
+    const final = (await inspect()).native.components?.value;
+    const wrapper = final?.definitions[definition].nodes.find(
+      ({ label }) => label === "Group",
+    );
+    expect(wrapper).toBeDefined();
+    if (!wrapper || !final) throw new Error("Missing measured Main wrapper");
+    expect(
+      final.definitions[definition].nodes
+        .filter(({ parentId }) => parentId === wrapper.id)
+        .map(({ id }) => id),
+    ).toEqual([mainTitle, mainText]);
+    expect(final.instances[root].layerIds).toMatchObject({
+      [mainRoot]: root,
+      [mainTitle]: title,
+      [mainText]: text,
+    });
+    expect(final.instances[root].layerIds[wrapper.id]).toBeTruthy();
+    expect(final.instances[root].overrides[mainTitle]?.label).toBe(
+      "Local services revised",
+    );
   } finally {
     await mcp.close();
   }

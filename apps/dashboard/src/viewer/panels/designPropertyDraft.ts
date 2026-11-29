@@ -160,6 +160,7 @@ export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
   uploads?: Record<string, string>;
+  imageFiles?: Readonly<Record<string, File>>;
   imageSelections?: Partial<Record<EditableField, ImageSelection>>;
   imageError?: { field: EditableField; message: string; retryable?: boolean };
   request?: { key: string; intent: DesignIntent };
@@ -204,7 +205,7 @@ export const fieldOf = (snapshot: Snapshot, field: EditableField) => {
       .find(
         ({ id, kind }) => id === prototypeLayerId(field) && kind === "button",
       );
-    return button && layout
+    return button?.kind === "button" && layout
       ? { value: button.targetBoardId ?? "", revision: layout.revision }
       : undefined;
   }
@@ -368,7 +369,11 @@ export function updateBatchAppearance(
   );
 }
 
-export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
+export function buildPropertyCommand(
+  base: Snapshot,
+  state: DesignEditorState,
+  definitionDraft = false,
+) {
   const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
   const artboardChanges: [ArtboardField, string][] = [];
   const positionIds = new Set<string>();
@@ -533,7 +538,9 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
     changes.push({
       field: "layout",
       revision: layout.revision,
-      value: DesignLayoutSchema.parse(next),
+      // The local definition editor validates prototype targets against the
+      // document’s real boards, outside its single draft Artboard.
+      value: definitionDraft ? next : DesignLayoutSchema.parse(next),
     });
   }
   const uploads: Record<string, string> = {};

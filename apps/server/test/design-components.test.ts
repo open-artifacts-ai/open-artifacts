@@ -973,3 +973,122 @@ it("accepts exactly 96 active layers and reports active and history limits", asy
   expect(exhausted.status).toBe(400);
   expect((await f.inspect()).version).toBe(before.version);
 });
+
+it("resets content independently and checks duplicate, removal and detach dependencies", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const linked = await f.inspect();
+  const apply = async (base: typeof linked, op: DesignComponentOp) => {
+    const saved = await f.saved(await f.post(f.path, f.payload(base, op)));
+    return f.inspect(saved.version);
+  };
+  const sized = await apply(linked, {
+    kind: "setInstanceGeometry",
+    ...f.revisions(linked),
+    instanceId: f.root,
+    rootSize: { width: { mode: "fixed", px: 290 } },
+  });
+  const changed = await apply(sized, {
+    kind: "setOverride",
+    componentsRevision: sized.native.components?.revision ?? null,
+    instanceId: f.root,
+    nodeId: f.main,
+    values: { label: "Billing card", appearance: { radius: 0 } },
+  });
+  const adjusted = projectDesignComponents(changed.native).layer(f.root);
+  expect(adjusted).toMatchObject({
+    label: "Billing card",
+    appearance: { width: 290, radius: 0 },
+  });
+  const reset = await apply(changed, {
+    kind: "resetOverrides",
+    componentsRevision: changed.native.components?.revision ?? null,
+    instanceId: f.root,
+    scope: { kind: "member", nodeId: f.main, keys: ["radius"] },
+  });
+  expect(projectDesignComponents(reset.native).layer(f.root)).toMatchObject({
+    label: "Billing card",
+    appearance: { width: 290, radius: 12 },
+  });
+  const [copy, child, button] = Array.from({ length: 3 }, uuid);
+  const duplicate = await apply(reset, {
+    kind: "duplicateInstance",
+    ...f.revisions(reset),
+    instanceId: f.root,
+    boardId: f.desktop,
+    parentId: f.group,
+    layerIds: {
+      [f.main]: copy,
+      [f.text]: child,
+      [f.action]: button,
+    },
+  });
+  const expanded = projectDesignComponents(duplicate.native);
+  expect(expanded.layer(copy)).toMatchObject({
+    layer: { parentId: f.group },
+    label: "Billing card",
+    appearance: { width: 290 },
+  });
+  expect(expanded.layer(child)?.lineage?.instanceId).toBe(copy);
+  const inUse = await f.post(
+    f.path,
+    f.payload(duplicate, {
+      kind: "deleteDefinition",
+      definitionId: f.definitionId,
+      componentsRevision: duplicate.native.components?.revision ?? null,
+    }),
+  );
+  expect(inUse.status).toBe(400);
+  expect(await errOf(inUse)).toMatchObject({ details: { instanceCount: 2 } });
+
+  const detached = await apply(duplicate, {
+    kind: "detachInstances",
+    ...f.revisions(duplicate),
+    instanceIds: [copy],
+  });
+  const priorStyles = detached.native.styles;
+  if (!priorStyles?.value) throw new Error("Missing card style");
+  await f.saved(
+    await f.post(f.path, {
+      requestId: uuid(),
+      baseVersion: detached.version,
+      changes: [
+        {
+          field: "styles",
+          revision: priorStyles.revision,
+          value: {
+            ...priorStyles.value,
+            card: { ...priorStyles.value.card, radius: 18 },
+          },
+        },
+      ],
+    }),
+  );
+  const blockedUndo = await f.post(`${f.path}/undo`, {
+    requestId: uuid(),
+    version: detached.version,
+  });
+  expect(await errOf(blockedUndo)).toMatchObject({
+    code: "version_conflict",
+    details: { fields: [expect.objectContaining({ field: "styles" })] },
+  });
+  const head = await f.inspect();
+  const projected = projectDesignComponents(head.native);
+  expect(projected.layer(copy)?.appearance?.radius).toBe(12);
+  expect(projected.layer(f.root)?.appearance?.radius).toBe(18);
+  const removed = await apply(head, {
+    kind: "removeInstances",
+    ...f.revisions(head),
+    instanceIds: [f.root],
+    enclosure: { layerIds: [f.group] },
+  });
+  expect(projectDesignComponents(removed.native).board(f.desktop)).toEqual([]);
+  expect(removed.native.elements[child]?.value).toBeNull();
+  const deleted = await apply(removed, {
+    kind: "deleteDefinition",
+    definitionId: f.definitionId,
+    componentsRevision: removed.native.components?.revision ?? null,
+  });
+  expect(deleted.native.components?.value?.definitions).toEqual({});
+  expect(deleted.native.elements[f.main]?.value).toBeNull();
+});

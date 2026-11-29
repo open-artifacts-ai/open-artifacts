@@ -24,6 +24,16 @@ In Select mode, drag a selected Free layer or its **Move** handle. Use **Resize*
 
 Select a button and choose a **Prototype link** in Properties to jump to an Artboard when the button is activated in Preview. Choose **No link** to clear it. The selector lists Artboards by page. Save properties before opening Preview.
 
+## Linked components
+
+Select an ordinary container and choose **Create component** in Layers → Components. Name its Main and confirm. The selected container becomes its first linked instance. Existing layer IDs and comment targets stay in place. Select another Artboard and choose **Insert instance** under the Main to reuse it. Duplicate a selected instance from Layers to copy its local geometry and content overrides.
+
+Instance Properties show the inherited value and indicate which labels and appearance fields have local overrides. Edit one section at a time and use **Save** or **Cancel**. Reset an overridden field, a layer, or the whole instance from Content overrides. Change the root’s Width or Height sizing independently and select **Inherit** to use the Main’s size again. Switching a root to Free measures its position and freezes Fill axes at their current pixel dimensions. A Free root cannot inherit Fill. To return to inherited Fill, change Position to Flow before saving the reset. You can also move or resize a selected Free root with the Canvas handles.
+
+Choose **Edit Main** to work on the source tree. Use the ordinary layer tools and Properties to edit layout, text, images and button links. Save layer properties into the draft, then select **Save Main** to publish the complete definition in one version. Changes reach its instances while their local geometry and content overrides stay in place. **Cancel** discards the draft. The workspace returns to the board and selection you were editing.
+
+**Detach instance** transfers its effective content and geometry to ordinary layers while keeping their IDs. Remove an instance through Layers to delete its projected children. A Main with linked instances can be deleted after you detach or remove them. Duplicate individual instances when a group or Artboard contains linked instances. Pinned review shows the saved appearance and realized layer anchors.
+
 ## Artboard interaction requirements
 
 A person should be able to create, find, edit, and review an Artboard without knowing the canvas shortcuts. Keep the canvas, Layers, and Properties in sync so the current target is clear before any edit.
