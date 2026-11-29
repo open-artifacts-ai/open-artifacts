@@ -156,41 +156,53 @@ describe("a PAT publish: REST", () => {
     );
   });
 
-  it('another member and a guest see "<owner>\'s agent"; no response carries the label', async () => {
-    for (const u of [other, guest]) {
-      const r = (await restReads(pubId, u.cookie)) as {
-        artifact: { lastAgent: { name: string } };
-        versions: { agent: { name: string } }[];
-        list: { items: { id: string; lastAgent: { name: string } }[] };
-        search: { items: { id: string; lastAgent: { name: string } }[] };
-      };
-      const want = {
-        name: "Olive Owner's agent",
-        version: null,
-        masked: true,
-      };
-      expect(r.artifact.lastAgent).toEqual(want);
-      // #2118: a member's version agent reads unlinked; a guest's carries no
-      // face field at all (#2004).
-      expect(r.versions[0]?.agent).toEqual(
-        u === guest ? want : { ...want, linked: false },
-      );
-      if (u === guest)
-        expect(r.versions[0]?.agent).not.toHaveProperty("linked");
-      expect(r.list.items.find((i) => i.id === pubId)?.lastAgent).toEqual(want);
-      expect(r.search.items.find((i) => i.id === pubId)?.lastAgent).toEqual(
-        want,
-      );
-      expect(JSON.stringify(r)).not.toContain(LEAK);
-    }
+  it('another member sees "<owner>\'s agent" and a guest sees no agent (#2610); no response carries the label', async () => {
+    const want = {
+      name: "Olive Owner's agent",
+      version: null,
+      masked: true,
+    };
+    const memberRead = (await restReads(pubId, other.cookie)) as {
+      artifact: { lastAgent: { name: string } | null };
+      versions: { agent: { name: string } | null }[];
+      list: { items: { id: string; lastAgent: { name: string } | null }[] };
+      search: { items: { id: string; lastAgent: { name: string } | null }[] };
+    };
+    expect(memberRead.artifact.lastAgent).toEqual(want);
+    expect(memberRead.versions[0]?.agent).toEqual({ ...want, linked: false });
+    expect(
+      memberRead.list.items.find((i) => i.id === pubId)?.lastAgent,
+    ).toEqual(want);
+    expect(
+      memberRead.search.items.find((i) => i.id === pubId)?.lastAgent,
+    ).toEqual(want);
+    expect(JSON.stringify(memberRead)).not.toContain(LEAK);
+
+    const guestRead = (await restReads(pubId, guest.cookie)) as {
+      artifact: { lastAgent: unknown };
+      versions: { agent: unknown }[];
+      list: { items: { id: string; lastAgent: unknown }[] };
+      search: { items: { id: string; lastAgent: unknown }[] };
+    };
+    expect(guestRead.artifact.lastAgent).toBeNull();
+    expect(guestRead.versions[0]?.agent).toBeNull();
+    expect(
+      guestRead.list.items.find((i) => i.id === pubId)?.lastAgent,
+    ).toBeNull();
+    expect(
+      guestRead.search.items.find((i) => i.id === pubId)?.lastAgent,
+    ).toBeNull();
+    expect(JSON.stringify(guestRead)).not.toContain(LEAK);
   });
 
-  it("anonymous readers of the public link never get the label", async () => {
-    const r = await restReads(pubId, null);
+  it("anonymous readers of the public link never get the label or any agent (#2610)", async () => {
+    const r = (await restReads(pubId, null)) as {
+      artifact: { lastAgent: unknown };
+      versions: { agent: unknown }[];
+    };
     expect(JSON.stringify(r)).not.toContain(LEAK);
-    expect((r.versions as { agent: { name: string } }[])[0]?.agent.name).toBe(
-      "Olive Owner's agent",
-    );
+    expect(r.artifact.lastAgent).toBeNull();
+    expect(r.versions[0]?.agent).toBeNull();
   });
 
   it("the agent filter matches the label only for the owner", async () => {
@@ -384,19 +396,21 @@ describe("a grant publish", () => {
       "create",
     );
     const want = { name: "Claude Code", version: "2.1" };
-    for (const auth of [owner.cookie, other.cookie, null]) {
+    for (const auth of [owner.cookie, other.cookie]) {
       const r = (await restReads(id, auth)) as {
         artifact: { lastAgent: unknown };
         versions: { agent: unknown }[];
       };
       expect(r.artifact.lastAgent).toEqual(want);
-      // Signed out: no face field; a member: linked false (#2118).
-      expect(r.versions[0]?.agent).toEqual(
-        auth === null ? want : { ...want, linked: false },
-      );
-      if (auth === null)
-        expect(r.versions[0]?.agent).not.toHaveProperty("linked");
+      expect(r.versions[0]?.agent).toEqual({ ...want, linked: false });
     }
+    // #2610: signed-out visitors get no agent anywhere.
+    const anon = (await restReads(id, null)) as {
+      artifact: { lastAgent: unknown };
+      versions: { agent: unknown }[];
+    };
+    expect(anon.artifact.lastAgent).toBeNull();
+    expect(anon.versions[0]?.agent).toBeNull();
   });
 });
 

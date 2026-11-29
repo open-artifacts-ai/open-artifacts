@@ -404,6 +404,18 @@ describe("a role is one thread participant (#3335)", () => {
     expect(pub.isError, JSON.stringify(pub.content)).toBeFalsy();
     const pageId = (pub.structuredContent as { id: string }).id;
 
+    // #2610 + #3335: GET R.artifact reports the publishing role as pageAgent.
+    const artRes = await api(app, R.artifact(pageId), s.m.cookie);
+    expect(artRes.status).toBe(200);
+    const art = (await artRes.json()) as {
+      pageAgent?: { key: string; name: string; for: string; me: boolean };
+    };
+    expect(art.pageAgent).toMatchObject({
+      key: expect.stringMatching(/^role:/),
+      name: s.role,
+      me: true,
+    });
+
     const started = await api(app, R.comments(pageId), s.m.cookie, {
       method: "POST",
       body: { anchor: { kind: "note" }, body: "Nice draft" },
@@ -411,8 +423,44 @@ describe("a role is one thread participant (#3335)", () => {
     expect(started.status).toBe(201);
     const thread = (await started.json()) as CommentThread;
     expect(thread.agents).toHaveLength(1);
-    expect(thread.agents?.[0]?.key).toMatch(/^role:/);
+    expect(thread.agents?.[0]?.key).toBe(art.pageAgent?.key);
     expect(thread.agents?.[0]?.name).toBe(s.role);
+
+    // Text-anchored thread notifies the role by default unless notifyPageAgent: false.
+    const textDefault = await api(app, R.comments(pageId), s.m.cookie, {
+      method: "POST",
+      body: {
+        anchor: {
+          kind: "text",
+          exact: "Published by role",
+          prefix: "",
+          suffix: "",
+        },
+        body: "Inline check",
+      },
+    });
+    expect(textDefault.status).toBe(201);
+    const textThread = (await textDefault.json()) as CommentThread;
+    expect(textThread.agents).toHaveLength(1);
+    expect(textThread.agents?.[0]?.key).toBe(art.pageAgent?.key);
+
+    const textOptOut = await api(app, R.comments(pageId), s.m.cookie, {
+      method: "POST",
+      body: {
+        anchor: {
+          kind: "text",
+          exact: "Published by role",
+          prefix: "",
+          suffix: "",
+        },
+        body: "Quiet inline note",
+        notifyPageAgent: false,
+      },
+    });
+    expect(textOptOut.status).toBe(201);
+    expect(
+      ((await textOptOut.json()) as CommentThread).agents ?? [],
+    ).toHaveLength(0);
 
     const reply = await tool(s.mcpL, "add_comment", {
       id: pageId,

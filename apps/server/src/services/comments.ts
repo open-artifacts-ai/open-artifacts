@@ -23,6 +23,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type MentionDelivery,
+  type PageAgent,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -71,6 +72,7 @@ import {
   shownName,
 } from "./agent-display.js";
 import {
+  agentRequestsOn,
   decide,
   heldAfterEdit,
   onlyAnswers,
@@ -100,6 +102,7 @@ import {
   agentFacesOf,
   agentIdentityOf,
   busHub,
+  busView,
   type RoleFaceRow,
   roleFacesOf,
   roleHolderFor,
@@ -2186,43 +2189,109 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  if (typeof id.identityId === "string") {
-    const face = (await agentFacesOf(env, row.userId, [id.identityId])).get(
-      id.identityId,
-    );
-    const role = face?.intervals?.find(
-      (r) =>
-        r.since <= row.createdAt &&
-        (r.until === null || row.createdAt < r.until),
-    );
-    if (role) {
-      if (
-        who.kind === "user" &&
-        who.id === row.userId &&
-        who.agent?.identity &&
-        (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
-          .get(who.agent.identity.identityId)
-          ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
-      )
-        return null;
-      const roleAddr = { namespace: role.namespace, name: role.role };
-      if (BusAddressSchema.safeParse(roleAddr).success)
-        return {
-          key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
-          name: role.role,
-          online: false,
-          userId: row.userId,
-          address: roleAddr,
-        };
-    }
+  const [view, faces] = await Promise.all([
+    busView(env, row.userId, { roles: true }),
+    typeof id.identityId === "string"
+      ? agentFacesOf(env, row.userId, [id.identityId])
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+  ]);
+  if (!view.read) return null;
+  const face =
+    typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
+  const role = face?.intervals?.find(
+    (r) =>
+      r.since <= row.createdAt && (r.until === null || row.createdAt < r.until),
+  );
+  if (role && (!view.roles || view.roles.some((r) => r.id === role.roleId))) {
+    if (
+      who.kind === "user" &&
+      who.id === row.userId &&
+      who.agent?.identity &&
+      (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
+        .get(who.agent.identity.identityId)
+        ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
+    )
+      return null;
+    const roleAddr = { namespace: role.namespace, name: role.role };
+    if (BusAddressSchema.safeParse(roleAddr).success)
+      return {
+        key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
+        name: role.role,
+        online: false,
+        userId: row.userId,
+        address: roleAddr,
+      };
   }
-  return {
-    key: await agentKey(a.id, row.userId, address.data),
-    name: address.data.name,
-    online: false,
-    userId: row.userId,
-    address: address.data,
-  };
+  // #2610 / #3372: only offer or notify a publishing agent that still exists
+  // on its owner's bus (open on a connected or temporarily offline unrevoked
+  // machine). A closed, revoked, or absent session would drop immediately as
+  // "gone", and a different session that later took the same name must never
+  // inherit the publisher's threads.
+  if (typeof id.identityId === "string" && !face?.name) return null;
+  const targetName = (face?.name ?? address.data.name).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, row.userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+    }
+    return {
+      key: await agentKey(a.id, row.userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId: row.userId,
+      address: liveAddr,
+    };
+  }
+  return null;
+}
+
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member: its roster key and name, the person it
+ * acts for by public name, and whether it is the viewer's own. Null for a page
+ * a person published, an agent that is gone (see pagePublisher), or a viewer
+ * who may not wake it (outside member or owner's outside requests turned off).
+ * Never throws.
+ */
+export async function pageAgentFor(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  viewerId: string,
+): Promise<PageAgent | null> {
+  try {
+    const p = await pagePublisher(env, a, {
+      kind: "user",
+      id: viewerId,
+      typed: true,
+    });
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The key of a roster agent (comment-agents.ts agentKey). */
@@ -2746,7 +2815,11 @@ async function addThreadInner(
   a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
   who: CommentWho,
   viewer: CommentViewer,
-  raw: { anchor: unknown; body: unknown } & CommentExtras,
+  raw: {
+    anchor: unknown;
+    body: unknown;
+    notifyPageAgent?: boolean;
+  } & CommentExtras,
   opts: ExtrasOpts = {},
 ): Promise<Thread> {
   const pics = raw.pictures ?? [];
@@ -2773,7 +2846,8 @@ async function addThreadInner(
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
-    anchor.kind === "note" &&
+    // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
+    raw.notifyPageAgent !== false &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
