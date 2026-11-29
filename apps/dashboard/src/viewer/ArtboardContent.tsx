@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Artboard } from "./designGeometry";
+import { type Artboard, focusLayerRow } from "./designGeometry";
 
 export function ArtboardContent({
   outline,
@@ -29,6 +29,8 @@ export function ArtboardContent({
   onSelect,
   onOpenArtboard,
   onReplaceImage,
+  onLayerPointerDown,
+  onLayerKeyDown,
 }: {
   outline?: number;
   artboard: Artboard;
@@ -41,10 +43,19 @@ export function ArtboardContent({
   selectedElement?: string;
   onClippedSelection?: (element: string | undefined) => void;
   selectedIds?: readonly string[];
-  onSelect: (id: string, extend: boolean) => void;
+  onSelect: (id: string, extend: boolean, keyboard: boolean) => void;
   onOpenArtboard: (id: string) => void;
   onReplaceImage?: (id: string) => void;
+  onLayerPointerDown?: (
+    event: React.PointerEvent<HTMLButtonElement>,
+    id: string,
+  ) => void;
+  onLayerKeyDown?: (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    id: string,
+  ) => void;
 }) {
+  const hybrid = artboard.elements.some(({ placement }) => placement);
   const surface = artboard.background !== undefined;
   const [failedImages, setFailedImages] = useState<Record<string, string>>({});
   const frame = useRef<HTMLDivElement>(null);
@@ -52,12 +63,25 @@ export function ArtboardContent({
   useLayoutEffect(() => {
     const root = frame.current;
     if (!root) return;
-    const controls = root.querySelectorAll("button");
+    const controls = root.querySelectorAll<HTMLButtonElement>(
+      "[data-design-select]",
+    );
     const update = () => {
-      const bounds = root.getBoundingClientRect();
+      const rect = root.getBoundingClientRect();
+      if (!root.offsetWidth) return;
+      const scale = rect.width / root.offsetWidth;
+      const left = rect.left + root.clientLeft * scale;
+      const top = rect.top + root.clientTop * scale;
+      const bounds = {
+        left,
+        top,
+        right: left + root.clientWidth * scale,
+        bottom: top + root.clientHeight * scale,
+      };
       let clippedSelection: string | undefined;
       for (const control of controls) {
-        const rect = control.getBoundingClientRect();
+        const shell = control.closest("[data-design-element]") ?? control;
+        const rect = shell.getBoundingClientRect();
         const clipped =
           rect.bottom <= bounds.top ||
           rect.top >= bounds.bottom ||
@@ -65,14 +89,22 @@ export function ArtboardContent({
           rect.left >= bounds.right;
         if (clipped) {
           control.tabIndex = -1;
-          if (control === document.activeElement)
-            root.parentElement
-              ?.querySelector<HTMLElement>("[data-artboard-select]")
-              ?.focus({ preventScroll: true });
+          if (control === document.activeElement) {
+            const moved =
+              shell.hasAttribute("data-design-free") &&
+              focusLayerRow(
+                root.closest("[data-design-workspace]") ?? document,
+                control.dataset.designSelect ?? "",
+              );
+            if (!moved)
+              root.parentElement
+                ?.querySelector<HTMLElement>("[data-artboard-select]")
+                ?.focus({ preventScroll: true });
+          }
         } else {
           control.removeAttribute("tabindex");
         }
-        if (clipped && control.dataset.designElement === selectedElement)
+        if (clipped && control.dataset.designSelect === selectedElement)
           clippedSelection = selectedElement;
       }
       onClippedSelection?.(clippedSelection);
@@ -80,12 +112,20 @@ export function ArtboardContent({
     update();
     const observer = new ResizeObserver(update);
     observer.observe(root);
-    for (const control of controls) observer.observe(control);
-    return () => observer.disconnect();
+    for (const shell of root.querySelectorAll("[data-design-element]"))
+      observer.observe(shell);
+    root.addEventListener("load", update, true);
+    document.fonts.addEventListener("loadingdone", update);
+    return () => {
+      observer.disconnect();
+      root.removeEventListener("load", update, true);
+      document.fonts.removeEventListener("loadingdone", update);
+    };
   }, [
     artboard,
     elements,
     appearance,
+    styles,
     failedImages,
     selectedElement,
     onClippedSelection,
@@ -109,14 +149,18 @@ export function ArtboardContent({
           ? imageBase && new URL(image, imageBase).href
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
-        const style = designElementStyles(item.kind, look, parentDirection);
+        const style = designElementStyles(
+          item.kind,
+          look,
+          parentDirection,
+          item.placement,
+        );
         const failed = !!imageSrc && failedImages[item.id] === imageSrc;
         const select = (event: MouseEvent) => {
           event.stopPropagation();
-          onSelect(item.id, event.shiftKey);
+          onSelect(item.id, event.shiftKey, event.detail === 0);
         };
-        const controlClass =
-          "max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2";
+        const controlClass = `max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline ${hybrid ? "" : "aria-pressed:outline aria-pressed:outline-2"}`;
         const imageContent =
           item.kind === "image" &&
           (failed ? (
@@ -142,14 +186,27 @@ export function ArtboardContent({
               }}
             />
           ));
-        if (surface) {
+        if (surface || hybrid) {
           const Layer =
             item.kind === "heading" ? "h3" : item.kind === "text" ? "p" : "div";
           return (
-            <Layer key={item.id} data-surface-layer={item.kind} style={style}>
+            <Layer
+              key={item.id}
+              data-design-element={item.id}
+              data-design-free={item.placement ? "" : undefined}
+              data-container={item.kind === "container" ? "" : undefined}
+              data-design-kind={item.kind}
+              data-surface-layer={surface ? item.kind : undefined}
+              className={
+                !surface
+                  ? `relative min-w-0 max-w-full break-words ${item.kind === "container" ? "min-h-7 flex-wrap rounded-sm" : item.kind === "heading" ? "text-2xl font-semibold leading-tight @min-[480px]:text-4xl" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : ""}`
+                  : undefined
+              }
+              style={style}
+            >
               <button
                 type="button"
-                data-design-element={item.id}
+                data-design-select={item.id}
                 data-design-primary={
                   selectedElement === item.id ? "" : undefined
                 }
@@ -157,6 +214,8 @@ export function ArtboardContent({
                 aria-pressed={selected}
                 className={`absolute inset-0 cursor-pointer rounded-[inherit] ${controlClass}`}
                 onClick={select}
+                onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
+                onKeyDown={(event) => onLayerKeyDown?.(event, item.id)}
               />
               {item.kind === "container" ? (
                 renderChildren(item.id, look?.direction ?? "column")
@@ -203,11 +262,12 @@ export function ArtboardContent({
             <div
               key={item.id}
               style={style}
+              data-design-element={item.id}
               className={`relative min-h-7 max-w-full flex-wrap rounded-sm ${selected ? "outline outline-2 outline-blue-600" : ""}`}
             >
               <button
                 type="button"
-                data-design-element={item.id}
+                data-design-select={item.id}
                 data-design-primary={
                   selectedElement === item.id ? "" : undefined
                 }
@@ -235,7 +295,7 @@ export function ArtboardContent({
         const control = (
           <button
             type="button"
-            data-design-element={item.id}
+            data-design-select={item.id}
             data-design-primary={selectedElement === item.id ? "" : undefined}
             aria-label={failed ? `${label}: image unavailable` : label}
             aria-pressed={selected}
@@ -262,6 +322,7 @@ export function ArtboardContent({
         return (
           <div
             key={item.id}
+            data-design-element={item.id}
             className="max-w-full min-w-0"
             style={
               responsive
@@ -313,6 +374,7 @@ export function ArtboardContent({
         ref={frame}
         data-artboard-content
         data-design-surface=""
+        data-design-hybrid={hybrid ? "" : undefined}
         className="overflow-clip"
         style={{
           backgroundColor: artboard.background,
@@ -327,6 +389,7 @@ export function ArtboardContent({
     <div
       ref={frame}
       data-artboard-content
+      data-design-hybrid={hybrid ? "" : undefined}
       className={`@container overflow-clip rounded-md border border-border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"}`}
       style={{
         height,

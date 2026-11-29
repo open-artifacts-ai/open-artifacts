@@ -56,6 +56,7 @@ export function DesignLayers({
               type="button"
               size="sm"
               variant={selectedIds.includes(layer.id) ? "secondary" : "ghost"}
+              data-design-layer-row={layer.id}
               aria-pressed={selectedIds.includes(layer.id)}
               className="w-full min-w-0 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
               onClick={(event) => select(layer.id, event.shiftKey)}
@@ -64,7 +65,7 @@ export function DesignLayers({
                 {labels[layer.id]?.value ?? layer.kind}
               </span>
               <span className="shrink-0 capitalize text-muted-foreground">
-                {layer.kind}
+                {layer.placement ? "Free" : layer.kind}
               </span>
             </Button>
             {drawList(layer.id)}
@@ -80,7 +81,9 @@ export function DesignLayers({
       ])
     : new Set<string>();
   const siblings = board.elements.filter(
-    (layer) => layer.parentId === selected?.parentId,
+    (layer) =>
+      layer.parentId === selected?.parentId &&
+      (!selected?.placement || !!layer.placement),
   );
   const order = siblings.findIndex((layer) => layer.id === selected?.id);
   return (
@@ -131,7 +134,7 @@ export function DesignLayers({
               disabled={order < 1}
               onClick={() => move?.(-1)}
             >
-              Move up
+              {selected.placement ? "Send backward" : "Move up"}
             </Button>
             <Button
               type="button"
@@ -140,7 +143,7 @@ export function DesignLayers({
               disabled={order >= siblings.length - 1}
               onClick={() => move?.(1)}
             >
-              Move down
+              {selected.placement ? "Bring forward" : "Move down"}
             </Button>
             <Button
               type="button"

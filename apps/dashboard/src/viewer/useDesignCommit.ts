@@ -12,7 +12,7 @@ export type DesignTarget = {
   page?: string;
   artboard?: string;
   ids?: readonly string[];
-  operation?: "add-page" | "rename-page" | "geometry" | "add-layer";
+  operation?: "add-page" | "rename-page" | "geometry" | "add-layer" | "layer-geometry";
 };
 type Command =
   | Omit<z.infer<typeof DesignApplySchema>, "requestId">
@@ -23,10 +23,21 @@ export type DesignIntent = {
   source: "canvas" | "properties";
   target: DesignTarget;
 };
+export function retryableDesignError(error: unknown) {
+  return (
+    !(error instanceof ApiClientError) ||
+    error.status === 0 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}
+
 export type DesignSave = {
   status: "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
   intent?: DesignIntent;
   error?: string;
+  retryable?: boolean;
+  errorDetails?: unknown;
   saved?: z.infer<typeof DesignCommitSchema> & {
     undoable: boolean;
     target: DesignTarget;
@@ -68,6 +79,8 @@ export function useDesignCommit(
       status: "saving",
       intent,
       error: undefined,
+      retryable: undefined,
+      errorDetails: undefined,
     }));
     const undo = "version" in intent.command;
     try {
@@ -87,6 +100,9 @@ export function useDesignCommit(
           error instanceof ApiClientError && error.code === "version_conflict"
             ? "conflict"
             : "error",
+        retryable: retryableDesignError(error),
+        errorDetails:
+          error instanceof ApiClientError ? error.details : undefined,
         error:
           error instanceof Error
             ? error.message

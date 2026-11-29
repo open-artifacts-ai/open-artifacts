@@ -5,11 +5,14 @@ import {
   type DesignApplySchema,
   type DesignField,
   DesignLabelSchema,
+  type DesignLayerPlacement,
+  DesignLayerPlacementSchema,
   DesignLayoutSchema,
   type DesignSnapshotSchema,
   DesignStylesSchema,
   designAppearanceField,
   type designElementField,
+  designFreeSizingIssue,
   resolveDesignAppearance,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -132,13 +135,26 @@ export const isPrototypeField = (field: string): field is PrototypeField =>
   field.startsWith("prototype.");
 export const prototypeLayerId = (field: PrototypeField) =>
   field.slice("prototype.".length);
+type PositionKey = "mode" | "x" | "y";
+type PositionField = `position.${string}.${PositionKey}`;
+export const positionInput = (id: string, key: PositionKey): PositionField =>
+  `position.${id}.${key}`;
+export const positionLayerId = (field: PositionField) => field.split(".")[1];
+export const isPosition = (field: string): field is PositionField =>
+  field.startsWith("position.");
+const positionParts = (field: PositionField) => {
+  const [, id, key] = field.split(".");
+  return { id, key: key as PositionKey };
+};
+
 export type EditableField =
   | DesignField
   | ReturnType<typeof designElementField>
   | ArtboardField
   | AppearanceInput
   | StyleField
-  | PrototypeField;
+  | PrototypeField
+  | PositionField;
 export type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
@@ -150,6 +166,11 @@ export type DesignEditorState = {
   busy?: boolean;
   error?: string;
   conflict?: boolean;
+  removedTarget?: boolean;
+  acceptedGeometry?: {
+    version: number;
+    command: ReturnType<typeof buildPropertyCommand>;
+  };
 };
 export const elementPrefix = "element.";
 const elementIdOf = (field: EditableField) => field.slice(elementPrefix.length);
@@ -158,6 +179,23 @@ export const isElement = (
 ): field is ReturnType<typeof designElementField> =>
   field.startsWith(elementPrefix);
 export const fieldOf = (snapshot: Snapshot, field: EditableField) => {
+  if (isPosition(field)) {
+    const { id, key } = positionParts(field);
+    const layout = snapshot.native?.layout;
+    const layer = layout?.value
+      .flatMap(({ boards }) => boards)
+      .flatMap(({ elements }) => elements)
+      .find((layer) => layer.id === id);
+    if (layout && layer)
+      return {
+        value:
+          key === "mode"
+            ? (layer.placement?.mode ?? "flow")
+            : (layer.placement?.[key] ?? ""),
+        revision: layout.revision,
+      };
+    return;
+  }
   if (isPrototypeField(field)) {
     const layout = snapshot.native?.layout;
     const button = layout?.value
@@ -207,6 +245,7 @@ export function draftTarget(base: Snapshot, draft: Draft): DesignTarget {
   const ids = new Set<string>();
   const boards = new Set<string>();
   for (const field of Object.keys(draft) as EditableField[]) {
+    if (isPosition(field)) ids.add(positionParts(field).id);
     if (isAppearance(field)) ids.add(appearanceParts(field).id);
     if (isElement(field)) ids.add(elementIdOf(field));
     if (isPrototypeField(field)) ids.add(prototypeLayerId(field));
@@ -332,6 +371,7 @@ export function updateBatchAppearance(
 export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
   const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
   const artboardChanges: [ArtboardField, string][] = [];
+  const positionIds = new Set<string>();
   const prototypeChanges = new Map<string, string>();
   const appearances = new Map<string, Partial<DesignAppearance>>();
   const styles = { ...base.native?.styles?.value };
@@ -342,6 +382,10 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
     const original = fieldOf(base, field);
     if (original?.value == null)
       throw new Error("The selected item is missing");
+    if (isPosition(field)) {
+      positionIds.add(positionParts(field).id);
+      continue;
+    }
     if (isPrototypeField(field)) {
       prototypeChanges.set(prototypeLayerId(field), text);
       continue;
@@ -385,6 +429,64 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
       ).parse(value),
     });
   }
+  const placements = new Map<string, DesignLayerPlacement | undefined>();
+  for (const id of positionIds) {
+    const read = (key: PositionKey) => {
+      const field = positionInput(id, key);
+      return state.draft[field] ?? String(fieldOf(base, field)?.value ?? "");
+    };
+    if (read("mode") === "flow") {
+      placements.set(id, undefined);
+      continue;
+    }
+    const coordinate = (axis: "x" | "y") => {
+      const value = read(axis);
+      return /^[+-]?\d+$/.test(value) ? Number(value) : NaN;
+    };
+    const result = DesignLayerPlacementSchema.safeParse({
+      mode: "free",
+      x: coordinate("x"),
+      y: coordinate("y"),
+    });
+    if (!result.success)
+      throw new Error(
+        "Enter whole numbers between −100,000 and 100,000 for X and Y.",
+      );
+    const x = fieldOf(base, positionInput(id, "x"))?.value;
+    const y = fieldOf(base, positionInput(id, "y"))?.value;
+    if (result.data.x !== x || result.data.y !== y)
+      placements.set(id, result.data);
+  }
+  let guardLayout = false;
+  for (const { boards } of base.native?.layout.value ?? []) {
+    for (const { elements } of boards) {
+      for (const layer of elements) {
+        const { id } = layer;
+        const placement = placements.has(id)
+          ? placements.get(id)
+          : layer.placement;
+        if (!placement) continue;
+        if (
+          ["width", "widthMode", "height", "heightMode"].some(
+            (key) => appearanceInput(id, key as AppearanceKey) in state.draft,
+          )
+        )
+          guardLayout = true;
+        const issue = designFreeSizingIssue(
+          resolveDesignAppearance(
+            appearances.get(id) ?? base.native?.appearance?.[id]?.value,
+            styles,
+          ),
+        );
+        if (issue)
+          throw new Error(
+            issue.reason === "design_free_fill"
+              ? `Free layers cannot use Fill for ${issue.axis}.`
+              : `Enter a ${issue.axis} for Fixed sizing on the Free layer.`,
+          );
+      }
+    }
+  }
   if (stylesChanged)
     changes.push({
       field: "styles",
@@ -398,23 +500,36 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
       value: DesignAppearanceSchema.parse(value),
     });
   }
-  if ((artboardChanges.length || prototypeChanges.size) && base.native) {
+  if (
+    (artboardChanges.length ||
+      prototypeChanges.size ||
+      placements.size ||
+      guardLayout) &&
+    base.native
+  ) {
     const layout = base.native.layout;
     const boards = applyArtboardDraft(layout.value, artboardChanges);
-    const next = prototypeChanges.size
-      ? boards.map((page) => ({
-          ...page,
-          boards: page.boards.map((board) => ({
-            ...board,
-            elements: board.elements.map((element) => {
-              const target = prototypeChanges.get(element.id);
-              return target === undefined
-                ? element
-                : { ...element, targetBoardId: target || undefined };
-            }),
-          })),
-        }))
-      : boards;
+    const next =
+      prototypeChanges.size || placements.size
+        ? boards.map((page) => ({
+            ...page,
+            boards: page.boards.map((board) => ({
+              ...board,
+              elements: board.elements.map((element) => {
+                const target = prototypeChanges.get(element.id);
+                return {
+                  ...element,
+                  ...(target !== undefined && {
+                    targetBoardId: target || undefined,
+                  }),
+                  ...(placements.has(element.id) && {
+                    placement: placements.get(element.id),
+                  }),
+                };
+              }),
+            })),
+          }))
+        : boards;
     changes.push({
       field: "layout",
       revision: layout.revision,

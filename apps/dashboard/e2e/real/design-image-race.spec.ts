@@ -63,6 +63,7 @@ for (const scenario of [
       .getByRole("button", { name: "Text", exact: true })
       .click();
     await page.getByRole("menuitem", { name: "Text", exact: true }).click();
+    await expect(insert).toBeEnabled();
     const text = canvas.getByRole("button", { name: "Text", exact: true });
     await expect(text).toHaveAttribute("aria-pressed", "true");
 
