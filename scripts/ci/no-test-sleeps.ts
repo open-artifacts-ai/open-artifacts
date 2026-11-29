@@ -967,6 +967,11 @@ function segmentCommandWord(seg: string): {
 }
 
 const isShellCFlag = (a: string) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a);
+const isShellSFlag = (a: string) => /^-[A-Za-z]*s[A-Za-z]*$/.test(a);
+
+/** Splits a shell line into command segments without splitting fd redirections (`2>&1`, `<&0`, `&>`). */
+const splitShellSegments = (line: string): string[] =>
+  line.split(/&&|\|\||(?<![<>])&(?!>)|[;|{()`]/);
 
 /** Removes shell redirection tokens (e.g. `</dev/null`, `< /dev/null`, `2>&1`) from `args`. */
 function stripRedirections(args: string[]): string[] {
@@ -987,30 +992,36 @@ function stripRedirections(args: string[]): string[] {
   return out;
 }
 
-/** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` is set). */
+/** True when a shell invocation reads commands from stdin (neither `-c` nor a script file operand). */
+function shellReadsStdinAsCode(nonRedir: string[]): boolean {
+  if (nonRedir.some(isShellCFlag)) return false;
+  if (nonRedir.some(isShellSFlag)) return true;
+  return nonRedir.every((a) => /^-/.test(a));
+}
+
+/** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` or a script file is given). */
 function isShellInterpreterCmd(linePrefix: string): boolean {
-  const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
+  const parts = splitShellSegments(linePrefix);
   const last = parts[parts.length - 1] ?? "";
   const { cmd, args } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
   if (!SHELL_INTERPRETERS.has(base)) return false;
-  const nonRedir = stripRedirections(args);
-  return !nonRedir.some(isShellCFlag);
+  return shellReadsStdinAsCode(stripRedirections(args));
 }
 
 /** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `sh <<< '...'`, `eval "..."`). */
 function isShellInlineCodePrefix(linePrefix: string): boolean {
-  const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
+  const parts = splitShellSegments(linePrefix);
   const last = parts[parts.length - 1] ?? "";
   const { cmd, args } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
   if (base === "eval") return true;
   if (!SHELL_INTERPRETERS.has(base)) return false;
   const nonRedir = stripRedirections(args);
-  const cIdx = nonRedir.findIndex(isShellCFlag);
-  // `sh <<< 'sleep 0.01'` feeds stdin to the shell only when `-c` is not given.
-  if (/<<<\s*$/.test(last)) return cIdx === -1;
+  // `sh <<< 'sleep 0.01'` feeds stdin to the shell only when stdin is executed as code.
+  if (/<<<\s*$/.test(last)) return shellReadsStdinAsCode(nonRedir);
   // For `sh -c <script> [arg0 arg1 ...]`, only the first non-flag, non-redirection arg after `-c` is code.
+  const cIdx = nonRedir.findIndex(isShellCFlag);
   if (cIdx === -1) return false;
   return nonRedir.slice(cIdx + 1).every((a) => /^-/.test(a));
 }
@@ -1344,7 +1355,7 @@ function scanShell(text: string, file: string): Hit[] {
   const hits: Hit[] = [];
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
-    const segments = line.split(/&&|\|\||[;&|{()`]/);
+    const segments = splitShellSegments(line);
     if (segments.some(segmentInvokesSleep)) {
       hits.push({
         file,
