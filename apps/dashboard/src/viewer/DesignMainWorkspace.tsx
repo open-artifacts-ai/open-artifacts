@@ -4,16 +4,20 @@ import {
   type DesignDefinitionNode,
   DesignDefinitionNodeSchema,
   type DesignLayout,
+  DesignSnapshotSchema,
   type DesignSource,
   designAppearanceField,
   designElementField,
+  designPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvas } from "./DesignCanvas";
 import type { Camera } from "./designGeometry";
 import { designMainMeasuredIntent } from "./designMainMeasuredIntent";
+import { rebaseDesignMain, sameMainValue } from "./designMainRebase";
 import type { DesignSelection } from "./designSelection";
 import { DesignProperties } from "./panels/DesignProperties";
 import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
@@ -44,10 +48,15 @@ export function DesignMainWorkspace({
   imageBase?: string;
   commit: DesignCommitController;
   comments: CommentsApi;
-  onClose: (version?: number, survivingNodes?: ReadonlySet<string>) => void;
+  onClose: (
+    readyVersion?: number,
+    survivingNodes?: ReadonlySet<string>,
+  ) => void;
 }) {
   const definition = native.components?.value?.definitions[definitionId];
   const [base, setBase] = useState(() => ({ version, native }));
+  const [rebasing, setRebasing] = useState(false);
+  const [rebaseError, setRebaseError] = useState<string>();
   const [original] = useState(() => definition);
   const [nodes, setNodes] = useState<DesignDefinitionNode[]>(() =>
     original ? structuredClone(original.nodes) : [],
@@ -87,15 +96,22 @@ export function DesignMainWorkspace({
     useState<DesignCommitController["saved"]>();
   const cameras = useState<Record<string, Camera | undefined>>({});
   const retry = useRef<DesignIntent>(undefined);
+  const confirmedVersion = useRef(version);
   const root = nodes[0];
   const propertyDraft = Object.keys(editor.draft).length > 0;
-  const unsaved =
-    name.trim() !== original?.name ||
-    JSON.stringify(nodes) !== JSON.stringify(original?.nodes);
+  const previous = base.native.components?.value?.definitions[definitionId];
+  const unsaved = !sameMainValue({ name: name.trim(), nodes }, previous);
   const uploading = Object.values(editor.imageSelections ?? {}).some(
     (selection) => selection?.busy,
   );
-  const pending = commit.status === "saving";
+  const pending = commit.status === "saving" || rebasing;
+  const measuredSourceBlocked = unsaved
+    ? "Save or cancel your current Main changes before measuring the saved definition."
+    : !commit.canSubmit
+      ? "Wait for the current Design to load before measuring Main."
+      : base.version < version
+        ? "Use current version as base before measuring Main."
+        : undefined;
   if (!root || !original)
     return (
       <section className="p-4">
@@ -230,7 +246,6 @@ export function DesignMainWorkspace({
   const save = async () => {
     if (!name.trim() || propertyDraft || uploading || pending || !unsaved)
       return;
-    const previous = base.native.components?.value?.definitions[definitionId];
     if (!previous) return;
     const existingIds = new Set(previous.nodes.map(({ id }) => id));
     const additions = nodes.filter(({ id }) => !existingIds.has(id));
@@ -280,6 +295,53 @@ export function DesignMainWorkspace({
       // Keep the same request and layer mappings available for a retry.
     }
   };
+  const rebase = async () => {
+    if (!previous || pending || propertyDraft || uploading) return;
+    setRebasing(true);
+    setRebaseError(undefined);
+    try {
+      const latest = await api.get(
+        designPath(artifactId),
+        DesignSnapshotSchema,
+      );
+      confirmedVersion.current = latest.version;
+      const current =
+        latest.native?.components?.value?.definitions[definitionId];
+      if (!latest.native || !current) {
+        setRebaseError(
+          "Main was removed. Copy your draft values before leaving.",
+        );
+        return;
+      }
+      const result = rebaseDesignMain(
+        previous,
+        { name: name.trim(), nodes },
+        current,
+      );
+      if ("conflicts" in result) {
+        setRebaseError(
+          `Review overlapping changes before rebasing: ${result.conflicts.join(", ")}. Your draft is still open.`,
+        );
+        return;
+      }
+      setBase({ native: latest.native, version: latest.version });
+      setName(result.value.name);
+      setNodes(result.value.nodes);
+      if (!result.value.nodes.some(({ id }) => id === selection.element))
+        setSelection({
+          page: keys.page,
+          artboard: keys.board,
+          element: root.id,
+        });
+      setDraftVersion((value) => value + 1);
+      retry.current = undefined;
+      commit.clearError(commit.intent?.source ?? "properties");
+    } catch {
+      setRebaseError("The current version couldn't be loaded. Try again.");
+    } finally {
+      setRebasing(false);
+    }
+  };
   return (
     <section
       aria-label="Edit Main"
@@ -308,8 +370,16 @@ export function DesignMainWorkspace({
             variant="ghost"
             disabled={pending || uploading}
             onClick={() => {
+              const conflictVersion = (
+                commit.errorDetails as { currentVersion?: unknown } | undefined
+              )?.currentVersion;
               commit.clearError("properties");
-              onClose();
+              onClose(
+                Math.max(
+                  confirmedVersion.current,
+                  typeof conflictVersion === "number" ? conflictVersion : 0,
+                ),
+              );
             }}
           >
             {unsaved || propertyDraft ? "Cancel" : "Back to design"}
@@ -341,25 +411,30 @@ export function DesignMainWorkspace({
             Main was removed. Copy your draft values before leaving.
           </p>
         )}
-        {commit.error && (
+        {rebaseError && (
+          <p role="alert" className="basis-full text-sm text-destructive">
+            {rebaseError}
+          </p>
+        )}
+        {(commit.error || (base.version < version && !unsaved)) && (
           <div className="flex basis-full flex-wrap items-center gap-2">
-            <p role="alert" className="text-sm text-destructive">
-              {commit.error}
-            </p>
-            {commit.status === "conflict" && definition && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setBase({ native, version });
-                  retry.current = undefined;
-                  commit.clearError("properties");
-                }}
-              >
-                Use current version as base
-              </Button>
+            {commit.error && (
+              <p role="alert" className="text-sm text-destructive">
+                {commit.error}
+              </p>
             )}
+            {(commit.status === "conflict" || base.version < version) &&
+              definition && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending || uploading || propertyDraft}
+                  onClick={() => void rebase()}
+                >
+                  Use current version as base
+                </Button>
+              )}
           </div>
         )}
       </header>
@@ -378,9 +453,7 @@ export function DesignMainWorkspace({
           definitionGeometry={{
             rootId: root.id,
             busy: pending,
-            blocked: unsaved
-              ? "Save or cancel your current Main changes before measuring the saved definition."
-              : undefined,
+            blocked: measuredSourceBlocked,
             intent: (preview) =>
               designMainMeasuredIntent(base, definitionId, preview),
             submit: async (intent) => {
@@ -399,7 +472,9 @@ export function DesignMainWorkspace({
                 // Keep the dialog's exact request for a transport retry.
               }
             },
-            clearError: () => commit.clearError("canvas"),
+            clearError: () => {
+              if (commit.status !== "conflict") commit.clearError("canvas");
+            },
             error:
               commit.intent?.target.operation === "measured-edit"
                 ? commit.error

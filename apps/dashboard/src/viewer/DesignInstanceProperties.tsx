@@ -81,7 +81,7 @@ export function DesignInstanceProperties({
     rebase: () => void;
   };
   onSaved: (version: number) => void;
-  editMain: () => void;
+  editMain: (trigger: HTMLButtonElement) => void;
   detach: () => void;
 }) {
   const [draft, setDraft] = useState<Draft>();
@@ -331,7 +331,7 @@ export function DesignInstanceProperties({
               size="sm"
               variant="outline"
               disabled={unavailable || !!draft || !!labelDraft}
-              onClick={editMain}
+              onClick={(event) => editMain(event.currentTarget)}
             >
               Edit Main
             </Button>
