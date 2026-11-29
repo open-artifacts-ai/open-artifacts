@@ -251,7 +251,11 @@ import {
   removeReports,
 } from "./update/reports.ts";
 import { startSelfCheck } from "./update/selfcheck.ts";
-import { Updater, type UpdaterDeps } from "./update/updater.ts";
+import {
+  fetchHealthzVersion,
+  Updater,
+  type UpdaterDeps,
+} from "./update/updater.ts";
 
 export * from "./agents.ts";
 export * from "./agy-names.ts";
@@ -398,6 +402,7 @@ export type DaemonDeps = {
     now?: () => number;
     fetch?: UpdaterDeps["fetch"];
     verify?: UpdaterDeps["verify"];
+    refreshServerVersion?: UpdaterDeps["refreshServerVersion"];
   };
   /** How often the bound socket is checked; default 60 s. */
   socketCheckMs?: number;
@@ -5417,6 +5422,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return answer;
         },
         serverVersion: () => main.version,
+        refreshServerVersion:
+          upd.refreshServerVersion ?? (() => fetchHealthzVersion(main.cfg.hub)),
         exit: upd.exit,
         log,
         ...(upd.enabled !== undefined ? { enabled: upd.enabled } : {}),
