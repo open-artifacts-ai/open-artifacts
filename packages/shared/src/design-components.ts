@@ -255,8 +255,10 @@ function indexDesignComponents(source: DesignComponentSource) {
       ? source.elements[id]
       : undefined;
     if (identity.role === "board" || identity.role === "page") {
+      // An older restored board can share its ID with a later retired layer.
+      // Active identities still cannot collide, and the ledger keeps the ID reserved.
       requireComponent(
-        !entry,
+        !entry || entry.value === null,
         id,
         "Page or board ID conflicts with the element ledger.",
       );

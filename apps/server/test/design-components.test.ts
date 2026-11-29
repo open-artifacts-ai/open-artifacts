@@ -413,18 +413,34 @@ it("guards linked sizing, preserves detach identity and verifies the restore led
   expect(await reset.json()).toMatchObject({
     error: { details: { reason: "design_free_fill" } },
   });
-  const unchanged = await f.saved(
-    await f.post(
-      f.path,
-      f.payload(sized, {
-        kind: "setInstanceGeometry",
-        ...f.revisions(sized),
-        instanceId: f.root,
-        rootSize: { height: { mode: "fixed", px: 145 } },
-      }),
-    ),
+  const noChange = f.payload(sized, {
+    kind: "setInstanceGeometry",
+    ...f.revisions(sized),
+    instanceId: f.root,
+    rootSize: { height: { mode: "fixed", px: 145 } },
+  });
+  const rejected = await f.post(f.path, noChange);
+  expect(rejected.status).toBe(400);
+  const rejection = await errOf(rejected);
+  expect(rejection).toMatchObject({ details: { reason: "design_no_changes" } });
+  expect((await f.inspect()).version).toBe(resize.version);
+  const unrelated = await f.saved(
+    await f.post(f.path, {
+      requestId: uuid(),
+      baseVersion: sized.version,
+      changes: [
+        {
+          field: "token.spacing",
+          revision: sized.fields["token.spacing"].revision,
+          value: 24,
+        },
+      ],
+    }),
   );
-  expect(unchanged.version).toBe(resize.version);
+  const retried = await f.post(f.path, noChange);
+  expect(retried.status).toBe(400);
+  expect(await errOf(retried)).toEqual(rejection);
+  expect((await f.inspect()).version).toBe(unrelated.version);
 
   const detach = await f.saved(
     await f.post(
@@ -643,4 +659,48 @@ it("commits and undoes a near-capacity promotion receipt in D1", async () => {
     projectDesignComponents(restored.native).board(f.desktop),
   ).toHaveLength(96);
   expect(Object.keys(restored.native.elements)).toHaveLength(192);
+});
+
+it("restores an old board whose ID is retained as a later component tombstone", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  const removeMobile = async (snapshot: typeof base) => {
+    const layout = structuredClone(snapshot.native.layout.value);
+    layout[1].boards = [];
+    const button = layout[0].boards[0].elements.find(({ id }) => id === f.cta);
+    if (button?.kind !== "button") throw new Error("Missing desktop button");
+    delete button.targetBoardId;
+    await f.saved(
+      await f.post(f.path, {
+        requestId: uuid(),
+        baseVersion: snapshot.version,
+        changes: [
+          {
+            field: "layout",
+            revision: snapshot.native.layout.revision,
+            value: layout,
+          },
+        ],
+      }),
+    );
+  };
+  await removeMobile(base);
+  const ordinary = await f.inspect();
+  const promote = f.promote(ordinary);
+  promote.componentOp.nodeIdsByLayerId[f.copy] = f.mobile;
+  await f.saved(await f.post(f.path, promote));
+  const restored = await f.post(R.restoreVersion(f.id, 1), {});
+  expect(restored.status, await restored.clone().text()).toBe(201);
+  const after = await f.inspect();
+  expect(after.native.layout.value[1].boards[0].id).toBe(f.mobile);
+  expect(after.native.elements[f.mobile]?.value).toBeNull();
+  expect(after.native.components).toBeUndefined();
+  await removeMobile(after);
+  const retired = await f.inspect();
+  const reuse = f.promote(retired);
+  reuse.componentOp.nodeIdsByLayerId[f.copy] = f.mobile;
+  const refused = await f.post(f.path, reuse);
+  expect(refused.status).toBe(400);
+  expect(await errOf(refused)).toMatchObject({ details: { target: f.mobile } });
+  expect((await f.inspect()).version).toBe(retired.version);
 });

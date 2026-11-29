@@ -815,15 +815,13 @@ export async function commitDesign(
       );
     }
     if (component && !changes.length) {
-      if (
-        Object.keys(("uploads" in command ? command.uploads : undefined) ?? {})
-          .length
-      )
-        throw new ApiError(
-          "bad_request",
-          "A no-op cannot consume image uploads.",
-        );
-      return result(current.version);
+      throw new ApiError(
+        "bad_request",
+        "The component operation has no changes.",
+        {
+          reason: "design_no_changes",
+        },
+      );
     }
     const { next, inverse } = applyChanges(
       current,
