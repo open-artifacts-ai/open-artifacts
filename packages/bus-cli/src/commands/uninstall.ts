@@ -77,6 +77,7 @@ async function unwire(ctx: Ctx): Promise<void> {
   try {
     uninstallClaudeWaitingHooks({
       home: ctx.userHome,
+      busHome: ctx.home,
       env: ctx.env,
     });
   } catch {}

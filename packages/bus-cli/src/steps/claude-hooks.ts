@@ -2,13 +2,20 @@
 // Installs our `oa-bus waiting-hook` command on PermissionRequest,
 // Notification (permission_prompt), and the activity/clear events
 // (PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop).
-// Preserves all existing user hooks and settings; removes only our entries on
-// uninstall. Symlinks and unparseable JSON files are left untouched.
+//
+// Ownership: the exact command string we wrote is recorded in
+// `<busHome>/install.json` under `claudeWaitingHooks: { command }`.
+// Reinstall replaces only that exact recorded command (or the exact command
+// being written), and uninstall removes only that exact recorded command — if
+// we never recorded one, uninstall touches nothing. Every foreign hook (even
+// one whose command mentions `waiting-hook` or `dist/index.js`) is preserved.
+// Symlinks and unparseable JSON files are left untouched.
 
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { claudeSettingsFile } from "./output-style.ts";
 import { writeAtomic } from "./skill.ts";
+import { readInstallFile, updateInstallFile } from "./step.ts";
 
 export const CLAUDE_WAITING_HOOK_EVENTS = [
   { event: "PermissionRequest", matcher: "" },
@@ -18,6 +25,17 @@ export const CLAUDE_WAITING_HOOK_EVENTS = [
   { event: "UserPromptSubmit", matcher: "" },
   { event: "Stop", matcher: "" },
 ] as const;
+
+type HookRecord = { command?: string };
+
+const readRecord = (busHome: string | undefined): HookRecord | undefined => {
+  if (!busHome) return undefined;
+  const r = readInstallFile(join(busHome, "install.json")).claudeWaitingHooks;
+  return typeof r === "object" && r !== null ? (r as HookRecord) : undefined;
+};
+
+const writeRecord = (busHome: string, r: HookRecord | undefined) =>
+  updateInstallFile(join(busHome, "install.json"), { claudeWaitingHooks: r });
 
 const shellQuote = (arg: string): string =>
   /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)
@@ -39,12 +57,6 @@ export function claudeWaitingHookCommand(
   return [...busBin, ...moved, "waiting-hook"].map(shellQuote).join(" ");
 }
 
-/** True when a Claude Code hook command is one installed by oa-bus (#3363). */
-export const isOurWaitingHookCommand = (cmd: unknown): boolean =>
-  typeof cmd === "string" &&
-  /(?:^|[\s/'"])waiting-hook(?:$|[\s'"])/.test(cmd) &&
-  /(?:oa-bus|@open-artifacts\/bus|dist\/index\.js)/.test(cmd);
-
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -59,7 +71,10 @@ const isLink = (path: string): boolean => {
 type HookItem = Record<string, unknown>;
 type HookGroup = Record<string, unknown> & { hooks?: unknown[] };
 
-function stripOurHooks(groups: unknown[]): HookGroup[] {
+function stripExactCommands(
+  groups: unknown[],
+  owned: ReadonlySet<string>,
+): HookGroup[] {
   const out: HookGroup[] = [];
   for (const g of groups) {
     if (!isRecord(g) || !Array.isArray(g.hooks)) {
@@ -67,7 +82,8 @@ function stripOurHooks(groups: unknown[]): HookGroup[] {
       continue;
     }
     const kept = g.hooks.filter(
-      (h) => !(isRecord(h) && isOurWaitingHookCommand(h.command)),
+      (h) =>
+        !(isRecord(h) && typeof h.command === "string" && owned.has(h.command)),
     );
     if (kept.length > 0) out.push({ ...g, hooks: kept });
   }
@@ -99,7 +115,7 @@ function readSettings(
 
 /**
  * Installs or updates our permission-wait hooks in `~/.claude/settings.json`
- * without disturbing any user hooks or other settings.
+ * without disturbing any foreign hooks or other settings.
  */
 export function installClaudeWaitingHooks(opts: {
   home: string;
@@ -115,6 +131,8 @@ export function installClaudeWaitingHooks(opts: {
       skipped: `Left ${path} alone (symlink or invalid JSON).`,
     };
   const cmd = claudeWaitingHookCommand(opts.busBin, opts.home, opts.busHome);
+  const prev = readRecord(opts.busHome)?.command;
+  const owned = new Set<string>([cmd, ...(prev ? [prev] : [])]);
   const existingHooks = read.doc.hooks;
   if (existingHooks !== undefined && !isRecord(existingHooks))
     return {
@@ -126,7 +144,7 @@ export function installClaudeWaitingHooks(opts: {
   for (const { event, matcher } of CLAUDE_WAITING_HOOK_EVENTS) {
     const cur = hooks[event];
     if (cur !== undefined && !Array.isArray(cur)) continue;
-    const base = stripOurHooks(Array.isArray(cur) ? cur : []);
+    const base = stripExactCommands(Array.isArray(cur) ? cur : [], owned);
     const ours: HookGroup = {
       matcher,
       hooks: [{ type: "command", command: cmd } satisfies HookItem],
@@ -134,40 +152,51 @@ export function installClaudeWaitingHooks(opts: {
     hooks[event] = [...base, ours];
   }
   const next = `${JSON.stringify({ ...read.doc, hooks }, null, 2)}\n`;
+  let changed = true;
   if (read.existed) {
     try {
-      if (readFileSync(path, "utf8") === next) return { changed: false };
+      if (readFileSync(path, "utf8") === next) changed = false;
     } catch {}
   }
-  writeAtomic(path, next);
-  return { changed: true };
+  if (changed) writeAtomic(path, next);
+  if (prev !== cmd) writeRecord(opts.busHome, { command: cmd });
+  return { changed };
 }
 
 /**
- * Removes only our permission-wait hooks from `~/.claude/settings.json`,
- * preserving every user hook and all other settings.
+ * Removes only the exact permission-wait hook command recorded in
+ * `<busHome>/install.json`, preserving every other hook and setting.
+ * If nothing was recorded, touches nothing.
  */
 export function uninstallClaudeWaitingHooks(opts: {
   home: string;
+  busHome?: string;
   env?: Record<string, string | undefined>;
 }): { changed: boolean } {
+  const recorded = readRecord(opts.busHome)?.command;
+  if (!recorded) return { changed: false };
+
   const path = claudeSettingsFile(opts);
   const read = readSettings(path);
-  if (!read.ok || !read.existed || !isRecord(read.doc.hooks))
+  if (!read.ok || !read.existed || !isRecord(read.doc.hooks)) {
+    if (opts.busHome) writeRecord(opts.busHome, undefined);
     return { changed: false };
+  }
 
+  const owned = new Set<string>([recorded]);
   const hooks: Record<string, unknown> = { ...read.doc.hooks };
   let changed = false;
   for (const { event } of CLAUDE_WAITING_HOOK_EVENTS) {
     const cur = hooks[event];
     if (!Array.isArray(cur)) continue;
-    const nextGroups = stripOurHooks(cur);
+    const nextGroups = stripExactCommands(cur, owned);
     if (JSON.stringify(nextGroups) !== JSON.stringify(cur)) {
       changed = true;
       if (nextGroups.length > 0) hooks[event] = nextGroups;
       else delete hooks[event];
     }
   }
+  if (opts.busHome) writeRecord(opts.busHome, undefined);
   if (!changed) return { changed: false };
   const doc: Record<string, unknown> = { ...read.doc };
   if (Object.keys(hooks).length > 0) doc.hooks = hooks;

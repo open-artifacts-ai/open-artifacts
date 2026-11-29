@@ -205,7 +205,9 @@ describe("#3363 Slice 3: Claude settings.json hook installation", () => {
     expect(second.changed).toBe(false);
 
     // Uninstall removes only our hooks, preserving user hook and outputStyle.
-    expect(uninstallClaudeWaitingHooks({ home: dir }).changed).toBe(true);
+    expect(uninstallClaudeWaitingHooks({ home: dir, busHome }).changed).toBe(
+      true,
+    );
     const afterUninstall = JSON.parse(readFileSync(settingsPath, "utf8"));
     expect(afterUninstall.outputStyle).toBe("Artifacts Teammate");
     expect(afterUninstall.hooks.PostToolUse).toHaveLength(1);
@@ -214,6 +216,77 @@ describe("#3363 Slice 3: Claude settings.json hook installation", () => {
     );
     expect(afterUninstall.hooks.PermissionRequest).toBeUndefined();
     expect(afterUninstall.hooks.Notification).toBeUndefined();
+  });
+
+  it("never removes a foreign hook even when its command contains waiting-hook and dist/index.js", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oa-claude-hooks-foreign-"));
+    temps.push(dir);
+    const claudeDir = join(dir, ".claude");
+    mkdirSync(claudeDir, { recursive: true });
+    const settingsPath = join(claudeDir, "settings.json");
+    const foreignCmd = "node /opt/team-tools/dist/index.js waiting-hook";
+    const initial = JSON.stringify(
+      {
+        hooks: {
+          Stop: [
+            {
+              matcher: "",
+              hooks: [{ type: "command", command: foreignCmd }],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    );
+    writeFileSync(settingsPath, initial);
+
+    const busHome = join(dir, ".oa-bus");
+    // Uninstall when OA never installed anything must leave settings.json untouched.
+    expect(uninstallClaudeWaitingHooks({ home: dir, busHome }).changed).toBe(
+      false,
+    );
+    expect(readFileSync(settingsPath, "utf8")).toBe(initial);
+
+    // Install adds our hook alongside the foreign Stop hook without removing it.
+    expect(
+      installClaudeWaitingHooks({
+        home: dir,
+        busHome,
+        busBin: [
+          "/home/user/.oa-bus/bin/node",
+          "/home/user/.oa-bus/bin/dist/index.js",
+        ],
+      }).changed,
+    ).toBe(true);
+    const afterInstall = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(afterInstall.hooks.Stop).toHaveLength(2);
+    expect(afterInstall.hooks.Stop[0].hooks[0].command).toBe(foreignCmd);
+
+    // Reinstall with a new busBin updates only our recorded entry; foreign stays.
+    expect(
+      installClaudeWaitingHooks({
+        home: dir,
+        busHome,
+        busBin: [
+          "/home/user/.oa-bus/v2/node",
+          "/home/user/.oa-bus/v2/dist/index.js",
+        ],
+      }).changed,
+    ).toBe(true);
+    const afterUpdate = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(afterUpdate.hooks.Stop).toHaveLength(2);
+    expect(afterUpdate.hooks.Stop[0].hooks[0].command).toBe(foreignCmd);
+    expect(afterUpdate.hooks.Stop[1].hooks[0].command).toContain("/v2/");
+
+    // Uninstall removes only our recorded entry and keeps the foreign Stop hook.
+    expect(uninstallClaudeWaitingHooks({ home: dir, busHome }).changed).toBe(
+      true,
+    );
+    const afterUninstall = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(afterUninstall.hooks.Stop).toHaveLength(1);
+    expect(afterUninstall.hooks.Stop[0].hooks[0].command).toBe(foreignCmd);
+    expect(afterUninstall.hooks.PermissionRequest).toBeUndefined();
   });
 
   it("leaves symlinked settings.json untouched", () => {
