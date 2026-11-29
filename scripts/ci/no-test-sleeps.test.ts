@@ -170,6 +170,31 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          "function later(resolve: () => void) { setTimeout(resolve, 5); }",
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "await new Promise((resolve) => { mock.timers.reset(); later(resolve); });",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          'function installClock() { mock.timers.enable({ apis: ["setTimeout"] }); }',
+          "installClock();",
+          "const done = new Promise((resolve) => setTimeout(resolve, 60_000));",
+          "mock.timers.tick(60_000);",
+          "await done;",
+          "mock.timers.reset();",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
   });
 
   it("leaves a signal wait with a clearTimeout deadline, fake clocks, strings and comments alone", () => {

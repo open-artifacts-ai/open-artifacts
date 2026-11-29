@@ -500,13 +500,18 @@ function isConditionalNode(n: ts.Node): boolean {
 }
 
 /**
- * Scans a single statement for fake-timer toggles.
- * Only unconditional paths can enable fake timers; any reset/useRealTimers
- * (even inside a conditional branch) conservatively disables them.
+ * Scans a single statement for fake-timer toggles, following same-file helper
+ * calls (e.g., `installClock()` / `resetClock()`). Only unconditional paths
+ * can enable fake timers; any reset/useRealTimers (even inside a conditional
+ * branch) conservatively disables them.
  */
-function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
+function statementFakeTimerState(
+  stmt: ts.Statement,
+  cur: boolean,
+  seenFns = new Set<ts.Node>(),
+): boolean {
   let active = cur;
-  const walkStmt = (n: ts.Node, conditional: boolean): void => {
+  const walkNode = (n: ts.Node, conditional: boolean): void => {
     if (isFunctionLike(n)) {
       // Allow `beforeEach(() => { ... })` / `beforeAll(() => { ... })` at describe scope.
       if (
@@ -518,7 +523,7 @@ function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
           n.parent.expression.text === "beforeAll") &&
         n.parent.arguments[0] === n
       ) {
-        ts.forEachChild(n, (child) => walkStmt(child, false));
+        ts.forEachChild(n, (child) => walkNode(child, false));
       }
       return;
     }
@@ -526,11 +531,25 @@ function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
       const toggle = fakeTimerToggle(n);
       if (toggle === "enable" && !conditional) active = true;
       else if (toggle === "disable") active = false;
+      else if (ts.isIdentifier(n.expression)) {
+        const helper = resolveFunction(n.expression);
+        if (helper?.body && !seenFns.has(helper.body)) {
+          seenFns.add(helper.body);
+          if (ts.isBlock(helper.body)) {
+            for (const s of helper.body.statements) {
+              walkNode(s, conditional);
+            }
+          } else {
+            walkNode(helper.body, conditional);
+          }
+          seenFns.delete(helper.body);
+        }
+      }
     }
     const nextCond = conditional || isConditionalNode(n);
-    ts.forEachChild(n, (child) => walkStmt(child, nextCond));
+    ts.forEachChild(n, (child) => walkNode(child, nextCond));
   };
-  walkStmt(stmt, false);
+  walkNode(stmt, false);
   return active;
 }
 
@@ -590,16 +609,6 @@ function rootCapturedBinding(binding: ts.Node): ts.Node {
   return cur;
 }
 
-/** True if `node` is lexically nested inside `ancestor`. */
-function isDescendantOf(node: ts.Node, ancestor: ts.Node): boolean {
-  let cur: ts.Node | undefined = node;
-  while (cur) {
-    if (cur === ancestor) return true;
-    cur = cur.parent;
-  }
-  return false;
-}
-
 /**
  * True when `call` invokes a `setTimeout` that is actually patched by active
  * fake timers at the point `call` runs (not a reference captured before fake
@@ -608,12 +617,10 @@ function isDescendantOf(node: ts.Node, ancestor: ts.Node): boolean {
  */
 function isMockedTimerCall(
   call: ts.CallExpression,
-  promiseNode: ts.NewExpression,
   body: ts.Node,
+  entryClockActive: boolean,
 ): boolean {
-  const clockActive = isDescendantOf(call, promiseNode)
-    ? hasFakeSetTimeoutActive(call)
-    : hasFakeSetTimeoutActive(call, hasFakeSetTimeoutActive(promiseNode), body);
+  const clockActive = hasFakeSetTimeoutActive(call, entryClockActive, body);
   if (!clockActive) return false;
 
   const expr = call.expression;
@@ -698,21 +705,27 @@ function isBareTimeoutPromise(
   for (const p of exec.parameters) {
     if (ts.isIdentifier(p.name)) initialSettle.add(p.name);
   }
-  const queue: Array<{ body: ts.Node; settle: Set<ts.Node> }> = [
-    { body: exec.body, settle: initialSettle },
-  ];
-  const seen = new Set<ts.Node>([exec.body]);
+  const entryClock = hasFakeSetTimeoutActive(node);
+  const queue: Array<{
+    body: ts.Node;
+    settle: Set<ts.Node>;
+    clockActive: boolean;
+  }> = [{ body: exec.body, settle: initialSettle, clockActive: entryClock }];
+  const seenTrue = new Set<ts.Node>();
+  const seenFalse = new Set<ts.Node>();
+  (entryClock ? seenTrue : seenFalse).add(exec.body);
   let bad = false;
   while (queue.length > 0 && !bad) {
-    const { body, settle } = queue.shift() as {
+    const { body, settle, clockActive } = queue.shift() as {
       body: ts.Node;
       settle: Set<ts.Node>;
+      clockActive: boolean;
     };
     visit(body, (n) => {
       if (bad) return false;
       if (ts.isCallExpression(n)) {
         if (isTimerCallee(n.expression, "setTimeout", bindings)) {
-          if (isMockedTimerCall(n, node, body)) return undefined;
+          if (isMockedTimerCall(n, body, clockActive)) return undefined;
           const timerBinding = timerAssignedBinding(n);
           if (
             !timerBinding ||
@@ -726,19 +739,27 @@ function isBareTimeoutPromise(
           !isTimerCallee(n.expression, "clearTimeout", bindings)
         ) {
           const target = resolveFunction(n.expression);
-          if (target?.body && !seen.has(target.body)) {
-            // Only follow helpers that receive a settle callback (resolve/reject).
-            const nextSettle = new Set<ts.Node>();
-            for (let i = 0; i < n.arguments.length; i++) {
-              if (referencesAnyBinding(n.arguments[i], settle)) {
-                const param = target.parameters[i];
-                if (param && ts.isIdentifier(param.name))
-                  nextSettle.add(param.name);
+          if (target?.body) {
+            const callClock = hasFakeSetTimeoutActive(n, clockActive, body);
+            const seenSet = callClock ? seenTrue : seenFalse;
+            if (!seenSet.has(target.body)) {
+              // Only follow helpers that receive a settle callback (resolve/reject).
+              const nextSettle = new Set<ts.Node>();
+              for (let i = 0; i < n.arguments.length; i++) {
+                if (referencesAnyBinding(n.arguments[i], settle)) {
+                  const param = target.parameters[i];
+                  if (param && ts.isIdentifier(param.name))
+                    nextSettle.add(param.name);
+                }
               }
-            }
-            if (nextSettle.size > 0) {
-              seen.add(target.body);
-              queue.push({ body: target.body, settle: nextSettle });
+              if (nextSettle.size > 0) {
+                seenSet.add(target.body);
+                queue.push({
+                  body: target.body,
+                  settle: nextSettle,
+                  clockActive: callClock,
+                });
+              }
             }
           }
         }
