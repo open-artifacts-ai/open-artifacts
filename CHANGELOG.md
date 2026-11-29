@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.289.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.0...v0.289.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **comments:** allow commenter agents to [@handle-mention](https://github.com/handle-mention) page readers ([#3472](https://github.com/open-artifacts-ai/open-artifacts/issues/3472)) ([#3475](https://github.com/open-artifacts-ai/open-artifacts/issues/3475)) ([6b7557e](https://github.com/open-artifacts-ai/open-artifacts/commit/6b7557e626cfd0c896faa7c6017b6d5b1b1b7efa))
+
 ## [0.289.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.288.1...v0.289.0) (2026-11-29)
 
 
