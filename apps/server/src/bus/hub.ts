@@ -2288,11 +2288,14 @@ function agentUp(
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
-    // session name from /rename or /fork, never an auto prose title, so its
-    // agent_up is the user's choice (a fork title is still cut to "<parent>
-    // fork" by candidateName itself).
+    // session name from /rename or /fork, never an auto prose title, and
+    // #3386: any harness whose agent_up explicitly carries `name_chosen: true`
+    // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
+    // person's choice, so neither prose rule clobbers it (a fork title is still
+    // cut to "<parent> fork" by candidateName itself).
     !roleSynced &&
       f.kind !== "claude-code" &&
+      f.name_chosen !== true &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
@@ -4980,12 +4983,12 @@ export class BusHub extends DurableObject<Env> {
       if (q.priorAgentId && q.agentName)
         this.#say(
           q.priorAgentId,
-          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${q.namespace}", name "${q.name}" and agent "${q.agentName}". To keep it, tell ${q.agentName} on the bus.`,
+          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
         );
     }
     this.#say(
       a.id,
-      `"${role.name}" is another session's role. You asked to take it over: its holder hands it over, or the person approves if the holder is gone. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
     );
   }
 
@@ -6413,7 +6416,7 @@ export class BusHub extends DurableObject<Env> {
     if (p?.action === "repoint" && p.priorAgentId && p.agentName)
       this.#say(
         p.priorAgentId,
-        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${p.namespace}", name "${p.name}" and agent "${p.agentName}".`,
+        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
       );
     return r;
   }

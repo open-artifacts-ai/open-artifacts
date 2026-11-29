@@ -25,16 +25,9 @@ export async function update(
 ): Promise<number> {
   const c = ctx.copy;
   const s = readPolicy(ctx.home);
-  const d = updateCommand(s, {
-    now: ctx.now(),
-    stdinTTY: ctx.stdinIsTTY === true,
-    stdoutTTY: ctx.stdout.isTTY === true,
-  });
+  const d = updateCommand(s, { now: ctx.now() });
   if (!d.ok) {
     switch (d.reason) {
-      case "not_a_terminal":
-        sayErr(ctx, c.updateNotATerminal());
-        return 2;
       case "off":
         sayErr(ctx, c.updateOff());
         return 1;
@@ -47,10 +40,13 @@ export async function update(
     }
   }
   const version = (s.staged as { version: string }).version;
-  const answer = (await ctx.readLine?.(c.updatePrompt(version))) ?? "";
-  if (answer.trim().toLowerCase() !== "yes") {
-    say(ctx, c.updateDeclined());
-    return 1;
+  // #3388: interactive terminals confirm with `yes`; agents (no terminal) proceed directly.
+  if (ctx.stdinIsTTY === true && ctx.stdout.isTTY === true) {
+    const answer = (await ctx.readLine?.(c.updatePrompt(version))) ?? "";
+    if (answer.trim().toLowerCase() !== "yes") {
+      say(ctx, c.updateDeclined());
+      return 1;
+    }
   }
   if (!(await installStaged(version))) return 1;
   // #2688: an install from before the Claude config was recorded gets it now.

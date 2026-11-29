@@ -1,18 +1,19 @@
-// #3132: through the real /mcp transport with bus link proofs, the role's
-// live holder hands its role to another open agent of the member at once
-// (bus_role_propose set, no link), and its open ask's answer then reaches the
-// new holder. Any other session only proposes. Waits are signals (frames,
-// tool replies), never sleeps.
+// #3393: role handover over /mcp (bus_role_propose) always requires browser
+// confirmation — even when called by the role's live linked holder. Once the
+// member opens and confirms the returned link in their browser, the role moves
+// and the old session's open ask answer reaches the new holder.
 import { BUS_CAPS, LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import { type Member, R } from "@oa/shared";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
+import { sessionCookieName, signSession } from "../../src/auth/session.js";
 import { publish } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
 import { close, connect, E, tool } from "../mcp-helpers.js";
+import { confirmBrowser } from "./confirm-browser.js";
 import {
   daemon,
   e,
@@ -26,10 +27,38 @@ import {
 } from "./helpers.js";
 
 const app = createApp();
+const APP = "http://app.localhost";
+const browser = confirmBrowser(app, APP, "/bus/roles/confirm");
 const proofOf = () =>
   `${"p".repeat(11)}${crypto.randomUUID().replaceAll("-", "")}`;
 let seq = 0;
 const uniq = (t: string) => `${t}${++seq}x${Date.now() % 1e8}`;
+
+async function freshCookie(uid: string): Promise<string> {
+  const row = await e.DB.prepare(
+    "select session_epoch e from users where id = ?",
+  )
+    .bind(uid)
+    .first<{ e: number }>();
+  const now = Date.now();
+  return `${sessionCookieName(e)}=${await signSession(e, uid, now, {
+    provider: "access",
+    epoch: row?.e ?? 0,
+    authAt: now,
+  })}`;
+}
+
+const csrfOf = (body: string) => {
+  const m = /name="csrf" value="([^"]+)"/.exec(body);
+  if (!m?.[1]) throw new Error("no csrf field on the page");
+  return m[1];
+};
+
+const secretOf = (confirmUrl: string) => {
+  const m = /\/bus\/roles\/confirm#([A-Za-z0-9_-]{43})$/.exec(confirmUrl);
+  if (!m?.[1]) throw new Error(`no confirm link: ${confirmUrl}`);
+  return m[1];
+};
 
 type Clients = Awaited<ReturnType<typeof connect>>[];
 
@@ -99,11 +128,11 @@ const audits = async (uid: string) =>
       .all<{ action: string }>()
   ).results.map((r) => r.action);
 
-describe("the holder hands its role over (#3132)", () => {
+describe("role handover over /mcp always requires browser confirmation (#3393)", () => {
   const clients: Clients = [];
   afterAll(() => Promise.all(clients.map((c) => close(c))));
 
-  it("moves at once; the old session's ask answer then reaches the new holder", async () => {
+  it("even the live linked holder only proposes; the role moves only after browser confirmation", async () => {
     const s = await setup(clients);
     const [old, next] = s.agents;
     const id = (
@@ -135,6 +164,7 @@ describe("the holder hands its role over (#3132)", () => {
     });
     expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
 
+    // The live linked holder calls bus_role_propose: must propose, never move at once.
     const r = await tool(s.old, "bus_role_propose", {
       action: "set",
       namespace: s.space,
@@ -142,24 +172,49 @@ describe("the holder hands its role over (#3132)", () => {
       agent: next!.name,
     });
     expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
-    expect(r.structuredContent).toMatchObject({
-      handedOver: true,
-      role: { name: s.role, holderName: s.role, vacant: false },
-    });
-    expect(await audits(s.m.userId)).toEqual(["bus.role.moved"]);
-    // The row says the holder moved it, through its own MCP credential.
-    const row = await e.DB.prepare(
+    expect(r.structuredContent).toHaveProperty("confirmUrl");
+    expect(r.structuredContent).not.toHaveProperty("handedOver");
+    const confirmUrl = (r.structuredContent as { confirmUrl: string })
+      .confirmUrl;
+    const secret = secretOf(confirmUrl);
+
+    // Role has NOT moved yet (still held by old, whose bus name is the role).
+    const [before] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
+    expect(before?.holderName).toBe(s.role);
+    expect(await audits(s.m.userId)).toEqual(["bus.role.proposed"]);
+
+    // Member confirms the returned link in their browser -> role moves now.
+    const cookie = await freshCookie(s.m.userId);
+    const page = await browser.get(secret, { cookie }, e);
+    expect(page.status).toBe(200);
+    const confirm = await browser.post(
+      secret,
+      { cookie },
+      [
+        ["csrf", csrfOf(await page.text())],
+        ["decision", "confirm"],
+      ],
+      e,
+    );
+    expect(confirm.status).toBe(200);
+    const [after] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
+    expect(after?.holderName).toBe(s.role);
+    expect(await audits(s.m.userId)).toEqual([
+      "bus.role.proposed",
+      "bus.role.confirmed",
+      "bus.role.moved",
+    ]);
+    const movedRow = await e.DB.prepare(
       "select actor_cred_kind as cred, detail from audit_events where target_id = ? and action = 'bus.role.moved'",
     )
       .bind(s.m.userId)
       .first<{ cred: string; detail: string }>();
-    expect(row?.cred).toBe("pat");
-    expect(JSON.parse(row?.detail ?? "{}")).toMatchObject({
-      by: "holder",
-      identityId: expect.any(String),
+    expect(movedRow?.cred).toBe("session");
+    expect(JSON.parse(movedRow?.detail ?? "{}")).toMatchObject({
+      by: "member",
     });
 
-    // The old session closes; Leo answers its ask in the web app.
+    // The old session closes; the member answers its ask -> answer reaches the new holder.
     s.d.send({ v: 1, id: "down", type: "agent_down", agent_ref: old!.ref });
     const t = made.structuredContent as { threadId: string; commentId: string };
     const res = await api(
@@ -173,7 +228,7 @@ describe("the holder hands its role over (#3132)", () => {
     for (;;) {
       const f = await s.d.next();
       if (f.type !== "deliver") continue;
-      // The old session heard of the move first (#3132), while still open.
+      if (f.body?.startsWith("A proposal would move your role ")) continue;
       if (f.body?.startsWith("Your role ")) {
         expect(f.to_ref).toBe(old!.ref);
         moved = f.body;
@@ -185,7 +240,7 @@ describe("the holder hands its role over (#3132)", () => {
     expect(moved).toContain(`moved to ${next!.name}`);
   });
 
-  it("a session that doesn't hold the role only proposes, linked or not", async () => {
+  it("any non-holder session also only proposes, linked or not", async () => {
     const s = await setup(clients);
     const [old, next] = s.agents;
     for (const c of [s.next, s.unlinked]) {
@@ -215,7 +270,6 @@ describe("the holder hands its role over (#3132)", () => {
       name: s.role,
       agent: s.role,
     });
-    // Falls through to the proposal path, which refuses it as unchanged.
     expect(self.isError).toBe(true);
     const none = await tool(s.old, "bus_role_propose", {
       action: "set",

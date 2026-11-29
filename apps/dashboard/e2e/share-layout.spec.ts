@@ -12,6 +12,9 @@ const openShare = async (page: Page) => {
   await expect(
     page.getByRole("radiogroup", { name: "General access" }),
   ).toBeVisible();
+  await expect(
+    page.locator(".oa-share li [role=combobox]").first(),
+  ).toBeVisible();
 };
 
 const toastBox = (page: Page) =>
@@ -42,7 +45,7 @@ for (const [width, theme] of [[390, "light"]] as const) {
     await openShare(page);
 
     // Nothing in the panel is wider than the viewport; people rows keep
-    // the role select at 96px and truncate the address.
+    // the role select at 140px and truncate the address.
     const g = await page.evaluate(() => ({
       sideScroll:
         document.documentElement.scrollWidth -
@@ -54,7 +57,8 @@ for (const [width, theme] of [[390, "light"]] as const) {
       ].map((s) => s.getBoundingClientRect().width),
     }));
     expect(g.sideScroll).toBe(0);
-    for (const w of g.roles) expect(w).toBe(96);
+    expect(g.roles.length).toBeGreaterThan(0);
+    for (const w of g.roles) expect(w).toBe(140);
     await info.attach(`share-${width}-${theme}`, {
       body: await page.screenshot(),
       contentType: "image/png",

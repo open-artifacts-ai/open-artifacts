@@ -715,9 +715,9 @@ describe("a moved role takes the old session's notices along (#3132)", () => {
     expect(p.ok).toBe(true);
     const text = await roleText(s, old.ref);
     expect(text).toBe(
-      `A proposal would move your role "${role}" in ${s.namespace} to ${next.name}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${s.namespace}", name "${role}" and agent "${next.name}".`,
+      `A proposal would move your role "${role}" in ${s.namespace} to ${next.name}. Nothing moves until the person confirms it in their browser.`,
     );
-    // Nothing moved: only the person's confirm, or the holder, moves it.
+    // Nothing moved: only the person's browser confirmation moves it.
     const [r] = (await s.hub.listRoles()).filter((x) => x.name === role);
     expect(r?.holderName).toBe(role);
   });

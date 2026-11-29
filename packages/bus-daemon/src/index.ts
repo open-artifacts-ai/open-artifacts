@@ -64,6 +64,7 @@ import {
   LINK_HASHES_MAX,
   withLinkHash,
 } from "./agents.ts";
+import { agyCliHome, agyRenamedNames } from "./agy-names.ts";
 import {
   type AgyPluginRoute,
   type AgyProc,
@@ -248,6 +249,7 @@ import { startSelfCheck } from "./update/selfcheck.ts";
 import { Updater, type UpdaterDeps } from "./update/updater.ts";
 
 export * from "./agents.ts";
+export * from "./agy-names.ts";
 export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
 export * from "./codex-attest.ts";
@@ -525,6 +527,8 @@ export type DaemonDeps = {
     pluginHome?: () => AgyPluginRoute | null;
     /** Tests only: this daemon's bus home, as discovery compares it; default home(). */
     home?: string;
+    /** #3386: Antigravity's CLI data folder (`history.jsonl`); default ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity-cli. */
+    cliHome?: string;
     /** agy S2b: a pid's working directory, null when unreadable; default cwdOfPid. */
     cwdOf?: (pid: number) => string | null;
     /** agy S2b: the bus home a pid was started for (procBusHome). */
@@ -1178,6 +1182,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   // home that lists (the plugin's), so two running daemons never both do.
   const agDiscover = ag.discover ?? true;
   const agHome = ag.home ?? home();
+  const agyCliDir = ag.cliHome ?? agyCliHome();
   const agPids = ag.pids ?? agyPids;
   const agCwd = ag.cwdOf ?? cwdOfPid;
   const agHomeOf = ag.homeOf ?? procBusHome;
@@ -1689,7 +1694,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         rec.kind === "claude-code" ||
         rec.kind === "pi" ||
         rec.kind === "omp" ||
-        rec.kind === "codex"
+        rec.kind === "codex" ||
+        rec.kind === "antigravity"
       ) ||
       !rec.live ||
       rec.sentName === undefined ||
@@ -2384,6 +2390,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const title = names.get(rec.ref);
       if (title === undefined) continue;
       renameFromAdapter(rec, title.name, codexNameChosen(rec, title));
+    }
+  };
+  /** #3386: Antigravity `/rename` commands appear in `history.jsonl` and count as person-named. */
+  const renameAntigravityConversations = () => {
+    const live = agents
+      .all()
+      .filter((a) => a.kind === "antigravity" && a.live && !a.starting);
+    if (!live.length) return;
+    const names = agyRenamedNames(agyCliDir);
+    for (const rec of live) {
+      const renamed = names.get(rec.ref);
+      if (renamed === undefined) continue;
+      renameFromAdapter(rec, renamed, true);
     }
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
@@ -3777,6 +3796,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               hello.proposed_name,
               hello.name_chosen === true,
             );
+          if (prev.kind === "antigravity") {
+            const agyRenamed = agyRenamedNames(agyCliDir).get(prev.ref);
+            if (agyRenamed !== undefined)
+              renameFromAdapter(prev, agyRenamed, true);
+            else if (
+              hello.name_chosen === true &&
+              hello.proposed_name !== undefined
+            )
+              renameFromAdapter(prev, hello.proposed_name, true);
+            persistAgy();
+          }
           return {
             bus_name: prev.busName,
             namespace: prev.namespace,
@@ -3812,15 +3842,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           hello.kind === "codex"
             ? (codexTitle?.name ?? prev?.sessionName)
             : undefined;
+        // #3386: an Antigravity conversation renamed by a person (/rename in
+        // history.jsonl) registers under that chosen name, never an auto title.
+        const agyRenamed =
+          hello.kind === "antigravity"
+            ? agyRenamedNames(agyCliDir).get(hello.agent_ref)
+            : undefined;
+        const agyChosenName =
+          hello.kind === "antigravity"
+            ? (agyRenamed ??
+              (hello.name_chosen === true ? hello.proposed_name : undefined) ??
+              (prev?.nameChosen === true
+                ? (prev.sessionName ?? prev.proposedName)
+                : undefined))
+            : undefined;
         const proposedName =
-          codexName ?? hello.proposed_name ?? hello.agent_ref;
+          codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
         const adapterChoseName =
           hello.kind === "codex"
             ? codexNameChosen(prev, codexTitle)
-            : hello.kind === "pi" &&
-              (hello.name_chosen === true ||
-                (prev?.nameChosen === true &&
-                  prev.proposedName === proposedName));
+            : hello.kind === "antigravity"
+              ? agyChosenName !== undefined
+              : hello.kind === "pi" &&
+                (hello.name_chosen === true ||
+                  (prev?.nameChosen === true &&
+                    prev.proposedName === proposedName));
         // /clear (#1295): this new session runs in the process of a live
         // one whose session file is gone; it takes over that address.
         const files =
@@ -3846,6 +3892,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : agyStart !== undefined && !prev
               ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
               : undefined;
+        // #3386: a resumed Antigravity conversation with its own person-chosen
+        // /rename keeps that name rather than inheriting a starting `agy-N`.
+        const keepOldName =
+          old !== undefined &&
+          !(hello.kind === "antigravity" && adapterChoseName);
         seenAt.set(hello.agent_ref, ++seenSeq);
         if (old) takenOver.add(old.ref);
         const rec = agents.up({
@@ -3854,8 +3905,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
-          proposedName: old?.busName ?? proposedName,
-          busName: prev?.busName ?? old?.busName ?? proposedName,
+          proposedName: keepOldName ? old.busName : proposedName,
+          busName: prev?.busName ?? (keepOldName ? old.busName : proposedName),
           namespace: ns.namespace,
           namespaceSource: ns.source,
           global: ns.global,
@@ -3876,6 +3927,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             ? { linkHashes: carryLinks(instance, prev, old) as string[] }
             : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
+          ...(agyChosenName !== undefined
+            ? { sessionName: agyChosenName }
+            : {}),
           cwd,
           live: true,
         });
@@ -4168,9 +4222,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         pid: a.pid,
         procStart: a.procStart,
         cwd: a.cwd,
-        proposedName: a.proposedName,
-        ...(a.sentName !== undefined ? { sentName: a.sentName } : {}),
-        busName: a.busName,
+        proposedName: fitName(a.proposedName, 200),
+        ...(a.sentName !== undefined
+          ? { sentName: fitName(a.sentName, 200) }
+          : {}),
+        busName: fitName(a.busName, 200),
+        ...(a.nameChosen === true ? { nameChosen: true as const } : {}),
+        ...(a.sessionName !== undefined
+          ? { sessionName: fitName(a.sessionName, 200) }
+          : {}),
       });
     }
     for (const [ref, p] of agyPending)
@@ -4237,10 +4297,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       agyPending.delete(r.ref);
       noteFolder(r.cwd);
+      const agyRenamed = agyRenamedNames(agyCliDir).get(r.ref);
+      const proposedName = agyRenamed ?? r.proposedName;
+      const nameChosen = r.nameChosen === true || agyRenamed !== undefined;
+      const sessionName = agyRenamed ?? r.sessionName;
       const rec = agents.up({
         ref: r.ref,
         kind: "antigravity",
-        proposedName: r.proposedName,
+        proposedName,
         busName: r.busName,
         namespace: ns.namespace,
         namespaceSource: ns.source,
@@ -4250,6 +4314,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         procStart: r.procStart,
         cwd: r.cwd,
         live: true,
+        ...(nameChosen ? { nameChosen: true } : {}),
+        ...(sessionName !== undefined ? { sessionName } : {}),
         ...(r.sentName !== undefined ? { sentName: r.sentName } : {}),
       });
       seenAt.set(r.ref, ++seenSeq);
@@ -4924,6 +4990,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         [...agyPending.values()].map((p) => p.row),
         true,
       );
+    renameAntigravityConversations();
     if (agDiscover) discoverAgy();
     persistAgy();
   };

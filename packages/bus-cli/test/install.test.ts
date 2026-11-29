@@ -1037,9 +1037,10 @@ describe("install: the Claude Code output style (#1970, #2095)", () => {
       "Turned on the Artifacts Teammate output style\n   Restart your Claude Code sessions to use it.",
     );
     const settings = join(ctx.userHome, ".claude/settings.json");
-    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
-      outputStyle: "open-artifacts:Artifacts Teammate",
-    });
+    const parsed = JSON.parse(readFileSync(settings, "utf8"));
+    expect(parsed.outputStyle).toBe("open-artifacts:Artifacts Teammate");
+    expect(parsed.hooks.PermissionRequest).toBeDefined();
+    expect(parsed.hooks.Notification).toBeDefined();
     expect(await uninstall({ purge: false }, ctx)).toBe(0);
     expect(existsSync(settings)).toBe(false);
   });
@@ -1056,8 +1057,8 @@ describe("install: the Claude Code output style (#1970, #2095)", () => {
     expect(ctx.out()).toContain(
       "[[success]]✓[[/success]]  Added the Artifacts Teammate output style. You're on Explanatory; switch with /output-style.",
     );
-    expect(readFileSync(settings, "utf8")).toBe(
-      '{"outputStyle":"Explanatory"}\n',
+    expect(JSON.parse(readFileSync(settings, "utf8")).outputStyle).toBe(
+      "Explanatory",
     );
   });
 });
