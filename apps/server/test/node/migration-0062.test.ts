@@ -23,12 +23,12 @@ it("preserves the post-0061 schema except for native Design support", () => {
     const schema = db.prepare(
       "select name, sql from sqlite_schema order by name",
     );
-    const before = schema.all();
+    const schemaRows = () =>
+      schema.all() as { name: string; sql: string | null }[];
+    const before = schemaRows();
     db.exec(migration(target));
     expect(
-      schema
-        .all()
-        .filter(({ name }) => !String(name).includes("design_requests")),
+      schemaRows().filter(({ name }) => !name.includes("design_requests")),
     ).toEqual(
       before.map((row) =>
         row.name === "artifacts" || row.name === "versions"
