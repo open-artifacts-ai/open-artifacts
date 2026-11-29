@@ -1016,7 +1016,7 @@ function scanShell(text: string, file: string): Hit[] {
   const maskedLines = maskShell(text).split("\n");
   const hits: Hit[] = [];
   const SHELL_SLEEP_RE =
-    /(?:^\s*|[;&|{(`]\s*|\b(?:then|do|else|exec)\s+)(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
+    /(?:^\s*|[;&|{(`!]\s*|\b(?:if|elif|then|else|while|until|do|exec|time)\s+)(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
     if (SHELL_SLEEP_RE.test(line)) {

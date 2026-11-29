@@ -334,6 +334,10 @@ describe("no-test-sleeps", () => {
       join(dir, "packages", "bus-daemon", "test", "docker", "plant-sub.sh"),
       '#!/usr/bin/env bash\nresult="$(sleep 0.01; echo ready)"\ntest "$result" = ready\n',
     );
+    writeFileSync(
+      join(dir, "packages", "bus-daemon", "test", "docker", "plant-if.sh"),
+      "#!/usr/bin/env bash\nif sleep 0.01; then echo ready; fi\n",
+    );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
     writeFileSync(
       join(dir, "scripts", "ci", "no-test-sleeps.test.ts"),
@@ -347,6 +351,7 @@ describe("no-test-sleeps", () => {
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-sub.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant.sh", "shell sleep"],
       ["root-plant.test.ts", "setTimeout promise"],
