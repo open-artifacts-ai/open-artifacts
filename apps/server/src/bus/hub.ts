@@ -5885,13 +5885,16 @@ export class BusHub extends DurableObject<Env> {
     name: string,
   ): Promise<{ identityId: string; kind: string } | null> {
     if (typeof namespace !== "string" || typeof name !== "string") return null;
-    return one<{ identityId: string; kind: string }>(
+    const row = one<{ identityId: string | null; kind: string }>(
       this.ctx.storage.sql,
-      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? and identity_id is not null order by live desc, updated_at desc, rowid desc limit 1",
+      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? order by live desc, updated_at desc, rowid desc limit 1",
       OWNER_ORG_ID,
       namespace,
       name,
     );
+    return row?.identityId
+      ? { identityId: row.identityId, kind: row.kind }
+      : null;
   }
 
   /**

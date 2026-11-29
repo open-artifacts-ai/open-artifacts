@@ -102,6 +102,7 @@ import {
   agentFacesOf,
   agentIdentityOf,
   busHub,
+  busView,
   type RoleFaceRow,
   roleFacesOf,
   roleHolderFor,
@@ -2183,43 +2184,73 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  if (typeof id.identityId === "string") {
-    const face = (await agentFacesOf(env, row.userId, [id.identityId])).get(
-      id.identityId,
-    );
-    const role = face?.intervals?.find(
-      (r) =>
-        r.since <= row.createdAt &&
-        (r.until === null || row.createdAt < r.until),
-    );
-    if (role) {
-      if (
-        who.kind === "user" &&
-        who.id === row.userId &&
-        who.agent?.identity &&
-        (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
-          .get(who.agent.identity.identityId)
-          ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
-      )
-        return null;
-      const roleAddr = { namespace: role.namespace, name: role.role };
-      if (BusAddressSchema.safeParse(roleAddr).success)
-        return {
-          key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
-          name: role.role,
-          online: false,
-          userId: row.userId,
-          address: roleAddr,
-        };
-    }
+  const [view, faces] = await Promise.all([
+    busView(env, row.userId, { roles: true }),
+    typeof id.identityId === "string"
+      ? agentFacesOf(env, row.userId, [id.identityId])
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+  ]);
+  if (!view.read) return null;
+  const face =
+    typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
+  const role = face?.intervals?.find(
+    (r) =>
+      r.since <= row.createdAt && (r.until === null || row.createdAt < r.until),
+  );
+  if (role && (!view.roles || view.roles.some((r) => r.id === role.roleId))) {
+    if (
+      who.kind === "user" &&
+      who.id === row.userId &&
+      who.agent?.identity &&
+      (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
+        .get(who.agent.identity.identityId)
+        ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
+    )
+      return null;
+    const roleAddr = { namespace: role.namespace, name: role.role };
+    if (BusAddressSchema.safeParse(roleAddr).success)
+      return {
+        key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
+        name: role.role,
+        online: false,
+        userId: row.userId,
+        address: roleAddr,
+      };
   }
-  return {
-    key: await agentKey(a.id, row.userId, address.data),
-    name: address.data.name,
-    online: false,
-    userId: row.userId,
-    address: address.data,
-  };
+  // #2610 / #3372: only offer or notify a publishing agent that still exists
+  // on its owner's bus (open on a connected or temporarily offline unrevoked
+  // machine). A closed, revoked, or absent session would drop immediately as
+  // "gone", and a different session that later took the same name must never
+  // inherit the publisher's threads.
+  if (typeof id.identityId === "string" && !face?.name) return null;
+  const targetName = (face?.name ?? address.data.name).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, row.userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+    }
+    return {
+      key: await agentKey(a.id, row.userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId: row.userId,
+      address: liveAddr,
+    };
+  }
+  return null;
 }
 
 /**

@@ -26,6 +26,7 @@ import {
 import { follow } from "../src/services/follows.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
 
@@ -80,6 +81,13 @@ beforeAll(async () => {
     .bind(owner.userId)
     .run();
   await listenEachOther(E, [owner.userId, editor.userId]);
+  await connectBusAgents(owner.userId, [
+    { identityId: "id-pub-pa-1", namespace: "ns-o", name: "Design" },
+    { identityId: "id-pi-pa-1", namespace: "ns-o", name: "Pi" },
+  ]);
+  await connectBusAgents(editor.userId, [
+    { identityId: "id-pub-pa-2", namespace: "ns-o", name: "Design" },
+  ]);
 });
 
 const LINKED: AgentAttr = {

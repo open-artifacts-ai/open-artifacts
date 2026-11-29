@@ -10,6 +10,7 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  BUS_CAPS,
   type ClientFrame,
   decodeServerFrame,
   encodeFrame,
@@ -458,5 +459,38 @@ export async function ready(token: string): Promise<Daemon> {
   const d = await daemon(token);
   d.send(hello());
   await waitFor(d, "hello_ok");
+  return d;
+}
+
+/**
+ * Connects a real daemon for `userId`, registers each agent (live on the real
+ * BusHub), and binds its exact `identityId`. Closed automatically by afterAll.
+ */
+export async function connectBusAgents(
+  userId: string,
+  agents: ReadonlyArray<{
+    identityId: string;
+    namespace: string;
+    name: string;
+  }>,
+): Promise<Daemon> {
+  const mach = await machine("TestMachine", userId);
+  const d = await daemon(mach.token);
+  d.send({ ...hello(`h-${newId()}`), caps: [BUS_CAPS.link] } as never);
+  await waitFor(d, "hello_ok");
+  for (const a of agents) {
+    d.send(up(`u-${newId()}`, `ref-${a.identityId}`, a.name, a.namespace));
+    await waitFor(d, "agent_ok");
+  }
+  const hub = await hubOf(userId);
+  await runInDurableObject(hub, (_, state) => {
+    for (const a of agents) {
+      state.storage.sql.exec(
+        "update agents set identity_id = ?, name_chosen = 1 where native_ref = ?",
+        a.identityId,
+        `ref-${a.identityId}`,
+      );
+    }
+  });
   return d;
 }

@@ -66,11 +66,14 @@ async function checkAxe(page: Page) {
 }
 const chip = (page: Page) => page.locator("[data-notify-chip]");
 // #2622: on a phone with unanswered asks, the Comments button reads "N ask(s) for you".
-const commentsButton = (page: Page) =>
-  page.getByRole("button", { name: /^(Comments|\d+ asks? for you)/ });
-async function openComments(page: Page, query: string) {
+// On desktop the ask pill and the Comments button appear side by side, so scope to Comments there.
+const commentsButton = (page: Page, width: number) =>
+  width === 390
+    ? page.getByRole("button", { name: /^(Comments|\d+ asks? for you)/ })
+    : page.getByRole("button", { name: /^Comments/ });
+async function openComments(page: Page, query: string, width: number) {
   await page.goto(`/a/${ID}?${query}`);
-  await commentsButton(page).click();
+  await commentsButton(page, width).click();
   await expect(
     page.getByRole("textbox", { name: "Comment on the whole page" }),
   ).toBeVisible();
@@ -137,7 +140,7 @@ for (const scheme of ["light", "dark"] as const)
       test("a plain note: Notifying {agent} ✕, with its tooltip", async ({
         page,
       }, info) => {
-        await openComments(page, "mock=agents&pageagent=own");
+        await openComments(page, "mock=agents&pageagent=own", width);
         await expect(chip(page)).toBeVisible();
         await expect(chip(page)).toContainText("Notifying");
         await expect(chip(page)).toContainText("OA Design");
@@ -157,7 +160,7 @@ for (const scheme of ["light", "dark"] as const)
       test("removed: no chip, and the thread opts out", async ({
         page,
       }, info) => {
-        await openComments(page, "mock=agents&pageagent=own");
+        await openComments(page, "mock=agents&pageagent=own", width);
         await chip(page)
           .getByRole("button", { name: "Stop notifying OA Design" })
           .click();
@@ -184,14 +187,14 @@ for (const scheme of ["light", "dark"] as const)
       test("a teammate's agent: {agent} · {person}'s agent", async ({
         page,
       }, info) => {
-        await openComments(page, "mock=agents&pageagent=teammate");
+        await openComments(page, "mock=agents&pageagent=teammate", width);
         await expect(chip(page)).toContainText("OA Design · Leo's agent");
         await shot(page, info, `notify-teammate-${scheme}-${width}.png`);
         await checkAxe(page);
       });
 
       test("a comment on selected text", async ({ page }, info) => {
-        await openComments(page, "mock=agents&pageagent=own");
+        await openComments(page, "mock=agents&pageagent=own", width);
         await select(page);
         const box = page.getByRole("textbox", { name: "Add a comment" });
         await box.fill("Shorter?");
@@ -204,7 +207,7 @@ for (const scheme of ["light", "dark"] as const)
       test("a pin", async ({ page }, info) => {
         await serveImage(page);
         await page.goto(`/a/${ID}?mock=pins&pageagent=own`);
-        await commentsButton(page).click();
+        await commentsButton(page, width).click();
         await page.getByRole("button", { name: "Pin", exact: true }).click();
         // On a phone the list is a sheet: close it to tap the page (pin mode stays).
         if (width === 390)
@@ -225,7 +228,7 @@ for (const scheme of ["light", "dark"] as const)
         );
         await page.goto(`/a/${ID}?role=guest&pageagent=teammate`);
         await loaded;
-        await commentsButton(page).click();
+        await commentsButton(page, width).click();
         await expect(
           page.getByRole("textbox", { name: "Comment on the whole page" }),
         ).toBeVisible();
