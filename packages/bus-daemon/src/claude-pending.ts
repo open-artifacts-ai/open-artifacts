@@ -25,7 +25,8 @@ const PendingProofSchema = z.strictObject({
   pid: z.number().int().positive(),
   hash: z.string().regex(/^[0-9a-f]{64}$/),
   at: z.number().int().positive(),
-  procStart: z.string().min(1).max(100).optional(),
+  /** Required original process start time: prevents binding after PID reuse. */
+  procStart: z.string().min(1).max(100),
   instance: z
     .string()
     .regex(/^[a-z0-9-]{1,32}$/)

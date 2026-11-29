@@ -1,7 +1,9 @@
 // #3289: transient link-proof failures (daemon unreachable/timeout or
-// process_not_matched under load) are retried automatically without a manual
-// /mcp reconnect; persistent failures report a plain "not linked: <reason>,
-// <what to do>" line in `self`. Zero sleeps: fake Date clock and signals only.
+// process_not_matched under load) are retried automatically via startup drain,
+// spool publication watcher, and bounded backoff (never polled on sync ticks),
+// requiring original-process identity (procStart) before binding. Persistent or
+// missing-start failures report a plain "not linked: <reason>, <what to do>"
+// line in `self`. Zero sleeps: fake Date clock, fake timer, and signals only.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +11,7 @@ import { daemonLinkProofResult, selfText } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readPendingProofs, writePendingProof } from "../src/claude-pending.ts";
+import type { Timer } from "../src/sent.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(async () => {
@@ -22,6 +25,26 @@ const later = (ms: number) => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + ms);
 };
+
+function fakeTimer() {
+  const scheduled: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+  const timer: Timer = (ms, fn) => {
+    const entry = { ms, fn, cancelled: false };
+    scheduled.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+  const active = () => scheduled.filter((t) => !t.cancelled);
+  const fireNext = () => {
+    const next = active().at(-1);
+    if (!next) throw new Error("no active pending retry timer");
+    next.cancelled = true;
+    next.fn();
+    return next.ms;
+  };
+  return { timer, scheduled, active, fireNext };
+}
 
 async function startScene(opts: {
   procStart?: () => string | null;
@@ -48,6 +71,19 @@ async function startScene(opts: {
       }),
     );
   }
+  const clock = fakeTimer();
+  let drainCount = 0;
+  const drainWaiters: (() => void)[] = [];
+  const waitForDrain = (minCount: number) =>
+    drainCount >= minCount
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          const check = () => {
+            if (drainCount >= minCount) resolve();
+            else drainWaiters.push(check);
+          };
+          drainWaiters.push(check);
+        });
   const h = await daemonHarness({
     statusRosterMs: 20,
     claude: {
@@ -59,6 +95,11 @@ async function startScene(opts: {
       ...(opts.discover !== undefined ? { discover: opts.discover } : {}),
       procStart: opts.procStart ?? (() => "t0"),
       isRunning: () => true,
+      pendingTimer: clock.timer,
+      onPendingDrain: () => {
+        drainCount++;
+        for (const fn of drainWaiters.splice(0)) fn();
+      },
     },
   });
   if (opts.mcpConfig !== undefined) {
@@ -81,15 +122,30 @@ async function startScene(opts: {
       bus_name: "OA Design",
     });
   }
-  return { h, sessionsDir, pendingDir, mcpConfigFile };
+  return {
+    h,
+    sessionsDir,
+    pendingDir,
+    mcpConfigFile,
+    clock,
+    drains: () => drainCount,
+    waitForDrain,
+  };
 }
 
 describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
-  it("retries transient no_process_start (process_not_matched) automatically and links with zero /mcp reconnect", async () => {
+  it("never polls the spool on sync ticks; retries transient no_process_start via spool publication + bounded backoff and links with zero /mcp reconnect", async () => {
     let currentStart: string | null = "t0";
     const s = await startScene({ procStart: () => currentStart });
 
-    // Transient ps failure during mcp-proof's initial link_proof call.
+    // Startup drained once; repeated sync ticks do NOT read the spool.
+    const afterStart = s.drains();
+    expect(afterStart).toBe(1);
+    for (let i = 0; i < 5; i++) s.h.daemon.syncNow();
+    expect(s.drains()).toBe(afterStart);
+    expect(s.clock.active()).toHaveLength(0);
+
+    // Transient ps failure in daemon during mcp-proof's initial link_proof call.
     currentStart = null;
     const first = await daemonLinkProofResult({
       path: s.h.socketPath,
@@ -99,26 +155,41 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     expect(first).toEqual({ bound: false, reason: "no_process_start" });
     expect(s.h.of("link_bind")).toHaveLength(0);
 
-    // mcp-proof spooled the hash into pendingDir for automatic retry.
+    // mcp-proof captured original procStart "t0" and published to pendingDir.
+    const beforePub = s.drains();
     writePendingProof(s.pendingDir, {
       v: 1,
       pid: 4242,
       hash: HASH,
       at: Date.now(),
+      procStart: "t0",
       reason: "process_not_matched",
     });
-
-    // Sync tick while ps is STILL failing: proof stays queued, not dropped yet.
-    s.h.daemon.syncNow();
+    // Spool publication watcher triggers drain without any sync tick.
+    await s.waitForDrain(beforePub + 1);
     expect(s.h.of("link_bind")).toHaveLength(0);
     expect(readPendingProofs(s.pendingDir)).toHaveLength(1);
+    expect(s.clock.active()).toHaveLength(1);
+    expect(s.clock.active()[0]?.ms).toBe(1_000);
 
-    // ps recovers: next sync tick binds the hash automatically and sends link_bind!
+    // First bounded backoff retry while ps is STILL failing -> backs off to 2000ms.
+    expect(s.clock.fireNext()).toBe(1_000);
+    expect(s.h.of("link_bind")).toHaveLength(0);
+    expect(s.clock.active()).toHaveLength(1);
+    expect(s.clock.active()[0]?.ms).toBe(2_000);
+
+    // ps recovers: next bounded backoff retry binds automatically and stops retrying!
     currentStart = "t0";
-    s.h.daemon.syncNow();
+    expect(s.clock.fireNext()).toBe(2_000);
     const bind = await s.h.next("link_bind");
     expect(bind).toMatchObject({ agent_ref: "s-design", hash: HASH });
     expect(readPendingProofs(s.pendingDir)).toHaveLength(0);
+    expect(s.clock.active()).toHaveLength(0);
+
+    // No further spool reads on later sync ticks once bound.
+    const afterBind = s.drains();
+    s.h.daemon.syncNow();
+    expect(s.drains()).toBe(afterBind);
 
     // `self` reports no link_issue once linked.
     const adapter = await s.h.adapter("s-design", {
@@ -146,14 +217,14 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
       reason: "daemon_unreachable",
     });
 
-    const { h } = await startScene({ pendingDir });
-    // Daemon startup + initial sync binds the spooled proof automatically.
-    await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
-    expect(h.of("link_bind")[0]).toMatchObject({
+    const { h, clock } = await startScene({ pendingDir });
+    const bind = await h.next("link_bind");
+    expect(bind).toMatchObject({
       agent_ref: "s-design",
       hash: HASH,
     });
     expect(readPendingProofs(pendingDir)).toHaveLength(0);
+    expect(clock.active()).toHaveLength(0);
   });
 
   it("adopts and binds a spooled proof even in a non-default bus home (discover: false)", async () => {
@@ -184,10 +255,59 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
       reason: "daemon_unreachable",
     });
 
-    const { h } = await startScene({ pendingDir, procStart: () => "t0" });
-    h.daemon.syncNow();
+    const { h, clock } = await startScene({
+      pendingDir,
+      procStart: () => "t0",
+    });
+    await h.quiet();
     expect(h.of("link_bind")).toHaveLength(0);
     expect(readPendingProofs(pendingDir)).toHaveLength(0);
+    expect(clock.active()).toHaveLength(0);
+
+    const adapter = await h.adapter("s-design", {
+      kind: "claude-code",
+      pid: 4242,
+      cwd: "/repo",
+    });
+    const me = (await adapter.request({ type: "self", row: true })) as {
+      type: string;
+      agent: Record<string, unknown>;
+    };
+    expect(selfText(me.agent)).toMatch(
+      /not linked: process_not_matched .+, .+\/mcp/i,
+    );
+  });
+
+  it("rejects a spooled file missing procStart and surfaces missing-start failure immediately in self", async () => {
+    const pendingDir = mkdtempSync(join(tmpdir(), "ob-retry-nostart-"));
+    // Hand-craft a legacy/unattested spool file omitting procStart.
+    writeFileSync(
+      join(pendingDir, `4242-${HASH.slice(0, 12)}.json`),
+      `${JSON.stringify({ v: 1, pid: 4242, hash: HASH, at: Date.now() })}\n`,
+      { mode: 0o600 },
+    );
+    expect(readPendingProofs(pendingDir)).toHaveLength(0);
+
+    let currentStart: string | null = "t0";
+    const { h, clock } = await startScene({
+      pendingDir,
+      procStart: () => currentStart,
+    });
+    await h.quiet();
+    expect(h.of("link_bind")).toHaveLength(0);
+    expect(clock.active()).toHaveLength(0);
+
+    // Missing-start failure where helper also cannot read procStart (no spool written).
+    currentStart = null;
+    const reply = await daemonLinkProofResult({
+      path: h.socketPath,
+      pid: 4242,
+      hash: HASH,
+    });
+    expect(reply).toEqual({ bound: false, reason: "no_process_start" });
+    // Fallback check finds empty spool and stops immediately (no recurring polling).
+    expect(clock.fireNext()).toBe(1_000);
+    expect(clock.active()).toHaveLength(0);
 
     const adapter = await h.adapter("s-design", {
       kind: "claude-code",
@@ -204,26 +324,39 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
   });
 
   it("reports a plain 'not linked: <reason>, <what to do>' line in self when process_not_matched persists past retry window", async () => {
-    let currentStart: string | null = "t0";
-    const { h, pendingDir } = await startScene({
-      procStart: () => currentStart,
-    });
-
-    // Simulate persistent ps failure past the 1-minute retry window.
-    currentStart = null;
+    const pendingDir = mkdtempSync(join(tmpdir(), "ob-retry-persist-"));
+    // Helper captured procStart "t0" and spooled while daemon's ps stays unavailable.
     writePendingProof(pendingDir, {
       v: 1,
       pid: 4242,
       hash: HASH,
       at: Date.now(),
+      procStart: "t0",
       reason: "process_not_matched",
     });
-    later(61_000);
-    h.daemon.syncNow();
-    expect(readPendingProofs(pendingDir)).toHaveLength(0);
-    expect(h.of("link_bind")).toHaveLength(0);
+    let currentStart: string | null = "t0";
+    // Session starts known with "t0", then ps persistently fails on drain retries.
+    let calls = 0;
+    const s = await startScene({
+      pendingDir,
+      procStart: () => {
+        calls++;
+        // First call during initial syncClaude registers session "t0"; subsequent drain reads fail.
+        return calls === 1 ? currentStart : null;
+      },
+    });
+    currentStart = null;
+    expect(s.clock.active()).toHaveLength(1);
+    expect(s.h.of("link_bind")).toHaveLength(0);
 
-    const adapter = await h.adapter("s-design", {
+    // Advance past 60s retry window and fire the scheduled backoff timer.
+    later(61_000);
+    s.clock.fireNext();
+    expect(readPendingProofs(pendingDir)).toHaveLength(0);
+    expect(s.clock.active()).toHaveLength(0);
+    expect(s.h.of("link_bind")).toHaveLength(0);
+
+    const adapter = await s.h.adapter("s-design", {
       kind: "claude-code",
       pid: 4242,
       cwd: "/repo",

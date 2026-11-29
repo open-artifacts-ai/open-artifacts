@@ -91,7 +91,7 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     expect(ev).not.toContain(HASH);
   });
 
-  it("spools hash and still emits proof header on transient process_not_matched (no_process_start)", async () => {
+  it("spools hash with original procStart and still emits proof header on transient process_not_matched (no_process_start)", async () => {
     const ctx = installedCtx();
     const f = join(mkdtempSync(join(tmpdir(), "ob-tok-")), "token");
     writeFileSync(f, `${SECRET}\n`);
@@ -99,7 +99,7 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
       { tokenFile: f, instance: "staging" },
       ctx,
       proofDeps({
-        procStart: () => null,
+        procStart: () => "t0",
         link: async () => ({ bound: false, reason: "no_process_start" }),
       }),
     );
@@ -113,10 +113,34 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     expect(pending[0]?.entry).toMatchObject({
       pid: 40,
       hash: HASH,
+      procStart: "t0",
       instance: "staging",
       reason: "process_not_matched",
     });
-    expect(pending[0]?.entry.procStart).toBeUndefined();
+  });
+
+  it("refuses to spool or emit proof header when original procStart cannot be read (missing-start)", async () => {
+    for (const link of [
+      async () => ({ bound: false, reason: "no_process_start" }),
+      async () => {
+        throw new Error("daemon did not answer link_proof");
+      },
+    ]) {
+      const ctx = installedCtx();
+      const code = await mcpProof(
+        {},
+        ctx,
+        proofDeps({
+          procStart: () => null,
+          link,
+        }),
+      );
+      expect(code).toBe(0);
+      expect(JSON.parse(ctx.raw())).toEqual({});
+      expect(readPendingProofs(claudePendingDir(ctx.home))).toHaveLength(0);
+      const ev = readFileSync(join(ctx.home, "logs", "events.log"), "utf8");
+      expect(ev).not.toContain("state=retrying");
+    }
   });
 
   it("does NOT spool or emit proof header on permanent wrong_instance refusal", async () => {

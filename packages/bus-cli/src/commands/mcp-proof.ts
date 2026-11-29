@@ -191,9 +191,10 @@ export async function mcpProof(
     }
     // #3289: Claude Code caches headersHelper output for the entire MCP
     // connection and never re-runs it without a manual /mcp Reconnect. When an
-    // installed bus hits a transient failure, spool ONLY the SHA-256 hash for
-    // the daemon to retry automatically and still print the proof header so
-    // the session links once the daemon answers, with zero user action.
+    // installed bus hits a transient failure AND we have the original Claude
+    // process's start time (evidence of process identity against PID reuse),
+    // spool ONLY the SHA-256 hash for the daemon to retry automatically and
+    // still print the proof header so the session links with zero user action.
     const installed = deps.canSpool
       ? deps.canSpool()
       : existsSync(join(ctx.home, "machine.json"));
@@ -203,17 +204,19 @@ export async function mcpProof(
         try {
           procStart = (deps.procStart ?? claudeProcStartOf)(claude);
         } catch {}
-        writePendingProof(claudePendingDir(ctx.home), {
-          v: 1,
-          pid: claude,
-          hash,
-          at: ctx.now(),
-          ...(procStart ? { procStart } : {}),
-          ...(instance !== undefined ? { instance } : {}),
-          reason: transientReason,
-        });
-        headers[LINK_PROOF_HEADER] = proof;
-        retrying = true;
+        if (procStart) {
+          writePendingProof(claudePendingDir(ctx.home), {
+            v: 1,
+            pid: claude,
+            hash,
+            at: ctx.now(),
+            procStart,
+            ...(instance !== undefined ? { instance } : {}),
+            reason: transientReason,
+          });
+          headers[LINK_PROOF_HEADER] = proof;
+          retrying = true;
+        }
       } catch {}
     }
   }
