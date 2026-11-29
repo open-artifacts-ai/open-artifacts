@@ -42,9 +42,10 @@ const QUERY = `query($owner: String!, $name: String!, $head: String!, $branch: S
               statusCheckRollup {
                 state
                 contexts(first: 100) {
+                  pageInfo { hasNextPage }
                   nodes {
                     __typename
-                    ... on CheckRun { name conclusion status detailsUrl completedAt }
+                    ... on CheckRun { databaseId name conclusion status detailsUrl startedAt completedAt checkSuite { app { databaseId } workflowRun { workflow { id } } } }
                     ... on StatusContext { context state targetUrl createdAt }
                   }
                 }
@@ -65,13 +66,20 @@ const QUERY = `query($owner: String!, $name: String!, $head: String!, $branch: S
 
 type Context = {
   __typename?: string;
+  databaseId?: number;
   name?: string;
+  status?: string;
   conclusion?: string;
   detailsUrl?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  checkSuite?: {
+    app?: { databaseId?: number } | null;
+    workflowRun?: { workflow?: { id?: string } | null } | null;
+  } | null;
   context?: string;
   state?: string;
   targetUrl?: string;
-  completedAt?: string | null;
   createdAt?: string | null;
 };
 export type ReleasePr = {
@@ -87,6 +95,8 @@ export type ReleasePr = {
   fork: boolean;
   rollup: string;
   contexts: Context[];
+  /** True when GraphQL contexts(first: 100) had more pages (fail closed to raw rollup). */
+  contextsTruncated?: boolean;
   oid: string;
   /** Main already carries the version this PR's head sets (it landed; GitHub still reads it open). */
   landed?: boolean;
@@ -188,6 +198,7 @@ async function snapshot(exec: Exec, repo: string): Promise<Snapshot> {
       fork: Boolean(n.isCrossRepository),
       rollup: rollup?.state ?? "NONE",
       contexts,
+      contextsTruncated: Boolean(rollup?.contexts?.pageInfo?.hasNextPage),
       oid,
       landed: Boolean(mainV) && mainV === headV,
     },
@@ -447,11 +458,12 @@ async function plan(o: Opts): Promise<Plan> {
       result: { action: "draft", pr: pr.number },
       msg: `release PR #${pr.number} is ${pr.draft ? "a draft" : "from a fork"}, not queueing`,
     };
-  if (pr.rollup !== "SUCCESS")
+  const rollup = effectiveRollup(pr);
+  if (rollup !== "SUCCESS")
     return {
       do: "none",
-      result: { action: "not-green", pr: pr.number, state: pr.rollup },
-      msg: `release PR #${pr.number} checks are ${pr.rollup}, not queueing`,
+      result: { action: "not-green", pr: pr.number, state: rollup },
+      msg: `release PR #${pr.number} checks are ${rollup}, not queueing`,
     };
   // Only a head CI passed is queued: the required checks on that exact SHA,
   // looked up on every event, not taken from this event.
@@ -572,6 +584,7 @@ export async function arm(
   return { action: "enqueued", pr: p.pr.number };
 }
 
+const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const FAILED = new Set([
   "FAILURE",
   "TIMED_OUT",
@@ -579,13 +592,132 @@ const FAILED = new Set([
   "ACTION_REQUIRED",
   "STARTUP_FAILURE",
 ]);
+const isCompletedCheckRun = (c: Context): boolean =>
+  c.status !== undefined ? c.status === "COMPLETED" : Boolean(c.conclusion);
+const contextTime = (c: Context): number =>
+  Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt ?? "") || 0;
+
+/**
+ * Newer of two contexts for the same check identity: an open/in-progress
+ * CheckRun always beats a completed one (an active rerun holds the verdict),
+ * then higher databaseId (ids only grow, immune to clock skew), then timestamp.
+ */
+function newerContext(prev: Context, next: Context): Context {
+  if (
+    prev.__typename !== "StatusContext" &&
+    next.__typename !== "StatusContext"
+  ) {
+    const prevDone = isCompletedCheckRun(prev);
+    const nextDone = isCompletedCheckRun(next);
+    if (!prevDone && nextDone) return prev;
+    if (prevDone && !nextDone) return next;
+    if (
+      typeof prev.databaseId === "number" &&
+      Number.isFinite(prev.databaseId) &&
+      typeof next.databaseId === "number" &&
+      Number.isFinite(next.databaseId) &&
+      prev.databaseId !== next.databaseId
+    )
+      return next.databaseId > prev.databaseId ? next : prev;
+  }
+  const prevAt = contextTime(prev);
+  const nextAt = contextTime(next);
+  if (prevAt !== nextAt) return nextAt > prevAt ? next : prev;
+  // Equal or missing ordering fails closed: never let a passing run clear a failing one.
+  if (isContextFailed(prev) && !isContextFailed(next)) return prev;
+  return next;
+}
+
+/**
+ * Latest run per check identity: `(app, workflow, name)` for GitHub Actions
+ * CheckRun (another workflow or unavailable workflow identity never supersedes),
+ * `(app, name)` for non-Actions CheckRun (unknown app never supersedes), and
+ * `context` for StatusContext.
+ */
+function latestContexts(contexts: Context[]): Context[] {
+  const byKey = new Map<string, Context>();
+  for (const [idx, c] of contexts.entries()) {
+    const appId = c.checkSuite?.app?.databaseId;
+    let key: string;
+    if (c.__typename === "StatusContext") {
+      key = `status:${String(c.context ?? "")}`;
+    } else if (typeof appId !== "number" || !Number.isFinite(appId)) {
+      key = `check:unknown:${idx}:${String(c.name ?? "")}`;
+    } else if (appId === ACTIONS_APP_ID) {
+      const wfId = c.checkSuite?.workflowRun?.workflow?.id;
+      key =
+        typeof wfId === "string" && wfId.length > 0
+          ? `check:${appId}:${wfId}:${String(c.name ?? "")}`
+          : `check:${appId}:unknown:${idx}:${String(c.name ?? "")}`;
+    } else {
+      key = `check:${appId}:${String(c.name ?? "")}`;
+    }
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? newerContext(prev, c) : c);
+  }
+  return [...byKey.values()];
+}
+
+const ERROR_CONCLUSIONS = new Set([
+  "STARTUP_FAILURE",
+  "TIMED_OUT",
+  "ACTION_REQUIRED",
+]);
+
+const isContextFailed = (c: Context): boolean =>
+  c.__typename === "StatusContext"
+    ? c.state === "FAILURE" || c.state === "ERROR"
+    : isCompletedCheckRun(c) &&
+      Boolean(c.conclusion && FAILED.has(c.conclusion));
+
+const explainsRollup = (c: Context, rollup: string): boolean => {
+  if (rollup === "ERROR") {
+    return c.__typename === "StatusContext"
+      ? c.state === "ERROR"
+      : isCompletedCheckRun(c) &&
+          Boolean(c.conclusion && ERROR_CONCLUSIONS.has(c.conclusion));
+  }
+  return isContextFailed(c);
+};
+
+const isContextPassing = (c: Context): boolean =>
+  c.__typename === "StatusContext"
+    ? c.state === "SUCCESS"
+    : isCompletedCheckRun(c) &&
+      Boolean(c.conclusion && PASSING.has(c.conclusion));
+
+/**
+ * Effective rollup state for a PR head: GitHub's aggregate statusCheckRollup
+ * stays FAILURE when an older check suite was cancelled or failed on the same
+ * SHA (e.g. release-please editing a PR right after opening, #3391). When the
+ * full context list is present and actually contains a negative run matching
+ * the aggregate, judge each check by its latest run per app/(workflow)/name;
+ * unexplained negative rollups, truncated contexts, or empty contexts fail
+ * closed to the raw rollup.
+ */
+export function effectiveRollup(
+  pr: Pick<ReleasePr, "rollup" | "contexts" | "contextsTruncated">,
+): string {
+  if (pr.rollup !== "FAILURE" && pr.rollup !== "ERROR") return pr.rollup;
+  if (pr.contextsTruncated || pr.contexts.length === 0) return pr.rollup;
+  if (!pr.contexts.some((c) => explainsRollup(c, pr.rollup))) return pr.rollup;
+  const latest = latestContexts(pr.contexts);
+  if (latest.some(isContextFailed)) return pr.rollup;
+  if (latest.every(isContextPassing)) return "SUCCESS";
+  return "PENDING";
+}
+
 function failing(contexts: Context[]): { name: string; url?: string }[] {
   const out: { name: string; url?: string }[] = [];
-  for (const c of contexts) {
+  for (const c of latestContexts(contexts)) {
     if (c.__typename === "StatusContext") {
       if (c.state === "FAILURE" || c.state === "ERROR")
         out.push({ name: String(c.context), url: c.targetUrl });
-    } else if (c.conclusion && FAILED.has(c.conclusion))
+    } else if (
+      isCompletedCheckRun(c) &&
+      c.conclusion &&
+      FAILED.has(c.conclusion)
+    )
       out.push({ name: String(c.name), url: c.detailsUrl });
   }
   return out;
@@ -657,7 +789,8 @@ export async function blocker(o: {
   }
 
   if (pr) {
-    const bad = pr.rollup === "FAILURE" || pr.rollup === "ERROR";
+    const rollup = effectiveRollup(pr);
+    const bad = rollup === "FAILURE" || rollup === "ERROR";
     const old = o.now() - Date.parse(pr.createdAt) > DAY_MS;
     if (!bad && !old)
       return closed.length

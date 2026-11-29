@@ -226,7 +226,14 @@ export const Habits = z.object({
   ...base,
   ...optIn,
   type: z.literal("habits"),
+  /**
+   * #3393: Codex's SessionStart hook (`oa-bus rules codex-hook`) passes the
+   * thread's `session_id` from stdin so the daemon discovers and registers it
+   * immediately before the first OA write (verified against lock + rollout).
+   */
+  codex_thread: AGENT_REF.optional(),
 });
+export type HabitsRequest = z.infer<typeof Habits>;
 export const Self = z.object({
   ...base,
   ...optIn,
@@ -324,7 +331,7 @@ export type StatusRequest = z.infer<typeof StatusRequest>;
  */
 export const LinkProofRequest = z.object({
   ...base,
-  type: z.enum(["link_proof", "agy_call_seen"]),
+  type: z.literal("link_proof"),
   pid: z.number().int().positive(),
   hash: LinkProofHashSchema,
   /**
@@ -336,13 +343,6 @@ export const LinkProofRequest = z.object({
     .string()
     .regex(/^[a-z0-9-]{1,32}$/)
     .optional(),
-  /**
-   * agy S5: the Antigravity conversation this proof is for, from the
-   * tools/call `_meta` agy sends. Present, `pid` is an agy process and the
-   * daemon binds the hash only to the live antigravity session of that pid
-   * and conversation. Absent, the request is Claude's, as before.
-   */
-  conversation: AGENT_REF.optional(),
 });
 export type LinkProofRequest = z.infer<typeof LinkProofRequest>;
 

@@ -22,6 +22,33 @@ body {
   color: var(--oa-text);
   font: 400 var(--oa-text-sm) / 1.45 var(--oa-font-sans);
 }
+/* #3438: iOS Safari zooms the page when focusing a text field under 16px and
+   never zooms back out. Keep every focusable text field >= 16px on touch
+   devices and phone viewports while keeping pinch zoom (no maximum-scale=1)
+   and desktop typography intact. Unlayered so it beats Tailwind font-size
+   utilities; wrapped in :where() (specificity 0) so larger unlayered fields
+   such as .oa-doc-title keep their size. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  :where(
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="color"],
+      [type="file"],
+      [type="hidden"],
+      [type="button"],
+      [type="submit"],
+      [type="reset"],
+      [type="image"]
+    ),
+    textarea,
+    select,
+    [contenteditable]:not([contenteditable="false"])
+  ) {
+    font-size: max(16px, 1rem);
+  }
+}
 /* The one page gutter in the shell; pages add no side padding of their own. */
 .oa-page {
   --oa-page-gutter: var(--oa-space-6);

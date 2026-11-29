@@ -1,21 +1,29 @@
 // agy S2: the oa-bus agy plugin (SessionStart hook) and `oa-bus agy-hello`.
 // A fake agy (deps.which, a fake process table) and a scratch HOME only.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { busHome, readAgyConversation } from "@oa/bus-adapter-claude-code";
+import { fileURLToPath } from "node:url";
+import {
+  busHome,
+  daemonSocketPath,
+  readAgyConversation,
+} from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
-import { HelloRefused } from "@oa/bus-ipc";
-import { describe, expect, it, vi } from "vitest";
-import { nativeCallWitness } from "../src/commands/agy-call.ts";
+import { HelloRefused, serveDaemon } from "@oa/bus-ipc";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { agyCall } from "../src/commands/agy-call.ts";
+import * as helloCommand from "../src/commands/agy-hello.ts";
 import { AGY_HELLO_EVENT, agyHello } from "../src/commands/agy-hello.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
@@ -88,18 +96,6 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       "oa-bus": {
         SessionStart: [handler],
         PreInvocation: [handler],
-        PreToolUse: [
-          {
-            matcher: "call_mcp_tool",
-            hooks: [
-              {
-                type: "command",
-                command: expect.stringContaining("agy-call"),
-                timeout: 15,
-              },
-            ],
-          },
-        ],
       },
     });
     expect(checkAdapters(deps).antigravity).toBe("configured");
@@ -530,21 +526,88 @@ describe("oa-bus agy-hello (agy S2)", () => {
     });
   });
 
-  it("names the session from agy's title when there is one", async () => {
+  it("names the session from agy's title when there is one, without marking it chosen", async () => {
     const ctx = fakeCtx();
-    let name: unknown;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
     await agyHello(ctx, {
       stdin: async () => payload,
       proc: (pid) => TABLE[pid] ?? null,
       procStart: () => "t0",
       title: async () => "Bus Check",
       hello: async (h) => {
-        name = h.proposed_name;
+        seen = h;
         return { name: "bus-check" };
       },
       ppid: 300,
     });
-    expect(name).toBe("bus-check");
+    expect(seen?.proposed_name).toBe("bus-check");
+    expect(seen?.name_chosen).toBeUndefined();
+    expect(readAgyConversation(ctx.home, 200)?.nameChosen).toBeUndefined();
+  });
+
+  it("prefers a person's /rename over the automatic title and marks name_chosen (#3386)", async () => {
+    const ctx = fakeCtx();
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      renamed: () => "OA Routes - title check",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "OA Routes - title check" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("OA Routes - title check");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "OA Routes - title check",
+      nameChosen: true,
+    });
+  });
+
+  it("resolves a pre-conversation /rename (id-less history.jsonl + annotations/<id>.pbtxt) through default renamed reader", async () => {
+    const agyData = mkdtempSync(join(tmpdir(), "ob-agy-prehello-"));
+    mkdirSync(join(agyData, "annotations"), { recursive: true });
+    writeFileSync(
+      join(agyData, "history.jsonl"),
+      `${JSON.stringify({
+        display: "/rename agy link demo",
+        timestamp: Date.now(),
+        workspace: "/w/app",
+        type: "slash_command",
+      })}\n`,
+    );
+    writeFileSync(
+      join(agyData, "annotations", `${REF}.pbtxt`),
+      'title:"agy link demo"',
+    );
+    const ctx = fakeCtx();
+    ctx.env.ANTIGRAVITY_APP_DATA_DIR = agyData;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "agy link demo" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("agy link demo");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "agy link demo",
+      nameChosen: true,
+    });
   });
 
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {
@@ -602,44 +665,179 @@ describe("oa-bus agy-hello (agy S2)", () => {
   });
 });
 
-it("binds a captured PreToolUse shape to its configured HTTP entry and exact arguments", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "ob-agy-native-")), "mcp.json");
-  const config = {
-    mcpServers: {
-      pages: { serverUrl: "https://one.example/mcp" },
-      second: { serverUrl: "https://two.example/mcp" },
-      local: { command: "local" },
-    },
-  };
-  writeFileSync(file, JSON.stringify(config));
-  const conversationId = "de77814a-7977-4ceb-b099-379ea43f490c";
-  const event = {
-    hookEventName: "PreToolUse",
-    conversationId,
-    stepIdx: 4,
-    toolCall: {
-      name: "call_mcp_tool",
-      id: "call_123456789abc",
-      args: {
-        ServerName: "pages",
-        ToolName: "get_artifact",
-        Arguments: { id: "sample" },
+describe("legacy agy-call PreToolUse upgrade path (#3393)", () => {
+  let bundleDir = "";
+  let cliBundle = "";
+
+  beforeAll(async () => {
+    bundleDir = mkdtempSync(join(tmpdir(), "ob-agy-call-cli-"));
+    cliBundle = join(bundleDir, "cli.mjs");
+    await build({
+      entryPoints: [fileURLToPath(new URL("../src/cli.ts", import.meta.url))],
+      outfile: cliBundle,
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      mainFields: ["module", "main"],
+      banner: {
+        js: [
+          'import { createRequire as __obCreateRequire } from "node:module";',
+          "const require = __obCreateRequire(import.meta.url);",
+        ].join("\n"),
       },
-    },
-  };
-  const witness = () => nativeCallWitness(JSON.stringify(event), file);
-  const first = await witness();
-  expect(first).toEqual({
-    conversation: conversationId,
-    hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      alias: {
+        "@oa/shared/harness-skills": fileURLToPath(
+          new URL("../../shared/src/harness-skills.ts", import.meta.url),
+        ),
+        "@oa/shared/secrets": fileURLToPath(
+          new URL("../../shared/src/secrets.ts", import.meta.url),
+        ),
+      },
+      define: { __OA_BUS_VERSION__: JSON.stringify("0.0.0-test") },
+      external: ["bufferutil", "utf-8-validate"],
+      logLevel: "warning",
+    });
+  }, 30_000);
+
+  afterAll(() => {
+    if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
   });
-  event.toolCall.args.ServerName = "second";
-  expect((await witness())?.hash).not.toBe(first?.hash);
-  event.toolCall.args.ServerName = "pages";
-  event.toolCall.args.Arguments.id = "another";
-  expect((await witness())?.hash).not.toBe(first?.hash);
-  event.toolCall.args.ServerName = "local";
-  expect(await witness()).toBeUndefined();
-  event.toolCall.args.ServerName = "unknown";
-  expect(await witness()).toBeUndefined();
+
+  it("keeps an older ~/.gemini PreToolUse hook allowing calls with zero daemon IPC until oa-bus install removes it", async () => {
+    const { h, deps, dir } = setup();
+    await installAdapters(deps);
+
+    // Seed the older hooks.json that still invokes `oa-bus agy-call` on PreToolUse.
+    const handler = {
+      type: "command",
+      command: agyHookCommand(BIN, join(h, ".oa-bus")),
+      timeout: 15,
+    };
+    const oldHooks = {
+      "oa-bus": {
+        SessionStart: [handler],
+        PreInvocation: [handler],
+        PreToolUse: [
+          {
+            matcher: "call_mcp_tool",
+            hooks: [
+              {
+                ...handler,
+                command: `export OA_BUS_HOME='${join(h, ".oa-bus")}'; exec '${BIN[0]}' '${BIN[1]}' 'agy-call'`,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    writeFileSync(
+      join(dir, "hooks.json"),
+      `${JSON.stringify(oldHooks, null, 2)}\n`,
+    );
+
+    // Doctor/check flags the old PreToolUse hook as stale whether or not busBin is known.
+    expect(checkAdapters(deps).antigravity).toBe("missing");
+    expect(checkAdapters({ ...deps, busBin: undefined }).antigravity).toBe(
+      "missing",
+    );
+
+    // Before `oa-bus install` runs, invoking the upgraded CLI via the old hook
+    // still returns `{"decision":"allow"}` with exit 0 and touches no daemon socket,
+    // including for a >256 KiB publish payload and empty stdin.
+    const sockHome = mkdtempSync(
+      join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-ac-"),
+    );
+    let ipcCalls = 0;
+    const srv = await serveDaemon({
+      path: daemonSocketPath(sockHome),
+      onHello: () => {
+        ipcCalls++;
+        return { error: "unexpected" };
+      },
+      onFrame: () => {
+        ipcCalls++;
+        return undefined;
+      },
+      onLinkProof: () => {
+        ipcCalls++;
+        return { bound: false };
+      },
+    });
+    const runHook = (stdinPayload: string) =>
+      new Promise<{ code: number | null; out: string; err: string }>(
+        (resolve, reject) => {
+          const child = spawn(process.execPath, [cliBundle, "agy-call"], {
+            env: { ...process.env, HOME: h, OA_BUS_HOME: sockHome },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          child.stdin.on("error", () => {});
+          let out = "";
+          let err = "";
+          child.stdout.on("data", (d) => {
+            out += d;
+          });
+          child.stderr.on("data", (d) => {
+            err += d;
+          });
+          child.on("error", reject);
+          child.on("close", (code) =>
+            resolve({ code, out: out.trim(), err: err.trim() }),
+          );
+          child.stdin.end(stdinPayload);
+        },
+      );
+    try {
+      const bigEvent = JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: REF,
+        stepIdx: 1,
+        toolCall: {
+          name: "call_mcp_tool",
+          id: "call_123456789abc",
+          args: {
+            ServerName: "open-artifacts",
+            ToolName: "publish_artifact",
+            Arguments: { content: "x".repeat(270 * 1024) },
+          },
+        },
+      });
+      for (const payload of [bigEvent, "{}"]) {
+        const res = await runHook(payload);
+        expect(res.code, res.err).toBe(0);
+        expect(JSON.parse(res.out)).toEqual({ decision: "allow" });
+      }
+      expect(ipcCalls).toBe(0);
+    } finally {
+      await srv.close();
+      rmSync(sockHome, { recursive: true, force: true });
+    }
+
+    // Running `oa-bus install` removes PreToolUse while keeping SessionStart + PreInvocation.
+    await installAdapters(deps);
+    expect(hooksOf(dir)).toEqual({
+      "oa-bus": {
+        SessionStart: [handler],
+        PreInvocation: [handler],
+      },
+    });
+    expect(checkAdapters(deps).antigravity).toBe("configured");
+    expect(checkAdapters({ ...deps, busBin: undefined }).antigravity).toBe(
+      "configured",
+    );
+  });
+
+  it("agyCall unit shim always allows without reading stdin or touching configs", async () => {
+    const ctx = fakeCtx();
+    const stdin = vi.spyOn(helloCommand, "readStdin");
+    try {
+      expect(await agyCall(ctx)).toBe(0);
+      expect(ctx.out().map((line) => JSON.parse(line))).toEqual([
+        { decision: "allow" },
+      ]);
+      expect(stdin).not.toHaveBeenCalled();
+    } finally {
+      stdin.mockRestore();
+    }
+  });
 });

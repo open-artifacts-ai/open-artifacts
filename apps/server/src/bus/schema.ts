@@ -60,6 +60,7 @@ create table if not exists agents (
   waiting_kind text,
   waiting_label text,
   waiting_since integer,
+  waiting_notified_at integer,
   unique(machine_id, native_ref)
 );
 create unique index if not exists agents_live_name
@@ -509,6 +510,7 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["waiting_kind", "text"],
     ["waiting_label", "text"],
     ["waiting_since", "integer"],
+    ["waiting_notified_at", "integer"],
   ] as const)
     if (!agentCols.has(col))
       sql.exec(`alter table agents add column ${col} ${type}`);
@@ -714,11 +716,19 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec(
       "alter table agents add column name_chosen integer not null default 0",
     );
+  // #3389: lowercase pre-role harness title superseded when a role was
+  // assigned to the session, so reconnects carrying the old title keep the role.
+  if (!agentCols.has("superseded_name"))
+    sql.exec("alter table agents add column superseded_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");
   sql.exec(
     "create trigger if not exists agent_proofs_close_unaway after update of live on agents when new.live = 0 and new.away_since is null begin delete from agent_proofs where agent_id = new.id; end",
+  );
+  // #3393: direct lookup of live sessions by harness-set native_ref (agy, Codex, OpenCode).
+  sql.exec(
+    "create index if not exists agents_live_native_ref on agents(org_id, kind, native_ref) where live = 1",
   );
   // B14: send_keys.final (1 once the key's receipt left pending), set
   // wherever a receipt is finalized (settle, #expire). Backfilled from
@@ -804,6 +814,21 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
          global = coalesce((select a.global from agents a where a.id = former_names.agent_id), 0)`,
     );
   }
+  // #3389: one identity per session (additive-only migration). Track
+  // auto-claimed name-roles (#3252) and index role holders; existing hubs keep
+  // their rows, follows, reach and away state intact, and sync lazily on the
+  // next assign or reconnect. Pre-#3389 roles stay auto_name = 0 because a
+  // role matching its holder's name has ambiguous provenance (it may have been
+  // created directly in Roles with no moves, proposals, or reach) and must
+  // never be silently folded or deleted.
+  if (!roleCols.has("auto_name")) {
+    sql.exec(
+      "alter table roles add column auto_name integer not null default 0",
+    );
+  }
+  sql.exec(
+    "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
+  );
 }
 
 /**

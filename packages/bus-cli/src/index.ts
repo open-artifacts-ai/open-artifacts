@@ -31,16 +31,17 @@ export type Command = (
   | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
   | { cmd: "agy-watch" }
+  | { cmd: "waiting-hook" }
   | {
       cmd: "mcp-proxy";
       hub: string;
+      /** Legacy Antigravity added-instance flag (kept for binary-only upgrades, #3393). */
+      name?: string;
       tokenFile?: string;
-      /** The environment variable that holds the token (Codex passes it by name). */
+      /** The environment variable that holds the token (Codex or legacy agy passes it by name). */
       tokenEnv?: string;
       /** Which harness runs the proxy; OpenCode when absent. */
       for?: "opencode" | "codex" | "antigravity";
-      /** agy S5: an added instance's local name (#2793 S4); absent is main. */
-      name?: string;
     }
   | {
       cmd: "status";
@@ -85,6 +86,7 @@ const COMMANDS = new Set([
   "agy-call",
   "agy-hello",
   "agy-watch",
+  "waiting-hook",
   "mcp-proxy",
   "status",
   "logs",
@@ -131,7 +133,7 @@ const FLAGS: Record<string, string[]> = {
   daemon: ["instance"],
   uninstall: ["purge"],
   "mcp-proof": ["token-file", "instance"],
-  "mcp-proxy": ["instance", "token-file", "token-env", "for", "name"],
+  "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
   upgrade: ["allow-failed"],
 };
@@ -268,7 +270,7 @@ export function parse(argv: string[]): Command {
     return { cmd: "version", noColor, ...(home ? { home } : {}) };
   if (cmd === "mcp-proxy" && !values.instance)
     throw new Error(
-      `usage: ${BUS_CMD} mcp-proxy --instance <url> [--for codex|antigravity] [--name <instance name>] [--token-file <path> | --token-env <name>]`,
+      `usage: ${BUS_CMD} mcp-proxy --instance <url> [--for codex] [--token-file <path> | --token-env <name>]`,
     );
   if (cmd === "mcp-proxy") {
     const f = values.for;
@@ -278,15 +280,15 @@ export function parse(argv: string[]): Command {
       f !== "codex" &&
       f !== "antigravity"
     )
-      throw new Error("--for takes opencode, codex or antigravity");
+      throw new Error("--for takes opencode, codex, or antigravity");
+    if (values.name !== undefined && f !== "antigravity")
+      throw new Error("--name needs --for antigravity");
     if (
       values["token-env"] !== undefined &&
       f !== "codex" &&
       f !== "antigravity"
     )
-      throw new Error("--token-env needs --for codex or --for antigravity");
-    if (values.name !== undefined && f !== "antigravity")
-      throw new Error("--name needs --for antigravity");
+      throw new Error("--token-env needs --for codex or antigravity");
     if (values["token-env"] !== undefined && tokenFile)
       throw new Error("give --token-file or --token-env, not both");
   }
@@ -303,12 +305,12 @@ export function parse(argv: string[]): Command {
         ? {
             cmd,
             hub: values.instance as string,
+            ...(values.name ? { name: values.name } : {}),
             ...(tokenFile ? { tokenFile } : {}),
             ...(values["token-env"] ? { tokenEnv: values["token-env"] } : {}),
             ...(values.for
               ? { for: values.for as "opencode" | "codex" | "antigravity" }
               : {}),
-            ...(values.name !== undefined ? { name: values.name } : {}),
           }
         : route(cmd, values, rest);
   return { ...parsed, noColor, ...(home ? { home } : {}) } as Command;
@@ -368,6 +370,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "agy-call":
     case "agy-hello":
     case "agy-watch":
+    case "waiting-hook":
       return { cmd };
     case "mcp": {
       const harness = positionals[0] ?? "";

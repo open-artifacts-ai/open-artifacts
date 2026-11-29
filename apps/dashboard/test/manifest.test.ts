@@ -24,6 +24,9 @@ it("index.html links the manifest and the standalone meta tags", () => {
     '<meta name="apple-mobile-web-app-capable" content="yes" />',
   );
   expect(html).toContain(
+    '<meta name="apple-mobile-web-app-status-bar-style" content="default" />',
+  );
+  expect(html).toContain(
     '<meta name="mobile-web-app-capable" content="yes" />',
   );
   expect(html).toContain(

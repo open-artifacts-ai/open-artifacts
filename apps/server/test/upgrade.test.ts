@@ -364,4 +364,12 @@ describe("GET /upgrade.md", () => {
     const r = await get(`${APP}/skill.md`);
     expect(await r.text()).toContain("http://app.localhost/upgrade.md");
   });
+
+  it("upgrade.md tells agents they can run oa-bus upgrade directly (#3388)", async () => {
+    const md = await upgrade();
+    expect(md).toContain("`oa-bus upgrade`");
+    expect(md).toContain(
+      "Never run or tell them to run `npx @open-artifacts/bus`",
+    );
+  });
 });

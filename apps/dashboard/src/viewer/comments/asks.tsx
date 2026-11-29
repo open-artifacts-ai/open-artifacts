@@ -12,13 +12,21 @@ import type {
 import { viewerPath } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
   useTakeBackAsk,
 } from "../../api/comments";
+import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
@@ -37,6 +45,7 @@ import {
   textOf,
 } from "./ownWords";
 import { isPersonKey } from "./people";
+import { onViewport } from "./viewport";
 
 const MUTED = "text-muted-foreground";
 
@@ -45,6 +54,8 @@ export type Extras = {
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
+  /** #3376 part 2: share the artifact with mentioned non-readers before posting. */
+  sharePeople?: "commenter" | "viewer";
   /** #2508: the pictures attached in the box. */
   pictures?: PictureRef[];
 };
@@ -52,6 +63,7 @@ export type Extras = {
 export const extrasBody = (x: Extras) => ({
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
+  ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),
   ...(x.pictures?.length ? { pictures: x.pictures } : {}),
 });
 
@@ -113,15 +125,46 @@ export function nextAskFor(
 }
 
 type DState = MentionDelivery;
-/** What a mark shows: a queued notice is "sending" until the comment is HELD_AFTER_MS old. */
-type Shown = DState | "sending";
-const isWait = (d: Shown) => d === "queued" || d === "gone";
+/** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
+type Shown = DState | "sending" | "busy";
+const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
 
 /** A queued notice is delivered within moments; it is "held" only after this long. */
 export const HELD_AFTER_MS = 30_000;
 
+/** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+function busyDuration(
+  busySince?: string,
+  now = Date.now(),
+): string | undefined {
+  if (!busySince) return undefined;
+  const since = Date.parse(busySince);
+  if (!Number.isFinite(since)) return undefined;
+  const mins = Math.floor((now - since) / 60_000);
+  if (mins < 1) return undefined;
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${h} hr ${rem} min` : `${h} hr`;
+}
+
+/** #3425: plain-English delivery copy when a live agent is busy in its current step. */
+export const busyText = (
+  name: string,
+  busySince?: string,
+  now = Date.now(),
+): string => {
+  const dur = busyDuration(busySince, now);
+  return dur
+    ? `Will reach ${name} when it finishes its current step (busy for ${dur})`
+    : `Will reach ${name} when it finishes its current step`;
+};
+
 /** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
-function useShown(createdAt: string | undefined, states: readonly DState[]) {
+function useShown(
+  createdAt: string | undefined,
+  items: readonly { delivery: DState; busy?: boolean }[],
+) {
   const [, tick] = useState(0);
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
   // The end of "sending", fixed on first sight and clamped: a client clock running
@@ -133,32 +176,41 @@ function useShown(createdAt: string | undefined, states: readonly DState[]) {
       : Date.now() + Math.min(HELD_AFTER_MS, born + HELD_AFTER_MS - Date.now());
   const end = until.current;
   const sending = Date.now() < end;
-  const pending = sending && states.includes("queued");
+  const pending =
+    sending && items.some((x) => x.delivery === "queued" && !x.busy);
   useEffect(() => {
     if (!pending) return;
     const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
     return () => clearTimeout(t);
   }, [pending, end]);
-  return (d: DState): Shown => (d === "queued" && sending ? "sending" : d);
+  return (d: DState, busy?: boolean): Shown =>
+    d === "queued" ? (busy ? "busy" : sending ? "sending" : "queued") : d;
 }
 
-/** #2229: the details a mark opens, always "<agent>: <state>". A mention's gone is its own word. */
-export const markText = (name: string, d: Shown, mention = false) =>
-  `${name}: ${
-    d === "sending"
-      ? "sending"
-      : d === "queued"
-        ? "held until it's back"
-        : d === "gone"
-          ? mention
-            ? "not on the bus"
-            : "expired, offline too long"
-          : d === "withdrawn"
-            ? "removed before delivery"
-            : d === "seen"
-              ? "seen"
-              : "delivered"
-  }`;
+/** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
+export const markText = (
+  name: string,
+  d: Shown,
+  mention = false,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : `${name}: ${
+        d === "sending"
+          ? "sending"
+          : d === "queued"
+            ? "held until it's back"
+            : d === "gone"
+              ? mention
+                ? "not on the bus"
+                : "expired, offline too long"
+              : d === "withdrawn"
+                ? "removed before delivery"
+                : d === "seen"
+                  ? "seen"
+                  : "delivered"
+      }`;
 
 /** Two ticks for delivered or seen, a clock for held or expired. */
 export function DeliveryIcon({ d }: { d: Shown }) {
@@ -275,14 +327,18 @@ function MarkedChip({
   face: Parameters<typeof PartyFace>[0]["p"] & {
     name: string;
     delivery: DState;
+    busy?: boolean;
+    busySince?: string;
   };
   p: Parameters<typeof PartyFace>[0]["p"];
   guest: boolean;
   createdAt?: string;
 }) {
   const { open, props, float } = useDetail();
-  const shown = useShown(createdAt, [face.delivery])(face.delivery);
-  const detail = markText(face.name, shown, true);
+  const shown = useShown(createdAt, [
+    { delivery: face.delivery, busy: face.busy },
+  ])(face.delivery, face.busy);
+  const detail = markText(face.name, shown, true, face.busySince);
   const did = useId();
   return (
     <span className="relative inline-block align-middle">
@@ -294,6 +350,7 @@ function MarkedChip({
         type="button"
         data-mention-chip=""
         data-delivery={face.delivery}
+        data-delivery-busy={shown === "busy" ? "" : undefined}
         aria-describedby={did}
         aria-expanded={open}
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-accent-soft)] px-1 py-0.5 text-[var(--oa-accent-fg)] font-[inherit] text-[length:inherit]"
@@ -317,13 +374,20 @@ function MarkedChip({
   );
 }
 
-/** #2229: a problem's sentence, shown on the first comment it happens in. */
-const problemLine = (name: string, d: DState, notified: boolean) =>
-  d === "queued"
-    ? `${name} is offline. Held until it's back.`
-    : notified
-      ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
-      : `${name} isn't on the bus anymore. Mention another agent.`;
+/** #2229/#3425: a problem's sentence, shown on the first comment it happens in. */
+const problemLine = (
+  name: string,
+  d: Shown,
+  notified: boolean,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : d === "queued"
+      ? `${name} is offline. Held until it's back.`
+      : notified
+        ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
+        : `${name} isn't on the bus anymore. Mention another agent.`;
 
 type Problem = { id: string; m: CommentNotified; notified: boolean };
 
@@ -364,12 +428,12 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old.
+  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy).
   const shownOf = useShown(
     c.createdAt,
-    all.map((p) => p.m.delivery),
+    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy })),
   );
-  const list = all.filter((p) => shownOf(p.m.delivery) !== "sending");
+  const list = all.filter((p) => shownOf(p.m.delivery, p.m.busy) !== "sending");
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
@@ -382,7 +446,12 @@ export function Delivery({
           className="flex items-center gap-1"
         >
           <PartyFace p={m} guest={guest} />
-          {problemLine(m.name, m.delivery, notified)}
+          {problemLine(
+            m.name,
+            shownOf(m.delivery, m.busy),
+            notified,
+            m.busySince,
+          )}
         </li>
       ))}
     </ul>
@@ -413,10 +482,10 @@ export function DeliveryFaces({
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
   const shownOf = useShown(
     createdAt,
-    merged.map((m) => m.delivery),
+    merged.map((m) => ({ delivery: m.delivery, busy: m.busy })),
   );
   if (!merged.length) return null;
-  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery) }));
+  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery, m.busy) }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
   const rank = (d: Shown) => (isWait(d) ? 2 : d === "sending" ? 1 : 0);
@@ -437,7 +506,9 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows.map((m) => markText(m.name, m.shown, m.mention)).join(". ")}
+        {rows
+          .map((m) => markText(m.name, m.shown, m.mention, m.busySince))
+          .join(". ")}
       </span>
       <button
         type="button"
@@ -479,7 +550,7 @@ export function DeliveryFaces({
               className="flex items-center gap-1.5"
             >
               <PartyFace p={m} />
-              {markText(m.name, m.shown, m.mention)}
+              {markText(m.name, m.shown, m.mention, m.busySince)}
             </span>
           ))}
         </span>
@@ -1429,6 +1500,8 @@ type MentionedProps = {
     key: string;
     name: string;
     delivery?: DState;
+    busy?: boolean;
+    busySince?: string;
     /** A mentioned person, shown with their initials. */
     person?: CommentAuthor;
   })[];
@@ -1498,13 +1571,15 @@ function mentioned(
   return out;
 }
 
-/** Who gets notified: the mentioned agents. */
+/** Who gets notified: the mentioned agents and readable people. */
 export function notifyNames(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly (ArtifactAgent & { canRead?: boolean })[],
 ): string[] {
   const keys = new Set(mentionedKeys(text, agents));
-  return agents.filter((a) => keys.has(a.key)).map((a) => a.name);
+  return agents
+    .filter((a) => keys.has(a.key) && a.canRead !== false)
+    .map((a) => a.name);
 }
 
 /** The picked mentions as removable chips, and the "Will notify" line. */
@@ -1514,7 +1589,7 @@ export function MentionChips({
   onRemove,
 }: {
   text: string;
-  agents: readonly ArtifactAgent[];
+  agents: readonly (ArtifactAgent & { canRead?: boolean })[];
   onRemove: (a: ArtifactAgent) => void;
 }) {
   const keys = mentionedKeys(text, agents);
@@ -1522,7 +1597,7 @@ export function MentionChips({
   const names = notifyNames(text, agents);
   return (
     <div aria-live="polite" className={`flex flex-col gap-1 ${TXT}`}>
-      {names.length > 0 && chips.length > 0 && (
+      {chips.length > 0 && (
         <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
           {chips.map((a) => (
             <li
@@ -1567,12 +1642,6 @@ export function sortAgents(agents: readonly ArtifactAgent[]): ArtifactAgent[] {
 }
 
 /** "OA Manager-2" and "OA Manager (Sam)" both have the stem "oa manager". */
-const stemOf = (name: string) =>
-  name
-    .replace(/ \([^)]*\)$/, "")
-    .replace(/-\d+$/, "")
-    .toLowerCase();
-
 /** "19h", "5m", "3d": how long ago an away session was last active. */
 function ago(iso: string | null | undefined, now = Date.now()): string {
   const t = iso ? Date.parse(iso) : Number.NaN;
@@ -1583,12 +1652,19 @@ function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.floor(m / 1440)}d`;
 }
 
+/** "since 08:10": local 24h start time for live own agents (#3143). */
+function sinceTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `since ${hh}:${mm}`;
+}
+
 /**
- * "online" or "away 19h" for the viewer's own agent, with the machine after a
- * dot when the name stem repeats among their own agents. Another member's
- * agent leads with its owner and shows the state alone: "online · Sam's".
+ * #2577: what asking another person's agent does, in three plain states.
  */
-/** #2577: what asking another person's agent does, in three plain states. */
 export function askLine(a: ArtifactAgent): string | null {
   if (!a.owner || !a.askState) return null;
   return a.askState === "held"
@@ -1598,23 +1674,99 @@ export function askLine(a: ArtifactAgent): string | null {
       : `only answers ${a.owner}`;
 }
 
-function stateText(a: ArtifactAgent, all: readonly ArtifactAgent[]): string {
+function ownerStateText(a: ArtifactAgent): string {
   const line = askLine(a);
   if (line) return `${a.owner}'s agent \u00b7 ${line}`;
-  // No state at all: the bus did not answer, so nothing is claimed (an empty column; "Sam's" alone for another member's).
-  if (a.state === undefined && !a.online && !a.owner) return "";
-  if (a.owner && a.state === undefined && !a.online) return `${a.owner}'s`;
-  if (a.owner) return `${isOnline(a) ? "online" : "away"} \u00b7 ${a.owner}'s`;
-  const head = isOnline(a)
-    ? "online"
-    : ["away", ago(a.lastActiveAt)].filter(Boolean).join(" ");
-  const stem = stemOf(a.name);
-  const repeats =
-    all.filter((o) => !o.owner && stemOf(o.name) === stem).length > 1;
-  // A role identifies its current holder by machine in the picker.
-  return [head, a.session || repeats ? a.machine : null]
-    .filter(Boolean)
-    .join(" \u00b7 ");
+  if (a.state === undefined && !a.online) return `${a.owner}'s`;
+  return `${isOnline(a) ? "online" : "away"} \u00b7 ${a.owner}'s`;
+}
+
+/**
+ * Subtitle for one of the viewer's own agents (#3143 v8):
+ * app mark + app name, machine icon + short machine name, project folder,
+ * and start time ("since HH:MM") — no "online" text, since away plain
+ * sessions leave the list. Away roles still show "away <ago>".
+ */
+function OwnAgentSubtitle({
+  a,
+  grouped,
+}: {
+  a: ArtifactAgent;
+  grouped: boolean;
+}) {
+  const parts: ReactNode[] = [];
+  if (a.product || a.appKind) {
+    const label = appName({ kind: a.appKind ?? "", product: a.product });
+    parts.push(
+      <span
+        key="app"
+        className="inline-flex items-center gap-1 whitespace-nowrap"
+      >
+        <AppMark
+          product={a.product}
+          kind={a.appKind}
+          name={label}
+          className="size-[14px] align-[-2px]"
+        />
+        <span aria-hidden="true">{label}</span>
+      </span>,
+    );
+  }
+  if (a.machine) {
+    parts.push(
+      <span
+        key="machine"
+        className="inline-flex items-center gap-1 whitespace-nowrap"
+      >
+        <MachineIcon machine={a.machine} />
+        <span>{a.machine}</span>
+      </span>,
+    );
+  }
+  if (a.folder) {
+    parts.push(
+      <span key="folder" className="truncate">
+        {a.folder}
+      </span>,
+    );
+  }
+  if (a.state === "away") {
+    parts.push(
+      <span key="away" className="whitespace-nowrap">
+        {["away", ago(a.lastActiveAt)].filter(Boolean).join(" ")}
+      </span>,
+    );
+  } else if (isOnline(a)) {
+    const started = sinceTime(a.startedAt);
+    if (started) {
+      parts.push(
+        <span key="since" className="whitespace-nowrap">
+          {started}
+        </span>,
+      );
+    }
+  }
+  if (grouped) {
+    parts.push(
+      <span key="yours" className="whitespace-nowrap">
+        yours
+      </span>,
+    );
+  }
+  if (parts.length === 0) return null;
+  return (
+    <span
+      className={`flex flex-wrap items-center gap-x-1 text-[length:var(--oa-text-xs)] ${MUTED}`}
+    >
+      {parts.map((part, idx) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
+        <span key={idx} className="inline-flex min-w-0 items-center gap-1">
+          {idx > 0 && <span aria-hidden="true">{"\u00b7"}</span>}
+          {part}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /** The row's name: the bare agent name when the status line already names the owner ("Sam's"). */
@@ -1625,66 +1777,184 @@ const rowName = (a: ArtifactAgent & { personName?: string }) =>
       ? a.name.slice(0, -` (${a.owner})`.length)
       : a.name;
 
+export type MentionMenuPos = {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+};
+
+/**
+ * Computes fixed-position coordinates for MentionMenu next to `anchor`, kept
+ * inside the visible area (`visualViewport` when present, so iOS keyboard
+ * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
+ * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
+ * composer instead of floating at the top of the viewport.
+ */
+export function mentionMenuPos(
+  anchor: { top: number; bottom: number; right: number },
+  vp: {
+    innerWidth: number;
+    innerHeight: number;
+    vvTop?: number;
+    vvLeft?: number;
+    vvWidth?: number;
+    vvHeight?: number;
+  },
+): MentionMenuPos {
+  const GAP = 4;
+  const PAD = 8;
+  const MAX_H = 460;
+  const MIN_H = 48;
+  const vvTop = Math.max(0, vp.vvTop ?? 0);
+  const vvLeft = Math.max(0, vp.vvLeft ?? 0);
+  const vvWidth = vp.vvWidth ?? vp.innerWidth;
+  const vvHeight = vp.vvHeight ?? vp.innerHeight;
+  const vvBottom = vvTop + vvHeight;
+  const vvRight = vvLeft + vvWidth;
+
+  const width = Math.min(400, vvWidth - 24);
+  const right = Math.min(anchor.right, vvRight - 12);
+  const left = Math.max(vvLeft + 12, right - width);
+
+  const below = vvBottom - (anchor.bottom + GAP) - PAD;
+  const above = anchor.top - GAP - (vvTop + PAD);
+
+  if (below >= 220 || below >= above) {
+    const top = Math.max(vvTop + PAD, anchor.bottom + GAP);
+    const maxHeight = Math.min(MAX_H, Math.max(MIN_H, vvBottom - top - PAD));
+    return { top, left, width, maxHeight };
+  }
+  const bottomEdge = Math.min(vvBottom - PAD, anchor.top - GAP);
+  const maxHeight = Math.min(
+    MAX_H,
+    Math.max(MIN_H, bottomEdge - (vvTop + PAD)),
+  );
+  return {
+    bottom: vp.innerHeight - bottomEdge,
+    left,
+    width,
+    maxHeight,
+  };
+}
+
 export function MentionMenu({
   id,
   matches,
-  all = matches,
   active,
+  query,
   onPick,
+  unnamedCount = 0,
+  anchorRef,
 }: {
   id: string;
   matches: readonly ArtifactAgent[];
-  /** Every agent on the menu's roster: a machine shows on rows whose name stem repeats among these. */
+  /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
   all?: readonly ArtifactAgent[];
   active: number;
+  /** The typed query after `@`, for the empty-match message (#3376). */
+  query?: string;
   onPick: (a: ArtifactAgent) => void;
+  /** #3143: live unnamed agents of the viewer hidden from @; shows "N agents not named yet · Name them" when > 0. */
+  unnamedCount?: number;
+  /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
+  anchorRef?: { current: HTMLElement | null };
 }) {
+  const [pos, setPos] = useState<MentionMenuPos | null>(null);
+  useLayoutEffect(() => {
+    const el = anchorRef?.current;
+    if (!el) return;
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      const vv = window.visualViewport;
+      setPos(
+        mentionMenuPos(r, {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          vvTop: vv?.offsetTop,
+          vvLeft: vv?.offsetLeft,
+          vvWidth: vv?.width,
+          vvHeight: vv?.height,
+        }),
+      );
+    };
+    place();
+    const offViewport = onViewport(place);
+    const sheet = el.closest("[data-sheet-height]");
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(place);
+      ro.observe(el);
+      if (sheet) ro.observe(sheet);
+    }
+    sheet?.addEventListener("transitionend", place);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      offViewport();
+      ro?.disconnect();
+      sheet?.removeEventListener("transitionend", place);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorRef]);
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
   const grouped = matches.some((a) => a.owner && a.askState);
-  const row = (a: ArtifactAgent, i: number) => (
-    <div
-      key={a.key}
-      id={`${id}-${i}`}
-      role="option"
-      tabIndex={-1}
-      aria-selected={i === active}
-      aria-disabled={a.askState === "off" ? true : undefined}
-      className={`flex w-full cursor-pointer items-center gap-2 border-l-[3px] border-transparent px-2 py-1 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
-      // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
-      onMouseDown={(e) => {
-        e.preventDefault();
-        // Asking is off for this agent's person: it can't be picked.
-        if (a.askState !== "off") onPick(a);
-      }}
-    >
-      {isPersonKey(a.key) ? (
-        <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
-      ) : (
-        !isUnknown(a) && (
-          <span
-            aria-hidden="true"
-            className={`size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
-          />
-        )
-      )}
-      <span
-        className={`min-w-0 flex-1 ${grouped ? "flex flex-col" : "flex items-center gap-2"}`}
+  const row = (a: ArtifactAgent & { canRead?: boolean }, i: number) => {
+    const noAccess = isPersonKey(a.key) && a.canRead === false;
+    return (
+      <div
+        key={a.key}
+        id={`${id}-${i}`}
+        role="option"
+        tabIndex={-1}
+        aria-selected={i === active}
+        aria-disabled={a.askState === "off" ? true : undefined}
+        className={`flex w-full cursor-pointer items-start gap-2 border-l-[3px] border-transparent px-2 py-1.5 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
+        // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
+        onMouseDown={(e) => {
+          e.preventDefault();
+          // Asking is off for this agent's person: it can't be picked.
+          if (a.askState !== "off") onPick(a);
+        }}
       >
-        <b
-          className={`min-w-0 ${grouped ? "" : "flex-1"} truncate ${a.state === "away" ? MUTED : ""}`}
-        >
-          {rowName(a)}
-        </b>
-        <span className={`${MUTED} ${grouped ? "" : "shrink-0"}`}>
-          {isPersonKey(a.key)
-            ? "Person"
-            : grouped && !a.owner
-              ? [stateText(a, all), "yours"].filter(Boolean).join(" \u00b7 ")
-              : stateText(a, all)}
+        {isPersonKey(a.key) ? (
+          <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
+        ) : (
+          !isUnknown(a) && (
+            <span
+              aria-hidden="true"
+              className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
+            />
+          )
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <b
+            className={`min-w-0 truncate font-semibold ${a.state === "away" ? MUTED : ""}`}
+          >
+            {rowName(a)}
+          </b>
+          {noAccess ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Can't see this page
+            </span>
+          ) : isPersonKey(a.key) ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Person
+            </span>
+          ) : a.owner ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              {ownerStateText(a)}
+            </span>
+          ) : (
+            <OwnAgentSubtitle a={a} grouped={grouped} />
+          )}
         </span>
-      </span>
-    </div>
-  );
+      </div>
+    );
+  };
   const group = (label: string, from: number, to: number) => (
     <fieldset key={label} className="m-0 min-w-0 border-0 p-0">
       <legend className="sr-only">{label}</legend>
@@ -1710,11 +1980,30 @@ export function MentionMenu({
           ? "Agents and people"
           : "Agents on this page"
       }
-      className="rounded-md border border-border bg-background"
+      className={
+        pos
+          ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+          : anchorRef
+            ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+            : "rounded-md border border-border bg-background"
+      }
+      style={
+        pos
+          ? {
+              ...(pos.top !== undefined ? { top: pos.top } : {}),
+              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+              left: pos.left,
+              width: pos.width,
+              maxHeight: pos.maxHeight,
+            }
+          : undefined
+      }
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
-          No agent works on this page with that name.
+          {query?.trim()
+            ? `No one called "${query.trim()}" here`
+            : "No agent works on this page with that name."}
         </p>
       ) : grouped ? (
         <>
@@ -1726,6 +2015,23 @@ export function MentionMenu({
         </>
       ) : (
         matches.map(row)
+      )}
+      {unnamedCount > 0 && (
+        <div
+          className={`sticky bottom-0 border-t border-border bg-background px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
+        >
+          {unnamedCount === 1
+            ? "1 agent not named yet"
+            : `${unnamedCount} agents not named yet`}
+          {" \u00b7 "}
+          <a
+            href="/agents"
+            className="text-[var(--oa-accent-fg)] hover:underline"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            Name them
+          </a>
+        </div>
       )}
     </div>
   );

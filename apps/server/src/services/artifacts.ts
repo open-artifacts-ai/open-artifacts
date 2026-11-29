@@ -881,6 +881,7 @@ export function toSummary(
     currentVersion: a.currentVersion,
     createdAt: iso(a.createdAt),
     updatedAt: iso(a.updatedAt),
+    ...(a.archived && { archived: true }),
     deletedAt: a.deletedAt == null ? null : iso(a.deletedAt),
     lastAgent:
       a.lastAgentName == null
@@ -940,14 +941,24 @@ export const lastPublisherSql = sql<string | null>`(select json_array(
     and lv.version = "artifacts"."current_version")`;
 
 /**
+ * #2610: a signed-out visitor, a guest-role member or a guest or restricted
+ * cap sees the person who published, never the agent: no name, no face. The
+ * server decides it here, whatever the client does.
+ */
+export const hidesAgents = (caller: Caller): boolean =>
+  caller.kind !== "user" ||
+  isGuestRole(caller.user.role) ||
+  capsReads(capOfCaller(caller));
+
+/**
  * `lastAgent` as `caller` sees it (agentFor), from lastPublisherSql's value
- * alone. A missing version row hides the name.
+ * alone. A missing version row hides the name; an outsider gets none (#2610).
  */
 export function shownLastAgent(
   pub: string | null | undefined,
   caller: Caller,
 ): AgentRef | null {
-  if (!pub) return null;
+  if (!pub || hidesAgents(caller)) return null;
   const [via, by, email, name, displayName, agentName, agentVersion] =
     JSON.parse(pub) as (string | null)[];
   if (agentName == null) return null;
@@ -1294,6 +1305,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
+    eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
   ];
   // #1100: a doc is stored as markdown with doc = 1.
@@ -1301,8 +1313,13 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   else if (q.format)
     conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
+  // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
-    conds.push(eq(artifacts.lastAgentName, q.agent), agentShownSql(caller));
+    conds.push(
+      ...(hidesAgents(caller)
+        ? [sql`0`]
+        : [eq(artifacts.lastAgentName, q.agent), agentShownSql(caller)]),
+    );
   if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
   // owner "me" (any case) is the caller; anything else is an email.
   if (q.owner !== undefined && q.owner.trim().toLowerCase() === "me") {
@@ -1538,6 +1555,9 @@ function docSaveField(
   const by = d.by;
   const u = by?.userId ? people.get(by.userId) : undefined;
   if (!by || !u) return { docSave: { kind: d.kind } };
+  // #2610: an outsider sees no agent's name, not even as a save's author.
+  if (by.kind === "agent" && hidesAgents(caller))
+    return { docSave: { kind: d.kind } };
   if (by.kind === "agent")
     return {
       docSave: {
@@ -1655,8 +1675,9 @@ export async function listVersions(
     version: v.version,
     message: v.message,
     ...docSaveField(saves.get(v.version), people, caller, viewerId),
+    // #2610: an outsider gets the person (createdBy) only, never the agent.
     agent:
-      v.agent_name == null
+      v.agent_name == null || outsider
         ? null
         : {
             ...agentFor(
@@ -1969,7 +1990,7 @@ export async function patch(
     env,
     who,
     id,
-    lock ? "visibility" : "publish",
+    lock ? "visibility" : p.archived !== undefined ? "delete" : "publish",
   );
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
@@ -1993,6 +2014,7 @@ export async function patch(
     sets.push(col);
     vals.push(v);
   };
+  if (p.archived !== undefined) set("archived = ?", p.archived ? 1 : 0);
   if (p.title !== undefined) set("title = ?", p.title);
   if (p.description !== undefined) set("description = ?", p.description);
   if (p.visibility !== undefined) set("visibility = ?", p.visibility);

@@ -255,6 +255,12 @@ export interface Env {
   /** "1" on hosted installs (Me.instance.hosted). */
   HOSTED?: string;
   /**
+   * Hosted Team (and Team trial) audit log read/export window in days (#2458):
+   * 0..400, default AUDIT_TEAM_WINDOW_DAYS (30). "0" refuses Team like Solo
+   * (403 plan_required) without a rebuild. Ignored on Business and self-host.
+   */
+  AUDIT_TEAM_WINDOW_DAYS?: string;
+  /**
    * Comma list of FeatureFlag (@oa/shared parseFeatures). Unset (self-host
    * default): today's behaviour. usage_off: R.usage is 404 (hosted, P3 T19).
    */

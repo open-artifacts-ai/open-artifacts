@@ -5,6 +5,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@oa/ui/shadcn";
+import { Clock, X } from "lucide-react";
 import {
   type RefObject,
   useEffect,
@@ -19,11 +20,12 @@ import {
 } from "../../api/comments";
 import { TXT } from "../ui";
 import { PartyFace } from "./AuthorFace";
+import { busyText } from "./asks";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
 const GAP = 6;
-const CHIP =
+export const CHIP =
   "inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-background pl-1 text-foreground";
 
 /** What a chip says: face, name, and (when the caller may remove) the ×. */
@@ -57,18 +59,43 @@ export function Tip({
   );
 }
 
+/** #3425: per agent key in this thread, `busySince` (or undefined) if its latest delivery is queued & busy. */
+function busyAgentsInThread(t: CommentThread): Map<string, string | undefined> {
+  const seen = new Set<string>();
+  const busy = new Map<string, string | undefined>();
+  for (let i = t.comments.length - 1; i >= 0; i--) {
+    const c = t.comments[i];
+    if (!c) continue;
+    for (const m of [...(c.mentions ?? []), ...(c.notified ?? [])]) {
+      if (!m.delivery || seen.has(m.key)) continue;
+      seen.add(m.key);
+      if (m.delivery === "queued" && m.busy) {
+        busy.set(m.key, m.busySince);
+      }
+    }
+  }
+  return busy;
+}
+
 /** A view-only chip: focusable, tooltip on hover, focus and tap. */
-function ViewOnlyChip({ a }: { a: ThreadAgent }) {
+function ViewOnlyChip({
+  a,
+  busy,
+  busySince,
+}: {
+  a: ThreadAgent;
+  busy?: boolean;
+  busySince?: string;
+}) {
   const [open, setOpen] = useState(false);
+  const base = `Only ${a.for ?? "the person"}, whose agent it is, or the artifact's owner can remove it.`;
+  const tip = busy ? `${busyText(a.name, busySince)}. ${base}` : base;
   return (
-    <Tip
-      open={open}
-      onOpenChange={setOpen}
-      text={`Only ${a.for ?? "the person"}, whose agent it is, or the artifact's owner can remove it.`}
-    >
+    <Tip open={open} onOpenChange={setOpen} text={tip}>
       <button
         type="button"
         data-thread-agent={a.key}
+        data-busy={busy ? "" : undefined}
         className={`${CHIP} ${chipPad(a)} cursor-default font-[inherit]`}
         // A tap opens it (Radix opens on hover and focus only); the default is
         // kept from Radix's own click-to-close.
@@ -79,17 +106,25 @@ function ViewOnlyChip({ a }: { a: ThreadAgent }) {
       >
         <PartyFace p={a} />
         {a.name}
+        {busy && (
+          <Clock
+            aria-hidden="true"
+            data-busy-icon=""
+            className="size-3 text-[var(--oa-warning)]"
+          />
+        )}
       </button>
     </Tip>
   );
 }
 
 /** The chip's content for measuring: the same box without any behaviour. */
-const Ghost = ({ a }: { a: ThreadAgent }) => (
+const Ghost = ({ a, busy }: { a: ThreadAgent; busy?: boolean }) => (
   <span className={`${CHIP} ${chipPad(a)}`}>
     <PartyFace p={a} />
     {a.name}
-    {a.canRemove && <span className="inline-block size-[18px]" />}
+    {busy && <span className="inline-block size-3" />}
+    {a.canRemove && <span className="inline-block size-6" />}
   </span>
 );
 
@@ -272,10 +307,13 @@ export function ThreadAgents({
 }) {
   const rm = useAgentRemoval(t, api);
   const { run, set, gone, agents } = rm;
+  const busyMap = busyAgentsInThread(t);
   const [all, setAll] = useState(false);
   const { row, ghost, fit } = useFit(
     agents.length,
-    agents.map((x) => `${x.key}:${x.name}:${x.canRemove}`).join("|"),
+    agents
+      .map((x) => `${x.key}:${x.name}:${x.canRemove}:${busyMap.has(x.key)}`)
+      .join("|"),
   );
   if (agents.length === 0 && !gone) return null;
   const visible = all ? agents : agents.slice(0, fit);
@@ -293,20 +331,36 @@ export function ThreadAgents({
           }`}
         >
           <span className="shrink-0">Notifying</span>
-          {visible.map((a) =>
-            a.canRemove ? (
+          {visible.map((a) => {
+            const busy = busyMap.has(a.key);
+            const busySince = busyMap.get(a.key);
+            return a.canRemove ? (
               <span
                 key={a.key}
                 data-thread-agent={a.key}
+                data-busy={busy ? "" : undefined}
                 className={`${CHIP} ${chipPad(a)}`}
               >
                 <PartyFace p={a} />
-                {a.name}
+                {busy ? (
+                  <Tip text={busyText(a.name, busySince)}>
+                    <span className="inline-flex items-center gap-1">
+                      {a.name}
+                      <Clock
+                        aria-hidden="true"
+                        data-busy-icon=""
+                        className="size-3 text-[var(--oa-warning)]"
+                      />
+                    </span>
+                  </Tip>
+                ) : (
+                  a.name
+                )}
                 <Tip text={`Stop notifying ${a.name} in this thread`}>
                   <button
                     type="button"
                     aria-label={`Stop notifying ${a.name}`}
-                    className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
                     data-agent-x={a.key}
                     aria-disabled={
                       (set.isPending && set.variables?.key === a.key) ||
@@ -317,14 +371,19 @@ export function ThreadAgents({
                         run(a, true);
                     }}
                   >
-                    ×
+                    <X className="size-3" aria-hidden="true" />
                   </button>
                 </Tip>
               </span>
             ) : (
-              <ViewOnlyChip key={a.key} a={a} />
-            ),
-          )}
+              <ViewOnlyChip
+                key={a.key}
+                a={a}
+                busy={busy}
+                busySince={busySince}
+              />
+            );
+          })}
           {more > 0 && (
             <button
               type="button"
@@ -343,7 +402,7 @@ export function ThreadAgents({
             <span>Notifying</span>
             <span className="inline-flex h-6 px-2.5">+{agents.length}</span>
             {agents.map((a) => (
-              <Ghost key={a.key} a={a} />
+              <Ghost key={a.key} a={a} busy={busyMap.has(a.key)} />
             ))}
           </div>
         </div>

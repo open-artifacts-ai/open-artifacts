@@ -581,12 +581,22 @@ export const R = {
    * was done. Idempotent; neither can be undone through the API.
    */
   onboarding: "/api/v1/onboarding",
-  /** GET ?cursor&limit -> Page<AuditEvent> (org owner, admin). */
+  /**
+   * GET ?cursor&limit&actor&category&action&via&from&to&target -> AuditPage
+   * (org owner or admin in an interactive browser session only; members,
+   * guests, PATs and OAuth grants get 404). `total`, `totalCapped` and `hasAny`
+   * are returned on the first page (when `cursor` is omitted).
+   */
   audit: "/api/v1/audit",
   /**
-   * GET ?cursor -> NDJSON of AuditEvent, newest first, at most 5000 events
-   * (10 pages of 500) per request. When more remain, the response carries
-   * AUDIT_NEXT_CURSOR_HEADER; pass it back as ?cursor to continue.
+   * GET ?cursor&format=ndjson|csv&actor&category&action&via&from&to&target
+   * (org owner or admin in an interactive browser session only; 404 otherwise).
+   * - `format=ndjson` (default): NDJSON of AuditEvent, newest first, up to
+   *   5000 events (10 pages of 500) per request; AUDIT_NEXT_CURSOR_HEADER
+   *   continues it.
+   * - `format=csv`: UTC RFC 4180 CSV with spreadsheet formula neutralization,
+   *   up to AUDIT_CSV_MAX_ROWS (10,000) matching rows (400 too_many_rows past
+   *   that).
    */
   auditExport: "/api/v1/audit/export",
 } as const;

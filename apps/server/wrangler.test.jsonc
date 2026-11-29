@@ -67,6 +67,7 @@
     "ACCESS_CLIENT_SECRET": "test-client-secret",
     "SESSION_SECRET": "test-session-secret-0123456789abcdef",
     "CONTENT_SIGNING_KEY": "test-content-signing-key-0123456789",
+    "AUDIT_TEAM_WINDOW_DAYS": "30",
     "CF_ACCOUNT_ID": "test-account"
   }
 }

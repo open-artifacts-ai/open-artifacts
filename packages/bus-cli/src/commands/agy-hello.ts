@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type AgyConversation,
+  agyAppDataDir,
   agyHello as agyHelloFrame,
   agyTitle,
   agyWatchLive,
@@ -15,7 +16,7 @@ import {
   socketDirProblem,
   writeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
-import { createEventLog } from "@oa/bus-daemon";
+import { agyRenamedName, createEventLog } from "@oa/bus-daemon";
 import {
   BRIEF_RULES,
   connectDaemon,
@@ -45,6 +46,8 @@ export type AgyHelloDeps = {
   proc: Proc;
   procStart: (pid: number) => string | null;
   title: (conversationId: string) => Promise<string | undefined>;
+  /** #3386: a person's `/rename` for this conversation, if any (never an auto title). */
+  renamed: (conversationId: string, cwd?: string) => string | undefined;
   /**
    * Says hello and closes; resolves to the bus name, rejects with the
    * refusal. With `rules`, it first asks the daemon for the bus rules over the
@@ -117,6 +120,8 @@ const defaults = (ctx: Ctx): AgyHelloDeps => ({
   proc: readProc,
   procStart: procStartOf,
   title: (id) => agyTitle(id),
+  renamed: (id, cwd) =>
+    agyRenamedName(agyAppDataDir(ctx.env, ctx.userHome), id, cwd),
   hello: async (hello, rules) => {
     const problem = socketDirProblem(ctx.home);
     if (problem) throw new Error(problem);
@@ -219,13 +224,17 @@ export async function agyHello(
     if (start && agy !== undefined && procStart !== null) {
       fields.pid = agy;
       fields.ref = start.conversationId;
-      const name = nameFromTitle(await deps.title(start.conversationId));
+      const renamed =
+        deps.renamed(start.conversationId, start.cwd)?.trim() || undefined;
+      const name =
+        renamed ?? nameFromTitle(await deps.title(start.conversationId));
       const conv: AgyConversation = {
         pid: agy,
         procStart,
         conversationId: start.conversationId,
         cwd: start.cwd,
         ...(name === undefined ? {} : { name }),
+        ...(renamed === undefined ? {} : { nameChosen: true as const }),
       };
       const hello = agyHelloFrame(conv);
       if (!hello) fields.reason = "bad_hello";

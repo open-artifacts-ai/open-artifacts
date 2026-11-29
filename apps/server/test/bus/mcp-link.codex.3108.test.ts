@@ -1,10 +1,9 @@
-// #3108: Codex's OAuth entry sends no link proof, only its own call ids in
-// `_meta`. linkRequest builds a check from them and the member's own hub asks
-// the member's own daemons (only those that listed codex_check). Real hubs and
-// daemon sockets; the daemon's answers are frames, the time cap is a fake timer.
+// #3108 legacy BusHub challenge RPCs (codexCallDecision, codexCallCheck,
+// codexVersionTarget, codexCallVerdict). Direct native-session linking on
+// linkRequest (#3393) is tested in mcp-link.native-session.test.ts; these
+// tests keep the still-present DO challenge path covered until cleanup removes it.
 import { runInDurableObject } from "cloudflare:test";
 import {
-  AGY_CHECK_HEADER,
   BUS_CAPS,
   type ClientFrame,
   CODEX_VERDICT_HEADER,
@@ -15,9 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BusHub } from "../../src/bus/hub.js";
 import { lateVersion } from "../../src/services/agent-usage.js";
 import { publish } from "../../src/services/artifacts.js";
-import { linkRequest, PROOF_LOOKUP_MS } from "../../src/services/bus.js";
+import { PROOF_LOOKUP_MS } from "../../src/services/bus.js";
 import { getUser } from "../../src/services/users.js";
-import { MCP_URL } from "../mcp-helpers.js";
 import {
   type Daemon,
   daemon,
@@ -52,7 +50,7 @@ type Check = {
   mode: Record<string, string>;
 };
 
-/** A member, a machine, a daemon that listed codex_check and a live codex session `thread`. */
+/** A member, a machine, a daemon that listed codex_check and a live session `thread`. */
 async function scene(
   caps: string[] = CAPS,
   thread = uuid(),
@@ -61,10 +59,7 @@ async function scene(
 ) {
   const m = await member();
   const mach = await machine("Laptop", m.userId);
-  const d = await daemon(mach.token, {
-    ...headers,
-    ...(kind === "antigravity" ? { [AGY_CHECK_HEADER]: "1" } : {}),
-  });
+  const d = await daemon(mach.token, headers);
   d.send({ ...hello(id("h")), caps } as ClientFrame);
   const ok = await waitFor(d, "hello_ok");
   d.send({
@@ -89,52 +84,49 @@ const checksOf = (d: Daemon) =>
 const reply = (d: Daemon, re: string, ok: boolean) =>
   d.send({ v: 1, id: id("r"), type: "codex_call_checked", re, ok } as never);
 
-type Meta = Record<string, unknown>;
-const body = (name: string, meta: Meta, args: unknown = {}) => ({
-  jsonrpc: "2.0",
-  id: 1,
-  method: "tools/call",
-  params: { name, arguments: args, _meta: meta },
-});
-const req = (b: unknown) =>
-  new Request(MCP_URL, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: "Bearer x",
-    },
-    body: JSON.stringify(b),
-  });
-const turn = (thread: string, extra: Meta = {}) => ({
-  session_id: thread,
+type CheckSpec = {
+  thread_id: string;
+  tool: string;
+  mode:
+    | { kind: "code"; call_id: string; item_id: string }
+    | { kind: "direct"; call_id: string; args_sha256: string };
+};
+
+const codeCheck = (
+  thread: string,
+  tool = "ping",
+  call_id = execCall(),
+  item_id = itemId(),
+): CheckSpec => ({
   thread_id: thread,
-  turn_id: uuid(),
-  thread_source: "user",
-  ...extra,
-});
-const codeMeta = (thread: string, over: Meta = {}): Meta => ({
-  callId: execCall(),
-  threadId: thread,
-  itemId: itemId(),
-  "x-codex-turn-metadata": turn(thread),
-  ...over,
-});
-const directMeta = (thread: string, over: Meta = {}): Meta => ({
-  callId: directCall(),
-  threadId: thread,
-  "x-codex-turn-metadata": turn(thread),
-  ...over,
+  tool,
+  mode: { kind: "code", call_id, item_id },
 });
 
-/** Runs the call; the daemon `d` answers the first check it gets with `ok` (or never, when null). */
-async function run(
+const directCheck = async (
+  thread: string,
+  tool = "add_comment",
+  args: unknown = {},
+  call_id = directCall(),
+): Promise<CheckSpec> => {
+  const args_sha256 = await canonicalArgsSha256(args);
+  if (!args_sha256) throw new Error("unhashable args");
+  return {
+    thread_id: thread,
+    tool,
+    mode: { kind: "direct", call_id, args_sha256 },
+  };
+};
+
+/** Runs hub.codexCallDecision; the daemon `d` answers the first check with `ok` (or never, when null). */
+async function runDecision(
   userId: string,
   d: Daemon | null,
-  b: unknown,
+  spec: CheckSpec,
   ok: boolean | null,
 ) {
-  const p = linkRequest(e as never, userId, req(b));
+  const hub = await hubOf(userId);
+  const p = hub.codexCallDecision(spec);
   if (d && ok !== null) {
     const f = await waitFor(d, "codex_call_check");
     reply(d, f.id, ok);
@@ -148,24 +140,26 @@ describe("hello (#3108)", () => {
   it("lists codex_check only to a hello that listed it", async () => {
     const a = await scene();
     expect(a.ok.caps).toContain(BUS_CAPS.codexCheck);
-    expect(a.ok.caps).not.toContain(BUS_CAPS.agyCheck);
+    expect(a.ok.caps).not.toContain("agy_check");
     const b = await scene([BUS_CAPS.link, BUS_CAPS.ids]);
     expect(b.ok.caps).not.toContain(BUS_CAPS.codexCheck);
   });
 });
 
-describe("a Codex call with no proof (#3108)", () => {
+describe("legacy BusHub challenge RPCs (#3108)", () => {
   it.each([
     [true, "attested"],
     [false, "daemon_refused"],
   ] as const)(
-    "reports the final link decision for daemon answer %s",
+    "reports the final verdict for daemon answer %s",
     async (ok, reason) => {
       const { m, d, thread } = await scene(CAPS, uuid(), {
         [CODEX_VERDICT_HEADER]: "1",
       });
-      const result = await run(m.userId, d, body("ping", codeMeta(thread)), ok);
+      const result = await runDecision(m.userId, d, codeCheck(thread), ok);
       expect(Boolean(result.identity)).toBe(ok);
+      const hub = await hubOf(m.userId);
+      await hub.codexCallVerdict(thread, reason);
       const verdict = await waitFor(d, "codex_call_verdict");
       expect(verdict).toEqual({
         v: 1,
@@ -176,144 +170,64 @@ describe("a Codex call with no proof (#3108)", () => {
       });
     },
   );
+
   it("does not send verdicts to a released codex_check daemon", async () => {
     const { m, d, thread } = await scene();
     const hub = await hubOf(m.userId);
     await hub.codexCallVerdict(thread, "daemon_refused");
-    // A later check and its answer confirm the old connection remains usable.
-    const result = await run(m.userId, d, body("ping", codeMeta(thread)), true);
-    expect(result.identity).toBeDefined();
+    const result = await runDecision(m.userId, d, codeCheck(thread), true);
+    expect(result.identity).not.toBeNull();
     expect(
       framesSeen(d).some((frame) => frame.type === "codex_call_verdict"),
     ).toBe(false);
   });
+
   it("code mode: links to the codex session of the thread when the daemon says yes", async () => {
     const { m, d, thread } = await scene();
-    const meta = codeMeta(thread);
-    const r = await run(m.userId, d, body("ping", meta), true);
+    const spec = codeCheck(thread);
+    const r = await runDecision(m.userId, d, spec, true);
     expect(r.identity).toMatchObject({ kind: "codex" });
     const [c] = checksOf(d);
     expect(c).toMatchObject({
       thread_id: thread,
       tool: "ping",
-      mode: { kind: "code", call_id: meta.callId, item_id: meta.itemId },
+      mode: spec.mode,
     });
   });
 
   it("direct mode: sends the canonical hash of the arguments", async () => {
     const { m, d, thread } = await scene();
     const args = { b: 2, a: { z: 1, y: [1, 2] } };
-    const meta = directMeta(thread);
-    const r = await run(m.userId, d, body("add_comment", meta, args), true);
+    const spec = await directCheck(thread, "add_comment", args);
+    const r = await runDecision(m.userId, d, spec, true);
     expect(r.identity).toMatchObject({ kind: "codex" });
     expect(checksOf(d)[0]?.mode).toEqual({
       kind: "direct",
-      call_id: meta.callId,
+      call_id: (spec.mode as { call_id: string }).call_id,
       args_sha256: await canonicalArgsSha256({ a: { y: [1, 2], z: 1 }, b: 2 }),
     });
   });
 
-  it("accepts the turn metadata as JSON text", async () => {
-    const { m, d, thread } = await scene();
-    const meta = codeMeta(thread, {
-      "x-codex-turn-metadata": JSON.stringify(turn(thread)),
-    });
-    const r = await run(m.userId, d, body("ping", meta), true);
-    expect(r.identity).toBeDefined();
-  });
-
-  it("is unlinked, and asks nobody, for a thread id the turn metadata contradicts", async () => {
-    const { m, d, thread } = await scene();
-    const meta = codeMeta(thread, { "x-codex-turn-metadata": turn(uuid()) });
-    const r = await run(m.userId, d, body("ping", meta), null);
-    expect(r.identity).toBeUndefined();
-    expect(r.why).toBe("no_proof");
-    expect(checksOf(d)).toEqual([]);
-  });
-
-  it("is unlinked, and asks nobody, when the turn metadata is missing or has no thread_id", async () => {
-    const { m, d, thread } = await scene();
-    const noMeta = codeMeta(thread);
-    delete noMeta["x-codex-turn-metadata"];
-    const noThread = codeMeta(thread, {
-      "x-codex-turn-metadata": { turn_id: uuid(), thread_source: "user" },
-    });
-    for (const meta of [noMeta, noThread]) {
-      const r = await run(m.userId, d, body("ping", meta), null);
-      expect(r.identity).toBeUndefined();
-    }
-    expect(checksOf(d)).toEqual([]);
-  });
-
-  it("is unlinked, and asks nobody, for a subagent thread", async () => {
-    const { m, d, thread } = await scene();
-    for (const source of [
-      "subagent",
-      "guardian_review",
-      "memory_consolidation",
-    ]) {
-      const meta = codeMeta(thread, {
-        "x-codex-turn-metadata": turn(thread, { thread_source: source }),
-      });
-      const r = await run(m.userId, d, body("ping", meta), null);
-      expect(r.identity).toBeUndefined();
-    }
-    expect(checksOf(d)).toEqual([]);
-  });
-
-  it("is unlinked, and asks nobody, for a batch", async () => {
-    const { m, d, thread } = await scene();
-    const one = body("ping", codeMeta(thread));
-    const r = await run(m.userId, d, [one, one], null);
-    expect(r.identity).toBeUndefined();
-    expect(checksOf(d)).toEqual([]);
-  });
-
-  it("is unlinked, and asks nobody, for malformed ids", async () => {
-    const { m, d, thread } = await scene();
-    const bad: Meta[] = [
-      codeMeta(thread, { callId: "exec-nope" }),
-      codeMeta(thread, { itemId: "ctc_zz" }),
-      codeMeta(thread, { threadId: "not-a-uuid" }),
-      directMeta(thread, { callId: "call_" }),
-      directMeta(thread, { callId: 42 }),
-      codeMeta(thread, { "x-codex-turn-metadata": "{" }),
-      codeMeta(thread, { "x-codex-turn-metadata": 7 }),
-    ];
-    for (const meta of bad) {
-      const r = await run(m.userId, d, body("ping", meta), null);
-      expect(r.identity).toBeUndefined();
-    }
-    const r = await run(m.userId, d, body("Bad Tool", codeMeta(thread)), null);
-    expect(r.identity).toBeUndefined();
-    expect(checksOf(d)).toEqual([]);
-  });
-
   it("is unlinked when the daemon says no", async () => {
     const { m, d, thread } = await scene();
-    const r = await run(m.userId, d, body("ping", codeMeta(thread)), false);
-    expect(r.identity).toBeUndefined();
-    expect(r.why).toBe("refused");
+    const r = await runDecision(m.userId, d, codeCheck(thread), false);
+    expect(r.identity).toBeNull();
+    expect(r.reason).toBe("daemon_refused");
   });
 
   it("is unlinked when the daemon says yes but holds no live codex session for the thread", async () => {
     const { m, d } = await scene();
-    const r = await run(m.userId, d, body("ping", codeMeta(uuid())), true);
-    expect(r.identity).toBeUndefined();
+    const r = await runDecision(m.userId, d, codeCheck(uuid()), true);
+    expect(r.identity).toBeNull();
   });
 
   it("is unlinked when the daemon never answers, after the time cap (fake timer)", async () => {
     const { m, d, thread } = await scene();
     const hub = await hubOf(m.userId);
-    const meta = codeMeta(thread);
     const out = await runInDurableObject(hub, async (inst: BusHub) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const p = inst.codexCallDecision({
-          thread_id: thread,
-          tool: "ping",
-          mode: { kind: "code", call_id: meta.callId, item_id: meta.itemId },
-        });
+        const p = inst.codexCallDecision(codeCheck(thread));
         await vi.advanceTimersByTimeAsync(PROOF_LOOKUP_MS);
         return await p;
       } finally {
@@ -322,74 +236,6 @@ describe("a Codex call with no proof (#3108)", () => {
     });
     expect(out).toEqual({ identity: null, reason: "lookup_timeout" });
     expect(checksOf(d)).toHaveLength(1);
-  });
-
-  it("passes only the exact saved version to a lookup that outlasts the worker deadline", async () => {
-    const { m, thread } = await scene();
-    const tasks: Promise<unknown>[] = [];
-    let finish!: () => void;
-    const lookup = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    let announce!: (ticket: string) => void;
-    const started = new Promise<string>((resolve) => {
-      announce = resolve;
-    });
-    const bind = vi.fn(async () => {});
-    const stub = {
-      codexCallDecision(_check: unknown, ticket: string) {
-        announce(ticket);
-        return lookup.then(() => ({
-          identity: null,
-          reason: "lookup_timeout",
-        }));
-      },
-      codexVersionTarget: bind,
-      codexCallVerdict() {},
-    };
-    const env = {
-      ...e,
-      BUS_HUB: { idFromName: (name: string) => name, get: () => stub },
-    } as unknown as typeof e;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const read = linkRequest(
-        env,
-        m.userId,
-        req(body("publish_artifact", directMeta(thread))),
-        {
-          waitUntil(p) {
-            tasks.push(p);
-          },
-        },
-      );
-      const ticket = await started;
-      await vi.advanceTimersByTimeAsync(PROOF_LOOKUP_MS);
-      const result = await read;
-      expect(result.identity).toBeUndefined();
-      expect(result.why).toBe("timeout");
-      vi.useRealTimers();
-      const user = await getUser(e, m.userId);
-      if (!user || !result.late) throw new Error("missing pending version");
-      const saved = await publish(
-        e,
-        user,
-        { title: "deadline", format: "html", content: "<p>saved</p>" },
-        {
-          name: "Codex",
-          version: null,
-          unlinked: result.why,
-          [lateVersion]: result.late,
-        },
-      );
-      finish();
-      await Promise.all(tasks);
-      expect(bind.mock.calls).toEqual([
-        [ticket, { artifactId: saved.id, version: saved.version }],
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("a late verified socket frame attributes only the committed version", async () => {
@@ -402,11 +248,7 @@ describe("a Codex call with no proof (#3108)", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const checking = inst.codexCallDecision(
-          {
-            thread_id: thread,
-            tool: "publish_artifact",
-            mode: { kind: "code", call_id: execCall(), item_id: itemId() },
-          },
+          codeCheck(thread, "publish_artifact"),
           ticket,
         );
         await vi.advanceTimersByTimeAsync(PROOF_LOOKUP_MS);
@@ -475,99 +317,73 @@ describe("a Codex call with no proof (#3108)", () => {
 
   it("an answer from another socket never vouches: identity comes from the answering socket's own session", async () => {
     const { m, d, thread } = await scene();
-    // A second machine of the same member holds no session for the thread.
     const mach2 = await machine("Desktop", m.userId);
     const other = await daemon(mach2.token);
     other.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
     await waitFor(other, "hello_ok");
     const hub = await hubOf(m.userId);
-    const meta = codeMeta(thread);
-    const p = hub.codexCallCheck({
-      thread_id: thread,
-      tool: "ping",
-      mode: { kind: "code", call_id: meta.callId, item_id: meta.itemId },
-    });
+    const p = hub.codexCallCheck(codeCheck(thread));
     const mine = await waitFor(d, "codex_call_check");
     const theirs = await waitFor(other, "codex_call_check");
-    // A made-up re and the other socket's frame id, sent from this socket, are ignored.
     reply(other, "made-up-id", true);
     reply(other, mine.id, true);
-    // The other machine says yes for its own frame: it holds no such session.
     reply(other, theirs.id, true);
     reply(d, mine.id, false);
     expect(await p).toBeNull();
   });
 
-  it("a call naming another member's thread asks only the caller's own daemons", async () => {
-    const a = await scene();
-    const b = await scene();
-    // A's request names B's live thread; linkRequest routes by A's user id
-    // (busHub(env, userId)), so B's daemon is never asked and A's says no.
-    const r = await run(
-      a.m.userId,
-      a.d,
-      body("ping", codeMeta(b.thread)),
-      false,
-    );
-    expect(r.identity).toBeUndefined();
-    expect(checksOf(a.d)).toHaveLength(1);
-    expect(checksOf(b.d)).toEqual([]);
-  });
-
   it("never asks a daemon that did not list codex_check", async () => {
     const { m, d, thread } = await scene([BUS_CAPS.link, BUS_CAPS.ids]);
-    const r = await run(m.userId, d, body("ping", codeMeta(thread)), null);
-    expect(r.identity).toBeUndefined();
+    const r = await runDecision(m.userId, d, codeCheck(thread), null);
+    expect(r.identity).toBeNull();
     expect(checksOf(d)).toEqual([]);
   });
 
   it("links a (thread, call) once: the second use is unlinked and asks nobody", async () => {
     const { m, d, thread } = await scene();
-    const meta = codeMeta(thread);
+    const spec = codeCheck(thread);
     expect(
-      (await run(m.userId, d, body("ping", meta), true)).identity,
-    ).toBeDefined();
-    const again = await run(m.userId, d, body("ping", meta), null);
-    expect(again.identity).toBeUndefined();
+      (await runDecision(m.userId, d, spec, true)).identity,
+    ).not.toBeNull();
+    const again = await runDecision(m.userId, d, spec, null);
+    expect(again.identity).toBeNull();
     expect(checksOf(d)).toHaveLength(1);
   });
 
   it("remembers a miss for a short while: no second ask", async () => {
     const { m, d, thread } = await scene();
-    const meta = codeMeta(thread);
-    await run(m.userId, d, body("ping", meta), false);
-    const again = await run(m.userId, d, body("ping", meta), null);
-    expect(again.identity).toBeUndefined();
+    const spec = codeCheck(thread);
+    await runDecision(m.userId, d, spec, false);
+    const again = await runDecision(m.userId, d, spec, null);
+    expect(again.identity).toBeNull();
     expect(checksOf(d)).toHaveLength(1);
   });
 
   it("asks once for the same check in flight, and links only the first", async () => {
     const { m, d, thread } = await scene();
-    const meta = codeMeta(thread);
-    const a = linkRequest(e as never, m.userId, req(body("ping", meta)));
-    const b = linkRequest(e as never, m.userId, req(body("ping", meta)));
+    const hub = await hubOf(m.userId);
+    const spec = codeCheck(thread);
+    const a = hub.codexCallDecision(spec);
+    const b = hub.codexCallDecision(spec);
     const f = await waitFor(d, "codex_call_check");
     reply(d, f.id, true);
     const [ra, rb] = await Promise.all([a, b]);
-    expect(ra.identity).toBeDefined();
-    expect(rb.identity).toBeUndefined();
+    expect(ra.identity).not.toBeNull();
+    expect(rb.identity).toBeNull();
     expect(checksOf(d)).toHaveLength(1);
   });
 
   it("other args on a running (thread, call) never join its check", async () => {
     const { m, d, thread } = await scene();
-    const meta = directMeta(thread);
+    const hub = await hubOf(m.userId);
+    const cid = directCall();
     const real = { body: "mine" };
     const realHash = await canonicalArgsSha256(real);
-    const a = linkRequest(
-      e as never,
-      m.userId,
-      req(body("add_comment", meta, real)),
+    const a = hub.codexCallDecision(
+      await directCheck(thread, "add_comment", real, cid),
     );
-    const b = linkRequest(
-      e as never,
-      m.userId,
-      req(body("add_comment", meta, { body: "theirs" })),
+    const b = hub.codexCallDecision(
+      await directCheck(thread, "add_comment", { body: "theirs" }, cid),
     );
     const f1 = await waitFor(d, "codex_call_check");
     const f2 = await waitFor(d, "codex_call_check");
@@ -576,44 +392,45 @@ describe("a Codex call with no proof (#3108)", () => {
       reply(d, f.id, mode.args_sha256 === realHash);
     }
     const [ra, rb] = await Promise.all([a, b]);
-    expect(ra.identity).toBeDefined();
-    expect(rb.identity).toBeUndefined();
+    expect(ra.identity).not.toBeNull();
+    expect(rb.identity).toBeNull();
   });
 
   it("another tool on a running (thread, call) never links too, even if its daemon says yes", async () => {
     const { m, d, thread } = await scene();
-    const meta = codeMeta(thread);
-    const a = linkRequest(e as never, m.userId, req(body("ping", meta)));
-    const b = linkRequest(e as never, m.userId, req(body("add_comment", meta)));
+    const hub = await hubOf(m.userId);
+    const cid = execCall();
+    const iid = itemId();
+    const a = hub.codexCallDecision(codeCheck(thread, "ping", cid, iid));
+    const b = hub.codexCallDecision(codeCheck(thread, "add_comment", cid, iid));
     reply(d, (await waitFor(d, "codex_call_check")).id, true);
     reply(d, (await waitFor(d, "codex_call_check")).id, true);
     const rs = await Promise.all([a, b]);
-    expect(rs.filter((r) => r.identity !== undefined)).toHaveLength(1);
+    expect(rs.filter((r) => r.identity !== null)).toHaveLength(1);
   });
 
   it("a miss for other args does not hold back the real call", async () => {
     const { m, d, thread } = await scene();
-    const meta = directMeta(thread);
-    const wrong = await run(
+    const cid = directCall();
+    const wrong = await runDecision(
       m.userId,
       d,
-      body("add_comment", meta, { body: "theirs" }),
+      await directCheck(thread, "add_comment", { body: "theirs" }, cid),
       false,
     );
-    expect(wrong.identity).toBeUndefined();
-    const real = await run(
+    expect(wrong.identity).toBeNull();
+    const real = await runDecision(
       m.userId,
       d,
-      body("add_comment", meta, { body: "mine" }),
+      await directCheck(thread, "add_comment", { body: "mine" }, cid),
       true,
     );
-    expect(real.identity).toBeDefined();
+    expect(real.identity).not.toBeNull();
     expect(checksOf(d)).toHaveLength(2);
   });
 });
 
 describe("limits (#3108)", () => {
-  /** Answers every check on `d` with yes, as each frame arrives; returns the stop. */
   function autoYes(d: Daemon) {
     const on = (ev: MessageEvent) => {
       try {
@@ -639,26 +456,21 @@ describe("limits (#3108)", () => {
     let t = Date.now();
     const hub = await hubOf(m.userId);
     for (let i = 0; i < 50; i++) {
-      // Stay under the rate limit: a new minute every 20 checks.
       if (i % 100 === 0) {
         t += 61_000;
         await setClock(m.userId, t);
       }
-      const r = await hub.codexCallCheck({
-        thread_id: thread,
-        tool: "ping",
-        mode: { kind: "code", call_id: execCall(), item_id: item },
-      });
+      const r = await hub.codexCallCheck(
+        codeCheck(thread, "ping", execCall(), item),
+      );
       expect(r).not.toBeNull();
     }
     t += 61_000;
     await setClock(m.userId, t);
     const before = checksOf(d).length;
-    const r = await hub.codexCallCheck({
-      thread_id: thread,
-      tool: "ping",
-      mode: { kind: "code", call_id: execCall(), item_id: item },
-    });
+    const r = await hub.codexCallCheck(
+      codeCheck(thread, "ping", execCall(), item),
+    );
     expect(r).toBeNull();
     expect(checksOf(d)).toHaveLength(before);
     await setClock(m.userId, null);
@@ -672,13 +484,7 @@ describe("limits (#3108)", () => {
     const hub = await hubOf(m.userId);
     const results = [];
     for (let i = 0; i < 130; i++)
-      results.push(
-        await hub.codexCallDecision({
-          thread_id: thread,
-          tool: "ping",
-          mode: { kind: "code", call_id: execCall(), item_id: itemId() },
-        }),
-      );
+      results.push(await hub.codexCallDecision(codeCheck(thread)));
     expect(results.filter((r) => r.identity !== null)).toHaveLength(120);
     expect(results.slice(120)).toEqual(
       Array(10).fill({ identity: null, reason: "hub_rate_limit" }),
@@ -687,107 +493,4 @@ describe("limits (#3108)", () => {
     await setClock(m.userId, null);
     await stop();
   });
-});
-
-describe("logging (#3108)", () => {
-  it("no _meta value and no hash reaches any log line", async () => {
-    const spies = [
-      vi.spyOn(console, "log"),
-      vi.spyOn(console, "info"),
-      vi.spyOn(console, "warn"),
-      vi.spyOn(console, "error"),
-    ];
-    const { m, d, thread } = await scene();
-    const code = codeMeta(thread);
-    const direct = directMeta(thread);
-    const args = { secret: "s3cr3t-value" };
-    const hash = await canonicalArgsSha256(args);
-    await run(m.userId, d, body("ping", code), false);
-    await run(m.userId, d, body("ping", code), null);
-    await run(m.userId, d, body("add_comment", direct, args), true);
-    await run(m.userId, d, body("ping", codeMeta(thread)), true);
-    const bad = codeMeta(thread, { "x-codex-turn-metadata": turn(uuid()) });
-    await run(m.userId, d, body("ping", bad), null);
-    const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls));
-    for (const v of [
-      thread,
-      code.callId,
-      code.itemId,
-      direct.callId,
-      bad.callId,
-      hash,
-      "s3cr3t-value",
-    ])
-      expect(logged).not.toContain(v);
-  });
-});
-
-it("checks a native agy hook ID once and logs metadata names and verdicts", async () => {
-  const { m, d, thread, ok } = await scene(CAPS, uuid(), {}, "antigravity");
-  expect(ok.caps).toContain(BUS_CAPS.agyCheck);
-  const log = vi.spyOn(console, "log");
-  const call = directCall();
-  const meta = {
-    "antigravity.google/conversation_id": thread,
-    "antigravity.google/tool_call_id": call,
-    progressToken: "private-progress",
-  };
-  const b = body("get_artifact", meta, { id: "private-page" });
-  expect((await run(m.userId, d, b, true)).identity?.kind).toBe("antigravity");
-  expect((await run(m.userId, null, b, null)).identity).toBeUndefined();
-  expect(
-    (
-      await run(
-        m.userId,
-        null,
-        body("get_artifact", {
-          "antigravity.google/conversation_id": thread,
-          progressToken: "p:2",
-        }),
-        null,
-      )
-    ).identity,
-  ).toBeUndefined();
-  const diagnostic = log.mock.calls
-    .map(([s]) => String(s))
-    .filter((s) => s.includes("bus_agy_call_check"))
-    .join("\n");
-  expect(diagnostic).toContain(
-    '"matched_key":"antigravity.google/tool_call_id"',
-  );
-  expect(diagnostic).toContain('"verdict":"no_hook_id"');
-  for (const value of [thread, call, "private-progress", "private-page"])
-    expect(diagnostic).not.toContain(value);
-  expect(
-    (
-      await run(
-        m.userId,
-        null,
-        body("get_artifact", { ...meta, callId: directCall() }),
-        null,
-      )
-    ).identity,
-  ).toBeUndefined();
-});
-
-it("never challenges an agy daemon for a hook ID under an unreportable key", async () => {
-  const { m, d, thread } = await scene(CAPS, uuid(), {}, "antigravity");
-  const log = vi.spyOn(console, "log");
-  const key = "private field";
-  const call = directCall();
-  const result = await run(
-    m.userId,
-    null,
-    body("get_artifact", {
-      "antigravity.google/conversation_id": thread,
-      [key]: call,
-    }),
-    null,
-  );
-  expect(result.identity).toBeUndefined();
-  expect(checksOf(d)).toHaveLength(0);
-  const diagnostic = JSON.stringify(log.mock.calls);
-  expect(diagnostic).toContain("unreportable_key");
-  expect(diagnostic).not.toContain(key);
-  expect(diagnostic).not.toContain(call);
 });

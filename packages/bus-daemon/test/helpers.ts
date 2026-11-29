@@ -181,6 +181,7 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
     // Never the user's `codex` or ~/.codex.
     codex: {
       home: mkdtempSync(join(tmpdir(), "ob-cx-")),
+      discover: false,
       resolveBin: () => undefined,
       run: async () => {
         throw new Error("no codex in tests");
@@ -197,8 +198,9 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
       ),
       ...over.codex,
     },
-    // agy S2: never the real ~/.oa-bus/antigravity-agents.json.
+    // agy S2: never the real ~/.oa-bus/antigravity-agents.json or ~/.gemini/antigravity-cli.
     antigravity: {
+      cliHome: mkdtempSync(join(tmpdir(), "ob-agcli-")),
       agentsFile: join(
         mkdtempSync(join(tmpdir(), "ob-ag-")),
         "antigravity-agents.json",

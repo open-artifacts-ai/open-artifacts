@@ -6,6 +6,7 @@ import {
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
+  type MentionCandidate,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
@@ -29,12 +30,14 @@ import {
   TooManyMentions,
   useArtifactAgents,
   useCommentErrorCtx,
+  useCommentNotice,
   useCreateThread,
   useDeleteComment,
   useEditComment,
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
+import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
@@ -81,6 +84,7 @@ import {
 import { MentionMirror } from "./MentionMirror";
 import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
+import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import {
   isPersonKey,
   mentionsWithPeople,
@@ -454,6 +458,15 @@ function LostDrafts({ api }: { api: CommentsApi }) {
   );
 }
 
+/** #3432: true when a thread has any other human participant (author or mentioned person). */
+function threadHasOtherPeople(t: CommentThread): boolean {
+  const isOther = (a: CommentAuthor) =>
+    a.kind === "user" && !a.me && Boolean(a.id);
+  return t.comments.some(
+    (c) => isOther(c.author) || (c.people ?? []).some(isOther),
+  );
+}
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
 function Composer({
   placeholder,
@@ -485,7 +498,10 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
+  mentionThreadId,
 }: {
+  /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
+  mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
   /**
@@ -518,8 +534,13 @@ function Composer({
   float?: boolean;
   /** The new-comment layout: Cancel and the accent submit at the right. */
   buttonsRight?: boolean;
-  /** Shown at the left of the button row (a guest's Sign in link). */
-  lead?: React.ReactNode;
+  /**
+   * Shown at the left of the button row (a guest's Sign in link). A function
+   * is told whether an agent is @mentioned in the box (people don't count).
+   */
+  lead?:
+    | React.ReactNode
+    | ((s: { agentMentioned: boolean }) => React.ReactNode);
   /** Called when the box gains or loses text the reader typed. */
   onDirty?: (dirty: boolean, unmounting?: boolean) => void;
   placeholder: string;
@@ -627,23 +648,28 @@ function Composer({
     )
       void agentsQ.refetch();
   };
-  // People join the agents in one list. The server
-  // answers only for the owner and editors (everyone else gets none).
+  // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
-  const [picked, setPicked] = useState<CommentAuthor[]>([]);
+  const [picked, setPicked] = useState<MentionCandidate[]>([]);
+  const [shareConfirm, setShareConfirm] = useState(false);
   const query =
     agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
-  const candidates = useMentionCandidates(
-    api.artifactId,
-    peopleOn && !menuOff ? query : null,
-    peopleOn,
-  );
+  const { items: candidates, settled: candidatesSettled } =
+    useMentionCandidates(
+      api.artifactId,
+      peopleOn && !menuOff ? query : null,
+      peopleOn,
+      mentionThreadId,
+    );
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
   );
   const mentionedNow = mentionedKeys(text, pool);
+  const unreadablePicked = picked.filter(
+    (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
+  );
   const atCap = mentionedNow.length >= MENTIONS_MAX;
   const found = (() => {
     if (query === null || menuOff) return null;
@@ -655,10 +681,19 @@ function Composer({
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
-    return list.length > 0 || agents?.length ? list : null;
+    if (list.length > 0) return list;
+    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    if (query.trim() !== "" && (!peopleOn || candidatesSettled)) return list;
+    return agents?.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
+  // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
+  // menu footer offers "N agents not named yet · Name them".
+  const busAgents = useBusAgents(canMention && Boolean(found));
+  const unnamedCount = (busAgents.data?.agents ?? []).filter(
+    (a) => a.state === "live" && a.unnamed === true && !a.role,
+  ).length;
   // #2577: the active row is never an agent whose person turned asking off (a reset to 0 lands on the first pickable row).
   const firstOk = matches.findIndex((a) => a.askState !== "off");
   const activeIdx =
@@ -751,8 +786,9 @@ function Composer({
     onDirty?.(body !== "");
     return () => onDirty?.(false, true);
   }, [body, onDirty]);
-  const go = async () => {
+  const submitNow = async (sharePeople?: "commenter" | "viewer") => {
     if (!canSend || once.current) return;
+    setShareConfirm(false);
     once.current = true;
     setError(null);
     try {
@@ -778,6 +814,7 @@ function Composer({
           await onSubmit(body, {
             mentions,
             ...(people.length ? { people } : {}),
+            ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
         } catch (e) {
@@ -794,6 +831,7 @@ function Composer({
       await onSubmit(body, {
         mentions,
         ...(people.length ? { people } : {}),
+        ...(sharePeople ? { sharePeople } : {}),
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText("");
@@ -807,6 +845,14 @@ function Composer({
         setBusy(false);
       }
     }
+  };
+  const go = async () => {
+    if (!canSend || once.current) return;
+    if (api.canShare && unreadablePicked.length > 0 && !shareConfirm) {
+      setShareConfirm(true);
+      return;
+    }
+    await submitNow();
   };
   // Words, an error or a seed keep the box grown.
   const shut =
@@ -829,6 +875,7 @@ function Composer({
   const cancel = () => {
     setText(initial);
     setError(null);
+    setShareConfirm(false);
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
   };
@@ -916,6 +963,7 @@ function Composer({
             setText(e.target.value);
             setCaret(e.target.selectionStart);
             setMenuOff(false);
+            setShareConfirm(false);
             setActiveOpt(0);
           }}
           aria-describedby={card && !coarse && !shut ? hintId : undefined}
@@ -1028,7 +1076,10 @@ function Composer({
           matches={matches}
           all={agents}
           active={activeIdx}
+          query={query ?? ""}
           onPick={pick}
+          unnamedCount={unnamedCount}
+          anchorRef={ref}
         />
       )}
       {found && atCap && (
@@ -1041,8 +1092,53 @@ function Composer({
         <MentionChips
           text={text}
           agents={pool}
-          onRemove={(a) => setText((t) => removeMention(t, a.name, pool))}
+          onRemove={(a) => {
+            setShareConfirm(false);
+            setText((t) => removeMention(t, a.name, pool));
+          }}
         />
+      )}
+      {!api.canShare && unreadablePicked.length > 0 && (
+        <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+          {unreadablePicked.map((p) => p.name).join(", ")} can't see this page.
+          Ask the owner to share it.
+        </p>
+      )}
+      {shareConfirm && api.canShare && unreadablePicked.length > 0 && (
+        <section
+          aria-label="Share before commenting"
+          className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+        >
+          <p className={`m-0 font-medium ${TXT}`}>
+            Share with {unreadablePicked.map((p) => p.name).join(", ")}?
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="xs"
+              className="bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]"
+              disabled={busy}
+              onClick={() => void submitNow("commenter")}
+            >
+              Share as commenter
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void submitNow("viewer")}
+            >
+              Share as viewer
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void submitNow(undefined)}
+            >
+              Mention without sharing
+            </Button>
+          </div>
+        </section>
       )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
@@ -1068,7 +1164,11 @@ function Composer({
             >
               <div className="flex flex-wrap items-center gap-2">
                 {attach && <AttachButton d={pics} />}
-                {lead}
+                {typeof lead === "function"
+                  ? lead({
+                      agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                    })
+                  : lead}
                 {attach && <UploadStatus d={pics} />}
                 {card && !(attach && pics.uploading > 0) && (
                   <SendHint id={hintId} />
@@ -1242,6 +1342,8 @@ function CommentRow({
   replyHere: () => void;
 }) {
   const nextAsk = nextAskFor(api, thread.id);
+  const storedNotice = useCommentNotice(c.id);
+  const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
   const del = useDeleteComment(api.artifactId, api.guest);
@@ -1429,6 +1531,11 @@ function CommentRow({
           guest={api.guest}
           problems={api.guest ? [] : (problems ?? [])}
         />
+        {notice && (
+          <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+            {notice}
+          </p>
+        )}
         {mode === "delete" && (
           <div
             role="alertdialog"
@@ -1755,6 +1862,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               mentionPlaceholder="Reply. Type @ to mention an agent or a person."
               submit="Reply"
               mentionable
+              mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
               pictures
               float
               instant
@@ -1871,6 +1979,8 @@ function NewThread({
   flat?: boolean;
 }) {
   const create = useCreateThread(api.artifactId, api.guest);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   const last = useRef("");
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
@@ -1902,7 +2012,14 @@ function NewThread({
             <QuoteBar>{draft.anchor.exact}</QuoteBar>
           )
         }
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         seed={api.draftSeed}
@@ -1925,6 +2042,7 @@ function NewThread({
             body,
             ...extrasBody(x),
             ...guest,
+            ...notify.bodyFor(x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
@@ -1946,6 +2064,7 @@ function NewThread({
                       anchor: { kind: "note" },
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
+                      ...notify.bodyFor(),
                     })
                     .then(
                       (t) => {
@@ -1985,6 +2104,8 @@ function NoteComposer({ api }: { api: CommentsApi }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   return (
     <div className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
@@ -1998,7 +2119,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         keepOnEsc
         pictures
         actions={ACTIONS_PLAIN}
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         collapse={compact}
@@ -2006,12 +2134,16 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onLost={lost.onLost}
         onSubmit={(body, x) => {
           lost.clear();
+          const optOut = notify.bodyFor(x);
+          // The next thread starts with the chip again.
+          notify.reset();
           return create
             .mutateAsync({
               anchor: { kind: "note" },
               body,
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
+              ...optOut,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it

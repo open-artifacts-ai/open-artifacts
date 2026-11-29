@@ -205,10 +205,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(created.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(created.agents?.[0]?.session).toBeUndefined();
     expect(created.agents?.[0]?.animal).toBeDefined();
     expect(created.comments[0]?.mentions?.[0]).toMatchObject({
       key: s.rKey,
@@ -234,14 +234,14 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterReply.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(afterReply.agents?.[0]?.session).toBeUndefined();
     expect(afterReply.comments[1]?.author).toMatchObject({
       kind: "agent",
       name: s.role,
-      session: s.nameL,
+      session: s.role,
       role: { name: s.role, machine: "Laptop" },
     });
 
@@ -269,10 +269,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterMove.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameW,
       machine: "Workstation",
       linked: true,
     });
+    expect(afterMove.agents?.[0]?.session).toBeUndefined();
 
     // Reply now notifies the new holder (refW) and NOT the old holder (refL).
     const afterMoveReply = await api(
@@ -302,9 +302,9 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterReplyW.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameW,
       machine: "Workstation",
     });
+    expect(afterReplyW.agents?.[0]?.session).toBeUndefined();
 
     // Removing the role removes the one participant and stops replies to the holder.
     const rm = await api(
@@ -360,10 +360,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(t0.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(t0.agents?.[0]?.session).toBeUndefined();
 
     // Mentioning @Manager in the same thread must NOT create a second participant.
     expect(
@@ -404,6 +404,18 @@ describe("a role is one thread participant (#3335)", () => {
     expect(pub.isError, JSON.stringify(pub.content)).toBeFalsy();
     const pageId = (pub.structuredContent as { id: string }).id;
 
+    // #2610 + #3335: GET R.artifact reports the publishing role as pageAgent.
+    const artRes = await api(app, R.artifact(pageId), s.m.cookie);
+    expect(artRes.status).toBe(200);
+    const art = (await artRes.json()) as {
+      pageAgent?: { key: string; name: string; for: string; me: boolean };
+    };
+    expect(art.pageAgent).toMatchObject({
+      key: expect.stringMatching(/^role:/),
+      name: s.role,
+      me: true,
+    });
+
     const started = await api(app, R.comments(pageId), s.m.cookie, {
       method: "POST",
       body: { anchor: { kind: "note" }, body: "Nice draft" },
@@ -411,8 +423,44 @@ describe("a role is one thread participant (#3335)", () => {
     expect(started.status).toBe(201);
     const thread = (await started.json()) as CommentThread;
     expect(thread.agents).toHaveLength(1);
-    expect(thread.agents?.[0]?.key).toMatch(/^role:/);
+    expect(thread.agents?.[0]?.key).toBe(art.pageAgent?.key);
     expect(thread.agents?.[0]?.name).toBe(s.role);
+
+    // Text-anchored thread notifies the role by default unless notifyPageAgent: false.
+    const textDefault = await api(app, R.comments(pageId), s.m.cookie, {
+      method: "POST",
+      body: {
+        anchor: {
+          kind: "text",
+          exact: "Published by role",
+          prefix: "",
+          suffix: "",
+        },
+        body: "Inline check",
+      },
+    });
+    expect(textDefault.status).toBe(201);
+    const textThread = (await textDefault.json()) as CommentThread;
+    expect(textThread.agents).toHaveLength(1);
+    expect(textThread.agents?.[0]?.key).toBe(art.pageAgent?.key);
+
+    const textOptOut = await api(app, R.comments(pageId), s.m.cookie, {
+      method: "POST",
+      body: {
+        anchor: {
+          kind: "text",
+          exact: "Published by role",
+          prefix: "",
+          suffix: "",
+        },
+        body: "Quiet inline note",
+        notifyPageAgent: false,
+      },
+    });
+    expect(textOptOut.status).toBe(201);
+    expect(
+      ((await textOptOut.json()) as CommentThread).agents ?? [],
+    ).toHaveLength(0);
 
     const reply = await tool(s.mcpL, "add_comment", {
       id: pageId,
@@ -456,7 +504,7 @@ describe("a role is one thread participant (#3335)", () => {
 
     // Simulate pre-fix state: a legacy agent:<hash> row for the holding session
     // sitting alongside role:<roleId>:<hash> in comment_participants.
-    const identityL = await s.hub.identityOf(s.space, s.nameL);
+    const identityL = await s.hub.identityOf(s.space, s.role);
     expect(identityL?.identityId).toBeTruthy();
     const legacyKey = await agentKey(s.id, s.m.userId, {
       namespace: s.space,
@@ -479,24 +527,24 @@ describe("a role is one thread participant (#3335)", () => {
       },
     );
 
-    // Owner sees ONE participant (the role) with session and machine.
+    // Owner sees ONE participant (the role) with machine (session omitted when equal to role name).
     const ownerView = await s.readThread(thread.id, s.m.cookie);
     expect(ownerView.agents).toHaveLength(1);
     expect(ownerView.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
     });
+    expect(ownerView.agents?.[0]?.session).toBeUndefined();
 
-    // Another member sees ONE participant with session and NO machine.
+    // Another member sees ONE participant with NO machine.
     const editorView = await s.readThread(thread.id, editor.cookie);
     expect(editorView.agents).toHaveLength(1);
     expect(editorView.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
     });
+    expect(editorView.agents?.[0]?.session).toBeUndefined();
     expect(editorView.agents?.[0]?.machine).toBeUndefined();
 
     // Replying notifies the holder ONCE (never twice for role + legacy session).
@@ -596,9 +644,9 @@ describe("a role is one thread participant (#3335)", () => {
     // replies with requestCommentId -> askedBy still verified via sessionKey + identityId.
     const legacyKey = await agentKey(s.id, s.m.userId, {
       namespace: s.space,
-      name: s.nameL,
+      name: s.role,
     });
-    const identityL = await s.hub.identityOf(s.space, s.nameL);
+    const identityL = await s.hub.identityOf(s.space, s.role);
     expect(identityL?.identityId).toBeTruthy();
 
     const plainThreadRes = await api(app, R.comments(s.id), s.m.cookie, {

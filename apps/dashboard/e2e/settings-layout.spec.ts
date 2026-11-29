@@ -17,5 +17,6 @@ test("hosted: the Spaces tab sits after Members", async ({ page }) => {
     "Connections",
     "Instance",
     "Plan and billing",
+    "Audit log",
   ]);
 });

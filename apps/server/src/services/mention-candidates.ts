@@ -2,10 +2,10 @@
 // can read it, as faces (name and the roster's disambiguation, never an email).
 // A search by the start of a name or of any word in it (also the local-part prefix for a nameless pending invite, or an exact email), 8 at most, rate limited.
 import {
-  type CommentAuthor,
   MENTION_CANDIDATES_MAX,
   MENTION_CANDIDATES_Q_MAX,
   type Member,
+  type MentionCandidate,
   type MentionCandidates,
 } from "@oa/shared";
 import { accessLevels, callerOf } from "../auth/authz.js";
@@ -13,7 +13,9 @@ import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { runtimeStub } from "../runtime/do.js";
 import { askerFaces, type CommentViewer } from "./comments.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { getUsers } from "./users.js";
 
 /** Searches one member may make per minute. */
@@ -23,6 +25,85 @@ const SCAN = 200;
 
 const likeEscape = (s: string): string => s.replace(/[\\%_]/g, "\\$&");
 
+/**
+ * #3432: bare `@` suggestions when `q === ""`:
+ * 1. people in `threadId` (authors & mentioned people)
+ * 2. page owner and people the page is shared with
+ * 3. other active inside members (readers first, then non-readers)
+ */
+async function defaultCandidateOrder(
+  env: Env,
+  artifactId: string,
+  me: Member,
+  threadId?: string,
+): Promise<{
+  threadIds: Set<string>;
+  pageIds: Set<string>;
+  orderedIds: string[];
+}> {
+  const threadList: string[] = [];
+  if (threadId) {
+    try {
+      const thread = await runtimeStub(env, artifactId).commentsGet(threadId);
+      for (const c of thread.comments) {
+        if (c.author.kind === "user" && c.author.ref !== me.id)
+          threadList.push(c.author.ref);
+        for (const uid of c.people ?? []) {
+          if (uid !== me.id) threadList.push(uid);
+        }
+      }
+    } catch {
+      // Unknown or deleted threadId: fall back to page-level ordering.
+    }
+  }
+
+  const [artRow, sharedRows, otherRows] = await Promise.all([
+    stmt(env.DB, "select owner_id from artifacts where id = ?1")
+      .bind(artifactId)
+      .first<{ owner_id: string }>(),
+    stmt(
+      env.DB,
+      `select u.id from shares s
+         join users u on lower(u.email) = lower(s.email)
+        where s.artifact_id = ?1 and u.status = 'active' and u.id <> ?2
+        order by u.name, u.id`,
+    )
+      .bind(artifactId, me.id)
+      .all<{ id: string }>(),
+    stmt(
+      env.DB,
+      `select id from users
+        where status = 'active' and id <> ?1
+        order by name, id limit ?2`,
+    )
+      .bind(me.id, SCAN)
+      .all<{ id: string }>(),
+  ]);
+
+  const threadIds = new Set<string>(threadList);
+  const pageIds = new Set<string>();
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  const push = (uid: string) => {
+    if (!uid || uid === me.id || seen.has(uid)) return;
+    seen.add(uid);
+    orderedIds.push(uid);
+  };
+
+  for (const uid of threadList) push(uid);
+  if (artRow?.owner_id && artRow.owner_id !== me.id) {
+    if (!threadIds.has(artRow.owner_id)) pageIds.add(artRow.owner_id);
+    push(artRow.owner_id);
+  }
+  for (const r of sharedRows.results) {
+    if (!threadIds.has(r.id)) pageIds.add(r.id);
+    push(r.id);
+  }
+  for (const r of otherRows.results) push(r.id);
+
+  return { threadIds, pageIds, orderedIds };
+}
+
 export async function mentionCandidates(
   env: Env,
   artifactId: string,
@@ -30,9 +111,10 @@ export async function mentionCandidates(
   viewer: CommentViewer,
   rawQ: string,
   now = Date.now(),
+  threadId?: string,
 ): Promise<MentionCandidates> {
   const q = rawQ.trim().toLowerCase();
-  if (q.length < 1 || q.length > MENTION_CANDIDATES_Q_MAX)
+  if (q.length > MENTION_CANDIDATES_Q_MAX)
     throw new ApiError("bad_request", "Invalid search");
   const minute = new Date(now).toISOString().slice(0, 16);
   if (
@@ -41,6 +123,57 @@ export async function mentionCandidates(
     ])) !== -1
   )
     throw new ApiError("rate_limited", "Too many searches. Try again shortly.");
+
+  if (q.length === 0) {
+    const { threadIds, pageIds, orderedIds } = await defaultCandidateOrder(
+      env,
+      artifactId,
+      me,
+      threadId,
+    );
+    if (orderedIds.length === 0) return { items: [] };
+    const users = await getUsers(env, orderedIds);
+    const people = orderedIds
+      .map((uid) => users.get(uid))
+      .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+    if (people.length === 0) return { items: [] };
+    const levels = await accessLevels(
+      env,
+      people.map((u) => callerOf(u)),
+      artifactId,
+    );
+    const readableIds = new Set<string>();
+    const tierThread: Member[] = [];
+    const tierPage: Member[] = [];
+    const otherReaders: Member[] = [];
+    const otherNonReaders: Member[] = [];
+    for (let i = 0; i < people.length; i++) {
+      const u = people[i] as Member;
+      const canRead = Boolean(levels[i]?.artifact);
+      if (canRead) readableIds.add(u.id);
+      if (threadIds.has(u.id)) tierThread.push(u);
+      else if (pageIds.has(u.id)) tierPage.push(u);
+      else if (canRead) otherReaders.push(u);
+      else otherNonReaders.push(u);
+    }
+    const top = [
+      ...tierThread,
+      ...tierPage,
+      ...otherReaders,
+      ...otherNonReaders,
+    ].slice(0, MENTION_CANDIDATES_MAX);
+    const faces = await askerFaces(
+      env,
+      viewer,
+      top.map((u) => ({ kind: "user", ref: u.id })),
+    );
+    const items: MentionCandidate[] = faces.map((f, i) => ({
+      ...f,
+      canRead: readableIds.has((top[i] as Member).id),
+    }));
+    return { items };
+  }
+
   const p = `${likeEscape(q)}%`;
   const { results } = await stmt(
     env.DB,
@@ -65,18 +198,31 @@ export async function mentionCandidates(
   );
   const people = results
     .map((r) => users.get(r.id))
-    .filter((u): u is Member => !!u);
+    .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+  if (people.length === 0) return { items: [] };
   const levels = await accessLevels(
     env,
     people.map((u) => callerOf(u)),
     artifactId,
   );
-  const readable = people.filter((_, i) => levels[i]?.artifact);
-  const top = readable.slice(0, MENTION_CANDIDATES_MAX);
-  const faces: CommentAuthor[] = await askerFaces(
+  // #3376 part 2: list every inside member who matches, readers first.
+  const readers: Member[] = [];
+  const nonReaders: Member[] = [];
+  for (let i = 0; i < people.length; i++) {
+    const u = people[i] as Member;
+    if (levels[i]?.artifact) readers.push(u);
+    else nonReaders.push(u);
+  }
+  const readableIds = new Set(readers.map((u) => u.id));
+  const top = [...readers, ...nonReaders].slice(0, MENTION_CANDIDATES_MAX);
+  const faces = await askerFaces(
     env,
     viewer,
     top.map((u) => ({ kind: "user", ref: u.id })),
   );
-  return { items: faces };
+  const items: MentionCandidate[] = faces.map((f, i) => ({
+    ...f,
+    canRead: readableIds.has((top[i] as Member).id),
+  }));
+  return { items };
 }

@@ -4,6 +4,7 @@ import {
   type CommentAuthor,
   type CommentMention,
   MENTION_CANDIDATES_Q_MAX,
+  type MentionCandidate,
   MentionCandidatesSchema,
   R,
 } from "@oa/shared";
@@ -34,11 +35,12 @@ export const personId = (k: string) => k.slice(PERSON_KEY.length);
 
 /** A picked person as the entry the @-text matching works on (by name). */
 export const personAsAgent = (
-  p: CommentAuthor,
-): ArtifactAgent & { personName?: string } => ({
+  p: MentionCandidate,
+): ArtifactAgent & { personName?: string; canRead?: boolean } => ({
   key: `${PERSON_KEY}${p.id ?? p.name}`,
   name: p.handle ?? p.name,
   ...(p.handle ? { personName: p.name } : {}),
+  ...(p.canRead === false ? { canRead: false } : {}),
   online: false,
 });
 
@@ -65,27 +67,37 @@ export function useMentionCandidates(
   id: string,
   q: string | null,
   enabled: boolean,
-): CommentAuthor[] {
+  threadId?: string,
+): { items: MentionCandidate[]; settled: boolean } {
+  const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
-  const settled = useDebounced(typed, 150);
+  const debounced = useDebounced(typed, 150);
+  // #3432: bare `@` (`typed === ""`) fetches immediately and is cached per page
+  // (or per thread when replying to a thread with other people so the server
+  // supplies authoritative `canRead` for every thread participant).
+  const isBare = open && typed === "";
+  const settled = isBare ? "" : debounced;
+  const scope = isBare && threadId ? threadId : "";
   const ask =
-    enabled &&
-    settled !== "" &&
-    settled === typed &&
+    open &&
+    (isBare || (settled !== "" && settled === typed)) &&
     settled.length <= MENTION_CANDIDATES_Q_MAX;
   const res = useQuery<z.infer<typeof MentionCandidatesSchema>>({
     enabled: ask,
-    queryKey: ["mention-candidates", id, settled],
+    queryKey: ["mention-candidates", id, settled, scope],
     retry: false,
-    staleTime: 30_000,
+    staleTime: isBare ? 5 * 60_000 : 30_000,
     queryFn: ({ signal }) =>
       api.send(
         "POST",
         R.artifactMentionCandidates(id),
-        { q: settled },
+        scope ? { q: settled, threadId: scope } : { q: settled },
         MentionCandidatesSchema,
         signal,
       ),
   });
-  return ask && res.data ? res.data.items : [];
+  return {
+    items: ask && res.data ? res.data.items : [],
+    settled: ask && !res.isFetching && (res.isSuccess || res.isError),
+  };
 }

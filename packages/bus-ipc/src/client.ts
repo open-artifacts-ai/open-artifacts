@@ -371,10 +371,6 @@ export function daemonLinkProof(opts: {
   hash: string;
   /** The instance the proof is for; omitted means main (the frame is then what it always was). */
   instance?: string;
-  /** agy S5: the Antigravity conversation; `pid` is then the agy process. */
-  conversation?: string;
-  /** A one-use local agy witness. Older daemons reject its distinct frame type. */
-  agyCallSeen?: boolean;
   timeoutMs?: number;
 }): Promise<boolean> {
   return new Promise((resolve, reject) => {
@@ -395,7 +391,7 @@ export function daemonLinkProof(opts: {
     );
     sock.once("connect", () =>
       sock.write(
-        `${JSON.stringify({ v: 1, id: "link", type: opts.agyCallSeen ? "agy_call_seen" : "link_proof", pid: opts.pid, hash: opts.hash, ...(opts.instance === undefined ? {} : { instance: opts.instance }), ...(opts.conversation === undefined ? {} : { conversation: opts.conversation }) })}\n`,
+        `${JSON.stringify({ v: 1, id: "link", type: "link_proof", pid: opts.pid, hash: opts.hash, ...(opts.instance === undefined ? {} : { instance: opts.instance }) })}\n`,
       ),
     );
     sock.on("data", (chunk) => {
@@ -421,6 +417,8 @@ export function daemonLinkProof(opts: {
 export function daemonHabits(opts: {
   path: string;
   timeoutMs?: number;
+  /** #3393: Codex thread id from SessionStart stdin, nudging discovery. */
+  codexThread?: string;
 }): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const sock = connect(opts.path);
@@ -439,7 +437,14 @@ export function daemonHabits(opts: {
       done(() => reject(new Error("daemon connection closed"))),
     );
     sock.once("connect", () =>
-      sock.write(`${JSON.stringify({ v: 1, id: "habits", type: "habits" })}\n`),
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "habits",
+          type: "habits",
+          ...(opts.codexThread ? { codex_thread: opts.codexThread } : {}),
+        })}\n`,
+      ),
     );
     sock.on("data", (chunk) => {
       try {
