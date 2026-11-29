@@ -50,6 +50,14 @@ describe("#1822 author face", () => {
     expect(c.textContent).toContain("not linked");
     expect(c.textContent).toContain("for Leo Urbina");
   });
+  it("forwards small to the agent tile so chips stay 16px (#3452)", () => {
+    const { container } = render(<AuthorFace a={linked} small />);
+    const f = container.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(f?.dataset.linked).toBe("true");
+    expect(f?.dataset.animal).toBe("duck");
+    expect(f?.className).toMatch(/\bsize-4\b/);
+    expect(f?.className).not.toMatch(/\bsize-6\b/);
+  });
   it("a person keeps initials in a circle and no agent line", () => {
     const c = face({ ...base, kind: "user", name: "Maya Singh" });
     const f = c.querySelector<HTMLElement>("[data-avatar]");

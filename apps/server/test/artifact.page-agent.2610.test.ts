@@ -12,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { faceOf } from "../src/services/agent-display.js";
 import type { AgentAttr } from "../src/services/agent-usage.js";
 import { list, publish } from "../src/services/artifacts.js";
 import {
@@ -148,7 +149,7 @@ const versions = async (id: string, u: U | null) =>
   ).json()) as VersionInfo[];
 
 describe("GET artifact: pageAgent", () => {
-  it("a member sees { key, name, for, me }; me is true only for the agent's own person", async () => {
+  it("a member sees { key, name, for, me, linked, product, animal }; me is true only for the agent's own person", async () => {
     const id = await page();
     const o = await get(id, owner);
     expect(o.pageAgent).toEqual({
@@ -156,6 +157,9 @@ describe("GET artifact: pageAgent", () => {
       name: "Design",
       for: "Olive Owner",
       me: true,
+      linked: true,
+      product: "OpenCode",
+      animal: faceOf("id-pub-pa-1"),
     });
     const e = await get(id, editor);
     expect(e.pageAgent).toEqual({ ...o.pageAgent, me: false });

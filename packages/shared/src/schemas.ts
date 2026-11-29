@@ -377,6 +377,16 @@ export const PageAgentSchema = z.object({
   for: z.string(),
   /** The caller's own agent. */
   me: z.boolean(),
+  /** #3452: live holder's bus-link face (absent on older servers; false when vacant or unlinked). */
+  linked: z.boolean().optional(),
+  /** #3452: live holder's product ("Claude Code", "Codex"...); absent when unknown or unlinked. */
+  product: z.string().optional(),
+  /** #3452: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
+  appKind: z.string().optional(),
+  /** #3452: live holder's animal tile, from its bus identity. */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
 });
 export type PageAgent = z.infer<typeof PageAgentSchema>;
 
@@ -1182,6 +1192,12 @@ export const BusAgentSchema = z.strictObject({
   kind: z.string(),
   /** The app the kind runs ("Claude Code", "Antigravity"); absent when the server doesn't know the kind. */
   product: z.string().max(80).optional(),
+  /** #3452: true when this session has a verified bus identity (linked). */
+  linked: z.boolean().optional(),
+  /** #3452: the linked session's animal tile, from its bus identity (never leaks identityId). */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
   machineId: z.string(),
   machineLabel: z.string(),
   global: z.boolean(),
