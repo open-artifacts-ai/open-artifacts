@@ -736,6 +736,37 @@ describe("ci.yml", () => {
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
+    it("pack-bus pins the path filter, npm pack, bundle resolve check, empty-folder install, and --version (#2999)", () => {
+      const job = w.jobs["pack-bus"];
+      expect(job).toBeDefined();
+      const jobSteps = steps("pack-bus");
+      const [checkout] = jobSteps;
+      expect(String(checkout.uses)).toMatch(/^actions\/checkout@/);
+      expect(checkout.with["fetch-depth"]).toBe(0);
+      expect(checkout.with["persist-credentials"]).toBe(false);
+
+      const changed = jobSteps.find((s) => s.id === "changed");
+      expect(changed).toBeDefined();
+      expect(changed.run).toContain("packages/bus-");
+      expect(changed.run).toContain("packages/shared/");
+      expect(changed.run).toContain("pnpm-lock\\.yaml$");
+      expect(changed.run).toContain("\\.github/workflows/ci\\.yml$");
+      expect(changed.run).toContain("scripts/ci/check-bus-bundle\\.ts$");
+
+      const pack = jobSteps.find((s) =>
+        String(s.run ?? "").includes("npm pack"),
+      );
+      expect(pack).toBeDefined();
+      expect(pack.run).toContain('npm pkg set "version=0.0.0-pr"');
+      expect(pack.run).toContain("npm pack --pack-destination");
+      expect(pack.run).toContain("npm init -y");
+      expect(pack.run).toContain('npm install --ignore-scripts "$tgz"');
+      expect(pack.run).toContain("scripts/ci/check-bus-bundle.ts");
+      expect(pack.run).toContain("./node_modules/.bin/oa-bus --version");
+      expect(pack.run).toContain("oa-bus 0.0.0-pr");
+      expect(pack.run).toContain("./node_modules/.bin/oa-bus doctor");
+      expect(JSON.stringify(job)).not.toContain("secrets.");
+    });
     it("each heavy job checks out full history, then runs the release-only step first", () => {
       for (const j of HEAVY) {
         const [checkout, ...rest] = steps(j);
