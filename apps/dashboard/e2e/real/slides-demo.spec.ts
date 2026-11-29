@@ -65,6 +65,13 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
     }),
   });
   expect(published.ok, published.ok ? "" : await published.text()).toBe(true);
+  await page.goto("/?format=slides");
+  await expect(page.getByText("Ideas Into Action").first()).toBeVisible();
+  if (process.env.OA_SLIDES_DEMO_LIBRARY_SHOT)
+    await page.screenshot({
+      path: process.env.OA_SLIDES_DEMO_LIBRARY_SHOT,
+      animations: "disabled",
+    });
   await page.goto(`/a/${artifactId}`);
   await expect(
     artifactFrame(page).locator('[data-slide-id="cover"]'),
