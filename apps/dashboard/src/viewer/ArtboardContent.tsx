@@ -380,11 +380,11 @@ export function ArtboardContent({
         data-artboard-content
         data-design-surface=""
         data-design-hybrid={hybrid ? "" : undefined}
-        className="overflow-clip outline-primary"
+        className="overflow-clip"
         style={{
           backgroundColor: artboard.background,
           height,
-          outline: outline ? `${outline}px solid var(--primary)` : undefined,
+          outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
         }}
       >
         {renderChildren()}
@@ -395,8 +395,11 @@ export function ArtboardContent({
       ref={frame}
       data-artboard-content
       data-design-hybrid={hybrid ? "" : undefined}
-      className={`@container overflow-clip rounded-md border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"} ${outline ? "border-primary outline outline-primary" : "border-border"}`}
-      style={{ height, outlineWidth: outline }}
+      className={`@container overflow-clip rounded-md border border-border bg-white px-5 text-zinc-900 ${artboard.mode ? "py-5" : "py-7"}`}
+      style={{
+        height,
+        outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
+      }}
     >
       <div
         className={`grid min-h-full justify-items-start gap-[var(--oa-board-gap)] ${artboard.mode ? "content-start" : "content-center-safe"}`}

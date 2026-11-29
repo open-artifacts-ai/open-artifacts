@@ -318,6 +318,21 @@ test("Design workspace supports canvas navigation, inspection and phone review",
       .getByRole("group", { name: "Canvas controls" })
       .getByRole("button", { name: "Preview Artboard" }),
   ).toHaveCount(0);
+  const selectedBoard = canvas.getByRole("region", {
+    name: "Mobile Artboard 2",
+  });
+  const resizeBoard = selectedBoard.getByRole("button", {
+    name: "Resize Mobile Artboard 2",
+  });
+  await expect(selectedBoard.locator("[data-artboard-content]")).toHaveCSS(
+    "outline-color",
+    "rgb(35, 80, 208)",
+  );
+  await expect(resizeBoard.locator("span")).toHaveCSS(
+    "background-color",
+    "rgb(35, 80, 208)",
+  );
+  await resizeBoard.click({ trial: true });
   await shot("desktop-artboard-design");
   const boardWidth = form.getByLabel("Width", { exact: true });
   await boardWidth.fill("420");
@@ -419,6 +434,18 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   expect(titleBounds.y).toBeGreaterThanOrEqual(
     zoomBounds.y + zoomBounds.height,
   );
+  const locate = workspace.getByRole("button", { name: "Locate selection" });
+  const locateBounds = await locate.boundingBox();
+  if (!locateBounds) throw new Error("Missing Locate selection geometry");
+  expect(
+    locateBounds.x >= titleBounds.x + titleBounds.width ||
+      locateBounds.x + locateBounds.width <= titleBounds.x ||
+      locateBounds.y >= titleBounds.y + titleBounds.height ||
+      locateBounds.y + locateBounds.height <= titleBounds.y,
+  ).toBe(true);
+  await tallTitle.click({ trial: true });
+  await locate.click({ trial: true });
+  await zoom.click({ trial: true });
   await shot("768-dark-fit-all");
   await page.mouse.move(
     titleBounds.x + 10,
@@ -561,6 +588,8 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
   await expect(
     canvas.getByRole("region", { name: "Desktop Artboard 1" }),
   ).toBeVisible();
+  const saving = page.getByText("Saving Canvas…", { exact: true });
+  await expect(saving).toBeHidden();
   const shapes = page.getByRole("button", { name: "Shapes and controls" });
   const saved: { id: string; version: number; color: string }[] = [];
   for (const [name, fill, color] of [
@@ -570,6 +599,12 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await shapes.click();
     const shapeGroup = page.getByRole("group", { name: "Shapes", exact: true });
     await expect(shapeGroup.getByRole("menuitem")).toHaveCount(2);
+    await expect(
+      shapeGroup.getByRole("menuitem", { name: "Rectangle" }),
+    ).toBeEnabled();
+    await expect(
+      shapeGroup.getByRole("menuitem", { name: "Ellipse" }),
+    ).toBeEnabled();
     await expect(
       page
         .getByRole("group", { name: "Controls and media", exact: true })
@@ -592,6 +627,10 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     if (!layerId) throw new Error("Expected the selected shape's layer ID");
     const properties = page.getByRole("tabpanel", { name: "Design" });
     const width = properties.getByLabel("Width (px)", { exact: true });
+    await expect(
+      properties.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+    await expect(width).toBeEnabled();
     await width.fill("120");
     await properties.getByLabel("Fill (hex)", { exact: true }).fill(fill);
     await properties
@@ -607,6 +646,13 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await properties.getByRole("button", { name: "Save properties" }).click();
     await expect(surface).toHaveCSS("width", "120px");
     await expect(surface).toHaveCSS("background-color", color);
+    await expect(saving).toBeHidden();
+    if (name === "Rectangle" && process.env.OA_DESIGN_SCREENSHOTS) {
+      await page.screenshot({
+        path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-rectangle-design.png`,
+        animations: "disabled",
+      });
+    }
     const snapshot = await inspect();
     const board = snapshot.native?.layout.value[0].boards[0];
     if (!board) throw new Error("Expected the shape's artboard");
