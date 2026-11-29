@@ -142,7 +142,7 @@ for (const scenario of [
       const saved = await response;
       expect(saved.ok()).toBe(true);
       const { version } = await saved.json();
-      await expect(image.locator("img")).toHaveAttribute(
+      await expect(image.locator("..").locator("img")).toHaveAttribute(
         "src",
         new RegExp(imagePath),
       );

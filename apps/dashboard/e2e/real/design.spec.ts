@@ -172,7 +172,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     ]);
     expect(external.isError).toBeFalsy();
     await save.click();
-    await expect(layer(title)).toHaveText("Workspace preferences");
+    await expect(layer(title)).toHaveAccessibleName("Workspace preferences");
     const concurrent = await inspect();
     expect(concurrent.native?.appearance?.[breadcrumb]?.value).toEqual({
       color: "#2547a9",
@@ -208,12 +208,12 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       .getByRole("button", { name: "Use current version as base" })
       .click();
     await save.click();
-    await expect(layer(title)).toHaveText("Manage workspace");
+    await expect(layer(title)).toHaveAccessibleName("Manage workspace");
     const changed = await inspect();
     await page
       .getByRole("button", { name: `Undo v${changed.version}` })
       .click();
-    await expect(layer(title)).toHaveText("Workspace profile");
+    await expect(layer(title)).toHaveAccessibleName("Workspace profile");
 
     await selectBoard("Desktop Artboard 1");
     await addLayer("container", "Workspace settings layout", {
@@ -331,7 +331,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       suffix: string,
       width: number,
     ) => {
-      const img = layer(layerId).locator("img");
+      const img = layer(layerId).locator("..").locator("img");
       await expect(img).toHaveAttribute("src", new RegExp(suffix));
       await expect
         .poll(() =>
@@ -672,7 +672,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       );
     }
     await page.getByRole("button", { name: "Discard draft" }).click();
-    const priorImage = await layer(mark).locator("img").getAttribute("src");
+    const priorImage = await layer(mark)
+      .locator("..")
+      .locator("img")
+      .getAttribute("src");
     if (!priorImage)
       throw new Error("Missing prior image URL after rejected uploads");
     expect(await (await page.request.get(priorImage)).body()).toEqual(photo);
@@ -688,7 +691,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       (await call("design_apply", imageCommand)).structuredContent,
     ).toEqual(savedImage.structuredContent);
     await expectImage(mark, bannerPath, imageWidth);
-    const currentImage = await layer(mark).locator("img").getAttribute("src");
+    const currentImage = await layer(mark)
+      .locator("..")
+      .locator("img")
+      .getAttribute("src");
     if (!currentImage) throw new Error("Missing current image URL");
     const currentBytes = await page.request.get(currentImage);
     expect(currentBytes.ok()).toBe(true);
@@ -723,7 +729,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     console.log(
       `Design Chrome reload, select desktop and decode: ${Date.now() - reloadStarted} ms`,
     );
-    await expect(layer(title)).toHaveText("Workspace profile");
+    await expect(layer(title)).toHaveAccessibleName("Workspace profile");
     await expect(
       desktop.getByRole("button", { name: "Contact email" }),
     ).toBeVisible();
@@ -742,7 +748,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expectImage(mobilePhoto, photoPath, imageWidth);
     await page.goto(viewerPath(id, uploaded.version));
     await expectImage(mark, photoPath, imageWidth);
-    const fixedImage = await layer(mark).locator("img").getAttribute("src");
+    const fixedImage = await layer(mark)
+      .locator("..")
+      .locator("img")
+      .getAttribute("src");
     if (!fixedImage) throw new Error("Missing fixed image URL");
     expect(await (await page.request.get(fixedImage)).body()).toEqual(photo);
     const changedImage = DesignCommitSchema.parse(savedImage.structuredContent);
@@ -756,7 +765,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     ).toBeFalsy();
     await page.goto(viewerPath(id));
     await expectImage(mark, photoPath, imageWidth);
-    const restoredImage = await layer(mark).locator("img").getAttribute("src");
+    const restoredImage = await layer(mark)
+      .locator("..")
+      .locator("img")
+      .getAttribute("src");
     if (!restoredImage) throw new Error("Missing image after Undo");
     expect(await (await page.request.get(restoredImage)).body()).toEqual(photo);
     await expect(
@@ -852,7 +864,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     }
     await page.goto(viewerPath(id, initial.version));
     await expect(insert).toHaveCount(0);
-    await expect(layer(title)).toHaveText("Workspace settings");
+    await expect(layer(title)).toHaveAccessibleName("Workspace settings");
     expect(await inspect(initial.version)).toEqual(initial);
   } finally {
     await client.close();
@@ -1013,7 +1025,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     await page.mouse.up();
     await expect(desktop).toHaveAttribute("data-artboard-size", "488,480");
     await ready();
-    await expect(desktop.getByRole("heading")).toHaveCSS("font-size", "24px");
+    await expect(desktop.getByRole("heading")).toHaveCSS("font-size", "36px");
 
     const third = randomUUID();
     const heading = randomUUID();
@@ -1930,7 +1942,7 @@ test("a maximally escaped native Design can be published over MCP and reopened p
     ).toHaveCount(12);
     await expect(
       page.locator(`[data-design-element="${elementIds[0]}"]`),
-    ).toHaveText(label);
+    ).toHaveAccessibleName(label);
     const pinnedBoard = await page.request.get(
       R.versionFile(id, 2, designBoardPath(boardIds[0] ?? "")),
     );
@@ -1939,7 +1951,7 @@ test("a maximally escaped native Design can be published over MCP and reopened p
     await page.reload();
     await expect(
       page.locator(`[data-design-element="${elementIds[0]}"]`),
-    ).toHaveText(label);
+    ).toHaveAccessibleName(label);
   } finally {
     await client.close();
   }

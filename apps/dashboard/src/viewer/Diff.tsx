@@ -273,12 +273,14 @@ function Preview({
   v,
   label,
   board,
+  edgeToEdge,
   inactive,
 }: {
   id: string;
   v: number;
   label: string;
   board?: string;
+  edgeToEdge?: boolean;
   inactive?: boolean;
 }) {
   const c = useContentUrl(id, v);
@@ -298,6 +300,7 @@ function Preview({
       {url && (
         <iframe
           ref={setEl}
+          data-design-surface-preview={edgeToEdge || undefined}
           title={`Preview of v${v}`}
           sandbox={SANDBOX}
           referrerPolicy="no-referrer"
@@ -461,8 +464,20 @@ function Compare({
         <div className="oa-dpreview">
           {(
             [
-              { version: a, v: from, label: "Before", side: "before" },
-              { version: b, v: to, label: "After", side: "after" },
+              {
+                version: a,
+                v: from,
+                label: "Before",
+                side: "before",
+                snapshot: before.data,
+              },
+              {
+                version: b,
+                v: to,
+                label: "After",
+                side: "after",
+                snapshot: after.data,
+              },
             ] as const
           ).map((item) => {
             const inactive = design && side !== item.side;
@@ -485,6 +500,13 @@ function Compare({
                 v={item.v}
                 label={item.label}
                 board={design ? board : undefined}
+                edgeToEdge={item.snapshot?.native?.layout.value.some(
+                  ({ boards }) =>
+                    boards.some(
+                      (entry) =>
+                        entry.id === board && entry.background !== undefined,
+                    ),
+                )}
                 inactive={inactive}
               />
             );

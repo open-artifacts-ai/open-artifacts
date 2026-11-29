@@ -60,6 +60,10 @@ export const DesignImageSchema = z.union([
   DesignImagePathSchema,
 ]);
 const Color = z.string().regex(/^#[\da-f]{6}$/i);
+export const DesignArtboardBackgroundSchema = z.union([
+  z.literal("transparent"),
+  Color,
+]);
 export const DesignAppearanceSchema = z.strictObject({
   width: pixels(1, 4096).optional(),
   height: pixels(1, 4096).optional(),
@@ -148,6 +152,9 @@ const Artboard = z.strictObject({
   name: Label,
   device: z.enum(["desktop", "mobile"]),
   mode: z.literal("authoring").optional(),
+  background: DesignArtboardBackgroundSchema.optional().describe(
+    "Edge-to-edge Artboard surface: transparent or a six-digit hex color. Existing Artboards without a background retain their legacy surface.",
+  ),
   elements: z.array(Element).max(96),
   position: z
     .strictObject({ x: Coordinate, y: Coordinate })
@@ -194,6 +201,10 @@ export const DesignLayoutSchema = z
     );
   }, "Use unique IDs, up to 12 boards and 96 elements. Parent containers must precede their children on the same board, and button links must target existing boards.");
 export type DesignLayout = z.infer<typeof DesignLayoutSchema>;
+export const designArtboardPreset = (device: "desktop" | "mobile") =>
+  device === "mobile"
+    ? { width: 390, height: 532 }
+    : { width: 768, height: 432 };
 const fieldState = <T extends z.ZodType>(value: T) =>
   z.strictObject({ value, revision: Revision });
 export const DesignNativeSchema = z.strictObject({

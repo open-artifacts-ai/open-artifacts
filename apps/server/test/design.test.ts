@@ -9,6 +9,7 @@ import {
   DesignCommitSchema,
   DesignSnapshotSchema,
   designAppearanceField,
+  designBoardPath,
   designElementField,
   designPath,
   R,
@@ -17,6 +18,9 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { publish } from "../src/services/artifacts.js";
+import { initialDesign, renderDesign } from "../src/services/design-render.js";
+import { planDesignFiles } from "../src/services/manifest.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";
 import { api, errOf, fetchAndWait, login } from "./helpers.js";
@@ -25,6 +29,99 @@ import { connect, textOf, tool } from "./mcp-helpers.js";
 const app = createApp();
 const reqId = () => crypto.randomUUID();
 const email = (tag: string) => `${tag}-${reqId()}@x.com`;
+
+it("keeps legacy native Artboard versions intact when a later version adopts a surface", async () => {
+  const address = email("legacy-board");
+  const { userId, cookie } = await login(address);
+  const board = reqId();
+  const source = initialDesign("blank");
+  if (!source.native) throw new Error("Missing native design");
+  source.native.layout.value = [
+    {
+      id: reqId(),
+      name: "Support desk",
+      boards: [
+        {
+          id: board,
+          name: "Mobile",
+          device: "mobile",
+          mode: "authoring",
+          elements: [],
+        },
+      ],
+    },
+  ];
+  const oldFiles = renderDesign(source);
+  const { id } = await publish(
+    env,
+    {
+      id: userId,
+      email: address,
+      name: null,
+      lastSeenAt: null,
+      role: "member",
+    },
+    { title: "Existing native design", format: "design", entry: DESIGN_SOURCE },
+    null,
+    undefined,
+    "create",
+    {
+      design: {
+        plan: planDesignFiles(DESIGN_SOURCE, oldFiles),
+        receipt: {
+          actor: "legacy",
+          requestId: reqId(),
+          fingerprint: "",
+          inverse: "[]",
+        },
+      },
+    },
+  );
+  const path = designPath(id);
+  const post = (url: string, body: unknown) =>
+    api(app, url, cookie, { method: "POST", body });
+  const inspect = async (version?: number) =>
+    DesignSnapshotSchema.parse(
+      await (
+        await api(app, version ? `${path}?version=${version}` : path, cookie)
+      ).json(),
+    );
+  const first = (await inspect(1)).native?.layout;
+  expect(first).toEqual(source.native.layout);
+  if (!first) throw new Error("Missing legacy layout");
+  const update = async (version: number, layout: typeof first) =>
+    post(path, {
+      requestId: reqId(),
+      baseVersion: version,
+      changes: [
+        { field: "layout", revision: layout.revision, value: layout.value },
+      ],
+    });
+  const ordinary = structuredClone(first);
+  ordinary.value[0].boards[0].name = "Renamed";
+  const renamed = await update(1, ordinary);
+  expect(renamed.status, await renamed.clone().text()).toBe(200);
+  const second = (await inspect()).native?.layout;
+  expect(second?.value[0].boards[0].background).toBeUndefined();
+  if (!second) throw new Error("Missing renamed layout");
+  second.value[0].boards[0].background = "transparent";
+  const modern = await update(2, second);
+  expect(modern.status, await modern.clone().text()).toBe(200);
+  const preview = R.versionFile(id, 1, designBoardPath(board));
+  expect(await (await api(app, preview, cookie)).text()).toBe(
+    oldFiles[designBoardPath(board)],
+  );
+  expect((await inspect(1)).native?.layout).toEqual(first);
+  const currentPreview = R.versionFile(id, 3, designBoardPath(board));
+  expect(await (await api(app, currentPreview, cookie)).text()).toContain(
+    "background-color:transparent",
+  );
+  const undone = await post(`${path}/undo`, { requestId: reqId(), version: 3 });
+  expect(undone.status, await undone.clone().text()).toBe(200);
+  expect(
+    (await inspect()).native?.layout.value[0].boards[0].background,
+  ).toBeUndefined();
+});
 
 it("commits only valid Design image uploads and keeps bytes pinned through replacement and undo", async () => {
   const owner = await login(email("image-owner"));
@@ -339,7 +436,7 @@ it("keeps authored layer appearance independently versioned and protects a legac
     await contentCall(new URL(DESIGN_PREVIEW, url).pathname)
   ).text();
   expect(rendered).toContain(
-    `data-design-element="${parent}" style="gap:8px;padding:12px;background-color:#e0eaff;display:flex;flex-direction:row;align-items:start;justify-content:start" data-container><p id="element-${child}"`,
+    `data-design-element="${parent}" data-surface-layer="container" style="gap:8px;padding:12px;background-color:#e0eaff;display:flex;flex-direction:row;align-items:start;justify-content:start" data-container><p id="element-${child}"`,
   );
 
   const undo = await post(`${path}/undo`, {

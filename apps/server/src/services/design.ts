@@ -294,7 +294,23 @@ function applyChanges(
           "This Design uses the sample layout.",
         );
       if (field === "layout") {
-        native.layout = { value: DesignLayoutSchema.parse(value), revision };
+        const layout = DesignLayoutSchema.parse(value);
+        if (applying) {
+          const previous = new Map(
+            native.layout.value.flatMap(({ boards }) =>
+              boards.map((board) => [board.id, board] as const),
+            ),
+          );
+          for (const { boards } of layout) {
+            for (const board of boards) {
+              const old = previous.get(board.id);
+              const background =
+                board.background ?? (old ? old.background : "transparent");
+              if (background !== undefined) board.background = background;
+            }
+          }
+        }
+        native.layout = { value: layout, revision };
       } else if (field.startsWith("appearance.")) {
         native.appearance ??= {};
         native.appearance[elementId(field)] = {

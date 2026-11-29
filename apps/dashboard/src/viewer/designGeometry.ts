@@ -3,6 +3,7 @@ import {
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_POSITION_LIMIT,
   type DesignLayout,
+  designArtboardPreset,
 } from "@oa/shared";
 import type { PointerEvent } from "react";
 
@@ -24,15 +25,12 @@ export function orderLayers(
 export function artboardRects(artboards: Artboard[]) {
   let nextX = 0;
   return artboards.map((artboard) => {
-    const mobile = artboard.device === "mobile";
+    const preset = designArtboardPreset(artboard.device);
     const rect = {
       ...(artboard.position ?? { x: nextX, y: 0 }),
-      ...(artboard.size ?? {
-        width: mobile ? 390 : 768,
-        height: mobile ? 532 : 432,
-      }),
+      ...(artboard.size ?? preset),
     };
-    nextX += (mobile ? 390 : 768) + 64;
+    nextX += preset.width + 64;
     return rect;
   });
 }

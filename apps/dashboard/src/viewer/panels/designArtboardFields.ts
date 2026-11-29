@@ -1,4 +1,8 @@
-import { DesignLabelSchema, type DesignLayout } from "@oa/shared";
+import {
+  DesignArtboardBackgroundSchema,
+  DesignLabelSchema,
+  type DesignLayout,
+} from "@oa/shared";
 import { artboardRects } from "../designGeometry";
 
 export const ARTBOARD_FIELDS = {
@@ -7,6 +11,7 @@ export const ARTBOARD_FIELDS = {
   y: "Y",
   width: "Width",
   height: "Height",
+  background: "Background (transparent or hex)",
 } as const;
 export type ArtboardProperty = keyof typeof ARTBOARD_FIELDS;
 export type ArtboardField = `artboard.${string}.${ArtboardProperty}`;
@@ -29,9 +34,9 @@ export function artboardFieldValue(layout: DesignLayout, field: ArtboardField) {
   for (const { boards } of layout) {
     const index = boards.findIndex((artboard) => artboard.id === id);
     if (index < 0) continue;
-    return property === "name"
-      ? boards[index].name
-      : artboardRects(boards)[index][property];
+    if (property === "name") return boards[index].name;
+    if (property === "background") return boards[index].background ?? "";
+    return artboardRects(boards)[index][property];
   }
 }
 
@@ -58,6 +63,11 @@ export function applyArtboardDraft(
             patch.name === undefined
               ? artboard.name
               : DesignLabelSchema.parse(patch.name),
+          ...(patch.background !== undefined && {
+            background: DesignArtboardBackgroundSchema.parse(
+              patch.background.trim(),
+            ),
+          }),
           ...(patch.x !== undefined || patch.y !== undefined
             ? {
                 position: {

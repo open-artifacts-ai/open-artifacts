@@ -1,5 +1,6 @@
 import {
   DESIGN_POSITION_LIMIT,
+  DESIGN_SURFACE_CSS,
   type DesignApplySchema,
   DesignCommitSchema,
   type DesignElementKind,
@@ -273,6 +274,7 @@ export function DesignCanvas({
       id: crypto.randomUUID(),
       device,
       mode: "authoring",
+      background: "transparent",
       name: `${device === "desktop" ? "Desktop" : "Mobile"} Artboard ${current.boards.length + 1}`,
       position,
       elements: [],
@@ -793,6 +795,9 @@ export function DesignCanvas({
           onPointerCancel={finishDrag}
           onLostPointerCapture={finishDrag}
         >
+          {artboards.some(({ background }) => background !== undefined) && (
+            <style>{DESIGN_SURFACE_CSS}</style>
+          )}
           {!artboards.length && (
             <p className="pointer-events-none absolute left-6 top-6 text-sm text-muted-foreground">
               {page ? "No Artboards on this page." : "No pages yet."}
@@ -913,7 +918,7 @@ export function DesignCanvas({
                       disabled={saving}
                       className="absolute right-0 bottom-0 touch-none cursor-nwse-resize"
                       style={{
-                        transform: `scale(${1 / viewport.scale})`,
+                        transform: `scale(${1 / viewport.scale})${artboard.background === undefined ? "" : " translate(50%,50%)"}`,
                         transformOrigin: "bottom right",
                       }}
                       onPointerDown={(event) =>

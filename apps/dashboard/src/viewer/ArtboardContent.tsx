@@ -36,6 +36,7 @@ export function ArtboardContent({
   onOpenArtboard: (id: string) => void;
   onReplaceImage?: (id: string) => void;
 }) {
+  const surface = artboard.background !== undefined;
   const [failedImages, setFailedImages] = useState<Record<string, string>>({});
   const frame = useRef<HTMLDivElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: these props can add, remove or move the rendered controls.
@@ -100,6 +101,84 @@ export function ArtboardContent({
         };
         const controlClass =
           "max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2";
+        const imageContent =
+          item.kind === "image" &&
+          (failed ? (
+            <span
+              role="status"
+              className="block rounded border border-red-300 bg-red-50 p-1 text-xs text-red-900"
+            >
+              Image unavailable on {artboard.name}, layer {label}, version{" "}
+              {version}.
+            </span>
+          ) : (
+            <img
+              className="block size-full object-contain"
+              src={imageSrc}
+              alt=""
+              draggable={false}
+              onError={() => {
+                if (imageSrc)
+                  setFailedImages((previous) => ({
+                    ...previous,
+                    [item.id]: imageSrc,
+                  }));
+              }}
+            />
+          ));
+        if (surface) {
+          const Layer =
+            item.kind === "heading" ? "h3" : item.kind === "text" ? "p" : "div";
+          return (
+            <Layer key={item.id} data-surface-layer={item.kind} style={style}>
+              <button
+                type="button"
+                data-design-element={item.id}
+                aria-label={failed ? `${label}: image unavailable` : label}
+                aria-pressed={selected}
+                className={`absolute inset-0 cursor-pointer rounded-[inherit] ${controlClass}`}
+                onClick={select}
+              />
+              {item.kind === "container" ? (
+                renderChildren(item.id)
+              ) : item.kind === "image" ? (
+                imageContent
+              ) : item.kind === "input" ? (
+                <input
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  placeholder={label}
+                  className="pointer-events-none block w-full border-0 bg-transparent p-0 text-inherit"
+                />
+              ) : item.kind === "rectangle" ||
+                item.kind === "ellipse" ? null : (
+                <span aria-hidden="true">{label}</span>
+              )}
+              {failed && onReplaceImage && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="absolute top-0 right-0 z-10"
+                  onClick={() => onReplaceImage(item.id)}
+                >
+                  Replace image
+                </Button>
+              )}
+              {selected && item.targetBoardId && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="absolute top-0 left-full z-10"
+                  onClick={() =>
+                    item.targetBoardId && onOpenArtboard(item.targetBoardId)
+                  }
+                >
+                  Open linked artboard
+                </Button>
+              )}
+            </Layer>
+          );
+        }
         if (item.kind === "container") {
           return (
             <div
@@ -129,33 +208,11 @@ export function ArtboardContent({
             className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
             onClick={select}
           >
-            {item.kind === "image" ? (
-              failed ? (
-                <span
-                  role="status"
-                  className="block rounded border border-red-300 bg-red-50 p-1 text-xs text-red-900"
-                >
-                  Image unavailable on {artboard.name}, layer {label}, version{" "}
-                  {version}.
-                </span>
-              ) : (
-                <img
-                  className="block size-full object-contain"
-                  src={imageSrc}
-                  alt=""
-                  draggable={false}
-                  onError={() => {
-                    if (imageSrc)
-                      setFailedImages((previous) => ({
-                        ...previous,
-                        [item.id]: imageSrc,
-                      }));
-                  }}
-                />
-              )
-            ) : item.kind !== "rectangle" && item.kind !== "ellipse" ? (
-              label
-            ) : null}
+            {item.kind === "image"
+              ? imageContent
+              : item.kind !== "rectangle" && item.kind !== "ellipse"
+                ? label
+                : null}
           </button>
         );
         const target = item.targetBoardId;
@@ -191,6 +248,22 @@ export function ArtboardContent({
           </div>
         );
       });
+  if (surface)
+    return (
+      <div
+        ref={frame}
+        data-artboard-content
+        data-design-surface=""
+        className="overflow-clip outline-primary"
+        style={{
+          backgroundColor: artboard.background,
+          height,
+          outline: outline ? `${outline}px solid var(--primary)` : undefined,
+        }}
+      >
+        {renderChildren()}
+      </div>
+    );
   return (
     <div
       ref={frame}

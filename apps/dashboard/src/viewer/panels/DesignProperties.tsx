@@ -686,7 +686,7 @@ export function DesignProperties({
               <label
                 key={field}
                 htmlFor={`${inputId}-${field}`}
-                className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name") || (config && "range" in config) ? "" : "col-span-2"}`}
+                className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name" && artboardProperty !== "background") || (config && "range" in config) ? "" : "col-span-2"}`}
               >
                 {label}
                 {config && "options" in config ? (
@@ -719,7 +719,11 @@ export function DesignProperties({
                   <Input
                     id={`${inputId}-${field}`}
                     name={field}
-                    required={!config}
+                    required={
+                      !config &&
+                      (artboardProperty !== "background" ||
+                        field in state.draft)
+                    }
                     type={
                       (config && "range" in config) ||
                       typeof fieldOf(base, field)?.value === "number"
@@ -729,11 +733,19 @@ export function DesignProperties({
                     min={bounds[0]}
                     max={bounds[1]}
                     pattern={
-                      config && !("range" in config)
-                        ? "#[0-9a-fA-F]{6}"
-                        : undefined
+                      artboardProperty === "background"
+                        ? "transparent|#[0-9a-fA-F]{6}"
+                        : config && !("range" in config)
+                          ? "#[0-9a-fA-F]{6}"
+                          : undefined
                     }
-                    placeholder={config ? "Default" : undefined}
+                    placeholder={
+                      artboardProperty === "background"
+                        ? "Legacy surface"
+                        : config
+                          ? "Default"
+                          : undefined
+                    }
                     maxLength={
                       isElement(field) ||
                       isArtboardField(field) ||
