@@ -7,6 +7,10 @@ import {
   DialogDescription,
   DialogTitle,
   DialogTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -21,7 +25,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { Artboard } from "./designGeometry";
 
 export function DesignCanvasToolbar({
@@ -65,6 +69,7 @@ export function DesignCanvasToolbar({
   zoom: (factor: number) => void;
   onFit: () => void;
 }) {
+  const previewTitle = useRef<HTMLHeadingElement>(null);
   const [listOpen, setListOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -79,23 +84,31 @@ export function DesignCanvasToolbar({
         className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
       >
         {addArtboard && (
-          <select
-            className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm"
-            aria-label="Add Artboard"
-            value=""
-            disabled={addDisabled}
-            onChange={(event) => {
-              const device = event.currentTarget.value;
-              if (device === "desktop" || device === "mobile")
-                void addArtboard(device);
-            }}
-          >
-            <option value="" disabled>
-              Add Artboard
-            </option>
-            <option value="desktop">Desktop Artboard</option>
-            <option value="mobile">Mobile Artboard</option>
-          </select>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" disabled={addDisabled}>
+                Add Artboard <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem
+                onSelect={() => {
+                  setHand(false);
+                  void addArtboard("desktop");
+                }}
+              >
+                Desktop Artboard
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setHand(false);
+                  void addArtboard("mobile");
+                }}
+              >
+                Mobile Artboard
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         <Button
           size="icon"
@@ -119,31 +132,26 @@ export function DesignCanvasToolbar({
         </Button>
       </fieldset>
       {addElement && (
-        <select
-          aria-label="Add element"
-          name="element-kind"
-          className="h-9 rounded-md border border-input bg-background px-2 text-sm"
-          disabled={addElementDisabled}
-          value=""
-          onChange={(event) => {
-            const kind = DesignElementKindSchema.safeParse(
-              event.currentTarget.value,
-            );
-            if (kind.success) {
-              setHand(false);
-              void addElement(kind.data);
-            }
-          }}
-        >
-          <option value="" disabled>
-            Add element
-          </option>
-          {DesignElementKindSchema.options.map((kind) => (
-            <option key={kind} value={kind}>
-              {kind[0].toUpperCase() + kind.slice(1)}
-            </option>
-          ))}
-        </select>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" disabled={addElementDisabled}>
+              Add element <ChevronDown />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {DesignElementKindSchema.options.map((kind) => (
+              <DropdownMenuItem
+                key={kind}
+                onSelect={() => {
+                  setHand(false);
+                  void addElement(kind);
+                }}
+              >
+                {kind[0].toUpperCase() + kind.slice(1)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
       {duplicateArtboard && (
         <Button
@@ -165,8 +173,16 @@ export function DesignCanvasToolbar({
             </Button>
           </DialogTrigger>
           {artboardPreview && (
-            <DialogContent className="inset-0 m-auto flex h-[85dvh] max-w-[calc(100vw-2rem)] translate-x-0 translate-y-0 flex-col gap-3 data-[state=open]:animate-none sm:max-w-5xl">
-              <DialogTitle>{artboardPreview.title}</DialogTitle>
+            <DialogContent
+              onOpenAutoFocus={(event) => {
+                event.preventDefault();
+                previewTitle.current?.focus();
+              }}
+              className="inset-0 m-auto flex h-[85dvh] max-w-[calc(100vw-2rem)] translate-x-0 translate-y-0 flex-col gap-3 data-[state=open]:animate-none sm:max-w-5xl"
+            >
+              <DialogTitle ref={previewTitle} tabIndex={-1}>
+                {artboardPreview.title}
+              </DialogTitle>
               <iframe
                 className="min-h-0 w-full flex-1 rounded-md border bg-background"
                 title={`Preview of ${artboardPreview.title}`}

@@ -66,8 +66,8 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
   const canvas = page.getByRole("region", { name: "Canvas", exact: true });
   const desktop = canvas.getByRole("region", { name: "Desktop Artboard 1" });
   const mobile = canvas.getByRole("region", { name: "Mobile Artboard 2" });
-  const add = page.getByLabel("Add Artboard");
-  const insert = page.getByLabel("Add element");
+  const add = page.getByRole("button", { name: "Add Artboard", exact: true });
+  const insert = page.getByRole("button", { name: "Add element", exact: true });
   const properties = page.getByRole("button", {
     name: "Properties",
     exact: true,
@@ -85,7 +85,13 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     label?: string,
     style: Record<string, string> = {},
   ) => {
-    await insert.selectOption(kind);
+    await insert.click();
+    await page
+      .getByRole("menuitem", {
+        name: kind[0].toUpperCase() + kind.slice(1),
+        exact: true,
+      })
+      .click();
     await expect(insert).toBeEnabled();
     if (label !== undefined) {
       const control =
@@ -124,7 +130,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
   };
   try {
-    await add.selectOption("desktop");
+    await add.click();
+    await page
+      .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
+      .click();
     await expect(desktop.locator("[data-design-element]")).toHaveCount(0);
     await expect(insert).toBeEnabled();
     await expect(properties).toHaveAttribute("aria-expanded", "true");
@@ -504,7 +513,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       "Fill (hex)": "#c4d1e5",
     });
 
-    await add.selectOption("mobile");
+    await add.click();
+    await page
+      .getByRole("menuitem", { name: "Mobile Artboard", exact: true })
+      .click();
     await expect(mobile.locator("[data-design-element]")).toHaveCount(0);
     const mobileHeader = await addLayer("heading", "Workspace");
     await addLayer("container", "Mobile settings", {
@@ -936,7 +948,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
         .structuredContent,
     );
   const canvas = page.getByRole("region", { name: "Canvas", exact: true });
-  const add = page.getByLabel("Add Artboard");
+  const add = page.getByRole("button", { name: "Add Artboard", exact: true });
   const fit = page.getByRole("button", { name: "Fit all Artboards" });
   const focusArtboard = async (name: string) => {
     const artboardPicker = page.getByRole("button", {
@@ -970,14 +982,25 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
 
   try {
     await page.getByRole("button", { name: "Properties", exact: true }).click();
-    const insert = page.getByLabel("Add element");
-    await add.selectOption("desktop");
+    const insert = page.getByRole("button", {
+      name: "Add element",
+      exact: true,
+    });
+    await add.click();
+    await page
+      .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
+      .click();
     await ready();
-    await insert.selectOption("heading");
+    await insert.click();
+    await page.getByRole("menuitem", { name: "Heading", exact: true }).click();
     await ready();
-    await add.selectOption("mobile");
+    await add.click();
+    await page
+      .getByRole("menuitem", { name: "Mobile Artboard", exact: true })
+      .click();
     await ready();
-    await insert.selectOption("heading");
+    await insert.click();
+    await page.getByRole("menuitem", { name: "Heading", exact: true }).click();
     await ready();
     await expect(desktop).toBeInViewport();
     await expect(mobile).toBeInViewport();
@@ -2682,4 +2705,121 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
   } finally {
     await client.close();
   }
+});
+
+test("keyboard users create, resize, and preview a Design at phone width", async ({
+  page,
+  member: _member,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const tabTo = async (target: ReturnType<typeof page.getByRole>) => {
+    await expect(target).toBeVisible();
+    await expect(target).toBeEnabled();
+    for (let index = 0; index < 80; index++) {
+      if (
+        await target.evaluate((element) => element === document.activeElement)
+      ) {
+        await expect(target).toBeFocused();
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  };
+  const activate = async (target: ReturnType<typeof page.getByRole>) => {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  };
+
+  await activate(page.getByRole("button", { name: "New Design", exact: true }));
+  await tabTo(page.getByLabel("Name", { exact: true }));
+  await page.keyboard.type("Keyboard catalog");
+  await activate(
+    page.getByRole("button", { name: "Create Design", exact: true }),
+  );
+  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
+  if (await page.getByRole("button", { name: "Close panel" }).isVisible())
+    await page.keyboard.press("Escape");
+  await activate(
+    page.getByRole("button", { name: "Add Artboard", exact: true }),
+  );
+  await expect(
+    page.getByRole("menuitem", { name: "Desktop Artboard", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    page.getByRole("menuitem", { name: "Mobile Artboard", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  const board = page.getByRole("region", {
+    name: "Mobile Artboard 1",
+    exact: true,
+  });
+  await expect(board).toBeVisible();
+  await activate(
+    page.getByRole("button", { name: "Add element", exact: true }),
+  );
+  await expect(
+    page.getByRole("menuitem", { name: "Heading", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(board.getByRole("heading", { name: "Heading" })).toBeVisible();
+
+  await activate(
+    page.getByRole("button", { name: "Duplicate Artboard", exact: true }),
+  );
+  const copy = page.getByRole("region", {
+    name: "Mobile Artboard 1 copy",
+    exact: true,
+  });
+  await expect(copy.getByRole("heading", { name: "Heading" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "v4, the latest version", exact: true }),
+  ).toBeVisible();
+  const properties = page.getByRole("button", {
+    name: "Properties",
+    exact: true,
+  });
+  if ((await properties.getAttribute("aria-expanded")) === "true") {
+    await activate(
+      page.getByRole("button", { name: "Close panel", exact: true }),
+    );
+    await expect(properties).toHaveAttribute("aria-expanded", "false");
+  }
+  await tabTo(properties);
+  await properties.press("Enter");
+  await expect(properties).toHaveAttribute("aria-expanded", "true");
+  const width = page.getByLabel("Width", { exact: true });
+  await tabTo(width);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("360");
+  await activate(
+    page.getByRole("button", { name: "Save properties", exact: true }),
+  );
+  await expect(copy.locator("[data-design-surface]")).toHaveCSS(
+    "width",
+    "360px",
+  );
+  await page.keyboard.press("Escape");
+
+  const preview = page.getByRole("button", {
+    name: "Preview Artboard",
+    exact: true,
+  });
+  await activate(preview);
+  const dialog = page.getByRole("dialog", { name: "Mobile Artboard 1 copy" });
+  await expect(
+    dialog.frameLocator("iframe").getByRole("heading", { name: "Heading" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(preview).toBeFocused();
+  await expect(copy.locator("[data-artboard-select]")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
 });

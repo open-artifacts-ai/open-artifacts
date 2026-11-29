@@ -33,14 +33,23 @@ for (const scenario of [
     await page.getByRole("button", { name: "Create Design" }).click();
     await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
     const id = new URL(page.url()).pathname.split("/")[2];
-    await page.getByLabel("Add Artboard").selectOption("desktop");
+    await page
+      .getByRole("button", { name: "Add Artboard", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
+      .click();
     const canvas = page.getByRole("region", { name: "Canvas", exact: true });
-    const insert = page.getByLabel("Add element");
+    const insert = page.getByRole("button", {
+      name: "Add element",
+      exact: true,
+    });
     const save = page.getByRole("button", {
       name: "Save properties",
       exact: true,
     });
-    await insert.selectOption("image");
+    await insert.click();
+    await page.getByRole("menuitem", { name: "Image", exact: true }).click();
     await expect(insert).toBeEnabled();
     await page.getByLabel("Image description").fill("Race image");
     await save.click();
@@ -49,7 +58,8 @@ for (const scenario of [
       exact: true,
     });
     await expect(image).toBeVisible();
-    await insert.selectOption("text");
+    await insert.click();
+    await page.getByRole("menuitem", { name: "Text", exact: true }).click();
     await expect(insert).toBeEnabled();
     const textId = await canvas
       .locator('[data-design-element][aria-pressed="true"]')
