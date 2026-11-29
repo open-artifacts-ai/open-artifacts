@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.289.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.288.1...v0.289.0) (2026-11-29)
+
+
+### Features
+
+* **asks:** add ask.slot shorthand, 5s per-viewer cache, and cross-page e2e ([#3471](https://github.com/open-artifacts-ai/open-artifacts/issues/3471)) ([919bb48](https://github.com/open-artifacts-ai/open-artifacts/commit/919bb48048b923d5dadf7be07630e1c7a8fc61db))
+
 ## [0.288.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.288.0...v0.288.1) (2026-11-29)
 
 
