@@ -749,6 +749,10 @@ function rootCapturedBinding(binding: ts.Node): ts.Node {
   return cur;
 }
 
+const isVariableOrBindingDecl = (node: ts.Node): boolean =>
+  !!node.parent &&
+  (ts.isVariableDeclaration(node.parent) || ts.isBindingElement(node.parent));
+
 /**
  * True when `expr` evaluates to a `setTimeout` that is currently patched by
  * active fake timers at `siteNode` (not a reference captured before fake timers
@@ -761,7 +765,7 @@ function isMockedTimerExpr(expr: ts.Expression, siteNode: ts.Node): boolean {
     const binding = resolveBinding(e);
     if (!binding) return true;
     const root = rootCapturedBinding(binding);
-    if (root.parent && ts.isVariableDeclaration(root.parent)) {
+    if (isVariableOrBindingDecl(root)) {
       return hasFakeSetTimeoutActive(root);
     }
     return false;
@@ -775,7 +779,7 @@ function isMockedTimerExpr(expr: ts.Expression, siteNode: ts.Node): boolean {
       return true;
     if (receiverBinding) {
       const root = rootCapturedBinding(receiverBinding);
-      if (root.parent && ts.isVariableDeclaration(root.parent)) {
+      if (isVariableOrBindingDecl(root)) {
         return hasFakeSetTimeoutActive(root);
       }
     }
@@ -796,8 +800,8 @@ function isMockedTimerCall(
     // Unshadowed global `setTimeout` is looked up dynamically at call time.
     if (!binding) return true;
     const root = rootCapturedBinding(binding);
-    // A local variable alias is only mocked if its original capture happened under active fake timers.
-    if (root.parent && ts.isVariableDeclaration(root.parent)) {
+    // A local variable/destructured alias is only mocked if its original capture happened under active fake timers.
+    if (isVariableOrBindingDecl(root)) {
       return hasFakeSetTimeoutActive(root);
     }
     return false;
@@ -812,7 +816,7 @@ function isMockedTimerCall(
       return true;
     if (receiverBinding) {
       const root = rootCapturedBinding(receiverBinding);
-      if (root.parent && ts.isVariableDeclaration(root.parent)) {
+      if (isVariableOrBindingDecl(root)) {
         return hasFakeSetTimeoutActive(root);
       }
     }
