@@ -5,13 +5,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BusHub, NOTICE_ACK_TTL_MS } from "../../src/bus/hub.js";
+import * as runtimeMod from "../../src/runtime/do.js";
 import {
   type Daemon,
   daemon,
   e,
-  eventually,
   framesSeen,
   hubOf,
   machine,
@@ -34,12 +34,49 @@ const inHub = async <R>(
 ) => runInDurableObject(await hubOf(userId), fn);
 
 const trackedHubs = new Set<string>();
+const cleanups: Array<() => void> = [];
 const setClock = (userId: string, ms: number | null) => {
   trackedHubs.add(userId);
   return inHub(userId, (inst) => BusHub.setTestClock(inst, ms));
 };
 
+/**
+ * Tracks real `commentsTargetSettle` RPC promises started inside BusHub so the
+ * test can drain them via `runInDurableObject` (inside BusHub's own I/O
+ * context) with zero polling and zero timers.
+ */
+function trackSettles(): {
+  drain(userId: string, expected: number): Promise<void>;
+} {
+  const pending: Promise<unknown>[] = [];
+  const real = runtimeMod.runtimeStub;
+  const spy = vi
+    .spyOn(runtimeMod, "runtimeStub")
+    .mockImplementation((env, artifactId) => {
+      const stub = real(env, artifactId);
+      return {
+        commentsTargetSettle: (
+          arg: Parameters<typeof stub.commentsTargetSettle>[0],
+        ) => {
+          const p = stub.commentsTargetSettle(arg);
+          pending.push(p);
+          return p;
+        },
+      } as never;
+    });
+  cleanups.push(() => spy.mockRestore());
+  return {
+    drain: async (userId: string, expected: number) => {
+      await inHub(userId, async () => {
+        expect(pending.length).toBe(expected);
+        await Promise.all(pending);
+      });
+    },
+  };
+}
+
 afterEach(async () => {
+  while (cleanups.length > 0) cleanups.pop()?.();
   for (const userId of trackedHubs) {
     await inHub(userId, (inst) => BusHub.setTestClock(inst, null));
   }
@@ -165,10 +202,11 @@ describe("half-open socket notice replay (#3514)", () => {
     // Still queued until the reconnected daemon acks.
     expect(await targetState(art, "c1")).toBe("queued");
 
+    const settles = trackSettles();
     second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
-    await eventually(async () =>
-      expect(await targetState(art, "c1")).toBe("delivered"),
-    );
+    await settled(second.d, ref);
+    await settles.drain(m.userId, 1);
+    expect(await targetState(art, "c1")).toBe("delivered");
   });
 
   it("replays an unacked notice after socket close and later reconnect", async () => {
@@ -208,10 +246,11 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const replayed = await waitFor(second.d, "deliver");
     expect(replayed.body).toContain("ping before close.");
+    const settles = trackSettles();
     second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
-    await eventually(async () =>
-      expect(await targetState(art, "c1")).toBe("delivered"),
-    );
+    await settled(second.d, ref);
+    await settles.drain(m.userId, 1);
+    expect(await targetState(art, "c1")).toBe("delivered");
   });
 
   it("does not replay a notice that was already acked before reconnect", async () => {
@@ -232,10 +271,11 @@ describe("half-open socket notice replay (#3514)", () => {
       mentionNotice({ namespace, name: first.name }, art, "c1", "k1"),
     );
     const f = await waitFor(first.d, "deliver");
+    const settles = trackSettles();
     first.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: f.msg_id });
-    await eventually(async () =>
-      expect(await targetState(art, "c1")).toBe("delivered"),
-    );
+    await settled(first.d, ref);
+    await settles.drain(m.userId, 1);
+    expect(await targetState(art, "c1")).toBe("delivered");
 
     await setClock(m.userId, t0 + 15_000);
     const second = await connectAgent(mach.token, namespace, ref, first.name);
@@ -331,11 +371,12 @@ describe("half-open socket notice replay (#3514)", () => {
     expect(replayed.body).toContain("second comment.");
     expect(replayed.body).toContain("1 more comment on artifact");
 
+    const settles = trackSettles();
     second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
-    await eventually(async () => {
-      expect(await targetState(art, "c1")).toBe("delivered");
-      expect(await targetState(art, "c2")).toBe("delivered");
-    });
+    await settled(second.d, ref);
+    await settles.drain(m.userId, 2);
+    expect(await targetState(art, "c1")).toBe("delivered");
+    expect(await targetState(art, "c2")).toBe("delivered");
   });
 
   it("expires unacked notices past NOTICE_ACK_TTL_MS and does not replay after expiry", async () => {
@@ -360,10 +401,10 @@ describe("half-open socket notice replay (#3514)", () => {
 
     // Advance fake clock past NOTICE_ACK_TTL_MS without reconnecting.
     await setClock(m.userId, t0 + NOTICE_ACK_TTL_MS + 1_000);
+    const settles = trackSettles();
     await runDurableObjectAlarm(hub);
-    await eventually(async () =>
-      expect(await targetState(art, "c1")).toBe("gone"),
-    );
+    await settles.drain(m.userId, 1);
+    expect(await targetState(art, "c1")).toBe("gone");
 
     // Reconnect after expiry: nothing to replay.
     const second = await connectAgent(mach.token, namespace, ref, first.name);
@@ -434,11 +475,12 @@ describe("half-open socket notice replay (#3514)", () => {
     expect(await targetState(art, "c1")).toBe("queued");
     expect(await targetState(art, "c2")).toBe("queued");
 
+    const settles = trackSettles();
     second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
-    await eventually(async () => {
-      expect(await targetState(art, "c1")).toBe("delivered");
-      expect(await targetState(art, "c2")).toBe("delivered");
-    });
+    await settled(second.d, ref);
+    await settles.drain(m.userId, 2);
+    expect(await targetState(art, "c1")).toBe("delivered");
+    expect(await targetState(art, "c2")).toBe("delivered");
   });
 
   it("does not fold an unacked replay into a parked notice pinned to a different recipient identity (#2238)", async () => {
@@ -520,6 +562,7 @@ describe("half-open socket notice replay (#3514)", () => {
     // Reconnect replaces the half-open socket, running #requeueUnackedNotices.
     // Holder 1's unacked c1 must settle gone and NOT fold into holder 2's c2.
     await setClock(m.userId, t0 + 30_000);
+    const settles = trackSettles();
     const second = await daemon(mach.token);
     second.send({ ...plainHello(id("h")), caps: ACK_CAPS } as never);
     await waitFor(second, "hello_ok");
@@ -533,9 +576,9 @@ describe("half-open socket notice replay (#3514)", () => {
     // Holder 1's target settled gone on identity mismatch; acking holder 2's
     // notice must deliver c2 without ever marking c1 delivered.
     second.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
-    await eventually(async () => {
-      expect(await targetState(art, "c1")).toBe("gone");
-      expect(await targetState(art, "c2")).toBe("delivered");
-    });
+    await settled(second, ref2);
+    await settles.drain(m.userId, 2);
+    expect(await targetState(art, "c1")).toBe("gone");
+    expect(await targetState(art, "c2")).toBe("delivered");
   });
 });
