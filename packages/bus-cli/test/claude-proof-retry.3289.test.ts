@@ -247,13 +247,15 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     expect(evOk).toContain("state=retrying");
 
     // 2. First read misses AND ancestor exits (reparented to pid 1) before retry ->
-    //    must NOT retry into a reused PID's start time.
+    //    detected lost ancestry must skip IPC (even against a responsive daemon
+    //    that would return bound: true), emit no proof header, and spool nothing.
     const reparentedTree: Record<number, { ppid: number; name: string }> = {
       50: { ppid: 40, name: "sh" },
       40: { ppid: 30, name: "claude" },
       30: { ppid: 1, name: "zsh" },
     };
     let reads2 = 0;
+    const link2 = vi.fn(async () => ({ bound: true }));
     const ctxDead = installedCtx();
     const codeDead = await mcpProof(
       {},
@@ -270,20 +272,24 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
           }
           return "t-reused";
         },
-        link: async () => {
-          throw new Error("daemon did not answer link_proof");
-        },
+        link: link2,
       }),
     );
     expect(codeDead).toBe(0);
     expect(reads2).toBe(1);
+    expect(link2).not.toHaveBeenCalled();
     expect(JSON.parse(ctxDead.raw())).toEqual({});
     expect(readPendingProofs(claudePendingDir(ctxDead.home))).toHaveLength(0);
+    expect(
+      readFileSync(join(ctxDead.home, "logs", "events.log"), "utf8"),
+    ).toContain("reason=no_claude_ancestor");
 
     // 3. Direct-parent Claude (ppid === claude) exits and currentPpid reparents
-    //    to 1 during the retry read -> post-read ancestor check rejects "t-reused".
+    //    to 1 during the retry read -> post-read ancestor check catches lost
+    //    ancestry, skips IPC against a responsive daemon, and emits no header.
     let livePpid = 40;
     let reads3 = 0;
+    const link3 = vi.fn(async () => ({ bound: true }));
     const ctxDirect = installedCtx();
     const codeDirect = await mcpProof(
       {},
@@ -300,14 +306,35 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
           livePpid = 1;
           return "t-reused";
         },
-        link: async () => {
-          throw new Error("daemon did not answer link_proof");
-        },
+        link: link3,
       }),
     );
     expect(codeDirect).toBe(0);
+    expect(link3).not.toHaveBeenCalled();
     expect(JSON.parse(ctxDirect.raw())).toEqual({});
     expect(readPendingProofs(claudePendingDir(ctxDirect.home))).toHaveLength(0);
+
+    // 3b. Unreadable start time (all reads null) while Claude ancestor STILL
+    //     holds is distinguished from lost ancestry: still calls responsive
+    //     daemon IPC and emits proof header when daemon binds live.
+    const linkMissing = vi.fn(async () => ({ bound: true }));
+    const ctxMissing = installedCtx();
+    const codeMissing = await mcpProof(
+      {},
+      ctxMissing,
+      proofDeps({
+        procStart: () => null,
+        link: linkMissing,
+      }),
+    );
+    expect(codeMissing).toBe(0);
+    expect(linkMissing).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(ctxMissing.raw())).toEqual({
+      "X-OA-Agent-Proof-Token": PROOF,
+    });
+    expect(readPendingProofs(claudePendingDir(ctxMissing.home))).toHaveLength(
+      0,
+    );
 
     // 4. First read misses, second recovers "t0" before IPC, then PID is reused
     //    ("t-reused") while link() is in flight -> still rejected.

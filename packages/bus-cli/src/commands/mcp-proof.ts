@@ -185,73 +185,92 @@ export async function mcpProof(
     // call, retrying a transient null read only while `claude` is still our
     // live Claude ancestor (an exited ancestor cannot re-enter our parent
     // chain, so confirming parentage after readStart prevents capturing a
-    // reused PID's start time).
-    const captureOrigProcStart = (): string | null => {
+    // reused PID's start time). Distinguish lost ancestry from an unreadable
+    // start time so a detected ancestor exit never calls `deps.link` with a
+    // stale/reusable PID.
+    type StartCapture =
+      | { kind: "ok"; procStart: string }
+      | { kind: "missing" }
+      | { kind: "lost_ancestor" };
+    const captureOrigProcStart = (): StartCapture => {
       for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
-        if (attempt > 0 && !sameClaudeAncestor()) return null;
+        if (attempt > 0 && !sameClaudeAncestor())
+          return { kind: "lost_ancestor" };
         const start = readStart();
-        if (start !== null) return sameClaudeAncestor() ? start : null;
+        if (start !== null)
+          return sameClaudeAncestor()
+            ? { kind: "ok", procStart: start }
+            : { kind: "lost_ancestor" };
       }
-      return null;
+      return sameClaudeAncestor()
+        ? { kind: "missing" }
+        : { kind: "lost_ancestor" };
     };
-    const origProcStart = installed ? captureOrigProcStart() : null;
-    let transientReason:
-      | "daemon_unreachable"
-      | "process_not_matched"
-      | undefined;
-    try {
-      const reply = await (instance === undefined
-        ? deps.link(claude, hash)
-        : deps.link(claude, hash, instance));
-      const bound = typeof reply === "boolean" ? reply : reply.bound;
-      const reason = typeof reply === "boolean" ? undefined : reply.reason;
-      if (bound) {
-        headers[LINK_PROOF_HEADER] = proof;
-      } else if (reason === "wrong_instance") {
-        why = "wrong_instance";
-      } else {
-        why = "process_not_matched";
-        transientReason = "process_not_matched";
-      }
-    } catch (e) {
-      why = "daemon_unreachable";
-      transientReason = "daemon_unreachable";
-      // The class only (never a message or a path): why the daemon was not reached.
-      const code = (e as { code?: unknown })?.code;
-      const msg = e instanceof Error ? e.message : "";
-      detail =
-        code === "ENOENT" || code === "ECONNREFUSED"
-          ? code
-          : /did not answer|time/i.test(msg)
-            ? "timeout"
-            : "other";
-    }
-    // #3289: Claude Code caches headersHelper output for the entire MCP
-    // connection and never re-runs it without a manual /mcp Reconnect. When an
-    // installed bus hits a transient failure AND we captured the original
-    // Claude process's start time before the async link call (and it has not
-    // already moved to a replacement process), spool ONLY the SHA-256 hash for
-    // the daemon to retry automatically and still print the proof header so
-    // the session links with zero user action.
-    if (transientReason !== undefined && installed && origProcStart) {
-      const afterStart = readStart();
-      if (
-        afterStart === origProcStart ||
-        (afterStart === null && sameClaudeAncestor())
-      ) {
-        try {
-          writePendingProof(claudePendingDir(ctx.home), {
-            v: 1,
-            pid: claude,
-            hash,
-            at: ctx.now(),
-            procStart: origProcStart,
-            ...(instance !== undefined ? { instance } : {}),
-            reason: transientReason,
-          });
+    const capture: StartCapture = installed
+      ? captureOrigProcStart()
+      : { kind: "missing" };
+    if (capture.kind === "lost_ancestor") {
+      why = "no_claude_ancestor";
+    } else {
+      const origProcStart = capture.kind === "ok" ? capture.procStart : null;
+      let transientReason:
+        | "daemon_unreachable"
+        | "process_not_matched"
+        | undefined;
+      try {
+        const reply = await (instance === undefined
+          ? deps.link(claude, hash)
+          : deps.link(claude, hash, instance));
+        const bound = typeof reply === "boolean" ? reply : reply.bound;
+        const reason = typeof reply === "boolean" ? undefined : reply.reason;
+        if (bound) {
           headers[LINK_PROOF_HEADER] = proof;
-          retrying = true;
-        } catch {}
+        } else if (reason === "wrong_instance") {
+          why = "wrong_instance";
+        } else {
+          why = "process_not_matched";
+          transientReason = "process_not_matched";
+        }
+      } catch (e) {
+        why = "daemon_unreachable";
+        transientReason = "daemon_unreachable";
+        // The class only (never a message or a path): why the daemon was not reached.
+        const code = (e as { code?: unknown })?.code;
+        const msg = e instanceof Error ? e.message : "";
+        detail =
+          code === "ENOENT" || code === "ECONNREFUSED"
+            ? code
+            : /did not answer|time/i.test(msg)
+              ? "timeout"
+              : "other";
+      }
+      // #3289: Claude Code caches headersHelper output for the entire MCP
+      // connection and never re-runs it without a manual /mcp Reconnect. When an
+      // installed bus hits a transient failure AND we captured the original
+      // Claude process's start time before the async link call (and it has not
+      // already moved to a replacement process), spool ONLY the SHA-256 hash for
+      // the daemon to retry automatically and still print the proof header so
+      // the session links with zero user action.
+      if (transientReason !== undefined && installed && origProcStart) {
+        const afterStart = readStart();
+        if (
+          afterStart === origProcStart ||
+          (afterStart === null && sameClaudeAncestor())
+        ) {
+          try {
+            writePendingProof(claudePendingDir(ctx.home), {
+              v: 1,
+              pid: claude,
+              hash,
+              at: ctx.now(),
+              procStart: origProcStart,
+              ...(instance !== undefined ? { instance } : {}),
+              reason: transientReason,
+            });
+            headers[LINK_PROOF_HEADER] = proof;
+            retrying = true;
+          } catch {}
+        }
       }
     }
   }
