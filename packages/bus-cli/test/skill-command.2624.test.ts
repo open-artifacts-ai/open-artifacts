@@ -563,4 +563,60 @@ describe("oa-bus skill", () => {
     ).toBe(1);
     expect(partial.err().join("\n")).toContain("500 Internal Server Error");
   });
+
+  it("--refresh deduplicates parent-directory symlinks into ~/.agents/skills and keeps the shared variant (#3248)", async () => {
+    const BETA = "https://beta.example";
+    const seenUrls: string[] = [];
+    const serve = (version: string) =>
+      vi.fn(async (url: string | URL | Request) => {
+        const u = String(url);
+        seenUrls.push(u);
+        const h = new URL(u).searchParams.get("harness") ?? "none";
+        if (u.includes("/skill.md"))
+          return new Response(
+            `---\nname: open-artifacts-beta\nmetadata:\n  version: "${version}"\n---\n\n# skill ${version} variant=${h}\n`,
+            { status: 200, headers: { "content-type": "text/markdown" } },
+          );
+        throw new Error("no network in tests");
+      }) as unknown as typeof fetch;
+
+    // Save beta for pi, then point ~/.config/opencode/skills at ~/.agents/skills.
+    const saved = world(["pi"]);
+    saved.fetch = serve("1.0.0");
+    expect(await main(["skill", "--instance", BETA], () => saved)).toBe(0);
+    const sharedSkills = skillDir({ home: saved.userHome }, "pi");
+    const opencodeSkills = skillDir({ home: saved.userHome }, "opencode");
+    mkdirSync(join(opencodeSkills, ".."), { recursive: true });
+    symlinkSync(sharedSkills, opencodeSkills);
+    const piFile = join(sharedSkills, "open-artifacts-beta", "SKILL.md");
+
+    for (const [label, detectedHarnesses, version, expectedHarness] of [
+      ["pi detected, opencode absent", ["pi"], "2.0.0", "pi"],
+      ["minimal PATH (none detected)", [], "2.1.0", "pi"],
+      ["opencode detected, pi absent", ["opencode"], "2.2.0", "pi"],
+      ["omp detected, pi absent", ["omp"], "2.3.0", "omp"],
+    ] as const) {
+      seenUrls.length = 0;
+      const r = world([...detectedHarnesses]);
+      Object.assign(r, {
+        userHome: saved.userHome,
+        home: saved.home,
+        fetch: serve(version),
+      });
+      expect(
+        await main(["skill", "--refresh", "--instance", BETA], () => r),
+        label,
+      ).toBe(0);
+      expect(r.err(), label).toEqual([]);
+      const harnessUrls = seenUrls.filter((u) => u.includes("?harness="));
+      expect(harnessUrls, label).toEqual([
+        `${BETA}/skill.md?harness=${expectedHarness}`,
+      ]);
+      const body = readFileSync(piFile, "utf8");
+      expect(body, label).toContain(
+        `# skill ${version} variant=${expectedHarness}`,
+      );
+      expect(body, label).not.toContain("variant=opencode");
+    }
+  });
 });

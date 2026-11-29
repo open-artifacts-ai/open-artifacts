@@ -367,7 +367,8 @@ const codexBroken = (text: string) => {
   return false;
 };
 
-const realOrResolved = (p: string) => {
+/** Canonical physical path (resolves parent directory and file symlinks), or resolved path if missing. */
+export const realOrResolved = (p: string) => {
   try {
     return realpathSync(p);
   } catch {

@@ -12,10 +12,10 @@ import {
   ALL_HARNESSES,
   fetchSkillText,
   installSkill,
+  realOrResolved,
   savedSkill,
   skillFolder,
   skillVersion,
-  targetOf,
 } from "../steps/skill.ts";
 
 /** refresh (#3203, the daemon's run): rewrite only copies already saved for this instance. */
@@ -72,16 +72,22 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
       return 1;
     }
     const foundSet = new Set(harnesses);
+    // Prefer the shared ~/.agents/skills harness first so a directory or file
+    // symlink from another harness into ~/.agents/skills deduplicates to the
+    // multi-harness copy, including on a minimal daemon PATH.
+    const sharedHarness: Harness =
+      foundSet.has("omp") && !foundSet.has("pi") ? "omp" : "pi";
     const candidates = [
-      ...harnesses,
-      ...ALL_HARNESSES.filter((h) => !foundSet.has(h)),
+      sharedHarness,
+      ...harnesses.filter((h) => h !== sharedHarness),
+      ...ALL_HARNESSES.filter((h) => h !== sharedHarness && !foundSet.has(h)),
     ];
     const seenPaths = new Set<string>();
     const saved: Harness[] = [];
     for (const h of candidates) {
       const path = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
       if (!path) continue;
-      const key = targetOf(path);
+      const key = realOrResolved(path);
       if (seenPaths.has(key)) continue;
       seenPaths.add(key);
       saved.push(h);
