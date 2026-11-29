@@ -123,6 +123,56 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
     .toBe(0);
 });
 
+// Resolve `localhost` to the literal loopback IP (`::1` or `127.0.0.1`) that
+// Vite actually bound, bypassing glibc `AI_ADDRCONFIG`. In Linux containers
+// without a global IPv6 address, `server.listen(port, "localhost")` binds
+// `[::1]:port` while Node's `fetch`/`net.connect` calls `getaddrinfo` with
+// `AI_ADDRCONFIG`, stripping `::1` and hitting `ECONNREFUSED 127.0.0.1` (#3515).
+async function resolveViteTarget(vite: URL): Promise<{
+  host: string;
+  hostHeader: string;
+  port: number;
+  origin: string;
+}> {
+  const port = Number(vite.port) || (vite.protocol === "https:" ? 443 : 80);
+  if (vite.hostname !== "localhost") {
+    return {
+      host: vite.hostname.replace(/^\[|\]$/g, ""),
+      hostHeader: vite.host,
+      port,
+      origin: vite.origin,
+    };
+  }
+  const sockets: ReturnType<typeof netConnect>[] = [];
+  const probe = (host: string) =>
+    new Promise<string>((resolve, reject) => {
+      const sock = netConnect({ host, port });
+      sockets.push(sock);
+      sock.once("connect", () => {
+        sock.destroy();
+        resolve(host);
+      });
+      sock.once("error", (err) => {
+        sock.destroy();
+        reject(err);
+      });
+    });
+  try {
+    const host = await Promise.any([probe("::1"), probe("127.0.0.1")]);
+    const hostHeader = `${host.includes(":") ? `[${host}]` : host}:${port}`;
+    return {
+      host,
+      hostHeader,
+      port,
+      origin: `${vite.protocol}//${hostHeader}`,
+    };
+  } finally {
+    for (const sock of sockets) {
+      if (!sock.destroyed) sock.destroy();
+    }
+  }
+}
+
 // #3504: GET /ask-slots sends `Cache-Control: private, max-age=5` (#2536), and
 // another Worker isolate may hold a separately primed 5 s server cache.
 // Normal reads preserve server caching; answering/resolving, editing, and
@@ -133,7 +183,9 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
   page,
   baseURL,
 }) => {
-  const vite = new URL(baseURL ?? "http://localhost:5199");
+  const vite = await resolveViteTarget(
+    new URL(baseURL ?? "http://localhost:5199"),
+  );
   const meAuthor = {
     kind: "user" as const,
     id: fixtures.me.user.id,
@@ -415,8 +467,8 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       return json({ error: { code: "not_found", message: "Not found" } }, 404);
     }
 
-    // Proxy Vite assets with undici `fetch` (Happy Eyeballs IPv4/IPv6 + no raw
-    // keep-alive socket ECONNRESET races) and rewrite Origin/Referer to Vite.
+    // Proxy Vite assets over the probed literal loopback IP (`vite.origin`)
+    // so Node never invokes `AI_ADDRCONFIG` DNS lookup for `localhost` (#3515).
     const upUrl = new URL(req.url ?? "/", vite.origin);
     const upHeaders = new Headers();
     const proxyOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
@@ -451,8 +503,14 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
         });
       } catch (err) {
         if (!res.headersSent) {
+          const detail =
+            err instanceof Error
+              ? err.cause
+                ? `${err.message}: ${String(err.cause)}`
+                : err.message
+              : String(err);
           res.writeHead(502, { "content-type": "text/plain" });
-          res.end(err instanceof Error ? err.message : String(err));
+          res.end(detail);
         }
         return;
       }
@@ -478,9 +536,8 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       // Tunnel Vite HMR WebSocket upgrades so `/@vite/client` can reload if
       // another worker triggers lazy dep re-optimization (`504 Outdated Optimize Dep`).
       const up = netConnect({
-        host: vite.hostname,
-        port: Number(vite.port),
-        autoSelectFamily: true,
+        host: vite.host,
+        port: vite.port,
       });
       tunneledSockets.add(socket);
       tunneledSockets.add(up);
@@ -499,15 +556,18 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       socket.on("error", () => up.destroy());
       up.on("error", () => socket.destroy());
       up.on("connect", () => {
+        const proxyOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
         const hdrs = Object.entries(req.headers)
           .flatMap(([k, v]) => {
             if (v === undefined) return [];
+            const raw = Array.isArray(v) ? v.join(", ") : v;
+            const lower = k.toLowerCase();
             const val =
-              k.toLowerCase() === "host"
-                ? vite.host
-                : Array.isArray(v)
-                  ? v.join(", ")
-                  : v;
+              lower === "host"
+                ? vite.hostHeader
+                : lower === "origin" && raw.startsWith(proxyOrigin)
+                  ? vite.origin + raw.slice(proxyOrigin.length)
+                  : raw;
             return [`${k}: ${val}`];
           })
           .join("\r\n");
