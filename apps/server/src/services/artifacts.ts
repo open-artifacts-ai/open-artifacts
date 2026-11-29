@@ -65,6 +65,10 @@ import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -1470,6 +1474,7 @@ export async function list(
   env: Env,
   caller: Caller,
   q: ListQuery,
+  opts?: { maxBytes?: number },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1537,6 +1542,26 @@ export async function list(
           count: m.count,
           oldestSince: new Date(m.oldestSince).toISOString(),
         };
+    }
+  }
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 160, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
+      const lastKept = copiedPairs[kept.length - 1]?.row;
+      return {
+        items: kept,
+        nextCursor: trimmed
+          ? lastKept
+            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            : null
+          : rows.length > q.limit && last
+            ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
+            : null,
+      };
     }
   }
   return {

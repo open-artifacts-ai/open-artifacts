@@ -17,7 +17,11 @@ import {
   TierSchema,
 } from "./hosted/core.js";
 import { isId } from "./ids.js";
-import { INLINE_TOO_LARGE_MESSAGE, LIMITS } from "./limits.js";
+import {
+  INLINE_TOO_LARGE_MESSAGE,
+  LIMITS,
+  VERSIONS_PAGE_SIZE,
+} from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
 import { utf8Exceeds } from "./utf8.js";
@@ -522,7 +526,10 @@ export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
  * caller has a role in. spaceId narrows any scope; another user's personal
  * space is 400 space_personal.
  */
-const listQuery = (format: typeof FormatSchema) =>
+const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
+  format: F,
+  limit: L,
+) =>
   z
     .object({
       scope: z
@@ -540,7 +547,7 @@ const listQuery = (format: typeof FormatSchema) =>
       q: z.string().optional(),
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
-      limit: z.coerce.number().int().min(1).max(100).default(25),
+      limit,
       archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
@@ -555,11 +562,17 @@ const listQuery = (format: typeof FormatSchema) =>
       message: 'scope "space" requires spaceId',
       path: ["spaceId"],
     });
-export const ListQuerySchema = listQuery(FormatSchema);
+const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
+const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
+const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+
+export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
-export const ListQueryNoDocSchema = listQuery(
-  z.enum(STORED_FORMATS) as unknown as typeof FormatSchema,
-);
+export const ListQueryNoDocSchema = listQuery(noDocFormat, restListLimit);
+/** MCP list_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpListQuerySchema = listQuery(FormatSchema, mcpListLimit);
+/** McpListQuerySchema without the doc format filter, while docs are unavailable. */
+export const McpListQueryNoDocSchema = listQuery(noDocFormat, mcpListLimit);
 
 export type ListQuery = z.infer<typeof ListQuerySchema>;
 export type ListQueryInput = z.input<typeof ListQuerySchema>;
@@ -1746,6 +1759,17 @@ export const SearchQuerySchema = z.strictObject({
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
+/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpSearchQuerySchema = z.strictObject({
+  q: z.string().trim().min(1).max(500),
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  spaceId: z.string().optional(),
+  /** Narrows the hits to the caller's own connection (as the list's). */
+  agentVia: AgentViaSchema.optional(),
+});
+export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
+
 export const IdInputSchema = z.strictObject({ id: IdSchema });
 export type IdInput = z.infer<typeof IdInputSchema>;
 
@@ -1762,6 +1786,8 @@ export const ListVersionsInputSchema = z.strictObject({
       "cursor must be a nextCursor from list_versions",
     )
     .optional(),
+  /** Optional explicit page size (up to 20); omitted pages stay under 10 KiB (#3473). */
+  limit: z.number().int().min(1).max(VERSIONS_PAGE_SIZE).optional(),
 });
 export type ListVersionsInput = z.infer<typeof ListVersionsInputSchema>;
 

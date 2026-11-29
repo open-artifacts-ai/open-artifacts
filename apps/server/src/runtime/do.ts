@@ -35,6 +35,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import {
+  fitItemsToBudget,
+  type OversizedDataDocSummary,
+  summarizeOversizedDoc,
+} from "../mcp/size-budget.js";
+import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
   COMMENTS_MAX_REPLIES,
@@ -1001,6 +1006,54 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const last = items[items.length - 1];
     return {
       items: items.map(toDoc),
+      nextCursor:
+        rows.length > n && last
+          ? encodeCursor({ u: last.updated_at, i: last.id })
+          : null,
+    };
+  }
+
+  /** #3473 P3: byte-budgeted variant of `list()` for default MCP `artifact_data_list` calls. */
+  listBudgeted(
+    collection: string,
+    cursor: string | undefined,
+    limit: number,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    const c = dataName(collection, "collection");
+    const n = limitOf(limit);
+    const cur = decodeCursor(cursor, ["u", "i"] as const);
+    const params: SqlParam[] = cur
+      ? [c, cur.u, cur.u, cur.i, n + 1]
+      : [c, n + 1];
+    const rows = this.sql
+      .exec<DocRow>(
+        `select id, data, updated_at, updated_by, outsider from docs where collection = ?
+         ${cur ? "and (updated_at > ? or (updated_at = ? and id > ?))" : ""}
+         order by updated_at, id limit ?`,
+        ...params,
+      )
+      .toArray();
+    const items = rows.slice(0, n);
+    const docs = items.map(toDoc);
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(docs, 160, maxBytes, summarizeOversizedDoc);
+    if (trimmed || oversized) {
+      const lastKept = items[kept.length - 1];
+      return {
+        items: kept,
+        nextCursor:
+          rows.length > kept.length && lastKept
+            ? encodeCursor({ u: lastKept.updated_at, i: lastKept.id })
+            : null,
+      };
+    }
+    const last = items[items.length - 1];
+    return {
+      items: docs,
       nextCursor:
         rows.length > n && last
           ? encodeCursor({ u: last.updated_at, i: last.id })
@@ -3249,6 +3302,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 type RpcMethods =
   | "get"
   | "list"
+  | "listBudgeted"
   | "count"
   | "capUsage"
   | "query"

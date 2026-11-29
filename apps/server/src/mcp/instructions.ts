@@ -13,6 +13,13 @@ import {
 export const RUNTIME_DOC_URI = "openartifacts://docs/runtime";
 
 /**
+ * Hard character cap on MCP session `instructions` (#3473 P4): OpenClaw caps
+ * instructions at 2,000 chars and several clients cap or skip them, so all
+ * load-bearing rules also live in tool descriptions and /skill.md.
+ */
+export const INSTRUCTIONS_MAX_CHARS = 2_000;
+
+/**
  * The one statement of how links open: which get a target, which stay in the
  * frame, and which URLs the viewer will not open. The publishing section here
  * and the skill's "Writing pages" section both use it, so the two cannot
