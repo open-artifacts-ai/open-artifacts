@@ -2432,6 +2432,56 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       "aria-pressed",
       "true",
     );
+    await duplicate.getByRole("button", { name: "AdGuard" }).click();
+    await expect(
+      page.getByRole("combobox", { name: "Shared style", exact: true }),
+    ).toHaveValue("service");
+    await page.locator("summary").filter({ hasText: "Shared styles" }).click();
+    const shared = page
+      .locator("details")
+      .filter({ has: page.getByText("Shared styles", { exact: true }) });
+    await shared.getByLabel("Fill (hex)", { exact: true }).fill("#705437");
+    await page
+      .getByRole("button", { name: "Save properties", exact: true })
+      .click();
+    await expect(
+      duplicate.getByRole("button", { name: "AdGuard" }).locator(".."),
+    ).toHaveCSS("background-color", "rgb(112, 84, 55)");
+    await expect(inherited.locator("..")).toHaveCSS(
+      "background-color",
+      "rgb(112, 84, 55)",
+    );
+    await shared.getByLabel("New style name").fill("highlighted-service");
+    await shared
+      .getByRole("button", { name: "Add style", exact: true })
+      .click();
+    await shared.getByLabel("Fill (hex)", { exact: true }).fill("#865533");
+    await page
+      .getByRole("combobox", { name: "Shared style", exact: true })
+      .selectOption("highlighted-service");
+    await page
+      .getByRole("button", { name: "Save properties", exact: true })
+      .click();
+    await expect(
+      duplicate.getByRole("button", { name: "AdGuard" }).locator(".."),
+    ).toHaveCSS("background-color", "rgb(134, 85, 51)");
+    await expect(inherited.locator("..")).toHaveCSS(
+      "background-color",
+      "rgb(112, 84, 55)",
+    );
+    const container = duplicate.getByRole("button", {
+      name: "container",
+      exact: true,
+    });
+    await shared.locator("summary").click();
+    await container.press("Enter");
+    await page
+      .getByRole("combobox", { name: "Wrap layers", exact: true })
+      .selectOption("true");
+    await page
+      .getByRole("button", { name: "Save properties", exact: true })
+      .click();
+    await expect(container.locator("..")).toHaveCSS("flex-wrap", "wrap");
   } finally {
     await client.close();
   }

@@ -150,7 +150,7 @@ export function DesignCanvasToolbar({
           <DialogTrigger asChild>
             <Button variant="outline">Preview Artboard</Button>
           </DialogTrigger>
-          <DialogContent className="inset-0 m-auto flex h-[85dvh] max-w-[calc(100vw-2rem)] translate-x-0 translate-y-0 flex-col gap-3 sm:max-w-5xl">
+          <DialogContent className="inset-0 m-auto flex h-[85dvh] max-w-[calc(100vw-2rem)] translate-x-0 translate-y-0 flex-col gap-3 data-[state=open]:animate-none sm:max-w-5xl">
             <DialogTitle>{artboardPreview.title}</DialogTitle>
             <iframe
               className="min-h-0 w-full flex-1 rounded-md border bg-background"

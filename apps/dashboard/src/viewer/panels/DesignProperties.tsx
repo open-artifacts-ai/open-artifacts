@@ -11,12 +11,19 @@ import {
   DesignLabelSchema,
   DesignLayoutSchema,
   DesignSnapshotSchema,
+  DesignStylesSchema,
   designAppearanceField,
   designElementField,
   designPath,
 } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
-import { type Dispatch, type SetStateAction, useId, useRef } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
@@ -48,6 +55,14 @@ const appearanceControls = {
     options: [
       ["column", "Vertical"],
       ["row", "Horizontal"],
+    ],
+  },
+  style: { label: "Shared style" },
+  wrap: {
+    label: "Wrap layers",
+    options: [
+      ["true", "Wrap"],
+      ["false", "Keep in one line"],
     ],
   },
   image: { label: "Upload image", file: true },
@@ -87,11 +102,42 @@ const appearanceParts = (field: AppearanceInput) => {
 };
 const appearanceInput = (id: string, key: AppearanceKey): AppearanceInput =>
   `appearance.${id}.${key}`;
+const styleKeys = [
+  "fill",
+  "color",
+  "fontSize",
+  "radius",
+  "width",
+  "height",
+  "direction",
+  "wrap",
+  "align",
+  "justify",
+  "gap",
+  "padding",
+] as const;
+type StyleKey = (typeof styleKeys)[number];
+type StyleField = `styles.${string}.${StyleKey}`;
+const styleField = (name: string, key: StyleKey): StyleField =>
+  `styles.${name}.${key}`;
+const isStyleField = (field: string): field is StyleField =>
+  field.startsWith("styles.");
+const styleParts = (field: StyleField) => {
+  const [, name, key] = field.split(".");
+  return { name, key: key as StyleKey };
+};
+const appearanceValue = (key: AppearanceKey, text: string) =>
+  key === "wrap"
+    ? text === "true"
+    : "range" in appearanceControls[key]
+      ? Number(text)
+      : text;
 type EditableField =
   | DesignField
   | ReturnType<typeof designElementField>
   | ArtboardField
-  | AppearanceInput;
+  | AppearanceInput
+  | StyleField;
 type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
@@ -137,6 +183,14 @@ const isElement = (
 ): field is ReturnType<typeof designElementField> =>
   field.startsWith(elementPrefix);
 const fieldOf = (snapshot: Snapshot, field: EditableField) => {
+  if (isStyleField(field)) {
+    const { name, key } = styleParts(field);
+    const styles = snapshot.native?.styles;
+    return {
+      value: String(styles?.value?.[name]?.[key] ?? ""),
+      revision: styles?.revision ?? null,
+    };
+  }
   if (isArtboardField(field)) {
     const layout = snapshot.native?.layout;
     if (layout)
@@ -149,7 +203,10 @@ const fieldOf = (snapshot: Snapshot, field: EditableField) => {
     if (snapshot.native?.elements[id]?.value == null) return;
     const appearance = snapshot.native?.appearance?.[id];
     return {
-      value: appearance?.value?.[key] ?? "",
+      value:
+        key === "wrap"
+          ? String(appearance?.value?.wrap ?? "")
+          : (appearance?.value?.[key] ?? ""),
       revision: appearance?.revision ?? null,
     };
   } else if (isElement(field)) {
@@ -206,6 +263,8 @@ export function DesignProperties({
     : version;
   const query = useDesignSnapshot(id, inspected, true, editable);
   const inputId = useId();
+  const [styleName, setStyleName] = useState("");
+  const [newStyleName, setNewStyleName] = useState("");
   const lock = useRef(false);
   const uploading = Object.values(state.imageSelections ?? {}).some(
     (selection) => selection?.busy,
@@ -253,6 +312,8 @@ export function DesignProperties({
     if (!undo) {
       const artboardChanges: [ArtboardField, string][] = [];
       const appearances = new Map<string, Partial<DesignAppearance>>();
+      const styles = { ...base.native?.styles?.value };
+      let stylesChanged = false;
       for (const [name, text] of Object.entries(state.draft)) {
         if (text === undefined) continue;
         const field = name as EditableField;
@@ -263,16 +324,26 @@ export function DesignProperties({
           artboardChanges.push([field, text]);
           continue;
         }
+        if (isStyleField(field)) {
+          const { name, key } = styleParts(field);
+          const style = {
+            ...(Object.hasOwn(styles, name) ? styles[name] : undefined),
+          };
+          if (text === "") delete style[key];
+          else Object.assign(style, { [key]: appearanceValue(key, text) });
+          styles[name] = style;
+          stylesChanged = true;
+          continue;
+        }
         if (isAppearance(field)) {
           const { id, key } = appearanceParts(field);
           const next = appearances.get(id) ?? {
             ...base.native?.appearance?.[id]?.value,
           };
-          const config = appearanceControls[key];
           if (text === "") delete next[key];
           else
             Object.assign(next, {
-              [key]: "range" in config ? Number(text) : text,
+              [key]: appearanceValue(key, text),
             });
           appearances.set(id, next);
           continue;
@@ -290,6 +361,12 @@ export function DesignProperties({
           ).parse(value),
         });
       }
+      if (stylesChanged)
+        changes.push({
+          field: "styles",
+          revision: base.native?.styles?.revision ?? null,
+          value: DesignStylesSchema.parse(styles),
+        });
       for (const [id, value] of appearances) {
         changes.push({
           field: designAppearanceField(id),
@@ -466,9 +543,9 @@ export function DesignProperties({
     .flatMap(({ boards }) => boards)
     .flatMap(({ elements }) => elements)
     .find(({ id }) => id === selectedElement)?.kind;
-  const keys: AppearanceKey[] = ["width", "height", "radius", "fill"];
+  const keys: AppearanceKey[] = ["style", "width", "height", "radius", "fill"];
   if (kind === "container")
-    keys.push("direction", "align", "justify", "gap", "padding");
+    keys.push("direction", "wrap", "align", "justify", "gap", "padding");
   if (
     kind === "heading" ||
     kind === "text" ||
@@ -511,6 +588,22 @@ export function DesignProperties({
   const draftFields = editable
     ? (Object.keys(state.draft) as EditableField[])
     : [];
+  const styleNames = Array.from(
+    new Set([
+      ...Object.keys(base.native?.styles?.value ?? {}),
+      ...draftFields
+        .filter(isStyleField)
+        .map((field) => styleParts(field).name),
+    ]),
+  ).sort();
+  const currentStyle = styleNames.includes(styleName)
+    ? styleName
+    : styleNames[0];
+  const candidateStyleName = newStyleName.trim();
+  const canAddStyle =
+    /^[a-z][a-z0-9-]{0,39}$/.test(candidateStyleName) &&
+    !styleNames.includes(candidateStyleName) &&
+    styleNames.length < 32;
   const otherDrafts = new Map<string, [string, Field[]]>();
   for (const field of draftFields) {
     if (selected.some(([current]) => current === field)) continue;
@@ -568,6 +661,113 @@ export function DesignProperties({
           Select an Artboard or element on the Canvas.
         </p>
       )}
+      {snapshot.native && (
+        <details className="rounded-md border border-border p-3">
+          <summary className="cursor-pointer text-sm font-medium">
+            Shared styles
+          </summary>
+          <fieldset
+            disabled={!editable || state.busy || awaitingBase}
+            className="mt-3 grid gap-3"
+          >
+            {styleNames.length > 0 && (
+              <label className="grid gap-1 text-sm">
+                Edit shared style
+                <select
+                  className="h-9 rounded-md border border-input bg-background px-2"
+                  value={currentStyle}
+                  onChange={(event) => setStyleName(event.target.value)}
+                >
+                  {styleNames.map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {currentStyle && (
+              <div className="grid grid-cols-2 gap-2">
+                {styleKeys.map((key) => {
+                  const field = styleField(currentStyle, key);
+                  const config = appearanceControls[key];
+                  const value =
+                    state.draft[field] ??
+                    String(fieldOf(base, field)?.value ?? "");
+                  return (
+                    <label
+                      key={field}
+                      htmlFor={`${inputId}-${field}`}
+                      className="grid min-w-0 gap-1 text-sm"
+                    >
+                      {config.label}
+                      {"options" in config ? (
+                        <select
+                          id={`${inputId}-${field}`}
+                          className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
+                          value={value}
+                          onChange={(event) =>
+                            update(field, event.target.value)
+                          }
+                        >
+                          <option value="">Default</option>
+                          {config.options.map(([option, label]) => (
+                            <option key={option} value={option}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <Input
+                          id={`${inputId}-${field}`}
+                          value={value}
+                          placeholder="Default"
+                          type={"range" in config ? "number" : "text"}
+                          min={"range" in config ? config.range[0] : undefined}
+                          max={"range" in config ? config.range[1] : undefined}
+                          pattern={
+                            "range" in config ? undefined : "#[0-9a-fA-F]{6}"
+                          }
+                          onChange={(event) =>
+                            update(field, event.target.value)
+                          }
+                        />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {editable && (
+              <div className="grid gap-1">
+                <label
+                  htmlFor={`${inputId}-new-style`}
+                  className="grid gap-1 text-sm"
+                >
+                  New style name
+                  <Input
+                    id={`${inputId}-new-style`}
+                    value={newStyleName}
+                    maxLength={40}
+                    placeholder="service-card"
+                    onChange={(event) => setNewStyleName(event.target.value)}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!canAddStyle}
+                  onClick={() => {
+                    update(styleField(candidateStyleName, "fill"), "#15181c");
+                    setStyleName(candidateStyleName);
+                    setNewStyleName("");
+                  }}
+                >
+                  Add style
+                </Button>
+              </div>
+            )}
+          </fieldset>
+        </details>
+      )}
       {groups.map(([group, fields]) => (
         <fieldset
           key={fields[0]?.[0] ?? group}
@@ -587,6 +787,25 @@ export function DesignProperties({
             const config = isAppearance(field)
               ? appearanceControls[appearanceParts(field).key]
               : undefined;
+            let inherited: string | undefined;
+            if (isAppearance(field)) {
+              const { id, key } = appearanceParts(field);
+              const style =
+                state.draft[appearanceInput(id, "style")] ??
+                base.native?.appearance?.[id]?.value?.style;
+              if (
+                style &&
+                key !== "style" &&
+                key !== "asset" &&
+                key !== "image"
+              ) {
+                const shared =
+                  state.draft[styleField(style, key)] ??
+                  base.native?.styles?.value?.[style]?.[key];
+                if (shared !== undefined && shared !== "")
+                  inherited = String(shared);
+              }
+            }
             const bounds =
               config && "range" in config
                 ? config.range
@@ -689,7 +908,20 @@ export function DesignProperties({
                 className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name" && artboardProperty !== "background") || (config && "range" in config) ? "" : "col-span-2"}`}
               >
                 {label}
-                {config && "options" in config ? (
+                {isAppearance(field) &&
+                appearanceParts(field).key === "style" ? (
+                  <select
+                    id={`${inputId}-${field}`}
+                    className="h-9 rounded-md border border-input bg-background px-2"
+                    value={value}
+                    onChange={(event) => update(field, event.target.value)}
+                  >
+                    <option value="">None</option>
+                    {styleNames.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                ) : config && "options" in config ? (
                   <select
                     name={field}
                     id={`${inputId}-${field}`}
@@ -698,7 +930,11 @@ export function DesignProperties({
                     value={value}
                     onChange={(event) => update(field, event.target.value)}
                   >
-                    <option value="">Default</option>
+                    <option value="">
+                      {inherited === undefined
+                        ? "Default"
+                        : `From style · ${config.options.find(([option]) => option === inherited)?.[1] ?? inherited}`}
+                    </option>
                     {config.options.map(([option, label]) => (
                       <option key={option} value={option}>
                         {label}
@@ -743,7 +979,7 @@ export function DesignProperties({
                       artboardProperty === "background"
                         ? "Legacy surface"
                         : config
-                          ? "Default"
+                          ? (inherited ?? "Default")
                           : undefined
                     }
                     maxLength={
