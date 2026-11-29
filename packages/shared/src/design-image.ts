@@ -1,4 +1,4 @@
-// The decode service may tolerate missing terminators or render only the first
+// Decoders may tolerate missing terminators or render only the first
 // frame. Check the container's boundaries before asking it to decode pixels.
 function pngContainer(bytes: Uint8Array, view: DataView) {
   let hasData = false;
@@ -12,6 +12,7 @@ function pngContainer(bytes: Uint8Array, view: DataView) {
     const end = offset + length + 12;
     if (end > bytes.length) return false;
     if (offset === 8 && (type !== 0x49484452 || length !== 13)) return false; // IHDR
+    if (offset !== 8 && type === 0x49484452) return false; // duplicate IHDR
     if (type === 0x6163544c) return false; // acTL, animated PNG
     if (type === 0x49444154 && length) hasData = true; // IDAT
     if (type === 0x49454e44)
@@ -24,6 +25,7 @@ function pngContainer(bytes: Uint8Array, view: DataView) {
 function jpegContainer(bytes: Uint8Array, view: DataView) {
   let scan = false;
   let hasScan = false;
+  let segments = 0;
   for (let offset = 2; offset < bytes.length; ) {
     if (scan) {
       offset = bytes.indexOf(0xff, offset);
@@ -33,6 +35,7 @@ function jpegContainer(bytes: Uint8Array, view: DataView) {
     while (bytes[offset] === 0xff) offset++;
     const marker = bytes[offset++];
     if (scan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
+    if (++segments > 4096) return false;
     if (marker === 0xd9) return hasScan; // EOI
     if (marker === 0x01) continue; // TEM
     if (!marker || marker === 0xd8 || offset + 2 > bytes.length) return false;

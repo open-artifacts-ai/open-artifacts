@@ -58,7 +58,6 @@ async function authoredPlan(
       const comma = value.image.indexOf(",");
       const bytes = decodeBase64(value.image.slice(comma + 1));
       await validateDesignImage(
-        env,
         bytes ?? new Uint8Array(),
         value.image.slice(5, value.image.indexOf(";")),
         designAppearanceField(elementId),

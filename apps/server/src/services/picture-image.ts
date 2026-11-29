@@ -231,7 +231,7 @@ function readGif(b: Uint8Array): PictureRead | "corrupt" {
 }
 
 // ---- WebP
-function readWebp(b: Uint8Array): PictureRead | "corrupt" {
+function readWebp(b: Uint8Array, checkFrame: boolean): PictureRead | "corrupt" {
   if (b.length < 20) return "corrupt";
   const riff = u32le(b, 4);
   if (riff + 8 > b.length || riff < 12) return "corrupt";
@@ -239,6 +239,8 @@ function readWebp(b: Uint8Array): PictureRead | "corrupt" {
   const chunks: Uint8Array[] = [];
   let w = 0;
   let h = 0;
+  let frameWidth = 0;
+  let frameHeight = 0;
   let i = 12;
   while (i + 8 <= total) {
     const name = String.fromCharCode(...b.subarray(i, i + 4));
@@ -253,15 +255,24 @@ function readWebp(b: Uint8Array): PictureRead | "corrupt" {
       const fixed = Uint8Array.from(b.subarray(i, i + 8 + padded));
       fixed[8] = (fixed[8] ?? 0) & ~0x0c;
       chunks.push(fixed);
-    } else if (name === "VP8 " && len >= 10 && w === 0) {
-      w = u16le(data, 6) & 0x3fff;
-      h = u16le(data, 8) & 0x3fff;
+    } else if (name === "VP8 " && len >= 10 && (checkFrame || w === 0)) {
+      if (checkFrame && frameWidth) return "corrupt";
+      frameWidth = u16le(data, 6) & 0x3fff;
+      frameHeight = u16le(data, 8) & 0x3fff;
+      if (!w) {
+        w = frameWidth;
+        h = frameHeight;
+      }
       chunks.push(b.subarray(i, i + 8 + padded));
-    } else if (name === "VP8L" && len >= 5 && w === 0) {
-      if (data[0] !== 0x2f) return "corrupt";
+    } else if (name === "VP8L" && len >= 5 && (checkFrame || w === 0)) {
+      if (data[0] !== 0x2f || (checkFrame && frameWidth)) return "corrupt";
       const bits = u32le(data, 1);
-      w = (bits & 0x3fff) + 1;
-      h = ((bits >> 14) & 0x3fff) + 1;
+      frameWidth = (bits & 0x3fff) + 1;
+      frameHeight = ((bits >> 14) & 0x3fff) + 1;
+      if (!w) {
+        w = frameWidth;
+        h = frameHeight;
+      }
       chunks.push(b.subarray(i, i + 8 + padded));
     } else if (name === "EXIF" || name === "XMP ") {
       // Metadata: dropped.
@@ -271,6 +282,7 @@ function readWebp(b: Uint8Array): PictureRead | "corrupt" {
     i += 8 + padded;
   }
   if (w <= 0 || h <= 0) return "corrupt";
+  if (checkFrame && (w !== frameWidth || h !== frameHeight)) return "corrupt";
   const body = concat(chunks);
   const head = new Uint8Array(12);
   head.set(ascii("RIFF"), 0);
@@ -284,11 +296,14 @@ function readWebp(b: Uint8Array): PictureRead | "corrupt" {
  * The refusal is why it isn't one: not an image we take, a HEIC photo, an SVG,
  * or a file that is cut off or malformed.
  */
-export function readPicture(b: Uint8Array): PictureRead | PictureRefusal {
+export function readPicture(
+  b: Uint8Array,
+  { checkWebpFrame = false } = {},
+): PictureRead | PictureRefusal {
   const t = sniffPicture(b);
   if (t === "image/jpeg") return readJpeg(b);
   if (t === "image/png") return readPng(b);
   if (t === "image/gif") return readGif(b);
-  if (t === "image/webp") return readWebp(b);
+  if (t === "image/webp") return readWebp(b, checkWebpFrame);
   return t;
 }

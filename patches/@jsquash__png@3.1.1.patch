@@ -1,0 +1,74 @@
+diff --git a/codec/pkg/squoosh_png.d.ts b/codec/pkg/squoosh_png.d.ts
+index 82ab0580cc4ccaa106c90b7fe5f96b470213a72b..8e1a063e7ce5e06e2906cd2fbdecf085f48ef2da 100644
+--- a/codec/pkg/squoosh_png.d.ts
++++ b/codec/pkg/squoosh_png.d.ts
+@@ -69,3 +69,5 @@ export function initSync(module: SyncInitInput): InitOutput;
+ * @returns {Promise<InitOutput>}
+ */
+ export default function __wbg_init (module_or_path?: InitInput | Promise<InitInput>): Promise<InitOutput>;
++
++export function decodeOnce(module: WebAssembly.Module, bytes: Uint8Array): { width: number; height: number };
+diff --git a/codec/pkg/squoosh_png.js b/codec/pkg/squoosh_png.js
+index efe70e447315b78e21fed710b07acdf1ae8be420..33ffeb322d6addd9934904219da73f0c7ae3ed30 100644
+--- a/codec/pkg/squoosh_png.js
++++ b/codec/pkg/squoosh_png.js
+@@ -288,27 +288,27 @@ async function __wbg_init(input) {
+-
++
+ export { initSync }
+ export default __wbg_init;
+-const isServiceWorker = globalThis.ServiceWorkerGlobalScope !== undefined;
+-const isRunningInCloudFlareWorkers = isServiceWorker && typeof self !== 'undefined' && globalThis.caches && globalThis.caches.default !== undefined;
+-const isRunningInNode = typeof process === 'object' && process.release && process.release.name === 'node';
+-
+-if (isRunningInCloudFlareWorkers || isRunningInNode) {
+-  if (!globalThis.ImageData) {
+-    // Simple Polyfill for ImageData Object
+-    globalThis.ImageData = class ImageData {
+-      constructor(data, width, height) {
++// The Worker supplies a precompiled module. Keep browser shims local.
++const ImageData = globalThis.ImageData ?? class ImageData {
++    constructor(data, width, height) {
+         this.data = data;
+         this.width = width;
+         this.height = height;
+-      }
+-    };
+-  }
+-
+-  if (import.meta.url === undefined) {
+-    import.meta.url = 'https://localhost';
+-  }
++    }
++};
+-
++
+-  if (typeof self !== 'undefined' && self.location === undefined) {
+-    self.location = { href: '' };
+-  }
++// A throwing Rust decode can leave allocations live in linear memory.
++export function decodeOnce(module, bytes) {
++    try {
++        initSync(module);
++        const { width, height } = decode(bytes);
++        return { width, height };
++    } finally {
++        wasm = undefined;
++        cachedInt32Memory0 = null;
++        cachedUint8Memory0 = null;
++        cachedUint8ClampedMemory0 = null;
++        heap.length = 132;
++        heap_next = heap.length;
++    }
+ }
+diff --git a/codec/pkg/squoosh_png_bg.wasm.d.ts b/codec/pkg/squoosh_png_bg.wasm.d.ts
+index 634f22d29e04d7e3c2704190c00594c8e2f19925..17249eba33c0f38520b01b2b17790a4e2e291e6e 100644
+--- a/codec/pkg/squoosh_png_bg.wasm.d.ts
++++ b/codec/pkg/squoosh_png_bg.wasm.d.ts
+@@ -11,3 +11,6 @@ export function decode_rgba16(a: number, b: number): number;
+ export function __wbindgen_free(a: number, b: number, c: number): void;
+ export function __wbindgen_add_to_stack_pointer(a: number): number;
+ export function __wbindgen_malloc(a: number, b: number): number;
++
++declare const module: WebAssembly.Module;
++export default module;

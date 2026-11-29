@@ -269,7 +269,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       buffer: Buffer.from("invalid"),
     });
     await expect(upload).toHaveAttribute("aria-invalid", "true");
-    await expect(page.getByRole("alert")).toContainText("25 MiB");
+    await expect(page.getByRole("alert")).toContainText("8 MiB");
     await page.route(
       "**/api/v1/uploads/*?**",
       async (route) => {
@@ -298,7 +298,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
             error: {
               code: "internal",
               message:
-                "Design image validation is unavailable. Try saving again with the same upload. If it still fails, choose another image.",
+                "Design image validation could not finish. Try saving again with the same upload. If it still fails, choose another image.",
               details: {
                 path: photoPath,
                 reason: "design_image_validation_unavailable",
@@ -379,7 +379,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
             error: {
               code: "internal",
               message:
-                "Design image validation is unavailable. Try saving again with the same upload. If it still fails, choose another image.",
+                "Design image validation could not finish. Try saving again with the same upload. If it still fails, choose another image.",
               details: {
                 path: invalidPath,
                 reason: "design_image_validation_unavailable",

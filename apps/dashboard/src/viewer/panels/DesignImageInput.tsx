@@ -1,7 +1,8 @@
 import {
   checkEntry,
+  DESIGN_IMAGE_DECODE_MAX_BYTES,
+  DESIGN_IMAGE_DECODE_MAX_PIXELS,
   hasCompleteDesignImage,
-  LIMITS,
   R,
   SNIFF_BYTES,
   UploadCreatedSchema,
@@ -60,7 +61,7 @@ export function DesignImageInput({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState<File>();
   const [filename, setFilename] = useState("");
-  const limit = LIMITS.fileBytes / (1024 * 1024);
+  const limit = DESIGN_IMAGE_DECODE_MAX_BYTES / (1024 * 1024);
   const submit = async (file: File) => {
     if (lock.current) return;
     const extension = extensions[file.type];
@@ -69,7 +70,7 @@ export function DesignImageInput({
     if (
       !Object.hasOwn(extensions, file.type) ||
       !file.size ||
-      file.size > LIMITS.fileBytes
+      file.size > DESIGN_IMAGE_DECODE_MAX_BYTES
     ) {
       setError(`Choose a PNG, JPEG or WebP image up to ${limit} MiB.`);
       return;
@@ -166,8 +167,8 @@ export function DesignImageInput({
             }}
           />
           <p id={`${id}-hint`} className="text-muted-foreground">
-            Still PNG, JPEG or WebP. Up to {limit} MiB, 8,192 px per side and 32
-            megapixels.
+            Still PNG, JPEG or WebP. Up to {limit} MiB, 8,192 px per side and{" "}
+            {DESIGN_IMAGE_DECODE_MAX_PIXELS / 1_000_000} megapixels.
           </p>
           {message && (
             <p id={`${id}-error`} role="alert" className="text-destructive">

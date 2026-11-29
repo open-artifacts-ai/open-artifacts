@@ -24,7 +24,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
-import { validateDesignImage } from "./design-image.js";
+import { checkDesignImageSize, validateDesignImage } from "./design-image.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -638,7 +638,7 @@ export async function materialize(
           "The Design image upload must match its path, MIME type and SHA-256.",
           { path },
         );
-      if (row.size > LIMITS.fileBytes) throw tooLarge(path, LIMITS.fileBytes);
+      checkDesignImageSize(row.size, path);
       const object = await env.FILES.get(row.r2_key);
       if (!object) throw bad(path, "upload_incomplete");
       if (object.size !== row.size) {
@@ -646,7 +646,6 @@ export async function materialize(
         throw bad(path, "upload_incomplete");
       }
       await validateDesignImage(
-        env,
         new Uint8Array(await object.arrayBuffer()),
         row.content_type,
         path,

@@ -45,7 +45,9 @@ export type DesignElementKind = z.infer<typeof DesignElementKindSchema>;
 const pixels = (min: number, max: number) => z.number().int().min(min).max(max);
 export const DESIGN_IMAGE_MAX_BYTES = 12 * 1024;
 export const DESIGN_IMAGE_MAX_SIDE = 8192;
-export const DESIGN_IMAGE_MAX_PIXELS = 32_000_000;
+// Full-frame Worker decoders need room for temporary buffers and isolate overhead.
+export const DESIGN_IMAGE_DECODE_MAX_PIXELS = 4_000_000;
+export const DESIGN_IMAGE_DECODE_MAX_BYTES = 8 * 1024 * 1024;
 const LegacyDesignImageSchema = z
   .string()
   .max((DESIGN_IMAGE_MAX_BYTES * 4) / 3 + 24)
