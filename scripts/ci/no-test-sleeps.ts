@@ -1398,11 +1398,12 @@ function isDeferredSettleAccess(
   return false;
 }
 
-/** True if `expr` references a settle function binding or `.resolve`/`.reject` on a deferred binding. */
+/** True if `expr` (or a same-file function/const it references) references a settle binding or `.resolve`/`.reject` on a deferred binding. */
 function referencesSettleOrDeferred(
   expr: ts.Node,
   settle: Set<ts.Node>,
   deferred: Set<ts.Node>,
+  seenBindings = new Set<ts.Node>(),
 ): boolean {
   let hit = false;
   visit(expr, (n) => {
@@ -1433,20 +1434,47 @@ function referencesSettleOrDeferred(
           return false;
         }
       }
+      if (b && !seenBindings.has(b) && b.parent) {
+        const p = n.parent;
+        const isPropName =
+          p &&
+          ((ts.isPropertyAccessExpression(p) && p.name === n) ||
+            (ts.isPropertyAssignment(p) && p.name === n));
+        if (!isPropName) {
+          let target: ts.Node | undefined;
+          if (ts.isFunctionDeclaration(b.parent) && b.parent.body) {
+            target = b.parent.body;
+          } else if (
+            ts.isVariableDeclaration(b.parent) &&
+            b.parent.initializer
+          ) {
+            target = b.parent.initializer;
+          }
+          if (target) {
+            seenBindings.add(b);
+            if (
+              referencesSettleOrDeferred(target, settle, deferred, seenBindings)
+            ) {
+              hit = true;
+              return false;
+            }
+          }
+        }
+      }
     }
     return undefined;
   });
   return hit;
 }
 
-/** Collects `const r = d.resolve` / `const { resolve } = d` / `const d2 = d` aliases inside `body`. */
+/** Collects `const r = d.resolve` / `const { resolve } = d` / `const d2 = d` / `const r2 = resolve` aliases inside `body`. */
 function collectDeferredAliases(
   body: ts.Node,
   settle: Set<ts.Node>,
   deferred: Set<ts.Node>,
 ): Set<ts.Node> {
   const aliasDecls = new Set<ts.Node>();
-  if (deferred.size === 0) return aliasDecls;
+  if (deferred.size === 0 && settle.size === 0) return aliasDecls;
   let changed = true;
   while (changed) {
     changed = false;
@@ -1461,7 +1489,13 @@ function collectDeferredAliases(
         }
       } else if (ts.isIdentifier(init)) {
         const b = resolveBinding(init);
-        if (b && deferred.has(b)) {
+        if (b && settle.has(b) && ts.isIdentifier(n.name)) {
+          if (!settle.has(n.name)) {
+            settle.add(n.name);
+            aliasDecls.add(n);
+            changed = true;
+          }
+        } else if (b && deferred.has(b)) {
           if (ts.isIdentifier(n.name) && !deferred.has(n.name)) {
             deferred.add(n.name);
             aliasDecls.add(n);
@@ -1493,7 +1527,7 @@ function collectDeferredAliases(
   return aliasDecls;
 }
 
-/** True if `scope` references `resolve`/`reject` outside `timerCall` and declaration/alias statements. */
+/** True if `scope` reaches a `resolve`/`reject` reference from a path outside `timerCall` (ignoring local helpers only referenced by `timerCall`). */
 function hasNonTimerSettle(
   scope: ts.Node,
   timerCall: ts.CallExpression,
@@ -1501,22 +1535,47 @@ function hasNonTimerSettle(
   settle: Set<ts.Node>,
   deferred: Set<ts.Node>,
 ): boolean {
+  const locals = localFunctions(scope);
+  const localNodes = new Set<ts.Node>(locals.values());
+  const visited = new Set<ts.Node>();
+  const queue: ts.Node[] = [scope];
   let hit = false;
-  visit(scope, (n) => {
-    if (hit || n === timerCall || skipNodes.has(n)) return false;
-    if (isDeferredSettleAccess(n, deferred)) {
-      hit = true;
-      return false;
-    }
-    if (ts.isIdentifier(n)) {
-      const b = resolveBinding(n);
-      if (b && settle.has(b) && n !== b) {
+
+  const isPropertyOrDeclName = (id: ts.Identifier): boolean => {
+    const p = id.parent;
+    if (!p) return false;
+    return (
+      (ts.isPropertyAccessExpression(p) && p.name === id) ||
+      (ts.isPropertyAssignment(p) && p.name === id) ||
+      (ts.isVariableDeclaration(p) && p.name === id) ||
+      (ts.isFunctionDeclaration(p) && p.name === id)
+    );
+  };
+
+  while (queue.length > 0 && !hit) {
+    const rootNode = queue.shift() as ts.Node;
+    visit(rootNode, (n) => {
+      if (hit || n === timerCall || skipNodes.has(n)) return false;
+      if (n !== rootNode && localNodes.has(n)) return false;
+      if (isDeferredSettleAccess(n, deferred)) {
         hit = true;
         return false;
       }
-    }
-    return undefined;
-  });
+      if (ts.isIdentifier(n) && !isPropertyOrDeclName(n)) {
+        const b = resolveBinding(n);
+        if (b && settle.has(b) && n !== b) {
+          hit = true;
+          return false;
+        }
+        const fn = b ? locals.get(b) : undefined;
+        if (fn && !visited.has(fn)) {
+          visited.add(fn);
+          queue.push(fn);
+        }
+      }
+      return undefined;
+    });
+  }
   return hit;
 }
 

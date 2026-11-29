@@ -667,6 +667,32 @@ describe("no-test-sleeps", () => {
     ].join("\n");
     expect(scanText(fakeIntervalAllowed)).toEqual([]);
 
+    const namedCallbackTimeout = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const finish = () => resolve();",
+      "setTimeout(finish, 10);",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(namedCallbackTimeout).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const namedFnDeclCallbackWithFinallyClear = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "function finish() {",
+      "  resolve();",
+      "}",
+      "const id = setTimeout(finish, 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+    ].join("\n");
+    expect(
+      scanText(namedFnDeclCallbackWithFinallyClear).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
     const realDeadlineAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 5000);',
@@ -677,5 +703,15 @@ describe("no-test-sleeps", () => {
       "await promise;",
     ].join("\n");
     expect(scanText(realDeadlineAllowed)).toEqual([]);
+
+    const realDeadlineNamedCallbackAllowed = [
+      "const { promise, resolve, reject } = Promise.withResolvers<void>();",
+      "const onTimeout = () => reject(new Error('timeout'));",
+      "const onDone = () => { clearTimeout(timer); resolve(); };",
+      "const timer = setTimeout(onTimeout, 5000);",
+      'emitter.once("done", onDone);',
+      "await promise;",
+    ].join("\n");
+    expect(scanText(realDeadlineNamedCallbackAllowed)).toEqual([]);
   });
 });
