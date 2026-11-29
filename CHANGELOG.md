@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.287.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.287.0...v0.287.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **test:** restore withdrawHeldTimeout before retry RPC in comments.withdraw-held ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3460](https://github.com/open-artifacts-ai/open-artifacts/issues/3460)) ([745ca5c](https://github.com/open-artifacts-ai/open-artifacts/commit/745ca5c1a4d1a4e688f71e8dd7b6dc80b089a710))
+
+## [0.287.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.12...v0.287.0) (2026-11-29)
+
+
+### Features
+
+* **brand:** center logo core and animate sign-in ([#3369](https://github.com/open-artifacts-ai/open-artifacts/issues/3369)) ([2f71958](https://github.com/open-artifacts-ai/open-artifacts/commit/2f7195824992884ccb7e4eefffe21e72e512d2b8))
+
 ## [0.286.12](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.11...v0.286.12) (2026-11-29)
 
 
