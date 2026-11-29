@@ -95,7 +95,9 @@ import {
 import {
   dropPermissionPush,
   dropPermissionPushesForAgents,
+  dropRolePush,
   queuePermissionPush,
+  queueRolePush,
 } from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
@@ -5013,6 +5015,7 @@ export class BusHub extends DurableObject<Env> {
           q.priorAgentId,
           `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
         );
+      this.ctx.waitUntil(this.#notifyAwayTakeover(q));
     }
     this.#say(
       a.id,
@@ -6751,7 +6754,47 @@ export class BusHub extends DurableObject<Env> {
         p.priorAgentId,
         `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
       );
+    if (p) await this.#notifyAwayTakeover(p);
     return r;
+  }
+
+  /**
+   * #3314: when the previous holder is away and a takeover needs the member,
+   * deliver one browser push through the existing #3024 push preferences and
+   * delivery path. A live holder handles the request directly (no push).
+   */
+  async #notifyAwayTakeover(p: BusRoleProposal): Promise<void> {
+    if (p.action !== "repoint" || !p.priorAgentId) return;
+    const sql = this.ctx.storage.sql;
+    const prior = one<{ live: number }>(
+      sql,
+      "select live from agents where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      p.priorAgentId,
+    );
+    if (prior?.live === 1) return;
+    const owner = this.#userId();
+    if (!owner) return;
+    const targetMachine = p.agentId
+      ? (one<{ label: string | null }>(
+          sql,
+          "select m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id = ?",
+          OWNER_ORG_ID,
+          p.agentId,
+        )?.label ?? null)
+      : null;
+    const excerpt = targetMachine
+      ? `A new session on the ${targetMachine} wants to take over ${p.name}`
+      : `${p.agentName ?? "An agent"} wants to take over ${p.name}`;
+    try {
+      await queueRolePush(this.env, owner, {
+        proposalId: p.id,
+        agentName: p.agentName ?? "An agent",
+        excerpt,
+      });
+    } catch (e) {
+      logWarn("bus_role_push_failed", e, { proposalId: p.id });
+    }
   }
 
   /**
@@ -6805,6 +6848,10 @@ export class BusHub extends DurableObject<Env> {
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
+    if (r.proposal) {
+      const owner = this.#userId();
+      if (owner) await dropRolePush(this.env, owner, r.proposal.id);
+    }
     if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
     if (r.proposal.action !== "clear") this.#noteNamed();
@@ -6841,6 +6888,10 @@ export class BusHub extends DurableObject<Env> {
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
+    if (r.proposal) {
+      const owner = this.#userId();
+      if (owner) await dropRolePush(this.env, owner, r.proposal.id);
+    }
     if (!r.ok) return r;
     if (r.proposal.action !== "clear") this.#noteNamed();
     this.#afterRoleEffects(
@@ -6972,9 +7023,31 @@ export class BusHub extends DurableObject<Env> {
     expired: ProposalAudit[];
     /** #3132: where each pending proposal's current holder is: live now, or away since a time (ms). */
     holders: Record<string, { live: boolean; since: number | null }>;
+    /** #3314: hub-side move context per pending repoint proposal, for D1 asks/pages + queued mentions counts. */
+    transferContext: Record<
+      string,
+      {
+        roleId: string;
+        namespace: string;
+        priorName: string;
+        priorNamespace: string;
+        priorIdentity: string | null;
+        heldFrom: number;
+        carriedPages: string[];
+        priorMoves: {
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }[];
+        mentions: number;
+      }
+    >;
   }> {
     const sql = this.ctx.storage.sql;
-    const expired = expireProposals(sql, OWNER_ORG_ID, this.#now());
+    const now = this.#now();
+    const expired = expireProposals(sql, OWNER_ORG_ID, now);
     const proposals = listProposals(sql, OWNER_ORG_ID);
     const ids = [
       ...new Set(
@@ -6989,24 +7062,137 @@ export class BusHub extends DurableObject<Env> {
     ];
     const holders: Record<string, { live: boolean; since: number | null }> = {};
     const labels = new Map<string, string>();
+    const agentMeta = new Map<
+      string,
+      { name: string; namespace: string; identityId: string | null }
+    >();
     for (const a of ids.length
       ? sql
           .exec<{
             id: string;
+            name: string;
+            namespace: string;
+            identity_id: string | null;
             live: number;
             since: number | null;
             label: string | null;
           }>(
-            "select a.id, a.live, coalesce(a.away_since, a.updated_at) as since, m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id in (select value from json_each(?))",
+            "select a.id, a.name, a.namespace, a.identity_id, a.live, coalesce(a.away_since, a.updated_at) as since, m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id in (select value from json_each(?))",
             OWNER_ORG_ID,
             JSON.stringify(ids),
           )
           .toArray()
       : []) {
       if (a.label) labels.set(a.id, a.label);
+      agentMeta.set(a.id, {
+        name: a.name,
+        namespace: a.namespace,
+        identityId: a.identity_id,
+      });
       holders[a.id] = {
         live: a.live === 1,
         since: a.live === 1 ? null : a.since,
+      };
+    }
+    const transferContext: Record<
+      string,
+      {
+        roleId: string;
+        namespace: string;
+        priorName: string;
+        priorNamespace: string;
+        priorIdentity: string | null;
+        heldFrom: number;
+        carriedPages: string[];
+        priorMoves: {
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }[];
+        mentions: number;
+      }
+    > = {};
+    for (const p of proposals) {
+      if (
+        p.status !== "pending" ||
+        p.action !== "repoint" ||
+        !p.roleId ||
+        !p.priorAgentId
+      )
+        continue;
+      const role = one<{
+        id: string;
+        namespace: string;
+        lname: string;
+        setAt: number;
+      }>(
+        sql,
+        "select id, namespace, lname, set_at as setAt from roles where org_id = ? and id = ?",
+        OWNER_ORG_ID,
+        p.roleId,
+      );
+      const prior = agentMeta.get(p.priorAgentId);
+      if (!role || !prior) continue;
+      const carriedPages = sql
+        .exec<{ a: string }>(
+          "select artifact_id as a from role_follows where role_id = ?",
+          role.id,
+        )
+        .toArray()
+        .map((r) => r.a);
+      const priorMoves = sql
+        .exec<{
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }>(
+          "select from_ns as fromNs, from_lname as fromLname, from_identity as fromIdentity, held_from as heldFrom, at from role_moves where org_id = ? and role_id = ?",
+          OWNER_ORG_ID,
+          role.id,
+        )
+        .toArray();
+      // Only count queued mentions the successor can actually receive: notices
+      // parked on the role id or role name with no prior-identity pin
+      // (#identityMismatch drops any notice pinned to the prior holder's identity).
+      const noticeRows = sql
+        .exec<{ ack: string | null; fold_n: number }>(
+          `select ack, fold_n from notices
+           where expires_at > ? and ack is not null
+             and to_ns = ?
+             and to_identity is null
+             and (to_lname = ? or to_lname = ?)`,
+          now,
+          role.namespace,
+          roleNoticeName(role.id),
+          role.lname,
+        )
+        .toArray();
+      let mentions = 0;
+      for (const nr of noticeRows) {
+        if (!nr.ack) continue;
+        try {
+          const parsed = JSON.parse(nr.ack) as { k?: string };
+          if (parsed.k === "mention" || parsed.k === "reply") {
+            mentions += 1 + (nr.fold_n ?? 0);
+          }
+        } catch {
+          // ignore malformed ack
+        }
+      }
+      transferContext[p.id] = {
+        roleId: role.id,
+        namespace: role.namespace,
+        priorName: prior.name,
+        priorNamespace: prior.namespace,
+        priorIdentity: prior.identityId,
+        heldFrom: role.setAt,
+        carriedPages,
+        priorMoves,
+        mentions,
       };
     }
     return {
@@ -7024,6 +7210,7 @@ export class BusHub extends DurableObject<Env> {
       }),
       expired,
       holders,
+      transferContext,
     };
   }
 
