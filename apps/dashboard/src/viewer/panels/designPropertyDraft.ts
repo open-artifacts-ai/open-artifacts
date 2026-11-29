@@ -2,8 +2,8 @@ import {
   DESIGN_FIELDS,
   type DesignAppearance,
   DesignAppearanceSchema,
-  type DesignApplySchema,
   type DesignField,
+  type DesignFieldApply,
   DesignLabelSchema,
   type DesignLayerPlacement,
   DesignLayerPlacementSchema,
@@ -204,7 +204,7 @@ export const fieldOf = (snapshot: Snapshot, field: EditableField) => {
       .find(
         ({ id, kind }) => id === prototypeLayerId(field) && kind === "button",
       );
-    return button && layout
+    return button && button.kind === "button" && layout
       ? { value: button.targetBoardId ?? "", revision: layout.revision }
       : undefined;
   }
@@ -369,7 +369,7 @@ export function updateBatchAppearance(
 }
 
 export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
-  const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+  const changes: DesignFieldApply["changes"] = [];
   const artboardChanges: [ArtboardField, string][] = [];
   const positionIds = new Set<string>();
   const prototypeChanges = new Map<string, string>();
@@ -519,9 +519,10 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
                 const target = prototypeChanges.get(element.id);
                 return {
                   ...element,
-                  ...(target !== undefined && {
-                    targetBoardId: target || undefined,
-                  }),
+                  ...(element.kind !== "instance" &&
+                    target !== undefined && {
+                      targetBoardId: target || undefined,
+                    }),
                   ...(placements.has(element.id) && {
                     placement: placements.get(element.id),
                   }),

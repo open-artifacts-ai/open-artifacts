@@ -137,6 +137,7 @@ export function ArtboardContent({
     artboard.elements
       .filter((item) => item.parentId === parentId)
       .map((item) => {
+        if (item.kind === "instance") return null;
         const selected =
           selectedIds?.includes(item.id) ?? selectedElement === item.id;
         const label = elements[item.id]?.value ?? item.kind;

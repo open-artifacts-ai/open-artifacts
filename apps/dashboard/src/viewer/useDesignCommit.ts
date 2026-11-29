@@ -1,6 +1,6 @@
 import {
-  type DesignApplySchema,
   DesignCommitSchema,
+  type DesignFieldApply,
   designPath,
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -19,9 +19,7 @@ export type DesignTarget = {
     | "add-layer"
     | "layer-geometry";
 };
-type Command =
-  | Omit<z.infer<typeof DesignApplySchema>, "requestId">
-  | { version: number };
+type Command = Omit<DesignFieldApply, "requestId"> | { version: number };
 export type DesignIntent = {
   command: Command;
   requestId: string;

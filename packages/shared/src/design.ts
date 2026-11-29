@@ -562,6 +562,7 @@ export const DesignApplyBaseSchema = z.strictObject({
 const ApplyChanges = DesignApplyBaseSchema.extend({
   changes: z.array(Change).min(1).max(193),
 });
+export type DesignFieldApply = z.infer<typeof ApplyChanges>;
 const ApplyComponent = DesignApplyBaseSchema.extend({
   componentOp: DesignComponentOpSchema,
 });

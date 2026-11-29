@@ -362,7 +362,7 @@ export function DesignInspect({
     );
   const styles = layer
     ? designElementStyles(
-        layer.kind,
+        layer.kind === "instance" ? "container" : layer.kind,
         appearance(layer.id),
         layer.parentId
           ? (appearance(layer.parentId)?.direction ?? "column")

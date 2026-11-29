@@ -4,8 +4,8 @@ import {
   DESIGN_SURFACE_CSS,
   type DesignAppearance,
   DesignAppearanceSchema,
-  type DesignApplySchema,
   type DesignElementKind,
+  type DesignFieldApply,
   type DesignLayout,
   DesignLayoutSchema,
   DesignSnapshotSchema,
@@ -47,7 +47,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { z } from "zod";
 import { api } from "../api/client";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
@@ -606,7 +605,7 @@ export function DesignCanvas({
   };
   const saveLayout = (
     layout: DesignLayout,
-    extra: z.infer<typeof DesignApplySchema>["changes"] = [],
+    extra: DesignFieldApply["changes"] = [],
     target: DesignTarget = {
       page: page?.id,
       artboard: selectedArtboard,
@@ -785,10 +784,11 @@ export function DesignCanvas({
         ...layer,
         id: ids.get(layer.id) ?? layer.id,
         ...(layer.parentId && { parentId: ids.get(layer.parentId) }),
-        ...(layer.targetBoardId === source.id && { targetBoardId: boardId }),
+        ...(layer.kind !== "instance" &&
+          layer.targetBoardId === source.id && { targetBoardId: boardId }),
       })),
     };
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: DesignFieldApply["changes"] = [];
     for (const [original, cloned] of ids) {
       changes.push({
         field: designElementField(cloned),
@@ -819,7 +819,7 @@ export function DesignCanvas({
   const deleteArtboard = async () => {
     if (!page || !selectionBoard) return false;
     const target = selectionBoard.id;
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: DesignFieldApply["changes"] = [];
     for (const { id } of selectionBoard.elements) {
       const label = native.elements[id];
       const appearance = native.appearance?.[id];
@@ -844,14 +844,15 @@ export function DesignCanvas({
           .map((board) => {
             if (
               !board.elements.some(
-                ({ targetBoardId }) => targetBoardId === target,
+                (layer) =>
+                  layer.kind !== "instance" && layer.targetBoardId === target,
               )
             )
               return board;
             return {
               ...board,
               elements: board.elements.map((layer) =>
-                layer.targetBoardId === target
+                layer.kind !== "instance" && layer.targetBoardId === target
                   ? { ...layer, targetBoardId: undefined }
                   : layer,
               ),
@@ -870,7 +871,7 @@ export function DesignCanvas({
   const saveElements = (
     board: Artboard,
     elements: Artboard["elements"],
-    extra?: z.infer<typeof DesignApplySchema>["changes"],
+    extra?: DesignFieldApply["changes"],
     target: DesignTarget = {
       page: page?.id,
       artboard: board.id,
@@ -959,7 +960,7 @@ export function DesignCanvas({
       id: ids.get(layer.id) ?? layer.id,
       parentId: ids.get(layer.parentId ?? "") ?? layer.parentId,
     }));
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: DesignFieldApply["changes"] = [];
     for (const layer of copiedLayers) {
       const cloned = ids.get(layer.id) ?? layer.id;
       changes.push({
@@ -988,7 +989,7 @@ export function DesignCanvas({
   const removeLayer = async () => {
     if (!activeArtboard || !element) return false;
     const removed = new Set(copiedLayers.map(({ id }) => id));
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: DesignFieldApply["changes"] = [];
     for (const id of removed) {
       changes.push(
         {
