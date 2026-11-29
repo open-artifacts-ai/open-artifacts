@@ -1742,29 +1742,43 @@ function firstPromiseAwaitEnd(
     return undefined;
   });
 
+  const awaitsPromiseDirectly = (expr: ts.Expression): boolean => {
+    const u = unwrapExpr(expr);
+    if (isDeferredPromiseAccess(u)) return true;
+    if (ts.isIdentifier(u)) {
+      const b = resolveBinding(u);
+      return !!(b && promises.has(b));
+    }
+    if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression)) {
+      const method = u.expression.name.text;
+      if (method === "then" || method === "catch" || method === "finally") {
+        return awaitsPromiseDirectly(u.expression.expression);
+      }
+      if (
+        (method === "all" || method === "allSettled") &&
+        isPromiseCtor(u.expression.expression) &&
+        u.arguments[0]
+      ) {
+        const arg = unwrapExpr(u.arguments[0]);
+        if (ts.isArrayLiteralExpression(arg)) {
+          return arg.elements.some((el) =>
+            ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
+          );
+        }
+      }
+    }
+    return false;
+  };
+
   let minEnd: number | undefined;
   visit(scope, (n) => {
     if (n !== scope && isFunctionLike(n)) return false;
-    if (ts.isAwaitExpression(n)) {
-      let matches = false;
-      visit(n.expression, (sub) => {
-        if (matches) return false;
-        if (isDeferredPromiseAccess(sub)) {
-          matches = true;
-          return false;
-        }
-        if (ts.isIdentifier(sub)) {
-          const b = resolveBinding(sub);
-          if (b && promises.has(b)) {
-            matches = true;
-            return false;
-          }
-        }
-        return undefined;
-      });
-      if (matches && (minEnd === undefined || n.end < minEnd)) {
-        minEnd = n.end;
-      }
+    if (
+      ts.isAwaitExpression(n) &&
+      awaitsPromiseDirectly(n.expression) &&
+      (minEnd === undefined || n.end < minEnd)
+    ) {
+      minEnd = n.end;
     }
     return undefined;
   });
