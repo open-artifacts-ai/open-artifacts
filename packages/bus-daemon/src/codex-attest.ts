@@ -249,6 +249,12 @@ export type CodexAttestor = {
     o: { pid: number; namespaces: readonly string[] },
   ) => Promise<{ ns: string } | false>;
   /**
+   * #3027: threads whose writer lock is currently held by a live `codex`
+   * process (no rollout required; skips on-disk subagent/spawned rollouts).
+   * Undefined when lock or process inspection fails.
+   */
+  heldLocks: (threads: readonly string[]) => Set<string> | undefined;
+  /**
    * #3393: discovers live user Codex threads holding writer locks in
    * `$CODEX_HOME/thread-writer-locks/` that are not in `known` (or only those
    * in `only`), pinning each live `codex` holder and recording its proof so
@@ -931,9 +937,60 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return out;
   };
 
+  const heldLocks: CodexAttestor["heldLocks"] = (threads) => {
+    const home = deps.home ?? codexHome();
+    const locksDir = join(home, "thread-writer-locks");
+    const ready: string[] = [];
+    for (const raw of threads) {
+      const parsed = CodexThreadIdSchema.safeParse(raw);
+      if (!parsed.success) continue;
+      const t = parsed.data;
+      if (!plainFile(lockOf(home, t))) continue;
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (rollout && plainFile(rollout)) {
+        const meta = metaOf(rollout, t);
+        if (
+          meta &&
+          (isSubagent(row ? row.source : meta.source) ||
+            isSubagent(meta.source) ||
+            SPAWNED_SOURCES.has(String(meta.thread_source)))
+        )
+          continue;
+      }
+      ready.push(t);
+    }
+    if (ready.length === 0) return new Set();
+    const files = ready.map((t) => lockOf(home, t));
+    const held = deps.holdersOf
+      ? deps.holdersOf(files)
+      : (deps.platform ?? process.platform) === "linux"
+        ? lockHoldersLinux(files, deps.procRoot)
+        : files.length <= 32
+          ? lsofHolders(files)
+          : lsofDirHolders(locksDir, files);
+    if (!held) return undefined;
+    const pids = new Set<number>();
+    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    if (pids.size === 0) return new Set();
+    const rows = procs([...pids]);
+    if (!rows) return undefined;
+    const out = new Set<string>();
+    for (const t of ready) {
+      for (const pid of held.get(lockOf(home, t)) ?? []) {
+        const proc = rows.get(pid);
+        if (!proc || basename(proc.comm) !== "codex") continue;
+        out.add(t);
+        break;
+      }
+    }
+    return out;
+  };
+
   return {
     remote,
     holders,
+    heldLocks,
     discover,
     attest: (hello) => check(hello, true),
     attestNow: (hello) => check(hello, false) as CodexAttest,

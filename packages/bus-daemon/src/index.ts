@@ -5268,7 +5268,6 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (!codexDiscoverStarted) {
       const names = readCodexLockNames();
       if (names === undefined || !discoverCodex()) return;
-      codexDiscoverStarted = true;
       const nextDirLocks = new Set<string>();
       const unadmitted: string[] = [];
       for (const name of names) {
@@ -5278,12 +5277,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (parsed.success && !agents.byRef(parsed.data)?.live)
           unadmitted.push(parsed.data);
       }
+      let liveUnadmitted: string[] = [];
+      if (unadmitted.length > 0) {
+        const held = codexCheck.heldLocks(unadmitted);
+        if (held === undefined) return;
+        liveUnadmitted = [...held].sort();
+      }
+      codexDiscoverStarted = true;
       codexDirLocks = nextDirLocks;
       codexEventLocks.clear();
-      if (unadmitted.length > 0) {
-        unadmitted.sort();
-        probeCodexControl(unadmitted, false);
-      }
+      if (liveUnadmitted.length > 0) probeCodexControl(liveUnadmitted, true);
       return;
     }
     flushCodexPending();

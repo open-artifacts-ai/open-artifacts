@@ -874,17 +874,86 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     }
   });
 
-  it("discovers a fresh untouched TUI behind 64 non-live lock files on startup in bounded batches, then stays quiet", async () => {
+  it("discovers a fresh untouched TUI behind 64 non-live lock files on startup without querying stale locks, then stays quiet", async () => {
     const w = makeWorld();
-    const busDir = tmp("ob-bus3027-batch-");
+    const busDir = tmp("ob-bus3027-stale64-");
     writeCodexConfig(w.codexDir, busDir);
 
-    // 64 non-live lock files sorting strictly before THREAD_FRESH (01a2286d-...).
+    // 64 non-live stale lock files sorting strictly before THREAD_FRESH (01a2286d-...).
     for (let i = 1; i <= MAX_CONTROL_READS; i++) {
       const stale = `01a22800-0000-7000-8000-${String(i).padStart(12, "0")}`;
       writeLock(w.codexDir, stale);
     }
     // 65th lock: a live fresh untouched TUI with no rollout yet.
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    const batches: (readonly string[] | undefined)[] = [];
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          batches.push(opts?.only ? [...opts.only] : undefined);
+          return w.controlThreads(home, opts);
+        },
+        controlRetryMs: 25,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    await waitForAgentUp(h, THREAD_FRESH);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    // Stale unheld locks are filtered out by heldLocks() before opening any control socket.
+    expect(batches).toEqual([[THREAD_FRESH]]);
+
+    // Quiet relock cycles send zero more control requests.
+    for (let i = 0; i < 12; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(batches).toHaveLength(1);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+  });
+
+  it("batches >64 live held startup locks in chunks of MAX_CONTROL_READS, admits the 65th fresh TUI, then stays quiet", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-batch-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // 64 live held subagent locks sorting strictly before THREAD_FRESH (01a2286d-...).
+    for (let i = 1; i <= MAX_CONTROL_READS; i++) {
+      const sub = `01a22800-0000-7000-8000-${String(i).padStart(12, "0")}`;
+      writeLock(w.codexDir, sub);
+      w.state.locks.set(sub, [APP_PID]);
+      w.state.control.set(sub, {
+        id: sub,
+        cwd: CWD,
+        source: { subAgent: "worker" },
+        threadSource: "user",
+        parentThreadId: THREAD_FRESH,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+    }
+    // 65th live held lock: a fresh untouched user TUI with no rollout yet.
     writeLock(w.codexDir, THREAD_FRESH);
     w.state.locks.set(THREAD_FRESH, [APP_PID]);
     w.state.control.set(THREAD_FRESH, {
@@ -931,6 +1000,121 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     await h.barrier();
     expect(batches).toHaveLength(2);
     expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+  });
+
+  it("retries an existing live held lock at startup after a transient per-ID thread/read RPC error without any new event while keeping stale locks quiet", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-startup-rpcerr-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // One stale non-live lock (never held) + one existing live held lock already on disk at startup.
+    const STALE = "01a22800-0000-7000-8000-000000000001";
+    writeLock(w.codexDir, STALE);
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+
+    // Real trusted Unix-domain control socket using default readCodexControlThreads.
+    const ctlDir = join(w.codexDir, "app-server-control");
+    mkdirSync(ctlDir, { mode: 0o700 });
+    const sockDir = join(w.codexDir, "target");
+    mkdirSync(sockDir, { mode: 0o700 });
+    const sockPath = join(sockDir, "s");
+    symlinkSync(sockPath, join(ctlDir, "app-server-control.sock"));
+
+    let readsForFresh = 0;
+    const reads: string[] = [];
+    const server = createServer();
+    const wss = new WebSocketServer({ server });
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          id?: number;
+          method?: string;
+          params?: { threadId?: string };
+        };
+        if (msg.method === "initialize") {
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+        } else if (msg.method === "thread/read") {
+          const tid = msg.params?.threadId ?? "";
+          reads.push(tid);
+          if (tid === THREAD_FRESH) {
+            readsForFresh++;
+            if (readsForFresh === 1) {
+              // Startup first read hits a transient per-ID RPC error.
+              ws.send(
+                JSON.stringify({
+                  id: msg.id,
+                  error: {
+                    code: -32602,
+                    message: "thread temporarily unavailable",
+                  },
+                }),
+              );
+            } else {
+              ws.send(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    thread: {
+                      id: THREAD_FRESH,
+                      cwd: CWD,
+                      source: "vscode",
+                      threadSource: "user",
+                      parentThreadId: null,
+                      attachedToThreadId: null,
+                      ephemeral: false,
+                      status: { type: "idle" },
+                    },
+                  },
+                }),
+              );
+            }
+          } else {
+            ws.send(
+              JSON.stringify({
+                id: msg.id,
+                error: { code: -32602, message: "thread not found" },
+              }),
+            );
+          }
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(sockPath, r));
+
+    try {
+      const h = await daemonHarness({
+        attest: undefined,
+        claude: { syncMs: 60_000 },
+        codex: {
+          home: w.codexDir,
+          busHome: busDir,
+          discover: true,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          controlRetryMs: 25,
+          watchLocks: false,
+          relockEvery: 2,
+          retryMs: 0,
+        },
+      });
+
+      // Recovers automatically on startup retry with zero new lock, hook, or prompt.
+      await waitForAgentUp(h, THREAD_FRESH);
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      expect(readsForFresh).toBe(2);
+      // Stale unheld lock was never queried or retried.
+      expect(reads).toEqual([THREAD_FRESH, THREAD_FRESH]);
+
+      // Quiet relock cycles send zero more thread/read requests.
+      for (let i = 0; i < 12; i++) h.daemon.syncNow();
+      await h.barrier();
+      expect(reads).toEqual([THREAD_FRESH, THREAD_FRESH]);
+    } finally {
+      wss.close();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 
   it("retries a temporary per-ID thread/read RPC error on a new lock without a new lock or prompt, with bounded retries", async () => {
@@ -1151,19 +1335,15 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       },
     });
 
-    const expectedStartupBatches = Math.ceil(UNCHANGED / MAX_CONTROL_READS);
-    await probes.reach(expectedStartupBatches);
     await h.barrier();
-    expect(calls).toHaveLength(expectedStartupBatches);
-    expect(calls.every((b) => (b?.length ?? 0) <= MAX_CONTROL_READS)).toBe(
-      true,
-    );
+    // All 4,097 unchanged locks are stale/unheld: zero startup control requests.
+    expect(calls).toHaveLength(0);
 
     // Consecutive quiet scans and relock cycles over the exact same 4,097 locks:
     // zero re-probing and zero additional control requests.
     for (let i = 0; i < 6; i++) h.daemon.syncNow();
     await h.barrier();
-    expect(calls).toHaveLength(expectedStartupBatches);
+    expect(calls).toHaveLength(0);
 
     // One genuinely new lock arrives -> ONLY that single new lock is probed & admitted.
     const up = waitForAgentUp(h, THREAD_FRESH);
@@ -1183,13 +1363,12 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     h.daemon.syncNow();
     await up;
     expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-    expect(calls).toHaveLength(expectedStartupBatches + 1);
-    expect(calls.at(-1)).toEqual([THREAD_FRESH]);
+    expect(calls).toEqual([[THREAD_FRESH]]);
 
     // Subsequent quiet scans over all 4,098 unchanged locks send zero more requests.
     for (let i = 0; i < 6; i++) h.daemon.syncNow();
     await h.barrier();
-    expect(calls).toHaveLength(expectedStartupBatches + 1);
+    expect(calls).toEqual([[THREAD_FRESH]]);
   });
 
   it("discovers late lock creation after a hook-before-lock exhausts retries and an empty scan reconciles", async () => {
