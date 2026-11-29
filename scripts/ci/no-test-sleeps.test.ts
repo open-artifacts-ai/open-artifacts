@@ -354,6 +354,8 @@ describe("no-test-sleeps", () => {
         "cat <<< ready",
         "sleep 0.01",
         "sh -xc 'sleep 0.01'",
+        "sh -c 'echo \"$1\"' _ 'sleep 0.01'",
+        "sh <<< 'sleep 0.01'",
       ].join("\n"),
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
@@ -369,6 +371,7 @@ describe("no-test-sleeps", () => {
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],

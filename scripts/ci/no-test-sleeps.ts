@@ -974,7 +974,7 @@ function isShellInterpreterCmd(linePrefix: string): boolean {
   return SHELL_INTERPRETERS.has(base);
 }
 
-/** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `eval "..."`). */
+/** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `sh <<< '...'`, `eval "..."`). */
 function isShellInlineCodePrefix(linePrefix: string): boolean {
   const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
   const last = parts[parts.length - 1] ?? "";
@@ -982,7 +982,12 @@ function isShellInlineCodePrefix(linePrefix: string): boolean {
   const base = cmd.split("/").pop() ?? "";
   if (base === "eval") return true;
   if (!SHELL_INTERPRETERS.has(base)) return false;
-  return args.some((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  // `sh <<< 'sleep 0.01'` feeds the here-string directly to the shell.
+  if (/<<<\s*$/.test(last)) return true;
+  // For `sh -c <script> [arg0 arg1 ...]`, only the first non-flag arg after `-c` is code.
+  const cIdx = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  if (cIdx === -1) return false;
+  return args.slice(cIdx + 1).every((a) => /^-/.test(a));
 }
 
 /**
