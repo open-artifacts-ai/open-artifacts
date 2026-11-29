@@ -107,6 +107,91 @@ describe("the held-request notice", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ["page", "ent_page_1", null, "Allow on this page for 30 days"],
+    [
+      "space",
+      "ent_space_1",
+      'Allow in the "Launch" space…',
+      'Allow Dev in "Launch"',
+    ],
+    ["all", "ent_all_1", "Allow on all pages…", "Allow Dev on all pages"],
+  ] as const)(
+    "shows Undo on %s allow toast when entryId is present and revokes on click (#2577 gap 4)",
+    async (scope, entryId, openStep, confirmName) => {
+      const deletes = calls("DELETE");
+      const panel = await openNotice(
+        http.post("*/api/v1/me/agent-asks/held/:id/allow", () =>
+          HttpResponse.json({
+            sent: 3,
+            changed: 0,
+            waiting: 0,
+            entryId,
+          }),
+        ),
+        http.delete(
+          `*${R.agentListen(entryId)}`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+      );
+      if (openStep) {
+        fireEvent.click(within(panel).getByRole("button", { name: openStep }));
+      }
+      fireEvent.click(
+        await within(panel).findByRole("button", { name: confirmName }),
+      );
+      const undo = await screen.findByRole("button", { name: "Undo" });
+      expect(undo, scope).toBeInTheDocument();
+      fireEvent.click(undo);
+      await waitFor(() =>
+        expect(
+          deletes.some((c) => c.path === R.agentListen(entryId)),
+          scope,
+        ).toBe(true),
+      );
+      expect(
+        await screen.findByText(
+          "Removed Dev from your list. Future requests will ask you again.",
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("omits Undo on allow toasts when entryId is absent (#2577 gap 4)", async () => {
+    const panel = await openNotice(
+      http.post("*/api/v1/me/agent-asks/held/:id/allow", () =>
+        HttpResponse.json({
+          sent: 3,
+          changed: 0,
+          waiting: 0,
+        }),
+      ),
+    );
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: "Allow on this page for 30 days",
+      }),
+    );
+    expect(
+      await screen.findByText(/Web got Dev's 3 requests/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("shows '<name> changed this · <time>' for edited held items (#2577 gap 7)", async () => {
+    const editedAt = "2026-11-29T10:14:00.000Z";
+    const panel = await openNotice(
+      heldWith((r) => ({
+        ...r,
+        items: (r.items as Record<string, unknown>[]).map((i, n) =>
+          n === 0 ? { ...i, editedAt } : i,
+        ),
+      })),
+    );
+    expect(panel).toHaveTextContent(/Dev changed this · \d{1,2}:\d{2}/);
+    expect(panel).toHaveTextContent(/Dev wrote · \d{1,2}:\d{2}/);
+  });
+
   const HASHES = ["a", "b", "c"].map((c) => c.repeat(64));
   const heldWith = (
     over: (r: Record<string, unknown>) => Record<string, unknown>,

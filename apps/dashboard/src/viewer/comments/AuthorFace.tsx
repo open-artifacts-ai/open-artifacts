@@ -120,14 +120,25 @@ export function AuthorFace({
  * for Leo". A linked agent's app shows its mark (agy S6); a kind the server
  * has no product for shows its own token with a tile of its first letter.
  */
-export function AuthorSub({ a }: { a: CommentAuthor }) {
+export function AuthorSub({
+  a,
+  askedBy,
+}: {
+  a: CommentAuthor;
+  askedBy?: string;
+}) {
   if (a.kind !== "agent") return null;
   const isLinked = linkedFace(a) !== null;
   const app = isLinked
     ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
     : "";
   const lead = isLinked ? app : "not linked";
-  const rest = a.for ? `for ${a.for}` : "";
+  const rest = [
+    a.for ? `for ${a.for}` : "",
+    askedBy ? `asked by ${askedBy}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   // Machine labels are visible to the owner; other viewers get the app.
   const role = a.role;
   let session = "";
