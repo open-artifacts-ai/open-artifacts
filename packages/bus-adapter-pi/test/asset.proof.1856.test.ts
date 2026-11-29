@@ -502,20 +502,22 @@ describe("pi session proof on /mcp (#1856)", () => {
     });
     await p2.emit("session_shutdown");
 
-    // Server-level exposure: "hidden" must not be un-hidden.
-    writeEntry({
-      ...ENTRY,
-      config: {
-        type: "http",
-        url: ENTRY.config.url,
-        headers: ENTRY.config.headers,
-        exposure: "hidden",
-      },
-    });
-    const p3 = pi();
-    await p3.emit("session_start");
-    expect(p3.regs.at(-1)?.config.toolExposure).toBeUndefined();
-    await p3.emit("session_shutdown");
+    // Explicit server-level exposure ("hidden", "deferred", "codemode") is left untouched.
+    for (const exposure of ["hidden", "deferred", "codemode"]) {
+      writeEntry({
+        ...ENTRY,
+        config: {
+          type: "http",
+          url: ENTRY.config.url,
+          headers: ENTRY.config.headers,
+          exposure,
+        },
+      });
+      const px = pi();
+      await px.emit("session_start");
+      expect(px.regs.at(-1)?.config.toolExposure, exposure).toBeUndefined();
+      await px.emit("session_shutdown");
+    }
 
     // Wildcard toolExposure rule (publish_* = hidden) must not be overridden by an exact default.
     writeEntry({

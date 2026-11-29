@@ -1402,9 +1402,9 @@ export default function oaBus(pi: Pi): void {
     if (value !== undefined && onHub(entry)) headers[PROOF_HEADER] = value;
     const config = { ...entry.config };
     // #3167: expose create_upload and publish_artifact directly in Pi 1.6 only
-    // when neither server-level exposure ("direct"/"hidden") nor any exact or
+    // when the user left server-level `exposure` unset and no exact or
     // wildcard toolExposure rule already covers that tool.
-    if (config.exposure !== "direct" && config.exposure !== "hidden") {
+    if (config.exposure === undefined) {
       const ownExposure = isRecord(entry.config.toolExposure)
         ? entry.config.toolExposure
         : {};
