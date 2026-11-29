@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.279.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.1...v0.279.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** count Antigravity /rename as person-named ([#3386](https://github.com/open-artifacts-ai/open-artifacts/issues/3386)) ([#3394](https://github.com/open-artifacts-ai/open-artifacts/issues/3394)) ([7b37f7d](https://github.com/open-artifacts-ai/open-artifacts/commit/7b37f7d7e4bac380303005fe9afdff9f7bdcf08c))
+
 ## [0.279.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.0...v0.279.1) (2026-11-29)
 
 
