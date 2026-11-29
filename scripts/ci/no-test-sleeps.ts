@@ -1954,11 +1954,11 @@ function firstPromiseAwaitEnd(
 }
 
 /**
- * Finds the earliest start position of a top-level (or `finally`-block) `clearTimeout`/`clearInterval`
- * of `timerBinding` directly in `scope` (outside nested callbacks). Any `resolve()` statement at or
- * after this position runs after the timer was already cleared and cannot have cancelled it.
+ * Finds the earliest start position of a `finally`-block `clearTimeout`/`clearInterval`
+ * of `timerBinding` directly in `scope` (outside nested callbacks). Any `resolve()` statement
+ * inside or after that `finally` block runs after the `try` block already exited.
  */
-function topLevelClearCutoff(
+function finallyClearCutoff(
   scope: ts.Node,
   timerCall: ts.CallExpression,
   timerBinding: ts.Node,
@@ -1976,7 +1976,6 @@ function topLevelClearCutoff(
       ts.isIdentifier(n.arguments[0]) &&
       resolveBinding(n.arguments[0]) === timerBinding
     ) {
-      let cutoff = n.getStart();
       let cur: ts.Node | undefined = n.parent;
       while (cur && cur !== scope) {
         if (
@@ -1985,12 +1984,12 @@ function topLevelClearCutoff(
           n.pos >= cur.finallyBlock.pos &&
           n.end <= cur.finallyBlock.end
         ) {
-          cutoff = cur.finallyBlock.getStart();
+          const cutoff = cur.finallyBlock.getStart();
+          if (minStart === undefined || cutoff < minStart) minStart = cutoff;
           break;
         }
         cur = cur.parent;
       }
-      if (minStart === undefined || cutoff < minStart) minStart = cutoff;
     }
     return undefined;
   });
@@ -2241,7 +2240,7 @@ function isBareWithResolversPromise(
             hasIndependentClear(body, n, timerBinding, bindings);
           const clearCutoff =
             isRootScope && timerBinding
-              ? topLevelClearCutoff(body, n, timerBinding, bindings)
+              ? finallyClearCutoff(body, n, timerBinding, bindings)
               : undefined;
           const effectiveCutoff =
             awaitCutoff !== undefined && clearCutoff !== undefined
