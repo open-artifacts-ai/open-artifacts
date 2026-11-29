@@ -611,6 +611,9 @@ test("Design workspace supports canvas navigation, inspection and phone review",
         .find(({ id }) => id === tall)?.size?.height;
     })
     .toBeLessThan(1300);
+  await expect(
+    workspace.getByText("Saving Canvas…", { exact: true }),
+  ).toBeHidden();
   await shot("768-dark-resize-persisted");
 });
 
