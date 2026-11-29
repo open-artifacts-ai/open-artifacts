@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isTest, scanText } from "./no-test-sleeps.ts";
+import { isTest, scan, scanText } from "./no-test-sleeps.ts";
 
 const found = (text: string) => scanText(text).map((h) => h.why);
 
@@ -26,13 +29,15 @@ describe("no-test-sleeps", () => {
     ]);
   });
 
-  it("catches #3091 shapes: brace bodies, multi-line Promise, function executors, and timers/promises", () => {
+  it("catches #3091 shapes: brace bodies (incl. local statements), multi-line Promise, function executors, and timers/promises", () => {
     expect(
       found(
         [
           "await new Promise((r) => { setTimeout(r, 5); });",
+          "await new Promise((r) => { const ms = 5; setTimeout(r, ms); });",
           "await new Promise<void>((resolve) => {",
-          "  setTimeout(resolve, 50);",
+          "  const delay = 50;",
+          "  setTimeout(resolve, delay);",
           "});",
           "await new Promise((r) =>",
           "  setTimeout(() => r(), 10),",
@@ -48,13 +53,14 @@ describe("no-test-sleeps", () => {
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
+      "setTimeout promise",
       "timers/promises",
       "timers/promises",
       "timers/promises",
     ]);
   });
 
-  it("leaves a signal wait, a fake clock and comments alone", () => {
+  it("leaves a signal wait with a clearTimeout deadline, fake clocks, strings and comments alone", () => {
     expect(
       found(
         [
@@ -62,7 +68,12 @@ describe("no-test-sleeps", () => {
           "vi.useFakeTimers({ toFake: ['Date'] });",
           "// never await new Promise((r) => setTimeout(r, 1));",
           "/* await new Promise((r) => { setTimeout(r, 5); }); */",
+          'const sample = "await sleep(5);";',
           "await vi.advanceTimersByTimeAsync(1000);",
+          "await new Promise((resolve) => {",
+          "  const timer = setTimeout(() => resolve(false), 10_000);",
+          '  proc.once("exit", () => { clearTimeout(timer); resolve(true); });',
+          "});",
         ].join("\n"),
       ),
     ).toEqual([]);
@@ -86,7 +97,8 @@ describe("no-test-sleeps", () => {
     ]);
   });
 
-  it("knows which files are tests, including .js and .mjs (#3091)", () => {
+  it("knows which files are tests, including root-level and .js/.mjs (#3091)", () => {
+    expect(isTest("prover-3474.test.ts")).toBe(true);
     expect(isTest("apps/dashboard/test/a.tsx")).toBe(true);
     expect(isTest("apps/dashboard/e2e/a.spec.ts")).toBe(true);
     expect(isTest("apps/dashboard/e2e/doc-room.mjs")).toBe(true);
@@ -95,5 +107,23 @@ describe("no-test-sleeps", () => {
     expect(isTest("scripts/foo.spec.js")).toBe(true);
     expect(isTest("apps/dashboard/src/a.tsx")).toBe(false);
     expect(isTest("apps/dashboard/src/a.mjs")).toBe(false);
+  });
+
+  it("scans root-level test files and scripts/ci/no-test-sleeps.test.ts with no exemptions (#3115)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "no-sleeps-"));
+    writeFileSync(
+      join(dir, "root-plant.test.ts"),
+      "await new Promise((r) => setTimeout(r, 5));\n",
+    );
+    mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
+    writeFileSync(
+      join(dir, "scripts", "ci", "no-test-sleeps.test.ts"),
+      "await new Promise((r) => { const ms = 5; setTimeout(r, ms); });\n",
+    );
+    const hits = scan(dir);
+    expect(hits.map((h) => [h.file, h.why])).toEqual([
+      ["root-plant.test.ts", "setTimeout promise"],
+      ["scripts/ci/no-test-sleeps.test.ts", "setTimeout promise"],
+    ]);
   });
 });

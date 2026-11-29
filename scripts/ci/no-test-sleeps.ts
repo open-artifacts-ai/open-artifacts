@@ -1,13 +1,14 @@
 // Guards the anti-flake rule Leo set (#3115): tests control time with fake
 // timers or wait on a signal, never sleep. Zero sleeps in tests, no allowlist,
-// no exemptions.
+// no exemptions (not even this checker's own test file).
 //
-// Scans test files (.ts, .tsx, .mts, .js, .mjs) for bare-wait idioms:
+// Scans every test file in the repo (.ts, .tsx, .mts, .js, .mjs, including
+// root-level *.test.* / *.spec.*) for bare-wait idioms:
 // - `await sleep(...)` or `sleep` helper definitions
 // - Playwright's `.waitForTimeout(...)`
 // - `node:timers/promises` / `timers/promises` imports
-// - `new Promise((r) => setTimeout(...))` (including generics, brace bodies,
-//   function expressions, and multi-line executors)
+// - `new Promise((r) => setTimeout(...))` and brace/multi-line Promise
+//   executors that call `setTimeout(...)` without a `clearTimeout` signal path
 //
 // Usage: node --experimental-strip-types scripts/ci/no-test-sleeps.ts
 
@@ -19,11 +20,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const TEST_EXT = /\.(ts|tsx|mts|js|mjs)$/;
 
-/** Test files: a folder named test or e2e, or a *.test / *.spec file. */
+/** Test files: a folder named test or e2e, or a *.test / *.spec file anywhere. */
 export const isTest = (path: string) =>
-  /\/(test|e2e)\//.test(path) ||
+  /(^|\/)(test|e2e)\//.test(path) ||
   /\.(test|spec)\.(ts|tsx|mts|js|mjs)$/.test(path) ||
-  /\/tests\/[^/]+\.(ts|tsx|mts|js|mjs)$/.test(path);
+  /(^|\/)tests\/[^/]+\.(ts|tsx|mts|js|mjs)$/.test(path);
 
 /** Single-line idioms that wait without a signal; the first match names the line. */
 export const LINE_RULES: [name: string, re: RegExp][] = [
@@ -35,39 +36,142 @@ export const LINE_RULES: [name: string, re: RegExp][] = [
   ],
 ];
 
-/**
- * Multi-line `new Promise(...)` executor calling `setTimeout(...)` directly
- * (single-line, generic type arg, brace body, function expression, or spanning
- * lines; #3091).
- */
-export const PROMISE_SETTIMEOUT_RE =
-  /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:(?:\(\s*[^)]*\)|\w+)\s*=>|function\s*(?:\w+\s*)?\([^)]*\))\s*\{?\s*(?:return\s+)?setTimeout\s*\(/g;
+const PROMISE_EXEC_START_RE =
+  /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:(?:\(\s*[^)]*\)|\w+)\s*=>|function\s*(?:\w+\s*)?\([^)]*\))\s*/g;
 
-const SKIP = /\/(node_modules|dist|dist-assets|\.wrangler)\//;
-
-/**
- * This checker's own test: it holds the idioms as data to prove they are
- * caught, so it is the one file where they are not a wait.
- */
-const SELF_TEST = "scripts/ci/no-test-sleeps.test.ts";
+const SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "dist-assets",
+  ".wrangler",
+  ".turbo",
+  ".next",
+  ".cache",
+  "coverage",
+  "proofshot-artifacts",
+]);
 
 export type Hit = { file: string; line: number; why: string; text: string };
 
-/** Strips JS/TS comments while preserving newlines so line numbers stay exact. */
-function stripComments(text: string): string {
-  const noBlock = text.replace(/\/\*[\s\S]*?\*\//g, (m) =>
-    m.replace(/[^\n]/g, " "),
-  );
-  return noBlock
-    .split("\n")
-    .map((line) => line.replace(/(^|\s)\/\/.*$/, "$1"))
-    .join("\n");
+/**
+ * Strips comments and string literals while preserving newlines so line numbers
+ * stay exact. Keeps string literals immediately after `from`, `import(`, or
+ * `require(` so `timers/promises` imports remain visible, and keeps `${...}`
+ * expressions inside template literals.
+ */
+function stripStringsAndComments(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = text.length;
+  const keepStringHere = () => {
+    const recent = out.slice(-20).join("");
+    return /(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)$/.test(recent);
+  };
+  while (i < n) {
+    const ch = text[i] as string;
+    const next = text[i + 1];
+    // Line comment
+    if (ch === "/" && next === "/") {
+      while (i < n && text[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+      continue;
+    }
+    // Block comment
+    if (ch === "/" && next === "*") {
+      out.push(" ", " ");
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
+        out.push(text[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      if (i < n) {
+        out.push(" ", " ");
+        i += 2;
+      }
+      continue;
+    }
+    // Single or double quoted string
+    if (ch === "'" || ch === '"') {
+      const keep = keepStringHere();
+      const quote = ch;
+      out.push(keep ? ch : " ");
+      i++;
+      while (i < n && text[i] !== quote) {
+        if (text[i] === "\\" && i + 1 < n) {
+          out.push(keep ? (text[i] as string) : " ");
+          out.push(
+            text[i + 1] === "\n" ? "\n" : keep ? (text[i + 1] as string) : " ",
+          );
+          i += 2;
+          continue;
+        }
+        out.push(text[i] === "\n" ? "\n" : keep ? (text[i] as string) : " ");
+        i++;
+      }
+      if (i < n) {
+        out.push(keep ? quote : " ");
+        i++;
+      }
+      continue;
+    }
+    // Template literal
+    if (ch === "`") {
+      out.push(" ");
+      i++;
+      while (i < n && text[i] !== "`") {
+        if (text[i] === "\\" && i + 1 < n) {
+          out.push(" ", text[i + 1] === "\n" ? "\n" : " ");
+          i += 2;
+          continue;
+        }
+        if (text[i] === "$" && text[i + 1] === "{") {
+          out.push(" ", " ");
+          i += 2;
+          let depth = 1;
+          while (i < n && depth > 0) {
+            const c = text[i] as string;
+            if (c === "{") depth++;
+            else if (c === "}") depth--;
+            out.push(depth === 0 ? " " : c);
+            i++;
+          }
+          continue;
+        }
+        out.push(text[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      if (i < n) {
+        out.push(" ");
+        i++;
+      }
+      continue;
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
+/** Finds the matching `}` for a `{` at `openIdx` in comment/string-stripped code. */
+function findMatchingBrace(code: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
 }
 
 /** Every bare wait in `text`, in line order. No exemptions (#3115). */
 export function scanText(text: string, file = ""): Hit[] {
   const rawLines = text.split("\n");
-  const stripped = stripComments(text);
+  const stripped = stripStringsAndComments(text);
   const strippedLines = stripped.split("\n");
   const byLine = new Map<number, Hit>();
 
@@ -82,9 +186,26 @@ export function scanText(text: string, file = ""): Hit[] {
     });
   });
 
-  PROMISE_SETTIMEOUT_RE.lastIndex = 0;
-  for (const m of stripped.matchAll(PROMISE_SETTIMEOUT_RE)) {
-    const lineNum = stripped.slice(0, m.index).split("\n").length;
+  PROMISE_EXEC_START_RE.lastIndex = 0;
+  for (const m of stripped.matchAll(PROMISE_EXEC_START_RE)) {
+    const startIdx = m.index;
+    const afterArrow = startIdx + m[0].length;
+    let isSleep = false;
+    if (stripped[afterArrow] === "{") {
+      const closeIdx = findMatchingBrace(stripped, afterArrow);
+      if (closeIdx !== -1) {
+        const body = stripped.slice(afterArrow + 1, closeIdx);
+        // A bare sleep calls setTimeout inside the Promise executor without a
+        // real signal/deadline cancellation path (clearTimeout).
+        if (/\bsetTimeout\s*\(/.test(body) && !/\bclearTimeout\b/.test(body)) {
+          isSleep = true;
+        }
+      }
+    } else if (/^setTimeout\s*\(/.test(stripped.slice(afterArrow))) {
+      isSleep = true;
+    }
+    if (!isSleep) continue;
+    const lineNum = stripped.slice(0, startIdx).split("\n").length;
     if (!byLine.has(lineNum)) {
       byLine.set(lineNum, {
         file,
@@ -101,29 +222,23 @@ export function scanText(text: string, file = ""): Hit[] {
 const walk = (dir: string): string[] => {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (SKIP.test(p)) continue;
-    if (e.isDirectory()) out.push(...walk(p));
-    else if (TEST_EXT.test(e.name)) out.push(p);
+    if (e.isDirectory()) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      out.push(...walk(join(dir, e.name)));
+    } else if (TEST_EXT.test(e.name)) {
+      out.push(join(dir, e.name));
+    }
   }
   return out;
 };
 
-/** Every bare wait in the tree. */
+/** Every bare wait in the tree (including root-level test files). */
 export function scan(baseDir: string): Hit[] {
   const hits: Hit[] = [];
-  for (const dir of ["apps", "packages", "scripts", "tests"]) {
-    let files: string[];
-    try {
-      files = walk(join(baseDir, dir));
-    } catch {
-      continue; // a checkout without that folder
-    }
-    for (const file of files) {
-      const rel = relative(baseDir, file);
-      if (!isTest(rel) || rel === SELF_TEST) continue;
-      hits.push(...scanText(readFileSync(file, "utf8"), rel));
-    }
+  for (const file of walk(baseDir)) {
+    const rel = relative(baseDir, file);
+    if (!isTest(rel)) continue;
+    hits.push(...scanText(readFileSync(file, "utf8"), rel));
   }
   return hits;
 }
