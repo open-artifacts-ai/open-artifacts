@@ -33,6 +33,7 @@ import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
 import { DesignLayers } from "./DesignLayers";
+import { DesignPageDialog } from "./DesignPageDialog";
 import {
   type Artboard,
   type ArtboardRect,
@@ -776,6 +777,33 @@ export function DesignCanvas({
               <span className="truncate">{name}</span>
             </Button>
           ))}
+          {editable && (
+            <>
+              <DesignPageDialog
+                disabled={saving || pages.length >= 12}
+                save={async (name) => {
+                  const next = { id: crypto.randomUUID(), name, boards: [] };
+                  if (!(await saveLayout([...pages, next]))) return false;
+                  setCamera(undefined);
+                  onSelect({ page: next.id });
+                  return true;
+                }}
+              />
+              {page && (
+                <DesignPageDialog
+                  name={page.name}
+                  disabled={saving}
+                  save={async (name) =>
+                    saveLayout(
+                      pages.map((entry) =>
+                        entry.id === page.id ? { ...entry, name } : entry,
+                      ),
+                    )
+                  }
+                />
+              )}
+            </>
+          )}
         </nav>
         <DesignCanvasToolbar
           artboards={artboards}

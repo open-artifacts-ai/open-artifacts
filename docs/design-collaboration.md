@@ -2,6 +2,8 @@
 
 Choose **New Design** in the Library. The Welcome and Review boards start with one shared button component and one spacing token. Open **Properties** to edit a board title, an individual button label, the shared button corner radius, the spacing token, or the shared mark.
 
+Use **Add page** beside the page tabs to organize a Design into separate pages. **Rename page** changes the current page name. Enter confirms the name. A failed save keeps the dialog and name available for retry. New pages start empty and can receive Desktop or Mobile Artboards.
+
 Save properties together as one version. A field conflict shows the current value and keeps your draft. **Use current version as base** renews the draft's preconditions. Saving again applies the draft to that base. **Undo** in the open Properties panel reverses your saved change if its fields still match the saved revisions. Changes to other fields survive the undo.
 
 Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.

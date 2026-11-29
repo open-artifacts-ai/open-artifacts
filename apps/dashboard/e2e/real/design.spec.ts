@@ -2962,3 +2962,80 @@ test("duplicating a container preserves descendants and appearance after reopeni
     await client.close();
   }
 });
+
+test("authors add and rename pages while recovering a failed save at phone width", async ({
+  page,
+  member: _member,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Design", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Page organization");
+  await page
+    .getByRole("button", { name: "Create Design", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
+  const id = new URL(page.url()).pathname.split("/")[2];
+  await page.getByRole("button", { name: "Close panel", exact: true }).click();
+  const navigation = page.getByRole("navigation", { name: "Design pages" });
+  await navigation
+    .getByRole("button", { name: "Add page", exact: true })
+    .click();
+  const add = page.getByRole("dialog", { name: "Add page", exact: true });
+  await add.getByLabel("Page name", { exact: true }).fill("Service details");
+  await page.route(`**${designPath(id)}`, async (route) => {
+    if (route.request().method() === "POST") {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: '{"error":"Temporary failure"}',
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await add.getByLabel("Page name", { exact: true }).press("Enter");
+  await expect(add.getByRole("alert")).toBeVisible();
+  await expect(add.getByLabel("Page name", { exact: true })).toHaveValue(
+    "Service details",
+  );
+  await page.unroute(`**${designPath(id)}`);
+  await add.getByLabel("Page name", { exact: true }).press("Enter");
+  await expect(add).toBeHidden();
+  await expect(
+    navigation.getByRole("button", { name: "Service details", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await navigation
+    .getByRole("button", { name: "Rename page", exact: true })
+    .click();
+  const rename = page.getByRole("dialog", { name: "Rename page", exact: true });
+  await rename.getByLabel("Page name", { exact: true }).fill("服務詳情");
+  await rename.getByLabel("Page name", { exact: true }).press("Enter");
+  await expect(rename).toBeHidden();
+  await page.getByRole("button", { name: "Add Artboard", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Mobile Artboard", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Mobile Artboard 1", exact: true }),
+  ).toBeVisible();
+  await navigation
+    .getByRole("button", { name: "Add page", exact: true })
+    .click();
+  await add.getByLabel("Page name", { exact: true }).fill("Overview");
+  await add.getByLabel("Page name", { exact: true }).press("Enter");
+  await expect(add).toBeHidden();
+  await expect(
+    page.getByRole("region", { name: "Mobile Artboard 1", exact: true }),
+  ).toHaveCount(0);
+  await page.reload();
+  await navigation
+    .getByRole("button", { name: "服務詳情", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Mobile Artboard 1", exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+});
