@@ -13,6 +13,7 @@ import { BAR } from "./ui";
 
 const LABEL: Record<Format, string> = {
   html: "HTML",
+  slides: "Slides",
   markdown: "Markdown",
   code: "Code",
   pdf: "PDF",
@@ -99,7 +100,7 @@ export function Filters(p: FilterProps) {
     p.agent && !p.agents.includes(p.agent) ? [...p.agents, p.agent] : p.agents;
   return (
     <div className={BAR}>
-      {/* Six formats don't fit a phone as toggles: a select there, like Agent. */}
+      {/* Format toggles don't fit a phone as toggles: a select there, like Agent. */}
       <Choice
         label="Format"
         options={FORMATS}

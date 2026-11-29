@@ -1,0 +1,91 @@
+/** The open-slide 2.6 toolbar export already owns its step and page semantics.
+ * Translate the shell's small command set into those existing player actions.
+ */
+export function installSlideFrame(nonce: string, signal?: AbortSignal) {
+  let stage: HTMLElement | null = null;
+  let pages: HTMLElement[] = [];
+  let observer: MutationObserver | undefined;
+  let last = "";
+
+  const report = (force = false) => {
+    const index = pages.findIndex((page) => !page.hidden);
+    if (index < 0 || pages.filter((page) => !page.hidden).length !== 1) return;
+    const steps = Array.from(pages[index].querySelectorAll("[data-osd-step]"));
+    const step = steps.filter(
+      (el) => el.getAttribute("data-osd-step") === "revealed",
+    ).length;
+    const state = { index, count: pages.length, step, steps: steps.length };
+    const key = JSON.stringify(state);
+    if (!force && key === last) return;
+    last = key;
+    window.parent.postMessage(
+      { oa: 1, type: "slides.state", protocol: 1, nonce, ...state },
+      "*",
+    );
+  };
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== window.parent) return;
+    const m = event.data;
+    if (
+      m?.oa !== 1 ||
+      m.protocol !== 1 ||
+      m.nonce !== nonce ||
+      Object.keys(m).length !== 4
+    )
+      return;
+    if (m.type === "slides.state") {
+      if (!stage) {
+        const candidate = document.querySelector<HTMLElement>(
+          "#os-frame.os-frame[data-osd-canvas]",
+        );
+        if (!candidate || !document.querySelector("#os-cur")) return;
+        const found = Array.from(
+          candidate.querySelectorAll<HTMLElement>(":scope > .os-page"),
+        );
+        if (
+          !found.length ||
+          found.length > 250 ||
+          found.some((page, index) => page.dataset.idx !== String(index))
+        )
+          return;
+        stage = candidate;
+        pages = found;
+        const style = document.createElement("style");
+        style.media = "(prefers-reduced-motion: reduce)";
+        style.textContent =
+          "#os-frame, #os-frame *, #os-frame *::before, #os-frame *::after { transition: none !important; animation: none !important; }";
+        document.head.append(style);
+        signal?.addEventListener("abort", () => style.remove(), { once: true });
+        observer = new MutationObserver(() => report());
+        observer.observe(stage, {
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["hidden", "data-osd-step"],
+        });
+      }
+      report(true);
+      return;
+    }
+    if (!stage || (m.type !== "slides.next" && m.type !== "slides.previous"))
+      return;
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: m.type === "slides.next" ? "ArrowRight" : "ArrowLeft",
+        cancelable: true,
+      }),
+    );
+    // Send one reply even if a command arrived at the deck boundary.
+    report(true);
+  };
+
+  window.addEventListener("message", onMessage);
+  signal?.addEventListener(
+    "abort",
+    () => {
+      window.removeEventListener("message", onMessage);
+      observer?.disconnect();
+    },
+    { once: true },
+  );
+}

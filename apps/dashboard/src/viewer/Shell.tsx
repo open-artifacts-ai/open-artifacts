@@ -85,7 +85,9 @@ import { OlderBanner } from "./OlderBanner";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
+import { SlidesControls } from "./SlidesControls";
 import { SlowNotice } from "./SlowNotice";
+import type { SlideCommand, SlideState } from "./slides";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
@@ -298,6 +300,19 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
+  const vformat = versionInfo?.format;
+  const fmt =
+    vformat ??
+    (version === artifact.currentVersion ? artifact.format : undefined);
+  const slides = fmt === "slides";
+  const [readingSlides, setReadingSlides] = useState(false);
+  const [slideReport, setSlideReport] = useState<{
+    frame: HTMLIFrameElement;
+    state: SlideState;
+  }>();
+  const sendSlideCommand = useCallback((command: SlideCommand) => {
+    bridge.current?.slide(command);
+  }, []);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -313,6 +328,7 @@ function Viewer({
     artifact,
     version,
     pinned: explicitVersion,
+    notesOnly: slides,
     authed,
     readOnly,
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
@@ -389,7 +405,6 @@ function Viewer({
     wasShown.current = listShown;
   }, [listShown, dropDraft]);
   // Latest values for the effect: the parent's key remounts this on id/version change.
-  const vformat = versionInfo?.format;
   const formatRef = useRef(vformat);
   formatRef.current = vformat;
   const latest = useRef({ artifact, viewer, theme });
@@ -474,6 +489,7 @@ function Viewer({
   // Never white (#693): the frame stays hidden over the theme background until
   // its artifact has loaded (or said hello); a reload hides the new frame again.
   const [paintedKey, setPaintedKey] = useState(-1);
+  const [loadedKey, setLoadedKey] = useState(-1);
   const painted = paintedKey === frame.key;
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
@@ -556,6 +572,7 @@ function Viewer({
     // runs just before the bridge reports the same load): nothing to flag.
     if (reloading.current) return;
     renavigated.current = true;
+    setSlideReport(undefined);
     // The viewer followed a link inside the artifact.
     touch();
     // No bridge, so no hello: the slow notice would be wrong.
@@ -597,6 +614,7 @@ function Viewer({
         setRenav(live);
         return;
       }
+      setLoadedKey(frameKey);
       contentLoaded();
       cbs.current.onReady?.();
       reloading.current = false;
@@ -759,6 +777,7 @@ function Viewer({
       onNavigate: onArtifactNavigate,
       onOpen: onArtifactOpen,
       onInteracted: touch,
+      onSlideState: (state) => setSlideReport({ frame: el, state }),
     });
     bridge.current = b;
     return () => {
@@ -876,10 +895,7 @@ function Viewer({
       }}
     />
   );
-  const fmt =
-    vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
-  const textFormat = fmt !== "pdf" && fmt !== "image";
+  const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
   const listButton = commentsOn
     ? surface === "column"
       ? {
@@ -1131,6 +1147,7 @@ function Viewer({
                 ref={setEl}
                 className="oa-vframe"
                 data-painted={painted ? "" : undefined}
+                hidden={slides && readingSlides}
                 onLoad={onFrameLoad}
                 title={artifact.title}
                 sandbox={SANDBOX}
@@ -1145,6 +1162,23 @@ function Viewer({
                 setSize={setAskSlotSize}
                 enabled={authed}
               />
+              {slides && !gone && (
+                <SlidesControls
+                  key={`slides-${frame.key}`}
+                  id={artifact.id}
+                  version={version}
+                  loaded={loadedKey === frame.key && !renav}
+                  state={
+                    !renav && slideReport?.frame === el
+                      ? slideReport?.state
+                      : undefined
+                  }
+                  reading={readingSlides}
+                  setReading={setReadingSlides}
+                  send={sendSlideCommand}
+                  onInteract={touch}
+                />
+              )}
             </div>
           )}
           {((commentsOn && surface === "column" && columnShown && !panelOpen) ||

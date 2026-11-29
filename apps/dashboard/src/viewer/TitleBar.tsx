@@ -548,7 +548,10 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && <FormatIcon format={iconFormat} />}
+        {iconFormat && (
+          <FormatIcon format={iconFormat} decorative={iconFormat === "slides"} />
+        )}
+        {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
         {titleInDoc ? (
           // #2756: the doc shows (and edits) its title in the page; the bar
           // keeps the h1 for screen readers and the page's name.

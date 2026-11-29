@@ -47,6 +47,7 @@ import {
 } from "./anonId";
 import { frameLoad, loadArtifactFrame } from "./frame";
 import { clampRetryHint } from "./liveEvents";
+import { parseSlideState, type SlideCommand, type SlideState } from "./slides";
 
 /** #2632: what the shell knows of a member, for their Welcome's greeting. */
 export type WelcomeGreet = { firstName: string | null; org: string };
@@ -101,6 +102,7 @@ export interface BridgeOptions {
   onOpen?: (url: string) => void;
   /** The viewer first touched the artifact since this load (runtime `interacted`). */
   onInteracted?: () => void;
+  onSlideState?: (state: SlideState) => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -592,9 +594,21 @@ export function createBridge(opts: BridgeOptions) {
     }
   };
 
+  const format = () =>
+    opts.formatOf?.() ??
+    (opts.version === artifact.currentVersion ? artifact.format : undefined);
+  const isSlides = () => format() === "slides";
+
   const handle = (e: MessageEvent) => {
     if (disposed) return;
     if (e.source !== iframe.contentWindow || e.origin !== "null") return;
+    if (isSlides() && opts.onSlideState) {
+      const state = parseSlideState(e.data, current.nonce);
+      if (state) {
+        opts.onSlideState(state);
+        return;
+      }
+    }
     const m = parseArtifactMessage(e.data);
     if (!m || m.nonce !== current.nonce) return;
     switch (m.type) {
@@ -619,14 +633,7 @@ export function createBridge(opts: BridgeOptions) {
         void handleCall(m);
         break;
       case "pdf.text":
-        if (
-          (opts.formatOf?.() ??
-            (opts.version === artifact.currentVersion
-              ? artifact.format
-              : undefined)) === "pdf" &&
-          m.version === opts.version
-        )
-          onPdfText(m.text);
+        if (format() === "pdf" && m.version === opts.version) onPdfText(m.text);
         break;
       case "thumb.ready": {
         if (!thumbPending) break;
@@ -655,13 +662,13 @@ export function createBridge(opts: BridgeOptions) {
         opts.onEngaged?.(m.engaged);
         break;
       case "comment.select":
-        opts.onCommentSelect?.(m.anchor);
+        if (!isSlides()) opts.onCommentSelect?.(m.anchor);
         break;
       case "comment.positions":
-        opts.onCommentPositions?.(m.positions, m.ghost);
+        if (!isSlides()) opts.onCommentPositions?.(m.positions, m.ghost);
         break;
       case "comment.open":
-        opts.onCommentOpen?.(m.id);
+        if (!isSlides()) opts.onCommentOpen?.(m.id);
         break;
       case "ask.slots":
         // #2426 B: only from a frame that said it knows slots (an older one has none to report).
@@ -713,6 +720,13 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    slide(command: SlideCommand) {
+      if (disposed || !isSlides()) return;
+      iframe.contentWindow?.postMessage(
+        { oa: 1, type: `slides.${command}`, protocol: 1, nonce: current.nonce },
+        "*",
+      );
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;
@@ -732,7 +746,7 @@ export function createBridge(opts: BridgeOptions) {
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
-      reply({ oa: 1, type: "comments.mode", mode });
+      reply({ oa: 1, type: "comments.mode", mode: isSlides() ? "off" : mode });
     },
     setComments(
       threads: Extract<ShellToArtifact, { type: "comments.set" }>["threads"],
@@ -748,6 +762,7 @@ export function createBridge(opts: BridgeOptions) {
       /** The quote being written about, kept highlighted (#1834). */
       draft?: Extract<ShellToArtifact, { type: "comments.set" }>["draft"],
     ) {
+      if (isSlides()) return;
       reply({
         oa: 1,
         type: "comments.set",
@@ -797,7 +812,7 @@ export function createBridge(opts: BridgeOptions) {
         reply({ oa: 1, type: "ask.slotSize", key, h });
     },
     focusComment(threadId: string) {
-      reply({ oa: 1, type: "comments.focus", id: threadId });
+      if (!isSlides()) reply({ oa: 1, type: "comments.focus", id: threadId });
     },
     /** After a live swap: scroll to the previous version's position. */
     scrollTo(pos: ScrollPos) {

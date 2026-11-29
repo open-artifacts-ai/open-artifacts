@@ -1546,7 +1546,66 @@ describe("the frame can't change the bridge's artifact", () => {
         "setComments",
         "setCommentsMode",
         "setTheme",
+        "slide",
       ].sort(),
     );
   });
+});
+
+it("accepts bounded slide reports only from the active sandboxed load", () => {
+  const onSlideState = vi.fn();
+  const onCommentPositions = vi.fn();
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    version: 1,
+    formatOf: () => "slides",
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onCommentPositions,
+  });
+  live.push(bridge);
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  };
+  send(state, { source: window });
+  send(state, { origin: "https://content.test" });
+  send({ ...state, nonce: "stale" }, { raw: true });
+  send({ ...state, protocol: 2 });
+  send({ ...state, index: 4 });
+  send({ ...state, step: 1 });
+  send({ ...state, href: "https://example.test" });
+  expect(onSlideState).not.toHaveBeenCalled();
+  send(state);
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  });
+  bridge.slide("next");
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+  send({ oa: 1, type: "comment.positions", positions: [] });
+  expect(onCommentPositions).not.toHaveBeenCalled();
+  bridge.setCommentsMode("select");
+  expect(post).toHaveBeenLastCalledWith(
+    { oa: 1, type: "comments.mode", mode: "off" },
+    "*",
+  );
+  bridge.dispose();
+  send(state);
+  expect(onSlideState).toHaveBeenCalledTimes(1);
 });

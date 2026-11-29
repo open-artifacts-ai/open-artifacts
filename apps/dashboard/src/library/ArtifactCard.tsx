@@ -22,7 +22,12 @@ function Meta({ artifact: a, meId, showSpace }: CardProps) {
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
-      <FormatIcon format={a.format} size={14} />
+      <FormatIcon
+        format={a.format}
+        size={14}
+        decorative={a.format === "slides"}
+      />
+      {a.format === "slides" && <span>Slides</span>}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />

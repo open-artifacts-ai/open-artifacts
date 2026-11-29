@@ -73,7 +73,8 @@ export function ArtifactRow({
   return (
     <article className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}>
       <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
-        <FormatIcon format={a.format} />
+        <FormatIcon format={a.format} decorative={a.format === "slides"} />
+        {a.format === "slides" && <span>Slides</span>}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
             <AppLink
