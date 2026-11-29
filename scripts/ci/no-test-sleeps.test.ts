@@ -782,6 +782,35 @@ describe("no-test-sleeps", () => {
       scanText(unrelatedBoxMethodWithFinallyClear).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const postAwaitBoxResolve = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(scanText(postAwaitBoxResolve).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
+    const postAwaitFinallyResolve = [
+      "const d = Promise.withResolvers<void>();",
+      "const id = setTimeout(() => d.resolve(), 10);",
+      "try {",
+      "  await d.promise;",
+      "} finally {",
+      "  clearTimeout(id);",
+      "  d.resolve();",
+      "}",
+    ].join("\n");
+    expect(scanText(postAwaitFinallyResolve).map((h) => h.why)).toEqual([
+      "Promise.withResolvers timer",
+    ]);
+
     const boxResolveEventAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<void>();",
       'const box = { resolve, label: () => "ok" };',

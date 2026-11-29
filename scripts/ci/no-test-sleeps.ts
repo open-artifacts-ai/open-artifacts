@@ -1561,6 +1561,7 @@ function isInvocableUse(
   timerCall: ts.CallExpression,
   seen = new Set<string>(),
   propKey?: string,
+  awaitCutoff?: number,
 ): boolean {
   let cur = node;
   while (
@@ -1594,7 +1595,7 @@ function isInvocableUse(
   if (propKey !== undefined) {
     if (ts.isPropertyAccessExpression(p) && p.expression === cur) {
       if (p.name.text !== propKey) return false;
-      return isInvocableUse(p, scope, timerCall, seen, undefined);
+      return isInvocableUse(p, scope, timerCall, seen, undefined, awaitCutoff);
     }
     if (ts.isElementAccessExpression(p) && p.expression === cur) {
       const arg = unwrapExpr(p.argumentExpression);
@@ -1604,7 +1605,7 @@ function isInvocableUse(
       ) {
         return false;
       }
-      return isInvocableUse(p, scope, timerCall, seen, undefined);
+      return isInvocableUse(p, scope, timerCall, seen, undefined, awaitCutoff);
     }
   }
   if (
@@ -1622,6 +1623,7 @@ function isInvocableUse(
       timerCall,
       seen,
       propKey === undefined ? p.name.text : undefined,
+      awaitCutoff,
     );
   }
   if (ts.isPropertyAssignment(p) && p.initializer === cur && p.parent) {
@@ -1632,18 +1634,32 @@ function isInvocableUse(
         ts.isNumericLiteral(p.name))
         ? p.name.text
         : undefined;
-    return isInvocableUse(p.parent, scope, timerCall, seen, key);
+    return isInvocableUse(p.parent, scope, timerCall, seen, key, awaitCutoff);
   }
   if (ts.isSpreadAssignment(p) && p.parent) {
-    return isInvocableUse(p.parent, scope, timerCall, seen, propKey);
+    return isInvocableUse(
+      p.parent,
+      scope,
+      timerCall,
+      seen,
+      propKey,
+      awaitCutoff,
+    );
   }
   if (ts.isArrayLiteralExpression(p)) {
     const idx = p.elements.indexOf(cur as ts.Expression);
     const key = propKey === undefined && idx >= 0 ? String(idx) : undefined;
-    return isInvocableUse(p, scope, timerCall, seen, key);
+    return isInvocableUse(p, scope, timerCall, seen, key, awaitCutoff);
   }
   if (ts.isSpreadElement(p) && p.parent) {
-    return isInvocableUse(p.parent, scope, timerCall, seen, undefined);
+    return isInvocableUse(
+      p.parent,
+      scope,
+      timerCall,
+      seen,
+      undefined,
+      awaitCutoff,
+    );
   }
   if (ts.isVariableDeclaration(p) && p.initializer === cur) {
     const checkBindingRefs = (
@@ -1656,11 +1672,13 @@ function isInvocableUse(
       let invoked = false;
       visit(scope, (ref) => {
         if (invoked || ref === timerCall) return false;
+        if (awaitCutoff !== undefined && ref.getStart() >= awaitCutoff)
+          return false;
         if (
           ts.isIdentifier(ref) &&
           ref !== binding &&
           resolveBinding(ref) === binding &&
-          isInvocableUse(ref, scope, timerCall, seen, nextKey)
+          isInvocableUse(ref, scope, timerCall, seen, nextKey, awaitCutoff)
         ) {
           invoked = true;
           return false;
@@ -1688,13 +1706,79 @@ function isInvocableUse(
   return false;
 }
 
-/** True if `scope` reaches an invocable `resolve`/`reject` use from a path outside `timerCall` (ignoring read-only assertions and local helpers only referenced by `timerCall`). */
+/** Finds the end position of the earliest `await` of this deferred's promise directly in `scope`. */
+function firstPromiseAwaitEnd(
+  scope: ts.Node,
+  promiseBindings: Set<ts.Node>,
+  deferred: Set<ts.Node>,
+): number | undefined {
+  const promises = new Set<ts.Node>(promiseBindings);
+  const isDeferredPromiseAccess = (node: ts.Node): boolean => {
+    const u = ts.isExpression(node) ? unwrapExpr(node) : node;
+    return (
+      ((ts.isPropertyAccessExpression(u) && u.name.text === "promise") ||
+        (ts.isElementAccessExpression(u) &&
+          ts.isStringLiteral(u.argumentExpression) &&
+          u.argumentExpression.text === "promise")) &&
+      ts.isIdentifier(u.expression) &&
+      deferred.has(resolveBinding(u.expression) as ts.Node)
+    );
+  };
+  visit(scope, (n) => {
+    if (n !== scope && isFunctionLike(n)) return false;
+    if (
+      ts.isVariableDeclaration(n) &&
+      n.initializer &&
+      ts.isIdentifier(n.name)
+    ) {
+      const init = unwrapExpr(n.initializer);
+      if (
+        isDeferredPromiseAccess(init) ||
+        (ts.isIdentifier(init) && promises.has(resolveBinding(init) as ts.Node))
+      ) {
+        promises.add(n.name);
+      }
+    }
+    return undefined;
+  });
+
+  let minEnd: number | undefined;
+  visit(scope, (n) => {
+    if (n !== scope && isFunctionLike(n)) return false;
+    if (ts.isAwaitExpression(n)) {
+      let matches = false;
+      visit(n.expression, (sub) => {
+        if (matches) return false;
+        if (isDeferredPromiseAccess(sub)) {
+          matches = true;
+          return false;
+        }
+        if (ts.isIdentifier(sub)) {
+          const b = resolveBinding(sub);
+          if (b && promises.has(b)) {
+            matches = true;
+            return false;
+          }
+        }
+        return undefined;
+      });
+      if (matches && (minEnd === undefined || n.end < minEnd)) {
+        minEnd = n.end;
+      }
+    }
+    return undefined;
+  });
+  return minEnd;
+}
+
+/** True if `scope` reaches an invocable `resolve`/`reject` use before `awaitCutoff` from a path outside `timerCall`. */
 function hasNonTimerSettle(
   scope: ts.Node,
   timerCall: ts.CallExpression,
   skipNodes: Set<ts.Node>,
   settle: Set<ts.Node>,
   deferred: Set<ts.Node>,
+  awaitCutoff?: number,
 ): boolean {
   const locals = localFunctions(scope);
   const localNodes = new Set<ts.Node>(locals.values());
@@ -1715,12 +1799,14 @@ function hasNonTimerSettle(
 
   while (queue.length > 0 && !hit) {
     const rootNode = queue.shift() as ts.Node;
+    const cutoff = rootNode === scope ? awaitCutoff : undefined;
     visit(rootNode, (n) => {
       if (hit || n === timerCall || skipNodes.has(n)) return false;
+      if (cutoff !== undefined && n.getStart() >= cutoff) return false;
       if (n !== rootNode && localNodes.has(n)) return false;
       if (
         isDeferredSettleAccess(n, deferred) &&
-        isInvocableUse(n, scope, timerCall)
+        isInvocableUse(n, scope, timerCall, new Set(), undefined, cutoff)
       ) {
         hit = true;
         return false;
@@ -1731,13 +1817,17 @@ function hasNonTimerSettle(
           b &&
           settle.has(b) &&
           n !== b &&
-          isInvocableUse(n, scope, timerCall)
+          isInvocableUse(n, scope, timerCall, new Set(), undefined, cutoff)
         ) {
           hit = true;
           return false;
         }
         const fn = b ? locals.get(b) : undefined;
-        if (fn && !visited.has(fn) && isInvocableUse(n, scope, timerCall)) {
+        if (
+          fn &&
+          !visited.has(fn) &&
+          isInvocableUse(n, scope, timerCall, new Set(), undefined, cutoff)
+        ) {
           visited.add(fn);
           queue.push(fn);
         }
@@ -1755,6 +1845,7 @@ function isBareWithResolversPromise(
 ): boolean {
   const initialSettle = new Set<ts.Node>();
   const initialDeferred = new Set<ts.Node>();
+  const initialPromises = new Set<ts.Node>();
   const skipNodes = new Set<ts.Node>([call]);
 
   let cur: ts.Node = call;
@@ -1783,6 +1874,7 @@ function isBareWithResolversPromise(
             : undefined
           : el.name.text;
         if (prop === "resolve" || prop === "reject") initialSettle.add(el.name);
+        else if (prop === "promise") initialPromises.add(el.name);
       }
     }
   } else if (
@@ -1797,20 +1889,26 @@ function isBareWithResolversPromise(
       if (b) initialDeferred.add(b);
     } else if (ts.isObjectLiteralExpression(p.left)) {
       for (const prop of p.left.properties) {
-        if (
-          ts.isShorthandPropertyAssignment(prop) &&
-          (prop.name.text === "resolve" || prop.name.text === "reject")
-        ) {
+        if (ts.isShorthandPropertyAssignment(prop)) {
           const b = resolveBinding(prop.name);
-          if (b) initialSettle.add(b);
+          if (
+            b &&
+            (prop.name.text === "resolve" || prop.name.text === "reject")
+          )
+            initialSettle.add(b);
+          else if (b && prop.name.text === "promise") initialPromises.add(b);
         } else if (
           ts.isPropertyAssignment(prop) &&
           (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-          (prop.name.text === "resolve" || prop.name.text === "reject") &&
           ts.isIdentifier(prop.initializer)
         ) {
           const b = resolveBinding(prop.initializer);
-          if (b) initialSettle.add(b);
+          if (
+            b &&
+            (prop.name.text === "resolve" || prop.name.text === "reject")
+          )
+            initialSettle.add(b);
+          else if (b && prop.name.text === "promise") initialPromises.add(b);
         }
       }
     }
@@ -1889,6 +1987,9 @@ function isBareWithResolversPromise(
       item;
     const aliasDecls = collectDeferredAliases(body, settle, deferred);
     const localSkips = new Set<ts.Node>([...skipNodes, ...aliasDecls]);
+    const awaitCutoff = isRootScope
+      ? firstPromiseAwaitEnd(body, initialPromises, deferred)
+      : undefined;
 
     visit(body, (n) => {
       if (bad) return false;
@@ -1914,7 +2015,14 @@ function isBareWithResolversPromise(
             hasIndependentClear(body, n, timerBinding, bindings);
           const nonTimerSettle =
             !isRootScope ||
-            hasNonTimerSettle(body, n, localSkips, settle, deferred);
+            hasNonTimerSettle(
+              body,
+              n,
+              localSkips,
+              settle,
+              deferred,
+              awaitCutoff,
+            );
           if (!independentClear || !nonTimerSettle) {
             bad = true;
             return false;
