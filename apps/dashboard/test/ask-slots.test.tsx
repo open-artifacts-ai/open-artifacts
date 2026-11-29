@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { events, installHarness, mount, server } from "./harness";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Opts = {
@@ -291,8 +291,8 @@ describe("ask cards in page slots (#2426 B)", () => {
     expect(card("done")?.textContent).toContain("✓ Decided: Yes, Friday");
   });
 
-  it("bypasses browser HTTP cache (cache: no-store) and immediately refreshes the slot on answer and resolve (#3504)", async () => {
-    const caches: (RequestCache | undefined)[] = [];
+  it("bypasses browser HTTP cache on reads and sends Cache-Control: no-cache only on post-mutation refreshes (#3504)", async () => {
+    const seen: { cache: RequestCache | undefined; cc: string | null }[] = [];
     const origFetch = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url =
@@ -302,7 +302,8 @@ describe("ask cards in page slots (#2426 B)", () => {
             ? input.href
             : input.url;
       if (url.includes(`/api/v1/artifacts/${OWNED}/ask-slots`)) {
-        caches.push(init?.cache);
+        const headers = new Headers(init?.headers);
+        seen.push({ cache: init?.cache, cc: headers.get("cache-control") });
       }
       return origFetch(input, init);
     });
@@ -381,7 +382,8 @@ describe("ask cards in page slots (#2426 B)", () => {
         "Open the thread to answer.",
       ),
     );
-    expect(caches).toEqual(["no-store"]);
+    // Initial normal read: uses default fetch caching and omits Cache-Control so 5s caches still hit.
+    expect(seen).toEqual([{ cache: undefined, cc: null }]);
 
     // Click slot card to open the ask thread, answer it, and resolve it.
     await screen.findByRole("button", { name: "Comments, 1 open" });
@@ -396,7 +398,7 @@ describe("ask cards in page slots (#2426 B)", () => {
     fireEvent.click(
       await within(panel).findByRole("button", { name: /Yes, Friday/ }),
     );
-    await waitFor(() => expect(caches.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
     fireEvent.click(within(panel).getByRole("button", { name: /^Resolve/ }));
 
     // Slot card immediately transitions to Decided without waiting 5s.
@@ -405,7 +407,51 @@ describe("ask cards in page slots (#2426 B)", () => {
         "✓ Decided: Yes, Friday",
       ),
     );
-    expect(caches.length).toBeGreaterThanOrEqual(3);
-    expect(caches.every((c) => c === "no-store")).toBe(true);
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(
+      seen.slice(1).every((r) => r.cache === "reload" && r.cc === "no-cache"),
+    ).toBe(true);
+  });
+
+  it("a live comments event sends Cache-Control: no-cache and closes a withdrawn slot immediately (#3504)", async () => {
+    const seen: { cache: RequestCache | undefined; cc: string | null }[] = [];
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes(`/api/v1/artifacts/${OWNED}/ask-slots`)) {
+        const headers = new Headers(init?.headers);
+        seen.push({ cache: init?.cache, cc: headers.get("cache-control") });
+      }
+      return origFetch(input, init);
+    });
+
+    let withdrawn = false;
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json(withdrawn ? [] : [slot("launch-day")], {
+          headers: { "cache-control": "private, max-age=5" },
+        }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await waitFor(() => expect(card("launch-day")).not.toBeNull());
+    await waitFor(() => expect(events.connections(OWNED)).toBeGreaterThan(0));
+    expect(seen[0]).toEqual({ cache: undefined, cc: null });
+
+    withdrawn = true;
+    act(() => {
+      expect(events.emitComments(OWNED, 0)).toBeGreaterThan(0);
+    });
+
+    await waitFor(() => expect(card("launch-day")).toBeNull());
+    await waitFor(() => expect(sizes()).toContainEqual(["launch-day", 0]));
+    expect(seen.at(-1)).toEqual({ cache: "reload", cc: "no-cache" });
   });
 });

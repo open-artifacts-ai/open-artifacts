@@ -2,11 +2,18 @@
 // - OA draws the card over `[data-oa-ask]` (never inside the iframe) with home
 //   page title, "See it in context" link, placer note, and decided state
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { PROTOCOL_VERSION } from "@oa/shared";
+import type { Duplex } from "node:stream";
+import { type CommentThread, PROTOCOL_VERSION, R } from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
@@ -120,73 +127,295 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
     .toBe(0);
 });
 
-// #3504: GET /ask-slots sends `Cache-Control: private, max-age=5` (#2536).
-// When the viewer answers/resolves, edits, or withdraws within 5 seconds, the
-// browser MUST NOT serve the stale cached GET /ask-slots from Chromium's HTTP
-// cache: the [data-oa-ask] slot card must refresh immediately with zero wait.
-test("ask slot refreshes immediately within 5s despite Cache-Control: private, max-age=5 (#3504)", async ({
+// #3504: GET /ask-slots sends `Cache-Control: private, max-age=5` (#2536), and
+// another Worker isolate may hold a separately primed 5 s server cache.
+// Normal reads preserve server caching; answering/resolving, editing, and
+// withdrawing the actual slotted asks must immediately refresh [data-oa-ask]
+// cards within 5 s, bypassing both Chromium's HTTP cache and the primed isolate
+// cache, with zero polling or sleeps.
+test("ask slots refresh immediately within 5s across browser and isolate caches on answer, resolve, edit, and withdraw (#3504)", async ({
   page,
   baseURL,
 }) => {
   const vite = new URL(baseURL ?? "http://localhost:5199");
+  const meAuthor = {
+    kind: "user" as const,
+    id: fixtures.me.user.id,
+    name: fixtures.me.user.name ?? fixtures.me.user.email,
+    me: true,
+  };
+  const agentAuthor = {
+    kind: "agent" as const,
+    name: "OA Platform",
+    me: false,
+  };
 
-  let slotPhase: "open" | "decided" | "edited" | "withdrawn" = "open";
-  let networkHits = 0;
+  // Single source of truth for the page's threads & slotted asks. Every
+  // GET /ask-slots response is derived directly from this state.
+  const threads: CommentThread[] = [
+    {
+      id: "t-launch-day",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-11-29T10:00:00Z",
+      comments: [
+        {
+          id: "c-launch-day",
+          body: "Which layout do we ship?",
+          author: agentAuthor,
+          createdAt: "2026-11-29T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: {
+            question: "Which layout do we ship?",
+            options: [
+              { id: "wide", label: "Wide hero" },
+              { id: "compact", label: "Compact hero" },
+            ],
+            to: [meAuthor],
+            closed: false,
+          },
+        },
+      ],
+    },
+    {
+      id: "t-runbook",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-11-29T10:01:00Z",
+      comments: [
+        {
+          id: "c-runbook",
+          body: "Use the new opening runbook?",
+          author: meAuthor,
+          createdAt: "2026-11-29T10:01:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+          ask: {
+            question: "Use the new opening runbook?",
+            options: [
+              { id: "yes", label: "Yes, switch" },
+              { id: "no", label: "Keep the old one" },
+            ],
+            to: [meAuthor],
+            closed: false,
+          },
+        },
+      ],
+    },
+  ];
+  const slotBindings = [
+    { key: "launch-day", threadId: "t-launch-day", commentId: "c-launch-day" },
+    { key: "runbook", threadId: "t-runbook", commentId: "c-runbook" },
+  ] as const;
 
-  // Serve GET /ask-slots from a real HTTP server (not page.route, which
-  // disables Chromium's HTTP cache and skips caching fulfilled responses) so
-  // Chromium genuinely caches `Cache-Control: private, max-age=5`.
-  const proxy = createServer((req, res) => {
+  const deriveAskSlots = () =>
+    slotBindings.flatMap(({ key, threadId, commentId }) => {
+      const t = threads.find((x) => x.id === threadId);
+      const c = t?.comments.find((x) => x.id === commentId);
+      if (!t || !c?.ask || c.ask.withdrawn || c.ask.replacedBy) return [];
+      return [
+        {
+          key,
+          home: { artifactId: ID, title: "Landing page" },
+          threadId: t.id,
+          commentId: c.id,
+          ask: c.ask,
+          author: c.author,
+        },
+      ];
+    });
+
+  // Simulates a separate Worker B isolate with a 5 s per-viewer cache that
+  // mutations on Worker A never invalidate: only an explicit Cache-Control
+  // bypass recomputes from `threads`.
+  let workerBCache: { body: string; expiresAt: number } | null = null;
+  const askSlotRequests: { bypass: boolean; body: string }[] = [];
+  const waitBypassResolvers: Array<() => void> = [];
+  const nextBypassAskSlots = () =>
+    new Promise<void>((resolve) => {
+      waitBypassResolvers.push(resolve);
+    });
+
+  const wsClients = new Set<Duplex>();
+  let resolveWsConnected!: () => void;
+  const wsConnected = new Promise<void>((resolve) => {
+    resolveWsConnected = resolve;
+  });
+  const sendWs = (sock: Duplex, msg: object) => {
+    const payload = Buffer.from(JSON.stringify(msg), "utf8");
+    const hdr =
+      payload.length < 126
+        ? Buffer.from([0x81, payload.length])
+        : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+    sock.write(Buffer.concat([hdr, payload]));
+  };
+  const broadcastComments = () => {
+    const open = threads.filter((t) => t.status === "open").length;
+    for (const sock of wsClients) {
+      if (!sock.destroyed) sendWs(sock, { type: "comments", open });
+    }
+  };
+
+  const readJson = async (req: IncomingMessage) => {
+    const chunks: Buffer[] = [];
+    for await (const ch of req) chunks.push(Buffer.from(ch));
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<
+      string,
+      unknown
+    >;
+  };
+
+  const landing = fixtures.artifacts.find((a) => a.id === ID);
+  const versions = fixtures.versions[ID] ?? [];
+
+  // Real HTTP server (no MSW, no page.route) so Chromium's real HTTP cache is
+  // active for `Cache-Control: private, max-age=5`.
+  const proxy = createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (
-      req.method === "GET" &&
-      reqUrl.pathname === `/api/v1/artifacts/${ID}/ask-slots`
-    ) {
-      networkHits += 1;
-      const base = {
-        key: "launch-day",
-        home: { artifactId: ID, title: "Landing page" },
-        threadId: "t-hero-1",
-        commentId: "c-hero-1",
-        author: { kind: "agent", name: "OA Platform", me: false },
-      };
-      const body =
-        slotPhase === "withdrawn"
-          ? []
-          : [
-              {
-                ...base,
-                ask: {
-                  question:
-                    slotPhase === "edited"
-                      ? "Which hero layout ships today?"
-                      : "Which layout do we ship?",
-                  options: [
-                    { id: "wide", label: "Wide hero" },
-                    { id: "compact", label: "Compact hero" },
-                  ],
-                  to: [{ kind: "user", id: "me", name: "Me", me: true }],
-                  closed: slotPhase === "decided",
-                  ...(slotPhase === "decided"
-                    ? {
-                        answer: {
-                          by: { kind: "user", id: "me", name: "Me", me: true },
-                          optionId: "compact",
-                          at: "2026-11-29T10:00:00Z",
-                          typed: true,
-                          yes: true,
-                        },
-                      }
-                    : {}),
-                },
-              },
-            ];
+    const path = reqUrl.pathname;
+    const json = (
+      body: unknown,
+      status = 200,
+      extraHeaders: Record<string, string> = {},
+    ) => {
+      res.writeHead(status, {
+        "content-type": "application/json",
+        ...extraHeaders,
+      });
+      res.end(JSON.stringify(body));
+    };
+
+    if (req.method === "GET" && path === R.me) return json(fixtures.me);
+    if (req.method === "GET" && path === R.artifact(ID)) return json(landing);
+    if (req.method === "GET" && path === R.versions(ID)) return json(versions);
+    if (req.method === "GET" && path === R.artifactAgents(ID)) return json([]);
+    if (req.method === "GET" && path === R.contentUrl(ID)) {
+      return json({
+        url: `${vite.origin}/mock-askslots.html?id=${ID}`,
+        version: 1,
+        expiresAt: null,
+      });
+    }
+    if (req.method === "GET" && path === R.comments(ID)) {
+      return json({
+        threads,
+        open: threads.filter((t) => t.status === "open").length,
+        truncated: false,
+      });
+    }
+    if (req.method === "GET" && path === R.askSlots(ID)) {
+      const cc = String(req.headers["cache-control"] ?? "").toLowerCase();
+      const bypass = /\bno-cache\b|\bno-store\b/.test(cc);
+      let body: string;
+      if (!bypass && workerBCache && workerBCache.expiresAt > Date.now()) {
+        body = workerBCache.body;
+      } else {
+        body = JSON.stringify(deriveAskSlots());
+        workerBCache = { body, expiresAt: Date.now() + 5_000 };
+      }
+      askSlotRequests.push({ bypass, body });
+      if (bypass) {
+        while (waitBypassResolvers.length > 0) waitBypassResolvers.shift()?.();
+      }
       res.writeHead(200, {
         "content-type": "application/json",
         "cache-control": "private, max-age=5",
       });
-      res.end(JSON.stringify(body));
+      res.end(body);
       return;
+    }
+
+    // Mutations (Worker A): update `threads` ONLY; do NOT clear `workerBCache`.
+    const answerMatch = path.match(
+      new RegExp(
+        `^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)/answer$`,
+      ),
+    );
+    if (req.method === "POST" && answerMatch) {
+      const [, tid, cid] = answerMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c?.ask)
+        return json({ error: { code: "not_found", message: "no" } }, 404);
+      c.ask = {
+        ...c.ask,
+        answer: {
+          by: meAuthor,
+          optionId: String(body.optionId ?? ""),
+          at: "2026-11-29T10:05:00Z",
+          typed: true,
+          yes: true,
+        },
+      };
+      return json(c);
+    }
+
+    const statusMatch = path.match(
+      new RegExp(`^/api/v1/artifacts/${ID}/comments/([^/]+)$`),
+    );
+    if (req.method === "PATCH" && statusMatch) {
+      const [, tid] = statusMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      if (!t) return json({ error: { code: "not_found", message: "no" } }, 404);
+      const next = body.status === "resolved" ? "resolved" : "open";
+      t.status = next;
+      t.resolvedBy = next === "resolved" ? meAuthor : null;
+      t.resolvedAt = next === "resolved" ? "2026-11-29T10:06:00Z" : null;
+      for (const c of t.comments) {
+        if (c.ask) c.ask = { ...c.ask, closed: next === "resolved" };
+      }
+      return json(t);
+    }
+
+    const editMatch = path.match(
+      new RegExp(`^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)$`),
+    );
+    if (req.method === "PATCH" && editMatch) {
+      const [, tid, cid] = editMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c) return json({ error: { code: "not_found", message: "no" } }, 404);
+      c.body = String(body.body ?? c.body);
+      c.editedAt = "2026-11-29T10:07:00Z";
+      return json(c);
+    }
+
+    const withdrawMatch = path.match(
+      new RegExp(
+        `^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)/withdraw$`,
+      ),
+    );
+    if (req.method === "POST" && withdrawMatch) {
+      const [, tid, cid] = withdrawMatch;
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c?.ask)
+        return json({ error: { code: "not_found", message: "no" } }, 404);
+      if (c.ask.answer || c.ask.closed) {
+        return json(
+          { error: { code: "already_answered", message: "already answered" } },
+          409,
+        );
+      }
+      c.ask = { ...c.ask, withdrawn: { at: "2026-11-29T10:08:00Z" } };
+      broadcastComments();
+      return json(c);
+    }
+
+    if (path.startsWith("/api/")) {
+      return json({ error: { code: "not_found", message: "Not found" } }, 404);
     }
 
     const upstream = httpRequest(
@@ -209,107 +438,108 @@ test("ask slot refreshes immediately within 5s despite Cache-Control: private, m
     req.pipe(upstream);
   });
 
+  proxy.on("upgrade", (req, socket) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname !== R.events(ID)) {
+      socket.destroy();
+      return;
+    }
+    const key = req.headers["sec-websocket-key"];
+    if (typeof key !== "string") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    wsClients.add(socket);
+    socket.on("close", () => wsClients.delete(socket));
+    sendWs(socket, { type: "hello", version: 1 });
+    resolveWsConnected();
+  });
+
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   const { port } = proxy.address() as AddressInfo;
 
   try {
-    // Point only the iframe's /content-url at Vite's cross-origin mock-askslots
-    // page (zero page.route calls, keeping Chromium's HTTP cache enabled).
-    await page.addInitScript(
-      ({ id, frameUrl }) => {
-        const real = window.fetch.bind(window);
-        window.fetch = async (input, init) => {
-          const url =
-            typeof input === "string"
-              ? input
-              : input instanceof URL
-                ? input.href
-                : input.url;
-          if (url.includes(`/api/v1/artifacts/${id}/content-url`)) {
-            return new Response(
-              JSON.stringify({ url: frameUrl, version: 1, expiresAt: null }),
-              { status: 200, headers: { "content-type": "application/json" } },
-            );
-          }
-          return real(input, init);
-        };
-      },
-      {
-        id: ID,
-        frameUrl: `${vite.origin}/mock-askslots.html?id=${ID}`,
-      },
-    );
+    // ?mock=off skips MSW so every API & WebSocket call hits `proxy` natively.
+    await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=off`);
+    await wsConnected;
 
-    // ?mock=asks seeds real comment threads in MSW and leaves GET /ask-slots
-    // unhandled so it flows through Chromium's real HTTP cache to `proxy`.
-    await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=asks`);
+    const launchCard = page.locator('[data-ask-slot="launch-day"]');
+    const runbookCard = page.locator('[data-ask-slot="runbook"]');
+    await expect(launchCard).toBeVisible();
+    await expect(runbookCard).toBeVisible();
+    await expect(launchCard).toContainText("Which layout do we ship?");
+    await expect(launchCard).toContainText("Open the thread to answer.");
+    await expect(runbookCard).toContainText("Use the new opening runbook?");
 
-    const card = page.locator('[data-ask-slot="launch-day"]');
-    await expect(card).toBeVisible();
-    await expect(card).toContainText("Which layout do we ship?");
-    await expect(card).toContainText("Open the thread to answer.");
-    expect(networkHits).toBe(1);
+    // Initial load preserved normal server-cached reads (no Cache-Control bypass).
+    expect(askSlotRequests.length).toBeGreaterThanOrEqual(1);
+    expect(askSlotRequests.every((r) => !r.bypass)).toBe(true);
 
-    // Open the comments panel to answer and resolve within the 5s max-age window.
+    // Open the comments column to interact with the slotted asks within 5 s.
     await page.getByRole("button", { name: /^Comments/ }).click();
     const panel = page.getByRole("complementary", { name: "Comments" });
-    const askThread = panel
-      .locator("[data-thread]")
-      .filter({ hasText: "Which layout do we ship?" });
-    await expect(askThread).toBeVisible();
 
-    // 1. Answer + Resolve -> card must immediately show "✓ Decided: Compact hero".
-    await askThread.getByRole("button", { name: /Compact hero/ }).click();
-    slotPhase = "decided";
-    await askThread.getByRole("button", { name: /^Resolve$/ }).click();
-    await expect(card).toContainText("Decided: Compact hero", {
+    // 1. Answer + Resolve slotted ask "launch-day" -> bypasses Chromium HTTP
+    // cache AND Worker B's separately primed 5 s cache immediately.
+    const launchThread = panel.locator('[data-thread="t-launch-day"]');
+    await expect(launchThread).toBeVisible();
+    await launchThread.getByRole("button", { name: /Compact hero/ }).click();
+    await launchThread.getByRole("button", { name: /^Resolve$/ }).click();
+    await expect(launchCard).toContainText("Decided: Compact hero", {
       timeout: 2500,
     });
-    const hitsAfterResolve = networkHits;
-    expect(hitsAfterResolve).toBeGreaterThan(1);
+    expect(askSlotRequests.some((r) => r.bypass)).toBe(true);
 
-    // 2. Edit a comment -> invalidated refetch must bypass HTTP cache immediately.
-    const editableThreadId = await panel
-      .locator("[data-thread]")
-      .filter({ hasText: "Ship the banner?" })
-      .getAttribute("data-thread");
-    expect(editableThreadId).toBeTruthy();
-    const editableThread = panel.locator(`[data-thread="${editableThreadId}"]`);
-    await expect(editableThread).toBeVisible();
-    slotPhase = "edited";
-    await editableThread
+    // 2. Edit slotted ask "runbook" -> immediately triggers a cache-bypassing
+    // GET /ask-slots refetch after PATCH settles.
+    const runbookThread = panel.locator('[data-thread="t-runbook"]');
+    await expect(runbookThread).toBeVisible();
+    const editRefetch = nextBypassAskSlots();
+    await runbookThread
       .getByRole("button", { name: "Comment actions" })
       .click();
-    await editableThread.getByRole("button", { name: /^Edit$/ }).click();
-    await editableThread.getByRole("textbox").fill("Ship the banner today?");
-    await editableThread.getByRole("button", { name: /^Save$/ }).click();
-    await expect(card).toContainText("Which hero layout ships today?", {
-      timeout: 2500,
-    });
-    expect(networkHits).toBeGreaterThan(hitsAfterResolve);
+    await runbookThread.getByRole("button", { name: /^Edit$/ }).click();
+    await runbookThread
+      .getByRole("textbox")
+      .fill("Use the new opening runbook? (revised)");
+    await runbookThread.getByRole("button", { name: /^Save$/ }).click();
+    await editRefetch;
+    await expect(runbookThread).toContainText(
+      "Use the new opening runbook? (revised)",
+    );
 
-    // 3. Withdraw (delete / withdrawn slot list) -> card vanishes & slot collapses to 0px.
-    const hitsBeforeWithdraw = networkHits;
-    slotPhase = "withdrawn";
-    await editableThread
-      .getByRole("button", { name: "Comment actions" })
-      .click();
-    await editableThread.getByRole("button", { name: /^Delete$/ }).click();
-    const confirm = page.getByRole("alertdialog");
-    if (await confirm.isVisible().catch(() => false)) {
-      await confirm.getByRole("button", { name: /^Delete/ }).click();
-    }
-    await expect(card).toHaveCount(0, { timeout: 2500 });
-    expect(networkHits).toBeGreaterThan(hitsBeforeWithdraw);
+    // 3. Withdraw eligible unanswered slotted ask "runbook" via the real
+    // POST .../withdraw endpoint -> broadcasts WS `comments`, refreshes with
+    // Cache-Control: no-cache across Worker B's primed cache, removes the card,
+    // and collapses [data-oa-ask="runbook"] to 0px (event-driven, no polling).
+    const withdrawRes = await fetch(
+      `http://127.0.0.1:${port}${R.commentWithdraw(ID, "t-runbook", "c-runbook")}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-oa-request": "1" },
+        body: "{}",
+      },
+    );
+    expect(withdrawRes.status).toBe(200);
+    await expect(runbookCard).toHaveCount(0, { timeout: 2500 });
     const frame = page.frameLocator("iframe.oa-vframe");
-    await expect
-      .poll(() =>
-        frame
-          .locator('[data-oa-ask="launch-day"]')
-          .evaluate((el) => el.getBoundingClientRect().height),
-      )
-      .toBe(0);
+    const runbookSlot = frame.locator('[data-oa-ask="runbook"]');
+    await expect(runbookSlot).toHaveAttribute("data-oa-ask-sized", "0", {
+      timeout: 2500,
+    });
+    expect(
+      await runbookSlot.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBe(0);
+    // "launch-day" stays decided in its slot.
+    await expect(launchCard).toContainText("Decided: Compact hero");
   } finally {
+    for (const sock of wsClients) sock.destroy();
     proxy.closeAllConnections();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
   }

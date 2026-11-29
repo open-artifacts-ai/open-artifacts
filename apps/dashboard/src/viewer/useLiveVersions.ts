@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ASK_SLOTS_KEY } from "../api/askSlots";
+import { ASK_SLOTS_KEY, markAskSlotsFresh } from "../api/askSlots";
 import { ApiClientError, api } from "../api/client";
 import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
@@ -364,7 +364,9 @@ export function useLiveVersions(o: {
             commentsKey(id),
             e.type === "hello" ? commentsUnavailable : undefined,
           );
-          // #2426 B: an ask shown in this page's slots may have been decided.
+          // #2426 B / #3504: an ask shown in this page's slots may have been
+          // answered, edited, withdrawn, or resolved on another isolate.
+          if (e.type === "comments") markAskSlotsFresh(qc);
           void refetchNow(qc, ASK_SLOTS_KEY);
         }
         if (e.type === "hello") {

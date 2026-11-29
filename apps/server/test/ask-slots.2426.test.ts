@@ -15,6 +15,7 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { publish, purgeNow } from "../src/services/artifacts.js";
+import { setCachedAskSlots } from "../src/services/ask-slots-cache.js";
 import { addThread } from "../src/services/comments.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
@@ -970,5 +971,87 @@ describe("ask slots: the read route", () => {
     const [hWd, sWd] = await readBoth();
     expect(hWd.find((s) => s.key === "own-del")).toBeUndefined();
     expect(sWd.find((s) => s.key === "board-del")).toBeUndefined();
+  });
+
+  it("preserves normal 5s cached reads while Cache-Control: no-cache bypasses a separately primed isolate cache (#3504)", async () => {
+    const u = await mk("sl-xiso");
+    const home = await page(u, "Isolate Home");
+    const shown = await page(u, "Isolate Board");
+    const a = await ask(u, home);
+    const put = await api(app, R.askSlot(shown, "x1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a.threadId,
+        commentId: a.commentId,
+      },
+    });
+    expect(put.status).toBe(200);
+
+    // 1. Prime isolate cache with the initial open state.
+    const r0 = await slots(shown, u);
+    expect(r0.status).toBe(200);
+    expect(r0.headers.get("cache-control")).toBe("private, max-age=5");
+    const staleSnapshot = (await r0.json()) as AskSlot[];
+    expect(staleSnapshot[0]?.ask.closed).toBe(false);
+
+    // 2. Answer + resolve on "Worker A" (invalidates Worker A's isolate only).
+    const ans = await api(
+      app,
+      R.commentAnswer(home, a.threadId, a.commentId),
+      u.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+    );
+    expect(ans.status).toBe(200);
+    const res = await api(app, R.commentThread(home, a.threadId), u.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(res.status).toBe(200);
+
+    // 3. Re-prime isolate cache with `staleSnapshot` to simulate a separate
+    // Worker B isolate whose 5 s per-viewer cache was NOT invalidated by Worker A.
+    setCachedAskSlots(shown, u.userId, staleSnapshot);
+
+    // Normal read (no Cache-Control request header) still hits the 5 s cache (#2536).
+    const rNormal = await slots(shown, u);
+    expect(rNormal.status).toBe(200);
+    expect(rNormal.headers.get("cache-control")).toBe("private, max-age=5");
+    const normalBody = (await rNormal.json()) as AskSlot[];
+    expect(normalBody[0]?.ask.closed).toBe(false);
+
+    // Explicit post-mutation refresh (`Cache-Control: no-cache`) bypasses Worker B's
+    // separately primed cache, returns current live state, and refreshes that cache.
+    const rFresh = await api(
+      app,
+      R.askSlots(shown),
+      u.cookie,
+      { headers: { "cache-control": "no-cache" } },
+      E,
+    );
+    expect(rFresh.status).toBe(200);
+    expect(rFresh.headers.get("cache-control")).toBe("private, max-age=5");
+    const freshBody = (await rFresh.json()) as AskSlot[];
+    expect(freshBody[0]?.ask.closed).toBe(true);
+    expect(freshBody[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+
+    // Subsequent normal read now serves the refreshed cache entry.
+    const rAfter = await slots(shown, u);
+    expect(rAfter.status).toBe(200);
+    const afterBody = (await rAfter.json()) as AskSlot[];
+    expect(afterBody[0]?.ask.closed).toBe(true);
+
+    // `Cache-Control: no-store` also bypasses a separately primed cache.
+    setCachedAskSlots(shown, u.userId, staleSnapshot);
+    const rNoStore = await api(
+      app,
+      R.askSlots(shown),
+      u.cookie,
+      { headers: { "cache-control": "no-store" } },
+      E,
+    );
+    expect(rNoStore.status).toBe(200);
+    const noStoreBody = (await rNoStore.json()) as AskSlot[];
+    expect(noStoreBody[0]?.ask.closed).toBe(true);
   });
 });
