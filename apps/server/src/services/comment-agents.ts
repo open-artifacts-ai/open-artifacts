@@ -23,7 +23,7 @@ import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
-import { shownName } from "./agent-display.js";
+import { appKindOf, productOf, shownName } from "./agent-display.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
@@ -111,10 +111,17 @@ export const ROSTER_MAX = Math.min(
   LIMITS.maxRosterAgents,
 );
 
-/** What the hub says of one session: its state, when it was last active and where it runs. */
+/** What the hub says of one session: its state, app, folder, start time and where it runs. */
 type Session = Pick<
   ArtifactAgent,
-  "state" | "online" | "lastActiveAt" | "machine"
+  | "state"
+  | "online"
+  | "lastActiveAt"
+  | "machine"
+  | "product"
+  | "appKind"
+  | "folder"
+  | "startedAt"
 >;
 
 /** The hub's agents by address; an open session wins over an away one of the same address. */
@@ -132,24 +139,37 @@ function sessionsOf(agents: readonly BusAgent[]): Map<string, BusAgent> {
 export const shortMachine = (label: string): string | null =>
   label.split(".")[0]?.trim() || null;
 
+/** The short project folder or repo name from a bus namespace (#3143). */
+export const shortFolder = (namespace: string): string | null => {
+  const parts = namespace.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length >= 3) return parts.slice(2).join("/");
+  return parts[parts.length - 1] ?? null;
+};
+
 /**
  * One session as the menu shows it. Online only while the session itself is
  * live (open on a connected machine). An open session on a machine that is
  * not connected, and a closed one the bus still lists, are away.
  *
- * Only the viewer's OWN agents show when they were last active and where they
- * run (the first DNS label of the machine's label, never a tailnet or domain).
- * Another member's agent shows its state alone: a machine label there is a
- * hostname the member never chose (labels are client-supplied and not
- * editable), so none is shown.
+ * Only the viewer's OWN agents show when they were last active, their folder,
+ * start time and where they run (the first DNS label of the machine's label,
+ * never a tailnet or domain). Another member's agent shows its app and state
+ * alone: a machine label or folder there is private to that member.
  */
 function sessionOf(a: BusAgent, own: boolean): Session {
   const online = a.state === "live";
+  const product = a.product ?? productOf(a.kind);
+  const appKind = product ? undefined : appKindOf(a.kind);
   return {
     state: online ? "online" : "away",
     online,
     lastActiveAt: own ? (a.since ?? a.updatedAt) : null,
     machine: own ? shortMachine(a.machineLabel) : null,
+    ...(product ? { product } : {}),
+    ...(appKind ? { appKind } : {}),
+    folder: own ? shortFolder(a.namespace) : null,
+    startedAt: own ? (a.startedAt ?? a.updatedAt) : null,
   };
 }
 
@@ -158,6 +178,8 @@ const UNKNOWN: Session = {
   online: false,
   lastActiveAt: null,
   machine: null,
+  folder: null,
+  startedAt: null,
 };
 
 type OwnAgents = {

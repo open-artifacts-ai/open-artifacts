@@ -3662,6 +3662,10 @@ export async function artifactAgents(
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.product && !masked ? { product: a.product } : {}),
+      ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      folder: masked ? null : (a.folder ?? null),
+      startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });

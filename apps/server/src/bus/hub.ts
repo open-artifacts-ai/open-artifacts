@@ -2301,19 +2301,22 @@ function agentUp(
   // served to it (fetch, flush, ack and the inbox cap take rowid > it).
   if (existing)
     sql.exec(
-      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
       f.namespace,
       name,
       f.kind,
       f.global ? 1 : 0,
       now,
       awayKept ? 1 : 0,
+      now,
+      now,
+      awayKept ? 1 : 0,
       id,
     );
   else
     sql.exec(
-      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_start_rowid)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, (select coalesce(max(rowid), 0) from receipts))`,
+      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, session_start_rowid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
       id,
       OWNER_ORG_ID,
       f.namespace,
@@ -2322,6 +2325,7 @@ function agentUp(
       machineId,
       f.agent_ref,
       f.global ? 1 : 0,
+      now,
       now,
     );
   // #2311: the harness says a user or a peer named this session. Never undone here.
@@ -2809,7 +2813,7 @@ function byNamespaceName(
 
 const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.kind,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
-  a.updated_at as updatedAt, m.label as machineLabel, a.status,
+  a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
   a.status_label as statusLabel, a.status_at as statusAt, a.away_since as awaySince,
   a.waiting_kind as waitingKind, a.waiting_label as waitingLabel, a.waiting_since as waitingSince,
   a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
