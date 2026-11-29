@@ -1,9 +1,13 @@
 import {
+  DESIGN_HYBRID_CSS,
   DESIGN_POSITION_LIMIT,
   DESIGN_SURFACE_CSS,
+  type DesignAppearance,
+  DesignAppearanceSchema,
   type DesignApplySchema,
   type DesignElementKind,
   type DesignLayout,
+  DesignLayoutSchema,
   DesignSnapshotSchema,
   type DesignSource,
   designAppearanceField,
@@ -25,6 +29,7 @@ import {
   Layers,
   MessageSquare,
   MessageSquarePlus,
+  Move,
   MoveDiagonal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -35,6 +40,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -62,6 +68,7 @@ import {
   type Artboard,
   type ArtboardRect,
   type ArtboardSize,
+  applyLayerPlacement,
   artboardRects,
   type Camera,
   type CanvasDrag,
@@ -70,12 +77,25 @@ import {
   dragPoint,
   dragSize,
   fitArtboards,
+  focusLayerRow,
+  isLayerDrag,
+  type LayerGeometry,
+  type LayerPreview,
+  type LayoutBase,
+  layerDelta,
+  layerShell,
+  measureLayer,
   orderLayers,
   type Point,
   startDrag,
 } from "./designGeometry";
 import type { DesignSelection } from "./designSelection";
 import { SANDBOX } from "./frame";
+import {
+  buildPropertyCommand,
+  type DesignEditorState,
+  isPosition,
+} from "./panels/designPropertyDraft";
 import {
   type DesignCommitController,
   type DesignIntent,
@@ -138,11 +158,6 @@ export function useDesignCameras(artifactId: string) {
   return [cameraByPage, setCameraByPage] as const;
 }
 
-type LayoutBase = {
-  version: number;
-  layout: NonNullable<DesignSource["native"]>["layout"];
-};
-
 export function DesignCanvas({
   commit,
   source,
@@ -151,6 +166,7 @@ export function DesignCanvas({
   selection,
   onSelect: changeSelection,
   properties,
+  propertyState,
   comments,
   cameras: [cameraByPage, setCameraByPage],
   shown,
@@ -166,6 +182,7 @@ export function DesignCanvas({
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
   properties?: ReactNode;
+  propertyState?: DesignEditorState;
   cameras: ReturnType<typeof useDesignCameras>;
   shown: boolean;
   compact: boolean;
@@ -177,13 +194,25 @@ export function DesignCanvas({
   const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
     layout: DesignLayout;
+    appearance?: typeof native.appearance;
     until?: number;
   }>();
+  const [layerPreview, setLayerPreview] = useState<LayerPreview>();
+  const [geometryAnnouncement, announceGeometry] = useState("");
+  const [geometryAnchor, setGeometryAnchor] = useState<{
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }>();
   const [error, setError] = useState("");
-  const pages =
-    pending && (pending.until === undefined || pending.until > version)
-      ? pending.layout
-      : native.layout.value;
+  const pendingHead =
+    editable &&
+    pending &&
+    (pending.until === undefined || pending.until > version)
+      ? pending
+      : undefined;
+  const pages = pendingHead?.layout ?? native.layout.value;
   const selectedPage =
     (selection.element || selection.artboard) &&
     pages.find(({ boards }) =>
@@ -264,6 +293,19 @@ export function DesignCanvas({
     size?: ArtboardSize;
   }>();
   const drag = useRef<CanvasDrag>(undefined);
+  const updateClippedSelection = useCallback((id: string | undefined) => {
+    setClippedSelection(id);
+    const host = workspace.current;
+    if (
+      !host ||
+      !id ||
+      isLayerDrag(drag.current) ||
+      document.activeElement?.getAttribute("data-layer-geometry-control") !== id
+    )
+      return;
+    if (!focusLayerRow(host, id))
+      canvas.current?.focus({ preventScroll: true });
+  }, []);
   const moveBase = useRef<LayoutBase>(undefined);
   const suppressClick = useRef(false);
   const artboards = page?.boards ?? [];
@@ -431,6 +473,28 @@ export function DesignCanvas({
   const canvasIntent =
     commit.intent?.source === "canvas" ? commit.intent : undefined;
   const failedCanvas = canvasIntent && commit.error;
+  const failedLayerId =
+    failedCanvas && canvasIntent.target.operation === "layer-geometry"
+      ? canvasIntent.target.ids?.[0]
+      : undefined;
+  const failedLayerLabel =
+    failedLayerId && native.elements[failedLayerId]?.value;
+  const conflictFields = (
+    commit.errorDetails as
+      | { fields?: { field: string; value: unknown }[] }
+      | undefined
+  )?.fields;
+  const conflictLayout = Array.isArray(conflictFields)
+    ? conflictFields.find(({ field }) => field === "layout")
+    : undefined;
+  const conflictSource =
+    conflictLayout && DesignLayoutSchema.safeParse(conflictLayout.value);
+  const conflictPlacement = conflictSource?.success
+    ? conflictSource.data
+        .flatMap(({ boards }) => boards)
+        .flatMap(({ elements }) => elements)
+        .find(({ id }) => id === failedLayerId)?.placement
+    : undefined;
   const saving = commit.status === "saving" || (pending?.until ?? 0) > version;
   const disabledReason = !editable
     ? "This version is read only"
@@ -440,16 +504,76 @@ export function DesignCanvas({
         ? "Resolve the unsaved Canvas change"
         : undefined;
   const canEdit = !disabledReason;
+  const propertiesDirty =
+    !!propertyState && Object.keys(propertyState.draft).length > 0;
+  const canEditGeometry =
+    canEdit &&
+    !compact &&
+    !hand &&
+    !propertiesDirty &&
+    selectedIds.length === 1;
+  const cancelDrag = useCallback(() => {
+    const active = drag.current;
+    if (!active) return;
+    drag.current = undefined;
+    if (active.captureTarget?.hasPointerCapture(active.pointer))
+      active.captureTarget.releasePointerCapture(active.pointer);
+    setLayerPreview(undefined);
+    setPreview(undefined);
+  }, []);
+  useLayoutEffect(() => {
+    const active = drag.current;
+    if (
+      isLayerDrag(active) &&
+      (!shown || !canEditGeometry || active.layer.id !== element?.id)
+    )
+      cancelDrag();
+  }, [shown, element?.id, canEditGeometry, cancelDrag]);
+  useEffect(() => {
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.isComposing ||
+        !isLayerDrag(drag.current)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [cancelDrag]);
+  useEffect(
+    () => () => {
+      const active = drag.current;
+      drag.current = undefined;
+      if (active?.captureTarget?.hasPointerCapture(active.pointer))
+        active.captureTarget.releasePointerCapture(active.pointer);
+    },
+    [],
+  );
+
   const sendLayout = async (intent: DesignIntent) => {
     if (!editable || !commit.canSubmit || "version" in intent.command)
       return false;
     const layout = intent.command.changes.find(
       ({ field }) => field === "layout",
     )?.value as DesignLayout;
-    setPending({ layout });
+    const appearance = { ...native.appearance };
+    for (const change of intent.command.changes) {
+      if (!change.field.startsWith("appearance.")) continue;
+      const id = change.field.slice("appearance.".length);
+      const parsed = DesignAppearanceSchema.nullable().parse(change.value);
+      appearance[id] = {
+        value: parsed,
+        revision: change.revision ?? crypto.randomUUID(),
+      };
+    }
+    setPending({ layout, appearance });
     try {
       const saved = await commit.submit(intent);
-      setPending({ layout, until: saved.version });
+      setPending({ layout, appearance, until: saved.version });
       setPreview(undefined);
       return true;
     } catch {
@@ -736,7 +860,38 @@ export function DesignCanvas({
       { page: page?.id, artboard: board.id, ids: selectedIds },
     );
   const changeParent = (parentId?: string) => {
-    if (!activeArtboard || !element) return;
+    if (
+      !activeArtboard ||
+      !element ||
+      parentId === element.parentId ||
+      propertiesDirty
+    )
+      return;
+    if (element.placement) {
+      const measured =
+        canvas.current &&
+        measureLayer(canvas.current, element.id, parentId, viewport.scale);
+      if (
+        !measured ||
+        Math.abs(measured.x) > DESIGN_POSITION_LIMIT ||
+        Math.abs(measured.y) > DESIGN_POSITION_LIMIT
+      ) {
+        setError(
+          "The destination is outside the supported position range or cannot be measured. Locate both layers on the Canvas.",
+        );
+        return;
+      }
+      const rest = activeArtboard.elements.filter(
+        ({ id }) => id !== element.id,
+      );
+      rest.push({
+        ...element,
+        parentId,
+        placement: { mode: "free", x: measured.x, y: measured.y },
+      });
+      void saveElements(activeArtboard, orderLayers(rest));
+      return;
+    }
     void saveElements(
       activeArtboard,
       orderLayers(
@@ -749,7 +904,11 @@ export function DesignCanvas({
   const moveLayer = (direction: -1 | 1) => {
     if (!activeArtboard || !element) return;
     const next = [...activeArtboard.elements];
-    const siblings = next.filter((item) => item.parentId === element.parentId);
+    const siblings = next.filter(
+      (item) =>
+        item.parentId === element.parentId &&
+        (!element.placement || !!item.placement),
+    );
     const adjacent = siblings[siblings.indexOf(element) + direction];
     if (!adjacent) return;
     const from = next.indexOf(element);
@@ -891,10 +1050,8 @@ export function DesignCanvas({
     undo: { run: commit.undo, disabledReason: commit.undoDisabledReason },
     cancel: {
       run: () => {
-        if (drag.current) {
-          drag.current = undefined;
-          setPreview(undefined);
-        } else if (hand) setHand(false);
+        if (drag.current) cancelDrag();
+        else if (hand) setHand(false);
         else onSelect({ page: page?.id });
       },
       disabledReason:
@@ -950,6 +1107,7 @@ export function DesignCanvas({
     void runDesignCommand(command).catch(() => undefined);
   };
   const zoom = (factor: number, center?: Point) => {
+    if (isLayerDrag(drag.current)) return;
     const node = canvas.current;
     if (!node) return;
     setCamera((previous) => {
@@ -1005,6 +1163,106 @@ export function DesignCanvas({
     node.addEventListener("wheel", wheel, { passive: false });
     return () => node.removeEventListener("wheel", wheel);
   });
+  const captureLayer = (
+    id: string,
+    resize: boolean,
+  ): LayerGeometry | undefined => {
+    if (
+      !canEditGeometry ||
+      !element?.placement ||
+      element.id !== id ||
+      drag.current
+    )
+      return;
+    const measured =
+      resize && canvas.current
+        ? measureLayer(canvas.current, id, element.parentId, viewport.scale)
+        : undefined;
+    if (resize && !measured) return;
+    return {
+      id,
+      target: {
+        page: page?.id,
+        artboard: selectedArtboard,
+        ids: [id],
+        operation: "layer-geometry",
+      },
+      base: { version, layout: native.layout },
+      placement: element.placement,
+      appearance: native.appearance,
+      measured,
+    };
+  };
+  const submitLayerGeometry = (layer: LayerGeometry, preview: LayerPreview) => {
+    const { id, target, base } = layer;
+    const { placement, look } = preview;
+    const layout = placement
+      ? applyLayerPlacement(base.layout.value, target.artboard, id, placement)
+      : base.layout.value;
+    const extra = look
+      ? [
+          {
+            field: designAppearanceField(id),
+            revision: layer.appearance?.[id]?.revision ?? null,
+            value: look,
+          },
+        ]
+      : [];
+    void saveLayout(layout, extra, target, base).then((saved) => {
+      if (!saved) return;
+      announceGeometry(
+        placement
+          ? `Position saved. X ${placement.x}, Y ${placement.y}.`
+          : `Size saved. ${look?.width ?? "Auto"} by ${look?.height ?? "Auto"} pixels.`,
+      );
+    });
+  };
+  const beginLayerDrag = (
+    event: PointerEvent<HTMLButtonElement>,
+    id: string,
+    resize = false,
+  ) => {
+    suppressClick.current = false;
+    if (!event.isPrimary || event.button !== 0) return;
+    const layer = captureLayer(id, resize);
+    if (!layer) return;
+    event.stopPropagation();
+    drag.current = startDrag(event, { x: 0, y: 0 }, viewport.scale, {
+      kind: resize ? "layer-resize" : "layer-move",
+      layer,
+    });
+    setCamera(viewport);
+  };
+  const nudgeLayer = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    id: string,
+    resize = false,
+  ) => {
+    if (
+      event.repeat ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey
+    )
+      return;
+    const step = event.shiftKey ? 10 : 1;
+    const offsets: Record<string, Point> = {
+      ArrowLeft: { x: -step, y: 0 },
+      ArrowRight: { x: step, y: 0 },
+      ArrowUp: { x: 0, y: -step },
+      ArrowDown: { x: 0, y: step },
+    };
+    const delta = offsets[event.key];
+    if (!delta) return;
+    const layer = captureLayer(id, resize);
+    if (!layer) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const result = layerDelta(layer, delta);
+    if (result) submitLayerGeometry(layer, result);
+  };
   const updateDrag = (event: PointerEvent<HTMLElement>) => {
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
@@ -1018,9 +1276,11 @@ export function DesignCanvas({
       return;
     suppressClick.current = true;
     const pos = dragPoint(event, active);
-    if (active.artboard && active.resize) {
+    if (isLayerDrag(active)) {
+      setLayerPreview(layerDelta(active.layer, dragPoint(event, active)));
+    } else if (active.kind === "artboard" && active.resize) {
       setPreview({ id: active.artboard, size: dragSize(pos, active.resize) });
-    } else if (active.artboard) {
+    } else if (active.kind === "artboard") {
       setPreview({
         id: active.artboard,
         position: { x: clampPosition(pos.x), y: clampPosition(pos.y) },
@@ -1032,11 +1292,17 @@ export function DesignCanvas({
   const finishDrag = (event: PointerEvent<HTMLElement>) => {
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
-    drag.current = undefined;
-    setPreview(undefined);
+    cancelDrag();
+    if (isLayerDrag(active)) {
+      if (event.type === "pointerup" && suppressClick.current) {
+        const result = layerDelta(active.layer, dragPoint(event, active));
+        if (result) submitLayerGeometry(active.layer, result);
+      }
+      return;
+    }
     if (
       event.type !== "pointerup" ||
-      !active.artboard ||
+      active.kind !== "artboard" ||
       !suppressClick.current
     )
       return;
@@ -1078,8 +1344,7 @@ export function DesignCanvas({
       event,
       viewport,
       viewport.scale,
-      undefined,
-      undefined,
+      { kind: "pan" },
       !touchContent,
     );
   };
@@ -1127,10 +1392,135 @@ export function DesignCanvas({
       event,
       resize ? { x: 0, y: 0 } : rect,
       viewport.scale,
-      artboardId,
-      resize ? rect : undefined,
+      {
+        kind: "artboard",
+        artboard: artboardId,
+        resize: resize ? rect : undefined,
+      },
     );
   };
+  const draftLayoutBase = propertyState?.base;
+  let propertyPreview: ReturnType<typeof buildPropertyCommand> | undefined;
+  if (
+    editable &&
+    element &&
+    draftLayoutBase &&
+    propertyState &&
+    !propertyState.conflict &&
+    Object.keys(propertyState.draft).some(
+      (field) =>
+        isPosition(field) && field.startsWith(`position.${element.id}.`),
+    )
+  ) {
+    try {
+      propertyPreview = buildPropertyCommand(draftLayoutBase, propertyState);
+    } catch {
+      // An incomplete coordinate remains in Properties until it becomes valid.
+    }
+  }
+  const acceptedGeometry = propertyState?.acceptedGeometry;
+  if (
+    !propertyPreview &&
+    acceptedGeometry &&
+    acceptedGeometry.version > version
+  )
+    propertyPreview = acceptedGeometry.command;
+  const draftLayout = propertyPreview?.changes.find(
+    ({ field }) => field === "layout",
+  )?.value as DesignLayout | undefined;
+  const draftAppearance = propertyPreview?.changes.find(
+    ({ field }) => field === designAppearanceField(element?.id ?? ""),
+  )?.value as DesignAppearance | undefined;
+  const renderAppearance = pendingHead?.appearance ?? native.appearance;
+  const changedLayer = layerPreview?.look
+    ? layerPreview.id
+    : draftAppearance && element?.id;
+  const shownAppearance = changedLayer
+    ? {
+        ...renderAppearance,
+        [changedLayer]: {
+          value: layerPreview?.look ?? draftAppearance ?? null,
+          revision: renderAppearance?.[changedLayer]?.revision ?? "",
+        },
+      }
+    : renderAppearance;
+  const modelForBoard = (board: Artboard) => {
+    const draftLayer = draftLayout
+      ?.flatMap(({ boards }) => boards)
+      .find(({ id }) => id === board.id)
+      ?.elements.find(({ id }) => element?.id === id);
+    if (!layerPreview?.placement && !draftLayer) return board;
+    return {
+      ...board,
+      elements: board.elements.map((layer) => {
+        if (layerPreview?.placement && layer.id === layerPreview.id)
+          return { ...layer, placement: layerPreview.placement };
+        if (draftLayer?.id === layer.id)
+          return { ...layer, placement: draftLayer.placement };
+        return layer;
+      }),
+    };
+  };
+  const geometryId =
+    selectedIds.length === 1 &&
+    element &&
+    activeArtboard?.elements.some(({ placement }) => placement) &&
+    (clippedSelection !== element.id || isLayerDrag(drag.current))
+      ? element.id
+      : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: transforms and authored placement can move a shell without resizing.
+  useLayoutEffect(() => {
+    const host = canvas.current;
+    const shell = host && geometryId ? layerShell(host, geometryId) : undefined;
+    const board = shell?.closest("[data-artboard-content]");
+    if (!host || !shell || !board) {
+      setGeometryAnchor(undefined);
+      return;
+    }
+    const update = () => {
+      const root = host.getBoundingClientRect();
+      const bounds = board.getBoundingClientRect();
+      const rect = shell.getBoundingClientRect();
+      const next = {
+        left: Math.max(rect.left, bounds.left, root.left) - root.left,
+        top:
+          Math.max(rect.top, bounds.top, root.top + DESIGN_CANVAS_TOP) -
+          root.top,
+        right: Math.min(rect.right, bounds.right, root.right) - root.left,
+        bottom: Math.min(rect.bottom, bounds.bottom, root.bottom) - root.top,
+      };
+      if (
+        isLayerDrag(drag.current) &&
+        (next.left >= next.right || next.top >= next.bottom)
+      )
+        return;
+      setGeometryAnchor((old) =>
+        old &&
+        old.left === next.left &&
+        old.top === next.top &&
+        old.right === next.right &&
+        old.bottom === next.bottom
+          ? old
+          : next,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    observer.observe(board);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [
+    geometryId,
+    viewport.x,
+    viewport.y,
+    viewport.scale,
+    native.layout,
+    native.appearance,
+    layerPreview,
+    pending,
+    propertyState,
+  ]);
   const onPositions = comments.onPositions;
   useEffect(() => {
     onPositions(
@@ -1174,7 +1564,9 @@ export function DesignCanvas({
         selectLayer(id, !!extend);
       }}
       changeParent={
-        canEdit && selectedIds.length < 2 ? changeParent : undefined
+        canEdit && !propertiesDirty && selectedIds.length < 2
+          ? changeParent
+          : undefined
       }
       duplicate={
         elementCount + copiedLayers.length <= 96
@@ -1481,6 +1873,7 @@ export function DesignCanvas({
   return (
     <section
       ref={workspace}
+      data-design-workspace
       aria-label="Design workspace"
       className="absolute inset-0 isolate flex bg-background"
       style={style}
@@ -1740,19 +2133,50 @@ export function DesignCanvas({
             <p role="alert" className="text-destructive">
               {error || commit.error}
             </p>
+            {failedLayerId && (
+              <p className="mt-1 text-muted-foreground">
+                {failedLayerLabel ?? "Layer removed"}
+                {conflictPlacement &&
+                  ` · Current X ${conflictPlacement.x}, Y ${conflictPlacement.y}`}
+              </p>
+            )}
             {failedCanvas && (
               <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  disabled={saving || commit.status === "conflict"}
-                  onClick={() => void sendLayout(canvasIntent)}
-                >
-                  {canvasIntent.target.operation === "geometry"
-                    ? "Retry position or size"
-                    : canvasIntent.target.operation === "rename-page"
-                      ? "Retry page rename"
-                      : "Retry Canvas change"}
-                </Button>
+                {commit.retryable && (!failedLayerId || failedLayerLabel) && (
+                  <Button
+                    size="sm"
+                    disabled={saving}
+                    onClick={() => void sendLayout(canvasIntent)}
+                  >
+                    {["geometry", "layer-geometry"].includes(
+                      canvasIntent.target.operation ?? "",
+                    )
+                      ? "Retry position or size"
+                      : canvasIntent.target.operation === "rename-page"
+                        ? "Retry page rename"
+                        : "Retry Canvas change"}
+                  </Button>
+                )}
+                {commit.status === "conflict" &&
+                  failedLayerId &&
+                  failedLayerLabel && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        commit.clearError("canvas");
+                        setError("");
+                        onSelect({
+                          page: canvasIntent.target.page,
+                          artboard: canvasIntent.target.artboard,
+                          element: failedLayerId,
+                          focus: true,
+                        });
+                      }}
+                    >
+                      Review current layer
+                    </Button>
+                  )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -1816,9 +2240,7 @@ export function DesignCanvas({
           onPointerCancel={finishDrag}
           onLostPointerCapture={finishDrag}
         >
-          {artboards.some(({ background }) => background !== undefined) && (
-            <style>{DESIGN_SURFACE_CSS}</style>
-          )}
+          <style>{DESIGN_SURFACE_CSS + DESIGN_HYBRID_CSS}</style>
           {!artboards.length && (
             <p className="pointer-events-none absolute left-6 top-6 text-sm text-muted-foreground">
               {page ? "No Artboards on this page." : "No pages yet."}
@@ -1890,10 +2312,10 @@ export function DesignCanvas({
                         ? 2 / viewport.scale
                         : undefined
                     }
-                    artboard={artboard}
+                    artboard={modelForBoard(artboard)}
                     height={size.height}
                     elements={native.elements}
-                    appearance={native.appearance}
+                    appearance={shownAppearance}
                     styles={native.styles}
                     imageBase={imageBase}
                     version={version}
@@ -1901,10 +2323,16 @@ export function DesignCanvas({
                     selectedIds={selectedIds}
                     onClippedSelection={
                       selectedArtboard === artboard.id
-                        ? setClippedSelection
+                        ? updateClippedSelection
                         : undefined
                     }
-                    onSelect={selectLayer}
+                    onSelect={(id, extend, keyboard) => {
+                      if (keyboard || !suppressClick.current)
+                        selectLayer(id, extend);
+                      suppressClick.current = false;
+                    }}
+                    onLayerPointerDown={beginLayerDrag}
+                    onLayerKeyDown={nudgeLayer}
                     onReplaceImage={
                       editable && properties
                         ? (element) => {
@@ -1956,6 +2384,102 @@ export function DesignCanvas({
               );
             })}
           </div>
+          {editable &&
+            !compact &&
+            !hand &&
+            geometryId &&
+            geometryAnchor &&
+            geometryAnchor.left < geometryAnchor.right &&
+            geometryAnchor.top < geometryAnchor.bottom && (
+              <div className="pointer-events-none absolute inset-0 z-30">
+                <div
+                  aria-hidden="true"
+                  className="absolute border-2 border-primary"
+                  style={{
+                    left: geometryAnchor.left,
+                    top: geometryAnchor.top,
+                    width: geometryAnchor.right - geometryAnchor.left,
+                    height: geometryAnchor.bottom - geometryAnchor.top,
+                  }}
+                />
+                {layerPreview?.id === geometryId && (
+                  <output
+                    className="absolute rounded bg-background px-2 py-1 text-xs tabular-nums shadow-sm"
+                    style={{
+                      left: geometryAnchor.left + 44,
+                      top: Math.max(
+                        DESIGN_CANVAS_TOP + 2,
+                        geometryAnchor.top - 32,
+                      ),
+                    }}
+                  >
+                    {layerPreview.placement
+                      ? `X ${layerPreview.placement.x} · Y ${layerPreview.placement.y}`
+                      : `${layerPreview.look?.width ?? "Auto"} × ${layerPreview.look?.height ?? "Auto"} px`}
+                  </output>
+                )}
+                {element?.placement && (
+                  <>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      data-layer-geometry-control={geometryId}
+                      aria-label={`Move ${label ?? "layer"}`}
+                      aria-disabled={!canEditGeometry}
+                      className="pointer-events-auto absolute size-10 touch-none cursor-grab"
+                      style={{
+                        left: Math.min(
+                          geometryAnchor.left,
+                          (canvas.current?.clientWidth ??
+                            geometryAnchor.left + 40) - 40,
+                        ),
+                        top: Math.max(
+                          DESIGN_CANVAS_TOP + 2,
+                          geometryAnchor.top - 40,
+                        ),
+                      }}
+                      onPointerDown={(event) =>
+                        beginLayerDrag(event, geometryId)
+                      }
+                      onKeyDown={(event) => nudgeLayer(event, geometryId)}
+                    >
+                      <Move size={22} strokeWidth={1.75} />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      data-layer-geometry-control={geometryId}
+                      aria-label={`Resize ${label ?? "layer"}`}
+                      aria-disabled={!canEditGeometry}
+                      className="pointer-events-auto absolute size-10 touch-none cursor-nwse-resize"
+                      style={{
+                        left: Math.min(
+                          geometryAnchor.right,
+                          (canvas.current?.clientWidth ??
+                            geometryAnchor.right + 40) - 40,
+                        ),
+                        top: Math.min(
+                          geometryAnchor.bottom,
+                          (canvas.current?.clientHeight ??
+                            geometryAnchor.bottom + 40) - 40,
+                        ),
+                      }}
+                      onPointerDown={(event) =>
+                        beginLayerDrag(event, geometryId, true)
+                      }
+                      onKeyDown={(event) => nudgeLayer(event, geometryId, true)}
+                    >
+                      <MoveDiagonal size={22} strokeWidth={1.75} />
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+          <p role="status" className="sr-only">
+            {geometryAnnouncement}
+          </p>
         </section>
       </div>
       {!compact && selectionBoard && (search.trim() || !leftOpen) && (

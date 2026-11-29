@@ -88,3 +88,45 @@ export const DESIGN_SURFACE_CSS = `
     object-fit: contain;
   }
 `;
+
+// A stacking context per model shell keeps each subtree in its sibling's paint order.
+export const DESIGN_HYBRID_CSS = `
+  [data-design-hybrid] {
+    position: relative;
+    isolation: isolate;
+  }
+  [data-design-hybrid] [data-design-element][data-design-element] {
+    position: relative;
+    z-index: 0;
+  }
+  [data-design-hybrid] [data-design-element][data-design-element][data-design-free] {
+    position: absolute;
+    max-width: none;
+    max-height: none;
+    z-index: 1;
+  }
+  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"] {
+    min-height: 36px;
+    width: max-content;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: white;
+    color: #475569;
+    padding: 0 12px;
+    align-content: center;
+  }
+  [data-design-hybrid]:not([data-design-surface]) [data-design-kind="input"] input {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+  }
+  [data-design-hybrid] [data-container] {
+    overflow: visible;
+  }
+`;

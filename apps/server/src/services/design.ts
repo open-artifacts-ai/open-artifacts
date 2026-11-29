@@ -14,8 +14,10 @@ import {
   DesignStylesSchema,
   type DesignUndoSchema,
   designAppearanceField,
+  designFreeSizingIssue,
   digestId,
   type Member,
+  resolveDesignAppearance,
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -211,6 +213,7 @@ export async function createDesign(
       }),
     };
     validateStyleReferences(source.native);
+    validateFreeSizing(source.native);
   }
   try {
     return await publish(
@@ -345,8 +348,51 @@ function validateStyleReferences(native: NonNullable<DesignSource["native"]>) {
   }
 }
 
+function validateFreeSizing(
+  native: NonNullable<DesignSource["native"]>,
+  undoHead?: DesignSource & { version: number },
+) {
+  for (const { boards } of native.layout.value) {
+    for (const { elements } of boards) {
+      for (const layer of elements) {
+        if (!layer.placement) continue;
+        const local = native.appearance?.[layer.id]?.value;
+        const issue = designFreeSizingIssue(
+          resolveDesignAppearance(local, native.styles?.value),
+        );
+        if (!issue) continue;
+        const field = designAppearanceField(layer.id);
+        const message =
+          issue.reason === "design_free_fill"
+            ? `Free layers cannot use Fill for ${issue.axis}.`
+            : `Free layers need a numeric ${issue.axis} for Fixed sizing.`;
+        const fields: Field[] = ["layout", field];
+        if (local?.style) fields.push("styles");
+        throw new ApiError(
+          undoHead ? "version_conflict" : "bad_request",
+          undoHead
+            ? `Undo would restore incompatible sizing. ${message}`
+            : message,
+          {
+            ...issue,
+            layerId: layer.id,
+            field,
+            ...(undoHead && {
+              currentVersion: undoHead.version,
+              fields: fields.map((field) => ({
+                field,
+                ...readField(undoHead, field),
+              })),
+            }),
+          },
+        );
+      }
+    }
+  }
+}
+
 function applyChanges(
-  current: DesignSource,
+  current: DesignSource & { version: number },
   changes: Change[],
   applying: boolean,
 ) {
@@ -429,6 +475,7 @@ function applyChanges(
   });
   if (native) {
     validateStyleReferences(native);
+    validateFreeSizing(native, applying ? undefined : current);
     const active = new Set(
       native.layout.value.flatMap((page) =>
         page.boards.flatMap((board) => board.elements.map(({ id }) => id)),
