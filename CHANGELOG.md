@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.293.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.3...v0.293.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ci:** remove sleep baseline and exemptions, catch [#3091](https://github.com/open-artifacts-ai/open-artifacts/issues/3091) shapes ([#3115](https://github.com/open-artifacts-ai/open-artifacts/issues/3115)) ([#3474](https://github.com/open-artifacts-ai/open-artifacts/issues/3474)) ([8c2057d](https://github.com/open-artifacts-ai/open-artifacts/commit/8c2057dd6c93a98658bedaedcdb1291ae5b61a63))
+
 ## [0.293.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.2...v0.293.3) (2026-11-29)
 
 
