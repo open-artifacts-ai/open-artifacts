@@ -18,6 +18,22 @@ test("phone viewport: bare @ in reply composer shows thread people then page peo
   await page.addInitScript(
     ({ id, now }) => {
       const real = window.fetch.bind(window);
+      const threadPeople = [
+        {
+          kind: "user",
+          id: "usr_sam",
+          name: "Sam Thread",
+          me: false,
+          canRead: true,
+        },
+        {
+          kind: "user",
+          id: "usr_zzzoe",
+          name: "E2E zzzoe",
+          me: false,
+          canRead: false,
+        },
+      ];
       const pagePeople = [
         {
           kind: "user",
@@ -51,13 +67,21 @@ test("phone viewport: bare @ in reply composer shows thread people then page peo
                   comments: [
                     {
                       id: "c-phone-1",
-                      body: "Can you check this section?",
+                      body: "Can you check this section with @zzzoe?",
                       author: {
                         kind: "user",
                         id: "usr_sam",
                         name: "Sam Thread",
                         me: false,
                       },
+                      people: [
+                        {
+                          kind: "user",
+                          id: "usr_zzzoe",
+                          name: "E2E zzzoe",
+                          me: false,
+                        },
+                      ],
                       createdAt: now,
                       editedAt: null,
                       typed: true,
@@ -73,12 +97,19 @@ test("phone viewport: bare @ in reply composer shows thread people then page peo
           );
         }
         if (req.url.includes(`/api/v1/artifacts/${id}/mention-candidates`)) {
-          const body = (await req.clone().json()) as { q: string };
+          const body = (await req.clone().json()) as {
+            q: string;
+            threadId?: string;
+          };
           const q = body.q.trim().toLowerCase();
+          const pool =
+            q === "" && body.threadId === "t-phone-1"
+              ? [...threadPeople, ...pagePeople]
+              : [...pagePeople, ...threadPeople];
           const items =
             q === ""
-              ? pagePeople
-              : pagePeople.filter((p) => p.name.toLowerCase().includes(q));
+              ? pool
+              : pool.filter((p) => p.name.toLowerCase().includes(q));
           return new Response(JSON.stringify({ items }), {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -104,6 +135,9 @@ test("phone viewport: bare @ in reply composer shows thread people then page peo
   const menu = page.getByRole("listbox", { name: "Agents and people" });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("option", { name: /Sam Thread/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /E2E zzzoe/ })).toContainText(
+    "Can't see this page",
+  );
   await expect(
     menu.getByRole("option", { name: /Dana Whitfield/ }),
   ).toBeVisible();
@@ -111,12 +145,14 @@ test("phone viewport: bare @ in reply composer shows thread people then page peo
     menu.getByRole("option", { name: /Danielle Okafor/ }),
   ).toContainText("Can't see this page");
 
-  // Thread participant appears before page candidates
+  // Thread participants appear before page candidates
   const labels = await menu.getByRole("option").allTextContents();
   const samIdx = labels.findIndex((t) => t.includes("Sam Thread"));
+  const zzzoeIdx = labels.findIndex((t) => t.includes("E2E zzzoe"));
   const danaIdx = labels.findIndex((t) => t.includes("Dana Whitfield"));
   expect(samIdx).toBeGreaterThanOrEqual(0);
-  expect(danaIdx).toBeGreaterThan(samIdx);
+  expect(zzzoeIdx).toBeGreaterThan(samIdx);
+  expect(danaIdx).toBeGreaterThan(zzzoeIdx);
 
   // Typing narrows the list
   await replyBox.fill("@danielle");

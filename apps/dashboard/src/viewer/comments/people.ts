@@ -67,28 +67,31 @@ export function useMentionCandidates(
   id: string,
   q: string | null,
   enabled: boolean,
+  threadId?: string,
 ): { items: MentionCandidate[]; settled: boolean } {
   const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
   const debounced = useDebounced(typed, 150);
   // #3432: bare `@` (`typed === ""`) fetches immediately and is cached per page
-  // so repeated `@` triggers across threads stay gentle on the rate limit.
+  // (or per thread when replying to a thread with other people so the server
+  // supplies authoritative `canRead` for every thread participant).
   const isBare = open && typed === "";
   const settled = isBare ? "" : debounced;
+  const scope = isBare && threadId ? threadId : "";
   const ask =
     open &&
     (isBare || (settled !== "" && settled === typed)) &&
     settled.length <= MENTION_CANDIDATES_Q_MAX;
   const res = useQuery<z.infer<typeof MentionCandidatesSchema>>({
     enabled: ask,
-    queryKey: ["mention-candidates", id, settled],
+    queryKey: ["mention-candidates", id, settled, scope],
     retry: false,
     staleTime: isBare ? 5 * 60_000 : 30_000,
     queryFn: ({ signal }) =>
       api.send(
         "POST",
         R.artifactMentionCandidates(id),
-        { q: settled },
+        scope ? { q: settled, threadId: scope } : { q: settled },
         MentionCandidatesSchema,
         signal,
       ),

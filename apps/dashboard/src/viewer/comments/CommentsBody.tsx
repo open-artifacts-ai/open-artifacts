@@ -5,7 +5,6 @@ import {
   type CommentAuthor,
   type Comment as CommentT,
   type CommentThread,
-  MENTION_CANDIDATES_MAX,
   MENTIONS_MAX,
   type MentionCandidate,
   viewerPath,
@@ -459,20 +458,13 @@ function LostDrafts({ api }: { api: CommentsApi }) {
   );
 }
 
-/** #3432: unique other people in a thread (comment authors and mentioned people), in order of appearance. */
-function threadMentionPeople(t: CommentThread): MentionCandidate[] {
-  const out: MentionCandidate[] = [];
-  const seen = new Set<string>();
-  const push = (a: CommentAuthor) => {
-    if (a.kind !== "user" || a.me || !a.id || seen.has(a.id)) return;
-    seen.add(a.id);
-    out.push(a);
-  };
-  for (const c of t.comments) {
-    push(c.author);
-    for (const p of c.people ?? []) push(p);
-  }
-  return out;
+/** #3432: true when a thread has any other human participant (author or mentioned person). */
+function threadHasOtherPeople(t: CommentThread): boolean {
+  const isOther = (a: CommentAuthor) =>
+    a.kind === "user" && !a.me && Boolean(a.id);
+  return t.comments.some(
+    (c) => isOther(c.author) || (c.people ?? []).some(isOther),
+  );
 }
 
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
@@ -506,10 +498,10 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
-  threadPeople,
+  mentionThreadId,
 }: {
-  /** #3432: people already in this thread, shown first on bare `@`. */
-  threadPeople?: readonly MentionCandidate[];
+  /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
+  mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
   /**
@@ -662,31 +654,13 @@ function Composer({
   const [shareConfirm, setShareConfirm] = useState(false);
   const query =
     agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
-  const { items: rawCandidates, settled: candidatesSettled } =
+  const { items: candidates, settled: candidatesSettled } =
     useMentionCandidates(
       api.artifactId,
       peopleOn && !menuOff ? query : null,
       peopleOn,
+      mentionThreadId,
     );
-  // #3432: on a bare `@`, put people in this thread first while keeping the
-  // server's empty-query result cached per page (up to MENTION_CANDIDATES_MAX).
-  const candidates = useMemo(() => {
-    if (query === null || query.trim() !== "" || !threadPeople?.length)
-      return rawCandidates;
-    const byId = new Map<string, MentionCandidate>();
-    for (const c of rawCandidates) if (c.id) byId.set(c.id, c);
-    const merged: MentionCandidate[] = [];
-    const seen = new Set<string>();
-    const add = (p: MentionCandidate) => {
-      const k = p.id ?? p.name;
-      if (seen.has(k)) return;
-      seen.add(k);
-      merged.push(p);
-    };
-    for (const p of threadPeople) add((p.id && byId.get(p.id)) || p);
-    for (const c of rawCandidates) add(c);
-    return merged.slice(0, MENTION_CANDIDATES_MAX);
-  }, [query, threadPeople, rawCandidates]);
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
@@ -1888,7 +1862,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               mentionPlaceholder="Reply. Type @ to mention an agent or a person."
               submit="Reply"
               mentionable
-              threadPeople={threadMentionPeople(t)}
+              mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
               pictures
               float
               instant

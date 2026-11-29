@@ -306,20 +306,25 @@ describe("#3376 part 2: Google Docs-style mentions and share-on-mention", () => 
       { user: commenter, role: "commenter" },
       { user: reader, role: "commenter" },
     ]);
-    // commenter starts a thread so commenter is in this thread; owner is the page owner;
-    // reader is shared on the page; nonReaderA/B/C are other inside members.
+    // commenter starts a thread mentioning nonReaderC (without sharing) so both
+    // commenter and nonReaderC are in this thread; owner is the page owner;
+    // reader is shared on the page; nonReaderA/B are other inside members.
     const postRes = await api(app, R.comments(id), commenter.cookie, {
       method: "POST",
-      body: { anchor: { kind: "note" }, body: "Thread starter from commenter" },
+      body: {
+        anchor: { kind: "note" },
+        body: `Thread starter mentioning @zoeg-${tag}`,
+        people: [nonReaderC.userId],
+      },
     });
     expect(postRes.status).toBe(201);
     const thread = (await postRes.json()) as CommentThread;
 
     const envWithDomains = { ...E, AUTH_DOMAINS: "team.test" } as Env;
     // From reader's perspective in that thread:
-    // 1. thread participant: commenter
+    // 1. thread participants: commenter (canRead: true), nonReaderC (canRead: false)
     // 2. page owner & shared: owner (reader is self, excluded)
-    // 3. other inside members: nonReaderA/B/C (marked canRead: false)
+    // 3. other inside members: nonReaderA/B (marked canRead: false)
     const inThread = await api(
       app,
       R.artifactMentionCandidates(id),
@@ -336,18 +341,16 @@ describe("#3376 part 2: Google Docs-style mentions and share-on-mention", () => 
     expect(ids).not.toContain(reader.userId);
     expect(ids).not.toContain(guest.userId);
     expect(ids).not.toContain(offMember.userId);
-    // Thread participant first, then page owner
+    // Thread participants first (with authoritative canRead), then page owner
     expect(ids[0]).toBe(commenter.userId);
-    expect(ids[1]).toBe(owner.userId);
+    expect(ids[1]).toBe(nonReaderC.userId);
+    expect(ids[2]).toBe(owner.userId);
     expect(body.items[0]?.canRead).toBe(true);
-    expect(body.items[1]?.canRead).toBe(true);
+    expect(body.items[1]?.canRead).toBe(false);
+    expect(body.items[2]?.canRead).toBe(true);
     // Any non-reader in the list is marked canRead: false and comes after owner/shared
-    for (const item of body.items.slice(2)) {
-      if (
-        item.id === nonReaderA.userId ||
-        item.id === nonReaderB.userId ||
-        item.id === nonReaderC.userId
-      ) {
+    for (const item of body.items.slice(3)) {
+      if (item.id === nonReaderA.userId || item.id === nonReaderB.userId) {
         expect(item.canRead).toBe(false);
       }
     }
