@@ -416,16 +416,20 @@ describe("the candidates route", () => {
     expect(body.items.map((i) => i.id)).toEqual([sam.userId]);
     expect(body.items[0]?.kind).toBe("user");
     expect(JSON.stringify(body)).not.toContain("@");
-    // A person who can't read it is not offered, however well they match.
+    // #3376 part 2: a member who can't read it is still offered, marked canRead: false, with no email.
+    const zedBody = (await (
+      await find(id, owner, "zed")
+    ).json()) as MentionCandidates;
     expect(
-      ((await (await find(id, owner, "zed")).json()) as MentionCandidates)
-        .items,
-    ).toEqual([]);
+      zedBody.items.map((i) => ({ id: i.id, canRead: i.canRead })),
+    ).toEqual([{ id: outsider.userId, canRead: false }]);
+    expect(JSON.stringify(zedBody)).not.toContain("@");
     // Not yourself.
     expect(
-      ((await (await find(id, owner, "p-owner")).json()) as MentionCandidates)
-        .items,
-    ).toEqual([]);
+      (
+        (await (await find(id, owner, "p-owner")).json()) as MentionCandidates
+      ).items.map((i) => i.id),
+    ).not.toContain(owner.userId);
   });
 
   it("names only: an email matches only when typed in full and exactly; a prefix of it matches nothing", async () => {
@@ -453,8 +457,18 @@ describe("the candidates route", () => {
     const items = (
       (await (await find(id, owner, `zzbig-`)).json()) as MentionCandidates
     ).items;
-    expect(items.map((i) => i.id).sort()).toEqual(
-      readers.map((r) => r.userId).sort(),
+    // #3376 part 2: readers come first (all 3), followed by non-readers up to the cap.
+    expect(
+      items
+        .slice(0, readers.length)
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual(readers.map((r) => r.userId).sort());
+    expect(
+      items.slice(0, readers.length).every((i) => i.canRead === true),
+    ).toBe(true);
+    expect(items.slice(readers.length).every((i) => i.canRead === false)).toBe(
+      true,
     );
   });
 
