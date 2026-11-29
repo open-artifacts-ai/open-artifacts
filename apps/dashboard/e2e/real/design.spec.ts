@@ -616,10 +616,21 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     );
     await layer(mark).click();
     await field("Image description").fill("Draft survives MCP rejection");
+    const badPrecision = fixtures
+      ? Buffer.from(banner)
+      : Buffer.from(
+          "ffd8ffc0000b080001000101011100ffda0008010100003f00ffd9",
+          "hex",
+        );
+    const baselineFrame = badPrecision.indexOf(Buffer.from([0xff, 0xc0]));
+    expect(baselineFrame).toBeGreaterThan(0);
+    expect(badPrecision[baselineFrame + 4]).toBe(8);
+    badPrecision[baselineFrame + 4] = 0;
     const corruptUploads = [
       [truncated, "image/png", "png"],
       [badDepth, "image/png", "png"],
       [emptyScan, "image/jpeg", "jpg"],
+      [badPrecision, "image/jpeg", "jpg"],
       [
         Buffer.from(
           "UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQolZVtf+BiOh/AAA=",

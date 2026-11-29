@@ -141,6 +141,67 @@ async function png(input: ImageReader) {
   throw new InvalidImage();
 }
 
+// T.81 Table B.1 and Annexes F, G, H and J. The differential modes
+// retain their existing single-frame header checks, without parsing a hierarchy.
+type JpegMode =
+  | "baseline"
+  | "sequential"
+  | "progressive"
+  | "lossless"
+  | "differential-lossless";
+
+const jpegModes = new Map<number, JpegMode>([
+  [0xc0, "baseline"],
+  [0xc1, "sequential"],
+  [0xc2, "progressive"],
+  [0xc3, "lossless"],
+  [0xc5, "sequential"],
+  [0xc6, "progressive"],
+  [0xc7, "differential-lossless"],
+  [0xc9, "sequential"],
+  [0xca, "progressive"],
+  [0xcb, "lossless"],
+  [0xcd, "sequential"],
+  [0xce, "progressive"],
+  [0xcf, "differential-lossless"],
+] as const);
+
+function validJpegPrecision(mode: JpegMode, precision: number) {
+  if (mode === "baseline") return precision === 8;
+  if (mode === "lossless" || mode === "differential-lossless")
+    return precision >= 2 && precision <= 16;
+  return precision === 8 || precision === 12;
+}
+
+function validJpegScan(
+  mode: JpegMode,
+  precision: number,
+  components: number,
+  params: DataView,
+) {
+  const start = params.getUint8(0);
+  const end = params.getUint8(1);
+  const high = params.getUint8(2) >> 4;
+  const low = params.getUint8(2) & 15;
+  if (mode === "progressive")
+    return (
+      (start === 0
+        ? end === 0
+        : components === 1 && start <= end && end <= 63) &&
+      high <= 13 &&
+      low <= 13 &&
+      (high === 0 || high === low + 1)
+    );
+  if (mode === "lossless" || mode === "differential-lossless")
+    return (
+      (mode === "lossless" ? start >= 1 && start <= 7 : start === 0) &&
+      end === 0 &&
+      high === 0 &&
+      low < precision
+    );
+  return start === 0 && end === 63 && high === 0 && low === 0;
+}
+
 // Scan for markers with native indexOf. Stuffed bytes and restart markers
 // remain part of the scan, while actual segment headers count against the cap.
 async function jpeg(input: ImageReader) {
@@ -148,8 +209,10 @@ async function jpeg(input: ImageReader) {
   let scan = false;
   let hasScan = false;
   let dimensions: readonly [number, number] | undefined;
-  const components = new Map<number, number>();
+  const components = new Map<number, { index: number; units: number }>();
   let tableLimit = 0;
+  let mode: JpegMode | undefined;
+  let precision = 0;
   for (let segments = 0; segments < 4096; ) {
     const marker = await input.marker(scan);
     segments++;
@@ -161,16 +224,17 @@ async function jpeg(input: ImageReader) {
     requireImage(marker && marker !== 0xd8);
     const len = (await input.take(2)).getUint16(0) - 2;
     requireImage(len >= 0);
-    if (
-      marker >= 0xc0 &&
-      marker <= 0xcf &&
-      ![0xc4, 0xc8, 0xcc].includes(marker)
-    ) {
+    const frameMode = jpegModes.get(marker);
+    if (frameMode) {
+      mode = frameMode;
       requireImage(len >= 6 && !dimensions);
       const frame = await input.take(6);
+      precision = frame.getUint8(0);
+      requireImage(validJpegPrecision(mode, precision));
       const count = frame.getUint8(5);
       requireImage(count > 0 && len === 6 + 3 * count);
       dimensions = [frame.getUint16(3), frame.getUint16(1)];
+      // Preserve the existing 16-destination arithmetic compatibility.
       tableLimit = marker === 0xc0 ? 1 : marker >= 0xc9 ? 15 : 3;
       const entries = await input.take(3 * count);
       for (let i = 0; i < count; i++) {
@@ -184,28 +248,35 @@ async function jpeg(input: ImageReader) {
             horizontal <= 4 &&
             vertical >= 1 &&
             vertical <= 4 &&
-            entries.getUint8(3 * i + 2) <= 3,
+            entries.getUint8(3 * i + 2) <=
+              (mode === "lossless" || mode === "differential-lossless" ? 0 : 3),
         );
-        components.set(id, i);
+        components.set(id, { index: i, units: horizontal * vertical });
       }
     } else if (marker === 0xda) {
-      requireImage(dimensions && len >= 6);
+      requireImage(dimensions && mode && len >= 6);
       const count = (await input.take(1)).getUint8(0);
       requireImage(count > 0 && count <= 4 && len === 4 + 2 * count);
       const selectors = await input.take(2 * count);
       let previous = -1;
+      let units = 0;
       for (let i = 0; i < count; i++) {
-        const index = components.get(selectors.getUint8(2 * i));
+        const component = components.get(selectors.getUint8(2 * i));
         const tables = selectors.getUint8(2 * i + 1);
         requireImage(
-          index !== undefined &&
-            index > previous &&
+          component &&
+            component.index > previous &&
             tables >> 4 <= tableLimit &&
-            (tables & 15) <= tableLimit,
+            (tables & 15) <=
+              (mode === "lossless" || mode === "differential-lossless"
+                ? 0
+                : tableLimit),
         );
-        previous = index;
+        previous = component.index;
+        units += component.units;
       }
-      await input.skip(3);
+      requireImage(count === 1 || units <= 10);
+      requireImage(validJpegScan(mode, precision, count, await input.take(3)));
     } else await input.skip(len);
     scan = marker === 0xda;
     hasScan ||= scan;

@@ -130,3 +130,102 @@ it.each([
     details: { reason: "design_image_invalid" },
   });
 });
+
+// These fixtures exercise frame and scan headers while leaving entropy opaque.
+function jpegHeaders(
+  marker: number,
+  precision: number,
+  scan: readonly number[],
+  count = 1,
+  tables = 0,
+) {
+  const data = [
+    255,
+    216,
+    255,
+    marker,
+    0,
+    8 + 3 * count,
+    precision,
+    0,
+    1,
+    0,
+    1,
+    count,
+  ];
+  for (let id = 1; id <= count; id++) data.push(id, 17, 0);
+  data.push(255, 218, 0, 6 + 2 * count, count);
+  for (let id = 1; id <= count; id++) data.push(id, tables);
+  return Uint8Array.of(...data, ...scan, 255, 217);
+}
+
+it.each([
+  [0xc0, [8], [0, 12], [0, 63, 0]],
+  [0xc1, [8, 12], [0, 10], [0, 63, 0]],
+  [0xc2, [8, 12], [0, 10], [0, 0, 0]],
+  [0xc3, [2, 16], [1, 17], [1, 0, 0]],
+  [0xc5, [8, 12], [0, 10], [0, 63, 0]],
+  [0xc6, [8, 12], [0, 10], [0, 0, 0]],
+  [0xc7, [2, 16], [1, 17], [0, 0, 0]],
+  [0xc9, [8, 12], [0, 10], [0, 63, 0]],
+  [0xca, [8, 12], [0, 10], [0, 0, 0]],
+  [0xcb, [2, 16], [1, 17], [1, 0, 0]],
+  [0xcd, [8, 12], [0, 10], [0, 63, 0]],
+  [0xce, [8, 12], [0, 10], [0, 0, 0]],
+  [0xcf, [2, 16], [1, 17], [0, 0, 0]],
+] as const)(
+  "checks sample precision for JPEG marker %i",
+  async (marker, allowed, invalid, scan) => {
+    for (const precision of allowed)
+      await expect(
+        validate(jpegHeaders(marker, precision, scan), "image/jpeg"),
+      ).resolves.toBeUndefined();
+    for (const precision of invalid)
+      await expect(
+        validate(jpegHeaders(marker, precision, scan), "image/jpeg"),
+      ).rejects.toMatchObject({ details: { reason: "design_image_invalid" } });
+  },
+);
+
+it.each([
+  ["sequential spectral bounds", 0xc0, 8, [1, 63, 0], 1, 0],
+  ["sequential approximation", 0xc1, 12, [0, 63, 1], 1, 0],
+  ["progressive DC range", 0xc2, 8, [0, 4, 0], 1, 0],
+  ["progressive AC interleave", 0xca, 12, [1, 63, 0], 2, 0],
+  ["progressive AC range", 0xc6, 8, [9, 8, 0], 1, 0],
+  ["progressive refinement", 0xce, 12, [1, 63, 0x31], 1, 0],
+  ["progressive approximation bound", 0xc2, 8, [0, 0, 14], 1, 0],
+  ["lossless predictor", 0xc3, 8, [0, 0, 0], 1, 0],
+  ["differential lossless predictor", 0xcf, 8, [1, 0, 0], 1, 0],
+  ["lossless spectral end", 0xcb, 16, [1, 1, 0], 1, 0],
+  ["lossless approximation high", 0xcb, 16, [1, 0, 16], 1, 0],
+  ["lossless point transform", 0xcb, 8, [1, 0, 8], 1, 0],
+  ["lossless AC selector", 0xc7, 16, [0, 0, 0], 1, 1],
+] as const)(
+  "rejects invalid JPEG %s",
+  async (_name, marker, precision, scan, count, tables) => {
+    await expect(
+      validate(
+        jpegHeaders(marker, precision, scan, count, tables),
+        "image/jpeg",
+      ),
+    ).rejects.toMatchObject({ details: { reason: "design_image_invalid" } });
+  },
+);
+
+it.each([
+  [0xc0, 8, [0, 63, 0], 4, 0x11],
+  [0xc2, 8, [0, 0, 0], 4, 0],
+  [0xca, 12, [1, 63, 0x21], 1, 0x0f],
+  [0xcb, 16, [7, 0, 15], 1, 0xf0],
+] as const)(
+  "accepts JPEG header combination for marker %i",
+  async (marker, precision, scan, count, tables) => {
+    await expect(
+      validate(
+        jpegHeaders(marker, precision, scan, count, tables),
+        "image/jpeg",
+      ),
+    ).resolves.toBeUndefined();
+  },
+);
