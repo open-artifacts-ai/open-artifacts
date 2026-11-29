@@ -424,8 +424,125 @@ function hasIndependentClear(
   return cleared;
 }
 
-/** Resolves a `new Promise(exec)` argument (inline or named function binding) to its function node. */
-function resolveExecutor(
+/** Checks if an options object's array property (`apis` or `toFake`) allows `setTimeout`. */
+function fakesSetTimeoutOption(
+  arg: ts.Expression | undefined,
+  propName: "apis" | "toFake",
+): boolean {
+  if (!arg) return true;
+  if (!ts.isObjectLiteralExpression(arg)) return false;
+  const prop = arg.properties.find(
+    (p): p is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(p) &&
+      ((ts.isIdentifier(p.name) && p.name.text === propName) ||
+        (ts.isStringLiteral(p.name) && p.name.text === propName)),
+  );
+  if (!prop) return true;
+  if (!ts.isArrayLiteralExpression(prop.initializer)) return false;
+  return prop.initializer.elements.some(
+    (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
+  );
+}
+
+/** Returns `"enable"` / `"disable"` if `call` toggles fake `setTimeout` timers. */
+function fakeTimerToggle(
+  call: ts.CallExpression,
+): "enable" | "disable" | undefined {
+  const expr = call.expression;
+  if (!ts.isPropertyAccessExpression(expr)) return undefined;
+  const method = expr.name.text;
+  // `mock.timers.enable(...)` / `t.mock.timers.enable(...)` / `*.timers.reset()`
+  if (
+    ts.isPropertyAccessExpression(expr.expression) &&
+    expr.expression.name.text === "timers"
+  ) {
+    if (method === "enable") {
+      return fakesSetTimeoutOption(call.arguments[0], "apis")
+        ? "enable"
+        : undefined;
+    }
+    if (method === "reset") return "disable";
+  }
+  // `vi.useFakeTimers(...)` / `jest.useFakeTimers(...)` / `sinon.useFakeTimers(...)`
+  if (
+    ts.isIdentifier(expr.expression) &&
+    (expr.expression.text === "vi" ||
+      expr.expression.text === "jest" ||
+      expr.expression.text === "sinon")
+  ) {
+    if (method === "useFakeTimers") {
+      return fakesSetTimeoutOption(call.arguments[0], "toFake")
+        ? "enable"
+        : undefined;
+    }
+    if (method === "useRealTimers") return "disable";
+  }
+  return undefined;
+}
+
+/** Scans a single statement (not entering nested functions or `finally` blocks) for fake-timer toggles. */
+function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
+  let active = cur;
+  visit(stmt, (n) => {
+    if (isFunctionLike(n)) {
+      // Allow `beforeEach(() => { ... })` / `beforeAll(() => { ... })` at describe scope.
+      if (
+        n.parent &&
+        ts.isCallExpression(n.parent) &&
+        ts.isIdentifier(n.parent.expression) &&
+        (n.parent.expression.text === "beforeEach" ||
+          n.parent.expression.text === "beforeAll") &&
+        n.parent.arguments[0] === n
+      ) {
+        return undefined;
+      }
+      return false;
+    }
+    if (ts.isCallExpression(n)) {
+      const toggle = fakeTimerToggle(n);
+      if (toggle === "enable") active = true;
+      else if (toggle === "disable") active = false;
+    }
+    return undefined;
+  });
+  return active;
+}
+
+/** True when `node` executes under active fake `setTimeout` timers in its enclosing scopes. */
+function hasFakeSetTimeoutActive(node: ts.Node): boolean {
+  // Collect enclosing statement lists from outermost to innermost, pairing each
+  // with the direct child statement containing `node`.
+  const layers: Array<{
+    statements: readonly ts.Statement[];
+    targetStmt: ts.Statement;
+  }> = [];
+  let child: ts.Node = node;
+  let parent: ts.Node | undefined = node.parent;
+  while (parent) {
+    if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+      const stmt = parent.statements.find(
+        (s) => s === child || (s.pos <= child.pos && child.end <= s.end),
+      );
+      if (stmt)
+        layers.push({ statements: parent.statements, targetStmt: stmt });
+    }
+    child = parent;
+    parent = parent.parent;
+  }
+  layers.reverse();
+
+  let active = false;
+  for (const { statements, targetStmt } of layers) {
+    for (const stmt of statements) {
+      if (stmt === targetStmt) break;
+      active = statementFakeTimerState(stmt, active);
+    }
+  }
+  return active;
+}
+
+/** Resolves a function-like node from an expression (inline or same-file identifier binding). */
+function resolveFunction(
   arg: ts.Expression | undefined,
 ):
   | ts.ArrowFunction
@@ -448,32 +565,82 @@ function resolveExecutor(
   return undefined;
 }
 
-/** True when a `new Promise(exec)` uses `setTimeout` without a real signal cancel. */
-function isBareTimeoutPromise(
-  node: ts.NewExpression,
-  bindings: TimerBindings,
-): boolean {
-  const exec = resolveExecutor(node.arguments?.[0]);
-  if (!exec?.body) return false;
-  const execBody = exec.body;
-  let bad = false;
-  visit(execBody, (n) => {
-    if (bad) return false;
-    if (
-      ts.isCallExpression(n) &&
-      isTimerCallee(n.expression, "setTimeout", bindings)
-    ) {
-      const timerBinding = timerAssignedBinding(n);
-      if (
-        !timerBinding ||
-        !hasIndependentClear(execBody, n, timerBinding, bindings)
-      ) {
-        bad = true;
+/** True if `expr` references any binding in `targets`. */
+function referencesAnyBinding(expr: ts.Node, targets: Set<ts.Node>): boolean {
+  let hit = false;
+  visit(expr, (n) => {
+    if (hit) return false;
+    if (ts.isIdentifier(n)) {
+      const b = resolveBinding(n);
+      if (b && targets.has(b)) {
+        hit = true;
         return false;
       }
     }
     return undefined;
   });
+  return hit;
+}
+
+/** True when a `new Promise(exec)` uses `setTimeout` without a real signal cancel or active fake clock. */
+function isBareTimeoutPromise(
+  node: ts.NewExpression,
+  bindings: TimerBindings,
+): boolean {
+  if (hasFakeSetTimeoutActive(node)) return false;
+  const exec = resolveFunction(node.arguments?.[0]);
+  if (!exec?.body) return false;
+  const initialSettle = new Set<ts.Node>();
+  for (const p of exec.parameters) {
+    if (ts.isIdentifier(p.name)) initialSettle.add(p.name);
+  }
+  const queue: Array<{ body: ts.Node; settle: Set<ts.Node> }> = [
+    { body: exec.body, settle: initialSettle },
+  ];
+  const seen = new Set<ts.Node>([exec.body]);
+  let bad = false;
+  while (queue.length > 0 && !bad) {
+    const { body, settle } = queue.shift() as {
+      body: ts.Node;
+      settle: Set<ts.Node>;
+    };
+    visit(body, (n) => {
+      if (bad) return false;
+      if (ts.isCallExpression(n)) {
+        if (isTimerCallee(n.expression, "setTimeout", bindings)) {
+          const timerBinding = timerAssignedBinding(n);
+          if (
+            !timerBinding ||
+            !hasIndependentClear(body, n, timerBinding, bindings)
+          ) {
+            bad = true;
+            return false;
+          }
+        } else if (
+          ts.isIdentifier(n.expression) &&
+          !isTimerCallee(n.expression, "clearTimeout", bindings)
+        ) {
+          const target = resolveFunction(n.expression);
+          if (target?.body && !seen.has(target.body)) {
+            // Only follow helpers that receive a settle callback (resolve/reject).
+            const nextSettle = new Set<ts.Node>();
+            for (let i = 0; i < n.arguments.length; i++) {
+              if (referencesAnyBinding(n.arguments[i], settle)) {
+                const param = target.parameters[i];
+                if (param && ts.isIdentifier(param.name))
+                  nextSettle.add(param.name);
+              }
+            }
+            if (nextSettle.size > 0) {
+              seen.add(target.body);
+              queue.push({ body: target.body, settle: nextSettle });
+            }
+          }
+        }
+      }
+      return undefined;
+    });
+  }
   return bad;
 }
 

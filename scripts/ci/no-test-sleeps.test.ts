@@ -52,6 +52,7 @@ describe("no-test-sleeps", () => {
           "await new Promise((resolve) => { const t = setTimeout(resolve, 5); { const t = setInterval(() => {}, 50); clearTimeout(t); } });",
           "function later(resolve: () => void) { setTimeout(resolve, 5); }",
           "await new Promise(later);",
+          "await new Promise((resolve) => later(resolve));",
           'import { setTimeout as schedule } from "node:timers";',
           "await new Promise((resolve) => schedule(resolve, 5));",
           'import { setTimeout } from "node:timers/promises";',
@@ -77,11 +78,50 @@ describe("no-test-sleeps", () => {
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
+      "setTimeout promise",
       "timers/promises",
       "timers/promises",
       "timers/promises",
       "timers/promises",
     ]);
+  });
+
+  it("permits simulated time under active fake timers but flags real sleeps after reset or Date-only fakes", () => {
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "try {",
+          "  const done = new Promise((resolve) => setTimeout(resolve, 60_000));",
+          "  mock.timers.tick(60_000);",
+          "  await done;",
+          "} finally {",
+          "  mock.timers.reset();",
+          "}",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "mock.timers.reset();",
+          "await new Promise((resolve) => setTimeout(resolve, 5));",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'vi.useFakeTimers({ toFake: ["Date"] });',
+          "await new Promise((resolve) => setTimeout(resolve, 5));",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
   });
 
   it("leaves a signal wait with a clearTimeout deadline, fake clocks, strings and comments alone", () => {
