@@ -23,7 +23,16 @@ export const useAskSlots = (artifactId: string, enabled = true) =>
       !(e instanceof ApiClientError && e.status === 404) && n < 1,
     queryFn: async ({ signal }): Promise<AskSlot[]> => {
       try {
-        return await api.get(R.askSlots(artifactId), AskSlotListSchema, signal);
+        // #3504: the server sets `Cache-Control: private, max-age=5` (#2536),
+        // while TanStack Query holds `staleTime: 5_000`. Bypass the browser's
+        // HTTP cache so invalidations (answer, edit, withdraw, resolve) and
+        // live comment events always fetch the server's current state.
+        return await api.get(
+          R.askSlots(artifactId),
+          AskSlotListSchema,
+          signal,
+          { cache: "no-store" },
+        );
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) return [];
         throw e;

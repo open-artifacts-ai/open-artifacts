@@ -3,6 +3,8 @@
 //   page title, "See it in context" link, placer note, and decided state
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
 import { readFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@oa/shared";
 import { expect, test } from "@playwright/test";
@@ -116,4 +118,199 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
         .evaluate((el) => el.getBoundingClientRect().height),
     )
     .toBe(0);
+});
+
+// #3504: GET /ask-slots sends `Cache-Control: private, max-age=5` (#2536).
+// When the viewer answers/resolves, edits, or withdraws within 5 seconds, the
+// browser MUST NOT serve the stale cached GET /ask-slots from Chromium's HTTP
+// cache: the [data-oa-ask] slot card must refresh immediately with zero wait.
+test("ask slot refreshes immediately within 5s despite Cache-Control: private, max-age=5 (#3504)", async ({
+  page,
+  baseURL,
+}) => {
+  const vite = new URL(baseURL ?? "http://localhost:5199");
+
+  let slotPhase: "open" | "decided" | "edited" | "withdrawn" = "open";
+  let networkHits = 0;
+
+  // Serve GET /ask-slots from a real HTTP server (not page.route, which
+  // disables Chromium's HTTP cache and skips caching fulfilled responses) so
+  // Chromium genuinely caches `Cache-Control: private, max-age=5`.
+  const proxy = createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (
+      req.method === "GET" &&
+      reqUrl.pathname === `/api/v1/artifacts/${ID}/ask-slots`
+    ) {
+      networkHits += 1;
+      const base = {
+        key: "launch-day",
+        home: { artifactId: ID, title: "Landing page" },
+        threadId: "t-hero-1",
+        commentId: "c-hero-1",
+        author: { kind: "agent", name: "OA Platform", me: false },
+      };
+      const body =
+        slotPhase === "withdrawn"
+          ? []
+          : [
+              {
+                ...base,
+                ask: {
+                  question:
+                    slotPhase === "edited"
+                      ? "Which hero layout ships today?"
+                      : "Which layout do we ship?",
+                  options: [
+                    { id: "wide", label: "Wide hero" },
+                    { id: "compact", label: "Compact hero" },
+                  ],
+                  to: [{ kind: "user", id: "me", name: "Me", me: true }],
+                  closed: slotPhase === "decided",
+                  ...(slotPhase === "decided"
+                    ? {
+                        answer: {
+                          by: { kind: "user", id: "me", name: "Me", me: true },
+                          optionId: "compact",
+                          at: "2026-11-29T10:00:00Z",
+                          typed: true,
+                          yes: true,
+                        },
+                      }
+                    : {}),
+                },
+              },
+            ];
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "private, max-age=5",
+      });
+      res.end(JSON.stringify(body));
+      return;
+    }
+
+    const upstream = httpRequest(
+      {
+        hostname: vite.hostname,
+        port: vite.port,
+        path: req.url,
+        method: req.method,
+        headers: { ...req.headers, host: vite.host },
+      },
+      (upRes) => {
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+        upRes.pipe(res);
+      },
+    );
+    upstream.on("error", () => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end();
+    });
+    req.pipe(upstream);
+  });
+
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const { port } = proxy.address() as AddressInfo;
+
+  try {
+    // Point only the iframe's /content-url at Vite's cross-origin mock-askslots
+    // page (zero page.route calls, keeping Chromium's HTTP cache enabled).
+    await page.addInitScript(
+      ({ id, frameUrl }) => {
+        const real = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (url.includes(`/api/v1/artifacts/${id}/content-url`)) {
+            return new Response(
+              JSON.stringify({ url: frameUrl, version: 1, expiresAt: null }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return real(input, init);
+        };
+      },
+      {
+        id: ID,
+        frameUrl: `${vite.origin}/mock-askslots.html?id=${ID}`,
+      },
+    );
+
+    // ?mock=asks seeds real comment threads in MSW and leaves GET /ask-slots
+    // unhandled so it flows through Chromium's real HTTP cache to `proxy`.
+    await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=asks`);
+
+    const card = page.locator('[data-ask-slot="launch-day"]');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("Which layout do we ship?");
+    await expect(card).toContainText("Open the thread to answer.");
+    expect(networkHits).toBe(1);
+
+    // Open the comments panel to answer and resolve within the 5s max-age window.
+    await page.getByRole("button", { name: /^Comments/ }).click();
+    const panel = page.getByRole("complementary", { name: "Comments" });
+    const askThread = panel
+      .locator("[data-thread]")
+      .filter({ hasText: "Which layout do we ship?" });
+    await expect(askThread).toBeVisible();
+
+    // 1. Answer + Resolve -> card must immediately show "✓ Decided: Compact hero".
+    await askThread.getByRole("button", { name: /Compact hero/ }).click();
+    slotPhase = "decided";
+    await askThread.getByRole("button", { name: /^Resolve$/ }).click();
+    await expect(card).toContainText("Decided: Compact hero", {
+      timeout: 2500,
+    });
+    const hitsAfterResolve = networkHits;
+    expect(hitsAfterResolve).toBeGreaterThan(1);
+
+    // 2. Edit a comment -> invalidated refetch must bypass HTTP cache immediately.
+    const editableThreadId = await panel
+      .locator("[data-thread]")
+      .filter({ hasText: "Ship the banner?" })
+      .getAttribute("data-thread");
+    expect(editableThreadId).toBeTruthy();
+    const editableThread = panel.locator(`[data-thread="${editableThreadId}"]`);
+    await expect(editableThread).toBeVisible();
+    slotPhase = "edited";
+    await editableThread
+      .getByRole("button", { name: "Comment actions" })
+      .click();
+    await editableThread.getByRole("button", { name: /^Edit$/ }).click();
+    await editableThread.getByRole("textbox").fill("Ship the banner today?");
+    await editableThread.getByRole("button", { name: /^Save$/ }).click();
+    await expect(card).toContainText("Which hero layout ships today?", {
+      timeout: 2500,
+    });
+    expect(networkHits).toBeGreaterThan(hitsAfterResolve);
+
+    // 3. Withdraw (delete / withdrawn slot list) -> card vanishes & slot collapses to 0px.
+    const hitsBeforeWithdraw = networkHits;
+    slotPhase = "withdrawn";
+    await editableThread
+      .getByRole("button", { name: "Comment actions" })
+      .click();
+    await editableThread.getByRole("button", { name: /^Delete$/ }).click();
+    const confirm = page.getByRole("alertdialog");
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.getByRole("button", { name: /^Delete/ }).click();
+    }
+    await expect(card).toHaveCount(0, { timeout: 2500 });
+    expect(networkHits).toBeGreaterThan(hitsBeforeWithdraw);
+    const frame = page.frameLocator("iframe.oa-vframe");
+    await expect
+      .poll(() =>
+        frame
+          .locator('[data-oa-ask="launch-day"]')
+          .evaluate((el) => el.getBoundingClientRect().height),
+      )
+      .toBe(0);
+  } finally {
+    proxy.closeAllConnections();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  }
 });

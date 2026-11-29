@@ -803,4 +803,172 @@ describe("ask slots: the read route", () => {
     const bodyFresh = (await resFresh.json()) as AskSlot[];
     expect(bodyFresh[0]?.note).toBe("Updated via API");
   });
+
+  it("invalidates the 5s server cache immediately on edit, answer, resolve/reopen, take-back, and withdraw (#3504)", async () => {
+    const u = await mk("sl-mut");
+    const decider = await mk("sl-dec");
+    const home = await page(u, "Mutation Home");
+    const shown = await page(u, "Mutation Board");
+    // Give `decider` editor access on `home` so they can be named decider.
+    const shareRes = await api(app, R.shares(home), u.cookie, {
+      method: "PUT",
+      body: { email: decider.email, role: "editor" },
+    });
+    expect(shareRes.status).toBe(200);
+
+    // 1. Same-page + cross-page ask for edit -> answer -> resolve -> reopen
+    const a1 = await ask(u, home);
+    await api(app, R.askSlot(home, "own-a1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a1.threadId,
+        commentId: a1.commentId,
+        note: "Before edit",
+      },
+    });
+    await api(app, R.askSlot(shown, "board-a1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a1.threadId,
+        commentId: a1.commentId,
+        note: "Before edit",
+      },
+    });
+
+    const readBoth = async () => {
+      const [hRes, sRes] = await Promise.all([slots(home, u), slots(shown, u)]);
+      expect(hRes.status).toBe(200);
+      expect(sRes.status).toBe(200);
+      expect(hRes.headers.get("cache-control")).toBe("private, max-age=5");
+      expect(sRes.headers.get("cache-control")).toBe("private, max-age=5");
+      return [
+        (await hRes.json()) as AskSlot[],
+        (await sRes.json()) as AskSlot[],
+      ] as const;
+    };
+
+    // Prime 5s per-viewer server cache on both pages.
+    const [h0, s0] = await readBoth();
+    expect(h0[0]?.ask.closed).toBe(false);
+    expect(s0[0]?.ask.closed).toBe(false);
+
+    // Edit: update notes directly in DB (stays cached until editComment invalidates).
+    await E.DB.prepare(
+      "update artifact_ask_slots set note = ? where artifact_id in (?, ?) and slot_key in (?, ?)",
+    )
+      .bind("After edit", home, shown, "own-a1", "board-a1")
+      .run();
+    const editRes = await api(
+      app,
+      R.comment(home, a1.threadId, a1.commentId),
+      u.cookie,
+      { method: "PATCH", body: { body: "Edited context" } },
+    );
+    expect(editRes.status).toBe(200);
+    const [hEdit, sEdit] = await readBoth();
+    expect(hEdit[0]?.note).toBe("After edit");
+    expect(sEdit[0]?.note).toBe("After edit");
+
+    // Answer: immediately updates cached answer on both pages.
+    const ansRes = await api(
+      app,
+      R.commentAnswer(home, a1.threadId, a1.commentId),
+      u.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+    );
+    expect(ansRes.status).toBe(200);
+    const [hAns, sAns] = await readBoth();
+    expect(hAns[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+    expect(sAns[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+    expect(hAns[0]?.ask.closed).toBe(false);
+    expect(sAns[0]?.ask.closed).toBe(false);
+
+    // Resolve: flips ask.closed to true immediately (must invalidate server cache!).
+    const resStatus = await api(
+      app,
+      R.commentThread(home, a1.threadId),
+      u.cookie,
+      { method: "PATCH", body: { status: "resolved" } },
+    );
+    expect(resStatus.status).toBe(200);
+    const [hResolved, sResolved] = await readBoth();
+    expect(hResolved[0]?.ask.closed).toBe(true);
+    expect(sResolved[0]?.ask.closed).toBe(true);
+
+    // Reopen: flips ask.closed back to false immediately.
+    const reopenStatus = await api(
+      app,
+      R.commentThread(home, a1.threadId),
+      u.cookie,
+      { method: "PATCH", body: { status: "open" } },
+    );
+    expect(reopenStatus.status).toBe(200);
+    const [hReopen, sReopen] = await readBoth();
+    expect(hReopen[0]?.ask.closed).toBe(false);
+    expect(sReopen[0]?.ask.closed).toBe(false);
+
+    // Take back: delegated ask whose decider changes from decider back to u.
+    const delegated = await addThread(
+      E,
+      { id: home, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: u.userId, typed: true },
+      { userId: u.userId, short: "v1", owner: true, moderator: true },
+      {
+        anchor: NOTE,
+        body: "Delegated question",
+        ask: {
+          question: "Ship to beta?",
+          options: OPTS,
+          to: [{ key: decider.userId }],
+          decider: { key: decider.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const delCid = delegated.comments[0]?.id as string;
+    await api(app, R.askSlot(home, "own-del"), u.cookie, {
+      method: "PUT",
+      body: { homeArtifactId: home, threadId: delegated.id, commentId: delCid },
+    });
+    await api(app, R.askSlot(shown, "board-del"), u.cookie, {
+      method: "PUT",
+      body: { homeArtifactId: home, threadId: delegated.id, commentId: delCid },
+    });
+    const [hDel0, sDel0] = await readBoth();
+    expect(hDel0.find((s) => s.key === "own-del")?.ask.decider?.id).toBe(
+      decider.userId,
+    );
+    expect(sDel0.find((s) => s.key === "board-del")?.ask.decider?.id).toBe(
+      decider.userId,
+    );
+
+    const tbRes = await api(
+      app,
+      R.commentAskDecider(home, delegated.id, delCid),
+      u.cookie,
+      { method: "POST", body: { takeBack: true } },
+    );
+    expect(tbRes.status).toBe(200);
+    const [hDel1, sDel1] = await readBoth();
+    expect(hDel1.find((s) => s.key === "own-del")?.ask.decider?.id).toBe(
+      u.userId,
+    );
+    expect(sDel1.find((s) => s.key === "board-del")?.ask.decider?.id).toBe(
+      u.userId,
+    );
+
+    // Withdraw: removes the ask slot immediately on both pages.
+    const wdRes = await api(
+      app,
+      R.commentWithdraw(home, delegated.id, delCid),
+      u.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(wdRes.status).toBe(200);
+    const [hWd, sWd] = await readBoth();
+    expect(hWd.find((s) => s.key === "own-del")).toBeUndefined();
+    expect(sWd.find((s) => s.key === "board-del")).toBeUndefined();
+  });
 });

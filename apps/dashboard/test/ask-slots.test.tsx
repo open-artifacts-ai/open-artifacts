@@ -290,4 +290,122 @@ describe("ask cards in page slots (#2426 B)", () => {
     await waitFor(() => expect(card("done")).not.toBeNull());
     expect(card("done")?.textContent).toContain("✓ Decided: Yes, Friday");
   });
+
+  it("bypasses browser HTTP cache (cache: no-store) and immediately refreshes the slot on answer and resolve (#3504)", async () => {
+    const caches: (RequestCache | undefined)[] = [];
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes(`/api/v1/artifacts/${OWNED}/ask-slots`)) {
+        caches.push(init?.cache);
+      }
+      return origFetch(input, init);
+    });
+
+    let answered = false;
+    let resolved = false;
+    const currentAsk = () =>
+      ask({
+        closed: resolved,
+        ...(answered
+          ? {
+              answer: {
+                optionId: "yes",
+                by: { kind: "user", id: "me", name: "Me", me: true },
+                at: "2026-11-05T11:00:00Z",
+                typed: true,
+                yes: true,
+              },
+            }
+          : {}),
+      });
+    const currentThread = () => ({
+      id: "t-launch-day",
+      anchor: { kind: "note" as const },
+      version: 1,
+      status: resolved ? ("resolved" as const) : ("open" as const),
+      resolvedBy: resolved
+        ? { kind: "user" as const, id: "me", name: "Me", me: true }
+        : null,
+      resolvedAt: resolved ? "2026-11-05T11:01:00Z" : null,
+      createdAt: "2026-11-05T10:00:00Z",
+      comments: [
+        {
+          id: "c-launch-day",
+          body: "Ship it Friday?",
+          author: { kind: "agent" as const, name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: currentAsk(),
+        },
+      ],
+    });
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([slot("launch-day", { ask: currentAsk() })], {
+          headers: { "cache-control": "private, max-age=5" },
+        }),
+      ),
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [currentThread()],
+          open: resolved ? 0 : 1,
+          truncated: false,
+        }),
+      ),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-launch-day", "c-launch-day")}`,
+        () => {
+          answered = true;
+          return HttpResponse.json(currentThread().comments[0]);
+        },
+      ),
+      http.patch(`*${R.commentThread(OWNED, "t-launch-day")}`, () => {
+        resolved = true;
+        return HttpResponse.json(currentThread());
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await waitFor(() =>
+      expect(card("launch-day")?.textContent).toContain(
+        "Open the thread to answer.",
+      ),
+    );
+    expect(caches).toEqual(["no-store"]);
+
+    // Click slot card to open the ask thread, answer it, and resolve it.
+    await screen.findByRole("button", { name: "Comments, 1 open" });
+    fireEvent.click(
+      within(card("launch-day") as HTMLElement).getByRole("button", {
+        name: /Atlas asks you/,
+      }),
+    );
+    const panel = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: /Yes, Friday/ }),
+    );
+    await waitFor(() => expect(caches.length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(within(panel).getByRole("button", { name: /^Resolve/ }));
+
+    // Slot card immediately transitions to Decided without waiting 5s.
+    await waitFor(() =>
+      expect(card("launch-day")?.textContent).toContain(
+        "✓ Decided: Yes, Friday",
+      ),
+    );
+    expect(caches.length).toBeGreaterThanOrEqual(3);
+    expect(caches.every((c) => c === "no-store")).toBe(true);
+  });
 });
