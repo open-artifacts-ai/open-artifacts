@@ -15,7 +15,16 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import { serveDaemon } from "@oa/bus-ipc";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { build } from "esbuild";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   codexHookOutput,
   parseCodexHookThread,
@@ -201,110 +210,148 @@ describe("oa-bus rules codex-hook (#3043)", () => {
     }
   });
 
-  it.each([
-    {
-      label: "piped JSON",
-      mode: "json" as const,
-      wantThread: "01a224c5-5dca-7683-b529-1b005a61a2a8",
-    },
-    { label: "EOF stdin", mode: "eof" as const, wantThread: undefined },
-    {
-      label: "oversized stdin (>64 KiB)",
-      mode: "oversized" as const,
-      wantThread: undefined,
-    },
-    {
-      label: "silent open stdin",
-      mode: "silent" as const,
-      wantThread: undefined,
-    },
-  ])(
-    "subprocesses `rules codex-hook` against a real daemon socket with $label (#3393)",
-    async ({ mode, wantThread }) => {
-      const home = mkdtempSync(
-        join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
-      );
-      dirs.push(home);
-      const seen: (string | undefined)[] = [];
-      const srv = await serveDaemon({
-        path: daemonSocketPath(home),
-        onHello: () => ({ error: "no" }),
-        onFrame: () => undefined,
-        onHabits: (req) => {
-          seen.push(req.codex_thread);
-          return "SUBPROCESS_RULES";
-        },
-      });
-      const jiti = fileURLToPath(
-        new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url),
-      );
-      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
-      const child = spawn(
-        process.execPath,
-        [jiti, cli, "rules", "codex-hook"],
-        {
-          env: { ...process.env, OA_BUS_HOME: home },
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      );
-      try {
-        const result = await new Promise<{
-          code: number | null;
-          signal: NodeJS.Signals | null;
-          out: string;
-          err: string;
-        }>((resolve, reject) => {
-          child.stdin.on("error", () => {});
-          let out = "";
-          let err = "";
-          child.stdout.on("data", (d) => {
-            out += d;
-          });
-          child.stderr.on("data", (d) => {
-            err += d;
-          });
-          child.on("error", reject);
-          child.on("close", (code, signal) =>
-            resolve({ code, signal, out: out.trim(), err: err.trim() }),
-          );
-          if (mode === "json") {
-            child.stdin.end(
-              JSON.stringify({
-                session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
-              }),
-            );
-          } else if (mode === "eof") {
-            child.stdin.end();
-          } else if (mode === "oversized") {
-            child.stdin.end(
-              JSON.stringify({
-                session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
-                pad: "x".repeat(70_000),
-              }),
-            );
-          }
-          // mode === "silent": leave child.stdin open without writing;
-          // child must still exit 0 after readCodexHookStdin's bound.
-        });
+  describe("real CLI subprocess against daemon socket (#3393)", () => {
+    let bundleDir = "";
+    let cliBundle = "";
 
-        const wantLine = JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "SessionStart",
-            additionalContext: "SUBPROCESS_RULES",
+    beforeAll(async () => {
+      // Bundle src/cli.ts once via esbuild (matching scripts/bundle.mjs) into a
+      // private temp dir so each subprocess exercises the real CLI + Unix socket
+      // without jiti's cold TS transpile racing a loaded CI runner.
+      bundleDir = mkdtempSync(join(tmpdir(), "oa-codex-cli-bundle-"));
+      cliBundle = join(bundleDir, "cli.mjs");
+      await build({
+        entryPoints: [fileURLToPath(new URL("../src/cli.ts", import.meta.url))],
+        outfile: cliBundle,
+        bundle: true,
+        platform: "node",
+        target: "node22",
+        format: "esm",
+        mainFields: ["module", "main"],
+        banner: {
+          js: [
+            'import { createRequire as __obCreateRequire } from "node:module";',
+            "const require = __obCreateRequire(import.meta.url);",
+          ].join("\n"),
+        },
+        alias: {
+          "@oa/shared/harness-skills": fileURLToPath(
+            new URL("../../shared/src/harness-skills.ts", import.meta.url),
+          ),
+          "@oa/shared/secrets": fileURLToPath(
+            new URL("../../shared/src/secrets.ts", import.meta.url),
+          ),
+        },
+        define: { __OA_BUS_VERSION__: JSON.stringify("0.0.0-test") },
+        external: ["bufferutil", "utf-8-validate"],
+        logLevel: "warning",
+      });
+    }, 30_000);
+
+    afterAll(() => {
+      if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
+    });
+
+    it.each([
+      {
+        label: "piped JSON",
+        mode: "json" as const,
+        wantThread: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+      },
+      { label: "EOF stdin", mode: "eof" as const, wantThread: undefined },
+      {
+        label: "oversized stdin (>64 KiB)",
+        mode: "oversized" as const,
+        wantThread: undefined,
+      },
+      {
+        label: "silent open stdin",
+        mode: "silent" as const,
+        wantThread: undefined,
+      },
+    ])(
+      "subprocesses `rules codex-hook` against a real daemon socket with $label (#3393)",
+      async ({ mode, wantThread }) => {
+        const home = mkdtempSync(
+          join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
+        );
+        dirs.push(home);
+        const seen: (string | undefined)[] = [];
+        const srv = await serveDaemon({
+          path: daemonSocketPath(home),
+          onHello: () => ({ error: "no" }),
+          onFrame: () => undefined,
+          onHabits: (req) => {
+            seen.push(req.codex_thread);
+            return "SUBPROCESS_RULES";
           },
         });
-        expect(result.signal, result.err).toBeNull();
-        expect(result.code, result.err).toBe(0);
-        expect(result.out, result.err).toBe(wantLine);
-        expect(seen).toEqual([wantThread]);
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill();
-        await srv.close();
-      }
-    },
-    // Covers jiti cold transpile on a loaded CI runner (see service.test.ts #1478).
-    15_000,
-  );
+        const child = spawn(
+          process.execPath,
+          [cliBundle, "rules", "codex-hook"],
+          {
+            env: { ...process.env, OA_BUS_HOME: home },
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        );
+        try {
+          const result = await new Promise<{
+            code: number | null;
+            signal: NodeJS.Signals | null;
+            out: string;
+            err: string;
+          }>((resolve, reject) => {
+            child.stdin.on("error", () => {});
+            let out = "";
+            let err = "";
+            child.stdout.on("data", (d) => {
+              out += d;
+            });
+            child.stderr.on("data", (d) => {
+              err += d;
+            });
+            child.on("error", reject);
+            child.on("close", (code, signal) =>
+              resolve({ code, signal, out: out.trim(), err: err.trim() }),
+            );
+            if (mode === "json") {
+              child.stdin.end(
+                JSON.stringify({
+                  session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+                }),
+              );
+            } else if (mode === "eof") {
+              child.stdin.end();
+            } else if (mode === "oversized") {
+              child.stdin.end(
+                JSON.stringify({
+                  session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
+                  pad: "x".repeat(70_000),
+                }),
+              );
+            }
+            // mode === "silent": leave child.stdin open without writing;
+            // child must still exit 0 after readCodexHookStdin's bound.
+          });
+
+          const wantLine = JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "SessionStart",
+              additionalContext: "SUBPROCESS_RULES",
+            },
+          });
+          expect(result.signal, result.err).toBeNull();
+          expect(result.code, result.err).toBe(0);
+          expect(result.out, result.err).toBe(wantLine);
+          expect(seen).toEqual([wantThread]);
+        } finally {
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill();
+          await srv.close();
+        }
+      },
+    );
+  });
 });
 
 describe("Codex hooks.json management (#3043)", () => {
