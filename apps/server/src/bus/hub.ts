@@ -65,7 +65,7 @@ import {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
+import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
@@ -92,6 +92,11 @@ import {
   namedRecorded,
   noteAgentNamed,
 } from "../services/onboarding-firsts.js";
+import {
+  dropPermissionPush,
+  dropPermissionPushesForAgents,
+  queuePermissionPush,
+} from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
@@ -185,10 +190,13 @@ import {
   applyStatus,
   applyWaiting,
   clearStatus,
+  dueWaitingNotifications,
   nextStatusDue,
+  nextWaitingNotifyDue,
   STATUS_CLEAR,
   type StatusChange,
   statusWire,
+  WAITING_NOTIFY_MS,
   waitingWire,
 } from "./status.js";
 import {
@@ -2205,10 +2213,13 @@ function agentUp(
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
-    // session name from /rename or /fork, never an auto prose title, so its
-    // agent_up is the user's choice (a fork title is still cut to "<parent>
-    // fork" by candidateName itself).
+    // session name from /rename or /fork, never an auto prose title, and
+    // #3386: any harness whose agent_up explicitly carries `name_chosen: true`
+    // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
+    // person's choice, so neither prose rule clobbers it (a fork title is still
+    // cut to "<parent> fork" by candidateName itself).
     f.kind !== "claude-code" &&
+      f.name_chosen !== true &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
@@ -4000,6 +4011,7 @@ function senderRef(f: ClientFrame): string | null {
     f.type === "list" ||
     f.type === "fetch" ||
     f.type === "status" ||
+    f.type === "agent_waiting" ||
     f.type === "follow" ||
     f.type === "unfollow" ||
     f.type === "following"
@@ -4791,12 +4803,12 @@ export class BusHub extends DurableObject<Env> {
       if (q.priorAgentId && q.agentName)
         this.#say(
           q.priorAgentId,
-          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${q.namespace}", name "${q.name}" and agent "${q.agentName}". To keep it, tell ${q.agentName} on the bus.`,
+          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
         );
     }
     this.#say(
       a.id,
-      `"${role.name}" is another session's role. You asked to take it over: its holder hands it over, or the person approves if the holder is gone. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
     );
   }
 
@@ -6277,7 +6289,7 @@ export class BusHub extends DurableObject<Env> {
     if (p?.action === "repoint" && p.priorAgentId && p.agentName)
       this.#say(
         p.priorAgentId,
-        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. To hand it over now, with its open asks, mentions and followed pages, call bus_role_propose with action "set", namespace "${p.namespace}", name "${p.name}" and agent "${p.agentName}".`,
+        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
       );
     return r;
   }
@@ -7105,6 +7117,12 @@ export class BusHub extends DurableObject<Env> {
 
     // #2079: as unknown as it is to an older hub without the cap.
     if (f.type === "waiting_query" && !waitingQueryGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
+    // #3363: as unknown as it is to an older hub without the cap.
+    if (f.type === "agent_waiting" && !waitingPermissionGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
       return;
     }
@@ -8517,8 +8535,27 @@ export class BusHub extends DurableObject<Env> {
     f: Extract<ClientFrame, { type: "agent_waiting" }>,
     sender: AgentRow,
   ): void {
-    if (applyWaiting(this.ctx.storage.sql, sender.id, f.waiting, this.#now()))
-      this.#statusChanged([sender], ws);
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    const prevSince =
+      f.waiting === null
+        ? (one<{ since: number | null }>(
+            sql,
+            "select waiting_since as since from agents where id = ? and live = 1",
+            sender.id,
+          )?.since ?? null)
+        : null;
+    if (!applyWaiting(sql, sender.id, f.waiting, now)) return;
+    this.#statusChanged([sender], ws);
+    if (f.waiting !== null) {
+      this.#arm(now + WAITING_NOTIFY_MS);
+    } else if (prevSince !== null) {
+      const owner = this.#userId();
+      if (owner)
+        this.ctx.waitUntil(
+          dropPermissionPush(this.env, owner, sender.id, prevSince),
+        );
+    }
   }
 
   /** Applied status changes: one roster_changed per namespace. */
@@ -9117,6 +9154,11 @@ export class BusHub extends DurableObject<Env> {
    */
   #closeSessions(agentIds: string[], capMail = false): void {
     if (agentIds.length === 0) return;
+    const owner = this.#userId();
+    if (owner)
+      this.ctx.waitUntil(
+        dropPermissionPushesForAgents(this.env, owner, agentIds),
+      );
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
@@ -10657,6 +10699,21 @@ export class BusHub extends DurableObject<Env> {
     return gone || (!paced && due.length >= BATCH);
   }
 
+  /** #3363: returns the subset of `permission:<agentId>:<since>` keys still live and waiting for that exact wait. */
+  activeWaitingKeys(keys: string[]): string[] {
+    if (keys.length === 0) return [];
+    const sql = this.ctx.storage.sql;
+    const rows = all<{ id: string; since: number }>(
+      sql,
+      `select a.id, a.waiting_since as since
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and m.revoked_at is null`,
+    );
+    const active = new Set(rows.map((r) => `permission:${r.id}:${r.since}`));
+    return keys.filter((k) => active.has(k));
+  }
+
   // ------------------------------------------------------------------- alarm
 
   /** Asks for the alarm at `t` (the earliest ask wins); committed after the event. */
@@ -10780,6 +10837,26 @@ export class BusHub extends DurableObject<Env> {
     // 5c. #1317: server notices due or expired.
     if (this.#sweepNotices(now)) more = true;
 
+    // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.
+    const dueWaits = dueWaitingNotifications(sql, now, BATCH);
+    if (dueWaits.length >= BATCH) more = true;
+    const owner = this.#userId();
+    if (owner && dueWaits.length > 0) {
+      for (const a of dueWaits) {
+        try {
+          await queuePermissionPush(this.env, owner, {
+            agentId: a.id,
+            agentName: a.name,
+            machineLabel: a.machineLabel,
+            label: a.waitingLabel,
+            since: a.waitingSince,
+          });
+        } catch (e) {
+          logWarn("bus_waiting_push_failed", e, { agentId: a.id });
+        }
+      }
+    }
+
     // 6. Housekeeping: B14 send keys
     // past SEND_KEY_RETAIN_MS, and final receipts told over 24 h ago (or never told, final over 24 h ago: keyed
     // on final_at, so a receipt finalized in this run is never deleted in it).
@@ -10895,6 +10972,7 @@ export class BusHub extends DurableObject<Env> {
       this.#purgeDeadline(),
       this.#defaultPurgeDeadline(),
       nextStatusDue(sql),
+      nextWaitingNotifyDue(sql),
       min("select min(expires_at) as t from former_names"),
       min("select min(not_before) as t from notices where parked = 0"),
       min("select min(expires_at) as t from notices"),

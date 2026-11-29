@@ -24,6 +24,7 @@ import { uninstall } from "./commands/uninstall.ts";
 import { installViaDaemon, update } from "./commands/update.ts";
 import { upgrade } from "./commands/upgrade.ts";
 import { use } from "./commands/use.ts";
+import { waitingHook } from "./commands/waiting-hook.ts";
 import { askDaemon, type Ctx, realCtx, say, sayErr } from "./context.ts";
 import { type Command, parse } from "./index.ts";
 
@@ -70,7 +71,8 @@ export async function main(
     !TERMINAL.has(cmd.cmd) &&
     cmd.cmd !== "install" &&
     cmd.cmd !== "uninstall" &&
-    cmd.cmd !== "rules"
+    cmd.cmd !== "rules" &&
+    cmd.cmd !== "waiting-hook"
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
@@ -155,6 +157,9 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-watch":
       // agy S3: the session's watcher, started once per agy process.
       return agyWatch(ctx);
+    case "waiting-hook":
+      // #3363: Claude Code permission-wait hook.
+      return waitingHook(ctx);
     case "mcp-proxy": {
       // #1856: OpenCode's or Codex's stand-in for the instance's /mcp; stdio, no listener.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;

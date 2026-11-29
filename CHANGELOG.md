@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.280.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.4...v0.280.0) (2026-11-29)
+
+
+### Features
+
+* **bus-cli:** add Claude Code permission-wait hooks ([#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363) slice 3) ([#3387](https://github.com/open-artifacts-ai/open-artifacts/issues/3387)) ([e6d66ac](https://github.com/open-artifacts-ai/open-artifacts/commit/e6d66ac11a6c831643ab0e5272955ba463d2e580))
+
+
+### Bug Fixes
+
+* **test:** wait for Share rows and expect 140px role width in share-layout e2e ([#3406](https://github.com/open-artifacts-ai/open-artifacts/issues/3406)) ([#3407](https://github.com/open-artifacts-ai/open-artifacts/issues/3407)) ([1c047b6](https://github.com/open-artifacts-ai/open-artifacts/commit/1c047b63ad83a29653bf20c3ead8e1a4a0fcc348))
+
+## [0.279.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.3...v0.279.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** allow agents to run oa-bus upgrade and update non-interactively ([#3388](https://github.com/open-artifacts-ai/open-artifacts/issues/3388)) ([#3390](https://github.com/open-artifacts-ai/open-artifacts/issues/3390)) ([248f34f](https://github.com/open-artifacts-ai/open-artifacts/commit/248f34fbb2ca17b16c3ae49090c2dc3e6af7e499))
+* **ci:** judge release checks by latest run and stop cancelling pr-title ([#3398](https://github.com/open-artifacts-ai/open-artifacts/issues/3398)) ([45552c0](https://github.com/open-artifacts-ai/open-artifacts/commit/45552c0ebf892d0c73766870909c9efb6bc9c830))
+
+## [0.279.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.2...v0.279.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** require browser confirmation for role handover over MCP ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3401](https://github.com/open-artifacts-ai/open-artifacts/issues/3401)) ([c85e042](https://github.com/open-artifacts-ai/open-artifacts/commit/c85e042064209e7a7ff1eba23aad6f78d92f581e))
+
+## [0.279.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.1...v0.279.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** count Antigravity /rename as person-named ([#3386](https://github.com/open-artifacts-ai/open-artifacts/issues/3386)) ([#3394](https://github.com/open-artifacts-ai/open-artifacts/issues/3394)) ([7b37f7d](https://github.com/open-artifacts-ai/open-artifacts/commit/7b37f7d7e4bac380303005fe9afdff9f7bdcf08c))
+
+## [0.279.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.0...v0.279.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** return the required Antigravity pre-tool decision ([#3396](https://github.com/open-artifacts-ai/open-artifacts/issues/3396)) ([b562923](https://github.com/open-artifacts-ai/open-artifacts/commit/b562923c2556bab34ed2252a3c9ab9cb691e2e0a))
+
+## [0.279.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.1...v0.279.0) (2026-11-28)
+
+
+### Features
+
+* **inbox:** add /inbox page, sidebar Inbox row, bell footer, and Library link ([#3017](https://github.com/open-artifacts-ai/open-artifacts/issues/3017)) ([#3380](https://github.com/open-artifacts-ai/open-artifacts/issues/3380)) ([15ec05f](https://github.com/open-artifacts-ai/open-artifacts/commit/15ec05fd3c8489196a67306b69d724062b7bd670))
+* **members:** show each person's [@handle](https://github.com/handle) on Settings &gt; Members ([#3375](https://github.com/open-artifacts-ai/open-artifacts/issues/3375)) ([#3378](https://github.com/open-artifacts-ai/open-artifacts/issues/3378)) ([f443cc3](https://github.com/open-artifacts-ai/open-artifacts/commit/f443cc3ace8da150cb398fc46e7df7ffe888f7f0))
+* **provisioning-contract:** allow invite-only no-domains email-code test fixtures ([#3379](https://github.com/open-artifacts-ai/open-artifacts/issues/3379)) ([8faea67](https://github.com/open-artifacts-ai/open-artifacts/commit/8faea672bb0131149e5994cf233baa016d3e6618))
+
+
+### Bug Fixes
+
+* **ci:** every shipped change needs a releasable PR title ([#3370](https://github.com/open-artifacts-ai/open-artifacts/issues/3370)) ([88f31a7](https://github.com/open-artifacts-ai/open-artifacts/commit/88f31a78f2bfd5554df0c5e631745c732ae4ead5))
+* **push:** omit the optional Topic header for Apple ([#3381](https://github.com/open-artifacts-ai/open-artifacts/issues/3381)) ([76bbfa7](https://github.com/open-artifacts-ai/open-artifacts/commit/76bbfa73f6effbdc62fbd0ab00b27e7ffb2adb43))
+
 ## [0.278.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.0...v0.278.1) (2026-11-28)
 
 

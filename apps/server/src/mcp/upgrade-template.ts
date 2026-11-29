@@ -240,6 +240,6 @@ ${CF_ENV} PROD_NAME=${NAME} TAG="$TAG" bash scripts/ci/prod-migration-guard.sh v
 
 If either check fails, stop and keep the recorded Worker version and bookmark for the operator. Report success only after both checks pass.
 
-If your user's machines run the agent bus, they update it by running the "Install the bus" step of \`${T("origin")}/llms.txt\` again: it checks the download against this release before it runs anything (see https://open-artifacts.com/docs/agent-bus/). Never tell them to run \`npx @open-artifacts/bus\`.
+If this machine runs the agent bus, you can upgrade it directly by running \`oa-bus upgrade\` (it checks the download against the release proof before installing anything, and runs non-interactively). On a machine without the bus installed yet, follow the "Install the bus" step of \`${T("origin")}/llms.txt\` (see https://open-artifacts.com/docs/agent-bus/). Never run or tell them to run \`npx @open-artifacts/bus\`.
 `;
 }

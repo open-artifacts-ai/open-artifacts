@@ -633,6 +633,7 @@ describe("RPC surface", () => {
     // The port's RPC surface (#1291): the Worker-only methods.
     expect(own).toEqual([
       "actOnAwayRole",
+      "activeWaitingKeys",
       "agentByNativeRef",
       "agentByProof",
       "closeAll",
