@@ -718,6 +718,14 @@ function isReadOnlyCall(call: ts.CallExpression): boolean {
     if (obj === "assert" || obj === "console" || obj === "expect") return true;
     if (obj === "JSON" && e.name.text === "stringify") return true;
     if (obj === "Array" && e.name.text === "isArray") return true;
+    if (
+      obj === "Promise" &&
+      (e.name.text === "race" ||
+        e.name.text === "any" ||
+        e.name.text === "all" ||
+        e.name.text === "allSettled")
+    )
+      return true;
     if (e.name.text === "enable" || e.name.text === "useFakeTimers")
       return true;
   }
@@ -1706,6 +1714,33 @@ function isInvocableUse(
   return false;
 }
 
+/** Resolves an inline array literal or an unmutated `const` identifier initialized with one. */
+function resolveStaticArrayLiteral(
+  expr: ts.Expression,
+  seen = new Set<ts.Node>(),
+): ts.ArrayLiteralExpression | undefined {
+  const e = unwrapExpr(expr);
+  if (ts.isArrayLiteralExpression(e)) return e;
+  if (ts.isIdentifier(e)) {
+    const binding = resolveBinding(e);
+    if (
+      binding &&
+      !seen.has(binding) &&
+      binding.parent &&
+      ts.isVariableDeclaration(binding.parent) &&
+      binding.parent.parent &&
+      ts.isVariableDeclarationList(binding.parent.parent) &&
+      binding.parent.parent.flags & ts.NodeFlags.Const &&
+      binding.parent.initializer &&
+      isUnmutatedConstBinding(binding)
+    ) {
+      seen.add(binding);
+      return resolveStaticArrayLiteral(binding.parent.initializer, seen);
+    }
+  }
+  return undefined;
+}
+
 /** Finds the end position of the earliest `await` of this deferred's promise directly in `scope`. */
 function firstPromiseAwaitEnd(
   scope: ts.Node,
@@ -1724,24 +1759,6 @@ function firstPromiseAwaitEnd(
       deferred.has(resolveBinding(u.expression) as ts.Node)
     );
   };
-  visit(scope, (n) => {
-    if (n !== scope && isFunctionLike(n)) return false;
-    if (
-      ts.isVariableDeclaration(n) &&
-      n.initializer &&
-      ts.isIdentifier(n.name)
-    ) {
-      const init = unwrapExpr(n.initializer);
-      if (
-        isDeferredPromiseAccess(init) ||
-        (ts.isIdentifier(init) && promises.has(resolveBinding(init) as ts.Node))
-      ) {
-        promises.add(n.name);
-      }
-    }
-    return undefined;
-  });
-
   const awaitsPromiseDirectly = (expr: ts.Expression): boolean => {
     const u = unwrapExpr(expr);
     if (isDeferredPromiseAccess(u)) return true;
@@ -1766,8 +1783,8 @@ function firstPromiseAwaitEnd(
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
       ) {
-        const arg = unwrapExpr(u.arguments[0]);
-        if (ts.isArrayLiteralExpression(arg)) {
+        const arg = resolveStaticArrayLiteral(u.arguments[0]);
+        if (arg) {
           return arg.elements.some((el) =>
             ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
           );
@@ -1778,8 +1795,8 @@ function firstPromiseAwaitEnd(
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
       ) {
-        const arg = unwrapExpr(u.arguments[0]);
-        if (ts.isArrayLiteralExpression(arg) && arg.elements.length > 0) {
+        const arg = resolveStaticArrayLiteral(u.arguments[0]);
+        if (arg && arg.elements.length > 0) {
           return arg.elements.every((el) =>
             ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
           );
@@ -1788,6 +1805,19 @@ function firstPromiseAwaitEnd(
     }
     return false;
   };
+
+  visit(scope, (n) => {
+    if (n !== scope && isFunctionLike(n)) return false;
+    if (
+      ts.isVariableDeclaration(n) &&
+      n.initializer &&
+      ts.isIdentifier(n.name) &&
+      awaitsPromiseDirectly(n.initializer)
+    ) {
+      promises.add(n.name);
+    }
+    return undefined;
+  });
 
   let minEnd: number | undefined;
   visit(scope, (n) => {
