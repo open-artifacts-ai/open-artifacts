@@ -575,7 +575,9 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await zoom.click();
   await page.getByRole("button", { name: "Fit all Artboards" }).click();
   const handle = canvas.getByRole("button", { name: `Resize ${tallName}` });
-  const dock = tools.locator("..");
+  const dock = workspace
+    .getByRole("group", { name: "Canvas controls" })
+    .locator("..");
   const handleBox = await handle.boundingBox();
   const dockBox = await dock.boundingBox();
   if (!handleBox || !dockBox) throw new Error("Missing resize or dock bounds");
