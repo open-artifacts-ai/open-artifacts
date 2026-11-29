@@ -246,6 +246,7 @@ export function DesignCanvas({
   version: number;
 }) {
   const [measured, setMeasured] = useState<MeasuredDraft>();
+  const [alignKeepFlow, setAlignKeepFlow] = useState(true);
   const measurement = useRef<AbortController | undefined>(undefined);
   const [inline, setInline] = useState<{
     id: string;
@@ -1166,6 +1167,11 @@ export function DesignCanvas({
       activeArtboard.elements.find((layer) => layer.id === id),
     );
     if (!choices.length || choices.some((layer) => !layer)) return;
+    const keepFlow =
+      kind === "align" &&
+      alignKeepFlow &&
+      choices.some((layer) => !!layer?.placement) &&
+      choices.some((layer) => !layer?.placement);
     const chosen = new Set(selectedIds);
     const isNested = (id: string) => {
       let parent = activeArtboard.elements.find(
@@ -1264,6 +1270,7 @@ export function DesignCanvas({
         scale: viewport.scale,
         edit,
         scopeRoot: definitionGeometry?.rootId,
+        keepFlow,
         signal: token.signal,
         fallback: kind === "ungroup" || (kind === "group" && flowGroup),
       });
@@ -2961,6 +2968,29 @@ export function DesignCanvas({
                         <option value="y:center">Align vertical centers</option>
                         <option value="y:end">Align bottom</option>
                       </select>
+                      {selectedIds.some(
+                        (id) =>
+                          selectionBoard.elements.find(
+                            (layer) => layer.id === id,
+                          )?.placement,
+                      ) &&
+                        selectedIds.some(
+                          (id) =>
+                            !selectionBoard.elements.find(
+                              (layer) => layer.id === id,
+                            )?.placement,
+                        ) && (
+                          <label className="flex min-h-10 items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={alignKeepFlow}
+                              onChange={(event) =>
+                                setAlignKeepFlow(event.currentTarget.checked)
+                              }
+                            />
+                            Keep Flow layers in place
+                          </label>
+                        )}
                     </>
                   )}
                   {selectedIds.length === 1 &&

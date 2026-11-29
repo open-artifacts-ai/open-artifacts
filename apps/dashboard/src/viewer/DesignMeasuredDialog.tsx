@@ -69,14 +69,14 @@ export function DesignMeasuredDialog({
                 <>
                   {(state.freeFallback ||
                     state.rearranged ||
-                    state.edit.kind === "align") && (
+                    state.convertedFlow) && (
                     <p className="text-sm text-muted-foreground">
                       {state.freeFallback
                         ? state.edit.kind === "group"
                           ? "Group as Free preserves the measured member positions. "
                           : "Free placement preserves the measured member positions. "
                         : ""}
-                      {state.edit.kind === "align"
+                      {state.edit.kind === "align" && state.convertedFlow
                         ? "Flow layers that move switch to Free. "
                         : ""}
                       {state.rearranged

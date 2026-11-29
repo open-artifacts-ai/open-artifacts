@@ -120,11 +120,25 @@ test("reorders by pointer and keyboard, edits composed text, and aligns and grou
     await handle.press("Escape");
     expect((await inspect()).version).toBe(before.version);
 
+    const current = await control(first).boundingBox();
+    if (!current) throw new Error("Missing reorder target");
+    await page.mouse.move(
+      current.x + current.width / 2,
+      current.y + current.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(0, current.y + current.height / 2);
+    await expect(page.locator("[data-design-flow-insertion]")).toHaveCount(0);
+    await page.mouse.up();
+    expect((await inspect()).version).toBe(before.version);
+
     await control(first).press("F2");
     const editor = page.getByRole("form", { name: "Edit First line" });
     const text = editor.getByRole("textbox", { name: "Inline layer text" });
     await expect(text).toBeFocused();
     await text.dispatchEvent("compositionstart");
+    await text.press("Escape");
+    await expect(editor).toBeVisible();
     await text.fill("繁體中文");
     await text.dispatchEvent("compositionend");
     await text.press("Enter");
@@ -152,6 +166,15 @@ test("reorders by pointer and keyboard, edits composed text, and aligns and grou
     const startY = handleBox.y + handleBox.height / 2;
     await page.mouse.move(startX, startY);
     await page.mouse.down();
+    await page.mouse.move(startX + 32 * scale, startY);
+    await expect(canvas.locator("[data-design-snap-guide]")).toHaveCount(1);
+    await page.mouse.move(startX + 34 * scale + 7, startY);
+    await expect(canvas.locator("[data-design-snap-guide]")).toHaveCount(1);
+    await page.keyboard.down("Alt");
+    await page.mouse.move(startX + 32 * scale, startY);
+    await expect(canvas.locator("[data-design-snap-guide]")).toHaveCount(0);
+    await page.keyboard.up("Alt");
+    await page.mouse.move(startX + 33 * scale, startY);
     await page.mouse.move(startX + 32 * scale, startY);
     await expect(canvas.locator("[data-design-snap-guide]")).toHaveCount(1);
     const screenshots = process.env.OA_DESIGN_SCREENSHOTS;
@@ -196,6 +219,16 @@ test("reorders by pointer and keyboard, edits composed text, and aligns and grou
           .map(({ placement }) => placement?.x),
       )
       .toEqual([40, 40]);
+    const alreadyAligned = (await inspect()).version;
+    await page
+      .getByLabel("Align layers", { exact: true })
+      .selectOption("x:start");
+    await expect(align.getByRole("alert")).toContainText("already aligned");
+    await expect(
+      align.getByRole("button", { name: "Save", exact: true }),
+    ).toBeDisabled();
+    await align.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect((await inspect()).version).toBe(alreadyAligned);
     await page.getByRole("button", { name: "Group", exact: true }).click();
     const group = page.getByRole("dialog", { name: "Group layers" });
     await group.getByRole("button", { name: "Save", exact: true }).click();
@@ -549,6 +582,26 @@ test("preserves realized IDs through mixed grouping and measured Edit Main", asy
       .getByRole("button", { name: "Edit Main", exact: true })
       .click();
     const main = page.getByRole("region", { name: "Edit Main", exact: true });
+    await main.locator(`[data-design-layer-row="${mainText}"]:visible`).click();
+    await main
+      .locator(`[data-design-select="${mainText}"]:visible`)
+      .press("F2");
+    const mainEditor = main.getByRole("form", { name: "Edit Service details" });
+    await mainEditor.getByRole("textbox").fill("All service details");
+    await mainEditor.getByRole("textbox").press("Enter");
+    await expect(mainEditor).toHaveCount(0);
+    expect((await inspect()).version).toBe(grouped.version);
+    await main.getByRole("button", { name: "Save Main", exact: true }).click();
+    await expect(main).toHaveCount(0);
+    expect(
+      (await inspect()).native.components?.value?.definitions[
+        definition
+      ].nodes.find(({ id }) => id === mainText)?.label,
+    ).toBe("All service details");
+    await row(root).click();
+    await instance
+      .getByRole("button", { name: "Edit Main", exact: true })
+      .click();
     await main
       .locator(`[data-design-layer-row="${mainTitle}"]:visible`)
       .click();

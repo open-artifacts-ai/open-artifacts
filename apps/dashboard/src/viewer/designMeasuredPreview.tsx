@@ -32,6 +32,7 @@ export type MeasuredPreview = {
   native: Native;
   rearranged: boolean;
   freeFallback: boolean;
+  convertedFlow: boolean;
 };
 type Request = {
   board: Artboard;
@@ -45,6 +46,7 @@ type Request = {
   edit: DesignMeasuredEdit;
   fallback: boolean;
   scopeRoot?: string;
+  keepFlow?: boolean;
   signal: AbortSignal;
 };
 
@@ -202,8 +204,14 @@ export async function previewMeasuredEdit(
     const min = Math.min(...positions.map((box) => box[axis]));
     const max = Math.max(...positions.map((box) => box[axis] + box[axisSize]));
     const fraction = edge === "start" ? 0 : edge === "center" ? 0.5 : 1;
-    for (const box of target.values())
+    for (const [id, box] of target) {
+      if (
+        args.keepFlow &&
+        !board.elements.find((layer) => layer.id === id)?.placement
+      )
+        continue;
       box[axis] = min + (max - min) * fraction - box[axisSize] * fraction;
+    }
   }
   if (
     args.edit.kind === "align" &&
@@ -275,7 +283,9 @@ export async function previewMeasuredEdit(
   try {
     await Promise.race([document.fonts.ready, cancelled]);
     const variants =
-      args.fallback || args.edit.kind === "align" ? [false, true] : [false];
+      args.fallback || (args.edit.kind === "align" && !args.keepFlow)
+        ? [false, true]
+        : [false];
     for (const convert of variants) {
       const edit = structuredClone(args.edit);
       const group = edit.kind === "group" ? edit : undefined;
@@ -355,7 +365,11 @@ export async function previewMeasuredEdit(
             board: candidate.board,
             native: candidate.native,
             rearranged,
-            freeFallback: convert || !!wrapFree,
+            freeFallback: !!wrapFree || (edit.kind === "ungroup" && convert),
+            convertedFlow: board.elements.some(
+              (layer) =>
+                !layer.placement && !!edit.patches[layer.id]?.placement,
+            ),
           };
         }
         if (flowGroup || attempt === 2) break;
