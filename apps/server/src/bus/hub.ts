@@ -10912,6 +10912,9 @@ export class BusHub extends DurableObject<Env> {
   #requeueUnackedNotices(machineId: string): void {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
+    // #3514: scan newest-first (rowid desc) so when multiple unacked notices
+    // share (to_ns, to_lname, ckey), the newest supplies the parked body/meta
+    // and every older row folds into it (matching normal coalescing order).
     const rows = all<{
       msgId: string;
       ack: string;
@@ -10922,7 +10925,7 @@ export class BusHub extends DurableObject<Env> {
       `select msg_id as msgId, ack, expires_at as expiresAt, replay
          from notice_acks
         where machine_id = ? and replay is not null
-        order by rowid`,
+        order by rowid desc`,
       machineId,
     );
     if (rows.length === 0) return;
@@ -10945,12 +10948,30 @@ export class BusHub extends DurableObject<Env> {
         foldN: number;
         foldRef: string | null;
         foldAcks: string | null;
+        toIdentity: string | null;
       }>(
         sql,
-        "select fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks from notices where to_ns = ? and to_lname = ? and ckey = ?",
+        "select fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity from notices where to_ns = ? and to_lname = ? and ckey = ?",
         ...key,
       );
       if (existing) {
+        // #2238: never fold an older replay into a newer parked notice pinned
+        // to a different recipient identity. Settle the older holder's targets
+        // gone so acking the current holder's notice never marks them delivered.
+        let identityMismatch = false;
+        if (r.toIdentity !== null && existing.toIdentity !== null) {
+          identityMismatch = r.toIdentity !== existing.toIdentity;
+        } else if (r.toIdentity !== null && existing.toIdentity === null) {
+          const holder = noticeRecipient(sql, r.toNs, r.toLname, null);
+          identityMismatch =
+            !holder || identityOfAgent(sql, holder.id) !== r.toIdentity;
+        } else if (r.toIdentity === null && existing.toIdentity !== null) {
+          identityMismatch = true;
+        }
+        if (identityMismatch) {
+          this.#settleAckRow(row.ack);
+          continue;
+        }
         // A newer notice for the same (to_ns, to_lname, ckey) is already
         // waiting in `notices`: keep the newer text/meta/id, and fold this
         // unacked older notice's targets into its fold_acks so they settle
@@ -10981,11 +11002,13 @@ export class BusHub extends DurableObject<Env> {
         const nextFoldN = foldRef
           ? existing.foldN + r.foldN + 1
           : existing.foldN;
+        const mergedIdentity = existing.toIdentity ?? r.toIdentity;
         sql.exec(
-          "update notices set fold_n = ?, fold_ref = ?, fold_acks = ? where to_ns = ? and to_lname = ? and ckey = ?",
+          "update notices set fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ? where to_ns = ? and to_lname = ? and ckey = ?",
           nextFoldN,
           foldRef,
           keptFolds.length > 0 ? JSON.stringify(keptFolds) : null,
+          mergedIdentity,
           ...key,
         );
         continue;

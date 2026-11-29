@@ -372,4 +372,170 @@ describe("half-open socket notice replay (#3514)", () => {
       [],
     );
   });
+
+  it("replays the newest body when two immediately-due same-key comments go unacked into a half-open socket", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    const sharedKey = `${art}:t1:comment`;
+    await seedTarget(art, "c1", "k1");
+    await seedTarget(art, "c2", "k2");
+
+    const hub = await hubOf(m.userId);
+    // Both comments are immediately due and sent into the half-open socket with
+    // neither acknowledged.
+    expect(
+      await hub.deliverNotice(
+        mentionNotice(
+          { namespace, name: first.name },
+          art,
+          "c1",
+          "k1",
+          "Open Artifacts: first comment.",
+          sharedKey,
+        ),
+      ),
+    ).toBe("held");
+    await waitFor(first.d, "deliver");
+
+    expect(
+      await hub.deliverNotice(
+        mentionNotice(
+          { namespace, name: first.name },
+          art,
+          "c2",
+          "k2",
+          "Open Artifacts: second comment.",
+          sharedKey,
+        ),
+      ),
+    ).toBe("held");
+    await waitFor(first.d, "deliver");
+
+    expect(await targetState(art, "c1")).toBe("queued");
+    expect(await targetState(art, "c2")).toBe("queued");
+
+    await setClock(m.userId, t0 + 30_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    const replayed = await waitFor(second.d, "deliver");
+    // Newest comment supplies the body; older one is folded into the count.
+    expect(replayed.body).toContain("second comment.");
+    expect(replayed.body).not.toContain("first comment.");
+    expect(replayed.body).toContain("1 more comment on artifact");
+
+    // Both targets remain queued until the replayed notice is acknowledged.
+    expect(await targetState(art, "c1")).toBe("queued");
+    expect(await targetState(art, "c2")).toBe("queued");
+
+    second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await eventually(async () => {
+      expect(await targetState(art, "c1")).toBe("delivered");
+      expect(await targetState(art, "c2")).toBe("delivered");
+    });
+  });
+
+  it("does not fold an unacked replay into a parked notice pinned to a different recipient identity (#2238)", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref1 = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref1, agentName);
+    const id1 = newId();
+    const id2 = newId();
+    await inHub(m.userId, (_i, st) => {
+      st.storage.sql.exec(
+        "update agents set identity_id = ? where native_ref = ?",
+        id1,
+        ref1,
+      );
+    });
+
+    const art = uniq("art");
+    const sharedKey = `${art}:t1:comment`;
+    await seedTarget(art, "c1", "k1");
+    await seedTarget(art, "c2", "k2");
+
+    const hub = await hubOf(m.userId);
+    // c1 is pinned to holder 1 (id1) and goes into the half-open socket (no ack).
+    const n1: BusNotice = {
+      ...mentionNotice(
+        { namespace, name: first.name },
+        art,
+        "c1",
+        "k1",
+        "Open Artifacts: for holder 1.",
+        sharedKey,
+      ),
+      toIdentity: id1,
+    };
+    expect(await hub.deliverNotice(n1)).toBe("held");
+    await waitFor(first.d, "deliver");
+
+    // A second holder (id2) takes over the address while holder 1 is dead, and
+    // has a parked notice c2 pinned to id2 on the same (to_ns, to_lname, ckey).
+    const ref2 = id("ref");
+    await inHub(m.userId, (_i, st) => {
+      st.storage.sql.exec(
+        "update agents set live = 0 where native_ref = ?",
+        ref1,
+      );
+      st.storage.sql.exec(
+        `insert into agents (id, org_id, machine_id, native_ref, name, kind, namespace, global, live, updated_at, identity_id)
+         values (?, 'owner', ?, ?, ?, 'claude-code', ?, 0, 0, ?, ?)`,
+        newId(),
+        mach.id,
+        ref2,
+        first.name,
+        namespace,
+        t0,
+        id2,
+      );
+      st.storage.sql.exec(
+        `insert into notices
+           (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
+         values (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, null, null, ?, null)`,
+        namespace,
+        first.name.toLowerCase(),
+        sharedKey,
+        newId(),
+        "Open Artifacts: for holder 2.",
+        t0,
+        t0 + NOTICE_ACK_TTL_MS,
+        JSON.stringify({ a: art, c: "c2", k: "mention", key: "k2" }),
+        id2,
+      );
+    });
+
+    // Reconnect replaces the half-open socket, running #requeueUnackedNotices.
+    // Holder 1's unacked c1 must settle gone and NOT fold into holder 2's c2.
+    await setClock(m.userId, t0 + 30_000);
+    const second = await daemon(mach.token);
+    second.send({ ...plainHello(id("h")), caps: ACK_CAPS } as never);
+    await waitFor(second, "hello_ok");
+    second.send(up(id("u"), ref2, first.name, namespace));
+    await waitFor(second, "agent_ok");
+
+    const replayed = await waitFor(second, "deliver");
+    expect(replayed.body).toContain("for holder 2.");
+    expect(replayed.body).not.toContain("1 more comment");
+
+    // Holder 1's target settled gone on identity mismatch; acking holder 2's
+    // notice must deliver c2 without ever marking c1 delivered.
+    second.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await eventually(async () => {
+      expect(await targetState(art, "c1")).toBe("gone");
+      expect(await targetState(art, "c2")).toBe("delivered");
+    });
+  });
 });
