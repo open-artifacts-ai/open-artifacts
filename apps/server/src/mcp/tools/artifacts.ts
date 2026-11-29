@@ -41,7 +41,7 @@ import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
-  clipUtf8,
+  clipJsonUtf8,
   fitItemsToBudget,
   MCP_DEFAULT_JSON_BUDGET_BYTES,
   MCP_DEFAULT_LIST_LIMIT,
@@ -103,7 +103,7 @@ function summarizeOversizedVersion(v: VersionInfo) {
   }
   return {
     ...v,
-    message: v.message ? clipUtf8(v.message, 256) : v.message,
+    message: v.message ? clipJsonUtf8(v.message, 256) : v.message,
     files,
     fileCount: v.files.length,
     truncated: true as const,
@@ -277,8 +277,15 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
           explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
         );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
+        );
         return ok(
-          `${plural(page.items.length, "artifact")}${more(page.nextCursor)}: ${appOrigin(env)}/`,
+          `${plural(page.items.length, "artifact")}${
+            hasOversized
+              ? " (oversized item summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${appOrigin(env)}/`,
           page,
         );
       }),
@@ -290,16 +297,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         const explicit = input.limit !== undefined;
+        const searchUrl = `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`;
         const searchBudget = Math.min(
           MCP_DEFAULT_JSON_BUDGET_BYTES,
-          Math.max(
-            1024,
-            MCP_OFFLOAD_CLIFF_BYTES -
-              128 -
-              utf8Bytes(
-                `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
-              ),
-          ),
+          Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
         );
         const page = await search(
           env,
@@ -311,8 +312,15 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.agentVia,
           explicit ? undefined : { maxBytes: searchBudget },
         );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
+        );
         return ok(
-          `${plural(page.items.length, "match")}${more(page.nextCursor)}: ${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
+          `${plural(page.items.length, "match")}${
+            hasOversized
+              ? " (oversized match summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
       }),

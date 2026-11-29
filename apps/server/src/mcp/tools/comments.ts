@@ -24,7 +24,7 @@ import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
-  clipUtf8,
+  clipJsonUtf8,
   fitItemsToBudget,
   MCP_DEFAULT_JSON_BUDGET_BYTES,
   utf8Bytes,
@@ -80,19 +80,27 @@ function summarizeOversizedThread(thread: ToolThread) {
   const preview = (c: ToolComment) => ({
     id: c.id,
     author: {
-      id: c.author.id,
-      name: clipUtf8(c.author.name, 80),
+      kind: c.author.kind,
+      ...(c.author.id !== undefined ? { id: c.author.id } : {}),
+      name: clipJsonUtf8(c.author.name, 80),
+      ...(c.author.for !== undefined
+        ? { for: clipJsonUtf8(c.author.for, 80) }
+        : {}),
       ...(c.author.me ? { me: true } : {}),
     },
     createdAt: c.createdAt,
-    body: clipUtf8(c.body, 300),
+    body: clipJsonUtf8(c.body, 300),
     ...(c.typed ? { typed: true } : {}),
     ...(c.ask
       ? {
           ask: {
-            question: clipUtf8(c.ask.question, 200),
+            question: clipJsonUtf8(c.ask.question, 200),
             answered: c.ask.answer !== undefined,
             closed: c.ask.closed,
+            ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.answer?.yes !== undefined
+              ? { yes: c.ask.answer.yes }
+              : {}),
           },
         }
       : {}),

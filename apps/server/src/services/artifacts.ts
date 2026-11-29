@@ -65,7 +65,10 @@ import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
-import { fitItemsToBudget } from "../mcp/size-budget.js";
+import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -1501,19 +1504,23 @@ export async function list(
         };
     }
   }
-  if (opts?.maxBytes !== undefined && items.length > 1) {
-    const { items: kept, trimmed } = fitItemsToBudget(
-      items,
-      160,
-      opts.maxBytes,
-    );
-    if (trimmed) {
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 160, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
       const lastKept = copiedPairs[kept.length - 1]?.row;
       return {
         items: kept,
-        nextCursor: lastKept
-          ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
-          : null,
+        nextCursor: trimmed
+          ? lastKept
+            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            : null
+          : rows.length > q.limit && last
+            ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
+            : null,
       };
     }
   }

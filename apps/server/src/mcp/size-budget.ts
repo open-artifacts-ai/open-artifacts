@@ -24,16 +24,17 @@ export const MCP_DEFAULT_LIST_LIMIT = 10;
 export const MCP_DEFAULT_DATA_LIST_LIMIT = 25;
 
 /**
- * Clips `s` to at most `maxBytes` UTF-8 bytes without splitting Unicode code
- * points (or UTF-16 surrogate pairs), appending `"..."` when shortened.
+ * Clips `s` so its JSON-encoded UTF-8 byte length (without outer quotes) is at
+ * most `maxJsonBytes`, without splitting Unicode code points or UTF-16 surrogate
+ * pairs, appending `"..."` when shortened.
  */
-export function clipUtf8(s: string, maxBytes: number): string {
-  if (utf8Bytes(s) <= maxBytes) return s;
+export function clipJsonUtf8(s: string, maxJsonBytes: number): string {
+  if (utf8Bytes(JSON.stringify(s)) - 2 <= maxJsonBytes) return s;
   let out = "";
   let used = 0;
-  const limit = Math.max(0, maxBytes - 3);
+  const limit = Math.max(0, maxJsonBytes - 3);
   for (const ch of s) {
-    const b = utf8Bytes(ch);
+    const b = utf8Bytes(JSON.stringify(ch)) - 2;
     if (used + b > limit) break;
     out += ch;
     used += b;
@@ -46,6 +47,8 @@ export interface OversizedDataDocSummary {
   id: string;
   updatedAt: string;
   updatedBy: string | null;
+  /** #2590: sticky outsider mark preserved from DataDoc for guest/anonymous writes. */
+  outsider?: true;
   truncated: true;
   bytes: number;
   keyCount: number;
@@ -58,6 +61,7 @@ export function summarizeOversizedDoc(doc: {
   data: unknown;
   updatedAt: string;
   updatedBy: string | null;
+  outsider?: true;
 }): OversizedDataDocSummary {
   const allKeys =
     doc.data && typeof doc.data === "object" && !Array.isArray(doc.data)
@@ -67,10 +71,41 @@ export function summarizeOversizedDoc(doc: {
     id: doc.id,
     updatedAt: doc.updatedAt,
     updatedBy: doc.updatedBy,
+    ...(doc.outsider ? { outsider: true as const } : {}),
     truncated: true,
     bytes: utf8Bytes(JSON.stringify(doc.data)),
     keyCount: allKeys.length,
-    keys: allKeys.slice(0, 16).map((k) => clipUtf8(k, 48)),
+    keys: allKeys.slice(0, 16).map((k) => clipJsonUtf8(k, 48)),
+  };
+}
+
+/** Builds a bounded (< 2 KiB) summary for an oversized artifact list or search hit while keeping all access/policy fields. */
+export function summarizeOversizedArtifact<
+  T extends {
+    title: string;
+    description: string | null;
+    owner: { name: string | null };
+    space?: { name: string };
+    snippet?: string;
+  },
+>(item: T): T & { truncated: true } {
+  return {
+    ...item,
+    title: clipJsonUtf8(item.title, 200),
+    description:
+      item.description === null ? null : clipJsonUtf8(item.description, 256),
+    owner: {
+      ...item.owner,
+      name:
+        item.owner.name === null ? null : clipJsonUtf8(item.owner.name, 120),
+    },
+    ...(item.space
+      ? { space: { ...item.space, name: clipJsonUtf8(item.space.name, 120) } }
+      : {}),
+    ...(typeof item.snippet === "string"
+      ? { snippet: clipJsonUtf8(item.snippet, 256) }
+      : {}),
+    truncated: true as const,
   };
 }
 

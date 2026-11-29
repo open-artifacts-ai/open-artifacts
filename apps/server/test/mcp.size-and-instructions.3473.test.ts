@@ -115,6 +115,7 @@ function parseAgyText<T = Record<string, unknown>>(
 
 describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2,000 chars) (#3473)", () => {
   const app = createApp();
+  let userId = "";
   let token = "";
   let cookie = "";
   let client: Client;
@@ -127,6 +128,7 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
 
   beforeAll(async () => {
     const user = await login(`p3p4-${tag}@example.com`, "member");
+    userId = user.userId;
     cookie = user.cookie;
     token = (await createPat(env, user.userId, `p3p4-${tag}`)).token;
     client = await connect(token);
@@ -345,6 +347,193 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     expect(restRes.status).toBe(200);
     const restJson = (await restRes.json()) as { items: unknown[] };
     expect(restJson.items).toHaveLength(25);
+  });
+
+  it("P3 search_artifacts: lone oversized multi-byte UTF-8 hit (500-char query + 2,000-char description) stays <= 10 KiB, paginates with a second hit, and preserves full retrieval", async () => {
+    const member = await getUser(env, userId);
+    if (!member) throw new Error("missing member");
+    const q = "界".repeat(500);
+    const bigDesc = "界".repeat(2000);
+    const first = await publish(
+      env,
+      member,
+      {
+        title: `P3 CJK Search Big ${tag}`,
+        description: bigDesc,
+        format: "markdown",
+        content: `# Big CJK\n\n${"界".repeat(600)}`,
+      },
+      null,
+    );
+    await runIndex(first.id);
+
+    // 1. Lone oversized hit must stay <= 10 KiB with truncated: true and null nextCursor.
+    const lone = parseAgyText<{
+      items: {
+        id: string;
+        description: string | null;
+        truncated?: boolean;
+      }[];
+      nextCursor: string | null;
+    }>(await rawToolCall(token, "search_artifacts", { q }));
+    expect(
+      utf8Bytes(lone.rawText),
+      `lone search hit exceeded 10 KiB: ${utf8Bytes(lone.rawText)} B`,
+    ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(lone.payload.items).toHaveLength(1);
+    expect(lone.payload.items[0]).toMatchObject({
+      id: first.id,
+      truncated: true,
+    });
+    expect(lone.payload.nextCursor).toBeNull();
+
+    // Full description recovers via get_artifact and explicit limit.
+    const viaGet = parseAgyText<{
+      artifact: { id: string; description: string | null };
+    }>(await rawToolCall(token, "get_artifact", { id: first.id }));
+    expect(viaGet.payload.artifact.description).toBe(bigDesc);
+
+    const viaExplicit = parseAgyText<{
+      items: { id: string; description: string | null; truncated?: boolean }[];
+    }>(await rawToolCall(token, "search_artifacts", { q, limit: 5 }));
+    expect(viaExplicit.payload.items[0]?.description).toBe(bigDesc);
+    expect(viaExplicit.payload.items[0]?.truncated).toBeUndefined();
+
+    // 2. Adding a second hit paginates cleanly with every page <= 10 KiB and each hit delivered once.
+    const second = await publish(
+      env,
+      member,
+      {
+        title: `P3 CJK Search Second ${tag}`,
+        description: `Compact companion ${tag}`,
+        format: "markdown",
+        content: `# Second CJK\n\n${"界".repeat(520)}`,
+      },
+      null,
+    );
+    await runIndex(second.id);
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      pages++;
+      expect(pages).toBeLessThanOrEqual(5);
+      const res = parseAgyText<{
+        items: { id: string }[];
+        nextCursor: string | null;
+      }>(
+        await rawToolCall(token, "search_artifacts", {
+          q,
+          ...(cursor ? { cursor } : {}),
+        }),
+      );
+      expect(
+        utf8Bytes(res.rawText),
+        `oversized search page ${pages} exceeded 10 KiB`,
+      ).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+      expect(res.payload.items.length).toBeGreaterThan(0);
+      for (const item of res.payload.items) seen.push(item.id);
+      if (!res.payload.nextCursor) break;
+      cursor = res.payload.nextCursor;
+    }
+    expect(seen).toHaveLength(2);
+    expect(new Set(seen)).toEqual(new Set([first.id, second.id]));
+  });
+
+  it("P3 artifact_data_list: guest-authored oversized doc preserves sticky outsider: true flag (#2590) matching artifact_data_get", async () => {
+    const pub = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Outsider Data ${tag}`,
+        format: "html",
+        content: "<h1>Guest data</h1>",
+        capabilities: { db: true },
+        dataWriters: "viewers",
+      }),
+    );
+    const artId = pub.payload.id;
+    const guestEmail = `p3-guest-${tag}@outside.test`;
+    const guest = await login(guestEmail, "guest");
+    const shareRes = await tool(client, "share_artifact", {
+      id: artId,
+      email: guestEmail,
+      role: "commenter",
+    });
+    expect(shareRes.isError, textOf(shareRes)).toBeFalsy();
+
+    const putGuest = await api(
+      app,
+      R.dataDoc(artId, "guest-big", "guest-giant"),
+      guest.cookie,
+      {
+        method: "PUT",
+        body: {
+          attacker_controlled_key: "x".repeat(12_000),
+          note: "untrusted",
+        },
+      },
+    );
+    expect(putGuest.status).toBe(200);
+
+    // Owner's default artifact_data_list summarizes the oversized doc AND keeps outsider: true.
+    const listed = parseAgyText<{
+      items: {
+        id: string;
+        outsider?: boolean;
+        truncated?: boolean;
+        keys?: string[];
+      }[];
+      nextCursor: string | null;
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: artId,
+        collection: "guest-big",
+      }),
+    );
+    expect(utf8Bytes(listed.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(listed.payload.items).toHaveLength(1);
+    expect(listed.payload.items[0]).toMatchObject({
+      id: "guest-giant",
+      outsider: true,
+      truncated: true,
+    });
+    expect(listed.payload.items[0]?.keys).toEqual(
+      expect.arrayContaining(["attacker_controlled_key"]),
+    );
+
+    // artifact_data_get agrees on outsider: true.
+    const fetched = parseAgyText<{
+      doc: { id: string; outsider?: boolean };
+    }>(
+      await rawToolCall(token, "artifact_data_get", {
+        id: artId,
+        collection: "guest-big",
+        docId: "guest-giant",
+      }),
+    );
+    expect(fetched.payload.doc.outsider).toBe(true);
+
+    // A member-authored oversized doc in another collection does NOT carry outsider.
+    const putMember = await tool(client, "artifact_data_set", {
+      id: artId,
+      collection: "member-big",
+      docId: "member-giant",
+      data: { payload: "m".repeat(12_000) },
+    });
+    expect(putMember.isError, textOf(putMember)).toBeFalsy();
+    const memberListed = parseAgyText<{
+      items: { id: string; outsider?: boolean; truncated?: boolean }[];
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: artId,
+        collection: "member-big",
+      }),
+    );
+    expect(memberListed.payload.items[0]).toMatchObject({
+      id: "member-giant",
+      truncated: true,
+    });
+    expect(memberListed.payload.items[0]?.outsider).toBeUndefined();
   });
 
   it("P3 artifact_data_list: default response stays <= 10 KiB, paginates cleanly through all 60 docs, and honors explicit limit", async () => {

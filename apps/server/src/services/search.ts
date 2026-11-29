@@ -20,7 +20,10 @@ import { artifacts, shares, spaces, users } from "../db/schema.js";
 import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { fitItemsToBudget } from "../mcp/size-budget.js";
+import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
 import {
   agentViaSql,
   decorate,
@@ -640,17 +643,23 @@ export async function search(
     itemOffsets.push(offset + idx + 1);
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
-  if (opts?.maxBytes !== undefined && items.length > 1) {
-    const { items: kept, trimmed } = fitItemsToBudget(
-      items,
-      128,
-      opts.maxBytes,
-    );
-    if (trimmed) {
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 96, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
       const nextOff = itemOffsets[kept.length - 1] ?? offset + kept.length;
       return {
         items: kept,
-        nextCursor: nextOff <= MAX_OFFSET ? encodeOffset(nextOff) : null,
+        nextCursor: trimmed
+          ? nextOff <= MAX_OFFSET
+            ? encodeOffset(nextOff)
+            : null
+          : rows.length > limit && next <= MAX_OFFSET
+            ? encodeOffset(next)
+            : null,
       };
     }
   }
