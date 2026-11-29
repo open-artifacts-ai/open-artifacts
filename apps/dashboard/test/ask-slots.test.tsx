@@ -454,4 +454,212 @@ describe("ask cards in page slots (#2426 B)", () => {
     await waitFor(() => expect(sizes()).toContainEqual(["launch-day", 0]));
     expect(seen.at(-1)).toEqual({ cache: "reload", cc: "no-cache" });
   });
+
+  it("refetches with cache bypass when a mutation settles during the first in-flight ask-slots GET without a socket event (#3504)", async () => {
+    const seen: { cache: RequestCache | undefined; cc: string | null }[] = [];
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes(`/api/v1/artifacts/${OWNED}/ask-slots`)) {
+        const headers = new Headers(init?.headers);
+        seen.push({ cache: init?.cache, cc: headers.get("cache-control") });
+      }
+      return origFetch(input, init);
+    });
+
+    let answered = false;
+    let resolved = false;
+    const currentAsk = () =>
+      ask({
+        closed: resolved,
+        ...(answered
+          ? {
+              answer: {
+                optionId: "yes",
+                by: { kind: "user", id: "me", name: "Me", me: true },
+                at: "2026-11-05T11:00:00Z",
+                typed: true,
+                yes: true,
+              },
+            }
+          : {}),
+      });
+    const currentThread = () => ({
+      id: "t-launch-day",
+      anchor: { kind: "note" as const },
+      version: 1,
+      status: resolved ? ("resolved" as const) : ("open" as const),
+      resolvedBy: resolved
+        ? { kind: "user" as const, id: "me", name: "Me", me: true }
+        : null,
+      resolvedAt: resolved ? "2026-11-05T11:01:00Z" : null,
+      createdAt: "2026-11-05T10:00:00Z",
+      comments: [
+        {
+          id: "c-launch-day",
+          body: "Ship it Friday?",
+          author: { kind: "agent" as const, name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: currentAsk(),
+        },
+      ],
+    });
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let firstStarted!: () => void;
+    const firstInFlight = new Promise<void>((r) => {
+      firstStarted = r;
+    });
+    let reqCount = 0;
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, async () => {
+        reqCount += 1;
+        if (reqCount === 1) {
+          // Capture pre-mutation state and hold until mutations have settled.
+          const stale = [slot("launch-day", { ask: currentAsk() })];
+          firstStarted();
+          await firstGate;
+          return HttpResponse.json(stale, {
+            headers: { "cache-control": "private, max-age=5" },
+          });
+        }
+        return HttpResponse.json([slot("launch-day", { ask: currentAsk() })], {
+          headers: { "cache-control": "private, max-age=5" },
+        });
+      }),
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [currentThread()],
+          open: resolved ? 0 : 1,
+          truncated: false,
+        }),
+      ),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-launch-day", "c-launch-day")}`,
+        () => {
+          answered = true;
+          return HttpResponse.json(currentThread().comments[0]);
+        },
+      ),
+      http.patch(`*${R.commentThread(OWNED, "t-launch-day")}`, () => {
+        resolved = true;
+        return HttpResponse.json(currentThread());
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await firstInFlight;
+    expect(seen).toEqual([{ cache: undefined, cc: null }]);
+
+    // Open Comments directly while the first ask-slots GET is still in flight;
+    // answer and resolve (no WS comments frame emitted).
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Comments, 1 open" }),
+    );
+    const panel = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: /Yes, Friday/ }),
+    );
+    await waitFor(() => expect(answered).toBe(true));
+    fireEvent.click(within(panel).getByRole("button", { name: /^Resolve/ }));
+    await waitFor(() => expect(resolved).toBe(true));
+
+    // Now release the deferred pre-mutation first GET.
+    releaseFirst();
+
+    // A second GET must follow automatically with cache bypass and show Decided.
+    await waitFor(() =>
+      expect(card("launch-day")?.textContent).toContain(
+        "✓ Decided: Yes, Friday",
+      ),
+    );
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen.at(-1)).toEqual({ cache: "reload", cc: "no-cache" });
+  });
+
+  it("a reconnect hello marks ask-slots fresh to catch updates missed while disconnected (#3504)", async () => {
+    const seen: { cache: RequestCache | undefined; cc: string | null }[] = [];
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes(`/api/v1/artifacts/${OWNED}/ask-slots`)) {
+        const headers = new Headers(init?.headers);
+        seen.push({ cache: init?.cache, cc: headers.get("cache-control") });
+      }
+      return origFetch(input, init);
+    });
+
+    let missedDecided = false;
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json(
+          [
+            slot("launch-day", {
+              ask: missedDecided
+                ? ask({
+                    closed: true,
+                    answer: {
+                      optionId: "yes",
+                      by: { kind: "user", id: "me", name: "Me", me: true },
+                      at: "2026-11-05T11:00:00Z",
+                      typed: true,
+                      yes: true,
+                    },
+                  })
+                : ask(),
+            }),
+          ],
+          { headers: { "cache-control": "private, max-age=5" } },
+        ),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await waitFor(() =>
+      expect(card("launch-day")?.textContent).toContain(
+        "Open the thread to answer.",
+      ),
+    );
+    await waitFor(() => expect(events.connections(OWNED)).toBe(1));
+    // Initial read + initial hello stay normal cached reads.
+    expect(seen.every((r) => r.cache === undefined && r.cc === null)).toBe(
+      true,
+    );
+
+    // An update happens while the socket drops and reconnects (no comments frame).
+    const before = seen.length;
+    missedDecided = true;
+    act(() => {
+      expect(events.emitGone(OWNED, "changed")).toBe(1);
+    });
+
+    await waitFor(() =>
+      expect(card("launch-day")?.textContent).toContain(
+        "✓ Decided: Yes, Friday",
+      ),
+    );
+    expect(seen.length).toBeGreaterThan(before);
+    expect(seen.at(-1)).toEqual({ cache: "reload", cc: "no-cache" });
+  });
 });

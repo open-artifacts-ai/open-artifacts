@@ -538,6 +538,32 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     ).toBe(0);
     // "launch-day" stays decided in its slot.
     await expect(launchCard).toContainText("Decided: Compact hero");
+
+    // 4. Reconnect `hello` catch-up within 5 s: mutate "launch-day" directly
+    // on Worker A while disconnected (reopen it; no `comments` frame, primed
+    // browser HTTP cache and Worker B 5 s cache both still hold Decided), then
+    // close the socket with 4408 (EVENTS_TTL_CLOSE) so the client reconnects
+    // immediately and receives a reconnect `hello`.
+    const launch = threads.find((t) => t.id === "t-launch-day");
+    if (!launch?.comments[0]?.ask) throw new Error("missing launch-day ask");
+    launch.status = "open";
+    launch.resolvedBy = null;
+    launch.resolvedAt = null;
+    launch.comments[0].ask = { ...launch.comments[0].ask, closed: false };
+
+    const reconnectRefetch = nextBypassAskSlots();
+    // RFC 6455 close frame with status code 4408 (0x1138 = EVENTS_TTL_CLOSE).
+    const close4408 = Buffer.from([0x88, 0x02, 0x11, 0x38]);
+    for (const sock of [...wsClients]) {
+      if (!sock.destroyed) {
+        sock.write(close4408);
+        sock.end();
+      }
+    }
+    await reconnectRefetch;
+    await expect(launchCard).toContainText("Open the thread to answer.", {
+      timeout: 2500,
+    });
   } finally {
     for (const sock of wsClients) sock.destroy();
     proxy.closeAllConnections();

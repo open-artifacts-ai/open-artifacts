@@ -25,13 +25,25 @@ export const askSlotsKey = (id: string) => [...ASK_SLOTS_KEY, id] as const;
 const freshGen = new WeakMap<QueryClient, number>();
 const seenGen = new WeakMap<QueryClient, Map<string, number>>();
 
-export const markAskSlotsFresh = (qc: QueryClient): void => {
+const markAskSlotsFresh = (qc: QueryClient): void => {
   freshGen.set(qc, (freshGen.get(qc) ?? 0) + 1);
 };
 
-export const invalidateAskSlots = (qc: QueryClient): Promise<void> => {
+/**
+ * Marks ask-slots stale and triggers a cache-bypassing refetch. If a slot GET
+ * is already in flight (for instance the initial load when a mutation settles
+ * before it resolves), wait for that pre-mutation fetch to land first so
+ * TanStack Query does not join it and drop the invalidation (#3504, cf. #3095).
+ */
+export const invalidateAskSlots = async (qc: QueryClient): Promise<void> => {
   markAskSlotsFresh(qc);
-  return qc.invalidateQueries({ queryKey: ASK_SLOTS_KEY });
+  const inFlight = qc
+    .getQueryCache()
+    .findAll({ queryKey: ASK_SLOTS_KEY, fetchStatus: "fetching" });
+  if (inFlight.length > 0) {
+    await Promise.all(inFlight.map((q) => q.promise?.catch(() => undefined)));
+  }
+  await qc.invalidateQueries({ queryKey: ASK_SLOTS_KEY });
 };
 
 /**
