@@ -437,6 +437,8 @@ export const ArtifactSummarySchema = z.object({
       oldestSince: z.string(),
     })
     .optional(),
+  /** #3292 S4: direct share count; only populated when the caller can share this page (never leaked to viewers/editors). */
+  shareCount: z.number().int().min(0).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -505,6 +507,15 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
  */
 export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
 
+/** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
+export const AudienceFilterSchema = z.enum([
+  "only_me",
+  "shared",
+  "team",
+  "public",
+]);
+export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -521,6 +532,8 @@ const listQuery = (format: typeof FormatSchema) =>
       spaceId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
+      /** #3292 S4: "Who can see" audience filter chip. */
+      audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
       agent: z.string().optional(),

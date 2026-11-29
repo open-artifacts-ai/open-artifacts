@@ -26,6 +26,7 @@ import {
   lastPublisherSql,
   redact,
   resolveCopiedDescriptions,
+  shareCountSql,
   shownLastAgent,
   spaceCols,
   toSummary,
@@ -538,6 +539,7 @@ export function searchQuery(
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
       shareRole: shareRoleSql(),
+      shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
       sb: snip(3),
@@ -628,8 +630,18 @@ export async function search(
       level,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller);
+    const decorated = decorate(
+      env,
+      caller,
+      out,
+      level,
+      r.a.spaceId,
+      r.space,
+      r.shareRole,
+    );
+    if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {
-      ...decorate(env, caller, out, level, r.a.spaceId, r.space, r.shareRole),
+      ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
     };
     copiedPairs.push({ row: r.a, out: hit });
