@@ -63,6 +63,12 @@ import {
   refuseViewOnly,
   requireTeamPlan,
 } from "../billing/plan.js";
+import {
+  decodeVersionFormat,
+  encodeFormat,
+  VERSION_FORMAT_STORAGE,
+  type VersionFormatStorage,
+} from "../db/artifact-format.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import { shareRoleSql } from "../db/share-role.js";
@@ -325,10 +331,15 @@ export async function publish(
       if (asDoc) throw notConvertible();
       title ??= a.title;
       seen = a.currentVersion;
-      if (a.format === "design" && !design)
+      if (a.nativeDesign === 1 && !design)
         throw new ApiError(
           "bad_request",
           "Use design_apply to edit a Design artifact.",
+        );
+      if (design && a.nativeDesign !== 1)
+        throw new ApiError(
+          "bad_request",
+          "This artifact has no Design properties.",
         );
       const sharing =
         input.visibility !== undefined ||
@@ -403,19 +414,23 @@ export async function publish(
   if (!plan && input.edits) {
     const cur = await db
       .prepare(
-        `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+        `select v.entry, v.manifest, v.language, ${VERSION_FORMAT_STORAGE}
          from versions v join artifacts a on a.id = v.artifact_id
          where v.artifact_id = ? and v.version = ?`,
       )
       .bind(id, seen)
-      .first<{
-        entry: string;
-        manifest: string;
-        language: string | null;
-        format: Format;
-      }>();
+      .first<
+        {
+          entry: string;
+          manifest: string;
+          language: string | null;
+        } & VersionFormatStorage
+      >();
     if (!cur) throw notFound();
-    plan = await planEdits(env, input.edits, cur);
+    plan = await planEdits(env, input.edits, {
+      ...cur,
+      format: decodeVersionFormat(cur),
+    });
   }
   // A new doc: its Markdown as one file (an existing id never gets here).
   if (!plan && asDoc)
@@ -423,8 +438,8 @@ export async function publish(
   if (!plan) throw notFound();
   if (design?.creationId)
     cas = {
-      before: [" and format = 'design' and current_version = 0", []],
-      after: [" and format = 'design' and current_version = 1", []],
+      before: [" and native_design = 1 and current_version = 0", []],
+      after: [" and native_design = 1 and current_version = 1", []],
     };
   if (expected !== undefined)
     cas = {
@@ -499,6 +514,7 @@ export async function publish(
   const guard = uploadsGuard + (writeGuard?.sql ?? "");
   const guardArgs = [...(n ? [ids, n] : []), ...(writeGuard?.params ?? [])];
 
+  const storage = encodeFormat(plan.format);
   const stmts: D1PreparedStatement[] = [];
   if (create) {
     // A public create into a shared space re-checks the space's public-links
@@ -517,8 +533,8 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design, created_at, updated_at)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${guard}`,
         )
@@ -530,7 +546,7 @@ export async function publish(
           spaceId,
           input.title,
           input.description ?? null,
-          plan.format,
+          storage.format,
           visibility,
           caps,
           dataWriters,
@@ -540,6 +556,7 @@ export async function publish(
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
           asDoc ? 1 : 0,
+          storage.nativeDesign,
           now,
           now,
           ...(links ? [spaceId] : []),
@@ -588,6 +605,11 @@ export async function publish(
   }
   const bump = stmts.length;
   const manifestJson = JSON.stringify(manifest);
+  // Each Design attempt gets a fresh source object key. Its manifest proves
+  // this batch wrote the version, even when another write has advanced head.
+  const designVersionWritten = `exists (select 1 from versions v
+       where v.artifact_id = artifacts.id and v.version = artifacts.current_version
+         and v.native_design = 1 and v.manifest = ?)`;
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -612,7 +634,8 @@ export async function publish(
         .prepare(
           `insert into design_requests (artifact_id, actor, request_id, version, fingerprint, inverse)
        select id, ?, ?, current_version, ?, ? from artifacts
-       where id = ? and deleted_at is null and current_version = ?${guard}`,
+       where id = ? and deleted_at is null and current_version = ?
+         and native_design = 1 and ${designVersionWritten}${guard}`,
         )
         .bind(
           actor,
@@ -621,6 +644,7 @@ export async function publish(
           inverse,
           id,
           (expected ?? 0) + 1,
+          manifestJson,
           ...guardArgs,
         ),
     );
@@ -635,7 +659,14 @@ export async function publish(
   const creator =
     opts.noCreator || restoredFrom !== undefined
       ? null
-      : creatorStmt(env, user.id, id, now);
+      : creatorStmt(
+          env,
+          user.id,
+          id,
+          now,
+          storage.nativeDesign,
+          design ? manifestJson : undefined,
+        );
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
     stmts.push(syncTitleStmt(env, id));
@@ -646,9 +677,18 @@ export async function publish(
         .prepare(
           `update uploads set consumed = 1
            where id in (select value from json_each(?)) and consumed = 0
-             and exists (select 1 from artifacts where id = ? and deleted_at is null${cas ? cas.after[0] : ""})${guard}`,
+             and exists (select 1 from artifacts where id = ? and deleted_at is null
+               and native_design = ?${cas ? cas.after[0] : ""}
+               ${design ? `and ${designVersionWritten}` : ""})${guard}`,
         )
-        .bind(ids, id, ...(cas ? cas.after[1] : []), ...guardArgs),
+        .bind(
+          ids,
+          id,
+          storage.nativeDesign,
+          ...(cas ? cas.after[1] : []),
+          ...(design ? [manifestJson] : []),
+          ...guardArgs,
+        ),
     );
 
   const cleanup = () =>
@@ -894,8 +934,9 @@ export function allocateVersion(
   db: D1Database,
   a: Alloc,
 ): [D1PreparedStatement, D1PreparedStatement, ...D1PreparedStatement[]] {
-  const guard = a.guard ?? "";
-  const guardArgs = a.guardArgs ?? [];
+  const storage = encodeFormat(a.format);
+  const guard = ` and native_design = ?${a.guard ?? ""}`;
+  const guardArgs = [storage.nativeDesign, ...(a.guardArgs ?? [])];
   const [before, beforeArgs] = a.cas?.before ?? ["", []];
   const [after, afterArgs] = a.cas?.after ?? ["", []];
   const sets = [
@@ -909,7 +950,10 @@ export function allocateVersion(
     a.agent?.name ?? null,
     a.agent?.version ?? null,
   ];
-  const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
+  const extra: [string, unknown][] = [
+    ["format", storage.format],
+    ...(a.extra ?? []),
+  ];
   for (const [col, v] of extra) {
     sets.push(`${col} = ?`);
     vals.push(v);
@@ -925,9 +969,9 @@ export function allocateVersion(
     db
       .prepare(
         `insert into versions (artifact_id, version, entry, manifest, language, message,
-           agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
-         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
-         where id = ? and deleted_at is null${after}${guard}`,
+           agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format, native_design)
+         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
+         where id = ? and deleted_at is null${after}${guard}${storage.nativeDesign === 1 ? " and changes() = 1" : ""}`,
       )
       .bind(
         a.entry,
@@ -952,7 +996,8 @@ export function allocateVersion(
             : null,
         a.userId,
         a.now,
-        a.format,
+        storage.format,
+        storage.nativeDesign,
         a.id,
         ...afterArgs,
         ...guardArgs,
@@ -973,7 +1018,7 @@ export function toSummary(
     id: a.id,
     title: a.title,
     description: a.description,
-    format: apiFormat(a.format, a.doc),
+    format: apiFormat(a.format, a.doc, a.nativeDesign),
     visibility: a.visibility as ArtifactSummary["visibility"],
     owner,
     currentVersion: a.currentVersion,
@@ -1408,8 +1453,13 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   ];
   // #1100: a doc is stored as markdown with doc = 1.
   if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
+  else if (q.format === "design") conds.push(eq(artifacts.nativeDesign, 1));
   else if (q.format)
-    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+    conds.push(
+      eq(artifacts.format, q.format),
+      eq(artifacts.doc, 0),
+      eq(artifacts.nativeDesign, 0),
+    );
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
@@ -1552,7 +1602,7 @@ export async function list(
 
 // ----------------------------------------------------------------- versions
 
-type VersionRow = {
+type VersionRow = VersionFormatStorage & {
   version: number;
   entry: string;
   manifest: string;
@@ -1566,11 +1616,15 @@ type VersionRow = {
   created_by: string;
   created_at: number;
   text_indexed: number;
-  format: Format;
   email: string;
   name: string | null;
   displayName: string | null;
 };
+
+function versionApiFormat(row: VersionFormatStorage): Format {
+  const format = decodeVersionFormat(row);
+  return row.artifact_doc === 1 ? "doc" : format;
+}
 
 /** A versions page stops once its manifests' cumulative length passes this. */
 export const VERSIONS_PAGE_BYTES = 1024 * 1024;
@@ -1741,7 +1795,7 @@ export async function listVersions(
      select v.version, v.entry, v.manifest, v.language, v.message, v.agent_name,
        v.agent_version, v.agent_via, v.agent_identity, v.doc_save, v.created_by,
        v.created_at, v.text_indexed,
-       case when a.doc = 1 then 'doc' else coalesce(v.format, a.format) end as format,
+       ${VERSION_FORMAT_STORAGE},
        u.email, u.name, u.display_name as displayName
      from cut
      join versions v on v.artifact_id = ?1 and v.version = cut.version
@@ -1802,7 +1856,7 @@ export async function listVersions(
     ),
     language: v.language,
     textIndexed: v.text_indexed === 1,
-    format: v.format,
+    format: versionApiFormat(v),
     contentHash:
       (JSON.parse(v.manifest) as ManifestEntry[]).find(
         (e) => e.path === v.entry,
@@ -1943,22 +1997,24 @@ export async function restoreVersion(
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
-  const writeGuard =
-    artifact.format === "design" ? designWriteGuard(env, user, id) : null;
-  const src = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+  const native = artifact.nativeDesign === 1;
+  const writeGuard = native ? designWriteGuard(env, user, id) : null;
+  const stored = await env.DB.prepare(
+    `select v.entry, v.manifest, v.language, ${VERSION_FORMAT_STORAGE}
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
     .bind(id, v)
-    .first<{
-      entry: string;
-      manifest: string;
-      language: string | null;
-      format: Format;
-    }>();
-  if (!src || (artifact.format === "design") !== (src.format === "design"))
-    throw notFound();
+    .first<
+      {
+        entry: string;
+        manifest: string;
+        language: string | null;
+      } & VersionFormatStorage
+    >();
+  if (!stored) throw notFound();
+  const src = { ...stored, format: decodeVersionFormat(stored) };
+  if (native !== (src.format === "design")) throw notFound();
   if (src.format === "design") {
     const caller = asUser(user);
     const sourceAt = async (version: number) => {

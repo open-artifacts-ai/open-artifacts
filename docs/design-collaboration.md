@@ -101,4 +101,12 @@ Local verification passed on Chromium and WebKit, with 357 server regression tes
 
 A publish whose D1 reply is lost checks the primary for the exact manifest written by that attempt. A matching version is usable immediately. If the primary cannot confirm the outcome, the error remains retryable and the attempt's R2 files are retained. Files from a confirmed rollback are cleaned up. An unresolved attempt that never committed can leave unreferenced R2 files until the artifact is purged. An abandoned creation may require storage maintenance.
 
+### Server and content worker compatibility
+
+Migration 0062 adds native Design flags to artifacts and versions. Design-aware workers report `design` and serve the generated preview while retaining `design/project.json` as the typed version entry. Run the forward migration before starting that worker pair.
+
+After the first Design write, rolling back either worker degrades Design availability. An older app can list the artifact as HTML, and an older content worker can serve the typed JSON as the default view. Direct authorized preview files and fixed version bytes remain available. D1 rejects old generic writes and restores to a Design atomically, including their version bump. Existing metadata settings still obey the same access rules.
+
+Roll forward with both Design-aware workers to restore full behavior. Already cached responses can follow their normal cache lifetime, up to five minutes for signed responses. An artifact indexed by old code can need reindexing on the forward version. Keep the database flags and version manifests during rollback and forward recovery. An experimental local Design migration history requires a fresh disposable fixture to validate this upgrade.
+
 The review follow-up passed 331 server regressions, 2,642 authorization cases, 42 targeted dashboard tests, and the real Design workflow in Chromium and WebKit. The reviewer recorded the legacy Chromium artifact suite at 3/7 on both the parent and the reviewed commit. That suite was outside the follow-up.

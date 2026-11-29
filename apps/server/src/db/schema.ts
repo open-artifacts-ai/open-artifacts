@@ -2,7 +2,6 @@ import {
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
-  STORED_FORMATS,
   VisibilitySchema,
 } from "@oa/shared";
 import { sql } from "drizzle-orm";
@@ -16,6 +15,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { PHYSICAL_FORMATS } from "./artifact-format.js";
 
 const inList = (col: string, values: readonly string[]) =>
   sql.raw(`"${col}" in (${values.map((v) => `'${v}'`).join(", ")})`);
@@ -382,6 +382,7 @@ export const artifacts = sqliteTable(
      * COLUMN, as for comments.
      */
     doc: integer("doc").notNull().default(0),
+    nativeDesign: integer("native_design").notNull().default(0),
     hasThumbnail: integer("has_thumbnail").notNull().default(0),
     /** The version thumbs/{id}.webp depicts; null = unknown (pre-0005) or none. */
     thumbnailVersion: integer("thumbnail_version"),
@@ -429,7 +430,7 @@ export const artifacts = sqliteTable(
       "artifacts_capabilities_json_check",
       sql`json_valid(${t.capabilities})`,
     ),
-    check("artifacts_format_check", inList("format", STORED_FORMATS)),
+    check("artifacts_format_check", inList("format", PHYSICAL_FORMATS)),
     check(
       "artifacts_visibility_check",
       inList("visibility", VisibilitySchema.options),
@@ -474,6 +475,7 @@ export const versions = sqliteTable(
     // NULL only on rows written before 0002 (or by pre-0002 code): readers fall
     // back to artifacts.format.
     format: text("format"),
+    nativeDesign: integer("native_design").notNull().default(0),
     // #1100: JSON {kind: auto|named|before_agent|restore, by?: {...}} for a
     // doc version saved by the room. NULL: not a doc, or a doc's first version.
     docSave: text("doc_save"),
@@ -481,7 +483,7 @@ export const versions = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),
     check("versions_manifest_json_check", sql`json_valid(${t.manifest})`),
-    check("versions_format_check", inList("format", STORED_FORMATS)),
+    check("versions_format_check", inList("format", PHYSICAL_FORMATS)),
   ],
 );
 

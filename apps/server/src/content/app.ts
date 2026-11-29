@@ -12,6 +12,11 @@ import { type Context, Hono } from "hono";
 import { methodNotAllowed, ROBOTS } from "../app.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
+import {
+  decodeArtifactFormat,
+  decodeVersionKind,
+  type PhysicalFormat,
+} from "../db/artifact-format.js";
 import type { Env } from "../env.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
@@ -178,7 +183,9 @@ function lruSet(k: string, v: VersionData): void {
 }
 
 type Row = {
-  format: Format;
+  format: PhysicalFormat;
+  native_design: number;
+  doc: number;
   current_version: number;
   visibility: string;
   deleted_at: number | null;
@@ -188,7 +195,8 @@ type Row = {
   entry?: string;
   manifest?: string;
   language?: string | null;
-  vformat?: Format | null;
+  vformat?: PhysicalFormat | null;
+  vdesign?: number;
 };
 
 // The bound viewer's row by primary key, in the same statement (P3 T11):
@@ -218,27 +226,46 @@ async function load(
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(
-      `select a.format, a.current_version, a.visibility, a.deleted_at, ${VIEWER_COLS}
+      `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, ${VIEWER_COLS}
        from artifacts a ${VIEWER_JOIN} where a.id = ?1`,
     )
       .bind(id, uid)
       .first<Row>();
-    return row ? { row, data: cached } : null;
+    return row && (row.native_design === 1) === (cached.format === "design")
+      ? { row, data: cached }
+      : null;
   }
   const row = await env.DB.prepare(
-    `select a.format, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
-       v.format as vformat, ${VIEWER_COLS}
+    `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
+       v.format as vformat, v.native_design as vdesign, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
     .bind(id, uid, v)
     .first<Row>();
-  if (!row || row.entry == null || row.manifest == null) return null;
+  if (
+    !row ||
+    row.entry == null ||
+    row.manifest == null ||
+    row.vdesign === undefined
+  )
+    return null;
+  let format: Format | null;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    format = decodeVersionKind(artifact, row.vformat ?? null, row.vdesign);
+  } catch {
+    return null;
+  }
   const entries = JSON.parse(row.manifest) as ManifestEntry[];
   const data: VersionData = {
     entry: row.entry,
     language: row.language ?? null,
-    format: row.vformat ?? null,
+    format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
   lruSet(key, data);
@@ -489,7 +516,17 @@ async function serve(
       ? CACHE_PUBLIC
       : CACHE_SIGNED;
 
-  const format = data.format ?? row.format;
+  let format: Format;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    format = data.format ?? artifact;
+  } catch {
+    throw notFound();
+  }
   if (path !== "__view") {
     const e = data.files.get(path);
     if (!e) throw notFound();

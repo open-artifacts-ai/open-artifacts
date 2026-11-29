@@ -561,7 +561,11 @@ async function emailShare(
               appHost: env.APP_HOST,
               title: artifact.title,
               path: viewerPath(artifact.id),
-              format: apiFormat(artifact.format, artifact.doc),
+              format: apiFormat(
+                artifact.format,
+                artifact.doc,
+                artifact.nativeDesign,
+              ),
               role,
               signIn: reach.methods,
               cantSignIn: reach.recipient?.reason,
