@@ -922,7 +922,11 @@ function scanPython(text: string, file: string): Hit[] {
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
 
 /** Returns the command word of a shell segment (after control keywords, env assignments, and wrappers). */
-function segmentCommandWord(seg: string): { cmd: string; argCount: number } {
+function segmentCommandWord(seg: string): {
+  cmd: string;
+  argCount: number;
+  args: string[];
+} {
   const words = seg.trim().split(/\s+/).filter(Boolean);
   let i = 0;
   while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
@@ -943,7 +947,8 @@ function segmentCommandWord(seg: string): { cmd: string; argCount: number } {
     }
     if (w === "command") {
       const next = words[i + 1] ?? "";
-      if (next === "-v" || next === "-V") return { cmd: "", argCount: 0 };
+      if (next === "-v" || next === "-V")
+        return { cmd: "", argCount: 0, args: [] };
       i++;
       if (words[i] === "-p" || words[i] === "--") i++;
       continue;
@@ -954,7 +959,11 @@ function segmentCommandWord(seg: string): { cmd: string; argCount: number } {
     }
     break;
   }
-  return { cmd: words[i] ?? "", argCount: Math.max(0, words.length - i - 1) };
+  return {
+    cmd: words[i] ?? "",
+    argCount: Math.max(0, words.length - i - 1),
+    args: words.slice(i + 1),
+  };
 }
 
 function isShellInterpreterCmd(linePrefix: string): boolean {
@@ -963,6 +972,17 @@ function isShellInterpreterCmd(linePrefix: string): boolean {
   const { cmd } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
   return SHELL_INTERPRETERS.has(base);
+}
+
+/** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `eval "..."`). */
+function isShellInlineCodePrefix(linePrefix: string): boolean {
+  const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
+  const last = parts[parts.length - 1] ?? "";
+  const { cmd, args } = segmentCommandWord(last);
+  const base = cmd.split("/").pop() ?? "";
+  if (base === "eval") return true;
+  if (!SHELL_INTERPRETERS.has(base)) return false;
+  return args.some((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
 }
 
 /**
@@ -1119,6 +1139,12 @@ function maskShell(text: string): string {
         if (!stopChar && heredocs.length > 0) consumeHeredocs();
         continue;
       }
+      if (ch === "<" && text[i + 1] === "<" && text[i + 2] === "<") {
+        // Bash here-string `<<<`: consume all three `<` so the last two don't open a heredoc.
+        out.push("<<<");
+        i += 3;
+        continue;
+      }
       if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
         const lineStart = text.lastIndexOf("\n", i - 1) + 1;
         const execShell = isShellInterpreterCmd(text.slice(lineStart, i));
@@ -1177,20 +1203,46 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === "'") {
-        out.push("x");
+        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+        const execInline = isShellInlineCodePrefix(text.slice(lineStart, i));
         i++;
+        let inner = "";
         while (i < text.length) {
           if (text[i] === "'") {
-            out.push("x");
             i++;
             break;
           }
-          out.push(text[i] === "\n" ? "\n" : "x");
+          inner += text[i];
           i++;
+        }
+        if (execInline) {
+          out.push("; ", maskShell(inner), " ;");
+        } else {
+          out.push("x", inner.replace(/[^\n]/g, "x"), "x");
         }
         continue;
       }
       if (ch === '"') {
+        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+        if (isShellInlineCodePrefix(text.slice(lineStart, i))) {
+          i++;
+          let inner = "";
+          while (i < text.length) {
+            if (text[i] === "\\" && i + 1 < text.length) {
+              inner += text[i + 1];
+              i += 2;
+              continue;
+            }
+            if (text[i] === '"') {
+              i++;
+              break;
+            }
+            inner += text[i];
+            i++;
+          }
+          out.push("; ", maskShell(inner), " ;");
+          continue;
+        }
         scanDoubleQuoted();
         continue;
       }
