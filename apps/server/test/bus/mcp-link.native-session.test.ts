@@ -3,6 +3,7 @@
 // hook, no daemon call-check round-trip), failing closed unless exactly one
 // live eligible session matches. A match grants the full link (bylines, edit
 // own comment, withdraw own ask, answer.yes, askedBy).
+import { runInDurableObject } from "cloudflare:test";
 import {
   BUS_CAPS,
   type ClientFrame,
@@ -13,7 +14,8 @@ import { R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
-import { linkRequest } from "../../src/services/bus.js";
+import { BusHub } from "../../src/bus/hub.js";
+import { linkRequest, NATIVE_ARRIVE_WAIT_MS } from "../../src/services/bus.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
 import { APP, callWorker, E, MCP_URL, oauthToken } from "../mcp-helpers.js";
@@ -1103,5 +1105,430 @@ describe("end-to-end /mcp full link via native session IDs (#3393)", () => {
     };
     expect(replyRightOut.askedBy?.name).toBeTruthy();
     expect(checksOf(d)).toEqual([]);
+  });
+});
+
+describe("event-driven wait for late agent_up (#3393)", () => {
+  it("links fresh Codex and Antigravity writes that arrive before agent_up, with zero challenge frames", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    const space = ns("race");
+    const freshCodex = uuid();
+    const freshAgy = uuid();
+
+    const row = await e.DB.prepare("select email from users where id = ?")
+      .bind(m.userId)
+      .first<{ email: string }>();
+    const { accessToken } = await oauthToken(row?.email ?? "", "Codex", {
+      cookie: m.cookie,
+      userId: m.userId,
+    });
+
+    const logSpy = vi.spyOn(console, "log");
+    // 1. Fresh Codex publish_artifact arrives BEFORE agent_up.
+    const writePromise = callMcp(
+      accessToken,
+      "publish_artifact",
+      { title: "First write", format: "markdown", content: "hi" },
+      codexMeta(freshCodex),
+    );
+    const hub = await hubOf(m.userId);
+    await eventually(async () => {
+      const n = await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      );
+      expect(n).toBe(1);
+    });
+
+    // Daemon announces the fresh Codex session while the write is parked in BusHub.
+    d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: freshCodex,
+      kind: "codex",
+      proposed_name: `FreshCodex${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    const codexOk = await waitFor(d, "agent_ok");
+
+    const res = await writePromise;
+    expect(res.isError, JSON.stringify(res.content)).toBeFalsy();
+    const text = (res.content ?? []).map((c) => c.text ?? "").join("\n");
+    expect(text).not.toContain("isn't linked to its bus session");
+
+    const artId = (res.structuredContent as { id: string }).id;
+    const verRes = await api(app, R.versions(artId), m.cookie);
+    expect(verRes.status).toBe(200);
+    const versions = (await verRes.json()) as {
+      agent: { name: string; linked: boolean; product?: string } | null;
+    }[];
+    const verRow = await e.DB.prepare(
+      "select agent_identity from versions where artifact_id = ? and version = 1",
+    )
+      .bind(artId)
+      .first<{ agent_identity: string | null }>();
+    expect(versions[0]?.agent).toMatchObject({
+      linked: true,
+      product: "Codex",
+    });
+    expect(JSON.parse(verRow?.agent_identity ?? "null")).toMatchObject({
+      identityId: expect.any(String),
+      name: codexOk.bus_name,
+      kind: "codex",
+      namespace: space,
+    });
+    expect(checksOf(d)).toEqual([]);
+
+    const okLines = logSpy.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.includes("bus_link_lookup_ok"));
+    expect(okLines.some((l) => l.includes('"via":"native"'))).toBe(true);
+    expect(okLines.some((l) => l.includes('"waited":true'))).toBe(true);
+    expect(okLines.join("\n")).not.toContain(freshCodex);
+
+    // 2. Fresh Antigravity add_comment arrives BEFORE agent_up.
+    const commentPromise = callMcp(
+      accessToken,
+      "add_comment",
+      { id: artId, body: "Early agy comment" },
+      agyMeta(freshAgy),
+    );
+    await eventually(async () => {
+      const n = await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      );
+      expect(n).toBe(1);
+    });
+    d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: freshAgy,
+      kind: "antigravity",
+      proposed_name: `FreshAgy${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    const agyOk = await waitFor(d, "agent_ok");
+    const cRes = await commentPromise;
+    expect(cRes.isError, JSON.stringify(cRes.content)).toBeFalsy();
+    const listRes = await callMcp(
+      accessToken,
+      "list_comments",
+      { id: artId },
+      agyMeta(freshAgy),
+    );
+    const firstComment = (
+      listRes.structuredContent as {
+        threads: {
+          comments: {
+            author: { name: string; linked?: boolean; product?: string };
+          }[];
+        }[];
+      }
+    ).threads[0]?.comments[0];
+    expect(firstComment?.author).toMatchObject({
+      name: agyOk.bus_name,
+      linked: true,
+      product: "Antigravity",
+    });
+    expect(checksOf(d)).toEqual([]);
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(0);
+  });
+
+  it("wakes concurrent writes for the same session on its own agent_up only, sharing one identityId", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    const space = ns("conc");
+    const targetRef = uuid();
+    const otherRef = uuid();
+    const hub = await hubOf(m.userId);
+
+    const w1 = linkRequest(
+      e,
+      m.userId,
+      mcpReq(rpcCall("publish_artifact", codexMeta(targetRef))),
+    );
+    const w2 = linkRequest(
+      e,
+      m.userId,
+      mcpReq(rpcCall("add_comment", codexMeta(targetRef))),
+    );
+    await eventually(async () => {
+      const n = await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      );
+      expect(n).toBe(2);
+    });
+
+    // An unrelated session registering must NOT wake the waiters for targetRef.
+    d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: otherRef,
+      kind: "codex",
+      proposed_name: `Other${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(2);
+
+    // Registering targetRef wakes both waiters immediately with the same identityId.
+    d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: targetRef,
+      kind: "codex",
+      proposed_name: `Target${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    const ok = await waitFor(d, "agent_ok");
+
+    const [r1, r2] = await Promise.all([w1, w2]);
+    expect(r1.identity).toMatchObject({
+      kind: "codex",
+      name: ok.bus_name,
+      namespace: space,
+      identityId: expect.any(String),
+    });
+    expect(r2.identity).toEqual(r1.identity);
+    expect(checksOf(d)).toEqual([]);
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(0);
+  });
+
+  it("enforces the bounded wait deadline with fake timers, caches misses, and clears on late agent_up", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    const hub = await hubOf(m.userId);
+    const unknownRef = uuid();
+    const lateRef = uuid();
+    const t0 = 1_800_000_000_000;
+
+    // 1. Times out exactly at NATIVE_ARRIVE_WAIT_MS and caches the miss.
+    await runInDurableObject(hub, async (inst: BusHub) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      BusHub.setTestClock(inst, t0);
+      try {
+        const p = inst.agentByNativeRef("codex", unknownRef);
+        expect(BusHub.nativeWaiterCount(inst)).toBe(1);
+        await vi.advanceTimersByTimeAsync(NATIVE_ARRIVE_WAIT_MS - 1);
+        expect(BusHub.nativeWaiterCount(inst)).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await p).toEqual({ identity: null, why: "unbound" });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+
+        // Repeat lookup inside the miss cache TTL returns immediately without waiting.
+        BusHub.setTestClock(inst, t0 + 5_000);
+        const cached = await inst.agentByNativeRef("codex", unknownRef);
+        expect(cached).toEqual({ identity: null, why: "unbound" });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+
+        // After miss TTL (60 s) expires, it waits again up to NATIVE_ARRIVE_WAIT_MS.
+        BusHub.setTestClock(inst, t0 + 61_000);
+        const again = inst.agentByNativeRef("codex", unknownRef);
+        expect(BusHub.nativeWaiterCount(inst)).toBe(1);
+        await vi.advanceTimersByTimeAsync(NATIVE_ARRIVE_WAIT_MS);
+        expect(await again).toEqual({ identity: null, why: "unbound" });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+
+        // Also seed a miss for lateRef so we can test immediate recovery on agent_up.
+        const lateMiss = inst.agentByNativeRef("codex", lateRef);
+        await vi.advanceTimersByTimeAsync(NATIVE_ARRIVE_WAIT_MS);
+        expect(await lateMiss).toEqual({ identity: null, why: "unbound" });
+      } finally {
+        BusHub.setTestClock(inst, null);
+        vi.useRealTimers();
+      }
+    });
+
+    // 2. When agent_up arrives later (even inside the miss TTL), lookup succeeds immediately.
+    const space = ns("recover");
+    d.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: lateRef,
+      kind: "codex",
+      proposed_name: `Late${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    const ok = await waitFor(d, "agent_ok");
+    const recovered = await hub.agentByNativeRef("codex", lateRef);
+    expect(recovered.identity).toMatchObject({
+      kind: "codex",
+      name: ok.bus_name,
+      namespace: space,
+    });
+    expect(recovered.waited).toBeUndefined();
+  });
+
+  it("wakes waiters immediately when the last daemon disconnects or is revoked, without caching a miss", async () => {
+    const m = await member();
+    const mach1 = await machine("Laptop1", m.userId);
+    const d1 = await daemon(mach1.token);
+    d1.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d1, "hello_ok");
+    const hub = await hubOf(m.userId);
+    const ref = uuid();
+
+    // Closing the only daemon wakes the waiter early without caching a miss.
+    const waiting = hub.agentByNativeRef("codex", ref);
+    await eventually(async () => {
+      expect(
+        await runInDurableObject(hub, (inst: BusHub) =>
+          BusHub.nativeWaiterCount(inst),
+        ),
+      ).toBe(1);
+    });
+    d1.close();
+    await d1.closed;
+    expect(await waiting).toEqual({ identity: null, why: "unbound" });
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(0);
+
+    // Reconnect two daemons: closing d2a keeps waiting because d2b is still live,
+    // and d2b sending agent_up wakes and links (proving disconnect did NOT cache a miss).
+    const mach2 = await machine("Laptop2", m.userId);
+    const d2a = await daemon(mach1.token);
+    d2a.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d2a, "hello_ok");
+    const d2b = await daemon(mach2.token);
+    d2b.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
+    await waitFor(d2b, "hello_ok");
+
+    const waiting2 = hub.agentByNativeRef("codex", ref);
+    await eventually(async () => {
+      expect(
+        await runInDurableObject(hub, (inst: BusHub) =>
+          BusHub.nativeWaiterCount(inst),
+        ),
+      ).toBe(1);
+    });
+    d2a.close();
+    await d2a.closed;
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(1);
+
+    const space = ns("multi");
+    d2b.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: ref,
+      kind: "codex",
+      proposed_name: `TwoMach${seq}`,
+      namespace: space,
+      global: false,
+    } as ClientFrame);
+    const ok = await waitFor(d2b, "agent_ok");
+    expect(await waiting2).toEqual({
+      identity: {
+        identityId: expect.any(String),
+        kind: "codex",
+        name: ok.bus_name,
+        namespace: space,
+      },
+      waited: true,
+    });
+
+    // Revoking the last live machine while a waiter is parked wakes it immediately.
+    const refRev = uuid();
+    const waitingRev = hub.agentByNativeRef("codex", refRev);
+    await eventually(async () => {
+      expect(
+        await runInDurableObject(hub, (inst: BusHub) =>
+          BusHub.nativeWaiterCount(inst),
+        ),
+      ).toBe(1);
+    });
+    await hub.revokeMachine(mach2.id);
+    expect(await waitingRev).toEqual({ identity: null, why: "unbound" });
+    expect(
+      await runInDurableObject(hub, (inst: BusHub) =>
+        BusHub.nativeWaiterCount(inst),
+      ),
+    ).toBe(0);
+  });
+
+  it("never waits on offline hubs, wrong kind, closed/revoked rows, or past the waiter cap", async () => {
+    const s = await scene("antigravity");
+    const hub = await hubOf(s.m.userId);
+
+    // 1. Wrong kind (live antigravity row exists for s.ref) returns immediately under frozen timers.
+    await runInDurableObject(hub, async (inst: BusHub) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        expect(await inst.agentByNativeRef("codex", s.ref)).toEqual({
+          identity: null,
+          why: "unbound",
+        });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+
+        // 2. Concurrent waiter cap (64): the 65th call fails closed immediately without waiting.
+        const waiters: Promise<unknown>[] = [];
+        for (let i = 0; i < 64; i++) {
+          waiters.push(inst.agentByNativeRef("codex", uuid()));
+        }
+        expect(BusHub.nativeWaiterCount(inst)).toBe(64);
+        const overflow = await inst.agentByNativeRef("codex", uuid());
+        expect(overflow).toEqual({ identity: null, why: "unbound" });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(64);
+        await vi.advanceTimersByTimeAsync(NATIVE_ARRIVE_WAIT_MS);
+        await Promise.all(waiters);
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // 3. Offline hub (daemon disconnected) never waits.
+    s.d.close();
+    await s.d.closed;
+    await runInDurableObject(hub, async (inst: BusHub) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        expect(await inst.agentByNativeRef("codex", uuid())).toEqual({
+          identity: null,
+          why: "unbound",
+        });
+        expect(BusHub.nativeWaiterCount(inst)).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
