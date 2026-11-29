@@ -653,7 +653,7 @@ export function TitleBar({
       </div>
       <div
         ref={right}
-        className={`ml-auto flex min-w-0 flex-wrap items-center gap-2 max-[600px]:flex-[1_1_100%] ${iconFormat === "design" ? "min-[601px]:justify-end" : "justify-end max-[600px]:flex-nowrap"} max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap`}
+        className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
       >
         {pill && (
           <ShButton
