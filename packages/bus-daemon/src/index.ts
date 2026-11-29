@@ -68,7 +68,7 @@ import {
   LINK_HASHES_MAX,
   withLinkHash,
 } from "./agents.ts";
-import { agyCliHome, agyRenamedNames } from "./agy-names.ts";
+import { agyCliHome, agyRenamedName, agyRenamedNames } from "./agy-names.ts";
 import {
   type AgyPluginRoute,
   type AgyProc,
@@ -2428,7 +2428,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       .all()
       .filter((a) => a.kind === "antigravity" && a.live && !a.starting);
     if (!live.length) return;
-    const names = agyRenamedNames(agyCliDir);
+    const names = agyRenamedNames(agyCliDir, {
+      candidates: live.map((r) => ({ ref: r.ref, cwd: r.cwd })),
+    });
     for (const rec of live) {
       const renamed = names.get(rec.ref);
       if (renamed === undefined) continue;
@@ -3837,7 +3839,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               hello.name_chosen === true,
             );
           if (prev.kind === "antigravity") {
-            const agyRenamed = agyRenamedNames(agyCliDir).get(prev.ref);
+            const agyRenamed = agyRenamedName(agyCliDir, prev.ref, prev.cwd);
             if (agyRenamed !== undefined)
               renameFromAdapter(prev, agyRenamed, true);
             else if (
@@ -3886,7 +3888,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // history.jsonl) registers under that chosen name, never an auto title.
         const agyRenamed =
           hello.kind === "antigravity"
-            ? agyRenamedNames(agyCliDir).get(hello.agent_ref)
+            ? agyRenamedName(agyCliDir, hello.agent_ref, cwd)
             : undefined;
         const agyChosenName =
           hello.kind === "antigravity"
@@ -4337,7 +4339,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       agyPending.delete(r.ref);
       noteFolder(r.cwd);
-      const agyRenamed = agyRenamedNames(agyCliDir).get(r.ref);
+      const agyRenamed = agyRenamedName(agyCliDir, r.ref, r.cwd);
       const proposedName = agyRenamed ?? r.proposedName;
       const nameChosen = r.nameChosen === true || agyRenamed !== undefined;
       const sessionName = agyRenamed ?? r.sessionName;

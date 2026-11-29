@@ -575,6 +575,46 @@ describe("oa-bus agy-hello (agy S2)", () => {
     });
   });
 
+  it("resolves a pre-conversation /rename (id-less history.jsonl + annotations/<id>.pbtxt) through default renamed reader", async () => {
+    const agyData = mkdtempSync(join(tmpdir(), "ob-agy-prehello-"));
+    mkdirSync(join(agyData, "annotations"), { recursive: true });
+    writeFileSync(
+      join(agyData, "history.jsonl"),
+      `${JSON.stringify({
+        display: "/rename agy link demo",
+        timestamp: Date.now(),
+        workspace: "/w/app",
+        type: "slash_command",
+      })}\n`,
+    );
+    writeFileSync(
+      join(agyData, "annotations", `${REF}.pbtxt`),
+      'title:"agy link demo"',
+    );
+    const ctx = fakeCtx();
+    ctx.env.ANTIGRAVITY_APP_DATA_DIR = agyData;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "agy link demo" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("agy link demo");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "agy link demo",
+      nameChosen: true,
+    });
+  });
+
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {
     const ctx = fakeCtx();
     const hello = vi.fn(async () => ({ name: "x" }));

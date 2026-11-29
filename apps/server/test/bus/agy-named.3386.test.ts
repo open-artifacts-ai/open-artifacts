@@ -171,6 +171,56 @@ describe("Antigravity named sessions on the hub and @ list (#3386)", () => {
     );
   });
 
+  it("replacing a starting agy placeholder with a pre-conversation /rename updates agentByNativeRef and lists it in @", async () => {
+    const owner = await login(`agy-pre-o-${tag}@team.test`, "member");
+    const leo = await login(`agy-pre-l-${tag}@team.test`, "member");
+    const pageId = await sharedPage(owner, `agy-pre-l-${tag}@team.test`);
+
+    const mach = await machine("Laptop", leo.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(id("h")),
+      caps: [
+        BUS_CAPS.ids,
+        BUS_CAPS.mailbox,
+        BUS_CAPS.follow,
+        BUS_CAPS.nameChosen,
+      ],
+    } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    const space = ns("agy-pre");
+
+    const startRef = uniq("agy-starting-56212");
+    d.send({
+      ...up(id("u"), startRef, "agy", space),
+      kind: "antigravity",
+    } as ClientFrame);
+    const startOk = await waitFor(d, "agent_ok");
+    expect(startOk.bus_name).toBe("agy");
+
+    const hub = await hubOf(leo.userId);
+    expect(await listed(pageId, leo.cookie)).toEqual([]);
+
+    const preNamedRef = uniq("agy-prenamed");
+    const preNamed = "agy link demo";
+    d.send({
+      ...up(id("u"), preNamedRef, preNamed, space),
+      kind: "antigravity",
+      name_chosen: true,
+      replaces: startRef,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(preNamed);
+
+    const byNative = await hub.agentByNativeRef("antigravity", preNamedRef);
+    expect(byNative.identity?.name).toBe(preNamed);
+    const snap = (await hub.snapshot()).agents;
+    expect(snap.some((a) => a.name === startOk.bus_name)).toBe(false);
+    expect(snap.find((a) => a.name === preNamed)?.unnamed).toBeUndefined();
+    expect((await listed(pageId, leo.cookie)).map((a) => a.name)).toEqual([
+      preNamed,
+    ]);
+  });
+
   it("naming an unnamed agy session in Open Artifacts (roles) lists it in @, delivers mentions, and survives close/reopen", async () => {
     const owner = await login(`agy-ro-${tag}@team.test`, "member");
     const leo = await login(`agy-rl-${tag}@team.test`, "member");
