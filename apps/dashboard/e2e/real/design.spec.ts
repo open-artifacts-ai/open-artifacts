@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { designBoardMeasurement } from "@oa/render/design";
 import {
+  ContentUrlSchema,
   DESIGN_ASSET,
   DESIGN_CREATE_PATH,
   DESIGN_PREVIEW,
@@ -29,6 +30,7 @@ import {
   UploadCreatedSchema,
   viewerPath,
 } from "@oa/shared";
+import type { APIResponse, Page } from "@playwright/test";
 import type { z } from "zod";
 import {
   APP,
@@ -3927,4 +3929,219 @@ test("authors add and rename pages while recovering a failed save on desktop", a
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     1280,
   );
+});
+
+async function holdDesignResponse(page: Page, path: string) {
+  let release = () => {};
+  let response: APIResponse | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${path}`, async (route) => {
+    const fetched = await route.fetch();
+    response = fetched;
+    await gate;
+    await route.fulfill({ response: fetched });
+  });
+  return {
+    release,
+    get response() {
+      return response;
+    },
+  };
+}
+
+test("Canvas mints image URLs for the confirmed source while the viewer version lags", async ({
+  page,
+  member: _member,
+}) => {
+  const headers = { "X-OA-Request": "1" };
+  const create = await page.request.post(DESIGN_CREATE_PATH, {
+    headers,
+    data: {
+      title: "Image version pairing",
+      requestId: randomUUID(),
+      template: "blank",
+    },
+  });
+  const { id } = DesignCommitSchema.parse(await create.json());
+  const source = DesignSnapshotSchema.parse(
+    await (await page.request.get(designPath(id))).json(),
+  );
+  const imageId = randomUUID();
+  const seed = await page.request.post(designPath(id), {
+    headers,
+    data: {
+      requestId: randomUUID(),
+      baseVersion: source.version,
+      changes: [
+        {
+          field: "layout",
+          revision: source.native?.layout.revision,
+          value: [
+            {
+              id: randomUUID(),
+              name: "Images",
+              boards: [
+                {
+                  id: randomUUID(),
+                  name: "Image board",
+                  device: "desktop",
+                  mode: "authoring",
+                  elements: [{ id: imageId, kind: "image" }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          field: designElementField(imageId),
+          revision: null,
+          value: "Image layer",
+        },
+      ],
+    },
+  });
+  expect(DesignCommitSchema.parse(await seed.json()).version).toBe(2);
+
+  // Suppress live announcements and keep the viewer's artifact summary at v2.
+  // The real save receipt is the only way for the open viewer to learn of v3.
+  const summary = await (await page.request.get(R.artifact(id))).json();
+  await page.route(`**${R.artifact(id)}`, (route) =>
+    route.fulfill({ json: summary }),
+  );
+  await page.routeWebSocket(`**${R.events(id)}`, () => {});
+  await page.goto(viewerPath(id));
+  const layer = page.locator(`[data-design-select="${imageId}"]`);
+  await layer.click();
+  const image = layer.locator("..").locator("img");
+  const original = await image.getAttribute("src");
+  expect(original).toMatch(/^data:image/);
+  const nextSource = await holdDesignResponse(
+    page,
+    `${designPath(id)}?version=3`,
+  );
+  const nextContent = await holdDesignResponse(page, R.contentUrl(id, 3));
+
+  const photo = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await page.getByLabel("Upload image").setInputFiles({
+    name: "paired.png",
+    mimeType: "image/png",
+    buffer: photo,
+  });
+  const save = page.getByRole("button", { name: "Save properties" });
+  try {
+    await save.click();
+    await expect.poll(() => nextSource.response?.status()).toBe(200);
+    expect(
+      DesignSnapshotSchema.parse(
+        await (await page.request.get(designPath(id))).json(),
+      ).version,
+    ).toBe(3);
+    expect(nextContent.response).toBeUndefined();
+    nextSource.release();
+    await expect.poll(() => nextContent.response?.status()).toBe(200);
+    await expect(image).not.toHaveAttribute("src", /design\/assets\//);
+  } finally {
+    nextSource.release();
+    nextContent.release();
+  }
+  const signed = ContentUrlSchema.parse(await nextContent.response?.json());
+  expect(signed.version).toBe(3);
+  const hash = createHash("sha256").update(photo).digest("hex");
+  const path = `design/assets/${hash}.png`;
+  const expectedImage = new URL(path, signed.url).href;
+  await expect(image).toHaveAttribute("src", expectedImage);
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(1);
+  const file = await page.request.get(expectedImage);
+  expect(file.status()).toBe(200);
+  expect(await file.body()).toEqual(photo);
+  expect((await page.request.get(R.versionFile(id, 2, path))).status()).toBe(
+    404,
+  );
+
+  // The image already on screen stays paired with v3 until the real v4 URL
+  // arrives, even though the independent source read already reports v4.
+  const retainedContent = await holdDesignResponse(page, R.contentUrl(id, 4));
+  try {
+    await page.getByLabel("Image description").fill("Edited image");
+    await save.click();
+    await expect.poll(() => retainedContent.response?.status()).toBe(200);
+    await expect(image).toHaveAttribute("src", expectedImage);
+    await expect(layer).toHaveAccessibleName("Image layer");
+    await page.getByLabel("Width (px)", { exact: true }).fill("160");
+    await expect(save).toBeDisabled();
+  } finally {
+    retainedContent.release();
+  }
+  const next = ContentUrlSchema.parse(await retainedContent.response?.json());
+  expect(next.version).toBe(4);
+  await expect(image).toHaveAttribute("src", new URL(path, next.url).href);
+  await expect(layer).toHaveAccessibleName("Edited image");
+  expect(await (await page.request.get(expectedImage)).body()).toEqual(photo);
+
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect
+    .poll(async () => {
+      const snapshot = DesignSnapshotSchema.parse(
+        await (await page.request.get(designPath(id))).json(),
+      );
+      return {
+        version: snapshot.version,
+        label: snapshot.native?.elements[imageId]?.value,
+        width: snapshot.native?.appearance?.[imageId]?.value?.width,
+      };
+    })
+    .toEqual({ version: 5, label: "Edited image", width: 160 });
+});
+
+test("sample properties wait for the saved source before submitting a next edit", async ({
+  page,
+  member: _member,
+}) => {
+  const create = await page.request.post(DESIGN_CREATE_PATH, {
+    headers: { "X-OA-Request": "1" },
+    data: {
+      title: "Sample source readiness",
+      requestId: randomUUID(),
+      template: "sample",
+    },
+  });
+  const { id } = DesignCommitSchema.parse(await create.json());
+  await page.goto(`${viewerPath(id)}?panel=open&tab=properties`);
+  const title = page
+    .getByRole("group", { name: "Welcome board" })
+    .getByRole("textbox", { name: "Title" });
+  const save = page.getByRole("button", { name: "Save properties" });
+  await title.fill("First sample edit");
+  await expect(save).toBeEnabled();
+
+  const nextSource = await holdDesignResponse(
+    page,
+    `${designPath(id)}?version=2`,
+  );
+  try {
+    await save.click();
+    await expect.poll(() => nextSource.response?.status()).toBe(200);
+    await expect(page.getByRole("link", { name: "Saved v2" })).toBeVisible();
+    await expect(title).not.toBeEditable();
+    await expect(save).toBeDisabled();
+  } finally {
+    nextSource.release();
+  }
+  await expect(title).toHaveValue("First sample edit");
+  await title.fill("Second sample edit");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByRole("link", { name: "Saved v3" })).toBeVisible();
+  await page.goto(`${viewerPath(id, 1)}?panel=open&tab=properties`);
+  await expect(title).toBeVisible();
+  await expect(title).not.toBeEditable();
+  await expect(save).toHaveCount(0);
 });

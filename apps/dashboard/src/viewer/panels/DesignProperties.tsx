@@ -147,7 +147,7 @@ export function DesignProperties({
 }) {
   const path = designPath(id);
   const inspected = editable
-    ? Math.max(version, commit.saved?.version ?? 0)
+    ? Math.max(version, commit.minimumSourceVersion ?? 0)
     : version;
   const query = useDesignSnapshot(id, inspected, !localSnapshot, editable);
   const inputId = useId();

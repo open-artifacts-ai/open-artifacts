@@ -54,7 +54,7 @@ export function DesignCanvasToolbar({
     remove: () => Promise<boolean>;
     disabled: boolean;
     open: boolean;
-    restoreKeyboardFocus: () => boolean;
+    restoreKeyboardFocus: (restore?: boolean) => boolean;
     setOpen: (open: boolean) => void;
   };
   addElement?: (kind: DesignElementKind) => Promise<void>;
@@ -66,16 +66,21 @@ export function DesignCanvasToolbar({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [restoreInsertFocus, setRestoreInsertFocus] = useState(false);
+  const [deleteDialogClosed, setDeleteDialogClosed] = useState(false);
+  const confirmingDelete = useRef(false);
   const frameTools = addArtboard
     ? "Artboard and container"
     : "Insert container";
   useEffect(() => {
-    // Deleting the final board unmounts its dialog while saving still disables
-    // Insert. Restore focus only after the persistent trigger is available.
-    if (!restoreInsertFocus || addDisabled || deleting) return;
-    insertTrigger.current?.focus();
+    // The dialog can unmount as soon as the final board disappears. Wait for
+    // its focus scope to close as well as for the saved source to be editable.
+    const trigger = insertTrigger.current;
+    if (!restoreInsertFocus || !deleteDialogClosed || addDisabled || !trigger)
+      return;
+    trigger.focus();
+    confirmingDelete.current = false;
     setRestoreInsertFocus(false);
-  }, [restoreInsertFocus, addDisabled, deleting]);
+  }, [restoreInsertFocus, deleteDialogClosed, addDisabled]);
   return (
     <fieldset
       className="flex min-w-0 items-center gap-1 border-0 p-0"
@@ -305,6 +310,11 @@ export function DesignCanvasToolbar({
           <DialogContent
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              if (confirmingDelete.current) {
+                deleteArtboard.restoreKeyboardFocus(false);
+                setDeleteDialogClosed(true);
+                return;
+              }
               if (!deleteArtboard.restoreKeyboardFocus())
                 (actionsTrigger.current ?? insertTrigger.current)?.focus();
             }}
@@ -324,8 +334,11 @@ export function DesignCanvasToolbar({
                 variant="destructive"
                 disabled={deleting}
                 onClick={async () => {
+                  confirmingDelete.current = true;
+                  setDeleteDialogClosed(false);
                   setDeleting(true);
                   const saved = await deleteArtboard.remove();
+                  if (!saved) confirmingDelete.current = false;
                   setDeleting(false);
                   deleteArtboard.setOpen(false);
                   if (saved) setRestoreInsertFocus(true);

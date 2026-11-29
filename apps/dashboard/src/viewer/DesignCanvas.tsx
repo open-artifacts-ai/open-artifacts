@@ -352,10 +352,10 @@ export function DesignCanvas({
   const layerScroll = useRef(0);
   const propertyFocus = useRef(false);
   const keyboardDeleteTarget = useRef<HTMLElement>(undefined);
-  const restoreDeleteFocus = () => {
+  const restoreDeleteFocus = (restore = true) => {
     const target = keyboardDeleteTarget.current;
     keyboardDeleteTarget.current = undefined;
-    if (!target?.isConnected) return false;
+    if (!restore || !target?.isConnected) return false;
     target.focus();
     return true;
   };
