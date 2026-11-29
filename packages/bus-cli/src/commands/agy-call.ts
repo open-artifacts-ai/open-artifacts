@@ -82,6 +82,7 @@ export async function agyCall(ctx: Ctx) {
   } catch {
     /* Missing local evidence leaves the OAuth call unlinked. */
   }
-  say(ctx, "{}");
+  // PreToolUse requires a decision. Delegate to agy’s normal permission checks.
+  say(ctx, JSON.stringify({ decision: "allow" }));
   return 0;
 }
