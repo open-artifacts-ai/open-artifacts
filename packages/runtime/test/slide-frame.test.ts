@@ -22,17 +22,30 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
     pages.forEach((page, i) => {
       page.hidden = i !== index;
     });
+  const go = (next: number, revealAll = false) => {
+    const from = index;
+    index = Math.max(0, Math.min(3, next));
+    if (index === 1 && step) {
+      step.setAttribute(
+        "data-osd-step",
+        revealAll || index < from ? "revealed" : "pending",
+      );
+    }
+    paint();
+  };
   window.addEventListener(
     "keydown",
     (event) => {
       if (event.key === "ArrowRight") {
         if (index === 1 && step?.getAttribute("data-osd-step") === "pending") {
           step.setAttribute("data-osd-step", "revealed");
-        } else index = Math.min(3, index + 1);
-      } else if (event.key === "ArrowLeft") index = Math.max(0, index - 1);
-      else if (event.key === "Home") index = 0;
-      else if (event.key === "End") index = 3;
-      paint();
+        } else go(index + 1);
+      } else if (event.key === "ArrowLeft") {
+        if (index === 1 && step?.getAttribute("data-osd-step") === "revealed")
+          step.setAttribute("data-osd-step", "pending");
+        else go(index - 1);
+      } else if (event.key === "Home") go(0, true);
+      else if (event.key === "End") go(3, true);
     },
     { signal: abort.signal },
   );
@@ -41,11 +54,12 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
     nonce = "live",
     source: unknown = parent,
     protocol = 1,
+    extra: Record<string, unknown> = {},
   ) =>
     window.dispatchEvent(
       new MessageEvent("message", {
         source: source as Window,
-        data: { oa: 1, type, protocol, nonce },
+        data: { oa: 1, type, protocol, nonce, ...extra },
       }),
     );
   try {
@@ -68,7 +82,7 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
       [2, 0],
       [3, 0],
     ]);
-    for (let i = 0; i < 3; i++) send("slides.previous");
+    for (let i = 0; i < 4; i++) send("slides.previous");
     expect(parent.postMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: "slides.state",
@@ -82,6 +96,17 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
     expect(index).toBe(3);
     send("slides.first");
     expect(index).toBe(0);
+    send("slides.goto", "old", parent, 1, { index: 2, step: 0 });
+    send("slides.goto", "live", window, 1, { index: 2, step: 0 });
+    send("slides.goto", "live", parent, 1, { index: 2, step: 9 });
+    expect(index).toBe(0);
+    send("slides.goto", "live", parent, 1, { index: 2, step: 0 });
+    expect(index).toBe(2);
+    send("slides.goto", "live", parent, 1, { index: 1, step: 1 });
+    expect(index).toBe(1);
+    expect(step?.getAttribute("data-osd-step")).toBe("revealed");
+    send("slides.goto", "live", parent, 1, { index: 1, step: 0 });
+    expect(step?.getAttribute("data-osd-step")).toBe("pending");
     expect(
       document.querySelector("style[media*='prefers-reduced-motion']")
         ?.textContent,

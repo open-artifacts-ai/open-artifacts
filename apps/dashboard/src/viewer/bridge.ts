@@ -47,7 +47,13 @@ import {
 } from "./anonId";
 import { frameLoad, loadArtifactFrame } from "./frame";
 import { clampRetryHint } from "./liveEvents";
-import { parseSlideState, type SlideCommand, type SlideState } from "./slides";
+import {
+  parseSlideState,
+  postSlideFrameCommand,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 
 /** #2632: what the shell knows of a member, for their Welcome's greeting. */
 export type WelcomeGreet = { firstName: string | null; org: string };
@@ -720,12 +726,9 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
-    slide(command: SlideCommand) {
+    slide(command: SlideCommand, target?: SlideTarget) {
       if (disposed || !isSlides()) return;
-      iframe.contentWindow?.postMessage(
-        { oa: 1, type: `slides.${command}`, protocol: 1, nonce: current.nonce },
-        "*",
-      );
+      postSlideFrameCommand(iframe, command, target);
     },
     requestThumbnail(): boolean {
       if (disposed) return false;

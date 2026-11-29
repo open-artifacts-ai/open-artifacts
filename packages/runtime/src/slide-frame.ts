@@ -7,14 +7,24 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
   let observer: MutationObserver | undefined;
   let last = "";
 
-  const report = (force = false) => {
+  const stateOf = () => {
     const index = pages.findIndex((page) => !page.hidden);
-    if (index < 0 || pages.filter((page) => !page.hidden).length !== 1) return;
+    if (index < 0 || pages.filter((page) => !page.hidden).length !== 1)
+      return null;
     const steps = Array.from(pages[index].querySelectorAll("[data-osd-step]"));
-    const step = steps.filter(
-      (el) => el.getAttribute("data-osd-step") === "revealed",
-    ).length;
-    const state = { index, count: pages.length, step, steps: steps.length };
+    return {
+      index,
+      count: pages.length,
+      step: steps.filter(
+        (el) => el.getAttribute("data-osd-step") === "revealed",
+      ).length,
+      steps: steps.length,
+    };
+  };
+
+  const report = (force = false) => {
+    const state = stateOf();
+    if (!state) return;
     const key = JSON.stringify(state);
     if (!force && key === last) return;
     last = key;
@@ -31,7 +41,7 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
       m?.oa !== 1 ||
       m.protocol !== 1 ||
       m.nonce !== nonce ||
-      Object.keys(m).length !== 4
+      Object.keys(m).length !== (m.type === "slides.goto" ? 6 : 4)
     )
       return;
     if (m.type === "slides.state") {
@@ -67,8 +77,50 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
       report(true);
       return;
     }
+    if (!stage) return;
+    if (m.type === "slides.goto") {
+      if (
+        !Number.isSafeInteger(m.index) ||
+        !Number.isSafeInteger(m.step) ||
+        m.index < 0 ||
+        m.index >= pages.length ||
+        m.step < 0 ||
+        m.step > pages[m.index].querySelectorAll("[data-osd-step]").length
+      )
+        return;
+      // The static export owns its current index in a closure. Use its own
+      // synchronous keyboard handler so a later audience key remains in sync.
+      // Bound the walk to keep an untrusted deck from locking the iframe.
+      const key = (value: string) =>
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: value, cancelable: true }),
+        );
+      let state = stateOf();
+      const deadline = performance.now() + 100;
+      for (
+        let attempts = 0;
+        attempts < 4096 && state && performance.now() < deadline;
+        attempts++
+      ) {
+        if (state.index === m.index && state.step === m.step) break;
+        const previous = state;
+        key(
+          state.index > m.index ||
+            (state.index === m.index && state.step > m.step)
+            ? "ArrowLeft"
+            : "ArrowRight",
+        );
+        state = stateOf();
+        if (
+          !state ||
+          (state.index === previous.index && state.step === previous.step)
+        )
+          break;
+      }
+      report(true);
+      return;
+    }
     if (
-      !stage ||
       ![
         "slides.next",
         "slides.previous",
