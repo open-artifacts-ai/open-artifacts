@@ -541,7 +541,13 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   });
   expect(next.ok()).toBe(true);
   await page.reload();
-  await page.locator("[data-versions-chip]").click();
+  // The native Canvas replaces the initial viewer shell after the source loads.
+  await expect(
+    canvas.getByRole("button", { name: "Revised summary", exact: true }),
+  ).toBeVisible();
+  const versionsChip = page.locator("[data-versions-chip]");
+  await versionsChip.click();
+  await expect(versionsChip).toHaveAttribute("aria-expanded", "true");
   const versions = page.getByRole("complementary", { name: "Side panel" });
   await versions.getByRole("button", { name: /^v2\s*,/ }).click();
   await expect(page).toHaveURL(new RegExp(`${viewerPath(id, 2)}`));
