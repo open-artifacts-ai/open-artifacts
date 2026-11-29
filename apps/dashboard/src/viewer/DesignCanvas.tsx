@@ -8,6 +8,7 @@ import {
   DesignSnapshotSchema,
   type DesignSource,
   designAppearanceField,
+  designBoardPath,
   designElementField,
   designPath,
 } from "@oa/shared";
@@ -47,6 +48,7 @@ import {
   type Point,
   startDrag,
 } from "./designGeometry";
+import { SANDBOX } from "./frame";
 
 export function useDesignSnapshot(
   id: string,
@@ -294,6 +296,67 @@ export function DesignCanvas({
   const activeArtboard =
     artboards.find(({ id }) => id === selectedArtboard) ??
     (artboards.length === 1 ? artboards[0] : undefined);
+  const selectionBoard = artboards.find(({ id }) => id === selectedArtboard);
+  const elementCount = pages
+    .flatMap(({ boards }) => boards)
+    .reduce((count, board) => count + board.elements.length, 0);
+  const boardLimit =
+    pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12;
+  const duplicateArtboard = async () => {
+    if (!page || !selectionBoard) return;
+    const source = selectionBoard;
+    const ids = new Map(
+      source.elements.map(({ id }) => [id, crypto.randomUUID()]),
+    );
+    const boardId = crypto.randomUUID();
+    const right = Math.max(0, ...rects.map(({ x, width }) => x + width + 64));
+    const bottom = Math.max(
+      0,
+      ...rects.map(({ y, height }) => y + height + 64),
+    );
+    const copy: Artboard = {
+      ...source,
+      id: boardId,
+      name: `${Array.from(source.name).slice(0, 155).join("")} copy`,
+      position:
+        right <= DESIGN_POSITION_LIMIT
+          ? { x: right, y: 0 }
+          : { x: 0, y: clampPosition(bottom) },
+      elements: source.elements.map((layer) => ({
+        ...layer,
+        id: ids.get(layer.id) ?? layer.id,
+        ...(layer.parentId && { parentId: ids.get(layer.parentId) }),
+        ...(layer.targetBoardId === source.id && { targetBoardId: boardId }),
+      })),
+    };
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    for (const [original, cloned] of ids) {
+      changes.push({
+        field: designElementField(cloned),
+        revision: null,
+        value: native.elements[original]?.value ?? "Layer",
+      });
+      const appearance = native.appearance?.[original]?.value;
+      if (appearance)
+        changes.push({
+          field: designAppearanceField(cloned),
+          revision: null,
+          value: appearance,
+        });
+    }
+    if (
+      await saveLayout(
+        pages.map((entry) =>
+          entry.id === page.id
+            ? { ...entry, boards: [...entry.boards, copy] }
+            : entry,
+        ),
+        changes,
+      )
+    ) {
+      onSelect({ page: page.id, artboard: copy.id, focus: true });
+    }
+  };
   const layersArtboard = activeArtboard ?? artboards[0];
   const saveElements = (
     board: Artboard,
@@ -629,9 +692,24 @@ export function DesignCanvas({
             onSelect({ page: page?.id, artboard: id, focus: true })
           }
           addArtboard={editable ? addArtboard : undefined}
-          addDisabled={
+          addDisabled={saving || boardLimit}
+          duplicateArtboard={
+            editable && selectionBoard ? duplicateArtboard : undefined
+          }
+          duplicateDisabled={
             saving ||
-            pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12
+            boardLimit ||
+            elementCount + (selectionBoard?.elements.length ?? 0) > 96
+          }
+          artboardPreview={
+            selectionBoard && imageBase && !saving
+              ? {
+                  title: selectionBoard.name,
+                  url: new URL(designBoardPath(selectionBoard.id), imageBase)
+                    .href,
+                  sandbox: SANDBOX,
+                }
+              : undefined
           }
           addElement={editable ? addElement : undefined}
           addElementDisabled={

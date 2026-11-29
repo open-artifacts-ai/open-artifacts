@@ -2294,9 +2294,10 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
         );
         if (last) last.style.marginTop = "850px";
       });
-      const overflowing = await previewPage.evaluate(
-        designBoardMeasurement({ width: 390, height: 850 }),
-      );
+      const overflowing = await previewPage.evaluate<{
+        overflow: string[];
+        scrollHeight: number;
+      }>(designBoardMeasurement({ width: 390, height: 850 }));
       expect(overflowing.overflow).toContain(phone.elements.at(-1)?.id);
       expect(overflowing.scrollHeight).toBeGreaterThan(850);
       if (browserName === "chromium") {
@@ -2393,6 +2394,43 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
     await expect(inherited.locator("..")).toHaveCSS(
       "background-color",
       "rgb(55, 105, 84)",
+    );
+    await board("桌面目錄").locator("[data-artboard-select]").click();
+    await page
+      .getByRole("button", { name: "Duplicate Artboard", exact: true })
+      .click();
+    const duplicate = board("桌面目錄 copy");
+    await expect(
+      duplicate.getByRole("button", { name: "AdGuard" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Properties", exact: true }).click();
+    await page.getByLabel("Width", { exact: true }).fill("390");
+    await page
+      .getByRole("button", { name: "Save properties", exact: true })
+      .click();
+    await expect(duplicate.locator("[data-design-surface]")).toHaveCSS(
+      "width",
+      "390px",
+    );
+    const previewButton = page.getByRole("button", {
+      name: "Preview Artboard",
+      exact: true,
+    });
+    await previewButton.click();
+    const dialog = page.getByRole("dialog", { name: "桌面目錄 copy" });
+    const frame = dialog.frameLocator("iframe");
+    await expect(
+      frame.getByRole("heading", { name: "服務目錄" }),
+    ).toBeVisible();
+    await frame.getByRole("link", { name: "Imgify · 詳情" }).click();
+    await expect(
+      frame.getByRole("heading", { name: "Imgify 詳情" }),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(previewButton).toBeFocused();
+    await expect(duplicate.locator("[data-artboard-select]")).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
   } finally {
     await client.close();

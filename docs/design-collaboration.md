@@ -6,6 +6,23 @@ Save properties together as one version. A field conflict shows the current valu
 
 Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.
 
+Select an Artboard and choose **Duplicate Artboard** to copy its layers, layout, and appearance next to the existing boards. The copy is selected after saving. Its layers have new IDs, so existing comments stay attached to the original. Choose **Preview Artboard** to open the selected board at its saved dimensions. Closing the preview returns focus to the toolbar and keeps the selection.
+
+## Artboard interaction requirements
+
+A person should be able to create, find, edit, and review an Artboard without knowing the canvas shortcuts. Keep the canvas, Layers, and Properties in sync so the current target is clear before any edit.
+
+| Task | Acceptance criteria |
+| --- | --- |
+| Create and find | The empty canvas offers a visible way to add an Artboard. Desktop and Mobile choices show what they create. Adding an Artboard brings it into view, selects it, and makes the next action available. A named Artboard can be found and focused from the Artboards list even if it is off-screen. |
+| Select and edit | The canvas and Layers highlight the same selection. Properties names the target and shows editable dimensions and background. Users can distinguish a selected Artboard from a selected layer. Escape exits the current interaction and returns focus predictably. |
+| Move and resize | Dragging shows the new position or size before saving. Keyboard and numeric controls provide an equivalent path. Touch users can tell when a gesture will pan the canvas or move an Artboard, and can complete the task without hover. |
+| Zoom and navigate | Zoom controls show the current scale and keep the target in view. Users can fit the selected Artboard or recover the full canvas. Labels and controls remain legible and usable at narrow widths. |
+| Save and recover | Pending, saved, and failed states are distinguishable. A failed save or concurrent edit preserves the draft and offers a way to retry. Moving or resizing an Artboard can be undone. Deleting one offers recovery and makes the scope clear. |
+| Preview and review | A reviewer can open the selected Artboard, see its saved dimensions and background, follow a prototype link, and return to the canvas with context intact. Comments and fixed versions identify the Artboard and version being reviewed. |
+
+Replay the full flow with the Portal service directory on desktop and at phone width. Create two Artboards, find one by name, select it, resize it, recover from a failed save, then preview a saved version. Repeat the editing steps using only the keyboard. Verify that a viewer with read-only access can navigate and review the design, and that editor-only controls do not imply they can save changes.
+
 ## MCP
 
 - `design_create` starts the same two boards as the Library. Pass a UUID as `requestId` and reuse it if the response is lost.

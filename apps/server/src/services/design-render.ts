@@ -167,7 +167,7 @@ function renderElements(
           return `<div ${attrs}><img src="${appearance?.image?.replace(/^design\//, "") ?? `mark-${appearance?.asset ?? "sun"}.svg`}" alt="${label}"></div>`;
         case "button":
           return element.targetBoardId
-            ? `<a ${attrs} data-action href="${standalone ? "index.html" : ""}#board-${element.targetBoardId}">${label}</a>`
+            ? `<a ${attrs} data-action href="${standalone ? `${element.targetBoardId}.html` : `#board-${element.targetBoardId}`}">${label}</a>`
             : `<button ${attrs} data-action type="button">${label}</button>`;
         default:
           throw new Error("Unsupported Design element");

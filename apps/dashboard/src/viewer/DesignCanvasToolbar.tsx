@@ -1,5 +1,14 @@
 import { type DesignElementKind, DesignElementKindSchema } from "@oa/shared";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "@oa/ui/shadcn";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@oa/ui/shadcn";
 import {
   ChevronDown,
   Hand,
@@ -18,6 +27,9 @@ export function DesignCanvasToolbar({
   onFocusArtboard,
   addArtboard,
   addDisabled,
+  duplicateArtboard,
+  duplicateDisabled,
+  artboardPreview,
   addElement,
   addElementDisabled,
   layers,
@@ -32,6 +44,9 @@ export function DesignCanvasToolbar({
   onFocusArtboard: (id: string) => void;
   addArtboard?: (device: Artboard["device"]) => Promise<void>;
   addDisabled: boolean;
+  duplicateArtboard?: () => Promise<void>;
+  duplicateDisabled: boolean;
+  artboardPreview?: { title: string; url: string; sandbox: string };
   addElement?: (kind: DesignElementKind) => Promise<void>;
   addElementDisabled: boolean;
   layers?: ReactNode;
@@ -117,6 +132,34 @@ export function DesignCanvasToolbar({
             </option>
           ))}
         </select>
+      )}
+      {duplicateArtboard && (
+        <Button
+          variant="outline"
+          disabled={duplicateDisabled}
+          onClick={() => {
+            setHand(false);
+            void duplicateArtboard();
+          }}
+        >
+          Duplicate Artboard
+        </Button>
+      )}
+      {artboardPreview && (
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="outline">Preview Artboard</Button>
+          </DialogTrigger>
+          <DialogContent className="inset-0 m-auto flex h-[85dvh] max-w-[calc(100vw-2rem)] translate-x-0 translate-y-0 flex-col gap-3 sm:max-w-5xl">
+            <DialogTitle>{artboardPreview.title}</DialogTitle>
+            <iframe
+              className="min-h-0 w-full flex-1 rounded-md border bg-background"
+              title={`Preview of ${artboardPreview.title}`}
+              sandbox={artboardPreview.sandbox}
+              src={artboardPreview.url}
+            />
+          </DialogContent>
+        </Dialog>
       )}
       {layers}
       {artboards.length > 0 && (
