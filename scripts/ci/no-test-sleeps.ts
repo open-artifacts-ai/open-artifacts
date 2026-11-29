@@ -586,16 +586,27 @@ function isSafeCallbackReadCall(
   call: ts.CallExpression,
 ): boolean {
   if (!CALLBACK_READ_METHODS.has(method)) return false;
-  const cb = call.arguments[0];
-  if (!cb || (!ts.isArrowFunction(cb) && !ts.isFunctionExpression(cb)))
-    return false;
+  const arg0 = call.arguments[0];
+  if (arg0 && ts.isIdentifier(arg0)) {
+    const b = resolveBinding(arg0);
+    if (
+      b?.parent &&
+      ts.isVariableDeclaration(b.parent) &&
+      b.parent.parent &&
+      ts.isVariableDeclarationList(b.parent.parent) &&
+      !(b.parent.parent.flags & ts.NodeFlags.Const)
+    )
+      return false;
+  }
+  const cb = resolveFunction(arg0);
+  if (!cb?.body) return false;
   // A 3rd parameter (or `...rest` or `arguments` in a non-arrow function) receives the array itself.
   if (
     cb.parameters.length > 2 ||
     cb.parameters.some((param) => !!param.dotDotDotToken)
   )
     return false;
-  if (ts.isFunctionExpression(cb)) {
+  if (!ts.isArrowFunction(cb)) {
     let usesArguments = false;
     visit(cb.body, (n) => {
       if (usesArguments) return false;

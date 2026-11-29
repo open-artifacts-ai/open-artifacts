@@ -225,6 +225,8 @@ describe("no-test-sleeps", () => {
         [
           'import { mock } from "node:test";',
           'const opts = { apis: ["setTimeout"] };',
+          'const isTimeout = (v: string) => v === "setTimeout";',
+          "expect(opts.apis.some(isTimeout)).toBe(true);",
           'expect(opts.apis).toEqual(["setTimeout"]);',
           "mock.timers.enable({ ...opts });",
           "const done = new Promise((resolve) => setTimeout(resolve, 60_000));",
