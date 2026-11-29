@@ -72,6 +72,7 @@ type TimerBindings = {
   clearTimeout: Set<ts.Node>;
   namespaces: Set<ts.Node>;
   promisify: Set<ts.Node>;
+  promisifyCustom: Set<ts.Node>;
   utilNamespaces: Set<ts.Node>;
 };
 
@@ -139,6 +140,39 @@ function isPromisifyCallee(
   return false;
 }
 
+function isPromisifyCustomExpr(
+  expr: ts.Expression,
+  bindings: TimerBindings,
+): boolean {
+  const e = unwrapExpr(expr);
+  if (ts.isIdentifier(e)) {
+    const resolved = resolveBinding(e);
+    return !!resolved && bindings.promisifyCustom.has(resolved);
+  }
+  if (
+    (ts.isPropertyAccessExpression(e) && e.name.text === "custom") ||
+    (ts.isElementAccessExpression(e) &&
+      ts.isStringLiteral(e.argumentExpression) &&
+      e.argumentExpression.text === "custom")
+  ) {
+    return isPromisifyCallee(e.expression, bindings);
+  }
+  // `Symbol.for("nodejs.util.promisify.custom")`
+  if (
+    ts.isCallExpression(e) &&
+    ts.isPropertyAccessExpression(e.expression) &&
+    ts.isIdentifier(e.expression.expression) &&
+    e.expression.expression.text === "Symbol" &&
+    e.expression.name.text === "for" &&
+    e.arguments[0] &&
+    ts.isStringLiteral(e.arguments[0]) &&
+    e.arguments[0].text === "nodejs.util.promisify.custom"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Collects imported/aliased `setTimeout`, `clearTimeout`, `node:timers`, and `node:util` `promisify` bindings. */
 function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
   const bindings: TimerBindings = {
@@ -146,6 +180,7 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
     clearTimeout: new Set(),
     namespaces: new Set(),
     promisify: new Set(),
+    promisifyCustom: new Set(),
     utilNamespaces: new Set(),
   };
   const recordProp = (prop: string, target: ts.Node) => {
@@ -216,18 +251,21 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
         if (ts.isIdentifier(n.name)) bindings.utilNamespaces.add(n.name);
         else if (ts.isObjectBindingPattern(n.name))
           recordObjectPattern(n.name, recordUtilProp);
-      } else if (
-        ts.isObjectBindingPattern(n.name) &&
-        ts.isIdentifier(n.initializer)
-      ) {
-        const resolved = resolveBinding(n.initializer);
-        if (
-          GLOBAL_RECEIVERS.has(n.initializer.text) ||
-          (resolved && bindings.namespaces.has(resolved))
-        ) {
-          recordObjectPattern(n.name, recordProp);
-        } else if (resolved && bindings.utilNamespaces.has(resolved)) {
-          recordObjectPattern(n.name, recordUtilProp);
+      } else if (ts.isObjectBindingPattern(n.name)) {
+        if (isPromisifyCallee(n.initializer, bindings)) {
+          recordObjectPattern(n.name, (prop, target) => {
+            if (prop === "custom") bindings.promisifyCustom.add(target);
+          });
+        } else if (ts.isIdentifier(n.initializer)) {
+          const resolved = resolveBinding(n.initializer);
+          if (
+            GLOBAL_RECEIVERS.has(n.initializer.text) ||
+            (resolved && bindings.namespaces.has(resolved))
+          ) {
+            recordObjectPattern(n.name, recordProp);
+          } else if (resolved && bindings.utilNamespaces.has(resolved)) {
+            recordObjectPattern(n.name, recordUtilProp);
+          }
         }
       } else if (ts.isIdentifier(n.name)) {
         if (isTimerCallee(n.initializer, "setTimeout", bindings))
@@ -236,6 +274,8 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
           bindings.clearTimeout.add(n.name);
         else if (isPromisifyCallee(n.initializer, bindings))
           bindings.promisify.add(n.name);
+        else if (isPromisifyCustomExpr(n.initializer, bindings))
+          bindings.promisifyCustom.add(n.name);
       }
     }
     return undefined;
@@ -1710,12 +1750,24 @@ export function scanText(text: string, file = ""): Hit[] {
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
-      // `setTimeout[util.promisify.custom]` / `setTimeout[promisify.custom]`
+      // `setTimeout[util.promisify.custom]` / `setTimeout[custom]`
       ts.isElementAccessExpression(n) &&
       isTimerCallee(n.expression, "setTimeout", bindings) &&
-      ts.isPropertyAccessExpression(n.argumentExpression) &&
-      n.argumentExpression.name.text === "custom" &&
-      isPromisifyCallee(n.argumentExpression.expression, bindings)
+      isPromisifyCustomExpr(n.argumentExpression, bindings)
+    ) {
+      add(n, "promisify(setTimeout)");
+    } else if (
+      // `const { [promisify.custom]: pause } = setTimeout`
+      ts.isVariableDeclaration(n) &&
+      ts.isObjectBindingPattern(n.name) &&
+      n.initializer &&
+      isTimerCallee(n.initializer, "setTimeout", bindings) &&
+      n.name.elements.some(
+        (el) =>
+          el.propertyName &&
+          ts.isComputedPropertyName(el.propertyName) &&
+          isPromisifyCustomExpr(el.propertyName.expression, bindings),
+      )
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
