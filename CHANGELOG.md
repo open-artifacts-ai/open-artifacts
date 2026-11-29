@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.2...v0.286.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** remove Antigravity per-call hook, witness, and proxy ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3431](https://github.com/open-artifacts-ai/open-artifacts/issues/3431)) ([cdda846](https://github.com/open-artifacts-ai/open-artifacts/commit/cdda846847c99667205f12cd129bd7757366e0fc))
+
 ## [0.286.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.1...v0.286.2) (2026-11-29)
 
 
