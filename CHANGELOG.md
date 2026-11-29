@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.293.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.2...v0.293.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** link sessions across multiple instances and report link failures ([#3290](https://github.com/open-artifacts-ai/open-artifacts/issues/3290)) ([#3493](https://github.com/open-artifacts-ai/open-artifacts/issues/3493)) ([d1a4cea](https://github.com/open-artifacts-ai/open-artifacts/commit/d1a4ceac96e4a65e6dba78b8940b5160c9244412))
+
 ## [0.293.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.1...v0.293.2) (2026-11-29)
 
 
