@@ -501,5 +501,53 @@ describe("pi session proof on /mcp (#1856)", () => {
       delete_artifact: "hidden",
     });
     await p2.emit("session_shutdown");
+
+    // Server-level exposure: "hidden" must not be un-hidden.
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        exposure: "hidden",
+      },
+    });
+    const p3 = pi();
+    await p3.emit("session_start");
+    expect(p3.regs.at(-1)?.config.toolExposure).toBeUndefined();
+    await p3.emit("session_shutdown");
+
+    // Wildcard toolExposure rule (publish_* = hidden) must not be overridden by an exact default.
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        toolExposure: { "publish_*": "hidden" },
+      },
+    });
+    const p4 = pi();
+    await p4.emit("session_start");
+    expect(p4.regs.at(-1)?.config.toolExposure).toEqual({
+      "publish_*": "hidden",
+      create_upload: "direct",
+    });
+    await p4.emit("session_shutdown");
+
+    // Catch-all wildcard ("*") covers both tools and leaves toolExposure untouched.
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        toolExposure: { "*": "codemode" },
+      },
+    });
+    const p5 = pi();
+    await p5.emit("session_start");
+    expect(p5.regs.at(-1)?.config.toolExposure).toEqual({ "*": "codemode" });
+    await p5.emit("session_shutdown");
   });
 });

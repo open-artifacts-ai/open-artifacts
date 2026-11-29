@@ -1401,17 +1401,28 @@ export default function oaBus(pi: Pi): void {
       if (k.toLowerCase() !== PROOF_HEADER.toLowerCase()) headers[k] = v;
     if (value !== undefined && onHub(entry)) headers[PROOF_HEADER] = value;
     const config = { ...entry.config };
-    // #3167: expose create_upload and publish_artifact directly in Pi 1.6 when
-    // the server is not already direct, while preserving explicit overrides.
-    if (config.exposure !== "direct") {
+    // #3167: expose create_upload and publish_artifact directly in Pi 1.6 only
+    // when neither server-level exposure ("direct"/"hidden") nor any exact or
+    // wildcard toolExposure rule already covers that tool.
+    if (config.exposure !== "direct" && config.exposure !== "hidden") {
       const ownExposure = isRecord(entry.config.toolExposure)
         ? entry.config.toolExposure
         : {};
-      config.toolExposure = {
-        create_upload: "direct",
-        publish_artifact: "direct",
-        ...ownExposure,
-      };
+      const ownKeys = Object.keys(ownExposure);
+      const covered = (tool: string) =>
+        ownKeys.some((pattern) => {
+          if (pattern === tool) return true;
+          if (!pattern.includes("*")) return false;
+          const re = new RegExp(
+            `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+          );
+          return re.test(tool);
+        });
+      const merged: Json = { ...ownExposure };
+      for (const tool of ["create_upload", "publish_artifact"]) {
+        if (!covered(tool)) merged[tool] = "direct";
+      }
+      if (Object.keys(merged).length > 0) config.toolExposure = merged;
     }
     if (Object.keys(headers).length > 0) config.headers = headers;
     else delete config.headers;
