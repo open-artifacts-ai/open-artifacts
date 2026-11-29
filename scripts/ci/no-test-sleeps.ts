@@ -165,6 +165,30 @@ function collectAliases(sf: ts.SourceFile) {
   return { timers, timerDecls, fns };
 }
 
+function findDeclInScope(ident: ts.Identifier): ts.Node | undefined {
+  for (let cur: ts.Node | undefined = ident.parent; cur; cur = cur.parent) {
+    if (ts.isBlock(cur) || ts.isSourceFile(cur)) {
+      for (const s of cur.statements) {
+        if (ts.isVariableStatement(s)) {
+          for (const d of s.declarationList.declarations) {
+            if (ts.isIdentifier(d.name) && d.name.text === ident.text) return d;
+          }
+        } else if (
+          ts.isImportDeclaration(s) &&
+          s.importClause?.namedBindings &&
+          ts.isNamedImports(s.importClause.namedBindings) &&
+          s.importClause.namedBindings.elements.some(
+            (e) => e.name.text === ident.text,
+          )
+        ) {
+          return s;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function isMockedTimerCall(
   expr: ts.Expression,
   site: ts.Node,
@@ -173,8 +197,21 @@ function isMockedTimerCall(
 ): boolean {
   if (!hasFakeTimer(site, api)) return false;
   const u = unwrap(expr);
-  if (ts.isIdentifier(u)) {
-    const decl = timerDecls.get(u.text);
+  if (ts.isIdentifier(u) && timerDecls.has(u.text)) {
+    let decl = findDeclInScope(u);
+    const seen = new Set<ts.Node>();
+    while (
+      decl &&
+      !seen.has(decl) &&
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer &&
+      ts.isIdentifier(unwrap(decl.initializer))
+    ) {
+      seen.add(decl);
+      const next = findDeclInScope(unwrap(decl.initializer) as ts.Identifier);
+      if (!next) break;
+      decl = next;
+    }
     if (decl) return hasFakeTimer(decl, api);
   }
   return true;

@@ -128,6 +128,24 @@ describe("no-test-sleeps", () => {
       "setTimeout promise",
     ]);
 
+    const preMockAliasWithSibling = [
+      "it('a', async () => {",
+      "  const nativeTimeout = setTimeout;",
+      "  vi.useFakeTimers();",
+      "  await new Promise((r) => nativeTimeout(r, 50));",
+      "});",
+      "it('b', async () => {",
+      "  vi.useFakeTimers();",
+      "  const nativeTimeout = setTimeout;",
+      "  const p = new Promise((r) => nativeTimeout(r, 50));",
+      "  await vi.advanceTimersByTimeAsync(50);",
+      "  await p;",
+      "});",
+    ].join("\n");
+    expect(
+      scanText(preMockAliasWithSibling).map((h) => [h.line, h.why]),
+    ).toEqual([[4, "setTimeout promise"]]);
+
     const dateOnlyFake = [
       'mock.timers.enable({ apis: ["Date"] });',
       "await new Promise((r) => setTimeout(r, 10));",
