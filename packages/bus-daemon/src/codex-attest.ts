@@ -23,6 +23,7 @@ import {
   canonicalArgsSha256,
   LinkProofHashSchema,
 } from "@oa/bus-protocol";
+import { parse as parseToml } from "smol-toml";
 import { lstartEpoch } from "./presence/opencode.ts";
 
 /**
@@ -840,7 +841,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       ? deps.holdersOf(files)
       : (deps.platform ?? process.platform) === "linux"
         ? lockHoldersLinux(files, deps.procRoot)
-        : only !== undefined
+        : only !== undefined && files.length <= 32
           ? lsofHolders(files)
           : lsofDirHolders(locksDir, files);
     if (!held) return undefined;
@@ -1461,193 +1462,26 @@ function parseLsofHolders(
   return res;
 }
 
-function parseTomlHeaderKeys(header: string): string[] | null {
-  const out: string[] = [];
-  const re = /\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(\.|$)/y;
-  while (re.lastIndex < header.length) {
-    const m = re.exec(header);
-    if (!m) return null;
-    if (m[1] !== undefined) {
-      try {
-        out.push(JSON.parse(`"${m[1]}"`) as string);
-      } catch {
-        return null;
-      }
-    } else {
-      out.push(m[2] ?? m[3] ?? "");
-    }
-    if (!m[4]) break;
-  }
-  return out;
-}
-
-function parseTomlStringValue(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"')) {
-    const m = /^"((?:[^"\\]|\\.)*)"/.exec(trimmed);
-    if (!m) return undefined;
-    try {
-      return JSON.parse(`"${m[1]}"`) as string;
-    } catch {
-      return undefined;
-    }
-  }
-  if (trimmed.startsWith("'")) {
-    const m = /^'([^']*)'/.exec(trimmed);
-    return m ? m[1] : undefined;
-  }
-  return undefined;
-}
-
-function stripTomlComment(line: string): string {
-  let quote: '"' | "'" | undefined;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i] as string;
-    if (quote) {
-      if (quote === '"' && ch === "\\") {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = undefined;
-      continue;
-    }
-    if (ch === "#") return line.slice(0, i);
-    if (ch === '"' || ch === "'") quote = ch;
-  }
-  return line;
-}
-
-function parseInlineEnvBusHome(inner: string): string | undefined {
-  let i = 0;
-  const n = inner.length;
-  const skipWs = () => {
-    while (i < n && (inner[i] === " " || inner[i] === "\t")) i++;
-  };
-  const readString = (): string | undefined => {
-    const q = inner[i];
-    if (q !== '"' && q !== "'") return undefined;
-    const start = i;
-    i++;
-    while (i < n && inner[i] !== q) {
-      if (q === '"' && inner[i] === "\\") i += 2;
-      else i++;
-    }
-    if (i >= n) return undefined;
-    i++;
-    return parseTomlStringValue(inner.slice(start, i));
-  };
-  const readKey = (): string | undefined => {
-    skipWs();
-    if (i >= n) return undefined;
-    if (inner[i] === '"' || inner[i] === "'") return readString();
-    const m = /^[A-Za-z0-9_-]+/.exec(inner.slice(i));
-    if (!m) return undefined;
-    i += m[0].length;
-    return m[0];
-  };
-  const skipValue = () => {
-    skipWs();
-    if (i >= n) return;
-    if (inner[i] === '"' || inner[i] === "'") {
-      readString();
-      return;
-    }
-    let depth = 0;
-    while (i < n) {
-      const ch = inner[i] as string;
-      if (ch === '"' || ch === "'") {
-        readString();
-        continue;
-      }
-      if (ch === "[" || ch === "{") depth++;
-      else if (ch === "]" || ch === "}") {
-        if (depth === 0) break;
-        depth--;
-      } else if (ch === "," && depth === 0) break;
-      i++;
-    }
-  };
-  while (i < n) {
-    skipWs();
-    if (i >= n) break;
-    const key = readKey();
-    if (key === undefined) break;
-    skipWs();
-    if (inner[i] !== "=") break;
-    i++;
-    skipWs();
-    if (key === "OA_BUS_HOME") {
-      const val = readString();
-      if (val !== undefined) return val;
-      skipValue();
-    } else {
-      skipValue();
-    }
-    skipWs();
-    if (inner[i] === ",") i++;
-  }
-  return undefined;
-}
-
 /**
  * #3393: resolves the `OA_BUS_HOME` that `$CODEX_HOME/config.toml` routes
- * `[mcp_servers.oa_bus]` to, or `null` when Codex has no `oa_bus` entry.
- * Mirrors `parseAgyPluginHome` so two daemons on one machine never both
- * passively discover the same `$CODEX_HOME`.
+ * `[mcp_servers.oa_bus]` to, or `null` when Codex has no enabled `oa_bus`
+ * entry (or invalid TOML). Mirrors `parseAgyPluginHome` so two daemons on one
+ * machine never both passively discover the same `$CODEX_HOME`.
  */
 export function parseCodexConfigHome(text: string): string | null {
   const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  let foundOaBus = false;
-  let section: "other" | "oa_bus" | "oa_bus_env" = "other";
-  let oaBusHome: string | undefined;
-
-  for (const rawLine of body.split(/\r?\n/)) {
-    const line = stripTomlComment(rawLine).trim();
-    if (!line) continue;
-    const hdr = /^\[\[?([^\]]+)\]\]?$/.exec(line);
-    if (hdr) {
-      const keys = parseTomlHeaderKeys(hdr[1] as string);
-      if (keys && keys[0] === "mcp_servers" && keys[1] === "oa_bus") {
-        if (keys.length === 2) {
-          foundOaBus = true;
-          section = "oa_bus";
-        } else if (keys.length === 3 && keys[2] === "env") {
-          foundOaBus = true;
-          section = "oa_bus_env";
-        } else {
-          section = "other";
-        }
-      } else {
-        section = "other";
-      }
-      continue;
-    }
-    if (section === "oa_bus") {
-      const dotted =
-        /^env\s*\.\s*(?:OA_BUS_HOME|"OA_BUS_HOME"|'OA_BUS_HOME')\s*=\s*(.+)$/.exec(
-          line,
-        );
-      if (dotted) {
-        const val = parseTomlStringValue(dotted[1] as string);
-        if (val !== undefined) oaBusHome = val;
-        continue;
-      }
-      const inline = /^env\s*=\s*\{(.*)\}$/.exec(line);
-      if (inline) {
-        const val = parseInlineEnvBusHome(inline[1] as string);
-        if (val !== undefined) oaBusHome = val;
-      }
-    } else if (section === "oa_bus_env") {
-      const m = /^(?:OA_BUS_HOME|"OA_BUS_HOME"|'OA_BUS_HOME')\s*=\s*(.+)$/.exec(
-        line,
-      );
-      if (m) {
-        const val = parseTomlStringValue(m[1] as string);
-        if (val !== undefined) oaBusHome = val;
-      }
-    }
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(body) as Record<string, unknown>;
+  } catch {
+    return null;
   }
-  if (!foundOaBus) return null;
+  const servers = record(doc.mcp_servers);
+  const entry = record(servers?.oa_bus);
+  if (!entry || entry.enabled === false) return null;
+  const env = record(entry.env);
+  const raw = env?.OA_BUS_HOME;
+  const oaBusHome = typeof raw === "string" && raw !== "" ? raw : undefined;
   return busHome(oaBusHome ? { OA_BUS_HOME: oaBusHome } : {});
 }
 

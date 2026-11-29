@@ -2,9 +2,12 @@
 // their first OA write, without requiring a prior oa_bus tool call or /hooks
 // trust (and also immediately on SessionStart when /hooks is trusted).
 import {
+  closeSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -12,11 +15,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
 import { daemonHabits, type Hello } from "@oa/bus-ipc";
-import { afterEach, describe, expect, it } from "vitest";
+import { BUS_CAPS, canonicalArgsSha256 } from "@oa/bus-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexAgents } from "../src/codex-agents.ts";
 import {
+  CODEX_OA_ENTRIES_FILE,
   codexAttestor,
   codexConfigHome,
+  devParts,
+  lsofDirHolders,
   type Proc,
   parseCodexConfigHome,
 } from "../src/codex-attest.ts";
@@ -29,8 +36,12 @@ const tmp = (p: string) => {
   return d;
 };
 
+const busHomeWas = process.env.OA_BUS_HOME;
 afterEach(async () => {
+  vi.useRealTimers();
   await stopAll();
+  if (busHomeWas === undefined) delete process.env.OA_BUS_HOME;
+  else process.env.OA_BUS_HOME = busHomeWas;
   while (dirs.length > 0) {
     const d = dirs.pop();
     if (d) rmSync(d, { recursive: true, force: true });
@@ -186,6 +197,49 @@ describe("parseCodexConfigHome / codexConfigHome (#3393)", () => {
     symlinkSync(real, join(dir, "config.toml"));
     expect(codexConfigHome(dir)).toBeNull();
   });
+
+  it("handles full TOML syntax: multi-line strings, bracketed table keys, inline/dotted tables, and enabled=false", () => {
+    // Fake [mcp_servers.oa_bus] inside a triple-quoted multi-line string must be ignored.
+    expect(
+      parseCodexConfigHome(
+        `developer_instructions = """\n[mcp_servers.oa_bus]\ncommand = "oa-bus"\n"""\n`,
+      ),
+    ).toBeNull();
+
+    // Fake [mcp_servers.oa_bus.env] inside a literal multi-line string must not override the real home.
+    expect(
+      parseCodexConfigHome(
+        `[mcp_servers.oa_bus]\ncommand = "oa-bus"\nenv = { OA_BUS_HOME = "/tmp/real-home" }\n\n[other]\nnote = '''\n[mcp_servers.oa_bus.env]\nOA_BUS_HOME = "/tmp/fake-home"\n'''\n`,
+      ),
+    ).toBe(busHome({ OA_BUS_HOME: "/tmp/real-home" }));
+
+    // A quoted table key containing `]` starts a new table and does not leak into [mcp_servers.oa_bus].
+    expect(
+      parseCodexConfigHome(
+        `[mcp_servers.oa_bus]\ncommand = "oa-bus"\n\n[projects."/Users/me/dir[1]"]\nenv = { OA_BUS_HOME = "/tmp/wrong-home" }\n`,
+      ),
+    ).toBe(busHome({}));
+
+    // Inline table under [mcp_servers] and top-level dotted keys.
+    expect(
+      parseCodexConfigHome(
+        `[mcp_servers]\noa_bus = { command = "oa-bus", env = { OA_BUS_HOME = "/tmp/inline-bus" } }\n`,
+      ),
+    ).toBe(busHome({ OA_BUS_HOME: "/tmp/inline-bus" }));
+    expect(
+      parseCodexConfigHome(
+        `mcp_servers.oa_bus.command = "oa-bus"\nmcp_servers.oa_bus.env.OA_BUS_HOME = "/tmp/dotted-top"\n`,
+      ),
+    ).toBe(busHome({ OA_BUS_HOME: "/tmp/dotted-top" }));
+
+    // Disabled oa_bus entry does not route discovery here; invalid TOML fails closed.
+    expect(
+      parseCodexConfigHome(
+        `[mcp_servers.oa_bus]\ncommand = "oa-bus"\nenabled = false\n`,
+      ),
+    ).toBeNull();
+    expect(parseCodexConfigHome(`[mcp_servers.oa_bus\ncommand =`)).toBeNull();
+  });
 });
 
 describe("codexAttestor.discover (#3393)", () => {
@@ -277,6 +331,81 @@ describe("codexAttestor.discover (#3393)", () => {
     w.state.psUnknown = true;
     expect(attestor.discover(new Set())).toBeUndefined();
   });
+
+  it("discovers via real Linux lockHoldersLinux (/proc/locks + fdinfo) without mocked holdersOf", () => {
+    const w = makeWorld();
+    writeThread(w.codexDir, THREAD);
+    writeThread(w.codexDir, THREAD2);
+    const lock1 = join(w.codexDir, "thread-writer-locks", `${THREAD}.lock`);
+    const lock2 = join(w.codexDir, "thread-writer-locks", `${THREAD2}.lock`);
+    const st1 = statSync(lock1, { bigint: true });
+    const { major, minor } = devParts(st1.dev);
+    const devHex = `${major.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}`;
+
+    const proc = tmp("ob-cx3393-proc-");
+    writeFileSync(
+      join(proc, "locks"),
+      `1: FLOCK  ADVISORY  WRITE ${P} ${devHex}:${st1.ino} 0 EOF\n`,
+    );
+    mkdirSync(join(proc, String(P), "fd"), { recursive: true });
+    mkdirSync(join(proc, String(P), "fdinfo"), { recursive: true });
+    symlinkSync(lock1, join(proc, String(P), "fd", "7"));
+    writeFileSync(
+      join(proc, String(P), "fdinfo", "7"),
+      `pos:\t0\nflags:\t0100002\nlock:\t1: FLOCK  ADVISORY  WRITE ${P} ${devHex}:${st1.ino} 0 EOF\n`,
+    );
+    // THREAD2 is open on fd 8 without a lock -> must NOT be discovered.
+    symlinkSync(lock2, join(proc, String(P), "fd", "8"));
+    writeFileSync(join(proc, String(P), "fdinfo", "8"), "pos:\t0\n");
+
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      platform: "linux",
+      procRoot: proc,
+      procs: w.procs,
+      retryMs: 0,
+    });
+    expect(attestor.discover(new Set())).toEqual([
+      { thread: THREAD, pid: P, start: START, cwd: CWD },
+    ]);
+
+    // Unreadable procRoot fails closed with undefined.
+    const broken = codexAttestor({
+      home: w.codexDir,
+      platform: "linux",
+      procRoot: join(proc, "missing"),
+      procs: w.procs,
+      retryMs: 0,
+    });
+    expect(broken.discover(new Set())).toBeUndefined();
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "lsofDirHolders inspects real open lock files on macOS and returns empty lists when unlocked",
+    () => {
+      const dir = tmp("ob-cx3393-lsof-");
+      const openLock = join(dir, `${THREAD}.lock`);
+      const idleLock = join(dir, `${THREAD2}.lock`);
+      writeFileSync(openLock, "");
+      writeFileSync(idleLock, "");
+
+      expect(lsofDirHolders(dir, [openLock, idleLock])).toEqual(
+        new Map([
+          [openLock, []],
+          [idleLock, []],
+        ]),
+      );
+
+      const fd = openSync(openLock, "r+");
+      try {
+        const res = lsofDirHolders(dir, [openLock, idleLock]);
+        expect(res?.get(openLock)).toContain(process.pid);
+        expect(res?.get(idleLock)).toEqual([]);
+      } finally {
+        closeSync(fd);
+      }
+    },
+  );
 });
 
 describe("daemon Codex first-write registration (#3393)", () => {
@@ -548,6 +677,300 @@ describe("daemon Codex first-write registration (#3393)", () => {
 
     await upReady;
     expect(ups).toEqual([THREAD]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
+  it("retries startup discovery on the next sync tick after a transient lsof/ps failure without waiting for relockEvery", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    writeThread(w.codexDir, THREAD);
+    w.state.locks.set(THREAD, [P]);
+    w.state.lsofUnknown = true;
+
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    expect(h.daemon.agents.byRef(THREAD)).toBeUndefined();
+
+    // lsof recovers before the second sync tick (not a relockTick!).
+    w.state.lsofUnknown = false;
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      ref: THREAD,
+      live: true,
+      pid: P,
+    });
+  });
+
+  it("immediately re-discovers a resumed Codex thread on a new PID without waiting for relockEvery or /hooks", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    writeThread(w.codexDir, THREAD);
+    w.state.locks.set(THREAD, [P]);
+
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      ref: THREAD,
+      live: true,
+      pid: P,
+    });
+
+    // Old Codex process exits and `codex resume` immediately acquires the EXISTING lock under P2.
+    const P2 = 4301;
+    const START2 = "Sat Nov 28 03:00:00 2026";
+    w.state.procs.delete(P);
+    w.state.procs.set(P2, {
+      ppid: 1,
+      start: START2,
+      comm: "/opt/codex/bin/codex",
+    });
+    w.state.locks.set(THREAD, [P2]);
+
+    // A regular non-relock sync sweeps dead P and immediately re-discovers P2.
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      ref: THREAD,
+      live: true,
+      pid: P2,
+      procStart: START2,
+    });
+  });
+
+  it("rehomes a discovered Codex thread once its untied folder is bound to an instance (#3073)", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    writeThread(w.codexDir, THREAD);
+    w.state.locks.set(THREAD, [P]);
+    let mapped = false;
+
+    const h = await daemonHarness({
+      attest: undefined,
+      homeLookup: () => (mapped ? { instance: "main" } : { unmapped: true }),
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    const ups: string[] = [];
+    h.onFrame((f) => {
+      if (f.type === "agent_up") ups.push(f.agent_ref);
+    });
+    h.toDaemon({
+      id: "h1",
+      type: "hello_ok",
+      machine_id: "1".repeat(16),
+      machine_label: "laptop",
+      server_version: "1",
+      caps: ["ids"],
+    });
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      ref: THREAD,
+      live: true,
+    });
+    expect(h.daemon.agents.byRef(THREAD)?.instance).toBeUndefined();
+    expect(ups).toEqual([]);
+
+    // User runs `oa-bus use`: next sync rehomes the live Codex thread onto `main`.
+    mapped = true;
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      ref: THREAD,
+      live: true,
+      instance: "main",
+    });
+    expect(ups).toEqual([THREAD]);
+  });
+
+  it("discovers an unregistered fresh Codex thread on demand when codex_call_check arrives first", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    process.env.OA_BUS_HOME = myBusHome;
+    const callId = "call_5e7f7a8c9c46411dbfd830e0a0f962ee";
+    const args = { body: "first write race" };
+    const argsSha = await canonicalArgsSha256(args);
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    const port = (h.wss.address() as { port: number }).port;
+    writeFileSync(
+      join(myBusHome, CODEX_OA_ENTRIES_FILE),
+      JSON.stringify({
+        instances: [
+          { origin: `http://127.0.0.1:${port}`, names: ["open_artifacts"] },
+        ],
+      }),
+    );
+    const order: string[] = [];
+    h.onFrame((f) => {
+      if (f.type === "agent_up" || f.type === "codex_call_checked")
+        order.push(f.type);
+    });
+    h.toDaemon({
+      id: "h1",
+      type: "hello_ok",
+      machine_id: "1".repeat(16),
+      machine_label: "laptop",
+      server_version: "1",
+      caps: [BUS_CAPS.ids, BUS_CAPS.codexCheck],
+    });
+    await h.barrier();
+
+    // Fresh thread writes lock + rollout with an open OA call AFTER daemon startup, before any syncNow.
+    const day = join(w.codexDir, "sessions", "2026", "11", "29");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(
+      join(w.codexDir, "thread-writer-locks", `${THREAD}.lock`),
+      "",
+    );
+    writeFileSync(
+      join(day, `rollout-2026-11-29T01-00-00-${THREAD}.jsonl`),
+      metaOf(THREAD) +
+        line("response_item", {
+          type: "function_call",
+          id: "fc_oa",
+          name: "add_comment",
+          namespace: "mcp__open_artifacts",
+          arguments: JSON.stringify(args),
+          call_id: callId,
+        }),
+    );
+    w.state.locks.set(THREAD, [P]);
+
+    h.toDaemon({
+      id: "chk1",
+      type: "codex_call_check",
+      thread_id: THREAD,
+      tool: "add_comment",
+      mode: { kind: "direct", call_id: callId, args_sha256: argsSha },
+    });
+    const checked = await h.next("codex_call_checked");
+    expect(checked).toMatchObject({ re: "chk1", ok: true });
+    // agent_up must precede codex_call_checked so the hub has the live row when it resolves identity.
+    expect(order).toEqual(["agent_up", "codex_call_checked"]);
+  });
+
+  it("keeps habits rules working even if configHome throws during onCodexHookThread", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => {
+          throw new Error("boom");
+        },
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+      },
+    });
+    const rules = await daemonHabits({
+      path: h.socketPath,
+      codexThread: THREAD,
+    });
+    expect(typeof rules).toBe("string");
+    expect(rules?.length).toBeGreaterThan(0);
+  });
+
+  it("retries shortly after a lock watch event when rollout flushes after the first probe (without waiting for syncNow)", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3393-");
+    let seenUp!: () => void;
+    const upReady = new Promise<void>((r) => {
+      seenUp = r;
+    });
+    let probes = 0;
+    const holdersOf = (files: string[]) => {
+      const res = w.holdersOf(files);
+      // First probe happens before rollout is flushed; flush rollout immediately after.
+      if (files.some((f) => f.endsWith(`${THREAD}.lock`)) && ++probes === 1) {
+        queueMicrotask(() => {
+          writeThread(w.codexDir, THREAD, { skipLock: true });
+        });
+      }
+      return res;
+    };
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: true,
+        discoverDebounceMs: 10,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    h.onFrame((f) => {
+      if (f.type === "agent_up" && f.agent_ref === THREAD) seenUp();
+    });
+
+    // Real Codex order: lock file created FIRST, rollout flushed after initial probe.
+    w.state.locks.set(THREAD, [P]);
+    writeThread(w.codexDir, THREAD, { skipRollout: true });
+
+    await upReady;
+    expect(probes).toBeGreaterThanOrEqual(2);
     expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
   });
 });

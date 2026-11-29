@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -10,10 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import { serveDaemon } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   codexHookOutput,
   parseCodexHookThread,
+  readCodexHookStdin,
   rules,
 } from "../src/commands/rules.ts";
 import { parse } from "../src/index.ts";
@@ -153,6 +159,124 @@ describe("oa-bus rules codex-hook (#3043)", () => {
     );
     expect(code2).toBe(0);
     expect(seen).toEqual([id, undefined]);
+  });
+
+  it("readCodexHookStdin handles buffers, string-encoded streams, TTY, already-ended streams, overflow, and timeout (#3393)", async () => {
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    // String-encoded stream (e.g. setEncoding("utf8")) must not throw in Buffer.concat.
+    const strStream = new PassThrough();
+    strStream.setEncoding("utf8");
+    const pStr = readCodexHookStdin(strStream);
+    strStream.end(JSON.stringify({ session_id: id }));
+    expect(parseCodexHookThread(await pStr)).toBe(id);
+
+    // Already-ended stream resolves immediately without waiting for timeout.
+    const ended = new PassThrough();
+    const endedDone = new Promise<void>((r) => ended.once("end", r));
+    ended.resume();
+    ended.end();
+    await endedDone;
+    expect(ended.readableEnded).toBe(true);
+    expect(await readCodexHookStdin(ended)).toBe("");
+
+    // TTY stream resolves immediately.
+    const tty = Object.assign(new PassThrough(), { isTTY: true });
+    expect(await readCodexHookStdin(tty)).toBe("");
+
+    // Oversized (>64 KiB) stream resolves "" cleanly.
+    const big = new PassThrough();
+    const pBig = readCodexHookStdin(big);
+    big.end(JSON.stringify({ session_id: id, pad: "x".repeat(70_000) }));
+    expect(await pBig).toBe("");
+
+    // Open silent stream resolves cleanly on timeout (controlled with fake timers).
+    vi.useFakeTimers();
+    try {
+      const silent = new PassThrough();
+      const pSilent = readCodexHookStdin(silent, 200);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await pSilent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("subprocesses `rules codex-hook` against a real daemon socket with piped JSON, EOF, oversized, and silent stdin (#3393)", async () => {
+    const home = mkdtempSync(
+      join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-cr-"),
+    );
+    dirs.push(home);
+    const seen: (string | undefined)[] = [];
+    const srv = await serveDaemon({
+      path: daemonSocketPath(home),
+      onHello: () => ({ error: "no" }),
+      onFrame: () => undefined,
+      onHabits: (req) => {
+        seen.push(req.codex_thread);
+        return "SUBPROCESS_RULES";
+      },
+    });
+    const jiti = fileURLToPath(
+      new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url),
+    );
+    const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+    const runHook = (mode: "json" | "eof" | "oversized" | "silent") =>
+      new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [jiti, cli, "rules", "codex-hook"],
+          {
+            env: { ...process.env, OA_BUS_HOME: home },
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        );
+        child.stdin.on("error", () => {});
+        let out = "";
+        child.stdout.on("data", (d) => {
+          out += d;
+        });
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, out: out.trim() }));
+        if (mode === "json") {
+          child.stdin.end(
+            JSON.stringify({
+              session_id: "01a224c5-5dca-7683-b529-1b005a61a2a8",
+            }),
+          );
+        } else if (mode === "eof") {
+          child.stdin.end();
+        } else if (mode === "oversized") {
+          child.stdin.end(
+            JSON.stringify({
+              session_id: "01a224c5-5dca-7683-b529-1b005a61a2a9",
+              pad: "x".repeat(70_000),
+            }),
+          );
+        }
+        // mode === "silent": leave child.stdin open without writing
+      });
+
+    try {
+      const wantLine = JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: "SUBPROCESS_RULES",
+        },
+      });
+      for (const mode of ["json", "eof", "oversized", "silent"] as const) {
+        const r = await runHook(mode);
+        expect(r.code).toBe(0);
+        expect(r.out).toBe(wantLine);
+      }
+      expect(seen).toEqual([
+        "01a224c5-5dca-7683-b529-1b005a61a2a8",
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      await srv.close();
+    }
   });
 });
 

@@ -32,33 +32,44 @@ export function parseCodexHookThread(text: string): string | undefined {
 }
 
 /** Reads non-TTY stdin briefly so manual or empty invocations never hang. */
-function readCodexHookStdin(): Promise<string> {
-  if (process.stdin.isTTY) return Promise.resolve("");
+export function readCodexHookStdin(
+  stream: NodeJS.ReadableStream & {
+    isTTY?: boolean;
+    readableEnded?: boolean;
+  } = process.stdin,
+  timeoutMs = CODEX_HOOK_STDIN_TIMEOUT_MS,
+): Promise<string> {
+  if (stream.isTTY || stream.readableEnded) return Promise.resolve("");
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let overflow = false;
     let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      process.stdin.off("data", onData);
-      process.stdin.off("end", finish);
-      process.stdin.off("error", finish);
-      process.stdin.pause();
-      resolve(Buffer.concat(chunks).toString("utf8"));
+      stream.off("data", onData);
+      stream.off("end", finish);
+      stream.off("error", finish);
+      stream.pause();
+      resolve(overflow ? "" : Buffer.concat(chunks).toString("utf8"));
     };
-    const onData = (c: Buffer) => {
-      size += c.length;
-      if (size > CODEX_HOOK_STDIN_MAX) return finish();
-      chunks.push(c);
+    const onData = (c: Buffer | string) => {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.length;
+      if (size > CODEX_HOOK_STDIN_MAX) {
+        overflow = true;
+        return finish();
+      }
+      chunks.push(buf);
     };
-    const timer = setTimeout(finish, CODEX_HOOK_STDIN_TIMEOUT_MS);
+    const timer = setTimeout(finish, timeoutMs);
     timer.unref();
-    process.stdin.on("data", onData);
-    process.stdin.once("end", finish);
-    process.stdin.once("error", finish);
-    process.stdin.resume();
+    stream.on("data", onData);
+    stream.once("end", finish);
+    stream.once("error", finish);
+    stream.resume();
   });
 }
 

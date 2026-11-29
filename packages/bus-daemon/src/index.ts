@@ -1205,6 +1205,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cxWatchLocks = cx.watchLocks ?? true;
   const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 50;
   let onCodexHookThread: (thread: string) => void = () => {};
+  let discoverCodexNow: (only?: readonly string[]) => boolean = () => false;
   /** One per daemon: it pins each Codex process's start and the call ids used. */
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
@@ -2247,16 +2248,22 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   ): Promise<void> => {
     let ok = false;
     try {
-      const rec = agents
-        .all()
-        .find(
-          (a) =>
-            a.kind === (frame.harness ?? "codex") &&
-            a.live &&
-            a.ref === frame.thread_id &&
-            a.pid !== undefined &&
-            homedOf(a) === lane.name,
-        );
+      const findRec = () =>
+        agents
+          .all()
+          .find(
+            (a) =>
+              a.kind === (frame.harness ?? "codex") &&
+              a.live &&
+              a.ref === frame.thread_id &&
+              a.pid !== undefined &&
+              homedOf(a) === lane.name,
+          );
+      let rec = findRec();
+      if (!rec && frame.harness !== "antigravity") {
+        discoverCodexNow([frame.thread_id]);
+        rec = findRec();
+      }
       if (frame.harness === "antigravity") {
         if (
           rec?.pid &&
@@ -3317,7 +3324,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // When Codex sends its session_id, immediately probe & register the thread
     // (verified against lock + rollout) before its first OA write.
     onHabits: (req) => {
-      if (req.codex_thread) onCodexHookThread(req.codex_thread);
+      if (req.codex_thread) {
+        try {
+          onCodexHookThread(req.codex_thread);
+        } catch {}
+      }
       return (deps.habitsOff ?? (() => habitsOff(home())))()
         ? null
         : BRIEF_RULES;
@@ -4719,7 +4730,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const prev = agents.byRef(thread);
       if (prev && prev.kind !== "codex") continue;
       if (prev?.live) {
-        if (prev.pid !== pid) {
+        if (prev.pid !== pid || prev.procStart !== start) {
           prev.pid = pid;
           prev.procStart = start;
           changed = true;
@@ -4777,6 +4788,59 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
 
+  /**
+   * #3073/#3393: a live Codex thread started in an untied folder moves onto
+   * its instance once `oa-bus use` binds that folder, matching `syncClaude`.
+   */
+  const rehomeCodex = (): void => {
+    let changed = false;
+    for (const a of agents.all()) {
+      if (
+        a.kind !== "codex" ||
+        !a.live ||
+        a.instance !== undefined ||
+        !isAbsolute(a.cwd)
+      )
+        continue;
+      const instance = connectedHome(a.cwd);
+      if (instance === undefined) continue;
+      let ns: Namespace;
+      try {
+        ns = resolveNs(a.cwd, true, { instance });
+      } catch {
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
+      noteFolder(a.cwd);
+      seenAt.set(a.ref, ++seenSeq);
+      const rec = agents.up({
+        ref: a.ref,
+        kind: "codex",
+        proposedName: a.proposedName,
+        busName: a.busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        instance,
+        pid: a.pid,
+        ...(a.procStart !== undefined ? { procStart: a.procStart } : {}),
+        ...(a.nameChosen ? { nameChosen: true } : {}),
+        ...(a.sessionName !== undefined ? { sessionName: a.sessionName } : {}),
+        cwd: a.cwd,
+        live: true,
+      });
+      changed = true;
+      if (laneOfRef(rec.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(rec.ref);
+      }
+    }
+    if (changed) {
+      persistCodex();
+      trackAway();
+    }
+  };
+
   const queueCodexPending = (thread: string): void => {
     if (codexPending.has(thread)) return;
     if (codexPending.size >= CODEX_PENDING_MAX) {
@@ -4786,11 +4850,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     codexPending.set(thread, 0);
   };
 
-  const discoverCodex = (only?: readonly string[]): void => {
-    if (!codexRoutedHere()) return;
+  const discoverCodex = (only?: readonly string[]): boolean => {
+    if (!codexRoutedHere()) return false;
     const found = codexCheck.discover(codexKnownRefs(), only);
-    if (found && found.length > 0) admitDiscoveredCodex(found);
+    if (found === undefined) return false;
+    if (found.length > 0) admitDiscoveredCodex(found);
+    return true;
   };
+  discoverCodexNow = discoverCodex;
 
   const readCodexLockNames = (): string[] => {
     try {
@@ -4833,7 +4900,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
 
-  const scheduleCodexDiscover = (thread?: string): void => {
+  const scheduleCodexDiscover = (
+    thread?: string,
+    delayMs = cxDiscoverDebounceMs,
+  ): void => {
     if (codexStopped || !codexRoutedHere()) return;
     if (thread) queueCodexPending(thread);
     if (codexDiscoverTimer !== undefined) return;
@@ -4842,8 +4912,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (codexStopped) return;
       scanNewCodexLocks();
       flushCodexPending();
-    }, cxDiscoverDebounceMs);
+      if (codexPending.size > 0 && cxWatchLocks && cxDiscoverDebounceMs > 0) {
+        let minTries = CODEX_DISCOVER_TRIES;
+        for (const tries of codexPending.values())
+          if (tries < minTries) minTries = tries;
+        const nextDelay = Math.min(cxDiscoverDebounceMs * 2 ** minTries, 2_000);
+        scheduleCodexDiscover(undefined, nextDelay);
+      }
+    }, delayMs);
     codexDiscoverTimer.unref?.();
+  };
+
+  const closeCodexLockWatch = (): void => {
+    if (!codexLockWatcher) return;
+    try {
+      codexLockWatcher.close();
+    } catch {}
+    codexLockWatcher = undefined;
   };
 
   const ensureCodexLockWatch = (): void => {
@@ -4878,24 +4963,37 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (!parsed.success || !codexRoutedHere()) return;
     rememberCodexLock(`${parsed.data}.lock`);
     const prev = agents.byRef(parsed.data);
+    let sweptDead = false;
     if (
       prev?.live &&
       prev.kind === "codex" &&
       !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
     ) {
       prev.live = false;
+      sweptDead = true;
     }
     discoverCodex([parsed.data]);
-    if (!agents.byRef(parsed.data)?.live) queueCodexPending(parsed.data);
+    if (!agents.byRef(parsed.data)?.live) {
+      if (sweptDead) {
+        announceSessions();
+        persistCodex();
+      }
+      if (cxWatchLocks) scheduleCodexDiscover(parsed.data);
+      else queueCodexPending(parsed.data);
+    }
   };
 
   const discoverCodexTick = (relockTick: boolean): void => {
-    if (!codexRoutedHere()) return;
+    if (!codexRoutedHere()) {
+      closeCodexLockWatch();
+      return;
+    }
     ensureCodexLockWatch();
     if (!codexDiscoverStarted) {
+      const names = readCodexLockNames();
+      if (!discoverCodex()) return;
       codexDiscoverStarted = true;
-      for (const name of readCodexLockNames()) rememberCodexLock(name);
-      discoverCodex();
+      for (const name of names) rememberCodexLock(name);
       return;
     }
     flushCodexPending();
@@ -4931,7 +5029,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
       const still = codexCheck.sweep(all, relockTick);
-      let changed = false;
+      const dropped: string[] = [];
       for (const { thread, live } of all) {
         if (still.has(thread) === live) continue;
         const a = agents.byRef(thread);
@@ -4941,13 +5039,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           // Back: the hub only learns of a revival from an agent_up, and mail waits.
           announceUp(a);
           tellOwed(a.ref);
-        } else changed = true;
+        } else dropped.push(thread);
         ev("codex_liveness", { thread, state: live ? "not_live" : "live" });
         log(`codex thread ${thread} ${live ? "not live" : "live again"}`);
       }
-      if (changed) announceSessions();
+      if (dropped.length > 0) {
+        // Immediate `codex resume` under a new PID revives on the same tick.
+        discoverCodex(dropped);
+        if (dropped.some((t) => !agents.byRef(t)?.live)) announceSessions();
+      }
     }
     discoverCodexTick(relockTick);
+    rehomeCodex();
     renameCodexThreads();
     // persistCodex keeps only live threads: a restart during a drop still needs a hello.
     persistCodex();
@@ -5351,12 +5454,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         clearTimeout(codexDiscoverTimer);
         codexDiscoverTimer = undefined;
       }
-      if (codexLockWatcher) {
-        try {
-          codexLockWatcher.close();
-        } catch {}
-        codexLockWatcher = undefined;
-      }
+      closeCodexLockWatch();
       ev("daemon_stop", { pid: process.pid });
       selfCheck?.stop();
       updater?.stop();
