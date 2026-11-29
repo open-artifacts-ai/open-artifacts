@@ -32,6 +32,7 @@ import {
 import { follow } from "../src/services/follows.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -100,6 +101,10 @@ beforeAll(async () => {
   editor = await mk("tr-editor");
   viewer = await mk("tr-viewer");
   await listenEachOther(E, [owner.userId, editor.userId, viewer.userId]);
+  await connectBusAgents(owner.userId, [
+    { identityId: "id-pub-secret-1", namespace: "ns-owner", name: "Claude" },
+    { identityId: "id-pi-tr-1", namespace: "ns-owner", name: "Pi" },
+  ]);
 });
 
 /** Owner follows with Claude and Pi; the editor with Codex. */
@@ -686,11 +691,18 @@ describe("the publishing agent joins page-wide threads (#1968)", () => {
     expect(names()).toEqual(["Claude"]);
   });
 
-  it("text-anchored threads add nobody", async () => {
+  it("text-anchored threads add the publisher too (#2610), unless notifyPageAgent is false", async () => {
     const s = await setup({}, LINKED);
     const r = await post(s.id, viewer, { anchor: TEXT });
     expect(r.status).toBe(201);
-    const t = (await r.json()) as Thread;
+    expect(toNames()).toEqual(["Claude"]);
+    bus.clear();
+    const off = await post(s.id, viewer, {
+      anchor: TEXT,
+      notifyPageAgent: false,
+    });
+    expect(off.status).toBe(201);
+    const t = (await off.json()) as Thread;
     await reply(s.id, t.id, viewer);
     expect(bus.sent).toHaveLength(0);
   });

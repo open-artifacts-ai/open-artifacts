@@ -180,6 +180,11 @@ const REFUSED: Record<
       "The new holder isn't open in that namespace any more. Nothing changed.",
     status: 409,
   },
+  holds_role: {
+    title: "Can't apply this change",
+    message: "That session already holds another role. Nothing changed.",
+    status: 409,
+  },
   role_limit: {
     title: "Can't apply this change",
     message: "You have too many role addresses. Nothing changed.",

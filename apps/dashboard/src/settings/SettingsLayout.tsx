@@ -89,6 +89,11 @@ const TABS: {
     roles: ["owner", "admin"],
     plan: true,
   },
+  {
+    to: "/settings/audit",
+    label: "Audit log",
+    roles: ["owner", "admin"],
+  },
 ];
 
 export function SettingsLayout() {

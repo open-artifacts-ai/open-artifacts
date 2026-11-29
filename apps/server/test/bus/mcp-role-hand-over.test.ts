@@ -178,9 +178,9 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
       .confirmUrl;
     const secret = secretOf(confirmUrl);
 
-    // Role has NOT moved yet.
+    // Role has NOT moved yet (still held by old, whose bus name is the role).
     const [before] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(before?.holderName).toBe(old!.name);
+    expect(before?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual(["bus.role.proposed"]);
 
     // Member confirms the returned link in their browser -> role moves now.
@@ -198,7 +198,7 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
     );
     expect(confirm.status).toBe(200);
     const [after] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(after?.holderName).toBe(next!.name);
+    expect(after?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual([
       "bus.role.proposed",
       "bus.role.confirmed",
@@ -255,7 +255,7 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
       expect(r.structuredContent).not.toHaveProperty("handedOver");
     }
     const [role] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(role?.holderName).toBe(old!.name);
+    expect(role?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual([
       "bus.role.proposed",
       "bus.role.proposed",
@@ -264,12 +264,11 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
 
   it("the holder naming itself, or no open agent, changes nothing", async () => {
     const s = await setup(clients);
-    const [old] = s.agents;
     const self = await tool(s.old, "bus_role_propose", {
       action: "set",
       namespace: s.space,
       name: s.role,
-      agent: old!.name,
+      agent: s.role,
     });
     expect(self.isError).toBe(true);
     const none = await tool(s.old, "bus_role_propose", {
@@ -280,7 +279,7 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
     });
     expect(none.isError).toBe(true);
     const [role] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(role?.holderName).toBe(old!.name);
+    expect(role?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual([]);
   });
 });

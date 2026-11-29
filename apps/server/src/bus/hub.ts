@@ -159,11 +159,15 @@ import {
   type AgentNameRow,
   claimNameRole,
   deleteRole,
+  foldAutoRoleInto,
   formerReservedSql,
   type HandOverResult,
   handOver,
   listRoles,
   type MoveAudit,
+  moveNotices,
+  type PutRoleEffects,
+  type PutRoleOptions,
   type PutRoleResult,
   pendingMoveAudits,
   putRole,
@@ -173,6 +177,7 @@ import {
   resolveRoleIn,
   roleFaces,
   roleForward,
+  roleHasReach,
   roleIntervals,
   roleTakenSql,
   settleMoveAudits,
@@ -1761,6 +1766,7 @@ function takeAwayName(
   sql.exec(
     `update roles set agent_id = ? where org_id = ? and agent_id = ?
        and (? = 1 or roles.namespace = ?)
+       and not exists (select 1 from roles cur where cur.org_id = roles.org_id and cur.agent_id = ?)
        and not exists (select 1 from reach_grants g
                         where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)`,
     toId,
@@ -1768,6 +1774,7 @@ function takeAwayName(
     fromId,
     global ? 1 : 0,
     namespace,
+    toId,
   );
   while (deleteDeliveredBodies(sql, fromId, 500) >= 500) {
     // Next page.
@@ -2195,18 +2202,96 @@ function agentUp(
     existing !== null &&
     (existing.global !== (frame.global ? 1 : 0) ||
       (!frame.global && existing.namespace !== frame.namespace));
-  const f: AgentUpFrame =
-    existing && moves && !renameAllowed(sql, existing.id, now)
-      ? {
-          ...frame,
-          namespace: existing.namespace,
-          global: existing.global === 1,
-          proposed_name: existing.name,
-          name_kind: undefined,
-        }
-      : frame;
-  if (f !== frame)
+  const moveKept = existing && moves && !renameAllowed(sql, existing.id, now);
+  let f: AgentUpFrame = moveKept
+    ? {
+        ...frame,
+        namespace: existing.namespace,
+        global: existing.global === 1,
+        proposed_name: existing.name,
+        name_kind: undefined,
+      }
+    : frame;
+  if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
+  // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both
+  // non-global and global holders). Only a provably auto-created role
+  // (auto_name = 1, no reach) alongside a single assigned role in the same
+  // namespace folds here; pre-#3389 or multi-role sessions whose roles all have
+  // auto_name = 0 stay untouched until a member picks. Renames run through
+  // assignName + #rekeyFollows so D1 follows, former-name grace, away state and
+  // full collision checks all apply.
+  let roleSynced = false;
+  if (existing) {
+    let heldRoles = all<{
+      id: string;
+      namespace: string;
+      name: string;
+      lname: string;
+      autoName: number;
+    }>(
+      sql,
+      "select id, namespace, name, lname, auto_name as autoName from roles where org_id = ? and agent_id = ? order by auto_name asc, set_at desc, rowid desc",
+      OWNER_ORG_ID,
+      existing.id,
+    );
+    if (heldRoles.length > 1) {
+      const nonAuto = heldRoles.filter(
+        (r) =>
+          r.autoName !== 1 ||
+          roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const autos = heldRoles.filter(
+        (r) =>
+          r.autoName === 1 &&
+          !roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const keep = nonAuto.length === 1 ? nonAuto[0] : undefined;
+      if (
+        keep !== undefined &&
+        autos.length > 0 &&
+        autos.every((a) => a.namespace === keep.namespace)
+      ) {
+        for (const auto of autos) {
+          foldAutoRoleInto(sql, OWNER_ORG_ID, auto, keep, now);
+        }
+        heldRoles = [keep];
+      }
+    }
+    const heldRole = heldRoles.length === 1 ? heldRoles[0] : undefined;
+    if (
+      heldRole !== undefined &&
+      (f.global || heldRole.namespace === f.namespace)
+    ) {
+      const superseded =
+        one<{ s: string | null }>(
+          sql,
+          "select superseded_name as s from agents where id = ?",
+          existing.id,
+        )?.s ?? null;
+      const proposedLname = candidateName(f.proposed_name).toLowerCase();
+      const existingLname = existing.name.toLowerCase();
+      const unsynced =
+        heldRole.autoName === 0 && existingLname !== heldRole.lname;
+      const shouldSync =
+        (existingLname === heldRole.lname &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            (superseded !== null && proposedLname === superseded))) ||
+        (unsynced &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            proposedLname === existingLname ||
+            (superseded !== null && proposedLname === superseded)));
+      if (
+        shouldSync &&
+        !nameTaken(sql, f.namespace, heldRole.name, f.global, existing.id, now)
+      ) {
+        f = { ...f, proposed_name: heldRole.name, name_kind: undefined };
+        roleSynced = true;
+      }
+    }
+  }
   let counted = false;
   // A repeat agent_up for a live agent may rename it (#1323).
   let assigned = assignName(
@@ -2226,7 +2311,8 @@ function agentUp(
     // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
     // person's choice, so neither prose rule clobbers it (a fork title is still
     // cut to "<parent> fork" by candidateName itself).
-    f.kind !== "claude-code" &&
+    !roleSynced &&
+      f.kind !== "claude-code" &&
       f.name_chosen !== true &&
       !(
         existing &&
@@ -2331,6 +2417,28 @@ function agentUp(
   // #2311: the harness says a user or a peer named this session. Never undone here.
   if (f.name_chosen === true && f.name_kind !== "default")
     sql.exec("update agents set name_chosen = 1 where id = ?", id);
+  // #3389: when lazy role sync renamed a pre-#3389 holder onto its role name,
+  // record its old title in superseded_name, mark name_chosen, and merge any
+  // unbound waiting notices from the old name onto the role name.
+  if (
+    roleSynced &&
+    existing &&
+    existing.name.toLowerCase() !== name.toLowerCase()
+  ) {
+    sql.exec(
+      "update agents set name_chosen = 1, superseded_name = coalesce(superseded_name, ?) where id = ?",
+      existing.name.toLowerCase(),
+      id,
+    );
+    moveNotices(
+      sql,
+      existing.namespace,
+      existing.name.toLowerCase(),
+      f.namespace,
+      name.toLowerCase(),
+      true,
+    );
+  }
   if (existing && existing.live !== 1)
     sql.exec(
       "update agents set proof_hash = (select hash from agent_proofs where agent_id = agents.id order by seq desc limit 1) where id = ?",
@@ -3168,20 +3276,32 @@ function nameOutside(
   now: number,
   sender: string,
 ): boolean {
+  const holderId =
+    one<{ id: string | null }>(
+      sql,
+      "select agent_id as id from roles where org_id = ? and namespace = ? and lname = ?",
+      OWNER_ORG_ID,
+      ns,
+      lname,
+    )?.id ?? "";
   return (
     one<{ x: number }>(
       sql,
-      `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1)
+      `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1 and id != ?)
            or exists (select 1 from former_names f indexed by former_names_lname left join agents a on a.id = f.agent_id
                        where f.org_id = ? and f.lname = ? and f.expires_at > ? and f.agent_id != ?
+                         and not (f.agent_id = ? and (f.global = 1 or f.namespace = ?))
                          and (f.kind in ('chosen', 'held', 'away')
                            or (a.live = 1 and a.global = 0 and a.namespace != ? and f.global = 0 and f.namespace = a.namespace)))) as x`,
       OWNER_ORG_ID,
       lname,
+      holderId,
       OWNER_ORG_ID,
       lname,
       now,
       sender,
+      holderId,
+      ns,
       ns,
     )?.x === 1
   );
@@ -4504,16 +4624,82 @@ export class BusHub extends DurableObject<Env> {
     return listRoles(this.ctx.storage.sql, OWNER_ORG_ID, this.#maxRoles);
   }
 
+  /** #3389: callbacks passed into putRole / handOver / decideProposal for route minting and global name checks. */
+  #roleOpts(now: number, replace?: boolean): PutRoleOptions {
+    const sql = this.ctx.storage.sql;
+    return {
+      ...(replace ? { replace: true } : {}),
+      mintRoute: (agent) => {
+        const route = mintName(
+          sql,
+          agent.namespace,
+          agent.kind,
+          agent.global,
+          agent.id,
+          now,
+        );
+        commitName(
+          sql,
+          agent.id,
+          route,
+          { namespace: agent.namespace, global: agent.global },
+          now,
+        );
+        return route.name;
+      },
+      nameTaken: (ns, name, global, selfId) =>
+        nameTaken(sql, ns, name, global, selfId, now),
+    };
+  }
+
+  /** #3389: applies live rename frames, roster notices, follow rekeys and role moves after a role write. */
+  #afterRoleEffects(
+    effects: PutRoleEffects | undefined,
+    moved: RoleMove | null,
+    roleId?: string,
+  ): void {
+    if (effects) {
+      for (const t of effects.arms) this.#arm(t);
+      for (const rn of effects.renames) {
+        if (rn.rekeyFollows)
+          void this.#rekeyFollows(
+            { namespace: rn.namespace, name: rn.fromName },
+            { namespace: rn.namespace, name: rn.toName },
+          );
+        if (rn.live) {
+          const ws = liveSocket(this.ctx, rn.machineId);
+          if (ws)
+            trySendFrame(ws, {
+              v: 1,
+              id: frameId(),
+              type: "renamed",
+              agent_ref: rn.nativeRef,
+              bus_name: rn.toName,
+              ...(rn.keepFormer ? { former: rn.fromName } : {}),
+            });
+          notifyRoster(this.ctx, {
+            namespaces: [rn.namespace],
+            global: rn.global,
+          });
+        }
+      }
+    }
+    if (moved !== null) this.#roleMoved(moved, effects?.followMove ?? null);
+    else if (roleId) this.#wakeRoleNotices(roleId);
+  }
+
   /**
-   * #1296: sets, re-points or (agentId null) vacates role (namespace, name),
-   * creating it if needed (roles.ts putRole). Mail already sent stays with
-   * the agent it resolved to; only later sends follow. Worker only.
+   * #1296, #3389: sets, re-points or (agentId null) vacates role (namespace,
+   * name), creating it if needed (roles.ts putRole). Mail already sent stays
+   * with the agent it resolved to; only later sends follow. Worker only.
    */
   async putRole(
     namespace: string,
     name: string,
     agentId: string | null,
+    opts?: { replace?: boolean },
   ): Promise<PutRoleResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       putRole(
         this.ctx.storage.sql,
@@ -4521,16 +4707,18 @@ export class BusHub extends DurableObject<Env> {
         namespace,
         name,
         agentId,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now, opts?.replace),
       ),
     );
     logEvent("role_set", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.ok && agentId !== null) this.#noteNamed();
-    if (r.ok && r.moved !== null) this.#roleMoved(r.moved);
-    if (r.ok && !r.moved && agentId) this.#wakeRoleNotices(r.role.id);
-    return r;
+    if (!r.ok) return r;
+    if (agentId !== null) this.#noteNamed();
+    this.#afterRoleEffects(r.effects, r.moved, agentId ? r.role.id : undefined);
+    const { effects: _, ...out } = r;
+    return out;
   }
 
   /** A person's rename keeps the ID and held interval of their same-name role. */
@@ -4572,6 +4760,7 @@ export class BusHub extends DurableObject<Env> {
     );
     if (!role) {
       if (
+        frame.name_chosen === true &&
         !one(
           sql,
           "select 1 from agents where id = ? and takeover_route = name",
@@ -4602,14 +4791,16 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return;
-    if (role.lname !== old) {
-      const now = this.#now();
+    if (role.lname !== next) {
       sql.exec(
         "update role_moves set retired_from_name = 1 where role_id = ? and from_ns = ? and from_lname = ?",
         role.id,
         agent.namespace,
         role.lname,
       );
+    }
+    if (role.lname !== old) {
+      const now = this.#now();
       // The old holder may still be online under the name it handed over.
       // Give that session its own route before exposing the former role address.
       const previous = all<{
@@ -4702,7 +4893,7 @@ export class BusHub extends DurableObject<Env> {
       }
     }
     sql.exec(
-      "update agents set takeover_role_id = null, takeover_route = null where id = ?",
+      "update agents set takeover_role_id = null, takeover_route = null, superseded_name = null where id = ?",
       agent.id,
     );
     this.#withReachNotice(() => {
@@ -4841,6 +5032,7 @@ export class BusHub extends DurableObject<Env> {
     name: string,
     agent: string,
   ): Promise<HandOverResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       handOver(
         this.ctx.storage.sql,
@@ -4849,18 +5041,19 @@ export class BusHub extends DurableObject<Env> {
         namespace,
         name,
         agent,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now),
       ),
     );
     if (!r.ok && r.reason === "not_holder") return r;
     logEvent("role_handed_over", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.ok) {
-      this.#noteNamed();
-      if (r.moved !== null) this.#roleMoved(r.moved);
-    }
-    return r;
+    if (!r.ok) return r;
+    this.#noteNamed();
+    this.#afterRoleEffects(r.effects, r.moved, r.role.id);
+    const { effects: _, ...out } = r;
+    return out;
   }
 
   /**
@@ -4962,6 +5155,9 @@ export class BusHub extends DurableObject<Env> {
       );
       return { ok: result.ok, moved: result.ok ? result.moved : null };
     }
+    const now = this.#now();
+    const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
+    const mintRoute = this.#roleOpts(now).mintRoute;
     this.#withReachNotice(() => {
       sql.exec(
         `delete from former_names where org_id = ? and lname = ? and (namespace = ? or global = 1)
@@ -4977,12 +5173,12 @@ export class BusHub extends DurableObject<Env> {
         role.lname,
         action.roleId,
       );
-      refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, this.#now());
+      refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, now);
       sql.exec(
         "insert into freed_role_names (namespace, lname, freed_at) values (?, ?, ?) on conflict (namespace, lname) do update set freed_at = excluded.freed_at",
         role.namespace,
         role.lname,
-        this.#now(),
+        now,
       );
       // Unbound notices already held for this address belong to its old
       // occupant. Notices parked on the deleted role ID can never resolve.
@@ -4994,16 +5190,32 @@ export class BusHub extends DurableObject<Env> {
         role.lname,
       ))
         this.#dropHeld(role.namespace, held.lname, held.ckey);
-      deleteRole(sql, OWNER_ORG_ID, action.roleId);
+      deleteRole(
+        sql,
+        OWNER_ORG_ID,
+        action.roleId,
+        mintRoute ? { now, mintRoute, effects, forceFree: true } : undefined,
+      );
     });
+    this.#afterRoleEffects(effects, null);
     return { ok: true, moved: null };
   }
 
   /** #1296: removes role `id` (its name is free at once); false when unknown. Worker only. */
   async deleteRole(id: string): Promise<boolean> {
-    return this.#withReachNotice(() =>
-      deleteRole(this.ctx.storage.sql, OWNER_ORG_ID, id),
+    const now = this.#now();
+    const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
+    const mintRoute = this.#roleOpts(now).mintRoute;
+    const deleted = this.#withReachNotice(() =>
+      deleteRole(
+        this.ctx.storage.sql,
+        OWNER_ORG_ID,
+        id,
+        mintRoute ? { now, mintRoute, effects } : undefined,
+      ),
     );
+    if (deleted) this.#afterRoleEffects(effects, null);
+    return deleted;
   }
 
   // ------------------------------------------------------------------ links
@@ -6103,13 +6315,16 @@ export class BusHub extends DurableObject<Env> {
     name: string,
   ): Promise<{ identityId: string; kind: string } | null> {
     if (typeof namespace !== "string" || typeof name !== "string") return null;
-    return one<{ identityId: string; kind: string }>(
+    const row = one<{ identityId: string | null; kind: string }>(
       this.ctx.storage.sql,
-      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? and identity_id is not null order by live desc, updated_at desc, rowid desc limit 1",
+      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? order by live desc, updated_at desc, rowid desc limit 1",
       OWNER_ORG_ID,
       namespace,
       name,
     );
+    return row?.identityId
+      ? { identityId: row.identityId, kind: row.kind }
+      : null;
   }
 
   /**
@@ -6462,23 +6677,30 @@ export class BusHub extends DurableObject<Env> {
     tokenHash: string,
     decision: "confirm" | "reject",
   ): Promise<DecideResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       decideProposal(
         this.ctx.storage.sql,
         OWNER_ORG_ID,
         tokenHash,
         decision,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now),
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
+    if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
-    if (r.ok && r.proposal.action !== "clear") this.#noteNamed();
-    if (r.ok && r.moved !== null) this.#roleMoved(r.moved);
-    if (r.ok && !r.moved && r.role?.agentId) this.#wakeRoleNotices(r.role.id);
-    return r;
+    if (r.proposal.action !== "clear") this.#noteNamed();
+    this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      r.role?.agentId ? r.role.id : undefined,
+    );
+    const { effects: _, ...out } = r;
+    return out;
   }
 
   /**
@@ -6491,21 +6713,29 @@ export class BusHub extends DurableObject<Env> {
     id: string,
     decision: "confirm" | "reject",
   ): Promise<DecideResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       decideProposalById(
         this.ctx.storage.sql,
         OWNER_ORG_ID,
         id,
         decision,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now),
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.ok && r.proposal.action !== "clear") this.#noteNamed();
-    if (r.ok && r.moved !== null) this.#roleMoved(r.moved);
-    return r;
+    if (!r.ok) return r;
+    if (r.proposal.action !== "clear") this.#noteNamed();
+    this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      r.role?.agentId ? r.role.id : undefined,
+    );
+    const { effects: _, ...out } = r;
+    return out;
   }
 
   /**
@@ -6513,10 +6743,26 @@ export class BusHub extends DurableObject<Env> {
    * to follow while it held the role move to the new holder (its other
    * follows stay its own); its later notices forward via roleForward.
    */
-  #roleMoved(m: RoleMove): void {
+  #roleMoved(
+    m: RoleMove,
+    followMove: PutRoleEffects["followMove"] = null,
+  ): void {
     logEvent("role_moved", {});
     this.#wakeRoleNotices(m.roleId);
-    void this.#moveFollowRows(m.from, m.to, m.heldFrom, m.at, m.roleId);
+    const move = followMove ?? {
+      from: m.from,
+      to: m.to,
+      heldFrom: m.heldFrom,
+      at: m.at,
+      roleId: m.roleId,
+    };
+    void this.#moveFollowRows(
+      move.from,
+      move.to,
+      move.heldFrom,
+      move.at,
+      move.roleId,
+    );
     // The old session, if still open, is told it no longer holds the role.
     const role = one<{ name: string }>(
       this.ctx.storage.sql,
@@ -8546,6 +8792,29 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     const global = agent.global === 1;
+    // #3389: only an explicit person rename (`name_chosen: true`) can rename a
+    // session holding a role (non-global or global); harness auto-titles and
+    // older daemons omitting `name_chosen` never overwrite a held role.
+    if (
+      f.name_chosen !== true &&
+      one(
+        sql,
+        "select 1 from roles where org_id = ? and agent_id = ? and (? = 1 or namespace = ?) limit 1",
+        OWNER_ORG_ID,
+        agent.id,
+        global ? 1 : 0,
+        agent.namespace,
+      ) !== null
+    ) {
+      sendFrame(ws, {
+        v: 1,
+        id: f.id,
+        type: "renamed",
+        agent_ref: f.agent_ref,
+        bus_name: agent.name,
+      });
+      return undefined;
+    }
     const assigned = assignName(
       sql,
       agent.namespace,
@@ -10452,32 +10721,64 @@ export class BusHub extends DurableObject<Env> {
       // waiting row: the agent at the name is not who it was meant for.
       const at = liveVisibleIn(sql, n.to.namespace, sent, n.toIdentity);
       if (!at) {
-        // After a forced rename, a dated ask outside the original session’s
-        // role-holding intervals still belongs to its verified identity.
-        if (
-          !forwarded &&
-          n.originAt !== undefined &&
-          (n.kind === "ask_answered" || n.kind === "ask_later")
-        ) {
+        // After a role-driven rename (taking a role or handing one on), a dated
+        // notice outside the original session's role-holding intervals still
+        // belongs to its verified identity (#3132, #3389).
+        if (!forwarded && n.originAt !== undefined) {
           const personal = one<{ name: string }>(
             sql,
-            `select a.name from role_moves m join agents a on a.id = m.from_agent_id
-             where m.org_id = ? and m.from_ns = ? and m.from_lname = ?
-               and ? <= m.route_retired_at
-               and not exists (
-                 select 1 from role_moves held where held.org_id = m.org_id and held.from_ns = m.from_ns
-                   and held.from_lname = m.from_lname and held.from_agent_id = m.from_agent_id
-                   and held.held_from <= ? and ? < held.at)
-               and m.personal_route is not null
-               and a.live = 1 and a.identity_id = ? and a.namespace = m.from_ns
-             limit 1`,
+            `select a.name from agents a
+              where a.org_id = ? and a.live = 1 and a.identity_id = ?
+                and (a.namespace = ? or a.global = 1)
+                and not exists (
+                  select 1 from role_moves held
+                   where held.org_id = a.org_id and held.from_agent_id = a.id
+                     and held.held_from <= ? and ? < held.at)
+                and not exists (
+                  select 1 from roles cur
+                   where cur.org_id = a.org_id and cur.agent_id = a.id
+                     and coalesce(cur.held_since, cur.set_at) <= ?)
+                and (
+                  exists (
+                    select 1 from role_moves m
+                     where m.org_id = a.org_id and m.from_agent_id = a.id
+                       and m.from_ns = ? and m.from_lname = ?
+                       and ? <= m.route_retired_at
+                       and m.personal_route is not null)
+                  or (
+                    (lower(a.superseded_name) = ?
+                     or exists (
+                       select 1 from former_names f
+                        where f.org_id = a.org_id and f.agent_id = a.id
+                          and f.lname = ? and (f.global = 1 or f.namespace = ?)))
+                    and (
+                      exists (
+                        select 1 from roles cur
+                         where cur.org_id = a.org_id and cur.agent_id = a.id
+                           and ? < coalesce(cur.held_since, cur.set_at))
+                      or exists (
+                        select 1 from role_moves m
+                         where m.org_id = a.org_id and m.from_agent_id = a.id
+                           and m.from_ns = ? and ? < m.held_from)
+                    )
+                  )
+                )
+              limit 1`,
             OWNER_ORG_ID,
+            n.toIdentity,
+            n.to.namespace,
+            n.originAt,
+            n.originAt,
+            n.originAt,
             n.to.namespace,
             sent,
             n.originAt,
+            sent,
+            sent,
+            n.to.namespace,
             n.originAt,
+            n.to.namespace,
             n.originAt,
-            n.toIdentity,
           );
           if (personal)
             return this.#acceptNotice(

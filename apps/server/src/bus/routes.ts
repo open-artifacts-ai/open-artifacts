@@ -924,6 +924,7 @@ export function mountBus(app: AppType): void {
         body.namespace,
         body.name,
         body.agentId,
+        body.replace,
       ),
     });
   });

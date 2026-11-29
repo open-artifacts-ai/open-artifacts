@@ -233,6 +233,7 @@ export type BusHubRpc = {
     namespace: string,
     name: string,
     agentId: string | null,
+    opts?: { replace?: boolean },
   ): Promise<PutRoleResult>;
   /** #3132: the holder hands a role on at once; null when the caller isn't its holder. */
   handOverRole(
@@ -1571,16 +1572,18 @@ export async function closeUserBus(
 
 // ------------------------------------------------------------ role addresses
 
-/** Why a role write was refused (#1296): the 409's details.reason. */
+/** Why a role write was refused (#1296, #3389): the 409's details.reason. */
 export type RoleRefusal =
   | "name_taken"
   | "agent_not_open"
+  | "holds_role"
   | "role_limit"
   | "no_bus";
 
 const ROLE_REFUSALS: Record<RoleRefusal, string> = {
   name_taken: "An agent or a reserved name already uses that name there",
   agent_not_open: "No open agent with that id in that namespace",
+  holds_role: "That session already holds another role",
   role_limit: "Too many role addresses",
   no_bus: "Connect a machine to the bus first",
 };
@@ -1643,6 +1646,7 @@ export async function putBusRole(
   namespace: string,
   name: string,
   agentId: string | null,
+  replace?: boolean,
 ): Promise<BusRole> {
   const refuse = (reason: RoleRefusal) =>
     new ApiError("conflict", ROLE_REFUSALS[reason], { reason });
@@ -1650,7 +1654,14 @@ export async function putBusRole(
   if (!(await hasConnectedMachine(env, userId))) throw refuse("no_bus");
   const hub = busHub(env, userId);
   if (!hub) throw refuse("no_bus");
-  const r = await roleCall(hub.putRole(namespace, name, agentId));
+  const r = await roleCall(
+    hub.putRole(
+      namespace,
+      name,
+      agentId,
+      replace ? { replace: true } : undefined,
+    ),
+  );
   if (r.ok) {
     if (r.moved !== null) await auditRoleMoves(env, userId, hub, r.moved);
     return r.role;
@@ -1658,6 +1669,11 @@ export async function putBusRole(
   if (r.reason === "invalid")
     throw new ApiError("bad_request", `Invalid ${r.field}`, {
       field: r.field,
+    });
+  if (r.reason === "holds_role")
+    throw new ApiError("conflict", ROLE_REFUSALS.holds_role, {
+      reason: r.reason,
+      currentRole: r.currentRole,
     });
   throw refuse(r.reason);
 }
@@ -1693,6 +1709,11 @@ export async function handOverBusRole(
   if (r.reason === "ambiguous")
     throw new ApiError("conflict", PROPOSAL_REFUSALS.ambiguous, {
       reason: r.reason,
+    });
+  if (r.reason === "holds_role")
+    throw new ApiError("conflict", ROLE_REFUSALS.holds_role, {
+      reason: r.reason,
+      currentRole: r.currentRole,
     });
   throw new ApiError("conflict", ROLE_REFUSALS[r.reason], {
     reason: r.reason,
@@ -2461,6 +2482,7 @@ const DECIDE_REFUSALS: Record<ProposalRefusalReason, string> = {
   invalid: "That role name isn't valid",
   name_taken: ROLE_REFUSALS.name_taken,
   agent_not_open: "That agent isn't open anymore, so nothing was moved",
+  holds_role: ROLE_REFUSALS.holds_role,
   role_limit: ROLE_REFUSALS.role_limit,
 };
 

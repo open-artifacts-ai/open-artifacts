@@ -716,6 +716,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec(
       "alter table agents add column name_chosen integer not null default 0",
     );
+  // #3389: lowercase pre-role harness title superseded when a role was
+  // assigned to the session, so reconnects carrying the old title keep the role.
+  if (!agentCols.has("superseded_name"))
+    sql.exec("alter table agents add column superseded_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");
@@ -810,6 +814,21 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
          global = coalesce((select a.global from agents a where a.id = former_names.agent_id), 0)`,
     );
   }
+  // #3389: one identity per session (additive-only migration). Track
+  // auto-claimed name-roles (#3252) and index role holders; existing hubs keep
+  // their rows, follows, reach and away state intact, and sync lazily on the
+  // next assign or reconnect. Pre-#3389 roles stay auto_name = 0 because a
+  // role matching its holder's name has ambiguous provenance (it may have been
+  // created directly in Roles with no moves, proposals, or reach) and must
+  // never be silently folded or deleted.
+  if (!roleCols.has("auto_name")) {
+    sql.exec(
+      "alter table roles add column auto_name integer not null default 0",
+    );
+  }
+  sql.exec(
+    "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
+  );
 }
 
 /**
