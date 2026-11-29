@@ -27,7 +27,7 @@ import {
   useTakeBackAsk,
 } from "../../api/comments";
 import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
-import { endDate, firstName } from "../../foryou/held";
+import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
@@ -134,27 +134,20 @@ const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
 const factMap = (facts?: readonly RequestFact[]) =>
   new Map((facts ?? []).map((f) => [f.key, f]));
 
-const lapsedDate = (lapsesAt?: string): string => {
-  if (!lapsesAt) return "";
-  const ms = Date.parse(lapsesAt);
-  return Number.isFinite(ms) ? endDate(ms) : "";
-};
-
 /** #2577: tooltip/description copy when the server reports a per-target requestFact. */
 export const factMarkText = (
   name: string,
   fact: RequestFact,
   owner?: string,
+  multi = false,
 ): string => {
   const who = owner ? firstName(owner) : "the owner";
   if (fact.status === "waiting_owner") return `${name}: Waiting for ${who}`;
-  if (fact.status === "lapsed") {
-    const d = lapsedDate(fact.lapsesAt);
-    return d
-      ? `${name}: not allowed within 7 days (lapsed ${d})`
-      : `${name}: not allowed within 7 days`;
-  }
-  return `${name}: offline, held until it's back`;
+  if (fact.status === "lapsed")
+    return multi ? `${name}: lapsed after 7 days` : "Lapsed after 7 days";
+  return multi
+    ? `${name}: offline, gets it when back`
+    : `Sent. ${name} is offline and gets it when it is back.`;
 };
 
 /** #2577: comment problem line when the server reports a per-target requestFact. */
@@ -166,14 +159,11 @@ export const factProblemLine = (
   const who = owner ? firstName(owner) : undefined;
   if (fact.status === "waiting_owner")
     return `Waiting for ${who ?? "the owner"}`;
-  if (fact.status === "lapsed") {
-    const d = lapsedDate(fact.lapsesAt);
-    const why = who ? `${who} didn't allow it` : "not allowed";
-    return d
-      ? `${name} didn't get this: ${why} within 7 days (lapsed ${d}).`
-      : `${name} didn't get this: ${why} within 7 days.`;
-  }
-  return `${name} is offline. Held until it's back.`;
+  if (fact.status === "lapsed")
+    return who
+      ? `${who} didn't pass this on. Mention ${who} to reach them.`
+      : "Not passed on after 7 days.";
+  return `Sent. ${name} is offline and gets it when it is back.`;
 };
 
 /** A queued notice is delivered within moments; it is "held" only after this long. */
@@ -581,7 +571,7 @@ export function DeliveryFaces({
   const rows = [...sorted, ...all.filter((m) => m.shown === "withdrawn")];
   const rowText = (m: (typeof rows)[number]) =>
     m.fact
-      ? factMarkText(m.name, m.fact, m.for)
+      ? factMarkText(m.name, m.fact, m.for, true)
       : markText(m.name, m.shown, m.mention, m.busySince);
   const faces: Face[] = sorted.map((m) => ({
     key: m.key,

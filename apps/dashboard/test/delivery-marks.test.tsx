@@ -648,7 +648,7 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
     );
   });
 
-  it("shows the 7-day lapsed line with lapsesAt date when status is lapsed", () => {
+  it("shows the 7-day lapsed chip, line, and multi-target row without framing as a refusal", () => {
     vi.useFakeTimers({ now: T0 + 8 * 24 * 3600_000 });
     const web: CommentNotified = {
       ...ag("Web", "queued"),
@@ -666,6 +666,11 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
           marks
           createdAt={at(0)}
         />
+        <DeliveryFaces
+          mentions={[web]}
+          requestFacts={facts}
+          createdAt={at(0)}
+        />
         <Delivery
           c={comment("c1", {
             createdAt: at(0),
@@ -678,14 +683,21 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
     const chip = container.querySelector("[data-mention-chip]") as Element;
     expect(chip.getAttribute("data-request-fact")).toBe("lapsed");
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toContain("7 days");
-    expect(screen.getByRole("tooltip").textContent).toContain("6 December");
+    expect(screen.getByRole("tooltip").textContent).toBe("Lapsed after 7 days");
+    fireEvent.mouseLeave(chip);
 
     const line = container.querySelector('[data-mention="agent:Web"]');
     expect(line?.getAttribute("data-request-fact")).toBe("lapsed");
-    expect(line?.textContent).toContain("Sam");
-    expect(line?.textContent).toContain("7 days");
-    expect(line?.textContent).toContain("6 December");
+    expect(line?.textContent).toBe(
+      "Sam didn't pass this on. Mention Sam to reach them.",
+    );
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Web: lapsed after 7 days",
+    );
   });
 
   it("shows the offline line immediately when requestFacts reports observed offline", () => {
@@ -704,6 +716,11 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
           marks
           createdAt={at(0)}
         />
+        <DeliveryFaces
+          mentions={[web]}
+          requestFacts={facts}
+          createdAt={at(0)}
+        />
         <Delivery
           c={comment("c1", {
             createdAt: at(0),
@@ -716,9 +733,21 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
     const chip = container.querySelector("[data-mention-chip]") as Element;
     expect(chip.getAttribute("data-request-fact")).toBe("offline");
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toContain("offline");
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Sent. Web is offline and gets it when it is back.",
+    );
+    fireEvent.mouseLeave(chip);
     const line = container.querySelector('[data-mention="agent:Web"]');
     expect(line?.getAttribute("data-request-fact")).toBe("offline");
-    expect(line?.textContent).toBe("Web is offline. Held until it's back.");
+    expect(line?.textContent).toBe(
+      "Sent. Web is offline and gets it when it is back.",
+    );
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Web: offline, gets it when back",
+    );
   });
 });
