@@ -902,6 +902,11 @@ describe("Agents › Agents (the roster)", () => {
     expect(
       screen.getByText("Live agents receive at once.", { exact: false }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '"Waiting for your OK" shows for Claude Code only. Antigravity and Codex can\'t report it yet.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it("each agent shows its app with a named mark, for every kind (agy S6)", async () => {
