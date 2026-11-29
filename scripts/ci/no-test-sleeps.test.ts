@@ -50,6 +50,7 @@ describe("no-test-sleeps", () => {
           "await new Promise((resolve) => { function dead() { clearTimeout(timer); } const timer = setTimeout(resolve, 5); });",
           "await new Promise((resolve) => globalThis.setTimeout(resolve, 5));",
           "await new Promise((resolve) => { const t = setTimeout(resolve, 5); { const t = setInterval(() => {}, 50); clearTimeout(t); } });",
+          "await new Promise((resolve) => { const id = setInterval(() => { clearInterval(id); resolve(); }, 10); });",
           "function later(resolve: () => void) { setTimeout(resolve, 5); }",
           "await new Promise(later);",
           "await new Promise((resolve) => later(resolve));",
@@ -71,6 +72,7 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual([
+      "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",

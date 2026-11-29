@@ -67,9 +67,18 @@ function visit(node: ts.Node, fn: (n: ts.Node) => boolean | undefined): void {
 
 const GLOBAL_RECEIVERS = new Set(["globalThis", "window", "global", "self"]);
 
+type TimerName =
+  | "setTimeout"
+  | "clearTimeout"
+  | "setInterval"
+  | "clearInterval";
+type ScheduleTimerApi = "setTimeout" | "setInterval";
+
 type TimerBindings = {
   setTimeout: Set<ts.Node>;
   clearTimeout: Set<ts.Node>;
+  setInterval: Set<ts.Node>;
+  clearInterval: Set<ts.Node>;
   namespaces: Set<ts.Node>;
   promisify: Set<ts.Node>;
   promisifyCustom: Set<ts.Node>;
@@ -173,11 +182,13 @@ function isPromisifyCustomExpr(
   return false;
 }
 
-/** Collects imported/aliased `setTimeout`, `clearTimeout`, `node:timers`, and `node:util` `promisify` bindings. */
+/** Collects imported/aliased `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `node:timers`, and `node:util` `promisify` bindings. */
 function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
   const bindings: TimerBindings = {
     setTimeout: new Set(),
     clearTimeout: new Set(),
+    setInterval: new Set(),
+    clearInterval: new Set(),
     namespaces: new Set(),
     promisify: new Set(),
     promisifyCustom: new Set(),
@@ -186,6 +197,8 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
   const recordProp = (prop: string, target: ts.Node) => {
     if (prop === "setTimeout") bindings.setTimeout.add(target);
     else if (prop === "clearTimeout") bindings.clearTimeout.add(target);
+    else if (prop === "setInterval") bindings.setInterval.add(target);
+    else if (prop === "clearInterval") bindings.clearInterval.add(target);
   };
   const recordObjectPattern = (
     pat: ts.ObjectBindingPattern,
@@ -272,6 +285,10 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
           bindings.setTimeout.add(n.name);
         else if (isTimerCallee(n.initializer, "clearTimeout", bindings))
           bindings.clearTimeout.add(n.name);
+        else if (isTimerCallee(n.initializer, "setInterval", bindings))
+          bindings.setInterval.add(n.name);
+        else if (isTimerCallee(n.initializer, "clearInterval", bindings))
+          bindings.clearInterval.add(n.name);
         else if (isPromisifyCallee(n.initializer, bindings))
           bindings.promisify.add(n.name);
         else if (isPromisifyCustomExpr(n.initializer, bindings))
@@ -296,7 +313,7 @@ function isTimerReceiver(
 
 function isTimerCallee(
   expr: ts.Expression,
-  name: "setTimeout" | "clearTimeout",
+  name: TimerName,
   bindings: TimerBindings,
 ): boolean {
   if (ts.isIdentifier(expr)) {
@@ -537,7 +554,8 @@ function hasIndependentClear(
       if (n !== rootNode && localNodes.has(n)) return false;
       if (
         ts.isCallExpression(n) &&
-        isTimerCallee(n.expression, "clearTimeout", bindings) &&
+        (isTimerCallee(n.expression, "clearTimeout", bindings) ||
+          isTimerCallee(n.expression, "clearInterval", bindings)) &&
         n.arguments[0] &&
         ts.isIdentifier(n.arguments[0]) &&
         resolveBinding(n.arguments[0]) === timerBinding
@@ -832,10 +850,11 @@ function resolveStaticObjectLiteral(
   return undefined;
 }
 
-/** Checks if an options object's array property (`apis` or `toFake`) statically guarantees `setTimeout` is mocked. */
+/** Checks if an options object's array property (`apis` or `toFake`) statically guarantees `timerApi` is mocked. */
 function fakesSetTimeoutOption(
   arg: ts.Expression | undefined,
   propName: "apis" | "toFake",
+  timerApi: ScheduleTimerApi = "setTimeout",
 ): boolean {
   if (!arg) return true;
   const rootObj = resolveStaticObjectLiteral(arg);
@@ -874,7 +893,7 @@ function fakesSetTimeoutOption(
           ok =
             ts.isArrayLiteralExpression(p.initializer) &&
             p.initializer.elements.some(
-              (el) => ts.isStringLiteral(el) && el.text === "setTimeout",
+              (el) => ts.isStringLiteral(el) && el.text === timerApi,
             );
         }
         continue;
@@ -887,9 +906,10 @@ function fakesSetTimeoutOption(
   return ok;
 }
 
-/** Returns `"enable"` / `"disable"` if `call` toggles fake `setTimeout` timers. */
+/** Returns `"enable"` / `"disable"` if `call` toggles fake `timerApi` timers. */
 function fakeTimerToggle(
   call: ts.CallExpression,
+  timerApi: ScheduleTimerApi = "setTimeout",
 ): "enable" | "disable" | undefined {
   const expr = call.expression;
   if (!ts.isPropertyAccessExpression(expr)) return undefined;
@@ -900,7 +920,7 @@ function fakeTimerToggle(
     expr.expression.name.text === "timers"
   ) {
     if (method === "enable") {
-      return fakesSetTimeoutOption(call.arguments[0], "apis")
+      return fakesSetTimeoutOption(call.arguments[0], "apis", timerApi)
         ? "enable"
         : undefined;
     }
@@ -914,7 +934,7 @@ function fakeTimerToggle(
       expr.expression.text === "sinon")
   ) {
     if (method === "useFakeTimers") {
-      return fakesSetTimeoutOption(call.arguments[0], "toFake")
+      return fakesSetTimeoutOption(call.arguments[0], "toFake", timerApi)
         ? "enable"
         : undefined;
     }
@@ -951,6 +971,7 @@ function isConditionalNode(n: ts.Node): boolean {
 function statementFakeTimerState(
   stmt: ts.Statement,
   cur: boolean,
+  timerApi: ScheduleTimerApi = "setTimeout",
   seenFns = new Set<ts.Node>(),
 ): boolean {
   let active = cur;
@@ -971,7 +992,7 @@ function statementFakeTimerState(
       return;
     }
     if (ts.isCallExpression(n)) {
-      const toggle = fakeTimerToggle(n);
+      const toggle = fakeTimerToggle(n, timerApi);
       if (toggle === "enable" && !conditional) active = true;
       else if (toggle === "disable") active = false;
       else if (ts.isIdentifier(n.expression)) {
@@ -1001,11 +1022,12 @@ function statementFakeTimerState(
   return active;
 }
 
-/** True when `node` executes under unconditionally active fake `setTimeout` timers in its enclosing scopes. */
+/** True when `node` executes under unconditionally active fake `timerApi` timers in its enclosing scopes. */
 function hasFakeSetTimeoutActive(
   node: ts.Node,
   initialActive = false,
   stopAt?: ts.Node,
+  timerApi: ScheduleTimerApi = "setTimeout",
 ): boolean {
   // Collect enclosing statement lists from outermost to innermost, pairing each
   // with the direct child statement containing `node`.
@@ -1033,7 +1055,7 @@ function hasFakeSetTimeoutActive(
   for (const { statements, targetStmt } of layers) {
     for (const stmt of statements) {
       if (stmt === targetStmt) break;
-      active = statementFakeTimerState(stmt, active);
+      active = statementFakeTimerState(stmt, active, timerApi);
     }
   }
   return active;
@@ -1098,19 +1120,25 @@ function isMockedTimerCall(
   call: ts.CallExpression,
   body: ts.Node,
   entryClockActive: boolean,
+  timerApi: ScheduleTimerApi = "setTimeout",
 ): boolean {
-  const clockActive = hasFakeSetTimeoutActive(call, entryClockActive, body);
+  const clockActive = hasFakeSetTimeoutActive(
+    call,
+    entryClockActive,
+    body,
+    timerApi,
+  );
   if (!clockActive) return false;
 
   const expr = call.expression;
   if (ts.isIdentifier(expr)) {
     const binding = resolveBinding(expr);
-    // Unshadowed global `setTimeout` is looked up dynamically at call time.
+    // Unshadowed global `setTimeout` / `setInterval` is looked up dynamically at call time.
     if (!binding) return true;
     const root = rootCapturedBinding(binding);
     // A local variable/destructured alias is only mocked if its original capture happened under active fake timers.
     if (isVariableOrBindingDecl(root)) {
-      return hasFakeSetTimeoutActive(root);
+      return hasFakeSetTimeoutActive(root, false, undefined, timerApi);
     }
     return false;
   }
@@ -1125,7 +1153,7 @@ function isMockedTimerCall(
     if (receiverBinding) {
       const root = rootCapturedBinding(receiverBinding);
       if (isVariableOrBindingDecl(root)) {
-        return hasFakeSetTimeoutActive(root);
+        return hasFakeSetTimeoutActive(root, false, undefined, timerApi);
       }
     }
   }
@@ -1173,7 +1201,7 @@ function referencesAnyBinding(expr: ts.Node, targets: Set<ts.Node>): boolean {
   return hit;
 }
 
-/** True when a `new Promise(exec)` uses `setTimeout` without a real signal cancel or active fake clock. */
+/** True when a `new Promise(exec)` uses `setTimeout` or `setInterval` without a real signal cancel or active fake clock. */
 function isBareTimeoutPromise(
   node: ts.NewExpression,
   bindings: TimerBindings,
@@ -1184,27 +1212,68 @@ function isBareTimeoutPromise(
   for (const p of exec.parameters) {
     if (ts.isIdentifier(p.name)) initialSettle.add(p.name);
   }
-  const entryClock = hasFakeSetTimeoutActive(node);
+  const entryTimeoutClock = hasFakeSetTimeoutActive(
+    node,
+    false,
+    undefined,
+    "setTimeout",
+  );
+  const entryIntervalClock = hasFakeSetTimeoutActive(
+    node,
+    false,
+    undefined,
+    "setInterval",
+  );
   const queue: Array<{
     body: ts.Node;
     settle: Set<ts.Node>;
-    clockActive: boolean;
-  }> = [{ body: exec.body, settle: initialSettle, clockActive: entryClock }];
-  const seenTrue = new Set<ts.Node>();
-  const seenFalse = new Set<ts.Node>();
-  (entryClock ? seenTrue : seenFalse).add(exec.body);
+    timeoutClock: boolean;
+    intervalClock: boolean;
+  }> = [
+    {
+      body: exec.body,
+      settle: initialSettle,
+      timeoutClock: entryTimeoutClock,
+      intervalClock: entryIntervalClock,
+    },
+  ];
+  const seen = new Map<ts.Node, Set<string>>();
+  const markSeen = (b: ts.Node, tc: boolean, ic: boolean): boolean => {
+    const key = `${tc ? 1 : 0}${ic ? 1 : 0}`;
+    let set = seen.get(b);
+    if (!set) {
+      set = new Set();
+      seen.set(b, set);
+    }
+    if (set.has(key)) return false;
+    set.add(key);
+    return true;
+  };
+  markSeen(exec.body, entryTimeoutClock, entryIntervalClock);
   let bad = false;
   while (queue.length > 0 && !bad) {
-    const { body, settle, clockActive } = queue.shift() as {
+    const { body, settle, timeoutClock, intervalClock } = queue.shift() as {
       body: ts.Node;
       settle: Set<ts.Node>;
-      clockActive: boolean;
+      timeoutClock: boolean;
+      intervalClock: boolean;
     };
     visit(body, (n) => {
       if (bad) return false;
       if (ts.isCallExpression(n)) {
-        if (isTimerCallee(n.expression, "setTimeout", bindings)) {
-          if (isMockedTimerCall(n, body, clockActive)) return undefined;
+        const timerApi: ScheduleTimerApi | undefined = isTimerCallee(
+          n.expression,
+          "setTimeout",
+          bindings,
+        )
+          ? "setTimeout"
+          : isTimerCallee(n.expression, "setInterval", bindings)
+            ? "setInterval"
+            : undefined;
+        if (timerApi) {
+          const clock =
+            timerApi === "setTimeout" ? timeoutClock : intervalClock;
+          if (isMockedTimerCall(n, body, clock, timerApi)) return undefined;
           const timerBinding = timerAssignedBinding(n);
           if (
             !timerBinding ||
@@ -1215,30 +1284,39 @@ function isBareTimeoutPromise(
           }
         } else if (
           ts.isIdentifier(n.expression) &&
-          !isTimerCallee(n.expression, "clearTimeout", bindings)
+          !isTimerCallee(n.expression, "clearTimeout", bindings) &&
+          !isTimerCallee(n.expression, "clearInterval", bindings)
         ) {
           const target = resolveFunction(n.expression);
           if (target?.body) {
-            const callClock = hasFakeSetTimeoutActive(n, clockActive, body);
-            const seenSet = callClock ? seenTrue : seenFalse;
-            if (!seenSet.has(target.body)) {
-              // Only follow helpers that receive a settle callback (resolve/reject).
-              const nextSettle = new Set<ts.Node>();
-              for (let i = 0; i < n.arguments.length; i++) {
-                if (referencesAnyBinding(n.arguments[i], settle)) {
-                  const param = target.parameters[i];
-                  if (param && ts.isIdentifier(param.name))
-                    nextSettle.add(param.name);
-                }
+            const nextTc = hasFakeSetTimeoutActive(
+              n,
+              timeoutClock,
+              body,
+              "setTimeout",
+            );
+            const nextIc = hasFakeSetTimeoutActive(
+              n,
+              intervalClock,
+              body,
+              "setInterval",
+            );
+            // Only follow helpers that receive a settle callback (resolve/reject).
+            const nextSettle = new Set<ts.Node>();
+            for (let i = 0; i < n.arguments.length; i++) {
+              if (referencesAnyBinding(n.arguments[i], settle)) {
+                const param = target.parameters[i];
+                if (param && ts.isIdentifier(param.name))
+                  nextSettle.add(param.name);
               }
-              if (nextSettle.size > 0) {
-                seenSet.add(target.body);
-                queue.push({
-                  body: target.body,
-                  settle: nextSettle,
-                  clockActive: callClock,
-                });
-              }
+            }
+            if (nextSettle.size > 0 && markSeen(target.body, nextTc, nextIc)) {
+              queue.push({
+                body: target.body,
+                settle: nextSettle,
+                timeoutClock: nextTc,
+                intervalClock: nextIc,
+              });
             }
           }
         }
