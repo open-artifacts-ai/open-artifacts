@@ -4269,6 +4269,7 @@ type NoticeRow = {
   toNs: string;
   toLname: string;
   ckey: string;
+  id: string;
   text: string;
   ack: string | null;
   foldN: number;
@@ -4280,7 +4281,7 @@ type NoticeRow = {
   meta: string | null;
 };
 const NOTICE_COLS =
-  "to_ns as toNs, to_lname as toLname, ckey, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta";
+  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta";
 
 /** #1752: folded targets a waiting notice keeps; older ones settle as gone at once. */
 const NOTICE_FOLD_MAX = 50;
@@ -7581,6 +7582,9 @@ export class BusHub extends DurableObject<Env> {
       this.#closeCodexSocket(old);
       closeSocket(old, 1000, "replaced");
     }
+    // #3514: park any notices sent to the previous (possibly half-open) socket
+    // that were never acked, so the reconnecting daemon's agent_up replays them.
+    this.#requeueUnackedNotices(machineId);
 
     const clientMaxCaps = parseMaxCapsHeader(
       req.headers.get(BUS_MAX_CAPS_HEADER),
@@ -9432,6 +9436,9 @@ export class BusHub extends DurableObject<Env> {
     const machineId = machineOf(ws);
     if (!machineId || isReplaced(ws)) return;
     if (machineOnline(this.ctx, machineId, ws)) return;
+    // #3514: park any unacked notices sent over the dead socket so they replay
+    // on reconnect (and fold cleanly with any newer notices that arrive offline).
+    this.#requeueUnackedNotices(machineId);
     const sql = this.ctx.storage.sql;
     const change = machineChange(sql, machineId);
     // open-bus #422: the offline clock starts (kept if already running); the
@@ -10837,6 +10844,7 @@ export class BusHub extends DurableObject<Env> {
     text: string,
     ack: string | null,
     metaJson: string | null,
+    replay: NoticeRow | null = null,
   ): boolean {
     const expiresAt = this.#now() + NOTICE_ACK_TTL_MS;
     const frame = noticeFrame(
@@ -10861,14 +10869,19 @@ export class BusHub extends DurableObject<Env> {
         // a malformed target has nothing to settle
       }
     }
-    if (ack !== null && noticeAckGated(ws) && frame.type === "deliver") {
+    if (
+      (ack !== null || replay !== null) &&
+      noticeAckGated(ws) &&
+      frame.type === "deliver"
+    ) {
       const sql = this.ctx.storage.sql;
       sql.exec(
-        "insert or replace into notice_acks (msg_id, machine_id, ack, expires_at) values (?, ?, ?, ?)",
+        "insert or replace into notice_acks (msg_id, machine_id, ack, expires_at, replay) values (?, ?, ?, ?, ?)",
         frame.msg_id,
         agent.machineId,
-        ack,
+        ack ?? "",
         expiresAt,
+        replay ? JSON.stringify(replay) : null,
       );
       const over =
         (one<{ n: number }>(sql, "select count(*) as n from notice_acks")?.n ??
@@ -10891,6 +10904,123 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
+   * #3514: notices sent to a notice_ack socket that were never acked before
+   * the socket died or was replaced. Park them back in `notices` so the
+   * machine's next agent_up replays them (preserving fold state if a newer
+   * notice for the same key is already waiting).
+   */
+  #requeueUnackedNotices(machineId: string): void {
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    const rows = all<{
+      msgId: string;
+      ack: string;
+      expiresAt: number;
+      replay: string | null;
+    }>(
+      sql,
+      `select msg_id as msgId, ack, expires_at as expiresAt, replay
+         from notice_acks
+        where machine_id = ? and replay is not null
+        order by rowid`,
+      machineId,
+    );
+    if (rows.length === 0) return;
+    for (const row of rows) {
+      sql.exec("delete from notice_acks where msg_id = ?", row.msgId);
+      if (row.expiresAt <= now) {
+        this.#settleAckRow(row.ack);
+        continue;
+      }
+      if (!row.replay) continue;
+      let r: NoticeRow;
+      try {
+        r = JSON.parse(row.replay) as NoticeRow;
+      } catch {
+        this.#settleAckRow(row.ack);
+        continue;
+      }
+      const key = [r.toNs, r.toLname, r.ckey] as const;
+      const existing = one<{
+        foldN: number;
+        foldRef: string | null;
+        foldAcks: string | null;
+      }>(
+        sql,
+        "select fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks from notices where to_ns = ? and to_lname = ? and ckey = ?",
+        ...key,
+      );
+      if (existing) {
+        // A newer notice for the same (to_ns, to_lname, ckey) is already
+        // waiting in `notices`: keep the newer text/meta/id, and fold this
+        // unacked older notice's targets into its fold_acks so they settle
+        // together when the newer notice is delivered.
+        const olderAcks = [r.ack, ...parseAcks(r.foldAcks)].filter(
+          (x): x is string => typeof x === "string",
+        );
+        const existingFolds = parseAcks(existing.foldAcks);
+        const combined = [...olderAcks, ...existingFolds];
+        if (combined.length > NOTICE_FOLD_MAX) {
+          this.#settleGone(
+            combined.slice(0, combined.length - NOTICE_FOLD_MAX),
+          );
+        }
+        const keptFolds = combined.slice(-NOTICE_FOLD_MAX);
+        let fallbackRef: string | null = null;
+        if (!existing.foldRef && !r.foldRef && r.ack) {
+          try {
+            const parsed = JSON.parse(r.ack) as { a?: unknown };
+            if (typeof parsed?.a === "string" && parsed.a.length > 0) {
+              fallbackRef = parsed.a;
+            }
+          } catch {
+            // ignore malformed ack
+          }
+        }
+        const foldRef = existing.foldRef ?? r.foldRef ?? fallbackRef;
+        const nextFoldN = foldRef
+          ? existing.foldN + r.foldN + 1
+          : existing.foldN;
+        sql.exec(
+          "update notices set fold_n = ?, fold_ref = ?, fold_acks = ? where to_ns = ? and to_lname = ? and ckey = ?",
+          nextFoldN,
+          foldRef,
+          keptFolds.length > 0 ? JSON.stringify(keptFolds) : null,
+          ...key,
+        );
+        continue;
+      }
+      const held =
+        one<{ n: number }>(
+          sql,
+          "select count(*) as n from notices where parked < 2",
+        )?.n ?? 0;
+      if (held >= NOTICES_MAX) {
+        this.#settleAckRow(row.ack);
+        logEvent("notice_dropped", { reason: "cap" });
+        continue;
+      }
+      sql.exec(
+        `insert or replace into notices
+           (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
+         values (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        ...key,
+        r.id,
+        r.text,
+        now,
+        row.expiresAt,
+        r.ack,
+        r.foldN,
+        r.foldRef,
+        r.foldAcks,
+        r.toIdentity,
+        r.meta,
+      );
+      this.#arm(row.expiresAt);
+    }
+  }
+
+  /**
    * #1752: an ack or refuse for a notice sent to `machineId`'s notice_ack
    * socket. Settles the comment target once (the row goes first, so a
    * duplicate or another machine's frame finds nothing). True when the id was
@@ -10910,12 +11040,13 @@ export class BusHub extends DurableObject<Env> {
     );
     if (!r) return false;
     sql.exec("delete from notice_acks where msg_id = ?", msgId);
-    let t: AckTarget & { more?: AckTarget[] };
+    let t: (AckTarget & { more?: AckTarget[] }) | null;
     try {
       t = JSON.parse(r.ack);
     } catch {
       return true;
     }
+    if (!t || typeof t !== "object") return true;
     // #1752: targets of notices this one replaced settle with it.
     for (const x of [t, ...(Array.isArray(t.more) ? t.more : [])])
       this.#settleTarget(x, outcome === "delivered" ? "delivered" : "gone");
@@ -10973,7 +11104,8 @@ export class BusHub extends DurableObject<Env> {
   /** #2082: a notice_acks row that will never be acked: its target and every folded one settle as gone. */
   #settleAckRow(ack: string): void {
     try {
-      const t = JSON.parse(ack) as AckTarget & { more?: AckTarget[] };
+      const t = JSON.parse(ack) as (AckTarget & { more?: AckTarget[] }) | null;
+      if (!t || typeof t !== "object") return;
       for (const x of [t, ...(Array.isArray(t.more) ? t.more : [])])
         this.#settleTarget(x, "gone");
     } catch {
@@ -11267,6 +11399,7 @@ export class BusHub extends DurableObject<Env> {
         toNs: to.namespace,
         toLname: lname,
         ckey: n.coalesceKey,
+        id: n.id,
         text: n.text,
         ack,
         foldN,
@@ -11282,6 +11415,7 @@ export class BusHub extends DurableObject<Env> {
           noticeTextOf(merged),
           noticeSendAck(merged),
           merged.meta,
+          merged,
         )
       ) {
         sql.exec(
@@ -11390,7 +11524,14 @@ export class BusHub extends DurableObject<Env> {
         continue;
       if (this.#identityMismatch(r, agent)) continue;
       if (
-        !this.#sendNotice(ws, agent, noticeTextOf(r), noticeSendAck(r), r.meta)
+        !this.#sendNotice(
+          ws,
+          agent,
+          noticeTextOf(r),
+          noticeSendAck(r),
+          r.meta,
+          r,
+        )
       )
         break;
       sql.exec(
@@ -11495,6 +11636,7 @@ export class BusHub extends DurableObject<Env> {
           noticeTextOf(r),
           noticeSendAck(r),
           r.meta,
+          r,
         )
       ) {
         sent++;

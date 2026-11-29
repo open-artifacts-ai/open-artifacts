@@ -1,0 +1,375 @@
+// #3514: a notice sent into a half-open agent socket (send succeeds, no ack)
+// must stay queued (never "delivered"/"sent") and replay when the agent
+// reconnects. Uses BusHub.setTestClock + runDurableObjectAlarm — zero sleeps.
+
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { BUS_CAPS } from "@oa/bus-protocol";
+import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { BusHub, NOTICE_ACK_TTL_MS } from "../../src/bus/hub.js";
+import {
+  type Daemon,
+  daemon,
+  e,
+  eventually,
+  framesSeen,
+  hubOf,
+  machine,
+  member,
+  ns,
+  hello as plainHello,
+  up,
+  waitFor,
+} from "./helpers.js";
+
+let seq = 0;
+const id = (t: string) => `${t}${++seq}`;
+const uniq = (t: string) => `${t}-${++seq}x${Date.now() % 1e8}`;
+
+const ACK_CAPS = [BUS_CAPS.follow, BUS_CAPS.noticeAck];
+
+const inHub = async <R>(
+  userId: string,
+  fn: (inst: BusHub, st: DurableObjectState) => R,
+) => runInDurableObject(await hubOf(userId), fn);
+
+const trackedHubs = new Set<string>();
+const setClock = (userId: string, ms: number | null) => {
+  trackedHubs.add(userId);
+  return inHub(userId, (inst) => BusHub.setTestClock(inst, ms));
+};
+
+afterEach(async () => {
+  for (const userId of trackedHubs) {
+    await inHub(userId, (inst) => BusHub.setTestClock(inst, null));
+  }
+  trackedHubs.clear();
+});
+
+async function seedTarget(
+  artifactId: string,
+  commentId: string,
+  key: string,
+  kind: "mention" | "asker" | "reply" = "mention",
+) {
+  const rt = e.ARTIFACT_RUNTIME;
+  await runInDurableObject(
+    rt.get(rt.idFromName(artifactId)),
+    (inst: unknown, st) => {
+      (inst as { ensureSchema(): void }).ensureSchema();
+      st.storage.sql.exec(
+        `insert into comment_targets (comment_id, thread_id, kind, key, name, state)
+         values (?, 't1', ?, ?, 'agent', 'queued')`,
+        commentId,
+        kind,
+        key,
+      );
+    },
+  );
+}
+
+const targetState = (artifactId: string, commentId: string) =>
+  runInDurableObject(
+    e.ARTIFACT_RUNTIME.get(e.ARTIFACT_RUNTIME.idFromName(artifactId)),
+    (_i, st) =>
+      st.storage.sql
+        .exec(
+          "select state from comment_targets where comment_id = ?",
+          commentId,
+        )
+        .one().state as string,
+  );
+
+async function connectAgent(
+  token: string,
+  namespace: string,
+  ref: string,
+  name: string,
+  caps: string[] = ACK_CAPS,
+) {
+  const d = await daemon(token);
+  d.send({ ...plainHello(id("h")), caps } as never);
+  await waitFor(d, "hello_ok");
+  d.send(up(id("u"), ref, name, namespace));
+  const ok = await waitFor(d, "agent_ok");
+  return { d, name: ok.bus_name };
+}
+
+async function settled(d: Daemon, from: string): Promise<void> {
+  const fid = id("l");
+  d.send({ v: 1, id: fid, type: "list", from_ref: from });
+  for (;;) {
+    const f = await d.next();
+    if (f.type === "roster" && f.id === fid) return;
+  }
+}
+
+const mentionNotice = (
+  to: { namespace: string; name: string },
+  artifactId: string,
+  commentId: string,
+  key: string,
+  text = "Open Artifacts: someone mentioned you.",
+  coalesceKey = `${artifactId}:${commentId}:mention`,
+): BusNotice => ({
+  id: newId(),
+  kind: "comment",
+  from: NOTICE_SENDER,
+  artifactId,
+  version: 1,
+  url: `https://app.test/a/${artifactId}`,
+  to,
+  text,
+  coalesceKey,
+  threadId: "t1",
+  commentId,
+  target: { kind: "mention", key },
+});
+
+describe("half-open socket notice replay (#3514)", () => {
+  it("replays an unacked notice when a reconnect replaces a half-open socket", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    await seedTarget(art, "c1", "k1");
+
+    const hub = await hubOf(m.userId);
+    const n = mentionNotice(
+      { namespace, name: first.name },
+      art,
+      "c1",
+      "k1",
+      "Open Artifacts: ping into half-open socket.",
+    );
+    const out = await hub.deliverNotice(n);
+    // Sender delivery state stays queued (held), never delivered/sent.
+    expect(out).toBe("held");
+    const droppedFrame = await waitFor(first.d, "deliver");
+    expect(await targetState(art, "c1")).toBe("queued");
+
+    // Simulate a half-open socket: first.d never sends ack and never sends a
+    // clean close frame. Advance fake clock and reconnect the same machine.
+    await setClock(m.userId, t0 + 30_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+
+    const replayed = await waitFor(second.d, "deliver");
+    expect(replayed.body).toContain("ping into half-open socket.");
+    expect(replayed.msg_id).not.toBe(droppedFrame.msg_id);
+    // Still queued until the reconnected daemon acks.
+    expect(await targetState(art, "c1")).toBe("queued");
+
+    second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await eventually(async () =>
+      expect(await targetState(art, "c1")).toBe("delivered"),
+    );
+  });
+
+  it("replays an unacked notice after socket close and later reconnect", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    await seedTarget(art, "c1", "k1");
+
+    const hub = await hubOf(m.userId);
+    expect(
+      await hub.deliverNotice(
+        mentionNotice(
+          { namespace, name: first.name },
+          art,
+          "c1",
+          "k1",
+          "Open Artifacts: ping before close.",
+        ),
+      ),
+    ).toBe("held");
+    await waitFor(first.d, "deliver");
+    expect(await targetState(art, "c1")).toBe("queued");
+
+    // Old socket dies cleanly/uncleanly before reconnect.
+    await first.d.close();
+
+    // Advance fake clock 5 minutes (well within NOTICE_ACK_TTL_MS) and reconnect.
+    await setClock(m.userId, t0 + 5 * 60_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+
+    const replayed = await waitFor(second.d, "deliver");
+    expect(replayed.body).toContain("ping before close.");
+    second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await eventually(async () =>
+      expect(await targetState(art, "c1")).toBe("delivered"),
+    );
+  });
+
+  it("does not replay a notice that was already acked before reconnect", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    await seedTarget(art, "c1", "k1");
+
+    const hub = await hubOf(m.userId);
+    await hub.deliverNotice(
+      mentionNotice({ namespace, name: first.name }, art, "c1", "k1"),
+    );
+    const f = await waitFor(first.d, "deliver");
+    first.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: f.msg_id });
+    await eventually(async () =>
+      expect(await targetState(art, "c1")).toBe("delivered"),
+    );
+
+    await setClock(m.userId, t0 + 15_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    await settled(second.d, ref);
+    expect(framesSeen(second.d).filter((x) => x.type === "deliver")).toEqual(
+      [],
+    );
+  });
+
+  it("replays a non-target notice (ack === null) sent into a half-open socket", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    const hub = await hubOf(m.userId);
+    const laterNotice: BusNotice = {
+      id: newId(),
+      kind: "ask_later",
+      from: NOTICE_SENDER,
+      artifactId: art,
+      version: 1,
+      url: `https://app.test/a/${art}`,
+      to: { namespace, name: first.name },
+      text: "Open Artifacts: this ask was put off.",
+      coalesceKey: `${art}:c1:later`,
+      threadId: "t1",
+      commentId: "c1",
+    };
+    await hub.deliverNotice(laterNotice);
+    const dropped = await waitFor(first.d, "deliver");
+
+    await setClock(m.userId, t0 + 20_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    const replayed = await waitFor(second.d, "deliver");
+    expect(replayed.body).toContain("this ask was put off.");
+    expect(replayed.msg_id).not.toBe(dropped.msg_id);
+    second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await settled(second.d, ref);
+    expect(framesSeen(second.d).filter((x) => x.type === "error")).toEqual([]);
+  });
+
+  it("preserves a newer waiting notice for the same key and folds the unacked older target into it", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    const sharedKey = `${art}:t1:comment`;
+    await seedTarget(art, "c1", "k1");
+    await seedTarget(art, "c2", "k2");
+
+    const hub = await hubOf(m.userId);
+    // First comment goes into the half-open socket (no ack).
+    await hub.deliverNotice(
+      mentionNotice(
+        { namespace, name: first.name },
+        art,
+        "c1",
+        "k1",
+        "Open Artifacts: first comment.",
+        sharedKey,
+      ),
+    );
+    await waitFor(first.d, "deliver");
+
+    // Second comment for the same key is queued in notices (e.g. delayed).
+    const n2 = mentionNotice(
+      { namespace, name: first.name },
+      art,
+      "c2",
+      "k2",
+      "Open Artifacts: second comment.",
+      sharedKey,
+    );
+    n2.notBefore = t0 + 60_000;
+    expect(await hub.deliverNotice(n2)).toBe("held");
+
+    // Reconnect after n2 is due: requeue must keep n2's text and fold c1's ack.
+    await setClock(m.userId, t0 + 120_000);
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    const replayed = await waitFor(second.d, "deliver");
+    expect(replayed.body).toContain("second comment.");
+    expect(replayed.body).toContain("1 more comment on artifact");
+
+    second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
+    await eventually(async () => {
+      expect(await targetState(art, "c1")).toBe("delivered");
+      expect(await targetState(art, "c2")).toBe("delivered");
+    });
+  });
+
+  it("expires unacked notices past NOTICE_ACK_TTL_MS and does not replay after expiry", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const namespace = ns("ho");
+    const ref = id("ref");
+    const agentName = uniq("sam");
+    const t0 = Date.now() + 10_000;
+    await setClock(m.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, agentName);
+    const art = uniq("art");
+    await seedTarget(art, "c1", "k1");
+
+    const hub = await hubOf(m.userId);
+    await hub.deliverNotice(
+      mentionNotice({ namespace, name: first.name }, art, "c1", "k1"),
+    );
+    await waitFor(first.d, "deliver");
+    expect(await targetState(art, "c1")).toBe("queued");
+
+    // Advance fake clock past NOTICE_ACK_TTL_MS without reconnecting.
+    await setClock(m.userId, t0 + NOTICE_ACK_TTL_MS + 1_000);
+    await runDurableObjectAlarm(hub);
+    await eventually(async () =>
+      expect(await targetState(art, "c1")).toBe("gone"),
+    );
+
+    // Reconnect after expiry: nothing to replay.
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    await settled(second.d, ref);
+    expect(framesSeen(second.d).filter((x) => x.type === "deliver")).toEqual(
+      [],
+    );
+  });
+});
