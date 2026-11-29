@@ -67,9 +67,10 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
     }),
   });
   expect(published.ok, published.ok ? "" : await published.text()).toBe(true);
+  if (!artifactId) throw new Error("The deck reservation is missing.");
   // An agent may supply a cover while Browser Run is unavailable locally.
   const cover = readFileSync(join(root, "cover.webp"));
-  const thumbnail = await fetch(APP + R.thumbnail(artifactId!) + "?v=1", {
+  const thumbnail = await fetch(`${APP}${R.thumbnail(artifactId)}?v=1`, {
     method: "PUT",
     headers: {
       authorization: `Bearer ${member.pat}`,
