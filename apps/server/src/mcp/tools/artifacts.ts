@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
   DOC_ENTRY,
+  designArtboardPreset,
   type GetArtifactResult,
   viewerPath,
 } from "@oa/shared";
@@ -44,6 +45,7 @@ import {
   putShare,
 } from "../../services/shares.js";
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
+import { captureDesignBoard } from "../../services/thumbs.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
@@ -108,10 +110,75 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   server.registerTool(
     "design_inspect",
     toolConfig("design_inspect", sp),
-    ({ id, version, includeComments }) =>
+    ({ id, version, includeComments, boardId, preview }) =>
       guard(async () => {
         const snapshot = await inspectDesign(env, caller, id, version);
-        if (!includeComments) return ok("Design properties", snapshot);
+        if (preview && !boardId)
+          throw new ApiError(
+            "bad_request",
+            "Pass boardId to render an artboard preview.",
+          );
+        let rendered:
+          | Awaited<ReturnType<typeof captureDesignBoard>>
+          | undefined;
+        let properties: Record<string, unknown> = snapshot;
+        let boardElements: Set<string> | undefined;
+        if (boardId) {
+          const native = snapshot.native;
+          const page = native?.layout.value.find(({ boards }) =>
+            boards.some(({ id }) => id === boardId),
+          );
+          const board = page?.boards.find(({ id }) => id === boardId);
+          if (!native || !page || !board)
+            throw new ApiError(
+              "not_found",
+              "Design artboard not found at this version.",
+            );
+          const ids = new Set(board.elements.map(({ id }) => id));
+          boardElements = ids;
+          if (preview) {
+            const size = board.size ?? designArtboardPreset(board.device);
+            rendered = await captureDesignBoard(
+              env,
+              id,
+              snapshot.version,
+              boardId,
+              size,
+              contentViewer(env, user.id, t.sessionEpoch),
+            );
+          }
+          properties = {
+            version: snapshot.version,
+            pageId: page.id,
+            board,
+            ...(native.styles && { styles: native.styles }),
+            ...(rendered && { preview: rendered.geometry }),
+            elements: Object.fromEntries(
+              Object.entries(native.elements).filter(([id]) => ids.has(id)),
+            ),
+            appearance: Object.fromEntries(
+              Object.entries(native.appearance ?? {}).filter(([id]) =>
+                ids.has(id),
+              ),
+            ),
+          };
+        }
+        const result = (message: string, values: Record<string, unknown>) => {
+          const response = ok(message, values);
+          if (!rendered) return response;
+          return {
+            ...response,
+            content: [
+              ...response.content,
+              {
+                type: "image" as const,
+                mimeType: "image/webp",
+                data: Buffer.from(rendered.bytes).toString("base64"),
+              },
+            ],
+          };
+        };
+        if (!includeComments) return result("Design properties", properties);
         const { artifact } = await authorize(env, caller, id, "comments.read");
         const comments =
           artifact.comments === 1
@@ -120,10 +187,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
                 short: null,
               })
             : { threads: [], truncated: false };
-        return ok("Design properties and open comments", {
-          ...snapshot,
+        return result("Design properties and open comments", {
+          ...properties,
           comments: comments.threads.filter(
             (thread) =>
+              (!boardElements ||
+                (thread.anchor.kind === "text" &&
+                  thread.anchor.elementId !== undefined &&
+                  boardElements.has(thread.anchor.elementId))) &&
               thread.version <= snapshot.version &&
               (version === undefined ||
                 thread.version === version ||

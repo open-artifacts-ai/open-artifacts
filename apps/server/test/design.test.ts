@@ -1164,3 +1164,163 @@ it("reports the native element-history limit even after restoring an empty canva
   });
   expect((await inspect()).version).toBe(head.version);
 });
+
+it("authors a native canvas through one MCP create and renders container wrapping", async () => {
+  const owner = await login(email("design-author"));
+  const pat = await createPat(env, owner.userId, "Design author");
+  const client = await connect(pat.token);
+  const parent = reqId();
+  const child = reqId();
+  const mobileHeading = reqId();
+  const input = {
+    title: "Service directory",
+    styles: { heading: { color: "#226644", fontSize: 24 } },
+    requestId: reqId(),
+    pages: [
+      {
+        id: reqId(),
+        name: "Portal",
+        boards: [
+          {
+            id: reqId(),
+            name: "Directory",
+            device: "desktop",
+            elements: [
+              { id: parent, kind: "container" },
+              {
+                id: child,
+                parentId: parent,
+                kind: "heading",
+                label: "Services",
+                appearance: { style: "heading" },
+              },
+            ],
+          },
+          {
+            id: reqId(),
+            name: "Mobile",
+            device: "mobile",
+            elements: [
+              {
+                id: mobileHeading,
+                kind: "heading",
+                label: "Mobile services",
+                appearance: { style: "heading" },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  try {
+    const created = await tool(client, "design_create", input);
+    const { id } = DesignCommitSchema.parse(created.structuredContent);
+    expect(
+      (await tool(client, "design_create", input)).structuredContent,
+    ).toMatchObject({ id, version: 1 });
+    const inspected = await tool(client, "design_inspect", { id });
+    const snapshot = DesignSnapshotSchema.parse(inspected.structuredContent);
+    expect(snapshot.native?.elements[child]?.value).toBe("Services");
+    expect(snapshot.native?.appearance?.[parent]?.value).toEqual({
+      wrap: false,
+    });
+    const scoped = await tool(client, "design_inspect", {
+      id,
+      boardId: input.pages[0]?.boards[0]?.id,
+    });
+    expect(scoped.structuredContent).toMatchObject({
+      version: 1,
+      board: { name: "Directory" },
+      elements: { [child]: snapshot.native?.elements[child] },
+    });
+    expect(scoped.structuredContent).not.toHaveProperty("native");
+    expect(scoped.structuredContent).not.toHaveProperty([
+      "elements",
+      mobileHeading,
+    ]);
+    expect(snapshot.native?.elements[mobileHeading]?.value).toBe(
+      "Mobile services",
+    );
+    expect(
+      (await tool(client, "design_inspect", { id, boardId: reqId() })).isError,
+    ).toBe(true);
+    const view = await api(app, R.contentUrl(id, 1), owner.cookie);
+    const { url } = ContentUrlSchema.parse(await view.json());
+    const html = await (
+      await contentCall(new URL(DESIGN_PREVIEW, url).pathname)
+    ).text();
+    expect(html).toContain("flex-wrap:nowrap");
+    expect(html).toContain("Services");
+    expect(html.match(/color:#226644/g)).toHaveLength(2);
+    const partial = {
+      id,
+      baseVersion: 1,
+      requestId: reqId(),
+      changes: [
+        {
+          field: designAppearanceField(child),
+          revision: snapshot.native?.appearance?.[child]?.revision,
+          merge: true,
+          value: { fontSize: 30 },
+        },
+        {
+          field: "styles",
+          revision: snapshot.native?.styles?.revision,
+          value: { heading: { color: "#AA3355", fontSize: 24 } },
+        },
+      ],
+    };
+    expect(
+      (await tool(client, "design_apply", partial)).structuredContent,
+    ).toMatchObject({ version: 2 });
+    expect(
+      (await tool(client, "design_apply", partial)).structuredContent,
+    ).toMatchObject({ version: 2 });
+    const next = DesignSnapshotSchema.parse(
+      (await tool(client, "design_inspect", { id })).structuredContent,
+    );
+    expect(next.native?.appearance?.[child]?.value).toEqual({
+      style: "heading",
+      fontSize: 30,
+    });
+    expect(next.native?.appearance?.[mobileHeading]).toEqual(
+      snapshot.native?.appearance?.[mobileHeading],
+    );
+    const changedView = ContentUrlSchema.parse(
+      await (await api(app, R.contentUrl(id, 2), owner.cookie)).json(),
+    );
+    const changedHtml = await (
+      await contentCall(new URL(DESIGN_PREVIEW, changedView.url).pathname)
+    ).text();
+    expect(changedHtml.match(/color:#AA3355/g)).toHaveLength(2);
+    expect(changedHtml).toContain("font-size:30px");
+    const removeStyle = await tool(client, "design_apply", {
+      id,
+      baseVersion: 2,
+      requestId: reqId(),
+      changes: [
+        { field: "styles", revision: next.native?.styles?.revision, value: {} },
+      ],
+    });
+    expect(removeStyle.isError).toBe(true);
+    expect(
+      (
+        await tool(client, "design_undo", {
+          id,
+          version: 2,
+          requestId: reqId(),
+        })
+      ).structuredContent,
+    ).toMatchObject({ version: 3 });
+    const undone = DesignSnapshotSchema.parse(
+      (await tool(client, "design_inspect", { id })).structuredContent,
+    );
+    expect(undone.native?.styles?.value).toEqual(input.styles);
+    expect(undone.native?.appearance?.[child]?.value).toEqual({
+      style: "heading",
+    });
+  } finally {
+    await client.close();
+  }
+});

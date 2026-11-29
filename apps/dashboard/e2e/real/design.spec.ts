@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -2161,6 +2162,192 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
         await (await page.request.get(`${designPath(id)}?version=1`)).json(),
       ),
     ).toEqual(base);
+  } finally {
+    await client.close();
+  }
+});
+
+test("an agent creates and revises the Portal catalog on desktop and mobile", async ({
+  page,
+  member,
+}) => {
+  const client = new Client({ name: "Portal designer", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+      requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+    }),
+  );
+  const details = randomUUID();
+  const desktop = randomUUID();
+  const mobile = randomUUID();
+  const makeCatalog = (id: string, device: "desktop" | "mobile") => {
+    const root = randomUUID();
+    return {
+      id,
+      name: device === "desktop" ? "桌面目錄" : "手機目錄",
+      device,
+      size:
+        device === "desktop"
+          ? { width: 1100, height: 680 }
+          : { width: 390, height: 850 },
+      elements: [
+        {
+          id: root,
+          kind: "container",
+          appearance: {
+            width: device === "desktop" ? 1050 : 344,
+            padding: 16,
+            gap: 12,
+            fill: "#19332E",
+          },
+        },
+        {
+          id: randomUUID(),
+          parentId: root,
+          kind: "heading",
+          label: "服務目錄",
+          appearance: { color: "#FFFFFF" },
+        },
+        { id: randomUUID(), parentId: root, kind: "input", label: "搜尋服務" },
+        ...[
+          "Imgify",
+          "Monei",
+          "Home Assistant",
+          "WLED",
+          "Synology",
+          "Bitwarden",
+          "Portainer",
+          "AdGuard",
+        ].map((label) => ({
+          id: randomUUID(),
+          parentId: root,
+          kind: "button",
+          label,
+          appearance: { style: "service" },
+          ...(label === "Imgify" && { targetBoardId: details }),
+        })),
+      ],
+    };
+  };
+  const desk = makeCatalog(desktop, "desktop");
+  const phone = makeCatalog(mobile, "mobile");
+  try {
+    const { id } = DesignCommitSchema.parse(
+      (
+        await client.callTool({
+          name: "design_create",
+          arguments: {
+            requestId: randomUUID(),
+            title: "Portal 服務目錄",
+            styles: { service: { fill: "#285749", radius: 8 } },
+            pages: [
+              {
+                id: randomUUID(),
+                name: "服務目錄",
+                boards: [
+                  desk,
+                  phone,
+                  {
+                    id: details,
+                    name: "服務詳情",
+                    device: "desktop",
+                    elements: [
+                      {
+                        id: randomUUID(),
+                        kind: "heading",
+                        label: "Imgify 詳情",
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        })
+      ).structuredContent,
+    );
+    await page.goto(viewerPath(id));
+    const board = (name: string) =>
+      page.getByRole("region", { name, exact: true });
+    for (const name of ["桌面目錄", "手機目錄"]) {
+      const catalog = board(name);
+      const last = catalog.getByRole("button", {
+        name: "AdGuard",
+        exact: true,
+      });
+      await expect(last).toBeVisible();
+      const bounds = await catalog.boundingBox();
+      const control = await last.boundingBox();
+      assert(bounds && control);
+      expect(control.y + control.height).toBeLessThanOrEqual(
+        bounds.y + bounds.height + 1,
+      );
+    }
+    await expect(
+      board("服務詳情").getByRole("heading", { name: "Imgify 詳情" }),
+    ).toBeVisible();
+    const scoped = (
+      await client.callTool({
+        name: "design_inspect",
+        arguments: { id, boardId: desktop },
+      })
+    ).structuredContent as {
+      version: number;
+      elements: Record<string, { value: string; revision: string }>;
+      appearance: Record<string, { revision: string }>;
+      styles: { revision: string };
+    };
+    const edit = Object.entries(scoped.elements).find(
+      ([, { value }]) => value === "Imgify",
+    );
+    assert(edit);
+    const [elementId, { revision }] = edit;
+    const updated = await client.callTool({
+      name: "design_apply",
+      arguments: {
+        id,
+        requestId: randomUUID(),
+        baseVersion: scoped.version,
+        changes: [
+          {
+            field: designElementField(elementId),
+            revision,
+            value: "Imgify · 詳情",
+          },
+          {
+            field: designAppearanceField(elementId),
+            revision: scoped.appearance[elementId]?.revision,
+            merge: true,
+            value: { radius: 16 },
+          },
+          {
+            field: "styles",
+            revision: scoped.styles.revision,
+            value: { service: { fill: "#376954", radius: 8 } },
+          },
+        ],
+      },
+    });
+    expect(updated.isError, JSON.stringify(updated.content)).toBeFalsy();
+    const changed = board("桌面目錄").getByRole("button", {
+      name: "Imgify · 詳情",
+      exact: true,
+    });
+    const inherited = board("手機目錄").getByRole("button", {
+      name: "Imgify",
+      exact: true,
+    });
+    await expect(changed).toBeVisible();
+    await expect(changed.locator("..")).toHaveCSS("border-radius", "16px");
+    await expect(inherited.locator("..")).toHaveCSS("border-radius", "8px");
+    await expect(changed.locator("..")).toHaveCSS(
+      "background-color",
+      "rgb(55, 105, 84)",
+    );
+    await expect(inherited.locator("..")).toHaveCSS(
+      "background-color",
+      "rgb(55, 105, 84)",
+    );
   } finally {
     await client.close();
   }

@@ -1,5 +1,6 @@
 import {
   checkEntry,
+  designBoardPath,
   IMAGE_CONTENT_TYPES,
   imageKind,
   imageSize,
@@ -8,11 +9,12 @@ import {
 } from "@oa/shared";
 import {
   CAPTURE_HEADER,
+  type ContentViewer,
   signCapture,
   signContent,
 } from "../content/signing.js";
 import type { Env } from "../env.js";
-import { contentOrigin } from "../http/errors.js";
+import { ApiError, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { decodeBase64 } from "../util/base64.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
@@ -241,6 +243,59 @@ export async function captureThumbnail(
   if (row?.v !== version || (row.t ?? 0) >= version) return "skipped";
   // An image's thumbnail is the image itself (imageThumbnail): no browser.
   if (row.f === "image") return "skipped";
+  const slot = await reserveBrowser(env, now);
+  if (slot !== "ready") return slot;
+
+  let bytes: Uint8Array | null;
+  try {
+    // A plain frame URL (top level, it redirects) plus the capture header,
+    // the one top-level render the content host allows.
+    const { prefix } = await signContent(
+      env,
+      id,
+      version,
+      now,
+      THUMB.urlTtlSec,
+    );
+    bytes =
+      (
+        await shoot(
+          binding,
+          `${contentOrigin(env)}${prefix}__view`,
+          o.totalMs ?? THUMB.totalMs,
+          o.navigationMs ?? THUMB.navigationMs,
+          READY[row.f] ?? null,
+          await signCapture(env, id, version, now, THUMB.urlTtlSec),
+        )
+      )?.bytes ?? null;
+  } catch (e) {
+    const stopped = isBudgetError(e);
+    if (stopped) await stopBrowserForToday(env, now);
+    const result: ThumbResult = stopped
+      ? "stopped"
+      : e instanceof LaunchError
+        ? "launch_failed"
+        : "failed";
+    logError(`thumbnail_${result}`, e, { artifactId: id, version });
+    return result;
+  }
+  // No quality step fit LIMITS.thumbnailBytes.
+  if (!bytes) return "too_large";
+  return (await writeThumbnail(env, id, version, bytes, "server")) === "stored"
+    ? "stored"
+    : "skipped";
+}
+
+async function stopBrowserForToday(env: Env, now: number) {
+  await env.DB.prepare(
+    `insert into counters (key, n, day) values (?1, 1, ?2)
+     on conflict (key) do update set n = 1, day = excluded.day`,
+  )
+    .bind(STOP_KEY, utcDay(now))
+    .run();
+}
+
+async function reserveBrowser(env: Env, now: number) {
   const day = utcDay(now);
   const stop = await env.DB.prepare(
     "select 1 x from counters where key = ? and day = ?",
@@ -255,49 +310,76 @@ export async function captureThumbnail(
   )
     .bind(SLOT_KEY, now, day, THUMB.launchGapMs)
     .first();
-  if (!slot) return "deferred";
+  return slot ? "ready" : "deferred";
+}
 
-  let bytes: Uint8Array | null;
+type BoardGeometry = {
+  width: number;
+  height: number;
+  overflow: string[];
+  scrollWidth: number;
+  scrollHeight: number;
+};
+
+export async function captureDesignBoard(
+  env: Env,
+  id: string,
+  version: number,
+  boardId: string,
+  viewport: { width: number; height: number },
+  viewer: ContentViewer | null,
+) {
+  const binding = env.BROWSER;
+  if (!binding || !serverThumbnails(env))
+    throw new ApiError(
+      "storage_unavailable",
+      "This instance does not offer server-rendered Design previews.",
+    );
+  const now = Date.now();
+  const slot = await reserveBrowser(env, now);
+  if (slot !== "ready")
+    throw new ApiError(
+      "rate_limited",
+      slot === "stopped"
+        ? "The browser rendering budget is exhausted."
+        : "The preview browser is busy. Retry shortly.",
+      { retryAfter: THUMB.launchGapMs / 1000 },
+    );
+  const { prefix } = await signContent(
+    env,
+    id,
+    version,
+    now,
+    THUMB.urlTtlSec,
+    "frame",
+    viewer,
+  );
   try {
-    // A plain frame URL (top level, it redirects) plus the capture header,
-    // the one top-level render the content host allows.
-    const { prefix } = await signContent(
-      env,
-      id,
-      version,
-      now,
-      THUMB.urlTtlSec,
-    );
-    bytes = await shoot(
+    const result = await shoot(
       binding,
-      `${contentOrigin(env)}${prefix}__view`,
-      o.totalMs ?? THUMB.totalMs,
-      o.navigationMs ?? THUMB.navigationMs,
-      READY[row.f] ?? null,
+      `${contentOrigin(env)}${prefix}${designBoardPath(boardId)}`,
+      THUMB.totalMs,
+      THUMB.navigationMs,
+      null,
       await signCapture(env, id, version, now, THUMB.urlTtlSec),
+      viewport,
     );
+    if (result?.geometry)
+      return { bytes: result.bytes, geometry: result.geometry };
   } catch (e) {
-    const stopped = isBudgetError(e);
-    if (stopped)
-      await env.DB.prepare(
-        `insert into counters (key, n, day) values (?1, 1, ?2)
-         on conflict (key) do update set n = 1, day = excluded.day`,
-      )
-        .bind(STOP_KEY, day)
-        .run();
-    const result: ThumbResult = stopped
-      ? "stopped"
-      : e instanceof LaunchError
-        ? "launch_failed"
-        : "failed";
-    logError(`thumbnail_${result}`, e, { artifactId: id, version });
-    return result;
+    if (isBudgetError(e)) {
+      await stopBrowserForToday(env, now);
+      throw new ApiError(
+        "rate_limited",
+        "The browser rendering budget is exhausted.",
+      );
+    }
+    logError("design_preview_failed", e, { artifactId: id, version });
   }
-  // No quality step fit LIMITS.thumbnailBytes.
-  if (!bytes) return "too_large";
-  return (await writeThumbnail(env, id, version, bytes, "server")) === "stored"
-    ? "stored"
-    : "skipped";
+  throw new ApiError(
+    "storage_unavailable",
+    "The artboard preview could not be rendered. Try again shortly.",
+  );
 }
 
 /** In-page poll of `cond` every 50 ms for up to `ms`; resolves true once it holds. */
@@ -368,7 +450,8 @@ async function shoot(
   ready: string | null,
   /** The CAPTURE_HEADER value; sent only on main-frame documents under `url`'s prefix. */
   captureValue: string,
-): Promise<Uint8Array | null> {
+  viewport?: { width: number; height: number },
+): Promise<{ bytes: Uint8Array; geometry?: BoardGeometry } | null> {
   const origin = new URL(url).origin;
   const capture: Capture = {
     scope: url.slice(0, url.lastIndexOf("/") + 1),
@@ -384,7 +467,7 @@ async function shoot(
   const deadline = sleep(totalMs).then(() => {
     throw new TimeoutError("thumbnail capture timed out");
   });
-  const run = async (): Promise<Uint8Array | null> => {
+  const run = async () => {
     const c = await connectCdp(binding);
     // Connected after the deadline: close it here, nobody else will.
     if (done) {
@@ -461,8 +544,8 @@ async function shoot(
       c.send(
         "Emulation.setDeviceMetricsOverride",
         {
-          width: THUMB.width,
-          height: THUMB.height,
+          width: viewport ? viewport.width + 32 : THUMB.width,
+          height: viewport ? viewport.height + 32 : THUMB.height,
           deviceScaleFactor: 1,
           mobile: false,
         },
@@ -510,26 +593,78 @@ async function shoot(
       frameTree: { frame: { url: string } };
     }>("Page.getFrameTree", {}, s);
     if (!sameOrigin(frameTree.frame.url, origin)) throw offHost();
+    let geometry: BoardGeometry | undefined;
+    let clip: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scale: number;
+    } = {
+      x: 0,
+      y: 0,
+      width: THUMB.width,
+      height: THUMB.height,
+      scale: THUMB.scale,
+    };
+    if (viewport) {
+      const { result } = await c.send<{
+        result: { value?: BoardGeometry & { x: number; y: number } };
+      }>(
+        "Runtime.evaluate",
+        {
+          returnByValue: true,
+          expression: `(() => {
+          const board = document.querySelector("article[data-device]");
+          if (!board) return null;
+          Object.assign(board.style, {
+            boxSizing: "border-box", width: "${viewport.width}px",
+            maxWidth: "none", height: "${viewport.height}px", minHeight: "0",
+            overflow: "hidden",
+          });
+          const bounds = board.getBoundingClientRect();
+          const overflow = [...board.querySelectorAll("[data-design-element]")]
+            .filter(element => {
+              const rect = element.getBoundingClientRect();
+              return rect.left < bounds.left - 1 || rect.top < bounds.top - 1 ||
+                rect.right > bounds.right + 1 || rect.bottom > bounds.bottom + 1 ||
+                element.scrollWidth > element.clientWidth + 1 ||
+                element.scrollHeight > element.clientHeight + 1;
+            }).map(element => element.getAttribute("data-design-element"));
+          return { x: bounds.x, y: bounds.y, width: bounds.width,
+            height: bounds.height, overflow, scrollWidth: board.scrollWidth,
+            scrollHeight: board.scrollHeight };
+        })()`,
+        },
+        s,
+      );
+      if (!result.value?.width || !result.value.height) return null;
+      const { x, y, ...measured } = result.value;
+      geometry = measured;
+      const { width, height } = measured;
+      clip = {
+        x,
+        y,
+        width,
+        height,
+        scale: Math.min(1, 1600 / Math.max(width, height)),
+      };
+    }
     for (const quality of THUMB.qualities) {
       const { data } = await c.send<{ data: string }>(
         "Page.captureScreenshot",
         {
           format: "webp",
           quality,
-          clip: {
-            x: 0,
-            y: 0,
-            width: THUMB.width,
-            height: THUMB.height,
-            scale: THUMB.scale,
-          },
+          clip,
           captureBeyondViewport: false,
         },
         s,
       );
       const shot = decodeBase64(data);
       if (!shot) throw new Error("screenshot is not base64");
-      if (shot.byteLength <= LIMITS.thumbnailBytes) return shot;
+      if (shot.byteLength <= LIMITS.thumbnailBytes)
+        return { bytes: shot, geometry };
     }
     return null;
   };

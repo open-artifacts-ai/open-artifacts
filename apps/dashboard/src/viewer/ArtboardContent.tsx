@@ -1,4 +1,9 @@
-import { type DesignSource, designElementStyles, designMark } from "@oa/shared";
+import {
+  type DesignSource,
+  designElementStyles,
+  designMark,
+  resolveDesignAppearance,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import {
   type MouseEvent,
@@ -15,6 +20,7 @@ export function ArtboardContent({
   height,
   elements,
   appearance,
+  styles,
   imageBase,
   version,
   selectedElement,
@@ -28,6 +34,7 @@ export function ArtboardContent({
   height: number;
   elements: NonNullable<DesignSource["native"]>["elements"];
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
+  styles?: NonNullable<DesignSource["native"]>["styles"];
   imageBase?: string;
   version: number;
   selectedElement?: string;
@@ -87,7 +94,10 @@ export function ArtboardContent({
       .map((item) => {
         const selected = selectedElement === item.id;
         const label = elements[item.id]?.value ?? item.kind;
-        const look = appearance?.[item.id]?.value;
+        const look = resolveDesignAppearance(
+          appearance?.[item.id]?.value,
+          styles?.value,
+        );
         const image = look?.image;
         const imageSrc = image?.startsWith("design/assets/")
           ? imageBase && new URL(image, imageBase).href

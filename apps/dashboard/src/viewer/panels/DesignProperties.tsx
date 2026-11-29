@@ -314,7 +314,7 @@ export function DesignProperties({
         !value ||
         typeof value !== "object" ||
         !("image" in value) ||
-        !value.image
+        typeof value.image !== "string"
       )
         continue;
       const uploadId = state.uploads?.[value.image];

@@ -873,6 +873,7 @@ export function DesignCanvas({
                     height={size.height}
                     elements={native.elements}
                     appearance={native.appearance}
+                    styles={native.styles}
                     imageBase={imageBase}
                     version={version}
                     selectedElement={element?.id}

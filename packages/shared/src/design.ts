@@ -64,7 +64,8 @@ export const DesignArtboardBackgroundSchema = z.union([
   z.literal("transparent"),
   Color,
 ]);
-export const DesignAppearanceSchema = z.strictObject({
+const DesignStyleNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+const DesignStyleSchema = z.strictObject({
   width: pixels(1, 4096).optional(),
   height: pixels(1, 4096).optional(),
   gap: pixels(0, 256).optional(),
@@ -74,12 +75,30 @@ export const DesignAppearanceSchema = z.strictObject({
   fill: Color.optional(),
   color: Color.optional(),
   direction: z.enum(["row", "column"]).optional(),
-  image: DesignImageSchema.optional(),
+  wrap: z.boolean().optional(),
   align: z.enum(["start", "center", "end", "stretch"]).optional(),
   justify: z.enum(["start", "center", "end", "space-between"]).optional(),
+});
+export const DesignStylesSchema = z
+  .record(DesignStyleNameSchema, DesignStyleSchema)
+  .refine(
+    (styles) => Object.keys(styles).length <= 32,
+    "Use up to 32 shared styles.",
+  );
+export const DesignAppearanceSchema = DesignStyleSchema.extend({
+  style: DesignStyleNameSchema.optional(),
+  image: DesignImageSchema.optional(),
   asset: z.enum(["sun", "moon"]).optional(),
 });
 export type DesignAppearance = z.infer<typeof DesignAppearanceSchema>;
+export function resolveDesignAppearance(
+  appearance?: DesignAppearance | null,
+  styles?: z.infer<typeof DesignStylesSchema> | null,
+) {
+  return appearance?.style && styles
+    ? { ...styles[appearance.style], ...appearance }
+    : appearance;
+}
 
 export function designMark(asset: "sun" | "moon") {
   const shape =
@@ -104,6 +123,7 @@ export function designElementStyles(
     fill = shape ? "#dbe5ff" : undefined,
     color,
     direction,
+    wrap,
     align,
     justify,
   } = appearance ?? {};
@@ -123,6 +143,9 @@ export function designElementStyles(
     ...(kind === "container" && {
       display: "flex",
       flexDirection: direction ?? "column",
+      ...(wrap !== undefined && {
+        flexWrap: wrap ? ("wrap" as const) : ("nowrap" as const),
+      }),
       alignItems: align ?? "start",
       justifyContent: justify ?? "start",
     }),
@@ -209,6 +232,7 @@ const fieldState = <T extends z.ZodType>(value: T) =>
   z.strictObject({ value, revision: Revision });
 export const DesignNativeSchema = z.strictObject({
   layout: fieldState(DesignLayoutSchema),
+  styles: fieldState(DesignStylesSchema.nullable()).optional(),
   elements: z.record(DesignElementIdSchema, fieldState(Label.nullable())),
   appearance: z
     .record(
@@ -245,6 +269,33 @@ export const DesignCreateSchema = z.strictObject({
   title: z.string().trim().min(1).max(160),
   spaceId: z.string().refine(isId).optional(),
   template: z.enum(["sample", "blank"]).optional(),
+  styles: DesignStylesSchema.optional(),
+  pages: z
+    .array(
+      Page.extend({
+        boards: z
+          .array(
+            Artboard.extend({
+              elements: z
+                .array(
+                  Element.extend({
+                    label: Label.optional(),
+                    appearance: DesignAppearanceSchema.omit({
+                      image: true,
+                    }).optional(),
+                  }),
+                )
+                .max(96),
+            }),
+          )
+          .max(12),
+      }),
+    )
+    .max(12)
+    .optional()
+    .describe(
+      "Author the initial canvas in one call. Use parentId to nest layers. Labels may be omitted for layout and shape layers.",
+    ),
 });
 export const DesignInspectSchema = z.object({
   id: z.string().refine(isId),
@@ -255,11 +306,24 @@ const Change = z.strictObject({
   field: z.union([
     DesignFieldSchema,
     z.literal("layout"),
+    z.literal("styles"),
     z.templateLiteral(["element.", DesignElementIdSchema]),
     z.templateLiteral(["appearance.", DesignElementIdSchema]),
   ]),
   revision: Revision.nullable(),
-  value: z.union([Value, DesignLayoutSchema, DesignAppearanceSchema, z.null()]),
+  value: z.union([
+    Value,
+    DesignLayoutSchema,
+    DesignAppearanceSchema,
+    DesignStylesSchema,
+    z.null(),
+  ]),
+  merge: z
+    .literal(true)
+    .optional()
+    .describe(
+      "Merge supplied appearance properties instead of replacing the appearance object.",
+    ),
 });
 export const DesignApplySchema = z.strictObject({
   requestId: Revision,

@@ -11,6 +11,7 @@ import {
   designBoardPath,
   designElementStyles,
   designMark,
+  resolveDesignAppearance,
 } from "@oa/shared";
 
 export function initialDesign(template?: "sample" | "blank"): DesignSource {
@@ -135,7 +136,10 @@ function renderElements(
     .filter((element) => element.parentId === parentId)
     .map((element) => {
       const label = escapeHtml(native.elements[element.id]?.value ?? "");
-      const appearance = native.appearance?.[element.id]?.value;
+      const appearance = resolveDesignAppearance(
+        native.appearance?.[element.id]?.value,
+        native.styles?.value,
+      );
       const style = Object.entries(
         designElementStyles(element.kind, appearance),
       )

@@ -16,6 +16,7 @@ import {
   DATA_WRITERS_NOTE,
   DesignApplySchema,
   DesignCreateSchema,
+  DesignElementIdSchema,
   DesignInspectSchema,
   DesignUndoSchema,
   EditCommentInputSchema,
@@ -42,6 +43,7 @@ import {
   UnshareInputSchema,
   WithdrawAskInputSchema,
 } from "@oa/shared";
+import { z } from "zod";
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 /** A well-formed artifact id for the examples. */
@@ -55,14 +57,17 @@ export const TOOL_DEFS = [
     inputSchema: DesignCreateSchema,
     example: { title: "Release boards", requestId: REQUEST },
     description:
-      "Open Artifacts: Create a Design artifact. Pass template: blank for an empty native canvas, or omit it for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
+      "Open Artifacts: Create a Design artifact. Pass pages to author a native canvas in one call, including layer appearance and optional labels. Supply styles as a map of shared appearances and reference them with appearance.style. Set parentId to nest layers. Containers start with wrap: false unless overridden. Pass template: blank for an empty native canvas, or omit both for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
   },
   {
     name: "design_inspect",
-    inputSchema: DesignInspectSchema,
+    inputSchema: DesignInspectSchema.extend({
+      boardId: DesignElementIdSchema.optional(),
+      preview: z.boolean().optional(),
+    }),
     example: { id: ID },
     description:
-      "Open Artifacts: Inspect Design properties and field revisions at the current or specified version. Pass includeComments: true for open threads. A text anchor's elementId identifies the target in native.layout.value and native.elements, even after a label changes or the artboard moves. A null or missing element value means the target is absent at that version.",
+      "Open Artifacts: Inspect Design properties and field revisions at the current or specified version. Pass boardId to get just that artboard and its active local element revisions. For replacing the full layout, inspect without boardId. With boardId and preview: true, return a rendered WebP and overflow diagnostics for that saved artboard on instances with server browser rendering. Pass includeComments: true for open threads. A text anchor's elementId identifies the target in native.layout.value and native.elements, even after a label changes or the artboard moves. A null or missing element value means the target is absent at that version.",
   },
   {
     name: "design_apply",
@@ -74,7 +79,7 @@ export const TOOL_DEFS = [
       changes: [{ field: "token.spacing", revision: REQUEST, value: 24 }],
     },
     description:
-      "Open Artifacts: Atomically edit Design fields. Use the baseVersion and each revision returned by design_inspect. For a native Design edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text, button, input, rectangle, ellipse, container or image,parentId?,targetBoardId?}. Set an Artboard’s optional position: {x,y} to place or move it on the Canvas, keeping its id. Each coordinate is an integer from -100000 to 100000. Omit position for automatic placement. Set optional size: {width,height} to resize the Artboard viewport, using integers from 160 to 4096. Omit size for the Desktop or Mobile preset. Set background: transparent or a six-digit hex color (including #ffffff) to use an edge-to-edge Artboard surface. New Artboards default to transparent. Omitting background keeps the existing surface, including legacy padding on older Artboards. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Set mode: authoring on Artboards for top-aligned content. Nest by parentId, pointing to an earlier container on the same Artboard. Edit appearance via appearance.<id> with native.appearance[id].revision (null if absent). Set width, height, gap, padding, radius, fontSize, fill/color (six-digit hex), direction (row/column), align (start/center/end/stretch), justify (main-axis alignment), asset (sun/moon) or image (an immutable design/assets/<lowercase SHA-256>.png, .jpg or .webp path). For a new image, call create_upload with this path, artifactId, matching MIME type and sha256, PUT the original bytes, then pass uploads: {path: uploadId} alongside the matching appearance change. New still PNG, JPEG and WebP images may be up to 25 MiB, 8,192 pixels per side and 32 megapixels. The server verifies image structure, MIME, dimensions and SHA-256. It does not decode pixels. Preview the original in a browser and replace it if it cannot be displayed. Invalid structure rejects the entire batch with details.reason design_image_invalid. The current version's image references can be reused without an upload. Legacy inline image data remains readable. The value replaces the appearance object. Clear appearance with null when removing the element in the same batch. Generate a UUID requestId and reuse it for a retry of the same command. Other fields may change independently. Field conflicts report current values and revisions.",
+      "Open Artifacts: Atomically edit Design fields. Use the baseVersion and each revision returned by design_inspect. For a native Design edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text, button, input, rectangle, ellipse, container or image,parentId?,targetBoardId?}. Set an Artboard’s optional position: {x,y} to place or move it on the Canvas, keeping its id. Each coordinate is an integer from -100000 to 100000. Omit position for automatic placement. Set optional size: {width,height} to resize the Artboard viewport, using integers from 160 to 4096. Omit size for the Desktop or Mobile preset. Set background: transparent or a six-digit hex color (including #ffffff) to use an edge-to-edge Artboard surface. New Artboards default to transparent. Omitting background keeps the existing surface, including legacy padding on older Artboards. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Set mode: authoring on Artboards for top-aligned content. Nest by parentId, pointing to an earlier container on the same Artboard. Edit appearance via appearance.<id> with native.appearance[id].revision (null if absent). Set width, height, gap, padding, radius, fontSize, fill/color (six-digit hex), direction (row/column), wrap (true/false for containers), align (start/center/end/stretch), justify (main-axis alignment), asset (sun/moon) or image (an immutable design/assets/<lowercase SHA-256>.png, .jpg or .webp path). For a new image, call create_upload with this path, artifactId, matching MIME type and sha256, PUT the original bytes, then pass uploads: {path: uploadId} alongside the matching appearance change. New still PNG, JPEG and WebP images may be up to 25 MiB, 8,192 pixels per side and 32 megapixels. The server verifies image structure, MIME, dimensions and SHA-256. It does not decode pixels. Preview the original in a browser and replace it if it cannot be displayed. Invalid structure rejects the entire batch with details.reason design_image_invalid. The current version's image references can be reused without an upload. Legacy inline image data remains readable. The value replaces the appearance object by default. Pass merge: true on an appearance change to update only the supplied properties, using the same appearance revision. Clear appearance with null when removing the element in the same batch. Generate a UUID requestId and reuse it for a retry of the same command. Update the styles field with a map of named appearances, using native.styles.revision or null if absent. Elements reference a style by name and override its properties locally. Other fields may change independently. Field conflicts report current values and revisions.",
   },
   {
     name: "design_undo",

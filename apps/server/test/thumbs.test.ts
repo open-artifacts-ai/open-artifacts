@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import { CAPTURE_HEADER, verifyCapture } from "../src/content/signing.js";
 import type { Env } from "../src/env.js";
 import { contentOrigin } from "../src/http/errors.js";
@@ -24,6 +25,7 @@ import {
   putThumbnail,
   restoreVersion,
 } from "../src/services/artifacts.js";
+import { createDesign } from "../src/services/design.js";
 import {
   captureContinue,
   captureThumbnail,
@@ -33,6 +35,7 @@ import {
 import { getUser } from "../src/services/users.js";
 import { decodeBase64 } from "../src/util/base64.js";
 import { api, fetchAndWait, login } from "./helpers.js";
+import { connect, tool } from "./mcp-helpers.js";
 
 // Server-side thumbnails (spec §6.9 stretch): Browser Run, driven from the
 // artifact DO's alarm. BROWSER is faked: these tests pin what the job asks of
@@ -114,6 +117,15 @@ function fake(
     onShot?: () => Promise<void>;
     /** false: the readiness signal never comes. */
     ready?: boolean;
+    geometry?: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scrollWidth: number;
+      scrollHeight: number;
+      overflow: string[];
+    };
     /** Runtime.evaluate never answers (a page stalling its own timers). */
     evalHang?: boolean;
     /** After load, these targets auto-attach (popups, frames…), each on `on`'s session. */
@@ -247,6 +259,8 @@ function fake(
           f.idled++;
           return reply(m.id, { result: { value: true } });
         }
+        if (e.includes("article[data-device]"))
+          return reply(m.id, { result: { value: o.geometry } });
         f.waited.push(e);
         return reply(m.id, { result: { value: o.ready !== false } });
       }
@@ -812,6 +826,90 @@ describe("captureThumbnail", () => {
     for (const v of ["0", "x", "2"]) {
       const r = await putRaw(`${R.thumbnail(id)}?v=${v}`, webp(64));
       expect(r.status).toBe(400);
+    }
+  });
+
+  it("returns an authorized saved artboard preview and reports its overflow through MCP", async () => {
+    const boardId = crypto.randomUUID();
+    const elementId = crypto.randomUUID();
+    const design = await createDesign(
+      env,
+      owner,
+      {
+        requestId: crypto.randomUUID(),
+        title: "Directory preview",
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Portal",
+            boards: [
+              {
+                id: boardId,
+                name: "Mobile",
+                device: "mobile",
+                size: { width: 390, height: 600 },
+                elements: [
+                  { id: elementId, kind: "heading", label: "Services" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      null,
+    );
+    const geometry = {
+      width: 390,
+      height: 600,
+      scrollWidth: 390,
+      scrollHeight: 650,
+      overflow: [elementId],
+    };
+    const browser = fake({ geometry: { x: 16, y: 16, ...geometry } });
+    const credential = await createPat(env, owner.id, "Preview agent");
+    const client = await connect(credential.token, { env: on(browser) });
+    const outsider = await login(
+      `preview-outsider-${crypto.randomUUID()}@x.com`,
+    );
+    const outsiderPat = await createPat(env, outsider.userId, "Outside agent");
+    const outsideClient = await connect(outsiderPat.token, {
+      env: on(browser),
+    });
+    const input = { id: design.id, boardId, version: 1, preview: true };
+    try {
+      expect((await tool(outsideClient, "design_inspect", input)).isError).toBe(
+        true,
+      );
+      expect(browser.launched).toBe(0);
+      const result = await tool(client, "design_inspect", input);
+      expect(result.structuredContent).toMatchObject({
+        version: 1,
+        preview: geometry,
+      });
+      expect(result.content).toContainEqual({
+        type: "image",
+        mimeType: "image/webp",
+        data: expect.any(String),
+      });
+      expect(browser.shots[0]?.clip).toEqual({
+        x: 16,
+        y: 16,
+        width: 390,
+        height: 600,
+        scale: 1,
+      });
+      const navigation = browser.calls.find(
+        (call) => call.method === "Page.navigate",
+      );
+      expect(navigation?.params.url).toEqual(
+        expect.stringContaining(`/v1/design/${boardId}.html`),
+      );
+      expect(browser.closed).toBe(1);
+      expect((await tool(client, "design_inspect", input)).isError).toBe(true);
+      expect(browser.launched).toBe(1);
+    } finally {
+      await client.close();
+      await outsideClient.close();
     }
   });
 

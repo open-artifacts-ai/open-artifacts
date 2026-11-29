@@ -11,6 +11,7 @@ import {
   DesignLayoutSchema,
   type DesignSource,
   DesignSourceSchema,
+  DesignStylesSchema,
   type DesignUndoSchema,
   designAppearanceField,
   digestId,
@@ -122,7 +123,7 @@ export async function createDesign(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ) {
-  const { requestId, title, spaceId, template } = input;
+  const { requestId, title, spaceId, template, pages, styles } = input;
   const actor = await actorOf(user, agent);
   const id = digestId(
     await digest(JSON.stringify(["design-create", actor, requestId])),
@@ -133,6 +134,8 @@ export async function createDesign(
       title,
       spaceId ?? user.id,
       ...(template === "blank" ? ["blank"] : []),
+      ...(pages === undefined ? [] : [pages]),
+      ...(styles === undefined ? [] : [{ styles }]),
     ]),
   );
   const replay = async () => {
@@ -157,6 +160,58 @@ export async function createDesign(
   };
   const previous = await replay();
   if (previous) return previous;
+  if (styles && pages === undefined)
+    throw new ApiError(
+      "bad_request",
+      "Pass pages when creating a Design with shared styles.",
+    );
+  const source = initialDesign(pages === undefined ? template : "blank");
+  if (pages !== undefined) {
+    if (template === "sample")
+      throw new ApiError("bad_request", "Use pages with a blank Design.");
+    const elements: NonNullable<DesignSource["native"]>["elements"] = {};
+    const appearance: NonNullable<DesignSource["native"]>["appearance"] = {};
+    const layout = pages.map((page) => ({
+      ...page,
+      boards: page.boards.map((board) => ({
+        ...board,
+        background: board.background ?? "transparent",
+        mode: "authoring" as const,
+        elements: board.elements.map(
+          ({ label, appearance: look, ...element }) => {
+            elements[element.id] = {
+              value: label ?? element.kind,
+              revision: crypto.randomUUID(),
+            };
+            if (look || element.kind === "container")
+              appearance[element.id] = {
+                value:
+                  element.kind === "container" && !look?.style
+                    ? { wrap: false, ...look }
+                    : (look ?? {}),
+                revision: crypto.randomUUID(),
+              };
+            return element;
+          },
+        ),
+      })),
+    }));
+    const validated = DesignLayoutSchema.safeParse(layout);
+    if (!validated.success)
+      throw new ApiError(
+        "bad_request",
+        validated.error.issues[0]?.message ?? "Invalid Design layout.",
+      );
+    source.native = {
+      layout: { value: validated.data, revision: crypto.randomUUID() },
+      elements,
+      appearance,
+      ...(styles && {
+        styles: { value: styles, revision: crypto.randomUUID() },
+      }),
+    };
+    validateStyleReferences(source.native);
+  }
   try {
     return await publish(
       env,
@@ -173,10 +228,7 @@ export async function createDesign(
       {
         design: {
           creationId: id,
-          plan: planDesignFiles(
-            DESIGN_SOURCE,
-            renderDesign(initialDesign(template)),
-          ),
+          plan: planDesignFiles(DESIGN_SOURCE, renderDesign(source)),
           receipt: { actor, requestId, fingerprint, inverse: "[]" },
         },
       },
@@ -232,6 +284,7 @@ function readField(
   field: Field,
 ): Pick<Change, "value" | "revision"> {
   if (field === "layout") return source.native?.layout ?? absent;
+  if (field === "styles") return source.native?.styles ?? absent;
   if (field.startsWith("element."))
     return source.native?.elements[elementId(field)] ?? absent;
   if (field.startsWith("appearance."))
@@ -242,7 +295,7 @@ function readField(
 function normalize(changes: Change[]): Change[] {
   const seen = new Set<Field>();
   return changes
-    .map(({ field, revision, value }) => {
+    .map(({ field, revision, value, merge }) => {
       if (seen.has(field))
         throw new ApiError(
           "bad_request",
@@ -252,11 +305,19 @@ function normalize(changes: Change[]): Change[] {
       const schema =
         field === "layout"
           ? DesignLayoutSchema
-          : field.startsWith("element.")
-            ? DesignLabelSchema.nullable()
-            : field.startsWith("appearance.")
-              ? DesignAppearanceSchema.nullable()
-              : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
+          : field === "styles"
+            ? DesignStylesSchema.nullable()
+            : field.startsWith("element.")
+              ? DesignLabelSchema.nullable()
+              : field.startsWith("appearance.")
+                ? DesignAppearanceSchema.nullable()
+                : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
+      if (merge && (!field.startsWith("appearance.") || value === null))
+        throw new ApiError(
+          "bad_request",
+          "Merge requires an appearance object.",
+          { field },
+        );
       const parsed = schema.safeParse(value);
       if (!parsed.success)
         throw new ApiError(
@@ -264,9 +325,24 @@ function normalize(changes: Change[]): Change[] {
           `Invalid value for ${field}.`,
           parsed.error.issues,
         );
-      return { field, revision, value: parsed.data };
+      return { field, revision, value: parsed.data, ...(merge && { merge }) };
     })
     .sort((a, b) => a.field.localeCompare(b.field));
+}
+
+function validateStyleReferences(native: NonNullable<DesignSource["native"]>) {
+  const styles = native.styles?.value ?? {};
+  for (const [id, { value }] of Object.entries(native.appearance ?? {})) {
+    if (value?.style && !Object.hasOwn(styles, value.style))
+      throw new ApiError(
+        "bad_request",
+        "Element references a missing shared style.",
+        {
+          field: designAppearanceField(id),
+          style: value.style,
+        },
+      );
+  }
 }
 
 function applyChanges(
@@ -277,14 +353,16 @@ function applyChanges(
   const fields = { ...current.fields };
   const native = current.native && {
     layout: current.native.layout,
+    styles: current.native.styles,
     elements: { ...current.native.elements },
     appearance: current.native.appearance && { ...current.native.appearance },
   };
-  const inverse = changes.map(({ field, value }) => {
+  const inverse = changes.map(({ field, value, merge }) => {
     const revision = crypto.randomUUID();
     const original = readField(current, field);
     if (
       field === "layout" ||
+      field === "styles" ||
       field.startsWith("element.") ||
       field.startsWith("appearance.")
     ) {
@@ -311,10 +389,19 @@ function applyChanges(
           }
         }
         native.layout = { value: layout, revision };
+      } else if (field === "styles") {
+        native.styles = {
+          value: DesignStylesSchema.nullable().parse(value),
+          revision,
+        };
       } else if (field.startsWith("appearance.")) {
         native.appearance ??= {};
-        native.appearance[elementId(field)] = {
-          value: DesignAppearanceSchema.nullable().parse(value),
+        const id = elementId(field);
+        const appearance = DesignAppearanceSchema.nullable().parse(value);
+        native.appearance[id] = {
+          value: merge
+            ? { ...native.appearance[id]?.value, ...appearance }
+            : appearance,
           revision,
         };
       } else {
@@ -341,6 +428,7 @@ function applyChanges(
     return { field, revision, value: original.value };
   });
   if (native) {
+    validateStyleReferences(native);
     const active = new Set(
       native.layout.value.flatMap((page) =>
         page.boards.flatMap((board) => board.elements.map(({ id }) => id)),
