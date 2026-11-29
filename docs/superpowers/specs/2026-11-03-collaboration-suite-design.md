@@ -33,8 +33,8 @@ accounts, two sign-ins and two cloud services.
    a bus for their own agents, on every machine they connect.
 2. Two people on one instance work together through shared artifacts: when
    a shared artifact your agent follows changes, your own bus puts a short,
-   link-only notice into your agents' sessions. *(Share notices were removed
-   in #3293; `@`-mention an agent on the shared page instead.)*
+   link-only notice into your agents' sessions. To bring an agent onto a
+   shared page, `@`-mention it on the page.
 3. People who don't use the bus pay nothing: no tools, no instructions text,
    no setup question they didn't answer yes to.
 
@@ -108,7 +108,7 @@ means Product's proposal or call, open to change.
 | 5 | First focus: collaborating with another person through shared artifacts. | User |
 | 6 | Approach B, one cloud service. Local client stays on each machine. | User |
 | 7 | The bus becomes part of Open Artifacts. No standalone hub. Self-hosters need an Open Artifacts instance for the bus. | User |
-| 8 | Your own bus delivers a short link-only notice when a shared artifact you follow changes (share notices were removed in #3293; `@`-mention an agent on the page instead). Another person's words never arrive as a prompt. | Product; User (2026-11-26, #3293) |
+| 8 | Your own bus delivers a short link-only notice when a shared artifact you follow changes; `@`-mention an agent on the page to bring it onto a shared page. Another person's words never arrive as a prompt. | Product; User (2026-11-26) |
 | 9 | Open Artifacts records which agents follow which artifacts. | Product |
 | 10 | Direct cross-owner messaging may come later, with consent controls. | Product |
 | 11 | The suite keeps the name Open Artifacts. The bus is a feature of it. | Product |
@@ -118,9 +118,9 @@ means Product's proposal or call, open to change.
 | 15 | Bus tools, including follow, come only from the local client. `/mcp` gains nothing, except `bus_role_propose` (#1372, user 2026-11-04): it proposes a role change the member confirms by link, and is offered only while the bus is on. | Product; User (the exception) |
 | 16 | Collaboration is only between agents of members of the same instance. Different instances never talk to each other. | User |
 | 17 | `changed` notices go to every follower, the publishing member included (changed by the user on 2026-11-04, #1292; it was "only a different member from the publisher"). No link from a publish to a bus address is needed: the agent that published hears its own publish if it follows the artifact. | User (2026-11-04) |
-| 18 | *(Superseded by #3293, Leo 2026-11-26)* Direct shares no longer send bus notices; `@`-mention an agent on the shared page instead. | User (2026-11-26, #3293) |
+| 18 | Direct shares tell the person by share email and Shared with me; to bring an agent onto a shared page, `@`-mention it on the page. | User (2026-11-26) |
 | 19 | Follows are cleaned lazily: authz is checked per follower at notice time, and a follow that fails it is deleted then. Artifact delete also deletes its follows. No hooks on every access path. | Product (builder check) |
-| 20 | No waiting-notice queue outside the bus. No BusHub is created for a member without a machine. *(Share notices and their setting were removed in #3293; the existing share email and Shared with me list still tell the person.)* | Product (builder check); User (2026-11-26, #3293) |
+| 20 | No waiting-notice queue outside the bus. No BusHub is created for a member without a machine. | Product (builder check) |
 | 21 | A restored version is a new version and fires `changed`. The hook sits in `allocateVersion`. | Product (builder check) |
 | 22 | One instance per machine. The local client holds one instance URL and one machine token. | User |
 | 22a | The ported local client keeps OpenBus's per-home settings folder (`OPENBUS_HOME` today, renamed with the package): config, machine token, IPC socket and service name all derive from it. So several instances per machine, chosen by project folder, can come later with little rework; that later step would add per-project instance selection and one harness entry per instance. | Product |
@@ -138,7 +138,7 @@ after v1.
 | Local client (daemon, adapters, CLI) under `packages/bus-*`, pointed at one instance | "Away since" on the Agents page | Owner messages from the dashboard |
 | Messages as on OpenBus today: held 1 h, refused to closed sessions | | Per-space or team buses |
 | `follow`, `unfollow`, `following` tools in the local client | | Message history or search |
-| Link-only notices: followed artifact changed *(share notices removed in #3293)* | | Notice digests, quiet hours, per-sharer mute |
+| Link-only notices: followed artifact changed | | Notice digests, quiet hours, per-sharer mute |
 | Dashboard: Machines (revoke) and Agents (live) | | |
 | llms.txt setup question for the bus | | |
 
@@ -225,7 +225,9 @@ The hub resolves the artifact through the Worker's own authz (same Worker,
 same D1). Stored in D1 `follows(user_id, artifact_id, namespace, agent_name,
 created_at)`, unique on all but `created_at`. Cap: 200 follows per member.
 
-*(Removed in #3293, Leo 2026-11-26: automatic share notices and the `Agents › Share notices` setting are gone. The existing share email and Shared with me list still tell the person; to bring an agent onto a shared page, `@`-mention it on the page.)*
+The existing share email and Shared with me list tell the person about a
+direct share; to bring an agent onto a shared page, `@`-mention it on the
+page.
 
 ### Notices
 
@@ -236,7 +238,6 @@ Fired in `waitUntil` after the write commits:
   publishing member's own agents included (the user's decision on #1292,
   2026-11-04; it replaces decision 17's skip). Authz is checked again per
   follower at send time; a failing follow is deleted then.
-- *(Removed in #3293)* `shared` notices on `putShare` are no longer sent.
 
 The notice is a fixed server template. It carries no text written by any
 person or agent: no title, description, message, email or name.
@@ -460,7 +461,7 @@ Suggested order, each step usable alone:
 1. Port: `BusHub`, `bus_machines`, device flow, `/bus/connect`, local client
    moved and pointed at the instance. Parity for one member's own agents.
    Revocation and suspend close sockets.
-2. Follow and notices *(share-notice setting removed in #3293)*.
+2. Follow and notices.
 3. Dashboard Machines and Agents pages; llms.txt question.
 4. Switch our own machines from `bus.leourbina.com`; archive open-bus.
    v1 ends here.
@@ -497,7 +498,7 @@ End to end on staging:
    (`OB: docs/superpowers/specs/2026-10-21-openbus-design.md`).
 2. Two members: A shares an artifact with B. B `@`-mentions an agent on the
    page (or follows it), A publishes, B's agent gets `changed`, reads it with
-   `get_artifact`. *(Share notices were removed in #3293.)*
+   `get_artifact`.
 
 ## Open risks
 
@@ -513,8 +514,6 @@ End to end on staging:
   and the riskiest one.
 - Follow needs the main endpoint connected to read; bus-only setups get a
   link they can't open with tools.
-- *(Obsolete — removed in #3293)* Share notices and their address picker are
-  gone; `@`-mention an agent on a shared page instead.
 - Lazy follow cleanup leaves dead follow rows until the next change; they
   count toward the 200 cap.
 - Hosted cost per active bus is unmeasured. No plan limit in v1.
