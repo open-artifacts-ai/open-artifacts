@@ -429,21 +429,23 @@ async function retireStage(env: Env, row: StagedUpload): Promise<boolean> {
     if (!(await replaceMarker(env, row.durable_key, row, "idle"))) return false;
     await env.FILES.delete(row.durable_key);
   }
-  const release = await env.DB.prepare(
+  const release = env.DB.prepare(
     `update uploads set stage_cell = null, stage_charge = 0,
       stage_phase = case consumed when 1 then 'published' else 'released' end,
       stage_revision = stage_revision + 1
-     where id = ? and stage_cell = ? and consumed = ? and stage_revision = ?`,
-  )
-    .bind(row.id, row.stage_cell, row.consumed, row.stage_revision)
-    .run();
-  if (row.consumed === 2)
-    await env.DB.prepare(
-      "delete from uploads where id = ? and stage_phase = 'released'",
-    )
-      .bind(row.id)
-      .run();
-  return Boolean(release.meta.changes);
+     where id = ?1 and stage_cell = ?2 and consumed = ?3 and stage_revision = ?4`,
+  ).bind(row.id, row.stage_cell, row.consumed, row.stage_revision);
+  if (row.consumed === 1) return Boolean((await release.run()).meta.changes);
+  // The trigger authorizes deletion only after release. Commit both writes
+  // together so a failed DELETE cannot leave an uncharged expired row.
+  const [, removed] = await env.DB.batch([
+    release,
+    env.DB.prepare(
+      `delete from uploads where id = ?1 and consumed = 2 and stage_phase = 'released'
+       and stage_cell is null and stage_revision = ?2 and changes() = 1`,
+    ).bind(row.id, row.stage_revision + 1),
+  ]);
+  return Boolean(removed?.meta.changes);
 }
 
 async function counter(env: Env, key: string) {
@@ -500,9 +502,12 @@ export async function sweepStaging(
       logWarn("upload_stage_retire", error);
     }
   }
-  // D1 may have lost the reply after releasing a charge.
+  // Bound cleanup of rows released by an earlier binary.
   await env.DB.prepare(
-    "delete from uploads where stage_phase = 'released' and consumed = 2",
+    `delete from uploads where id in (
+       select id from uploads where stage_phase = 'released' and consumed = 2
+         and stage_cell is null limit 100
+     )`,
   ).run();
   if (options?.reconcileMarkers) await sweepUploadMarkers(env, true);
   return removed;
