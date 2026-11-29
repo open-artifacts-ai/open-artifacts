@@ -27,7 +27,6 @@ import {
   AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
-  type BusAddress,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
@@ -35,7 +34,6 @@ import {
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
   BusUpdatesPausedPutSchema,
-  ShareNoticeAgentsSchema,
 } from "../bus-notices.js";
 import {
   type ErrorCode,
@@ -450,7 +448,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     : f.members;
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
-  let shareNoticeAgents: BusAddress[] = [];
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
   const onboarding: Onboarding = {
     dismissed: false,
@@ -847,7 +844,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       // Signed-URL uploads carry no session; public artifact reads are anonymous-OK.
       const needsAuth = mutating
         ? !/^\/uploads\/[^/]+$/.test(path)
-        : /^\/(me|members|tokens|oauth-clients|settings|onboarding|usage|artifacts|search|bus\/(share-notices|machines|agents|roles|links))\/?$/.test(
+        : /^\/(me|members|tokens|oauth-clients|settings|onboarding|usage|artifacts|search|bus\/(machines|agents|roles|links))\/?$/.test(
             path,
           );
       // Runtime routes (data/storage) check access first, as on the server:
@@ -939,20 +936,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.data.commentEmail !== undefined)
         me.commentEmail = r.data.commentEmail;
       return HttpResponse.json(me);
-    }),
-    // #1292: the caller's share-notice picks; none by default.
-    http.get(`*${R.shareNotices}`, () =>
-      HttpResponse.json({ agents: shareNoticeAgents }),
-    ),
-    http.put(`*${R.shareNotices}`, async ({ request }) => {
-      const r = await body(request, ShareNoticeAgentsSchema);
-      if (r.error) return r.error;
-      const seen = new Set<string>();
-      shareNoticeAgents = r.data.agents.filter((a) => {
-        const k = `${a.namespace}\n${a.name}`;
-        return seen.has(k) ? false : (seen.add(k), true);
-      });
-      return HttpResponse.json({ agents: shareNoticeAgents });
     }),
     // #1291/#1293: the caller's bus machines; active newest first, then revoked.
     http.get(`*${R.busMachines}`, ({ request }) =>

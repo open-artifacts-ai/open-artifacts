@@ -475,7 +475,7 @@ describe("bus option (#1293)", () => {
 
   it("unauthenticated: 401 on the bus routes", async () => {
     fresh({ bus: true });
-    for (const p of [R.busMachines, R.busAgents, R.busRoles, R.shareNotices])
+    for (const p of [R.busMachines, R.busAgents, R.busRoles])
       expect((await call("GET", p, undefined, {})).status).toBe(401);
   });
 });

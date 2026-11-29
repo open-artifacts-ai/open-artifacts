@@ -99,7 +99,7 @@ const note = (
   over: Partial<BusNotice> = {},
 ): BusNotice => {
   const artifactId = over.artifactId ?? uniq("art");
-  const kind = over.kind ?? "shared";
+  const kind = over.kind ?? "changed";
   const url = `https://app.test/a/${artifactId}`;
   return {
     id: newId(),
@@ -155,11 +155,11 @@ async function goOffline(
 }
 
 describe("hub notice delivery (#1317)", () => {
-  it("delivers shared and changed to a live session as the reserved sender", async () => {
+  it("delivers commented and changed to a live session as the reserved sender", async () => {
     const s = await setup();
     const stub = await hubOf(s.userId);
     const to = { namespace: s.namespace, name: s.name };
-    for (const kind of ["shared", "changed"] as const) {
+    for (const kind of ["commented", "changed"] as const) {
       const n = note(to, { kind });
       expect(await stub.deliverNotice(n)).toBe("delivered");
       const f = await waitFor(s.d, "deliver");

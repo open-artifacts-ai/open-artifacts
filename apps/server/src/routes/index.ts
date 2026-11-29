@@ -8,7 +8,6 @@ import type { AppEnv } from "../http/middleware.js";
 import { mountOAuth } from "../mcp/oauth.js";
 import { mountRuntime } from "../runtime/routes.js";
 import { busMachine, busView, revokeBusMachine } from "../services/bus.js";
-import { getShareNotices, setShareNotices } from "../services/follows.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
@@ -28,7 +27,6 @@ import { mountPush } from "./push.js";
 import { mountSearch } from "./search.js";
 import { mountSettings } from "./settings.js";
 import { mountRemindOff } from "./setup-reminder-off.js";
-import { mountShareNotices } from "./share-notices.js";
 import { mountShareOptout } from "./share-optout.js";
 import { mountShares } from "./shares.js";
 import { mountShell } from "./shell.js";
@@ -48,7 +46,6 @@ export function mountRoutes(app: AppType): void {
   mountRemindOff(app);
   mountShareOptout(app);
   mountMe(app);
-  mountShareNotices(app);
   mountPush(app);
   mountMembers(app);
   mountSettings(app);
@@ -78,8 +75,6 @@ export function mountRoutes(app: AppType): void {
     busView,
     busMachine,
     revokeBusMachine,
-    getShareNotices,
-    setShareNotices,
   });
   // /a/:id(/v/:v) OG shells; other /a/* paths fall to the SPA fallback.
   mountShell(app);
