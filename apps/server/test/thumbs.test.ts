@@ -40,7 +40,7 @@ import { getUser } from "../src/services/users.js";
 import { decodeBase64 } from "../src/util/base64.js";
 import { contentCall } from "./assets-stub.js";
 import { api, fetchAndWait, login } from "./helpers.js";
-import { connect, tool } from "./mcp-helpers.js";
+import { connect, textOf, tool } from "./mcp-helpers.js";
 
 // Server-side thumbnails (spec §6.9 stretch): Browser Run, driven from the
 // artifact DO's alarm. BROWSER is faked: these tests pin what the job asks of
@@ -940,7 +940,17 @@ describe("captureThumbnail", () => {
       expect(html).toContain(`id="board-${boardId}"`);
       expect(html).toContain(`data-design-element="${elementId}"`);
       expect(browser.closed).toBe(1);
-      expect((await tool(client, "design_inspect", input)).isError).toBe(true);
+      const busy = await tool(client, "design_inspect", input);
+      expect(busy.isError).toBe(true);
+      expect(textOf(busy)).toMatch(/Retry in (?:[1-9]|1[0-9]|20) seconds/);
+      await env.DB.prepare(
+        "insert into counters (key, n, day) values ('browser_stop', 1, ?)",
+      )
+        .bind(new Date().toISOString().slice(0, 10))
+        .run();
+      const exhausted = await tool(client, "design_inspect", input);
+      expect(exhausted.isError).toBe(true);
+      expect(textOf(exhausted)).toContain("exhausted for today (UTC)");
       expect(browser.launched).toBe(1);
     } finally {
       await client.close();

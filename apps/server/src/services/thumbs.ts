@@ -245,7 +245,7 @@ export async function captureThumbnail(
   // An image's thumbnail is the image itself (imageThumbnail): no browser.
   if (row.f === "image") return "skipped";
   const slot = await reserveBrowser(env, now);
-  if (slot !== "ready") return slot;
+  if (slot.status !== "ready") return slot.status;
 
   let bytes: Uint8Array | null;
   try {
@@ -303,7 +303,7 @@ async function reserveBrowser(env: Env, now: number) {
   )
     .bind(STOP_KEY, day)
     .first();
-  if (stop) return "stopped";
+  if (stop) return { status: "stopped" } as const;
   const slot = await env.DB.prepare(
     `insert into counters (key, n, day) values (?1, ?2, ?3)
      on conflict (key) do update set n = excluded.n, day = excluded.day
@@ -311,7 +311,17 @@ async function reserveBrowser(env: Env, now: number) {
   )
     .bind(SLOT_KEY, now, day, THUMB.launchGapMs)
     .first();
-  return slot ? "ready" : "deferred";
+  if (slot) return { status: "ready" } as const;
+  const held = await env.DB.prepare("select n from counters where key = ?")
+    .bind(SLOT_KEY)
+    .first<number>("n");
+  return {
+    status: "deferred",
+    retryAfter: Math.max(
+      1,
+      Math.ceil(((held ?? now) + THUMB.launchGapMs - now) / 1000),
+    ),
+  } as const;
 }
 
 type BoardGeometry = {
@@ -338,13 +348,16 @@ export async function captureDesignBoard(
     );
   const now = Date.now();
   const slot = await reserveBrowser(env, now);
-  if (slot !== "ready")
+  if (slot.status === "stopped")
     throw new ApiError(
       "rate_limited",
-      slot === "stopped"
-        ? "The browser rendering budget is exhausted."
-        : "The preview browser is busy. Retry shortly.",
-      { retryAfter: THUMB.launchGapMs / 1000 },
+      "The browser rendering budget is exhausted for today (UTC).",
+    );
+  if (slot.status === "deferred")
+    throw new ApiError(
+      "rate_limited",
+      `The preview browser is busy. Retry in ${slot.retryAfter} seconds.`,
+      { retryAfter: slot.retryAfter },
     );
   const { prefix } = await signContent(
     env,
@@ -372,7 +385,7 @@ export async function captureDesignBoard(
       await stopBrowserForToday(env, now);
       throw new ApiError(
         "rate_limited",
-        "The browser rendering budget is exhausted.",
+        "The browser rendering budget is exhausted for today (UTC).",
       );
     }
     logError("design_preview_failed", e, { artifactId: id, version });
