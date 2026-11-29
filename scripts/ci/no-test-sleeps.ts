@@ -921,13 +921,13 @@ function scanPython(text: string, file: string): Hit[] {
  */
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
 
-/** Returns the command word of a shell segment (after control keywords, env assignments, and wrappers). */
+/** Returns the command word of a shell segment (after control keywords, redirections, env assignments, and wrappers). */
 function segmentCommandWord(seg: string): {
   cmd: string;
   argCount: number;
   args: string[];
 } {
-  const words = seg.trim().split(/\s+/).filter(Boolean);
+  const words = stripRedirections(seg.trim().split(/\s+/).filter(Boolean));
   let i = 0;
   while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
   while (i < words.length) {
@@ -1008,13 +1008,13 @@ function parseShellInvocation(nonRedir: string[]): {
       break;
     }
     if (!a.startsWith("-") && !a.startsWith("+")) break;
-    if (a === "-o" || a === "+o") {
-      i += 2;
-      continue;
-    }
     if (a.startsWith("-")) {
       if (isShellCFlag(a)) hasC = true;
       if (isShellSFlag(a)) hasS = true;
+    }
+    if (/^[-+][A-Za-z]*o$/.test(a)) {
+      i += 2;
+      continue;
     }
     i++;
   }
