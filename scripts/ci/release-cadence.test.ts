@@ -20,11 +20,15 @@ const NEW_SHA = "b".repeat(40);
 
 type Ctx = {
   __typename: string;
+  databaseId?: number;
+  status?: string;
+  startedAt?: string;
   completedAt?: string;
   createdAt?: string;
   name?: string;
   conclusion?: string;
   detailsUrl?: string;
+  checkSuite?: { app?: { databaseId?: number } | null } | null;
   context?: string;
   state?: string;
   targetUrl?: string;
@@ -41,6 +45,7 @@ type Fixture = {
     oid?: string;
     id?: string;
     contexts?: Ctx[];
+    contextsTruncated?: boolean;
   };
   queue?: { headRefName: string; number: number }[] | null;
   issues?: {
@@ -141,7 +146,12 @@ function fake(f: Fixture) {
                       oid,
                       statusCheckRollup: {
                         state: f.pr.state ?? "SUCCESS",
-                        contexts: { nodes: f.pr.contexts ?? [] },
+                        contexts: {
+                          pageInfo: {
+                            hasNextPage: f.pr.contextsTruncated ?? false,
+                          },
+                          nodes: f.pr.contexts ?? [],
+                        },
                       },
                     },
                   },
@@ -1148,5 +1158,352 @@ describe("blocker", () => {
       release: null,
     });
     expect(r.action).toBe("none");
+  });
+});
+
+describe("superseded cancelled check runs (#3391 replay)", () => {
+  const SHA_3391 = "eb4bea3aa0d8a3d5021cb9a4feb31a73ef4a60d0";
+  const ACTIONS = { app: { databaseId: ACTIONS_APP_ID } };
+  const rulesWithTitle = [
+    {
+      type: "required_status_checks",
+      parameters: {
+        required_status_checks: [...REQUIRED_CHECKS, "pr-title"].map(
+          (context) => ({ context, integration_id: ACTIONS_APP_ID }),
+        ),
+      },
+    },
+  ];
+  const ctxRun = (
+    name: string,
+    o: Partial<Ctx> & { databaseId: number },
+  ): Ctx => ({
+    __typename: "CheckRun",
+    name,
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    startedAt: "2026-11-28T23:24:44Z",
+    completedAt: "2026-11-28T23:25:12Z",
+    detailsUrl: `https://github.com/${REPO}/actions/runs/46201445182/job/${o.databaseId}`,
+    checkSuite: ACTIONS,
+    ...o,
+  });
+  const greenRequiredContexts: Ctx[] = REQUIRED_CHECKS.map((name, k) =>
+    ctxRun(name, { databaseId: 141154398000 + k }),
+  );
+  const cancelledTitle = ctxRun("pr-title", {
+    databaseId: 141154320137,
+    conclusion: "CANCELLED",
+    startedAt: "2026-11-28T23:24:23Z",
+    completedAt: "2026-11-28T23:24:24Z",
+    detailsUrl: `https://github.com/${REPO}/actions/runs/46201445176/job/141154320137`,
+  });
+  const passedTitle = ctxRun("pr-title", {
+    databaseId: 141154324250,
+    conclusion: "SUCCESS",
+    startedAt: "2026-11-28T23:24:26Z",
+    completedAt: "2026-11-28T23:24:34Z",
+    detailsUrl: `https://github.com/${REPO}/actions/runs/46201445694/job/141154324250`,
+  });
+  const f3391: Fixture = {
+    pr: {
+      number: 3391,
+      title: "chore(main): release 0.279.0",
+      oid: SHA_3391,
+      state: "FAILURE",
+      contexts: [cancelledTitle, ...greenRequiredContexts, passedTitle],
+    },
+    rules: rulesWithTitle,
+    checks: [
+      ...allGreen(),
+      check("pr-title", { id: 141154320137, conclusion: "cancelled" }),
+      check("pr-title", { id: 141154324250, conclusion: "success" }),
+    ],
+    versions: { main: "0.278.1", head: "0.279.0" },
+    files: {
+      manifest: JSON.stringify({ ".": "0.279.0" }),
+      changelog: "# Changelog\n\n## [0.279.0](https://x) (2026-11-28)\n",
+    },
+    tags: ["v0.278.1"],
+  };
+
+  it("queues #3391 when the only non-success context is a superseded cancelled pr-title run, and opens no blocker", async () => {
+    for (const contexts of [
+      [cancelledTitle, ...greenRequiredContexts, passedTitle],
+      [passedTitle, ...greenRequiredContexts, cancelledTitle],
+    ]) {
+      const f: Fixture = { ...f3391, pr: { ...f3391.pr, contexts } };
+      const p = await planStep({ exec: fake(f).exec, repo: REPO });
+      expect(p).toEqual({
+        write: true,
+        msg: "queueing release PR #3391",
+        refused: [],
+      });
+
+      const g = fake(f);
+      expect(await go(g)).toEqual({ action: "enqueued", pr: 3391 });
+      expect(enqueues(g)).toHaveLength(1);
+      expect(enqueues(g)[0]?.oid).toBe(SHA_3391);
+
+      const bg = fake(f);
+      const br = await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      });
+      expect(br).toEqual({ action: "none" });
+      expect(bg.wrote("issue create")).toEqual([]);
+    }
+  });
+
+  it("still blocks and reports current failures (and excludes superseded cancellations from the blocker body)", async () => {
+    // Real failure on e2e alongside superseded cancelled pr-title.
+    const realFail: Fixture = {
+      ...f3391,
+      pr: {
+        ...f3391.pr,
+        contexts: [
+          cancelledTitle,
+          passedTitle,
+          ...greenRequiredContexts.filter((c) => c.name !== "e2e"),
+          ctxRun("e2e", {
+            databaseId: 141154530494,
+            conclusion: "FAILURE",
+            detailsUrl: "https://ci/e2e-fail",
+          }),
+        ],
+      },
+      checks: [
+        ...REQUIRED_CHECKS.filter((n) => n !== "e2e").map((n) => check(n)),
+        check("e2e", { id: 141154530494, conclusion: "failure" }),
+        check("pr-title", { id: 141154320137, conclusion: "cancelled" }),
+        check("pr-title", { id: 141154324250, conclusion: "success" }),
+      ],
+    };
+    const g = fake(realFail);
+    expect(await go(g)).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+    expect(enqueues(g)).toEqual([]);
+
+    const bg = fake(realFail);
+    expect(
+      await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+    const create = bg.wrote("issue create")[0] as string[];
+    const body = create[create.indexOf("--body") + 1] as string;
+    expect(body).toContain("[e2e](https://ci/e2e-fail)");
+    expect(body).not.toContain("pr-title");
+
+    // Newer pr-title cancelled after an older green pr-title still blocks.
+    const newerCancelled: Fixture = {
+      ...f3391,
+      pr: {
+        ...f3391.pr,
+        contexts: [
+          ctxRun("pr-title", {
+            databaseId: 141154320137,
+            conclusion: "SUCCESS",
+          }),
+          ctxRun("pr-title", {
+            databaseId: 141154324250,
+            conclusion: "CANCELLED",
+            detailsUrl: "https://ci/pr-title-cancelled-newer",
+          }),
+          ...greenRequiredContexts,
+        ],
+      },
+    };
+    expect(await go(fake(newerCancelled))).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+    const bg2 = fake(newerCancelled);
+    expect(
+      await blocker({
+        exec: bg2.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+    const create2 = bg2.wrote("issue create")[0] as string[];
+    expect(create2[create2.indexOf("--body") + 1]).toContain(
+      "[pr-title](https://ci/pr-title-cancelled-newer)",
+    );
+  });
+
+  it("treats a pending replacement or other in-progress check as PENDING (never queues and never opens a failing-checks blocker)", async () => {
+    for (const contexts of [
+      // Replacement pr-title still running
+      [
+        cancelledTitle,
+        ctxRun("pr-title", {
+          databaseId: 141154324250,
+          status: "IN_PROGRESS",
+          conclusion: undefined,
+        }),
+        ...greenRequiredContexts,
+      ],
+      // pr-title succeeded, but lint is still queued
+      [
+        cancelledTitle,
+        passedTitle,
+        ...greenRequiredContexts.filter((c) => c.name !== "lint"),
+        ctxRun("lint", {
+          databaseId: 141154398999,
+          status: "QUEUED",
+          conclusion: undefined,
+        }),
+      ],
+    ]) {
+      const f: Fixture = { ...f3391, pr: { ...f3391.pr, contexts } };
+      const g = fake(f);
+      expect(await go(g)).toEqual({
+        action: "not-green",
+        pr: 3391,
+        state: "PENDING",
+      });
+      expect(enqueues(g)).toEqual([]);
+
+      const bg = fake(f);
+      expect(
+        await blocker({
+          exec: bg.exec,
+          repo: REPO,
+          now: () => NOW,
+          log: logs().log,
+        }),
+      ).toEqual({ action: "none" });
+      expect(bg.wrote("issue create")).toEqual([]);
+    }
+  });
+
+  it("enforces app and SHA identity: another app cannot supersede GitHub Actions, and wrong SHA on REST check-runs still blocks", async () => {
+    const spoofedApp: Fixture = {
+      ...f3391,
+      pr: {
+        ...f3391.pr,
+        contexts: [
+          cancelledTitle,
+          ctxRun("pr-title", {
+            databaseId: 141154324250,
+            conclusion: "SUCCESS",
+            checkSuite: { app: { databaseId: 999 } },
+          }),
+          ...greenRequiredContexts,
+        ],
+      },
+    };
+    expect(await go(fake(spoofedApp))).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+    const bg = fake(spoofedApp);
+    expect(
+      await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+
+    // Missing app identity fails closed: two CheckRuns with null app never supersede each other.
+    const unknownApp: Fixture = {
+      ...f3391,
+      pr: {
+        ...f3391.pr,
+        contexts: [
+          ctxRun("pr-title", {
+            databaseId: 141154320137,
+            conclusion: "CANCELLED",
+            checkSuite: { app: null },
+          }),
+          ctxRun("pr-title", {
+            databaseId: 141154324250,
+            conclusion: "SUCCESS",
+            checkSuite: { app: null },
+          }),
+          ...greenRequiredContexts,
+        ],
+      },
+    };
+    expect(await go(fake(unknownApp))).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+
+    // Even when GraphQL contexts pass, REST check-runs on wrong SHA still fails ciProblems.
+    const wrongSha: Fixture = {
+      ...f3391,
+      checks: [
+        ...allGreen(),
+        check("pr-title", {
+          id: 141154324250,
+          conclusion: "success",
+          head_sha: NEW_SHA,
+        }),
+      ],
+    };
+    const g = fake(wrongSha);
+    const l = logs();
+    expect(await go(g, l)).toEqual({ action: "untested", pr: 3391 });
+    expect(l.out.join("\n")).toContain("pr-title has not reported");
+    expect(enqueues(g)).toEqual([]);
+  });
+
+  it("fails closed when GraphQL contexts are truncated (hasNextPage: true)", async () => {
+    const truncated: Fixture = {
+      ...f3391,
+      pr: { ...f3391.pr, contextsTruncated: true },
+    };
+    expect(await go(fake(truncated))).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+    const bg = fake(truncated);
+    expect(
+      await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+  });
+
+  it("keeps the independent 24h blocker alert firing when checks only had a superseded cancellation", async () => {
+    const stale: Fixture = {
+      ...f3391,
+      pr: { ...f3391.pr, createdAt: hoursAgo(25) },
+    };
+    const bg = fake(stale);
+    expect(
+      await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+    const create = bg.wrote("issue create")[0] as string[];
+    const t = create[create.indexOf("--title") + 1] as string;
+    const b = create[create.indexOf("--body") + 1] as string;
+    expect(t).toContain("over 24 hours");
+    expect(t).not.toContain("failing checks");
+    expect(b).not.toContain("pr-title");
   });
 });

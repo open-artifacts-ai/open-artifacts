@@ -298,6 +298,7 @@ describe("pr-title.yml", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       "pr-title-${{ github.event.pull_request.number || github.ref }}",
     );
+    expect(wf.concurrency["cancel-in-progress"]).toBe(false);
   });
 
   it("checks Conventional Commits (SHA-pinned, 10 types) and shipped release titles on pull_request, and passes on merge_group", () => {
