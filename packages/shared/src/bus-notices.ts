@@ -292,6 +292,14 @@ export type BusRoleProposalStatus = z.infer<typeof BusRoleProposalStatusSchema>;
  * rename since refuses the confirm, `changed`). Never the
  * confirm link.
  */
+/** #3314: what a role handover moves to the successor (open asks, queued mentions, followed pages). */
+export const RoleTransferCountsSchema = z.strictObject({
+  asks: z.number().int().min(0),
+  mentions: z.number().int().min(0),
+  pages: z.number().int().min(0),
+});
+export type RoleTransferCounts = z.infer<typeof RoleTransferCountsSchema>;
+
 export const BusRoleProposalSchema = z.strictObject({
   id: z.string(),
   action: BusRoleProposalActionSchema,
@@ -305,6 +313,8 @@ export const BusRoleProposalSchema = z.strictObject({
   targetMachine: z.string().optional(),
   priorMachine: z.string().optional(),
   awaySince: z.string().optional(),
+  /** #3314: what moves with the role on handover (pending repoint proposals). */
+  transfer: RoleTransferCountsSchema.optional(),
   status: BusRoleProposalStatusSchema,
   /** Why it was refused: `rejected` (the member said no), `changed` (the role moved since), or a PUT R.busRoles refusal reason. */
   reason: z.string().nullable(),

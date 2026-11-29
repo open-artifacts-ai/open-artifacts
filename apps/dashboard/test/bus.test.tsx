@@ -2049,4 +2049,54 @@ describe("#1453 polish", () => {
     expect(badge).toHaveTextContent("oa-manager");
     expect(badge.className).not.toContain("oa-success-soft");
   });
+
+  it("Roles: handover card renders open asks, mentions, and followed pages transfer counts (#3314)", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          roles: [
+            {
+              id: "r1",
+              namespace: "ns/a",
+              name: "platform",
+              agentId: "ag_old",
+              holderName: "platform",
+              vacant: false,
+              setAt: new Date().toISOString(),
+            },
+          ],
+          proposals: [
+            {
+              id: "prop_counts",
+              action: "repoint",
+              namespace: "ns/a",
+              name: "platform",
+              roleId: "r1",
+              agentId: "ag_new",
+              agentName: "platform-2",
+              priorAgentId: "ag_old",
+              priorHolderName: "platform",
+              targetMachine: "workstation",
+              priorMachine: "laptop",
+              awaySince: new Date(Date.now() - 600_000).toISOString(),
+              transfer: { asks: 2, mentions: 1, pages: 3 },
+              status: "pending",
+              reason: null,
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              decidedAt: null,
+            },
+          ],
+        }),
+      ),
+    );
+    mount("/agents/roles");
+    expect(
+      await screen.findByText(
+        "Moves with the role: 2 open asks · 1 mention · 3 followed pages",
+      ),
+    ).toBeInTheDocument();
+  });
 });

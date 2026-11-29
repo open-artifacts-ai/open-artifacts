@@ -30,6 +30,7 @@ import {
   type BusRoleProposeInput,
   parseFeatures,
   type RoleCard,
+  type RoleTransferCounts,
 } from "@oa/shared";
 import type { Cred } from "../auth/cred.js";
 import type {
@@ -339,7 +340,27 @@ export type BusHubRpc = {
     expired: ProposalAudit[];
     /** #3132: the current holder of each pending proposal: live, or away since (ms). */
     holders: Record<string, { live: boolean; since: number | null }>;
+    /** #3314: hub-side move context per pending repoint proposal, for handover transfer counts. */
+    transferContext?: Record<string, RoleTransferContext>;
   }>;
+};
+
+type RoleTransferContext = {
+  roleId: string;
+  namespace: string;
+  priorName: string;
+  priorNamespace: string;
+  priorIdentity: string | null;
+  heldFrom: number;
+  carriedPages: string[];
+  priorMoves: {
+    fromNs: string;
+    fromLname: string;
+    fromIdentity: string | null;
+    heldFrom: number;
+    at: number;
+  }[];
+  mentions: number;
 };
 
 /**
@@ -1580,11 +1601,21 @@ export async function listBusRoles(
       BUS_HUB_TIMEOUT_MS,
     );
     if (r === null) return none;
-    const [roles, { proposals, expired, holders }] = r;
+    const [roles, { proposals, expired, holders, transferContext }] = r;
     await auditExpired(env, userId, expired);
+    const visible = proposals.filter((p) => memberHandlesProposal(p, holders));
+    const counts = await transferCountsFor(
+      env,
+      userId,
+      visible,
+      transferContext,
+    );
     return {
       roles,
-      proposals: proposals.filter((p) => memberHandlesProposal(p, holders)),
+      proposals: visible.map((p) => {
+        const transfer = counts.get(p.id);
+        return transfer ? { ...p, transfer } : p;
+      }),
       live: true,
     };
   } catch (e) {
@@ -2458,6 +2489,125 @@ function memberHandlesProposal(
 }
 
 /**
+ * #3314: computes how many open asks, queued mentions, and followed pages a
+ * pending repoint proposal moves to the successor, using the same ownership
+ * rules as the actual handover (moveFollows + roleForward).
+ */
+async function transferCountsFor(
+  env: Env,
+  userId: string,
+  proposals: readonly BusRoleProposal[],
+  contexts?: Record<string, RoleTransferContext>,
+): Promise<Map<string, RoleTransferCounts>> {
+  const out = new Map<string, RoleTransferCounts>();
+  if (!contexts) return out;
+  const entries = proposals
+    .map((p) => [p.id, contexts[p.id]] as const)
+    .filter((x): x is readonly [string, RoleTransferContext] => Boolean(x[1]));
+  if (entries.length === 0) return out;
+
+  // Read open, non-held asks on live artifacts once for all pending cards.
+  const { results: askRows } = await stmt(
+    env.DB,
+    `select distinct k.artifact_id, k.comment_id, k.asker, k.asked_at
+       from artifact_asks k
+       join artifacts a on a.id = k.artifact_id and a.deleted_at is null
+      where k.open = 1 and k.held = 0 and k.asker is not null`,
+  ).all<{
+    artifact_id: string;
+    comment_id: string;
+    asker: string;
+    asked_at: string | null;
+  }>();
+  const parsedAsks: {
+    ref: string;
+    identityId: string | null;
+    agentName: string | null;
+    askedMs: number;
+  }[] = [];
+  for (const row of askRows) {
+    try {
+      const actor = JSON.parse(row.asker) as {
+        kind?: string;
+        ref?: string;
+        agent?: {
+          name?: string;
+          identity?: { identityId?: string };
+        };
+      };
+      if (actor.kind !== "user" || actor.ref !== userId || !actor.agent)
+        continue;
+      const askedMs = row.asked_at ? Date.parse(row.asked_at) : Number.NaN;
+      if (!Number.isFinite(askedMs)) continue;
+      parsedAsks.push({
+        ref: actor.ref,
+        identityId: actor.agent.identity?.identityId ?? null,
+        agentName: actor.agent.name?.toLowerCase() ?? null,
+        askedMs,
+      });
+    } catch {
+      // ignore malformed asker JSON
+    }
+  }
+
+  for (const [proposalId, ctx] of entries) {
+    const priorLname = ctx.priorName.toLowerCase();
+    let asks = 0;
+    for (const a of parsedAsks) {
+      const inCurrent =
+        a.askedMs >= ctx.heldFrom &&
+        (ctx.priorIdentity !== null
+          ? a.identityId === ctx.priorIdentity ||
+            (a.identityId === null && a.agentName === priorLname)
+          : a.agentName === priorLname);
+      const inPriorMove =
+        !inCurrent &&
+        ctx.priorMoves.some(
+          (m) =>
+            m.heldFrom <= a.askedMs &&
+            a.askedMs < m.at &&
+            (m.fromIdentity !== null
+              ? a.identityId === m.fromIdentity ||
+                (a.identityId === null && a.agentName === m.fromLname)
+              : a.agentName === m.fromLname),
+        );
+      if (inCurrent || inPriorMove) asks++;
+    }
+
+    const { results: followRows } = await stmt(
+      env.DB,
+      `select distinct a.id as id
+         from artifacts a
+        where a.deleted_at is null
+          and (
+            a.id in (select value from json_each(?5))
+            or exists (
+              select 1 from follows f
+               where f.user_id = ?1 and f.artifact_id = a.id
+                 and f.namespace = ?2 and f.agent_name = ?3
+                 and f.created_at >= ?4
+            )
+          )`,
+    )
+      .bind(
+        userId,
+        ctx.priorNamespace,
+        ctx.priorName,
+        ctx.heldFrom,
+        JSON.stringify(ctx.carriedPages),
+      )
+      .all<{ id: string }>();
+
+    out.set(proposalId, {
+      asks,
+      mentions: ctx.mentions,
+      pages: followRows.length,
+    });
+  }
+  return out;
+}
+
+/**
  * #3132: the member's pending role proposals as handover cards, for For you
  * (services/inbox.ts): newest first. Reads their own hub once, within
  * BUS_HUB_TIMEOUT_MS; [] when the bus is off, no machine ever connected, or
@@ -2475,37 +2625,44 @@ export async function pendingRoleCards(
     const r = await within(hub.listRoleProposals(), BUS_HUB_TIMEOUT_MS);
     if (r === null) return [];
     await auditExpired(env, userId, r.expired);
-    return r.proposals
-      .filter(
-        (p) =>
-          p.status === "pending" &&
-          Date.parse(p.expiresAt) > now &&
-          memberHandlesProposal(p, r.holders),
-      )
-      .map((p) => {
-        const h = p.priorAgentId ? r.holders[p.priorAgentId] : undefined;
-        return {
-          createdAt: p.createdAt,
-          card: {
-            proposalId: p.id,
-            action: p.action,
-            name: p.name,
-            namespace: p.namespace,
-            agentName: p.agentName,
-            priorHolderName: p.priorHolderName,
-            targetMachine: p.targetMachine,
-            priorMachine: p.priorMachine,
-            holder: h
-              ? {
-                  state: h.live ? ("live" as const) : ("away" as const),
-                  since:
-                    h.since === null ? null : new Date(h.since).toISOString(),
-                }
-              : null,
-            expiresAt: p.expiresAt,
-          },
-        };
-      });
+    const visible = r.proposals.filter(
+      (p) =>
+        p.status === "pending" &&
+        Date.parse(p.expiresAt) > now &&
+        memberHandlesProposal(p, r.holders),
+    );
+    const counts = await transferCountsFor(
+      env,
+      userId,
+      visible,
+      r.transferContext,
+    );
+    return visible.map((p) => {
+      const h = p.priorAgentId ? r.holders[p.priorAgentId] : undefined;
+      const transfer = counts.get(p.id);
+      return {
+        createdAt: p.createdAt,
+        card: {
+          proposalId: p.id,
+          action: p.action,
+          name: p.name,
+          namespace: p.namespace,
+          agentName: p.agentName,
+          priorHolderName: p.priorHolderName,
+          targetMachine: p.targetMachine,
+          priorMachine: p.priorMachine,
+          holder: h
+            ? {
+                state: h.live ? ("live" as const) : ("away" as const),
+                since:
+                  h.since === null ? null : new Date(h.since).toISOString(),
+              }
+            : null,
+          ...(transfer ? { transfer } : {}),
+          expiresAt: p.expiresAt,
+        },
+      };
+    });
   } catch (e) {
     logError("bus_role_cards_failed", e);
     return [];

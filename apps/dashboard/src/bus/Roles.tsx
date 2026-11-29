@@ -87,6 +87,7 @@ export function cardOf(p: BusRoleProposal, agents: BusAgent[]): RoleCardData {
             since: prior.state === "live" ? null : prior.since,
           }
         : null,
+    ...(p.transfer ? { transfer: p.transfer } : {}),
     expiresAt: p.expiresAt,
   };
 }
