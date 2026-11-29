@@ -3904,6 +3904,7 @@ export async function takeBackAsk(
       deciderOf(before.ask, before.author),
       askInfo(c),
     );
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
@@ -4176,6 +4177,7 @@ export async function setStatus(
     }),
   );
   await indexStatus(env, artifactId, threadId, status);
+  invalidateAskSlotsCache(artifactId);
   return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
 }
 
@@ -4405,6 +4407,7 @@ export async function editComment(
     body: c.body,
     held: c.held,
   });
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
