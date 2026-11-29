@@ -562,6 +562,60 @@ test("Design workspace supports canvas navigation, inspection and phone review",
       .getByRole("heading", { name: "Revised summary" }),
   ).toBeVisible();
   await shot("mobile-compare");
+
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(viewerPath(id));
+  await sidebar.click();
+  await search.fill("");
+  await pages.getByRole("button", { name: "Page 2" }).click();
+  await workspace
+    .getByRole("button", { name: `Locate ${tallName}`, exact: true })
+    .click();
+  await sidebar.click();
+  await zoom.click();
+  await page.getByRole("button", { name: "Fit all Artboards" }).click();
+  const handle = canvas.getByRole("button", { name: `Resize ${tallName}` });
+  const dock = workspace
+    .getByRole("group", { name: "Canvas controls" })
+    .locator("..");
+  const handleBox = await handle.boundingBox();
+  const dockBox = await dock.boundingBox();
+  const actionsBox = await dock
+    .getByRole("button", { name: "Artboard actions" })
+    .boundingBox();
+  if (!handleBox || !dockBox || !actionsBox)
+    throw new Error("Missing resize, dock or Artboard actions bounds");
+  expect(handleBox.width).toBeCloseTo(44, 0);
+  expect(handleBox.height).toBeCloseTo(44, 0);
+  expect(handleBox.y + handleBox.height).toBeLessThan(
+    Math.min(dockBox.y, actionsBox.y),
+  );
+  // Start from the edge that previously sat underneath the dock.
+  const startX = handleBox.x + 4;
+  const startY = handleBox.y + handleBox.height / 2;
+  expect(
+    await handle.evaluate(
+      (button, [x, y]) => button.contains(document.elementFromPoint(x, y)),
+      [startX, startY],
+    ),
+  ).toBe(true);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 24, startY - 24, { steps: 5 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => {
+      const snapshot = await inspect();
+      return snapshot.native?.layout.value
+        .flatMap(({ boards }) => boards)
+        .find(({ id }) => id === tall)?.size?.height;
+    })
+    .toBeLessThan(1300);
+  await expect(
+    workspace.getByText("Saving Canvas…", { exact: true }),
+  ).toBeHidden();
+  await shot("768-dark-resize-persisted");
 });
 
 test("rectangle and ellipse use persisted shape properties and pinned HTML", async ({
@@ -648,11 +702,22 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await expect(surface).toHaveCSS("width", "120px");
     await expect(surface).toHaveCSS("background-color", color);
     await expect(saving).toBeHidden();
-    if (name === "Rectangle" && process.env.OA_DESIGN_SCREENSHOTS) {
-      await page.screenshot({
-        path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-rectangle-design.png`,
-        animations: "disabled",
-      });
+    if (name === "Rectangle") {
+      for (const label of [
+        "Width (px)",
+        "Height (px)",
+        "Corner radius (px)",
+        "Fill (hex)",
+      ]) {
+        const control = properties.getByLabel(label, { exact: true });
+        await expect(control).toBeInViewport({ ratio: 1 });
+        await control.click({ trial: true });
+      }
+      if (process.env.OA_DESIGN_SCREENSHOTS)
+        await page.screenshot({
+          path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-rectangle-design.png`,
+          animations: "disabled",
+        });
     }
     const snapshot = await inspect();
     const board = snapshot.native?.layout.value[0].boards[0];
