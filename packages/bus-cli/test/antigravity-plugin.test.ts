@@ -531,21 +531,48 @@ describe("oa-bus agy-hello (agy S2)", () => {
     });
   });
 
-  it("names the session from agy's title when there is one", async () => {
+  it("names the session from agy's title when there is one, without marking it chosen", async () => {
     const ctx = fakeCtx();
-    let name: unknown;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
     await agyHello(ctx, {
       stdin: async () => payload,
       proc: (pid) => TABLE[pid] ?? null,
       procStart: () => "t0",
       title: async () => "Bus Check",
       hello: async (h) => {
-        name = h.proposed_name;
+        seen = h;
         return { name: "bus-check" };
       },
       ppid: 300,
     });
-    expect(name).toBe("bus-check");
+    expect(seen?.proposed_name).toBe("bus-check");
+    expect(seen?.name_chosen).toBeUndefined();
+    expect(readAgyConversation(ctx.home, 200)?.nameChosen).toBeUndefined();
+  });
+
+  it("prefers a person's /rename over the automatic title and marks name_chosen (#3386)", async () => {
+    const ctx = fakeCtx();
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      renamed: () => "OA Routes - title check",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "OA Routes - title check" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("OA Routes - title check");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "OA Routes - title check",
+      nameChosen: true,
+    });
   });
 
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {

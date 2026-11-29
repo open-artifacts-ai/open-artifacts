@@ -152,4 +152,33 @@ describe("prose and impersonating harness names (#1916)", () => {
       await regKind(d, "codex", uniq("Why does this one keep failing"), n),
     ).toMatch(FALLBACK);
   });
+
+  it("an antigravity agent_up with name_chosen keeps a multi-word person name; without it falls back (#3386)", async () => {
+    const d = await connect();
+    const n = ns("agy");
+    const chosen = "OA Routes - title check";
+    d.send({
+      ...up(id("u"), uniq("ref"), chosen, n),
+      kind: "antigravity",
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(chosen);
+
+    const longChosen = "OA Efficiency L - stuck prompt notice";
+    d.send({
+      ...up(id("u"), uniq("ref"), longChosen, n),
+      kind: "antigravity",
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(longChosen);
+
+    expect(
+      await regKind(
+        d,
+        "antigravity",
+        uniq("Why does this one keep failing"),
+        n,
+      ),
+    ).toMatch(FALLBACK);
+  });
 });

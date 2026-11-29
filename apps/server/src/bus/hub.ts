@@ -2204,10 +2204,13 @@ function agentUp(
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
-    // session name from /rename or /fork, never an auto prose title, so its
-    // agent_up is the user's choice (a fork title is still cut to "<parent>
-    // fork" by candidateName itself).
+    // session name from /rename or /fork, never an auto prose title, and
+    // #3386: any harness whose agent_up explicitly carries `name_chosen: true`
+    // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
+    // person's choice, so neither prose rule clobbers it (a fork title is still
+    // cut to "<parent> fork" by candidateName itself).
     f.kind !== "claude-code" &&
+      f.name_chosen !== true &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
