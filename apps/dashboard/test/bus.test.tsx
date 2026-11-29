@@ -31,7 +31,6 @@ import {
   shortName,
 } from "../src/bus/namespaces";
 import { pending, roleError } from "../src/bus/Roles";
-import { addressesOf, togglePick } from "../src/bus/ShareNotices";
 import { CONNECTIONS_INTRO } from "../src/settings/Agents";
 import {
   calls,
@@ -303,30 +302,6 @@ describe("machines helpers", () => {
   });
   it("machinesSummary counts live machines only", () => {
     expect(machinesSummary(M)).toBe("1 live");
-  });
-});
-
-describe("share-notice helpers", () => {
-  it("addressesOf: one per address, with every machine it runs on", () => {
-    const a = agentNamed("planner");
-    const twin = { ...a, id: "x", machineLabel: "home-desktop" };
-    expect(addressesOf([a, twin])).toEqual([
-      {
-        namespace: a.namespace,
-        name: a.name,
-        machines: ["leo-work", "home-desktop"],
-      },
-    ]);
-  });
-  it("togglePick: adds once (the address only), removes by address", () => {
-    const a = { namespace: "n", name: "a" };
-    const b = { namespace: "n", name: "b" };
-    expect(togglePick([a], a, true)).toEqual([a]);
-    expect(togglePick([a], { ...b, machines: ["m"] } as never, true)).toEqual([
-      a,
-      b,
-    ]);
-    expect(togglePick([a, b], { ...a }, false)).toEqual([b]);
   });
 });
 
@@ -1833,95 +1808,32 @@ describe("Agents › Roles and access", () => {
   });
 });
 
-describe("Agents › Share notices", () => {
-  const card = () => screen.findByRole("region", { name: "Share notices" });
-
-  it("none picked by default; ticking then Save PUTs the address, and the count follows", async () => {
+describe("Agents › Share notices is gone (#3293)", () => {
+  it("has no Share notices tab on Agents", async () => {
     withBus();
-    const sent = calls("PUT");
-    mount("/agents/share-notices");
-    const c = await card();
-    expect(c).toHaveTextContent("0 of 10 picked");
-    const save = within(c).getByRole("button", { name: "Save" });
-    expect(save).toBeDisabled();
-    const m = agentNamed("oa-manager");
-    fireEvent.click(
-      within(c).getByRole("checkbox", { name: `${m.name} · open-artifacts` }),
-    );
-    expect(c).toHaveTextContent("1 of 10 picked");
-    fireEvent.click(save);
-    await waitFor(() =>
-      expect(sent.map((x) => [x.path, x.body])).toEqual([
-        [
-          R.shareNotices,
-          { agents: [{ namespace: m.namespace, name: m.name }] },
-        ],
-      ]),
-    );
-    await findVisibleToast("Share notices saved.");
-  });
-
-  it("a picked address not running: not running, Remove, and the dropped line", async () => {
-    withBus();
-    server.use(
-      http.get(`*${R.shareNotices}`, () =>
-        HttpResponse.json({ agents: [{ namespace: "notes", name: "old" }] }),
-      ),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
-    expect(await within(c).findByText(/old · notes/)).toBeInTheDocument();
-    expect(c).toHaveTextContent(
-      "Notes to agents that aren't running are dropped.",
-    );
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Remove old · notes" }),
-    );
-    expect(c).toHaveTextContent("0 of 10 picked");
-    expect(within(c).getByRole("button", { name: "Save" })).toBeEnabled();
-  });
-
-  it("at 10 picked the other boxes disable", async () => {
-    withBus();
-    const ten = Array.from({ length: 10 }, (_, i) => ({
-      namespace: "notes",
-      name: `p${i}`,
-    }));
-    server.use(
-      http.get(`*${R.shareNotices}`, () => HttpResponse.json({ agents: ten })),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
-    await waitFor(() =>
-      expect(c).toHaveTextContent(
-        "10 of 10 picked. Remove one to pick another.",
-      ),
-    );
-    for (const box of within(c).getAllByRole("checkbox"))
-      expect(box).toBeDisabled();
-  });
-
-  it("live status down: remove-only, with the line", async () => {
-    withBus();
-    server.use(
-      http.get(`*${R.busAgents}`, () =>
-        HttpResponse.json({ agents: [], live: false }),
-      ),
-      http.get(`*${R.shareNotices}`, () =>
-        HttpResponse.json({
-          agents: [{ namespace: "notes", name: "planner" }],
-        }),
-      ),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
+    mount("/agents");
+    const nav = await screen.findByRole("navigation", {
+      name: "Agents sections",
+    });
     expect(
-      await within(c).findByText("Running agents can't be listed right now."),
+      within(nav).getByRole("link", { name: "Roles and access" }),
     ).toBeInTheDocument();
-    expect(within(c).queryByRole("checkbox")).toBeNull();
     expect(
-      within(c).getByRole("button", { name: "Remove planner · notes" }),
-    ).toBeInTheDocument();
+      within(nav).queryByRole("link", { name: "Share notices" }),
+    ).toBeNull();
+  });
+
+  it("an old /agents/share-notices link redirects to /agents with no Share notices UI", async () => {
+    withBus();
+    const router = mount("/agents/share-notices");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/agents"));
+    const nav = await screen.findByRole("navigation", {
+      name: "Agents sections",
+    });
+    expect(
+      within(nav).queryByRole("link", { name: "Share notices" }),
+    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "Share notices" })).toBeNull();
   });
 });
 

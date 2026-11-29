@@ -46,7 +46,7 @@ import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
-import { unlinkedNote } from "./unlinked-note.js";
+import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 
 export type McpContext = {
   env: Env;
@@ -533,21 +533,13 @@ async function withUnlinkedNote(
     }
     const note = unlinkedNote(why);
     if (!note) return r;
-    // Include the note on structuredContent as well as content: clients that
-    // render structuredContent verbatim (such as Claude Code) drop content[].
-    const sc =
-      r.structuredContent && typeof r.structuredContent === "object"
-        ? {
-            structuredContent: {
-              ...(r.structuredContent as Record<string, unknown>),
-              busLinkNote: note,
-            },
-          }
-        : {};
+    const line = unlinkedLine(why);
     return {
       ...r,
-      ...sc,
       content: [...r.content, { type: "text" as const, text: note }],
+      ...(line && r.structuredContent && typeof r.structuredContent === "object"
+        ? { structuredContent: { ...r.structuredContent, notLinked: line } }
+        : {}),
     };
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);

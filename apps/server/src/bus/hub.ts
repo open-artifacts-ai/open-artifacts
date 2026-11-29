@@ -2988,8 +2988,8 @@ function agentList(
       .slice(0, cap);
   }
   // #1295 part C: away agents (closed, name still reserved) are listed only on
-  // request (the @ menu); Roster.tsx and ShareNotices would show them as Queued
-  // or offer them as targets, so every other reader gets open agents only.
+  // request (the @ menu); Roster.tsx would show them as Queued, so every
+  // other reader gets open agents only.
   if (withAway) {
     const away = all<AgentWithMachine>(
       sql,

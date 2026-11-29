@@ -9,7 +9,6 @@ import {
 } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
-import type { LinkProofReason } from "@oa/bus-protocol";
 import {
   AdapterFrame,
   type DaemonFrame,
@@ -70,7 +69,7 @@ export type ServeOptions = {
   /** Answers a `link_proof` request, which needs no hello; without it the frame is refused. */
   onLinkProof?: (req: LinkProofRequest) => {
     bound: boolean;
-    reason?: LinkProofReason;
+    reason?: string;
   };
   /** #3363: answers a `set_waiting` request from a local harness hook; needs no hello. */
   onSetWaiting?: (req: SetWaitingRequest) => { applied: boolean };
@@ -231,7 +230,7 @@ function handle(sock: Socket, opts: ServeOptions) {
         answered = true;
         sock.pause();
         let bound = false;
-        let reason: LinkProofReason | undefined;
+        let reason: string | undefined;
         try {
           const r = opts.onLinkProof(proof.data);
           bound = r.bound;

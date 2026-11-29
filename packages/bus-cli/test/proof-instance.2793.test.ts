@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
-import { saveInstance } from "@oa/bus-daemon";
+import {
+  claudePendingDir,
+  readPendingProofs,
+  saveInstance,
+} from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
 import { add } from "../src/commands/add.ts";
 import { mcpProof, type ProofDeps } from "../src/commands/mcp-proof.ts";
@@ -90,14 +94,30 @@ describe("oa-bus mcp-proof --instance", () => {
     expect(JSON.parse(ctx.raw())).toEqual({});
   });
 
-  it("emits X-OA-Agent-Link-Why (and no proof) when daemon reports not_added or revoked (#3290)", async () => {
+  it("emits X-OA-Agent-Link-Why (no proof, no retry spool) when daemon reports not_added or revoked (#3290, #3289)", async () => {
     for (const reason of ["not_added", "revoked"] as const) {
       const link = vi.fn(async () => ({ bound: false, reason }));
       const ctx = fakeCtx();
-      await mcpProof({ instance: "b" }, ctx, proofDeps({ link }));
+      mkdirSync(ctx.home, { recursive: true });
+      writeFileSync(
+        join(ctx.home, "machine.json"),
+        JSON.stringify({
+          hub: MAIN,
+          machine_id: "m1",
+          label: "laptop",
+          machine_token: MAIN_TOKEN,
+        }),
+        { mode: 0o600 },
+      );
+      await mcpProof(
+        { instance: "b" },
+        ctx,
+        proofDeps({ link, procStart: () => "t0" }),
+      );
       expect(JSON.parse(ctx.raw())).toEqual({
         "X-OA-Agent-Link-Why": reason,
       });
+      expect(readPendingProofs(claudePendingDir(ctx.home))).toEqual([]);
     }
   });
 });

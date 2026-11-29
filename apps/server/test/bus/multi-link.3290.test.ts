@@ -389,10 +389,12 @@ describe("failure paths say why in plain words, never silent 'not linked' (#3290
         "this computer isn't connected to this instance's bus yet",
       );
       expect(textOf(c1)).toContain("oa-bus add");
-      // Also visible on structuredContent for clients like Claude Code that render structuredContent verbatim.
+      // Also visible on structuredContent.notLinked for clients like Claude Code that render structuredContent verbatim.
       expect(
-        (c1.structuredContent as { busLinkNote?: string }).busLinkNote,
-      ).toContain("this computer isn't connected to this instance's bus yet");
+        (c1.structuredContent as { notLinked?: string }).notLinked,
+      ).toMatch(
+        /^not linked: this computer isn't connected to this instance's bus yet, .+oa-bus add/,
+      );
 
       // Bus session whose lane on B was revoked:
       const c2 = await tool(revoked, "add_comment", {
@@ -419,7 +421,7 @@ describe("failure paths say why in plain words, never silent 'not linked' (#3290
       expect(c4.isError).toBeFalsy();
       expect(textOf(c4)).not.toMatch(NOTE);
       expect(
-        (c4.structuredContent as { busLinkNote?: string }).busLinkNote,
+        (c4.structuredContent as { notLinked?: string }).notLinked,
       ).toBeUndefined();
 
       // linkRequest always strips X-OA-Agent-Link-Why so handlers never see it.

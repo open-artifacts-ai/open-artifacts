@@ -144,7 +144,7 @@ const note = (
     version: 1,
     url,
     to,
-    text: noticeText("shared", 1, url),
+    text: noticeText("changed", 1, url),
     coalesceKey: artifactId,
     ...over,
   };

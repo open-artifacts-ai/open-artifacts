@@ -11,10 +11,11 @@ export {
   DaemonSilentError,
   daemonHabits,
   daemonLinkProof,
-  daemonLinkProofDetail,
+  daemonLinkProofResult,
   daemonSetWaiting,
   daemonStatus,
   HelloRefused,
+  type LinkProofReply,
 } from "./client.ts";
 export {
   AWAY_RECENT_MS,
@@ -33,6 +34,7 @@ export {
   hiddenAwayLine,
   lateDeliveredText,
   linkedLiveNamespace,
+  linkIssueText,
   messageHeader,
   movedName,
   neutralizeBody,

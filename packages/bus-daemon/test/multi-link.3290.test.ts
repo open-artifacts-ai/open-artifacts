@@ -13,13 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   daemonLinkProof,
-  daemonLinkProofDetail,
+  daemonLinkProofResult,
   daemonStatus,
 } from "@oa/bus-ipc";
 import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { watchUsedToolOf } from "../src/claude-guests.ts";
+import { readPendingProofs, writePendingProof } from "../src/claude-pending.ts";
 import { daemonHarness, deliverFrame, stopAll, wsServer } from "./helpers.ts";
 
 afterEach(stopAll);
@@ -102,6 +103,7 @@ async function setup(
     hubWithPath?: boolean;
     seedSessions?: boolean;
     syncMs?: number;
+    pendingDir?: string;
   } = {},
 ) {
   const names = opts.instances ?? ["b", "c"];
@@ -145,6 +147,7 @@ async function setup(
       linksFile: join(filesDir, "claude-links.json"),
       guestsFile: join(filesDir, "claude-guests.json"),
       stashFile: join(filesDir, "claude-stash.json"),
+      ...(opts.pendingDir ? { pendingDir: opts.pendingDir } : {}),
       projectsDir: projects,
       mcpConfigFile: config,
       syncMs: opts.syncMs ?? 20,
@@ -390,7 +393,7 @@ describe("multi-instance linking (#3290)", () => {
   it("refuses unknown and revoked instances with explicit reason so mcp-proof reports link failure without emitting a proof", async () => {
     const s = await setup({ instances: ["b"] });
     expect(
-      await daemonLinkProofDetail({
+      await daemonLinkProofResult({
         path: s.h.socketPath,
         pid: 4242,
         hash: HASH_C,
@@ -401,7 +404,7 @@ describe("multi-instance linking (#3290)", () => {
     s.hubB.close(4403);
     await vi.waitFor(() => expect(s.h.daemon.hubs.get("b")?.open).toBe(false));
     expect(
-      await daemonLinkProofDetail({
+      await daemonLinkProofResult({
         path: s.h.socketPath,
         pid: 4242,
         hash: HASH_B,
@@ -417,7 +420,7 @@ describe("multi-instance linking (#3290)", () => {
     const s = await setup({ instances: ["b"], seedSessions: false });
     // Even before sessions/<pid>.json exists, an unknown instance is refused immediately.
     expect(
-      await daemonLinkProofDetail({
+      await daemonLinkProofResult({
         path: s.h.socketPath,
         pid: 4242,
         hash: HASH_C,
@@ -475,7 +478,7 @@ describe("multi-instance linking (#3290)", () => {
     expect(await proof(h2, 4242, HASH_A)).toBe(true);
     expect(await proof(h2, 4242, HASH_B, "b")).toBe(true);
     expect(
-      await daemonLinkProofDetail({
+      await daemonLinkProofResult({
         path: h2.socketPath,
         pid: 4242,
         hash: HASH_C,
@@ -584,5 +587,47 @@ describe("multi-instance linking (#3290)", () => {
     await new Promise<void>((r) => setImmediate(r));
     expect(s.hubB.of("guest_up")).toEqual([]);
     expect(existsSync(guestsFile)).toBe(false);
+  });
+
+  it("drains a spooled proof for a peer instance into the guest stash on daemon start (#3289 + #3290)", async () => {
+    const pendingDir = mkdtempSync(join(tmpdir(), "ob-3290-pend-"));
+    // Both a live peer instance ("b") and an unknown instance ("nope") spooled while daemon was down.
+    writePendingProof(pendingDir, {
+      v: 1,
+      pid: 4242,
+      hash: HASH_B,
+      at: Date.now(),
+      procStart: "t0",
+      instance: "b",
+      reason: "daemon_unreachable",
+    });
+    writePendingProof(pendingDir, {
+      v: 1,
+      pid: 4242,
+      hash: HASH_C,
+      at: Date.now(),
+      procStart: "t0",
+      instance: "nope",
+      reason: "daemon_unreachable",
+    });
+    const s = await setup({ instances: ["b"], pendingDir });
+    expect(readPendingProofs(pendingDir)).toEqual([]);
+    expect(
+      s.logs.some((l) => l.includes("stashed a proof for the instance b")),
+    ).toBe(true);
+    expect(
+      s.logs.some((l) => l.includes("dropped a proof for the instance nope")),
+    ).toBe(true);
+    // First write on B fires proof_seen -> joins as guest using the drained peer stash.
+    writeTranscript(
+      s.projects,
+      "/a/proj",
+      SID,
+      toolUse("mcp__open-artifacts-b__publish_artifact"),
+    );
+    s.hubB.send({ id: "pb-pend", type: "proof_seen", hash: HASH_B });
+    await vi.waitFor(() => expect(s.hubB.of("guest_up")).toHaveLength(1));
+    await vi.waitFor(() => expect(s.hubB.of("link_bind")).toHaveLength(1));
+    expect(s.hubB.of("link_bind")[0]).toMatchObject({ hash: HASH_B });
   });
 });

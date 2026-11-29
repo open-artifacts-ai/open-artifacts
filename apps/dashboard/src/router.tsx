@@ -340,7 +340,14 @@ const routeTree = root.addChildren([
   agents("/agents"),
   agents("/agents/namespaces"),
   agents("/agents/roles"),
-  agents("/agents/share-notices"),
+  // #3293: Share notices are gone; old links land on Agents.
+  createRoute({
+    getParentRoute: () => root,
+    path: "/agents/share-notices",
+    beforeLoad: () => {
+      throw redirect({ to: "/agents", replace: true } as never);
+    },
+  }),
   route("/a/$id", ViewerRoute),
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),

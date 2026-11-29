@@ -9,7 +9,7 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AGY_DEFAULT_NAME,
   claudeSessionsDir,
@@ -112,6 +112,11 @@ import {
   readClaudeLinks,
   writeClaudeLinks,
 } from "./claude-links.ts";
+import {
+  claudePendingDir,
+  readPendingProofs,
+  removePendingProof,
+} from "./claude-pending.ts";
 import {
   type CodexAgent,
   readCodexAgents,
@@ -262,6 +267,7 @@ export * from "./agents.ts";
 export * from "./agy-names.ts";
 export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
+export * from "./claude-pending.ts";
 export * from "./codex-attest.ts";
 export * from "./codex-names.ts";
 export * from "./codex-taken.ts";
@@ -328,6 +334,17 @@ const LIMITED_RETRY_MS = 5 * 60_000;
  */
 const PENDING_PROOF_MS = 10 * 60_000;
 const PENDING_PROOF_MAX = 64;
+/** #3289: how long a spooled proof retries a missing/mismatched start time before reporting failure. */
+const PENDING_RETRY_MS = 60_000;
+/** #3289: bounded backoff schedule for retrying spooled Claude link proofs (sums to 60 s). */
+const PENDING_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000,
+] as const;
+const unrefTimer: Timer = (ms, fn) => {
+  const t = setTimeout(fn, ms);
+  t.unref();
+  return () => clearTimeout(t);
+};
 /** #2688: a Claude session seen this recently may not have run its helper yet. */
 const LINK_GRACE_MS = 2 * 60_000;
 /** #2688: how many recent unbound proof calls the daemon keeps (causes only). */
@@ -471,6 +488,14 @@ export type DaemonDeps = {
     isRunning?: (pid: number) => boolean;
     /** Proof hashes of live sessions kept across a restart (#2050); default ~/.oa-bus/claude-links.json. */
     linksFile?: string;
+    /** #3289: spooled link-proof hashes from transient mcp-proof failures; default ~/.oa-bus/claude-pending. */
+    pendingDir?: string;
+    /** #3289: test seam for the bounded retry timer of spooled proofs. */
+    pendingTimer?: Timer;
+    /** #3289: test seam for spooled-proof retry backoff delays (ms). */
+    pendingRetryDelaysMs?: readonly number[];
+    /** #3289: test seam called each time the pending-proof spool is read. */
+    onPendingDrain?: () => void;
     /** #2793 S3b: hashes held for another instance than the session's home; default ~/.oa-bus/claude-stash.json. */
     stashFile?: string;
     /** #2793 S3b: the guests kept across a restart; default ~/.oa-bus/claude-guests.json. */
@@ -1092,6 +1117,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * runs is dropped.
    */
   const linksFile = cl.linksFile ?? join(home(), "claude-links.json");
+  const pendingDir = cl.pendingDir ?? claudePendingDir(home());
   const sameProc = (pid: number, procStart: string) =>
     running(pid) && claudeSessions.procStart(pid, procStart) === procStart;
   let saved: ClaudeLink[] = readClaudeLinks(linksFile, undefined, log).filter(
@@ -1920,10 +1946,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * `mcp-proof` calls that bound nothing. Causes and times only: never a proof,
    * a hash or a header.
    */
-  const proofIssues = new Map<
-    number,
-    "proof_timed_out" | "proof_refused" | "proof_unmapped"
-  >();
+  type ProofIssue =
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_process_start"
+    | "process_mismatch"
+    | "wrong_instance";
+  const proofIssues = new Map<number, ProofIssue>();
+  const statusProofCause = (
+    issue: ProofIssue | undefined,
+  ):
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_helper_call" =>
+    issue === undefined
+      ? "no_helper_call"
+      : issue === "proof_timed_out" ||
+          issue === "proof_unmapped" ||
+          issue === "proof_refused"
+        ? issue
+        : "proof_refused";
   const unboundProofs: {
     at: number;
     cause:
@@ -1939,7 +1983,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   ) => {
     unboundProofs.push({ at: Date.now(), cause });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
-    if (pid !== undefined && cause !== "no_process_start") {
+    if (pid !== undefined) {
       proofIssues.delete(pid);
       proofIssues.set(
         pid,
@@ -1947,7 +1991,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? "proof_timed_out"
           : cause === "unmapped_folder"
             ? "proof_unmapped"
-            : "proof_refused",
+            : cause,
       );
       while (proofIssues.size > PENDING_PROOF_MAX) {
         const oldest = proofIssues.keys().next().value;
@@ -2498,6 +2542,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
+  let pendingSpoolPids = new Set<number>();
+  let drainingPending = false;
+  let drainPendingProofs: (opts?: { resetBackoff?: boolean }) => void =
+    () => {};
   const syncClaude = (adoptPid?: number) => {
     const scan = liveClaudeScan(
       claudeSessions,
@@ -2518,6 +2566,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const liveRefs = new Set(live.map((s) => s.ref));
     const livePid = (ref: string, pid: number) =>
       live.some((s) => s.ref === ref && s.pid === pid);
+    let pendingJoined = false;
     for (const s of live) {
       const prev = agents.byRef(s.ref);
       if (prev && prev.kind !== "claude-code") continue;
@@ -2546,6 +2595,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // so a later /clear in this process is recognised (#1295).
       if (prev && prev.procStart === undefined && prev.pid === s.pid) {
         prev.procStart = s.procStart;
+        if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
         // #2861: saved hashes waiting for this pid + start time.
         if (seedLinks(prev)) {
           persistLinks();
@@ -2570,6 +2620,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (!livePid(s.ref, prev.pid)) {
           prev.pid = s.pid;
           prev.procStart = s.procStart;
+          if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
           if (seedLinks(prev)) {
             persistLinks();
             sendLink(prev);
@@ -2644,6 +2695,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       });
       // Found by the sync, not by a hello: its join is logged here, once per record.
       ev("agent_join", { ...agentFields(rec), state: "synced" });
+      if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
       announceUp(rec);
       seedLinks(rec);
       // Its return sockets from before a restart answer again (open-bus #426).
@@ -2651,6 +2703,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       tellOwed(s.ref);
     }
     claimProofs();
+    // #3289: drain only on actual join/adopt/procStart-learned edge events —
+    // never on repeated sync ticks while an already-live PID awaits backoff.
+    if (!drainingPending && pendingJoined) drainPendingProofs();
     sweepGuests();
     let closed = false;
     for (const a of agents.all()) {
@@ -2705,6 +2760,223 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (now - at >= REOPEN_SAME_PROC_MS) reopenedAt.delete(r);
     persistLinks();
     if (closed) announceSessions();
+  };
+
+  // #3289: event-driven drain of `<busHome>/claude-pending/` (startup, spool
+  // publication watcher, session join when retries are active, and bounded
+  // retry backoff — never polled on the periodic sync tick).
+  const pendingTimer: Timer = cl.pendingTimer ?? unrefTimer;
+  const pendingRetryDelays = cl.pendingRetryDelaysMs ?? PENDING_RETRY_DELAYS_MS;
+  let pendingStop: (() => void) | undefined;
+  let pendingAttempt = 0;
+  let pendingWatcher: FSWatcher | undefined;
+  let pendingParentWatcher: FSWatcher | undefined;
+  let pendingStopped = false;
+  /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
+  const pendingFirstSeen = new Map<string, number>();
+  const closePendingParentWatch = (): void => {
+    if (!pendingParentWatcher) return;
+    try {
+      pendingParentWatcher.close();
+    } catch {}
+    pendingParentWatcher = undefined;
+  };
+  const closePendingWatch = (): void => {
+    closePendingParentWatch();
+    if (!pendingWatcher) return;
+    try {
+      pendingWatcher.close();
+    } catch {}
+    pendingWatcher = undefined;
+  };
+  const schedulePendingRetry = (reset = false): void => {
+    if (pendingStopped) return;
+    if (reset) pendingAttempt = 0;
+    pendingStop?.();
+    pendingStop = undefined;
+    const delay =
+      pendingRetryDelays[
+        Math.min(pendingAttempt, pendingRetryDelays.length - 1)
+      ] ?? 1_000;
+    pendingAttempt++;
+    pendingStop = pendingTimer(delay, () => {
+      pendingStop = undefined;
+      drainPendingProofs();
+    });
+  };
+  const ensurePendingWatch = (): void => {
+    if (pendingStopped) return;
+    if (pendingWatcher) {
+      closePendingParentWatch();
+      return;
+    }
+    try {
+      const st = lstatSync(pendingDir);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        const w = watch(pendingDir, () => {
+          if (pendingStopped) return;
+          drainPendingProofs({ resetBackoff: true });
+        });
+        w.on("error", () => {
+          try {
+            w.close();
+          } catch {}
+          if (pendingWatcher === w) pendingWatcher = undefined;
+        });
+        if ("unref" in w && typeof w.unref === "function") w.unref();
+        pendingWatcher = w;
+        closePendingParentWatch();
+        return;
+      }
+      return;
+    } catch {}
+    if (pendingParentWatcher) return;
+    const parent = dirname(pendingDir);
+    const base = basename(pendingDir);
+    try {
+      const onParent = (_event?: string, filename?: string | Buffer | null) => {
+        if (pendingStopped) return;
+        if (
+          typeof filename === "string" &&
+          filename.length > 0 &&
+          filename !== base
+        )
+          return;
+        if (!existsSync(pendingDir)) return;
+        closePendingParentWatch();
+        ensurePendingWatch();
+        drainPendingProofs({ resetBackoff: true });
+      };
+      const pw = watch(parent, onParent);
+      pw.on("error", () => {
+        try {
+          pw.close();
+        } catch {}
+        if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+      });
+      if ("unref" in pw && typeof pw.unref === "function") pw.unref();
+      pendingParentWatcher = pw;
+      if (existsSync(pendingDir)) onParent();
+    } catch {}
+  };
+  drainPendingProofs = (opts) => {
+    if (pendingStopped || drainingPending) return;
+    drainingPending = true;
+    try {
+      if (opts?.resetBackoff) pendingAttempt = 0;
+      pendingStop?.();
+      pendingStop = undefined;
+      cl.onPendingDrain?.();
+      const items = readPendingProofs(pendingDir, undefined, log);
+      const activeFiles = new Set(items.map((i) => i.file));
+      for (const f of [...pendingFirstSeen.keys()])
+        if (!activeFiles.has(f)) pendingFirstSeen.delete(f);
+      const remaining = new Set<number>();
+      if (items.length === 0) {
+        pendingSpoolPids = remaining;
+        pendingAttempt = 0;
+        return;
+      }
+      const now = Date.now();
+      const findLive = (pid: number) =>
+        agents
+          .all()
+          .find((a) => a.kind === "claude-code" && a.live && a.pid === pid);
+      for (const { file, entry } of items) {
+        if (!running(entry.pid)) {
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          continue;
+        }
+        const firstSeen = pendingFirstSeen.get(file) ?? now;
+        pendingFirstSeen.set(file, firstSeen);
+        const start = startOfPid(entry.pid);
+        if (start === null || start === undefined) {
+          if (now - firstSeen >= PENDING_RETRY_MS) {
+            removePendingProof(file);
+            pendingFirstSeen.delete(file);
+            noteUnbound("no_process_start", entry.pid);
+          } else {
+            remaining.add(entry.pid);
+          }
+          continue;
+        }
+        // Original process identity check: entry.procStart is required.
+        if (entry.procStart !== start) {
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          noteUnbound("process_mismatch", entry.pid);
+          continue;
+        }
+        let rec = findLive(entry.pid);
+        if (!rec || rec.procStart === undefined || rec.procStart !== start) {
+          // Adopt on demand (handles non-default homes `discover: false` and
+          // newly written session files without polling the spool on sync).
+          syncClaude(entry.pid);
+          rec = findLive(entry.pid);
+        }
+        if (!rec || rec.procStart === undefined) {
+          if (now - firstSeen > PENDING_PROOF_MS) {
+            removePendingProof(file);
+            pendingFirstSeen.delete(file);
+            noteUnbound("no_live_record", entry.pid);
+          } else {
+            remaining.add(entry.pid);
+          }
+          continue;
+        }
+        if (rec.procStart !== start) {
+          if (now - firstSeen >= PENDING_RETRY_MS) {
+            removePendingProof(file);
+            pendingFirstSeen.delete(file);
+            noteUnbound("process_mismatch", entry.pid);
+          } else {
+            remaining.add(entry.pid);
+          }
+          continue;
+        }
+        const want = entry.instance ?? MAIN_INSTANCE;
+        if (homedOf(rec) === undefined) {
+          holdProof(want, rec, entry.hash);
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          continue;
+        }
+        if (want !== homedOf(rec)) {
+          if (stashPeerProof(want, rec, entry.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            ev("claude_proof_retried", {
+              pid: entry.pid,
+              ref: rec.ref,
+              ...(entry.reason ? { reason: entry.reason } : {}),
+            });
+          } else {
+            dropProof(want, rec);
+          }
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          continue;
+        }
+        proofIssues.delete(entry.pid);
+        rec.linkHashes = withLinkHash(rec.linkHashes, entry.hash);
+        persistLinks();
+        sendLink(rec, entry.hash);
+        removePendingProof(file);
+        pendingFirstSeen.delete(file);
+        ev("claude_proof_retried", {
+          pid: entry.pid,
+          ref: rec.ref,
+          ...(entry.reason ? { reason: entry.reason } : {}),
+        });
+      }
+      pendingSpoolPids = remaining;
+      if (remaining.size > 0) schedulePendingRetry(false);
+      else pendingAttempt = 0;
+    } finally {
+      drainingPending = false;
+    }
   };
 
   /** Open at the last tick: a session reopens only when a TUI newly lists it. */
@@ -3399,8 +3671,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const want = req.instance ?? MAIN_INSTANCE;
       const start = (cl.procStart ?? claudeProcStartOf)(req.pid);
       if (start === null || start === undefined) {
-        noteUnbound("no_process_start");
-        return { bound: false };
+        noteUnbound("no_process_start", req.pid);
+        if (!pendingWatcher) ensurePendingWatch();
+        schedulePendingRetry(true);
+        return { bound: false, reason: "no_process_start" };
       }
       const find = () =>
         agents
@@ -3415,7 +3689,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (rec && rec.procStart !== undefined) {
         if (rec.procStart !== start) {
           noteUnbound("process_mismatch", req.pid);
-          return { bound: false };
+          if (!pendingWatcher) ensurePendingWatch();
+          schedulePendingRetry(true);
+          return { bound: false, reason: "process_mismatch" };
         }
         // #2793 S4: a proof binds only on its own instance's hub, for a
         // session homed there. Anything else is dropped before any hub sees it.
@@ -3436,7 +3712,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             ? { bound: false, reason: "not_added" as const }
             : peer.revoked
               ? { bound: false, reason: "revoked" as const }
-              : { bound: false };
+              : { bound: false, reason: "wrong_instance" };
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
@@ -3610,8 +3886,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               state,
               ...(state === "unlinked"
                 ? {
-                    cause:
-                      proofIssues.get(a.pid) ?? ("no_helper_call" as const),
+                    cause: statusProofCause(proofIssues.get(a.pid)),
                   }
                 : {}),
             };
@@ -3986,6 +4261,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         conns.set(rec.ref, (conns.get(rec.ref) ?? 0) + 1);
         claimProofs();
+        if (
+          rec.kind === "claude-code" &&
+          rec.pid !== undefined &&
+          pendingSpoolPids.has(rec.pid)
+        )
+          drainPendingProofs();
         announceUp(rec);
         if (!piLike(hello.kind)) tellOwed(rec.ref);
         return {
@@ -4119,6 +4400,61 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         },
         ownerAwayUntil: awayUntil,
         codexPendingLocal: (ref) => codexTaken.size(ref),
+        // #3289: plain link-failure detail for a live Claude Code session's `self`.
+        linkIssue: (ref) => {
+          const rec = agents.byRef(ref);
+          if (rec?.kind !== "claude-code" || !rec.live) return undefined;
+          claimProofs();
+          if (rec.pid !== undefined && pendingSpoolPids.has(rec.pid))
+            drainPendingProofs();
+          if ((rec.linkHashes?.length ?? 0) > 0) return undefined;
+          if (rec.pid !== undefined && pendingSpoolPids.has(rec.pid))
+            return undefined;
+          const issue =
+            rec.pid !== undefined ? proofIssues.get(rec.pid) : undefined;
+          if (issue === "no_process_start")
+            return {
+              reason:
+                "process_not_matched (could not read this Claude process's start time)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "process_mismatch" || issue === "proof_refused")
+            return {
+              reason:
+                "process_not_matched (this Claude process did not match the bus session)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "wrong_instance")
+            return {
+              reason:
+                "wrong_instance (the link proof was for another instance than this folder's)",
+              action: `check \`${BUS_CMD} use\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_timed_out")
+            return {
+              reason: "link proof timed out before this session was registered",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_unmapped")
+            return {
+              reason: "this folder is not tied to an instance yet",
+              action: `run \`${BUS_CMD} use\` in this folder to bind it`,
+            };
+          if (Date.now() - (agents.firstSeen(rec.ref) ?? 0) < LINK_GRACE_MS)
+            return undefined;
+          const lane = laneOfRef(rec.ref);
+          if (!lane) return undefined;
+          const hasOaEntry =
+            mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).length > 0 ||
+            (isAbsolute(rec.cwd) &&
+              mcpEntryNames(join(rec.cwd, ".mcp.json"), lane.cfg.hub, rec.cwd)
+                .length > 0);
+          if (!hasOaEntry) return undefined;
+          return {
+            reason: "no link proof reached the daemon",
+            action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+          };
+        },
         // The self tool's status: the agent's own row on its roster.
         ownRow: (ref) => {
           const me = agents.byRef(ref);
@@ -5423,6 +5759,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     restoreAgy(rows, false);
   }
   sync();
+  ensurePendingWatch();
+  drainPendingProofs({ resetBackoff: true });
   // #3028: every ref the last run announced that this run cannot see (its
   // session is gone) starts as closed, so the link's first `sessions` frame
   // ends its row at the hub. Read after the sync, so a session that is still
@@ -5579,6 +5917,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       guestsStopped = true;
       for (const cancel of [...transcriptWatches]) cancel();
       transcriptWatches.clear();
+      pendingStopped = true;
+      pendingStop?.();
+      pendingStop = undefined;
+      closePendingWatch();
       if (codexDiscoverTimer !== undefined) {
         clearTimeout(codexDiscoverTimer);
         codexDiscoverTimer = undefined;

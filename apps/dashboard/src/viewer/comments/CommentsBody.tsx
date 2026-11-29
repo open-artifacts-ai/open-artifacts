@@ -39,6 +39,7 @@ import {
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
+import { firstName } from "../../foryou/held";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
@@ -751,6 +752,33 @@ function Composer({
     setActiveOpt(0);
     pickedAt.current = at;
   };
+  const mentionOwner = (owner: string) => {
+    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    setText(`${before}@${owner} ${text.slice(caret)}`);
+    const at = before.length + owner.length + 2;
+    setCaret(at);
+    setMenuOff(false);
+    setActiveOpt(0);
+    pickedAt.current = at;
+  };
+  // #2577 gap 2: owners whose agent will hold the mention until allowed.
+  const heldOwners = useMemo(() => {
+    const keys = new Set(mentionedKeys(text, pool));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const a of pool) {
+      if (
+        keys.has(a.key) &&
+        a.owner &&
+        a.askState === "held" &&
+        !seen.has(a.owner)
+      ) {
+        seen.add(a.owner);
+        out.push(a.owner);
+      }
+    }
+    return out;
+  }, [text, pool]);
   // Put the caret after the picked name in the same commit as the new text. A
   // frame later is too late: keys typed in between land before it (#1795).
   useLayoutEffect(() => {
@@ -1110,6 +1138,7 @@ function Composer({
           active={activeIdx}
           query={query ?? ""}
           onPick={pick}
+          onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
           anchorRef={ref}
         />
@@ -1129,6 +1158,17 @@ function Composer({
             setText((t) => removeMention(t, a.name, pool));
           }}
         />
+      )}
+      {heldOwners.length > 0 && (
+        <p
+          role="status"
+          data-held-hint=""
+          className={`m-0 ${TXT} text-muted-foreground`}
+        >
+          {heldOwners
+            .map((owner) => `${owner}'s agent answers once ${owner} allows it.`)
+            .join(" ")}
+        </p>
       )}
       {!api.canShare && unreadablePicked.length > 0 && (
         <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
@@ -1358,6 +1398,20 @@ function Who({
   );
 }
 
+const RATE_LIMIT_NOTICE =
+  "That's a lot of mentions. Try again in a few minutes.";
+
+/** #2577 gap 6: turns the server's generic hourly-limit notice into the named 10/hour line when an owner is known. */
+function formatCommentNotice(notice: string, c: CommentT): string {
+  if (notice !== RATE_LIMIT_NOTICE) return notice;
+  const owner = (c.mentions ?? []).find((m) => m.for)?.for;
+  if (!owner) {
+    return "You've asked other people's agents 10 times this hour. Try again in a few minutes.";
+  }
+  const name = firstName(owner);
+  return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
+}
+
 function CommentRow({
   api,
   thread,
@@ -1571,9 +1625,20 @@ function CommentRow({
         />
         {notice && (
           <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
-            {notice}
+            {formatCommentNotice(notice, c)}
           </p>
         )}
+        {!api.guest &&
+          !api.capped &&
+          c.author.kind === "agent" &&
+          (c.mentions ?? []).some((m) => m.for && m.for !== c.author.for) && (
+            <p
+              data-agent-no-ask=""
+              className={`m-0 ${TXT} text-muted-foreground`}
+            >
+              Agents can't ask other people's agents.
+            </p>
+          )}
         {mode === "delete" && (
           <div
             role="alertdialog"

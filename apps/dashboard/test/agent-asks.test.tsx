@@ -765,4 +765,28 @@ describe("the @ list", () => {
     fireEvent.mouseDown(screen.getByRole("option", { name: /Web/ }));
     expect(onPick).toHaveBeenCalledTimes(1);
   });
+
+  it("offers 'Mention <owner> instead' on an off agent and picks the person or notifies fallback (#2577 gap 5)", () => {
+    const onPick = vi.fn();
+    const onMentionOwner = vi.fn();
+    const ana = {
+      key: "person:u_ana",
+      name: "Ana Silva",
+      online: false,
+    } as ReturnType<typeof agent>;
+    render(
+      <MentionMenu
+        id="m"
+        matches={[agent("Payroll", "Ana", "off"), ana]}
+        all={[agent("Payroll", "Ana", "off"), ana]}
+        active={0}
+        onPick={onPick}
+        onMentionOwner={onMentionOwner}
+      />,
+    );
+    const instead = screen.getByRole("button", { name: "Mention Ana instead" });
+    fireEvent.mouseDown(instead);
+    expect(onPick).toHaveBeenCalledWith(ana);
+    expect(onMentionOwner).not.toHaveBeenCalled();
+  });
 });

@@ -1,15 +1,22 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
-import { createEventLog, MAIN_INSTANCE, nameProblem } from "@oa/bus-daemon";
-import { daemonLinkProofDetail, systemTool } from "@oa/bus-ipc";
 import {
-  LINK_PROOF_HEADER,
-  LINK_WHY_HEADER,
-  type LinkProofReason,
-} from "@oa/bus-protocol";
+  claudePendingDir,
+  claudeProcStartOf,
+  createEventLog,
+  MAIN_INSTANCE,
+  nameProblem,
+  writePendingProof,
+} from "@oa/bus-daemon";
+import {
+  daemonLinkProofResult,
+  type LinkProofReply,
+  systemTool,
+} from "@oa/bus-ipc";
+import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 
@@ -20,12 +27,16 @@ const LOG_WAIT_MS = 300;
 export type ProofDeps = {
   /** A process's parent and executable name; null when it cannot be read. */
   proc: (pid: number) => { ppid: number; name: string } | null;
-  /** Tells the daemon; true (or `{ bound: true }`) when a live Claude record took the hash. */
+  /** Tells the daemon; boolean or `{ bound, reason }` (true when a live record took the hash). */
   link: (
     pid: number,
     hash: string,
     instance?: string,
-  ) => Promise<boolean | { bound: boolean; reason?: LinkProofReason }>;
+  ) => Promise<boolean | LinkProofReply>;
+  /** Start time of `pid` for PID-reuse verification when spooling a retry. */
+  procStart?: (pid: number) => string | null;
+  /** Whether a bus is installed in `ctx.home` (default: `machine.json` exists). */
+  canSpool?: () => boolean;
   /** 32 random bytes. */
   random: () => Buffer;
   /** The helper's own parent: the shell, or Claude itself. */
@@ -109,8 +120,9 @@ export async function mcpProof(
   ctx: Ctx,
   deps: ProofDeps = {
     proc: readProc,
+    procStart: claudeProcStartOf,
     link: (pid, hash, instance) =>
-      daemonLinkProofDetail({
+      daemonLinkProofResult({
         path: daemonSocketPath(ctx.home),
         pid,
         hash,
@@ -125,6 +137,7 @@ export async function mcpProof(
   if (token) headers.Authorization = `Bearer ${token}`;
   let why: string | undefined;
   let detail: string | undefined;
+  let retrying = false;
   let claude: number | undefined;
   // #2793 S4: the proof is for one instance. No flag means main, and then the
   // daemon is told nothing new. A name that is not one is never turned into main.
@@ -142,25 +155,50 @@ export async function mcpProof(
     } catch {
       why = "process_table_error";
     }
-  if (claude !== undefined)
+  if (claude !== undefined) {
+    const proof = deps.random().toString("base64url");
+    const hash = createHash("sha256").update(proof).digest("hex");
+    const installed = deps.canSpool
+      ? deps.canSpool()
+      : existsSync(join(ctx.home, "machine.json"));
+    const readStart = (): string | null => {
+      try {
+        return (deps.procStart ?? claudeProcStartOf)(claude) || null;
+      } catch {
+        return null;
+      }
+    };
+    // #3289: capture original process start time BEFORE the asynchronous link
+    // call, so a PID reused while waiting on the daemon can never supply a
+    // replacement process's start time to the retry spool.
+    const origProcStart = installed ? readStart() : null;
+    let transientReason:
+      | "daemon_unreachable"
+      | "process_not_matched"
+      | undefined;
     try {
-      const proof = deps.random().toString("base64url");
-      const hash = createHash("sha256").update(proof).digest("hex");
-      // The daemon answers false when the pid could not match or this instance
-      // isn't added/is revoked. When it names `not_added` or `revoked`, emit
-      // the non-secret LINK_WHY_HEADER (never a proof) so writes on that
-      // instance report the failed link while non-bus users stay silent (#3290).
-      const raw = await (instance === undefined
+      const reply = await (instance === undefined
         ? deps.link(claude, hash)
         : deps.link(claude, hash, instance));
-      const res = typeof raw === "boolean" ? { bound: raw } : raw;
-      if (res.bound) headers[LINK_PROOF_HEADER] = proof;
-      else if (res.reason === "not_added" || res.reason === "revoked") {
-        headers[LINK_WHY_HEADER] = res.reason;
-        why = res.reason;
-      } else why = "process_not_matched";
+      const bound = typeof reply === "boolean" ? reply : reply.bound;
+      const reason = typeof reply === "boolean" ? undefined : reply.reason;
+      if (bound) {
+        headers[LINK_PROOF_HEADER] = proof;
+      } else if (reason === "not_added" || reason === "revoked") {
+        // #3290: permanent refusal for this instance — emit the non-secret
+        // LINK_WHY_HEADER (never a proof and never spooled) so writes on that
+        // instance report the failed link while non-bus users stay silent.
+        headers[LINK_WHY_HEADER] = reason;
+        why = reason;
+      } else if (reason === "wrong_instance") {
+        why = "wrong_instance";
+      } else {
+        why = "process_not_matched";
+        transientReason = "process_not_matched";
+      }
     } catch (e) {
       why = "daemon_unreachable";
+      transientReason = "daemon_unreachable";
       // The class only (never a message or a path): why the daemon was not reached.
       const code = (e as { code?: unknown })?.code;
       const msg = e instanceof Error ? e.message : "";
@@ -171,6 +209,32 @@ export async function mcpProof(
             ? "timeout"
             : "other";
     }
+    // #3289: Claude Code caches headersHelper output for the entire MCP
+    // connection and never re-runs it without a manual /mcp Reconnect. When an
+    // installed bus hits a transient failure AND we captured the original
+    // Claude process's start time before the async link call (and it has not
+    // already moved to a replacement process), spool ONLY the SHA-256 hash for
+    // the daemon to retry automatically and still print the proof header so
+    // the session links with zero user action.
+    if (transientReason !== undefined && installed && origProcStart) {
+      const afterStart = readStart();
+      if (afterStart === null || afterStart === origProcStart) {
+        try {
+          writePendingProof(claudePendingDir(ctx.home), {
+            v: 1,
+            pid: claude,
+            hash,
+            at: ctx.now(),
+            procStart: origProcStart,
+            ...(instance !== undefined ? { instance } : {}),
+            reason: transientReason,
+          });
+          headers[LINK_PROOF_HEADER] = proof;
+          retrying = true;
+        } catch {}
+      }
+    }
+  }
   // Claude's connect comes first: the headers go out before the log is touched.
   say(ctx, JSON.stringify(headers));
   if (why !== undefined)
@@ -179,6 +243,7 @@ export async function mcpProof(
       events(UNBOUND_EVENT, {
         reason: why,
         ...(detail !== undefined ? { code: detail } : {}),
+        ...(retrying ? { state: "retrying" } : {}),
       });
       // Bounded: a slow disk never holds the helper up.
       await Promise.race([

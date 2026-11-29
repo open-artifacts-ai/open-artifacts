@@ -139,9 +139,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
   "DELETE /api/v1/me/push/subscriptions/:id": { user: "the caller" },
-  // #1292: the caller's own share-notice picks; PUT browser sessions only (handler).
-  "GET /api/v1/bus/share-notices": { org: "mcp.connect" },
-  "PUT /api/v1/bus/share-notices": { org: "mcp.connect" },
   "GET /api/v1/members": { org: "members.manage" },
   "POST /api/v1/members": { org: "members.manage" },
   "PATCH /api/v1/members/:id": { org: "members.manage" },
@@ -458,10 +455,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // A capped caller can revoke their own machine (as DELETE R.busMachines).
   "POST /bus/machines/:id/revoke": {
     public: "revoke; form CSRF, the caller's own machine only",
-  },
-  // #1299: as PUT R.shareNotices, a plan cap refuses the save.
-  "POST /bus/share-notices": {
-    public: "share notices; form CSRF, checks canConnect, plan cap refuses",
   },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
   // #2552 the version the instance names: owner only, cookie session only (handler).

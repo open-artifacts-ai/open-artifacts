@@ -393,7 +393,6 @@ describe("what reaches a guest (#2793 S3b)", () => {
   );
 
   it.each([
-    ["shared", {}],
     ["changed", {}],
     ["commented", {}],
     ["ask_later", {}],
