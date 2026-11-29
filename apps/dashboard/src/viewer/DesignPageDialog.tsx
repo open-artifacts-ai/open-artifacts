@@ -14,21 +14,23 @@ import { useId, useRef, useState } from "react";
 
 export function DesignPageDialog({
   rename,
+  saveRename,
   disabled,
   save,
 }: {
-  rename?: { name: string; save: (name: string) => Promise<boolean> };
+  rename?: { id: string; name: string };
+  saveRename: (id: string, name: string) => Promise<boolean>;
   disabled: boolean;
   save: (name: string) => Promise<boolean>;
 }) {
   const inputId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [mode, setMode] = useState<"add" | "rename">("add");
+  const [renameId, setRenameId] = useState<string>();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const title = mode === "add" ? "Add page" : "Rename page";
+  const title = renameId ? "Rename page" : "Add page";
   return (
     <Dialog
       open={open}
@@ -58,7 +60,7 @@ export function DesignPageDialog({
           <DropdownMenuItem
             disabled={disabled}
             onSelect={() => {
-              setMode("add");
+              setRenameId(undefined);
               setDraft("");
               setFailed(false);
               setOpen(true);
@@ -69,8 +71,9 @@ export function DesignPageDialog({
           <DropdownMenuItem
             disabled={!rename}
             onSelect={() => {
-              setMode("rename");
-              setDraft(rename?.name ?? "");
+              if (!rename) return;
+              setRenameId(rename.id);
+              setDraft(rename.name);
               setFailed(false);
               setOpen(true);
             }}
@@ -94,7 +97,11 @@ export function DesignPageDialog({
             setBusy(true);
             setFailed(false);
             try {
-              if (await (mode === "add" ? save : rename?.save)?.(draft.trim()))
+              if (
+                await (renameId
+                  ? saveRename(renameId, draft.trim())
+                  : save(draft.trim()))
+              )
                 setOpen(false);
               else setFailed(true);
             } finally {

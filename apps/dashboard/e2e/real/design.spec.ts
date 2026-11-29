@@ -1554,7 +1554,16 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
           touchPoints: [],
         });
       };
-      await page.getByRole("button", { name: "Pan Canvas" }).click();
+      const pan = page.getByRole("button", { name: "Pan Canvas" });
+      await pan.click();
+      await expect(pan).toBeFocused();
+      await expect(pan).toHaveAttribute("aria-pressed", "true");
+      await pan.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+      await expect(pan).toHaveAttribute("aria-pressed", "true");
+      await page.keyboard.press("Escape");
+      await expect(pan).toHaveAttribute("aria-pressed", "false");
+      await expect(pan).toBeFocused();
+      await pan.click();
       const beforePan = await mobile.boundingBox();
       const bounds = await canvas.boundingBox();
       if (!beforePan || !bounds) throw new Error("Missing Canvas bounds");
@@ -3589,6 +3598,133 @@ test("duplicating a container preserves descendants and appearance after reopeni
   } finally {
     await client.close();
   }
+});
+
+test("page rename recovery stays bound to the original page ID", async ({
+  page,
+  member: _member,
+}) => {
+  const created = await page.request.post(DESIGN_CREATE_PATH, {
+    headers: { "X-OA-Request": "1" },
+    data: {
+      title: "Rename recovery",
+      requestId: randomUUID(),
+      template: "blank",
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const path = designPath(id);
+  const inspect = async () =>
+    DesignSnapshotSchema.parse(await (await page.request.get(path)).json());
+  const version = await inspect();
+  const a = randomUUID();
+  const b = randomUUID();
+  const seed = await page.request.post(path, {
+    headers: { "X-OA-Request": "1" },
+    data: {
+      requestId: randomUUID(),
+      baseVersion: version.version,
+      changes: [
+        {
+          field: "layout",
+          revision: version.native?.layout.revision,
+          value: [
+            { id: a, name: "Page A", boards: [] },
+            { id: b, name: "Page B", boards: [] },
+          ],
+        },
+      ],
+    },
+  });
+  expect(seed.ok()).toBe(true);
+  await page.goto(viewerPath(id));
+  const pages = page.getByRole("navigation", { name: "Design pages" });
+  const pageButton = (name: string) =>
+    pages.getByRole("button", { name, exact: true });
+  const manage = page.getByRole("button", { name: "Page management" });
+  const rename = page.getByRole("menuitem", { name: "Rename page" });
+  const dialog = page.getByRole("dialog", { name: "Rename page" });
+  const name = dialog.getByLabel("Page name");
+  const posted = () =>
+    page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname === path,
+    );
+  const expectPages = async (version: number, aName: string, bName: string) => {
+    const snapshot = await inspect();
+    expect(snapshot.version).toBe(version);
+    expect(
+      snapshot.native?.layout.value.map(({ id, name }) => [id, name]),
+    ).toEqual([
+      [a, aName],
+      [b, bName],
+    ]);
+  };
+  const openRename = async (oldName: string) => {
+    await manage.click();
+    await rename.click();
+    await expect(name).toHaveValue(oldName);
+  };
+
+  await openRename("Page A");
+  await page.route(`**${path}`, (route) => route.abort(), { times: 1 });
+  await name.fill("A draft");
+  const failed = posted();
+  await name.press("Enter");
+  const first = (await failed).postDataJSON();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await name.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await pageButton("Page B").click();
+  await manage.click();
+  await expect(rename).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expectPages(2, "Page A", "Page B");
+
+  await pageButton("Page A").click();
+  await openRename("Page A");
+  await name.fill("A changed");
+  const changed = posted();
+  await name.press("Enter");
+  const next = (await changed).postDataJSON();
+  expect(next.requestId).not.toBe(first.requestId);
+  expect(next.baseVersion).toBe(first.baseVersion);
+  await expect(dialog).toBeHidden();
+  await expectPages(3, "A changed", "Page B");
+
+  await openRename("A changed");
+  await page.route(
+    `**${path}`,
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await name.fill("A committed");
+  const lost = posted();
+  await name.press("Enter");
+  const committed = (await lost).postDataJSON();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await name.press("Escape");
+  await expect(dialog).toBeHidden();
+  await pageButton("Page B").click();
+  const retry = posted();
+  await page.getByRole("button", { name: "Retry page rename" }).click();
+  expect((await retry).postDataJSON()).toEqual(committed);
+  await expect(
+    page.getByRole("button", { name: "Retry page rename" }),
+  ).toHaveCount(0);
+  await expect(pageButton("Page B")).toHaveAttribute("aria-current", "page");
+  await expectPages(4, "A committed", "Page B");
+
+  await openRename("Page B");
+  await name.fill("B changed");
+  await name.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expectPages(5, "A committed", "B changed");
 });
 
 test("authors add and rename pages while recovering a failed save at phone width", async ({

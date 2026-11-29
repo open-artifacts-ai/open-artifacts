@@ -312,15 +312,19 @@ export function DesignCanvas({
     )
       setPreview({ id, ...change });
   };
-  const savePage = async (name: string, rename: boolean) => {
-    const operation = rename ? "rename-page" : "add-page";
+  const pendingRenameId =
+    failedCanvas && canvasIntent.target.operation === "rename-page"
+      ? canvasIntent.target.page
+      : undefined;
+  const savePage = async (name: string, renameId?: string) => {
+    const operation = renameId ? "rename-page" : "add-page";
     const retained =
-      failedCanvas && canvasIntent.target.operation === operation
+      failedCanvas &&
+      canvasIntent.target.operation === operation &&
+      (!renameId || pendingRenameId === renameId)
         ? canvasIntent
         : undefined;
-    const pageId =
-      retained?.target.page ?? (rename ? page?.id : crypto.randomUUID());
-    if (!pageId) return false;
+    const pageId = renameId ?? retained?.target.page ?? crypto.randomUUID();
     let saved: boolean;
     if (retained && "changes" in retained.command) {
       if (commit.status === "conflict") return false;
@@ -345,15 +349,18 @@ export function DesignCanvas({
         );
       }
     } else {
-      if (rename && page?.name === name) return true;
-      const layout = rename
+      if (!canEdit) return false;
+      const target = renameId && pages.find(({ id }) => id === renameId);
+      if (renameId && !target) return false;
+      if (target && target.name === name) return true;
+      const layout = renameId
         ? pages.map((entry) =>
             entry.id === pageId ? { ...entry, name } : entry,
           )
         : [...pages, { id: pageId, name, boards: [] }];
       saved = await saveLayout(layout, [], { page: pageId, operation });
     }
-    if (saved && !rename) {
+    if (saved && !renameId) {
       setCamera(undefined);
       onSelect({ page: pageId });
     }
@@ -694,8 +701,16 @@ export function DesignCanvas({
           : "No selection or gesture",
     },
   };
-  const onCanvasKey = (event: KeyboardEvent<HTMLElement>) => {
+  const onWorkspaceKey = (event: KeyboardEvent<HTMLElement>) => {
     const key = designKeyboardCommand(event);
+    if (
+      !key ||
+      (key !== "cancel" &&
+        !(
+          event.target instanceof Node && canvas.current?.contains(event.target)
+        ))
+    )
+      return;
     const command =
       key === "remove"
         ? element
@@ -917,7 +932,12 @@ export function DesignCanvas({
   } as CSSProperties;
 
   return (
-    <div className="absolute inset-0 flex flex-col bg-muted/40" style={style}>
+    <section
+      aria-label="Design workspace"
+      className="absolute inset-0 flex flex-col bg-muted/40"
+      style={style}
+      onKeyDown={onWorkspaceKey}
+    >
       <div className="border-b border-border bg-background px-4 py-2">
         <div className="flex flex-wrap gap-1">
           <nav className="flex flex-wrap gap-1" aria-label="Design pages">
@@ -941,12 +961,14 @@ export function DesignCanvas({
             <DesignPageDialog
               rename={
                 page &&
-                (canEdit || canvasIntent?.target.operation === "rename-page")
-                  ? { name: page.name, save: (name) => savePage(name, true) }
+                (canEdit ||
+                  (pendingRenameId === page.id && commit.status === "error"))
+                  ? { id: page.id, name: page.name }
                   : undefined
               }
               disabled={!canEdit || pages.length >= 12}
-              save={(name) => savePage(name, false)}
+              save={savePage}
+              saveRename={(id, name) => savePage(name, id)}
             />
           )}
         </div>
@@ -1133,7 +1155,9 @@ export function DesignCanvas({
                 >
                   {canvasIntent.target.operation === "geometry"
                     ? "Retry position or size"
-                    : "Retry Canvas change"}
+                    : canvasIntent.target.operation === "rename-page"
+                      ? "Retry page rename"
+                      : "Retry Canvas change"}
                 </Button>
                 <Button
                   size="sm"
@@ -1181,7 +1205,6 @@ export function DesignCanvas({
               setCamera(fitArtboards(event.currentTarget, [rects[index]]));
             }
           }}
-          onKeyDown={onCanvasKey}
           onPointerDown={pan}
           onPointerMove={updateDrag}
           onPointerUp={finishDrag}
@@ -1330,6 +1353,6 @@ export function DesignCanvas({
           </div>
         </section>
       </div>
-    </div>
+    </section>
   );
 }
