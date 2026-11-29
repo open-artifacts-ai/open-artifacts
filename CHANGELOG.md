@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.288.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.288.0...v0.288.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **library:** restore Needs your answer as an in-place Library filter ([#3467](https://github.com/open-artifacts-ai/open-artifacts/issues/3467)) ([#3468](https://github.com/open-artifacts-ai/open-artifacts/issues/3468)) ([1857a22](https://github.com/open-artifacts-ai/open-artifacts/commit/1857a228da4752ee3f3ca87f2f9ed4faf0b0a06b))
+* **test:** use TMPDIR-respecting child in tmp-root.test.ts on macOS ([#3464](https://github.com/open-artifacts-ai/open-artifacts/issues/3464)) ([1bee790](https://github.com/open-artifacts-ai/open-artifacts/commit/1bee790cb6b83aeb4fb636fc822c317605d7c506))
+
+## [0.288.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.287.1...v0.288.0) (2026-11-29)
+
+
+### Features
+
+* **library:** Make a copy of a page ([#3465](https://github.com/open-artifacts-ai/open-artifacts/issues/3465)) ([b4744ff](https://github.com/open-artifacts-ai/open-artifacts/commit/b4744ff2e1490e91d18e3c416e7ce2231f9b3a42))
+
+
+### Bug Fixes
+
+* **test:** strip random CSRF token in bus approval HTML assertion ([#1428](https://github.com/open-artifacts-ai/open-artifacts/issues/1428)) ([#3463](https://github.com/open-artifacts-ai/open-artifacts/issues/3463)) ([a8ea321](https://github.com/open-artifacts-ai/open-artifacts/commit/a8ea321351de2b6e7301f32836e8bff2bcc122cc))
+
 ## [0.287.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.287.0...v0.287.1) (2026-11-29)
 
 

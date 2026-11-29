@@ -38,11 +38,12 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
-import { ownAccessLabel, useCan } from "../auth/permissions";
+import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -352,6 +353,11 @@ export function TitleBar({
   const del = useDeleteArtifact(artifact.id);
   const offerUndo = useOfferUndo();
   const [confirm, setConfirm] = useState(false);
+  const [copying, setCopying] = useState(false);
+  // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
+  const hosted = useHosted();
+  const canCreate =
+    authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
   const canShare = authed && !outsider && (can.share || can.setVisibility);
   const canDelete = authed && can.delete;
@@ -458,7 +464,12 @@ export function TitleBar({
   );
   const items: (
     | "separator"
-    | { label: string; danger?: boolean; onSelect: () => void }
+    | {
+        label: string;
+        danger?: boolean;
+        disabled?: boolean;
+        onSelect: () => void;
+      }
   )[] = [
     {
       label: "Copy link",
@@ -481,6 +492,15 @@ export function TitleBar({
           () => {},
         ),
     },
+    ...(authed && canCreate
+      ? [
+          {
+            label: "Make a copy",
+            disabled: gone,
+            onSelect: () => setCopying(true),
+          },
+        ]
+      : []),
     ...(authed && entry
       ? [
           {
@@ -836,6 +856,7 @@ export function TitleBar({
                     <DropdownMenuItem
                       key={it.label}
                       variant={it.danger ? "destructive" : "default"}
+                      disabled={it.disabled}
                       onSelect={it.onSelect}
                     >
                       {it.label}
@@ -883,6 +904,12 @@ export function TitleBar({
             },
           });
         }}
+      />
+      <CopyDialog
+        open={copying}
+        onClose={() => setCopying(false)}
+        artifact={artifact}
+        version={version}
       />
     </div>
   );

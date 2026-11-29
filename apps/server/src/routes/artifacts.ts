@@ -1,5 +1,6 @@
 import {
   ArtifactPatchSchema,
+  CopyArtifactInputSchema,
   DESIGN_CREATE_PATH,
   DesignApplySchema,
   DesignCreateSchema,
@@ -45,6 +46,7 @@ import {
   undelete,
 } from "../services/artifacts.js";
 import { pageAgentFor } from "../services/comments.js";
+import { copyArtifact } from "../services/copy.js";
 import {
   commitDesign,
   createDesign,
@@ -284,6 +286,35 @@ export function mountArtifacts(app: AppType): void {
   app.post(`${ARTIFACT}/undelete`, async (c) => {
     const user = requireUser(c);
     return c.json(await undelete(c.env, user, idParam(c), execCtx(c)));
+  });
+
+  // #3461: make a copy of a page, for any uncapped signed-in person who can see it.
+  app.post(`${ARTIFACT}/copy`, async (c) => {
+    const user = requireUser(c);
+    const id = idParam(c);
+    const buf = await readCapped(c, MAX_PATCH);
+    let raw: unknown = {};
+    if (buf.byteLength > 0) {
+      const text = utf8Decoder.decode(buf).trim();
+      if (text.length > 0) {
+        try {
+          raw = JSON.parse(text);
+        } catch {
+          throw new ApiError("bad_request", "Invalid JSON body");
+        }
+      }
+    }
+    const parsed = CopyArtifactInputSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    return c.json(
+      await copyArtifact(c.env, user, id, parsed.data, agentOf(c), execCtx(c)),
+      201,
+    );
   });
 
   // Viewer+. Defaults to the current version; ?v= must exist (else 404).

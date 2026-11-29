@@ -307,6 +307,7 @@ export function expected(
   // Comments: as data writes under "viewers" (a capped caller is read-only).
   if (action === "comments.write") return yes(writer || !t.session);
   if (action === "storage") return yes(writer);
+  if (action === "copy") return yes(writer);
   if (action === "thumbnail.write")
     // A viewer is eligible for the first thumbnail only, through a share or
     // a team role on a team artifact (never public visibility alone); the

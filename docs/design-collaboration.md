@@ -36,6 +36,8 @@ In Select mode, drag a selected Free layer or its **Move** handle. Use **Resize*
 
 Select a button and choose a **Prototype link** in Properties to jump to an Artboard when the button is activated in Preview. Choose **No link** to clear it. The selector lists Artboards by page. Save properties before opening Preview.
 
+Use **Make a copy** in the artifact menu to start an independent Design from the version you are viewing. The copy starts at version 1 with the saved source, generated HTML and image bytes. It is private by default. The artifact copy dialog controls whether eligible shares and comments are copied.
+
 ## Linked components
 
 Select an ordinary container and choose **Create component** in Layers → Components. Name its Main and confirm. The selected container becomes its first linked instance. Existing layer IDs and comment targets stay in place. Select another Artboard and choose **Insert instance** under the Main to reuse it. Duplicate a selected instance from Layers to copy its local geometry and content overrides.
@@ -194,11 +196,11 @@ A publish whose D1 reply is lost checks the primary for the exact manifest writt
 
 ### Staged upload lifecycle
 
-Migration 0063 adds the bounded upload lifecycle. Admission charges outstanding reservations against byte and count limits. A checksummed PUT prepares immutable durable bytes before acknowledging success. Publish consumes the upload in the same D1 transaction as the version and receipt. Expiry and publish are mutually exclusive, and a consumed upload remains readable through its committed manifest. Recovery reclaims abandoned staging through fenced cleanup. Hosted delayed-stream fencing and the Workers 10 ms CPU gate require hosted verification.
+Migration 0064 adds the bounded upload lifecycle. Admission charges outstanding reservations against byte and count limits. A checksummed PUT prepares immutable durable bytes before acknowledging success. Publish consumes the upload in the same D1 transaction as the version and receipt. Expiry and publish are mutually exclusive, and a consumed upload remains readable through its committed manifest. Recovery reclaims abandoned staging through fenced cleanup. Hosted delayed-stream fencing and the Workers 10 ms CPU gate require hosted verification.
 
 ### Server and content worker compatibility
 
-Migration 0062 adds native Design flags to artifacts and versions. Design-aware workers report `design` and serve the generated preview while retaining `design/project.json` as the typed version entry. Run the forward migration before starting that worker pair.
+Migration 0063 adds native Design flags to artifacts and versions. Design-aware workers report `design` and serve the generated preview while retaining `design/project.json` as the typed version entry. Run the forward migration before starting that worker pair.
 
 After the first Design write, rolling back either worker degrades Design availability. An older app can list the artifact as HTML, and an older content worker can serve the typed JSON as the default view. Direct authorized preview files and fixed version bytes remain available. D1 rejects old generic writes and restores to a Design atomically, including their version bump. Existing metadata settings still obey the same access rules.
 

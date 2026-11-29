@@ -1,0 +1,1103 @@
+// #3461: Make a copy of a page, like Google Docs, for anyone who can see it.
+// Decision (Leo, 2026-11-29): "Let's add the ability to duplicate an artifact
+// when I don't have the permission to edit it (or even when I do). Let's match
+// Google Docs"
+import { env } from "cloudflare:workers";
+import {
+  type ArtifactSummary,
+  type CommentList,
+  DESIGN_CREATE_PATH,
+  DESIGN_SOURCE,
+  DesignSnapshotSchema,
+  designAppearanceField,
+  designBoardPath,
+  designElementField,
+  designPath,
+  newId,
+  R,
+  type Share,
+  UploadCreatedSchema,
+  type VersionInfo,
+  viewerPath,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import { purgeNow } from "../src/services/artifacts.js";
+import { DOC_SWITCH } from "../src/services/doc-switch.js";
+import {
+  api,
+  errOf,
+  fetchAndWait,
+  login,
+  PAID_ENV,
+  runIndex,
+} from "./helpers.js";
+
+const app = createApp();
+const SPACES_ENV = { ...(env as object), FEATURES: "spaces" } as typeof env;
+const DOCS_ENV = { ...(PAID_ENV as object), FEATURES: "spaces" } as typeof env;
+
+// Minimal valid 1x1 PNG bytes for comment picture copy test.
+const PNG = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK18AAAAASUVORK5CYII=",
+  ),
+  (c) => c.charCodeAt(0),
+);
+
+async function publishPage(
+  cookie: string,
+  body: Record<string, unknown>,
+  e = env,
+): Promise<{ id: string; version: number }> {
+  const r = await api(
+    app as never,
+    R.artifacts,
+    cookie,
+    {
+      method: "POST",
+      body,
+    },
+    e,
+  );
+  expect(r.status).toBe(201);
+  return (await r.json()) as { id: string; version: number };
+}
+
+describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
+  const tag = newId().slice(0, 6).toLowerCase();
+  let owner: { cookie: string; userId: string; email: string };
+  let viewer: { cookie: string; userId: string; email: string };
+  let commenter: { cookie: string; userId: string; email: string };
+  let editor: { cookie: string; userId: string; email: string };
+  let stranger: { cookie: string; userId: string; email: string };
+  let guest: { cookie: string; userId: string; email: string };
+  let restricted: { cookie: string; userId: string; email: string };
+
+  beforeAll(async () => {
+    const mk = async (
+      name: string,
+      role: "owner" | "admin" | "member" | "guest" = "member",
+    ) => {
+      const email = `cp-${name}-${tag}@x.com`;
+      const l = await login(email, role);
+      return { ...l, email };
+    };
+    owner = await mk("owner", "owner");
+    viewer = await mk("viewer", "member");
+    commenter = await mk("commenter", "member");
+    editor = await mk("editor", "member");
+    stranger = await mk("stranger", "member");
+    guest = await mk("guest", "guest");
+    restricted = await mk("restricted", "member");
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(restricted.userId)
+      .run();
+  });
+
+  it("copies a pinned native Design and its independent assets for a viewer", async () => {
+    const png = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+      ),
+      (char) => char.charCodeAt(0),
+    );
+    const board = crypto.randomUUID();
+    const layer = crypto.randomUUID();
+    const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+      method: "POST",
+      body: {
+        title: "Copyable Design",
+        requestId: crypto.randomUUID(),
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Catalog",
+            boards: [
+              {
+                id: board,
+                name: "Desktop",
+                device: "desktop",
+                elements: [
+                  { id: layer, kind: "image", label: "Saved version" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json<{ id: string }>();
+    const sha256 = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", png)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const asset = `design/assets/${sha256}.png`;
+    const signed = await api(app, R.uploads, owner.cookie, {
+      method: "POST",
+      body: { artifactId: id, path: asset, size: png.byteLength, sha256 },
+    });
+    expect(signed.status).toBe(201);
+    const { url, uploadId } = UploadCreatedSchema.parse(await signed.json());
+    expect(
+      (
+        await fetchAndWait(
+          app,
+          new Request(url, {
+            method: "PUT",
+            body: png,
+            headers: { "content-length": String(png.byteLength) },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(204);
+    const attached = await api(app, designPath(id), owner.cookie, {
+      method: "POST",
+      body: {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        changes: [
+          {
+            field: designAppearanceField(layer),
+            revision: null,
+            value: { image: asset },
+          },
+        ],
+        uploads: { [asset]: uploadId },
+      },
+    });
+    expect(attached.status, await attached.clone().text()).toBe(200);
+    const snapshot = async (artifact: string, cookie: string) =>
+      DesignSnapshotSchema.parse(
+        await (await api(app, designPath(artifact), cookie)).json(),
+      );
+    const pinned = await snapshot(id, owner.cookie);
+    const rename = (
+      artifact: string,
+      cookie: string,
+      revision: string | undefined,
+      baseVersion: number,
+      value: string,
+    ) =>
+      api(app, designPath(artifact), cookie, {
+        method: "POST",
+        body: {
+          requestId: crypto.randomUUID(),
+          baseVersion,
+          changes: [{ field: designElementField(layer), revision, value }],
+        },
+      });
+    expect(
+      (
+        await rename(
+          id,
+          owner.cookie,
+          pinned.native?.elements[layer].revision,
+          2,
+          "Newer version",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(app, R.shares(id), owner.cookie, {
+          method: "PUT",
+          body: { email: viewer.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    const request = (cookie: string) =>
+      api(app, R.copyArtifact(id), cookie, {
+        method: "POST",
+        body: { version: 2 },
+      });
+    expect((await request(stranger.cookie)).status).toBe(404);
+    const copied = await request(viewer.cookie);
+    expect(copied.status).toBe(201);
+    const copy = await copied.json<ArtifactSummary>();
+    expect(copy).toMatchObject({
+      format: "design",
+      visibility: "private",
+      currentVersion: 1,
+    });
+    expect((await api(app, designPath(copy.id), owner.cookie)).status).toBe(
+      404,
+    );
+    const paths = [DESIGN_SOURCE, designBoardPath(board), asset];
+    const bytes = (
+      artifact: string,
+      version: number,
+      path: string,
+      cookie: string,
+    ) =>
+      api(app, R.versionFile(artifact, version, path), cookie).then(
+        async (response) => {
+          expect(response.status).toBe(200);
+          return new Uint8Array(await response.arrayBuffer());
+        },
+      );
+    const sourceFiles = await Promise.all(
+      paths.map((path) => bytes(id, 2, path, owner.cookie)),
+    );
+    expect(await purgeNow(env, id)).toBe(true);
+    const copyFiles = await Promise.all(
+      paths.map((path) => bytes(copy.id, 1, path, viewer.cookie)),
+    );
+    expect(copyFiles).toEqual(sourceFiles);
+    expect(copyFiles[2]).toEqual(png);
+    const draft = await snapshot(copy.id, viewer.cookie);
+    expect(draft.native).toEqual(pinned.native);
+    expect(
+      (
+        await rename(
+          copy.id,
+          viewer.cookie,
+          draft.native?.elements[layer].revision,
+          1,
+          "Edited copy",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await snapshot(copy.id, viewer.cookie)).native?.elements[layer].value,
+    ).toBe("Edited copy");
+  });
+
+  it("viewer, commenter, editor, and owner can copy; copy is private and owned by copier", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Quarterly Plan",
+      format: "html",
+      visibility: "private",
+      content: "<h1>Plan v1</h1>",
+    });
+    for (const [who, role] of [
+      [viewer, "viewer"],
+      [commenter, "commenter"],
+      [editor, "editor"],
+    ] as const) {
+      const s = await api(app as never, R.shares(orig.id), owner.cookie, {
+        method: "PUT",
+        body: { email: who.email, role },
+      });
+      expect(s.status).toBe(200);
+    }
+
+    for (const [label, who] of [
+      ["viewer", viewer],
+      ["commenter", commenter],
+      ["editor", editor],
+      ["owner", owner],
+    ] as const) {
+      const res = await api(app as never, R.copyArtifact(orig.id), who.cookie, {
+        method: "POST",
+        body: {},
+      });
+      expect(res.status, label).toBe(201);
+      const copy = (await res.json()) as ArtifactSummary;
+      expect(copy.id).not.toBe(orig.id);
+      expect(copy.title).toBe("Copy of Quarterly Plan");
+      expect(copy.owner.id).toBe(who.userId);
+      expect(copy.access).toBe("owner");
+      expect(copy.visibility).toBe("private");
+      expect(copy.currentVersion).toBe(1);
+      expect(copy.description).toContain("Quarterly Plan");
+      expect(copy.description).toContain(viewerPath(orig.id));
+
+      // Content matches original
+      const file = await api(
+        app as never,
+        R.versionFile(copy.id, 1, "index.html"),
+        who.cookie,
+      );
+      expect(file.status).toBe(200);
+      expect(await file.text()).toBe("<h1>Plan v1</h1>");
+
+      // Private by default: someone else (including original owner or stranger) gets 404
+      const other = who === owner ? stranger : owner;
+      const hidden = await api(app as never, R.artifact(copy.id), other.cookie);
+      expect(hidden.status).toBe(404);
+    }
+  });
+
+  it("refuses anonymous (401), unreadable/missing/deleted (404), and capped callers", async () => {
+    const priv = await publishPage(owner.cookie, {
+      title: "Secret Note",
+      format: "markdown",
+      visibility: "private",
+      content: "top secret",
+    });
+    const pub = await publishPage(owner.cookie, {
+      title: "Public Note",
+      format: "markdown",
+      visibility: "public",
+      content: "hello world",
+    });
+    const del = await publishPage(owner.cookie, {
+      title: "Deleted Note",
+      format: "markdown",
+      visibility: "team",
+      content: "gone",
+    });
+    await api(app as never, R.artifact(del.id), owner.cookie, {
+      method: "DELETE",
+    });
+
+    // Anonymous gets 401 even on public page
+    const anon = await api(app as never, R.copyArtifact(pub.id), null, {
+      method: "POST",
+      body: {},
+    });
+    expect(anon.status).toBe(401);
+
+    // Stranger cannot see private page -> 404 (same as missing)
+    const noAccess = await api(
+      app as never,
+      R.copyArtifact(priv.id),
+      stranger.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(noAccess.status).toBe(404);
+
+    // Missing id -> 404
+    const missing = await api(
+      app as never,
+      R.copyArtifact(newId()),
+      stranger.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(missing.status).toBe(404);
+
+    // Deleted page -> 404 even for owner
+    const deleted = await api(
+      app as never,
+      R.copyArtifact(del.id),
+      owner.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(deleted.status).toBe(404);
+
+    // Guest and restricted member are capped -> refused (404)
+    const g = await api(app as never, R.copyArtifact(pub.id), guest.cookie, {
+      method: "POST",
+      body: {},
+    });
+    expect(g.status).toBe(404);
+    const r = await api(
+      app as never,
+      R.copyArtifact(pub.id),
+      restricted.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(r.status).toBe(404);
+  });
+
+  it("copies an older version as v1 with all files, no prior version history, and no live data rows", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Multi-file App",
+      format: "html",
+      visibility: "team",
+      capabilities: { db: true, viewer: false, storage: false },
+      files: {
+        "index.html": "<link href='style.css'><h1>v1</h1>",
+        "style.css": "body { color: red; }",
+      },
+      entry: "index.html",
+    });
+    // Write a live data row on original
+    const dw = await api(
+      app as never,
+      R.dataDoc(orig.id, "items", "row1"),
+      owner.cookie,
+      { method: "PUT", body: { name: "should not copy" } },
+    );
+    expect(dw.status).toBe(200);
+
+    // Publish v2 with different content
+    const v2 = await api(app as never, R.versions(orig.id), owner.cookie, {
+      method: "POST",
+      body: {
+        format: "html",
+        files: {
+          "index.html": "<h1>v2 latest</h1>",
+          "style.css": "body { color: blue; }",
+        },
+        entry: "index.html",
+      },
+    });
+    expect(v2.status).toBe(201);
+
+    // Viewer copies v1 specifically
+    const cp = await api(app as never, R.copyArtifact(orig.id), viewer.cookie, {
+      method: "POST",
+      body: { title: "Saved v1 Copy", version: 1 },
+    });
+    expect(cp.status).toBe(201);
+    const copy = (await cp.json()) as ArtifactSummary;
+    expect(copy.title).toBe("Saved v1 Copy");
+    expect(copy.currentVersion).toBe(1);
+    expect(copy.capabilities.db).toBe(true);
+
+    // Only 1 version exists (no version history copied)
+    const versRes = await api(app as never, R.versions(copy.id), viewer.cookie);
+    const vers = (await versRes.json()) as VersionInfo[];
+    expect(vers).toHaveLength(1);
+    expect(vers[0]?.version).toBe(1);
+
+    // Both files match v1, not v2
+    const html = await api(
+      app as never,
+      R.versionFile(copy.id, 1, "index.html"),
+      viewer.cookie,
+    );
+    expect(await html.text()).toBe("<link href='style.css'><h1>v1</h1>");
+    const css = await api(
+      app as never,
+      R.versionFile(copy.id, 1, "style.css"),
+      viewer.cookie,
+    );
+    expect(await css.text()).toBe("body { color: red; }");
+
+    // Live data rows are NOT copied
+    const dataRes = await api(
+      app as never,
+      R.dataCollection(copy.id, "items"),
+      viewer.cookie,
+    );
+    expect(dataRes.status).toBe(200);
+    const data = (await dataRes.json()) as { items: unknown[] };
+    expect(data.items).toEqual([]);
+
+    // Requesting a nonexistent version -> 404
+    const badVer = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { version: 99 } },
+    );
+    expect(badVer.status).toBe(404);
+
+    // Purging the original leaves the copy's files intact (independent R2 keys)
+    await purgeNow(env, orig.id);
+    const stillThere = await api(
+      app as never,
+      R.versionFile(copy.id, 1, "index.html"),
+      viewer.cookie,
+    );
+    expect(stillThere.status).toBe(200);
+    expect(await stillThere.text()).toBe("<link href='style.css'><h1>v1</h1>");
+  });
+
+  it("never leaks original title or link in description or search to people who cannot see original", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "SuperSecretAcquisition2026",
+      format: "markdown",
+      visibility: "private",
+      content: "Confidential notes",
+    });
+    await api(app as never, R.shares(orig.id), owner.cookie, {
+      method: "PUT",
+      body: { email: viewer.email, role: "viewer" },
+    });
+
+    // Viewer copies the page
+    const cp = await api(app as never, R.copyArtifact(orig.id), viewer.cookie, {
+      method: "POST",
+      body: { title: "My Working Draft" },
+    });
+    expect(cp.status).toBe(201);
+    const copy = (await cp.json()) as ArtifactSummary;
+    // Viewer CAN see original -> description carries original's title & link
+    expect(copy.description).toContain("SuperSecretAcquisition2026");
+    expect(copy.description).toContain(viewerPath(orig.id));
+
+    // Viewer shares the copy with stranger (who CANNOT see orig!)
+    const sh = await api(app as never, R.shares(copy.id), viewer.cookie, {
+      method: "PUT",
+      body: { email: stranger.email, role: "viewer" },
+    });
+    expect(sh.status).toBe(200);
+    await runIndex(copy.id);
+
+    // Stranger reads GET /artifacts/:id -> description MUST be null (no leak!)
+    const strangerGet = await api(
+      app as never,
+      R.artifact(copy.id),
+      stranger.cookie,
+    );
+    expect(strangerGet.status).toBe(200);
+    const strangerSummary = (await strangerGet.json()) as ArtifactSummary;
+    expect(strangerSummary.description).toBeNull();
+
+    // Stranger lists artifacts -> description MUST be null
+    const strangerList = await api(
+      app as never,
+      `${R.artifacts}?scope=all`,
+      stranger.cookie,
+    );
+    const listData = (await strangerList.json()) as {
+      items: ArtifactSummary[];
+    };
+    const listedCopy = listData.items.find((a) => a.id === copy.id);
+    expect(listedCopy).toBeDefined();
+    expect(listedCopy?.description).toBeNull();
+
+    // Stranger searches for original's secret title -> MUST NOT match copy!
+    const searchRes = await api(
+      app as never,
+      `${R.search}?q=SuperSecretAcquisition2026`,
+      stranger.cookie,
+    );
+    const hits = (await searchRes.json()) as { items: ArtifactSummary[] };
+    expect(hits.items.find((a) => a.id === copy.id)).toBeUndefined();
+
+    // Once owner revokes viewer's access to original, even viewer stops seeing provenance!
+    await api(app as never, R.share(orig.id, viewer.email), owner.cookie, {
+      method: "DELETE",
+    });
+    const afterRevoke = await api(
+      app as never,
+      R.artifact(copy.id),
+      viewer.cookie,
+    );
+    expect(
+      ((await afterRevoke.json()) as ArtifactSummary).description,
+    ).toBeNull();
+
+    // Editing description explicitly overrides it
+    const patched = await api(
+      app as never,
+      R.artifact(copy.id),
+      viewer.cookie,
+      {
+        method: "PATCH",
+        body: { description: "My own description" },
+      },
+    );
+    expect(((await patched.json()) as ArtifactSummary).description).toBe(
+      "My own description",
+    );
+  });
+
+  it("copyComments off copies none; on copies open & resolved threads with authors, pictures, and fresh history", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Reviewed Spec",
+      format: "markdown",
+      visibility: "team",
+      content: "Alpha paragraph\n\nBeta paragraph",
+    });
+
+    // Reserve & upload a comment picture on orig
+    const picRes = await api(
+      app as never,
+      R.commentPictures(orig.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { type: "image/png", bytes: PNG.byteLength },
+      },
+    );
+    expect(picRes.status).toBe(201);
+    const pic = (await picRes.json()) as { pictureId: string; url: string };
+    const putPic = await app.fetch(
+      new Request(pic.url, {
+        method: "PUT",
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(PNG.byteLength),
+        },
+        body: PNG,
+      }),
+      env,
+    );
+    expect(putPic.status).toBe(200);
+
+    // Thread 1 (open): owner posts with picture, viewer replies, owner edits
+    const t1Res = await api(app as never, R.comments(orig.id), owner.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: "Initial note",
+        pictures: [{ pictureId: pic.pictureId, alt: "diagram" }],
+      },
+    });
+    expect(t1Res.status).toBe(201);
+    const t1 = (await t1Res.json()) as {
+      id: string;
+      comments: { id: string }[];
+    };
+    const c1Id = t1.comments[0]?.id as string;
+    await api(app as never, R.comment(orig.id, t1.id, c1Id), owner.cookie, {
+      method: "PATCH",
+      body: { body: "Edited initial note" },
+    });
+    const r1Res = await api(
+      app as never,
+      R.commentReplies(orig.id, t1.id),
+      viewer.cookie,
+      { method: "POST", body: { body: "Viewer reply" } },
+    );
+    expect(r1Res.status).toBe(201);
+
+    // Thread 2 (resolved): editor posts and resolves
+    const t2Res = await api(app as never, R.comments(orig.id), editor.cookie, {
+      method: "POST",
+      body: { anchor: { kind: "note" }, body: "Resolved discussion" },
+    });
+    expect(t2Res.status).toBe(201);
+    const t2 = (await t2Res.json()) as { id: string };
+    const resRes = await api(
+      app as never,
+      R.commentThread(orig.id, t2.id),
+      owner.cookie,
+      { method: "PATCH", body: { status: "resolved" } },
+    );
+    expect(resRes.status).toBe(200);
+
+    // Copy with copyComments OFF (default) -> 0 threads
+    const noCommentsRes = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyComments: false } },
+    );
+    const noCommentsCopy = (await noCommentsRes.json()) as ArtifactSummary;
+    const emptyList = (await (
+      await api(
+        app as never,
+        `${R.comments(noCommentsCopy.id)}?status=all`,
+        viewer.cookie,
+      )
+    ).json()) as CommentList;
+    expect(emptyList.threads).toEqual([]);
+
+    // Copy with copyComments ON -> both open & resolved threads copied
+    const withCommentsRes = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyComments: true } },
+    );
+    expect(withCommentsRes.status).toBe(201);
+    const withCommentsCopy = (await withCommentsRes.json()) as ArtifactSummary;
+
+    const copiedList = (await (
+      await api(
+        app as never,
+        `${R.comments(withCommentsCopy.id)}?status=all`,
+        viewer.cookie,
+      )
+    ).json()) as CommentList;
+    expect(copiedList.threads).toHaveLength(2);
+    expect(copiedList.open).toBe(1);
+
+    const openThread = copiedList.threads.find((t) => t.status === "open");
+    const resolvedThread = copiedList.threads.find(
+      (t) => t.status === "resolved",
+    );
+    expect(openThread).toBeDefined();
+    expect(resolvedThread).toBeDefined();
+
+    // Fresh IDs and fresh history (version 1, editedAt null)
+    expect(openThread?.id).not.toBe(t1.id);
+    expect(openThread?.version).toBe(1);
+    expect(openThread?.comments).toHaveLength(2);
+    expect(openThread?.comments[0]?.id).not.toBe(c1Id);
+    expect(openThread?.comments[0]?.body).toBe("Edited initial note");
+    expect(openThread?.comments[0]?.editedAt).toBeNull();
+    // Authors kept
+    expect(openThread?.comments[0]?.author.kind).toBe("user");
+    expect(
+      openThread?.comments[0]?.author.kind === "user" &&
+        openThread.comments[0].author.id,
+    ).toBe(owner.userId);
+    expect(
+      openThread?.comments[1]?.author.kind === "user" &&
+        openThread.comments[1].author.id,
+    ).toBe(viewer.userId);
+    expect(openThread?.comments[1]?.body).toBe("Viewer reply");
+
+    // Picture copied with fresh id and readable on the copy
+    const copiedPic = openThread?.comments[0]?.pictures?.[0];
+    expect(copiedPic).toBeDefined();
+    expect(copiedPic?.id).not.toBe(pic.pictureId);
+    expect(copiedPic?.alt).toBe("diagram");
+    const picBytesRes = await api(
+      app as never,
+      R.commentPicture(withCommentsCopy.id, copiedPic?.id as string),
+      viewer.cookie,
+    );
+    expect(picBytesRes.status).toBe(200);
+    expect(new Uint8Array(await picBytesRes.arrayBuffer())).toEqual(PNG);
+
+    // Resolved thread preserves status, author, and resolvedBy
+    expect(resolvedThread?.id).not.toBe(t2.id);
+    expect(resolvedThread?.comments[0]?.body).toBe("Resolved discussion");
+    expect(
+      resolvedThread?.comments[0]?.author.kind === "user" &&
+        resolvedThread.comments[0].author.id,
+    ).toBe(editor.userId);
+    expect(
+      resolvedThread?.resolvedBy?.kind === "user" &&
+        resolvedThread.resolvedBy.id,
+    ).toBe(owner.userId);
+
+    // No inbox notifications sent to original owner for copied comments
+    const inboxRows = await env.DB.prepare(
+      "select count(*) as n from inbox_items where artifact_id = ?",
+    )
+      .bind(withCommentsCopy.id)
+      .first<{ n: number }>();
+    expect(inboxRows?.n ?? 0).toBe(0);
+
+    // If comments are turned off on original, copyComments does NOT copy hidden comments
+    await api(app as never, R.artifact(orig.id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    const offCopyRes = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyComments: true } },
+    );
+    const offCopy = (await offCopyRes.json()) as ArtifactSummary;
+    // Enable comments on the copy and confirm zero threads leaked
+    await api(app as never, R.artifact(offCopy.id), viewer.cookie, {
+      method: "PATCH",
+      body: { comments: true },
+    });
+    const offList = (await (
+      await api(
+        app as never,
+        `${R.comments(offCopy.id)}?status=all`,
+        viewer.cookie,
+      )
+    ).json()) as CommentList;
+    expect(offList.threads).toEqual([]);
+  });
+
+  it("copyShares is forbidden for viewers/editors, and copies shares & visibility for owner", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Shared Doc",
+      format: "html",
+      visibility: "private",
+      content: "<p>hello</p>",
+    });
+    await api(app as never, R.shares(orig.id), owner.cookie, {
+      method: "PUT",
+      body: { email: viewer.email, role: "viewer" },
+    });
+    await api(app as never, R.shares(orig.id), owner.cookie, {
+      method: "PUT",
+      body: { email: commenter.email, role: "commenter" },
+    });
+    await api(app as never, R.shares(orig.id), owner.cookie, {
+      method: "PUT",
+      body: { email: editor.email, role: "editor" },
+    });
+
+    // Viewer cannot copy shares -> 403
+    const viewerTry = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyShares: true } },
+    );
+    expect(viewerTry.status).toBe(403);
+    expect((await errOf(viewerTry)).code).toBe("forbidden");
+
+    // Editor cannot copy shares -> 403
+    const editorTry = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      editor.cookie,
+      { method: "POST", body: { copyShares: true } },
+    );
+    expect(editorTry.status).toBe(403);
+
+    // Owner copies with copyShares: true -> all 3 shares copied with exact roles
+    const ownerCopyRes = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      owner.cookie,
+      { method: "POST", body: { copyShares: true } },
+    );
+    expect(ownerCopyRes.status).toBe(201);
+    const ownerCopy = (await ownerCopyRes.json()) as ArtifactSummary;
+    const sharesRes = await api(
+      app as never,
+      R.shares(ownerCopy.id),
+      owner.cookie,
+    );
+    const copiedShares = (await sharesRes.json()) as Share[];
+    expect(copiedShares.map((s) => [s.email, s.role]).sort()).toEqual(
+      [
+        [viewer.email, "viewer"],
+        [commenter.email, "commenter"],
+        [editor.email, "editor"],
+      ].sort(),
+    );
+
+    // Viewer, commenter, editor all have access; stranger still gets 404
+    expect(
+      (await api(app as never, R.artifact(ownerCopy.id), viewer.cookie)).status,
+    ).toBe(200);
+    expect(
+      (await api(app as never, R.artifact(ownerCopy.id), stranger.cookie))
+        .status,
+    ).toBe(404);
+
+    // Team visibility copied when copyShares: true, private when copyShares: false
+    const teamOrig = await publishPage(owner.cookie, {
+      title: "Team Handbook",
+      format: "markdown",
+      visibility: "team",
+      content: "Handbook",
+    });
+    const privCopy = (await (
+      await api(app as never, R.copyArtifact(teamOrig.id), owner.cookie, {
+        method: "POST",
+        body: {},
+      })
+    ).json()) as ArtifactSummary;
+    expect(privCopy.visibility).toBe("private");
+
+    const teamCopy = (await (
+      await api(app as never, R.copyArtifact(teamOrig.id), owner.cookie, {
+        method: "POST",
+        body: { copyShares: true },
+      })
+    ).json()) as ArtifactSummary;
+    expect(teamCopy.visibility).toBe("team");
+  });
+
+  it("target spaceId: defaults to personal, allows publishable shared space, refuses viewer-only space and downgrades public in publicLinks-off space", async () => {
+    // Create two shared spaces: Engineering (publicLinks on, viewer is editor) and Exec (publicLinks off, viewer is viewer; owner is manager)
+    const engRes = await api(
+      app as never,
+      R.spaces,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { name: `Eng-${tag}`, publicLinks: true, addMe: true },
+      },
+      SPACES_ENV,
+    );
+    expect(engRes.status).toBe(201);
+    const eng = (await engRes.json()) as { id: string };
+    await api(
+      app as never,
+      R.spaceMember(eng.id, viewer.userId),
+      owner.cookie,
+      { method: "PUT", body: { role: "editor" } },
+      SPACES_ENV,
+    );
+
+    const execRes = await api(
+      app as never,
+      R.spaces,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { name: `Exec-${tag}`, publicLinks: false, addMe: true },
+      },
+      SPACES_ENV,
+    );
+    expect(execRes.status).toBe(201);
+    const exec = (await execRes.json()) as { id: string };
+    await api(
+      app as never,
+      R.spaceMember(exec.id, viewer.userId),
+      owner.cookie,
+      { method: "PUT", body: { role: "viewer" } },
+      SPACES_ENV,
+    );
+
+    const pubOrig = await publishPage(
+      owner.cookie,
+      {
+        title: "Public Launch",
+        format: "html",
+        visibility: "public",
+        content: "<p>Launch</p>",
+      },
+      SPACES_ENV,
+    );
+
+    // Viewer copies into Engineering (where viewer is editor) -> 201, in Engineering, private by default
+    const inEng = await api(
+      app as never,
+      R.copyArtifact(pubOrig.id),
+      viewer.cookie,
+      { method: "POST", body: { spaceId: eng.id } },
+      SPACES_ENV,
+    );
+    expect(inEng.status).toBe(201);
+    const engCopy = (await inEng.json()) as ArtifactSummary;
+    expect(engCopy.space?.id).toBe(eng.id);
+    expect(engCopy.visibility).toBe("private");
+
+    // Viewer tries to copy into Exec (where viewer is only viewer) -> 403 space_forbidden
+    const inExec = await api(
+      app as never,
+      R.copyArtifact(pubOrig.id),
+      viewer.cookie,
+      { method: "POST", body: { spaceId: exec.id } },
+      SPACES_ENV,
+    );
+    expect(inExec.status).toBe(403);
+    expect((await errOf(inExec)).code).toBe("space_forbidden");
+
+    // Viewer tries to copy into owner's personal space -> 404
+    const inOtherPersonal = await api(
+      app as never,
+      R.copyArtifact(pubOrig.id),
+      viewer.cookie,
+      { method: "POST", body: { spaceId: owner.userId } },
+      SPACES_ENV,
+    );
+    expect(inOtherPersonal.status).toBe(404);
+
+    // Owner copies public page with copyShares into publicLinks-off space Exec -> visibility downgraded to team
+    const downgraded = await api(
+      app as never,
+      R.copyArtifact(pubOrig.id),
+      owner.cookie,
+      { method: "POST", body: { spaceId: exec.id, copyShares: true } },
+      SPACES_ENV,
+    );
+    expect(downgraded.status).toBe(201);
+    const downgradedCopy = (await downgraded.json()) as ArtifactSummary;
+    expect(downgradedCopy.space?.id).toBe(exec.id);
+    expect(downgradedCopy.visibility).toBe("team");
+  });
+
+  it("copies collaborative docs (format: doc) cleanly as fresh v1 doc, including live edits and older versions", async () => {
+    const prev = DOC_SWITCH.creation;
+    DOC_SWITCH.creation = true;
+    try {
+      const orig = await publishPage(
+        owner.cookie,
+        {
+          title: "Live Doc",
+          format: "doc",
+          visibility: "team",
+          content: "# Heading\n\nInitial paragraph.",
+        },
+        DOCS_ENV,
+      );
+      // Edit via doc/ops and save v2, then make an unsaved live edit on top of v2
+      const edit = await api(
+        app as never,
+        `/api/v1/artifacts/${orig.id}/doc/ops`,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            ops: [
+              {
+                op: "replace",
+                quote: "Initial paragraph.",
+                with: "Saved v2 paragraph.",
+              },
+            ],
+          },
+        },
+        DOCS_ENV,
+      );
+      expect(edit.status).toBe(200);
+      const saveV2 = await api(
+        app as never,
+        `/api/v1/artifacts/${orig.id}/doc/versions`,
+        owner.cookie,
+        { method: "POST", body: { name: "Saved v2" } },
+        DOCS_ENV,
+      );
+      expect(saveV2.status).toBe(201);
+      const liveEdit = await api(
+        app as never,
+        `/api/v1/artifacts/${orig.id}/doc/ops`,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            ops: [
+              {
+                op: "replace",
+                quote: "Saved v2 paragraph.",
+                with: "Updated live paragraph.",
+              },
+            ],
+          },
+        },
+        DOCS_ENV,
+      );
+      expect(liveEdit.status).toBe(200);
+
+      // Copy latest (captures live edits from DocRoom)
+      const latestRes = await api(
+        app as never,
+        R.copyArtifact(orig.id),
+        viewer.cookie,
+        { method: "POST", body: {} },
+        DOCS_ENV,
+      );
+      expect(latestRes.status).toBe(201);
+      const latestCopy = (await latestRes.json()) as ArtifactSummary;
+      expect(latestCopy.format).toBe("doc");
+      expect(latestCopy.currentVersion).toBe(1);
+      const latestMd = await api(
+        app as never,
+        R.versionFile(latestCopy.id, 1, "doc.md"),
+        viewer.cookie,
+        {},
+        DOCS_ENV,
+      );
+      expect(latestMd.status).toBe(200);
+      expect(await latestMd.text()).toContain("Updated live paragraph.");
+
+      // Copy v1 specifically (older saved version, before live edit)
+      const v1Res = await api(
+        app as never,
+        R.copyArtifact(orig.id),
+        viewer.cookie,
+        { method: "POST", body: { version: 1 } },
+        DOCS_ENV,
+      );
+      expect(v1Res.status).toBe(201);
+      const v1Copy = (await v1Res.json()) as ArtifactSummary;
+      const v1Md = await api(
+        app as never,
+        R.versionFile(v1Copy.id, 1, "doc.md"),
+        viewer.cookie,
+        {},
+        DOCS_ENV,
+      );
+      expect(v1Md.status).toBe(200);
+      expect(await v1Md.text()).toContain("Initial paragraph.");
+    } finally {
+      DOC_SWITCH.creation = prev;
+    }
+  });
+
+  it("works with PAT bearer auth too", async () => {
+    const pat = (await createPat(env, viewer.userId, "my-cli")).token;
+    const orig = await publishPage(owner.cookie, {
+      title: "PAT Test",
+      format: "markdown",
+      visibility: "team",
+      content: "hello pat",
+    });
+    const res = await api(app as never, R.copyArtifact(orig.id), pat, {
+      method: "POST",
+      body: { title: "PAT Copy" },
+    });
+    expect(res.status).toBe(201);
+    const copy = (await res.json()) as ArtifactSummary;
+    expect(copy.title).toBe("PAT Copy");
+    expect(copy.owner.id).toBe(viewer.userId);
+  });
+});

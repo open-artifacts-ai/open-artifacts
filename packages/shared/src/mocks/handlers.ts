@@ -64,6 +64,7 @@ import {
   type ArtifactSummary,
   type BusAgent,
   type BusMachine,
+  CopyArtifactInputSchema,
   commentsSettingOf,
   type DataDoc,
   DataNameSchema,
@@ -71,6 +72,7 @@ import {
   DataQuerySchema,
   DataSetBodySchema,
   DocSaveVersionBodySchema,
+  defaultCopyTitle,
   type FileEntry,
   type InstanceUpdate,
   ListQuerySchema,
@@ -1273,6 +1275,91 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       A,
       withArt((a, { request }) => HttpResponse.json(redactArt(a, request))),
     ),
+    http.post(`${A}/copy`, async (ctx) => {
+      if (isAnon(ctx.request))
+        return err("unauthorized", "Authentication required");
+      return withArt(async (src) => {
+        const r = await body(ctx.request, CopyArtifactInputSchema);
+        if (r.error) return r.error;
+        if (h) {
+          const refused = h.refuseCappedCreate();
+          if (refused) return refused;
+        }
+        const canShare = src.can ? src.can.share : full(src);
+        if (r.data.copyShares && !canShare)
+          return err(
+            "forbidden",
+            "Only people who can share this page can copy its shares",
+          );
+        const vNum = r.data.version ?? src.currentVersion;
+        const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
+        if (!srcVer) return notFound();
+        const placed = h?.checkPublish(
+          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          undefined,
+        );
+        if (placed instanceof Response) return placed;
+        let visibility = r.data.copyShares ? src.visibility : "private";
+        if (
+          visibility === "public" &&
+          placed?.space &&
+          placed.space.kind === "shared" &&
+          !placed.space.publicLinks
+        )
+          visibility = "team";
+        const id = newId();
+        const now = iso();
+        const origin = new URL(ctx.request.url).origin;
+        const copy: ArtifactSummary = {
+          id,
+          title: r.data.title ?? defaultCopyTitle(src.title),
+          description: `Copied from "${src.title}" (${origin}${viewerPath(src.id)})`,
+          format: srcVer.format,
+          visibility,
+          owner: userRef(me.user),
+          currentVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          lastAgent: null,
+          thumbnailUrl: null,
+          thumbnailVersion: null,
+          access: "owner",
+          capabilities: { ...src.capabilities },
+          dataWriters: src.dataWriters,
+          allowAnonymousWrites: src.allowAnonymousWrites,
+          comments: src.comments,
+          commenters: src.commenters,
+        };
+        artifacts.unshift(copy);
+        h?.placeNew(copy, placed?.space ?? null);
+        versions[id] = [
+          {
+            ...srcVer,
+            version: 1,
+            message: null,
+            agent: null,
+            createdBy: userRef(me.user),
+            createdAt: now,
+            files: srcVer.files.map((x) => ({ ...x })),
+          },
+        ];
+        for (const file of srcVer.files) {
+          const content = files.get(`${src.id}/${vNum}/${file.path}`);
+          if (content !== undefined) files.set(`${id}/1/${file.path}`, content);
+        }
+        if (r.data.copyShares) {
+          const mine = me.user.email.toLowerCase();
+          shares[id] = (shares[src.id] ?? [])
+            .filter((s) => s.email.toLowerCase() !== mine)
+            .map((s) => ({ ...s, createdAt: now }));
+        }
+        if (r.data.copyComments && src.comments !== false) {
+          commentMock.copyThreads(src.id, id);
+        }
+        return HttpResponse.json(copy, { status: 201 });
+      }, "read")(ctx);
+    }),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);

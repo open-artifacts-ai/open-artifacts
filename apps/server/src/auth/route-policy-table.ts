@@ -265,6 +265,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
+  // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
+  [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),

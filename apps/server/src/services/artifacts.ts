@@ -619,6 +619,7 @@ export async function publish(
       ],
     ];
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
+    if (input.description !== undefined) extra.push(["copied_from_id", null]);
   }
   const bump = stmts.length;
   const manifestJson = JSON.stringify(manifest);
@@ -1195,6 +1196,49 @@ async function ownerRef(env: Env, ownerId: string, caller: Caller) {
   return redact(u, caller);
 }
 
+/** #3461: dynamic provenance description, only shown to readers of the original. */
+export const copiedFromDescription = (
+  env: Env,
+  title: string,
+  origId: string,
+): string => `Copied from "${title}" (${appOrigin(env)}${viewerPath(origId)})`;
+
+/**
+ * #3461: derive `description` dynamically from `copied_from_id` only when
+ * `caller` can still read the original (live and permitted). Nothing is ever
+ * stored in `description` or indexed into FTS, so the original's title and
+ * link cannot leak to people who cannot see it.
+ */
+export async function resolveCopiedDescriptions(
+  env: Env,
+  caller: Caller,
+  pairs: readonly {
+    row: Pick<ArtifactRow, "copiedFromId" | "description">;
+    out: Pick<ArtifactSummary, "description">;
+  }[],
+): Promise<void> {
+  const need = pairs.filter(
+    (p) => p.row.description == null && p.row.copiedFromId != null,
+  );
+  if (need.length === 0) return;
+  const ids = [...new Set(need.map((p) => p.row.copiedFromId as string))];
+  const resolved = await Promise.all(
+    ids.map(async (srcId) => {
+      const a = await accessLevel(env, caller, srcId);
+      return [srcId, a ? a.artifact.title : null] as const;
+    }),
+  );
+  const titles = new Map<string, string>();
+  for (const [srcId, title] of resolved)
+    if (title !== null) titles.set(srcId, title);
+  for (const p of need) {
+    const srcId = p.row.copiedFromId as string;
+    const title = titles.get(srcId);
+    if (title !== undefined)
+      p.out.description = copiedFromDescription(env, title, srcId);
+  }
+}
+
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
@@ -1216,6 +1260,7 @@ export async function getSummary(
   ]);
   const out = toSummary(env, r.artifact, owner, r.level);
   out.lastAgent = shownLastAgent(pub, caller);
+  await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
   if (!decorates(env, caller))
     return decorate(
       env,
@@ -1577,6 +1622,7 @@ export async function list(
   // listFilterSql: a row it denies is dropped, never shown with a guessed
   // level. The cursor still follows the SQL page.
   const items: ArtifactSummary[] = [];
+  const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
   for (const r of page) {
     const { level } = r;
     if (!level) continue;
@@ -1596,10 +1642,19 @@ export async function list(
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller);
     if (r.asksForYou > 0) out.asksForYou = r.asksForYou;
-    items.push(
-      decorate(env, caller, out, level, r.a.spaceId, r.space, r.shareRole),
+    const decorated = decorate(
+      env,
+      caller,
+      out,
+      level,
+      r.a.spaceId,
+      r.space,
+      r.shareRole,
     );
+    copiedPairs.push({ row: r.a, out: decorated });
+    items.push(decorated);
   }
+  await resolveCopiedDescriptions(env, caller, copiedPairs);
   // #2512: the "waiting" mark: one read of my open asks on this page and one
   // hub call, only when a card has an ask for me. Fails soft to no mark.
   const withAsks = items.filter((i) => (i.asksForYou ?? 0) > 0);
@@ -2300,7 +2355,10 @@ export async function patch(
   };
   if (p.archived !== undefined) set("archived = ?", p.archived ? 1 : 0);
   if (p.title !== undefined) set("title = ?", p.title);
-  if (p.description !== undefined) set("description = ?", p.description);
+  if (p.description !== undefined) {
+    set("description = ?", p.description);
+    set("copied_from_id = ?", null);
+  }
   if (p.visibility !== undefined) set("visibility = ?", p.visibility);
   if (p.capabilities !== undefined)
     set(

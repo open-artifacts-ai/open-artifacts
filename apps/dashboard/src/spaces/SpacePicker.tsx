@@ -16,10 +16,14 @@ export function SpacePicker({
   value,
   onChange,
   label = "Space",
+  help,
+  disabled,
 }: {
   value: string | undefined;
   onChange: (id: string) => void;
   label?: string;
+  help?: string;
+  disabled?: boolean;
 }) {
   const { spaces, personalSpaceId, cap } = useHosted();
   const id = useId();
@@ -32,12 +36,20 @@ export function SpacePicker({
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((s) => ({ value: s.id, label: sharedSpaceName(s.name) })),
   ];
+  const helpText =
+    help ??
+    (value && value === personalSpaceId
+      ? "Only you can see it until you share it or move it to a space."
+      : "People in this space get access by their role.");
   return (
     <div>
-      <span id={`${id}-label`} className="up-entry-label">
+      <span
+        id={`${id}-label`}
+        className="up-entry-label mb-1 block text-[length:var(--oa-text-sm)] font-medium"
+      >
         {label}
       </span>
-      <Select value={value ?? ""} onValueChange={onChange}>
+      <Select value={value ?? ""} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
           aria-labelledby={`${id}-label`}
           size="sm"
@@ -57,10 +69,11 @@ export function SpacePicker({
           ))}
         </SelectContent>
       </Select>
-      <small id={`${id}-help`} className="up-help">
-        {value && value === personalSpaceId
-          ? "Only you can see it until you share it or move it to a space."
-          : "People in this space get access by their role."}
+      <small
+        id={`${id}-help`}
+        className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
+      >
+        {helpText}
       </small>
     </div>
   );

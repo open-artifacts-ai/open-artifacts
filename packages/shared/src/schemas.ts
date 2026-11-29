@@ -713,6 +713,27 @@ export const ArtifactPatchSchema = z
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
 
+/** #3461: POST R.copyArtifact(id) input (Google Docs "Make a copy"). */
+export const CopyArtifactInputSchema = z.strictObject({
+  /** Copy title; defaults to `Copy of <title>` (truncated to 200 chars). */
+  title: z.string().trim().min(1).max(200).optional(),
+  /** Target space id; defaults to the caller's personal space. */
+  spaceId: z.string().optional(),
+  /** Source version to copy as v1; defaults to the source's currentVersion. */
+  version: z.number().int().min(1).optional(),
+  /** Copy open and resolved comment threads (authors kept, fresh history). Default false. */
+  copyComments: z.boolean().optional(),
+  /** Copy shares (and visibility) from the original; requires share permission on the original. Default false. */
+  copyShares: z.boolean().optional(),
+});
+export type CopyArtifactInput = z.infer<typeof CopyArtifactInputSchema>;
+
+/** #3461: default title for a copy (`Copy of <title>`, max 200 chars). */
+export function defaultCopyTitle(title: string): string {
+  const full = `Copy of ${title.trim()}`;
+  return full.length <= 200 ? full : full.slice(0, 200).trimEnd();
+}
+
 /** #2632: one person's setup on GET R.members (owners and admins only; never a guest). */
 export const MemberSetupSchema = z.object({
   /** `set` is sticky (their `completed`); `invited` was added and never signed in. */

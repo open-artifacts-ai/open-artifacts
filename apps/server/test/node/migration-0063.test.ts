@@ -7,14 +7,15 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0062_design_native.sql";
+const target = "0063_design_native.sql";
+const staging = "0064_upload_lifecycle.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
 const migration = (file: string) => readFileSync(join(dir, file), "utf8");
 
 // D1 does not authorize integrity_check. Inspect the same migration in SQLite.
-it("preserves the post-0061 schema except for native Design support", () => {
+it("preserves the post-0062 schema except for native Design support", () => {
   const db = new DatabaseSync(":memory:");
   try {
     for (const file of files.filter((file) => file < target)) {
@@ -63,21 +64,21 @@ it("preserves the post-0061 schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0061"])(
+it.each(["fresh install", "upgrade from 0062"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0062-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0063-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0062",
+        name: "oa-mig0063",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0062",
-            database_id: "00000000-0000-0000-0000-000000000062",
+            database_name: "oa-mig0063",
+            database_id: "00000000-0000-0000-0000-000000000063",
           },
         ],
       }),
@@ -111,6 +112,7 @@ it.each(["fresh install", "upgrade from 0061"])(
           "insert into follows (user_id, artifact_id, namespace, agent_name, created_at) values ('owner', 'old', 'team', 'agent', 1)",
           "insert into shares (artifact_id, email, role, created_by, created_at, can_comment) values ('old', 'owner@example.test', 'viewer', 'owner', 1, 0)",
           "insert into artifacts (id, owner_id, title, format, doc, current_version, created_at, updated_at) values ('doc', 'owner', 'Collaborative Doc', 'markdown', 1, 1, 1, 1)",
+          "update artifacts set copied_from_id = 'doc' where id = 'old'",
           "insert into versions (artifact_id, version, entry, format, created_by, created_at, doc_save) values ('doc', 1, 'doc.md', 'markdown', 'owner', 1, 'edit')",
           "insert into version_contributors (artifact_id, version, user_id, key, kind) values ('doc', 1, 'owner', 'owner', 'person')",
           "insert into artifact_search (rowid, artifact_id, title, body) values (42, 'old', 'Old document', 'indexed text')",
@@ -119,6 +121,7 @@ it.each(["fresh install", "upgrade from 0061"])(
           "insert into agent_listens (id, owner_id, member_id, scope, artifact_id, until, created_via, created_at) values ('listen', 'owner', 'friend', 'page', 'old', 99, 'manual', 1)",
           "insert into held_requests (id, receiver_id, sender_id, artifact_id, created_at, last_at) values ('hold', 'owner', 'friend', 'old', 1, 1)",
           "insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, created_at, expires_at) values ('item', 'hold', 't1', 'c1', 'agent', 'ask', 1, 99)",
+          "insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, consumed, received_at) values ('legacy-upload', 'old', 'owner', 'files/old/legacy', 3, 'text/plain', 'legacy.txt', 1, 0, -1)",
           "insert into listed_deliveries (id, receiver_id, sender_id, artifact_id, comment_id, agent_key, created_at) values ('delivery', 'owner', 'friend', 'old', 'c2', 'agent', 1)",
         ].map(prepare),
       );
@@ -160,10 +163,23 @@ it.each(["fresh install", "upgrade from 0061"])(
       expect(before.map((rows) => rows.length)).toEqual([
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0061") {
+      if (scenario === "upgrade from 0062") {
         await apply(target);
+        await apply(staging);
         expect(await snapshot()).toEqual(before);
       }
+      expect(
+        await prepare(
+          "select id, r2_key, consumed, received_at, stage_cell, durable_key from uploads where id = 'legacy-upload'",
+        ).first(),
+      ).toEqual({
+        id: "legacy-upload",
+        r2_key: "files/old/legacy",
+        consumed: 0,
+        received_at: -1,
+        stage_cell: null,
+        durable_key: null,
+      });
       expect((await prepare("pragma foreign_key_check").all()).results).toEqual(
         [],
       );
