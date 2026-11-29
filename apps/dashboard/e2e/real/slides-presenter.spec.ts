@@ -80,11 +80,6 @@ test("editor presents from a second window with private notes and visual next pr
   expect(
     stageFrame && stageRail && stageFrame.y + stageFrame.height <= stageRail.y,
   ).toBe(true);
-  if (process.env.OA_SLIDES_STAGE_SHOT)
-    await page.screenshot({
-      path: process.env.OA_SLIDES_STAGE_SHOT,
-      animations: "disabled",
-    });
   const newWindow = page.context().waitForEvent("page");
   await page.getByRole("button", { name: "Presenter view" }).click();
   const presenter = await newWindow;
@@ -94,6 +89,12 @@ test("editor presents from a second window with private notes and visual next pr
   await expect(
     presenter.getByText("Open with the audience question."),
   ).toBeVisible();
+  await expect(page.locator(".oa-slide-controls")).toBeHidden();
+  if (process.env.OA_SLIDES_STAGE_SHOT)
+    await page.screenshot({
+      path: process.env.OA_SLIDES_STAGE_SHOT,
+      animations: "disabled",
+    });
   await expect(
     presenter
       .frameLocator('iframe[title="Current slide preview"]')
@@ -111,13 +112,17 @@ test("editor presents from a second window with private notes and visual next pr
     });
 
   await presenter.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.getByText("Slide 2 of 4")).toBeVisible();
+  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
+    "2 / 4",
+  );
   await expect(
     presenter.getByText("Pause on the alignment metric."),
   ).toBeVisible();
   await presenter.getByLabel("JUMP").fill("4");
   await presenter.getByRole("button", { name: "Go", exact: true }).click();
-  await expect(page.getByText("Slide 4 of 4")).toBeVisible();
+  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
+    "4 / 4",
+  );
 
   await presenter.getByRole("button", { name: "Black" }).click();
   await expect(
@@ -152,9 +157,16 @@ test("editor presents from a second window with private notes and visual next pr
   ).toHaveCount(0);
   await viewerContext.close();
 
-  await page.getByRole("button", { name: "Exit presentation" }).click();
-  await expect(
-    presenter.getByText("Audience window disconnected."),
-  ).toBeVisible();
   await presenter.close();
+  await expect(page.locator(".oa-slide-controls")).toBeVisible();
+  const reopenedWindow = page.context().waitForEvent("page");
+  await page.getByRole("button", { name: "Presenter view" }).click();
+  const reopenedPresenter = await reopenedWindow;
+  await expect(page.locator(".oa-slide-controls")).toBeHidden();
+  await page.bringToFront();
+  await page.keyboard.press("Escape");
+  await expect(
+    reopenedPresenter.getByText("Audience window disconnected."),
+  ).toBeVisible();
+  await reopenedPresenter.close();
 });

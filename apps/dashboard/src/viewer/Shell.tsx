@@ -315,6 +315,7 @@ function Viewer({
   const [readingSlides, setReadingSlides] = useState(false);
   const [presentingSlides, setPresentingSlides] = useState(false);
   const [presenterToken, setPresenterToken] = useState<string | null>(null);
+  const [presenterConnected, setPresenterConnected] = useState(false);
   const presenterTokenRef = useRef<string | null>(null);
   const [presenterError, setPresenterError] = useState<string | null>(null);
   const [slideBlank, setSlideBlank] = useState<SlideBlank>(null);
@@ -344,6 +345,7 @@ function Viewer({
     setPresentingSlides(false);
     presenterTokenRef.current = null;
     setPresenterToken(null);
+    setPresenterConnected(false);
     setPresenterError(null);
     setSlideBlank(null);
     if (document.fullscreenElement === viewerElement.current)
@@ -418,6 +420,7 @@ function Viewer({
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
+    let presenterSilence: ReturnType<typeof setTimeout> | undefined;
     const channel = connectSlidesPresenterChannel(
       artifact.id,
       version,
@@ -425,6 +428,12 @@ function Viewer({
       "audience",
       (message) => {
         if (message.type === "ready") {
+          setPresenterConnected(true);
+          clearTimeout(presenterSilence);
+          presenterSilence = setTimeout(
+            () => setPresenterConnected(false),
+            3_000,
+          );
           const { state, blank } = latestPresenterState.current;
           if (state) channel.send({ type: "state", state, blank });
         } else if (message.type === "command") {
@@ -436,6 +445,8 @@ function Viewer({
     );
     presenterChannel.current = channel;
     return () => {
+      clearTimeout(presenterSilence);
+      setPresenterConnected(false);
       channel.close();
       presenterChannel.current = null;
     };
@@ -1127,6 +1138,9 @@ function Viewer({
         className="oa-viewer"
         tabIndex={-1}
         data-presenting={slides && presentingSlides ? "" : undefined}
+        data-presenter-connected={
+          slides && presentingSlides && presenterConnected ? "" : undefined
+        }
       >
         {!chromeless && (
           <>

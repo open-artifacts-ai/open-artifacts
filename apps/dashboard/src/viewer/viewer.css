@@ -1362,6 +1362,12 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: #fff;
 }
 
+/* The presenter window owns navigation while connected. Keep the audience
+   projection free of controls and give the canvas the entire viewport. */
+.oa-viewer[data-presenter-connected] .oa-slide-controls {
+  display: none;
+}
+
 .oa-viewer[data-presenting] .oa-slide-position,
 .oa-viewer[data-presenting] .oa-slide-end {
   color: #fff;
