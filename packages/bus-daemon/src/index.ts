@@ -586,6 +586,8 @@ export type DaemonDeps = {
     controlThreads?: typeof readCodexControlThreads;
     /** #3027: base backoff (ms) after a transient control-socket failure; default 150 ms, 0 disables retries. */
     controlRetryMs?: number;
+    /** #3027: cap on bounded event-lock / control-queue tracking (test seam; default 4096). */
+    seenLocksMax?: number;
   };
   pi?: {
     /** How long the extension has to hand a message to Pi and ack it. */
@@ -4669,7 +4671,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    */
   const CODEX_DISCOVER_TRIES = 8;
   const CODEX_PENDING_MAX = 32;
-  const CODEX_SEEN_LOCKS_MAX = 4096;
+  const CODEX_SEEN_LOCKS_MAX = cx.seenLocksMax ?? 4096;
   const codexPending = new Map<string, number>();
   /** Exact snapshot of `.lock` filenames present on the last full directory read. */
   let codexDirLocks = new Set<string>();

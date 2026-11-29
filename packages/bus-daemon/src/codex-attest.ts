@@ -946,18 +946,6 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       if (!parsed.success) continue;
       const t = parsed.data;
       if (!plainFile(lockOf(home, t))) continue;
-      const row = threadRow(home, t);
-      const rollout = row?.rollout_path ?? globRollout(home, t);
-      if (rollout && plainFile(rollout)) {
-        const meta = metaOf(rollout, t);
-        if (
-          meta &&
-          (isSubagent(row ? row.source : meta.source) ||
-            isSubagent(meta.source) ||
-            SPAWNED_SOURCES.has(String(meta.thread_source)))
-        )
-          continue;
-      }
       ready.push(t);
     }
     if (ready.length === 0) return new Set();
@@ -977,12 +965,30 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (!rows) return undefined;
     const out = new Set<string>();
     for (const t of ready) {
+      let hasCodex = false;
       for (const pid of held.get(lockOf(home, t)) ?? []) {
         const proc = rows.get(pid);
-        if (!proc || basename(proc.comm) !== "codex") continue;
-        out.add(t);
-        break;
+        if (proc && basename(proc.comm) === "codex") {
+          hasCodex = true;
+          break;
+        }
       }
+      if (!hasCodex) continue;
+      // Only inspect sqlite/rollout metadata for locks actually held by a live
+      // `codex` process, so thousands of stale unheld lock files stay O(1).
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (rollout && plainFile(rollout)) {
+        const meta = metaOf(rollout, t);
+        if (
+          meta &&
+          (isSubagent(row ? row.source : meta.source) ||
+            isSubagent(meta.source) ||
+            SPAWNED_SOURCES.has(String(meta.thread_source)))
+        )
+          continue;
+      }
+      out.add(t);
     }
     return out;
   };

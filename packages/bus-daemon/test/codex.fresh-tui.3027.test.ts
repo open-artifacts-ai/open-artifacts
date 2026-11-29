@@ -1297,13 +1297,16 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     }
   });
 
-  it("stays quiet across 4,097 unchanged locks past the seen-set boundary and still discovers one genuinely new lock", async () => {
+  it("stays quiet across unchanged locks past the seen-set boundary and still discovers one genuinely new lock", async () => {
     const w = makeWorld();
-    const busDir = tmp("ob-bus3027-4097-");
+    const busDir = tmp("ob-bus3027-seen-cap-");
     writeCodexConfig(w.codexDir, busDir);
 
-    // Populate 4,097 (> CODEX_SEEN_LOCKS_MAX = 4096) unchanged valid lock files.
-    const UNCHANGED = 4097;
+    // Populate 65 unchanged valid lock files (> seenLocksMax = 32 and > MAX_CONTROL_READS = 64)
+    // so both the seen-set boundary and control-read batch size are exceeded without creating
+    // thousands of disk files on loaded CI runners.
+    const SEEN_CAP = 32;
+    const UNCHANGED = 65;
     const locksDir = join(w.codexDir, "thread-writer-locks");
     for (let i = 1; i <= UNCHANGED; i++) {
       const id = `01a22800-0000-7000-8000-${String(i).padStart(12, "0")}`;
@@ -1329,6 +1332,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
           return res;
         },
         controlRetryMs: 25,
+        seenLocksMax: SEEN_CAP,
         watchLocks: false,
         relockEvery: 2,
         retryMs: 0,
@@ -1336,10 +1340,10 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     });
 
     await h.barrier();
-    // All 4,097 unchanged locks are stale/unheld: zero startup control requests.
+    // All 65 unchanged locks are stale/unheld: zero startup control requests.
     expect(calls).toHaveLength(0);
 
-    // Consecutive quiet scans and relock cycles over the exact same 4,097 locks:
+    // Consecutive quiet scans and relock cycles over the exact same 65 locks:
     // zero re-probing and zero additional control requests.
     for (let i = 0; i < 6; i++) h.daemon.syncNow();
     await h.barrier();
@@ -1365,7 +1369,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
     expect(calls).toEqual([[THREAD_FRESH]]);
 
-    // Subsequent quiet scans over all 4,098 unchanged locks send zero more requests.
+    // Subsequent quiet scans over all 66 unchanged locks send zero more requests.
     for (let i = 0; i < 6; i++) h.daemon.syncNow();
     await h.barrier();
     expect(calls).toEqual([[THREAD_FRESH]]);
