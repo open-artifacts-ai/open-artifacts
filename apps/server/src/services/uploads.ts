@@ -310,10 +310,14 @@ export async function putUpload(
 }
 
 const SWEEP_BATCH = 500;
+// uploads.consumed is a state: 0 available, 1 published, 2 claimed for expiry.
+// Both PUT and the publish batch require exactly 0.
+const EXPIRY_CLAIMED = 2;
 
 /**
- * Deletes unconsumed uploads older than LIMITS.uploadTtlHours (row + R2 object),
- * then reservations that old with no artifact and no remaining upload.
+ * Claims expired uploads before deleting their R2 objects. A PUT in flight
+ * still owns its key and can finish or release it before a later sweep.
+ * Then deletes expired reservations with no artifact and no remaining upload.
  * Returns the number of uploads deleted.
  */
 export async function sweepUploads(env: Env, now: number): Promise<number> {
@@ -321,18 +325,31 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
   const db = env.DB;
   const { results } = await db
     .prepare(
-      "select id, r2_key from uploads where consumed = 0 and created_at < ? limit ?",
+      `update uploads set consumed = ${EXPIRY_CLAIMED}
+       where id in (
+         select id from uploads
+         where consumed = ${EXPIRY_CLAIMED}
+            or (consumed = 0 and created_at < ? and received_at is not -1)
+         limit ?
+       )
+       returning id, r2_key`,
     )
     .bind(cutoff, SWEEP_BATCH)
     .all<{ id: string; r2_key: string }>();
+  let deleted = 0;
   if (results.length) {
+    // A lost D1 reply leaves durable claims for the next sweep. Concurrent
+    // sweeps may delete the same keys: claims never reopen and keys aren't reused.
+    // Keep the rows and reservations until R2 acknowledges deletion.
     await env.FILES.delete(results.map((r) => r.r2_key));
-    await db
+    const removed = await db
       .prepare(
-        "delete from uploads where id in (select value from json_each(?))",
+        `delete from uploads where consumed = ${EXPIRY_CLAIMED}
+           and id in (select value from json_each(?))`,
       )
       .bind(JSON.stringify(results.map((r) => r.id)))
       .run();
+    deleted = removed.meta.changes;
   }
   await db
     .prepare(
@@ -342,5 +359,5 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
     )
     .bind(cutoff)
     .run();
-  return results.length;
+  return deleted;
 }
