@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.4...v0.286.5) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mobile:** keep iPhone Home Screen header crisp ([#3442](https://github.com/open-artifacts-ai/open-artifacts/issues/3442)) ([#3443](https://github.com/open-artifacts-ai/open-artifacts/issues/3443)) ([3a95531](https://github.com/open-artifacts-ai/open-artifacts/commit/3a955312136c3b24ffc4eee4e35904341520e362))
+
 ## [0.286.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.3...v0.286.4) (2026-11-29)
 
 
