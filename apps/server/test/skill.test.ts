@@ -1189,4 +1189,23 @@ describe("import skill part and MCP resource (#1627)", () => {
       await off.close();
     }
   });
+
+  it("core /skill.md, its frontmatter description, and MCP instructions keep the disk-upload rule (#3167)", async () => {
+    const md = await skill();
+    const fm = frontmatter(md);
+    // Lazy-skill harnesses see only frontmatter description on turn 1.
+    expect(fm.description).toContain("create_upload");
+    expect(fm.description).toMatch(/never read/i);
+    // Core ## Publishing must carry the 3-step upload rule, not tell agents to inline disk files under 128 KB.
+    const pub = md.split("\n## Publishing\n")[1]?.split("\n## ")[0] ?? "";
+    expect(pub).toContain("create_upload");
+    expect(pub).toContain("curl -q -sS --fail --globoff -T");
+    expect(pub).toContain("uploadId");
+    expect(pub).toMatch(/never read/i);
+    expect(pub).not.toMatch(/^- Under 128 KB:/m);
+    // Short MCP instructions sent at session start carry the same rule.
+    const ins = INSTRUCTIONS("paid", `${APP}/skill.md`);
+    expect(ins).toContain("create_upload");
+    expect(ins).toMatch(/never read/i);
+  });
 });

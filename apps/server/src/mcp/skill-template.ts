@@ -171,6 +171,7 @@ export const SKILL_PARTS = [
 export type SkillPart = (typeof SKILL_PARTS)[number];
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
+const FILE_MB = `${LIMITS.fileBytes / (1024 * 1024)} MB`;
 
 /**
  * The /skill.md core template (< 10 KB rendered, #3169). `spaces` false (an
@@ -181,7 +182,7 @@ const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 export function renderSkillTemplate(spaces = true): string {
   return `---
 name: ${T("name")}
-description: "Open Artifacts (${T("host")}): publish and share pages, docs, code, PDFs and images on ${T("host")}, the user's own instance, via its MCP tools. Use when the user or a peer agent asks to publish, host, share or link a page, report, doc, diagram, dashboard, image or file; to update, list, search or restore artifacts and versions; or to change who can see one. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost; a choice put to the human; a status page to refresh; a live-data write."
+description: "Open Artifacts (${T("host")}): publish and share pages, docs, code, PDFs and images on the user's own instance via its MCP tools. Use when the user or a peer agent asks to publish, host, share or link a page, report, doc, diagram, dashboard, image or file; to update, list, search or restore artifacts and versions; or to change who can see one. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost; a choice put to the human; a status page to refresh; a live-data write. For a file on disk, never read or check it; upload via create_upload."
 compatibility: "Requires an MCP client with HTTP transport, or curl"
 metadata:
   version: "${T("version")}"
@@ -202,7 +203,11 @@ ${T("upgradeLine")}Open Artifacts hosts the pages, documents and code you publis
 ## Publishing
 
 - Use only these tools (\`publish_artifact\` etc.), never your harness's own page tool.
-- Under ${INLINE}: \`publish_artifact { title, format, content }\`. Pass \`id\` for a new version; \`id\` + \`edits\` (\`[{ old, new }]\`, each \`old\` matching once) for small changes; \`expectedVersion\` to prevent overwrites.
+- File on disk (<= ${FILE_MB}): upload; never read, print, check (\`cat\`, \`head\`, \`ls\`, \`wc\`, \`get_artifact\`) or paste as \`content\`. Only files you wrote or were asked to publish (no credentials/keys/\`.env\`; outside cwd needs user's yes):
+  1. \`create_upload { path: "index.html", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
+  2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
+  3. \`publish_artifact { id: artifactId, entry: "index.html", files: { "index.html": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
+- Inline (no file on disk, < ${INLINE}): \`publish_artifact { title, format, content }\`. Pass \`id\` for a new version, \`edits\` (\`[{ old, new }]\`, each \`old\` once) for small changes, \`expectedVersion\` to avoid overwrites.
 - Settings only (title, description, visibility, capabilities, dataWriters): pass \`id\` without content or files.
 - Visibility defaults to private (or team if an admin set it). Make public only when the user asks.${
     spaces
