@@ -892,6 +892,19 @@ describe("no-test-sleeps", () => {
       ["Promise.withResolvers timer"],
     );
 
+    const pendingRaceAndReturnThenAllowed = [
+      "const { promise, resolve, reject } = Promise.withResolvers<string>();",
+      'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
+      "try {",
+      '  expect(await Promise.race([promise, Promise.resolve("pending")])).toBe("pending");',
+      "} finally {",
+      "  clearTimeout(timer);",
+      "}",
+      'resolve("ok");',
+      'return promise.then((v) => expect(v).toBe("ok"));',
+    ].join("\n");
+    expect(scanText(pendingRaceAndReturnThenAllowed)).toEqual([]);
+
     const finallyCleanupAroundSignalAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',

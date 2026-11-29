@@ -1942,8 +1942,11 @@ function firstPromiseAwaitEnd(
   visit(scope, (n) => {
     if (n !== scope && isFunctionLike(n)) return false;
     if (
-      ts.isAwaitExpression(n) &&
-      awaitsPromiseDirectly(n.expression, n.getStart()) &&
+      ((ts.isAwaitExpression(n) &&
+        awaitsPromiseDirectly(n.expression, n.getStart())) ||
+        (ts.isReturnStatement(n) &&
+          n.expression &&
+          awaitsPromiseDirectly(n.expression, n.getStart()))) &&
       (minEnd === undefined || n.end < minEnd)
     ) {
       minEnd = n.end;
@@ -1956,7 +1959,7 @@ function firstPromiseAwaitEnd(
 /**
  * Finds the earliest start position of a `finally`-block `clearTimeout`/`clearInterval`
  * of `timerBinding` directly in `scope` whose `try` block awaits this deferred's promise
- * (and is not followed by a later direct `await promise`).
+ * (and is not followed by a later direct `await promise` or `return promise`).
  */
 function finallyClearCutoff(
   scope: ts.Node,
@@ -1967,23 +1970,50 @@ function finallyClearCutoff(
   deferred: Set<ts.Node>,
   awaitCutoff: number | undefined,
 ): number | undefined {
+  const isDeferredRef = (node: ts.Node): boolean => {
+    let found = false;
+    visit(node, (sub) => {
+      if (found) return false;
+      if (ts.isIdentifier(sub)) {
+        const b = resolveBinding(sub);
+        if (b && (promiseBindings.has(b) || deferred.has(b))) {
+          found = true;
+          return false;
+        }
+      }
+      return undefined;
+    });
+    return found;
+  };
   const tryBlockAwaitsDeferred = (tryBlock: ts.Block): boolean => {
     let hit = false;
     visit(tryBlock, (node) => {
       if (hit) return false;
       if (isFunctionLike(node)) return false;
       if (ts.isAwaitExpression(node)) {
-        visit(node.expression, (sub) => {
-          if (hit) return false;
-          if (ts.isIdentifier(sub)) {
-            const b = resolveBinding(sub);
-            if (b && (promiseBindings.has(b) || deferred.has(b))) {
-              hit = true;
-              return false;
-            }
+        const u = unwrapExpr(node.expression);
+        // Skip multi-branch `Promise.race`/`Promise.any` pending-state checks that include an independent participant.
+        if (
+          ts.isCallExpression(u) &&
+          ts.isPropertyAccessExpression(u.expression) &&
+          (u.expression.name.text === "race" ||
+            u.expression.name.text === "any") &&
+          isPromiseCtor(u.expression.expression) &&
+          u.arguments[0]
+        ) {
+          const elems = resolveArrayElementsBefore(
+            u.arguments[0],
+            node.getStart(),
+            scope,
+          );
+          if (elems?.some((el) => !isDeferredRef(el))) {
+            return undefined;
           }
-          return undefined;
-        });
+        }
+        if (isDeferredRef(node.expression)) {
+          hit = true;
+          return false;
+        }
       }
       return undefined;
     });
