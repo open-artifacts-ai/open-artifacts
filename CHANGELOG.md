@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.279.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.2...v0.279.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** require browser confirmation for role handover over MCP ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3401](https://github.com/open-artifacts-ai/open-artifacts/issues/3401)) ([c85e042](https://github.com/open-artifacts-ai/open-artifacts/commit/c85e042064209e7a7ff1eba23aad6f78d92f581e))
+
 ## [0.279.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.1...v0.279.2) (2026-11-29)
 
 
