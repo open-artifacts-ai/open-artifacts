@@ -258,10 +258,13 @@ async function startMocks() {
         return HttpResponse.json({
           ...body,
           pageAgent: {
-            key: "agent:0123456789abcdef0123456789abcdef",
+            key: "role:EfjbhAUGRURazbuj:0123456789abcdef0123456789abcdef",
             name: "OA Design",
             for: pageAgent === "own" ? "Ada Lovelace" : "Leo Urbina",
             me: pageAgent === "own",
+            linked: true,
+            product: "Claude Code",
+            animal: { id: "fox", color: 1 },
           },
         });
       }),

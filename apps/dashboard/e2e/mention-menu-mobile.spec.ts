@@ -65,13 +65,15 @@ async function mockLongComments(page: Page) {
           return new Response(
             JSON.stringify([
               {
-                key: "agent:manager-l",
+                key: "role:EfjbhAUGRURazbuj:0123456789abcdef0123456789abcdef",
                 name: "OA Manager L",
                 online: true,
                 state: "online",
                 lastActiveAt: null,
                 machine: "MacBook",
+                linked: true,
                 product: "Claude Code",
+                animal: { id: "parrot", color: 3 },
                 folder: "open-artifacts",
                 startedAt: started,
                 owner: null,
@@ -180,6 +182,11 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
 
     const menu = page.getByRole("listbox", { name: "Agents on this page" });
     await expect(menu).toBeVisible();
+    // #3452: linked role holder shows its animal tile in the @ option row.
+    const mgrOption = menu.getByRole("option", { name: /OA Manager L/ });
+    await expect(
+      mgrOption.locator('[data-avatar="agent"][data-linked="true"]'),
+    ).toHaveAttribute("data-animal", "parrot");
 
     const metrics = await page.evaluate(() => {
       const m = document.querySelector<HTMLElement>('[role="listbox"]');
@@ -312,6 +319,11 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
 
     const menu = page.getByRole("listbox", { name: "Agents on this page" });
     await expect(menu).toBeVisible();
+    // #3452: linked role holder shows its animal tile in the @ option row.
+    const mgrOption = menu.getByRole("option", { name: /OA Manager L/ });
+    await expect(
+      mgrOption.locator('[data-avatar="agent"][data-linked="true"]'),
+    ).toHaveAttribute("data-animal", "parrot");
 
     await expect
       .poll(async () => {

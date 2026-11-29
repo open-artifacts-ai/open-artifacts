@@ -144,6 +144,9 @@ for (const scheme of ["light", "dark"] as const)
         await expect(chip(page)).toBeVisible();
         await expect(chip(page)).toContainText("Notifying");
         await expect(chip(page)).toContainText("OA Design");
+        await expect(
+          chip(page).locator('[data-avatar="agent"][data-linked="true"]'),
+        ).toHaveAttribute("data-animal", "fox");
         const x = chip(page).getByRole("button", {
           name: "Stop notifying OA Design",
         });

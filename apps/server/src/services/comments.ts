@@ -63,6 +63,7 @@ import {
   agentOwnedBy,
   type FaceViewer,
   forLine,
+  linkedFields,
   memberTag,
   type NameClashes,
   nameClashes,
@@ -1362,7 +1363,7 @@ const identityFace = (
   },
   viewer: CommentViewer,
   users: Ctx,
-): Pick<CommentAuthor, "linked" | "product" | "animal"> => {
+): Pick<CommentAuthor, "linked" | "product" | "appKind" | "animal"> => {
   if (!p.owner || outsider(viewer) || viewer.userId === null) return {};
   const rf = roleFaceOf(p, users);
   const id =
@@ -1381,6 +1382,7 @@ const identityFace = (
   return {
     linked: f.linked,
     ...(f.product ? { product: f.product } : {}),
+    ...(f.appKind ? { appKind: f.appKind } : {}),
     ...(f.animal ? { animal: f.animal } : {}),
   };
 };
@@ -2286,7 +2288,12 @@ async function pagePublisher(
     .bind(a.id, a.currentVersion)
     .first<{ identity: string | null; userId: string; createdAt: number }>();
   if (!row?.identity) return null;
-  let id: { identityId?: unknown; namespace?: unknown; name?: unknown };
+  let id: {
+    identityId?: unknown;
+    namespace?: unknown;
+    name?: unknown;
+    kind?: unknown;
+  };
   try {
     id = JSON.parse(row.identity);
   } catch {
@@ -2329,14 +2336,28 @@ async function pagePublisher(
         ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
     )
       return null;
-    const roleAddr = { namespace: role.namespace, name: role.role };
+    const rf = (await roleFacesOf(env, row.userId, [role.roleId])).get(
+      role.roleId,
+    );
+    const roleName = rf?.name ?? role.role;
+    const holderId = rf
+      ? rf.holderIdentityId && rf.holderKind
+        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+        : null
+      : role.until === null &&
+          typeof id.identityId === "string" &&
+          typeof id.kind === "string"
+        ? { identityId: id.identityId, kind: id.kind }
+        : null;
+    const roleAddr = { namespace: role.namespace, name: roleName };
     if (BusAddressSchema.safeParse(roleAddr).success)
       return {
         key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
-        name: role.role,
+        name: roleName,
         online: false,
         userId: row.userId,
         address: roleAddr,
+        ...(holderId ? linkedFields(holderId, false) : { linked: false }),
       };
   }
   // #2610 / #3372: only offer or notify a publishing agent that still exists
@@ -2360,9 +2381,11 @@ async function pagePublisher(
   for (const cand of ordered) {
     const liveAddr = { namespace: cand.namespace, name: cand.name };
     if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    let resolved: { identityId: string; kind: string } | null = null;
     if (typeof id.identityId === "string") {
       const at = await agentIdentityOf(env, row.userId, liveAddr);
       if (at?.identityId !== id.identityId) continue;
+      resolved = at;
     }
     return {
       key: await agentKey(a.id, row.userId, liveAddr),
@@ -2370,6 +2393,7 @@ async function pagePublisher(
       online: cand.state === "live",
       userId: row.userId,
       address: liveAddr,
+      ...(resolved ? linkedFields(resolved, false) : { linked: false }),
     };
   }
   return null;
@@ -2405,6 +2429,10 @@ export async function pageAgentFor(
       name: p.name,
       for: (owner && shownName(owner)) || "Member",
       me: p.userId === viewerId,
+      ...(p.linked !== undefined ? { linked: p.linked } : {}),
+      ...(p.product ? { product: p.product } : {}),
+      ...(p.appKind ? { appKind: p.appKind } : {}),
+      ...(p.animal ? { animal: p.animal } : {}),
     };
   } catch {
     return null;
@@ -3853,8 +3881,10 @@ export async function artifactAgents(
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.linked && !masked ? { linked: a.linked } : {}),
       ...(a.product && !masked ? { product: a.product } : {}),
       ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      ...(a.animal && !masked ? { animal: a.animal } : {}),
       folder: masked ? null : (a.folder ?? null),
       startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
