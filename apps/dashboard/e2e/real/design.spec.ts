@@ -2800,6 +2800,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
 });
 
 test("keyboard users create, resize, and preview a Design at phone width", async ({
+  browser,
   page,
   member: _member,
 }) => {
@@ -2938,6 +2939,80 @@ test("keyboard users create, resize, and preview a Design at phone width", async
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
   );
+  if ((await properties.getAttribute("aria-expanded")) === "true") {
+    await activate(
+      page.getByRole("button", { name: "Close panel", exact: true }),
+    );
+  }
+  const removeSelectedBoard = async () => {
+    await page
+      .getByRole("button", { name: "Artboard actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Delete Artboard", exact: true })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Delete Artboard", exact: true })
+      .click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Insert", exact: true }),
+    ).toBeFocused();
+  };
+  await removeSelectedBoard();
+  await board.locator("[data-artboard-select]").click();
+  await removeSelectedBoard();
+  await expect(
+    page.getByRole("region", { name: "Mobile Artboard 1", exact: true }),
+  ).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("button", { name: "Insert", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Desktop Artboard 1", exact: true }),
+  ).toBeVisible();
+  await removeSelectedBoard();
+  const touchContext = await browser.newContext({
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+    storageState: await page.context().storageState(),
+  });
+  try {
+    const touchPage = await touchContext.newPage();
+    await touchPage.goto(page.url());
+    const close = touchPage.getByRole("button", {
+      name: "Close panel",
+      exact: true,
+    });
+    if (await close.isVisible()) await close.tap();
+    const insert = touchPage.getByRole("button", {
+      name: "Insert",
+      exact: true,
+    });
+    await expect(insert).toBeEnabled();
+    await insert.tap();
+    await touchPage
+      .getByRole("menuitem", { name: "Mobile Artboard", exact: true })
+      .tap();
+    const touchBoard = touchPage.getByRole("region", {
+      name: "Mobile Artboard 1",
+      exact: true,
+    });
+    await expect(touchBoard).toBeVisible();
+    await expect(insert).toBeEnabled();
+    await insert.tap();
+    await touchPage
+      .getByRole("menuitem", { name: "Heading", exact: true })
+      .tap();
+    await expect(
+      touchBoard.getByRole("heading", { name: "Heading", exact: true }),
+    ).toBeVisible();
+  } finally {
+    await touchContext.close();
+  }
 });
 
 test("duplicating a container preserves descendants and appearance after reopening", async ({

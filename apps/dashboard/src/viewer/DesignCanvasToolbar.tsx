@@ -28,7 +28,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Artboard } from "./designGeometry";
 
 export function DesignCanvasToolbar({
@@ -79,6 +79,14 @@ export function DesignCanvasToolbar({
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
+  const [restoreInsertFocus, setRestoreInsertFocus] = useState(false);
+  useEffect(() => {
+    // Deleting the final board unmounts its dialog while saving still disables
+    // Insert. Restore focus only after the persistent trigger is available.
+    if (!restoreInsertFocus || addDisabled || deleting) return;
+    insertTrigger.current?.focus();
+    setRestoreInsertFocus(false);
+  }, [restoreInsertFocus, addDisabled, deleting]);
   return (
     <fieldset
       className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-0 p-0"
@@ -279,8 +287,10 @@ export function DesignCanvasToolbar({
                   setDeleting(true);
                   const saved = await deleteArtboard.remove();
                   setDeleting(false);
-                  if (saved) setDeleteOpen(false);
-                  else setDeleteError(true);
+                  if (saved) {
+                    setDeleteOpen(false);
+                    setRestoreInsertFocus(true);
+                  } else setDeleteError(true);
                 }}
               >
                 {deleting ? "Deleting…" : "Delete Artboard"}
