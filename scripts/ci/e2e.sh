@@ -124,18 +124,43 @@ case "${1:-}" in
       exit 2
     fi
     if [ -d "$src" ]; then
-      while IFS= read -r -d '' z; do
-        rel="${z#"$src"/}"
-        if valid_zip "$z"; then
-          dest="$blob_dir/$rel"
-          mkdir -p "$(dirname "$dest")"
-          cp "$z" "$dest.tmp"
-          mv "$dest.tmp" "$dest"
-        else
-          echo "e2e stage-blobs: skipping incomplete archive $rel" >&2
-        fi
-      done < <(find "$src" -type f -name '*.zip' -print0)
-      rm -rf "$src"
+      real_src="$(cd "$src" && pwd -P)"
+      mkdir -p "$blob_dir"
+      real_dest="$(cd "$blob_dir" && pwd -P)"
+      if [ "$real_src" = "$real_dest" ]; then
+        while IFS= read -r -d '' z; do
+          rel="${z#"$real_src"/}"
+          if ! valid_zip "$z"; then
+            echo "e2e stage-blobs: removing incomplete archive $rel" >&2
+            rm -f "$z"
+          fi
+        done < <(find "$real_src" -type f -name '*.zip' -print0)
+      else
+        case "$real_dest" in
+          "$real_src"/*)
+            echo "e2e stage-blobs: destination $real_dest overlaps source $real_src" >&2
+            exit 2
+            ;;
+        esac
+        case "$real_src" in
+          "$real_dest"/*)
+            echo "e2e stage-blobs: source $real_src overlaps destination $real_dest" >&2
+            exit 2
+            ;;
+        esac
+        while IFS= read -r -d '' z; do
+          rel="${z#"$real_src"/}"
+          if valid_zip "$z"; then
+            dest="$real_dest/$rel"
+            mkdir -p "$(dirname "$dest")"
+            cp "$z" "$dest.tmp"
+            mv "$dest.tmp" "$dest"
+          else
+            echo "e2e stage-blobs: skipping incomplete archive $rel" >&2
+          fi
+        done < <(find "$real_src" -type f -name '*.zip' -print0)
+        rm -rf "$real_src"
+      fi
     fi
     ;;
   merge)

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { root, sandbox, script, write } from "./stubs.ts";
@@ -144,6 +144,45 @@ describe("e2e.sh", () => {
       /^pnpm --filter @oa\/dashboard exec playwright merge-reports --reporter=html .+$/,
     );
     expect(log[1]).toBe("PW_DIR=playwright-report/real FILES=shard-1.zip,");
+  });
+  it("stage-blobs preserves valid archives in place and refuses overlapping trees (#3414)", () => {
+    const sb = sandbox({});
+    const blobs = join(sb.dir, "blobs");
+    const payload = join(sb.dir, "report.jsonl");
+    write(payload, '{"ok":true}\n');
+    mkdirSync(join(blobs, "real"), { recursive: true });
+    const valid = join(blobs, "real", "shard-1.zip");
+    const corrupt = join(blobs, "real", "shard-2.zip");
+    expect(spawnSync("zip", ["-q", valid, payload]).status).toBe(0);
+    const originalBytes = readFileSync(valid);
+    write(corrupt, "PK\x03\x04truncated");
+
+    // In-place: valid shard survives unchanged; corrupt shard is removed.
+    const inPlace = sb.run(["bash", script("e2e.sh"), "stage-blobs", blobs], {
+      env: { ...EVENT, E2E_BLOB_DIR: blobs },
+    });
+    expect(inPlace.code).toBe(0);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
+    expect(existsSync(corrupt)).toBe(false);
+
+    // Destination nested inside source: refused without deleting valid shard.
+    const nestedDest = sb.run(
+      ["bash", script("e2e.sh"), "stage-blobs", sb.dir],
+      { env: { ...EVENT, E2E_BLOB_DIR: blobs } },
+    );
+    expect(nestedDest.code).toBe(2);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
+
+    // Source nested inside destination: refused without deleting valid shard.
+    const nestedSrc = sb.run(
+      ["bash", script("e2e.sh"), "stage-blobs", join(blobs, "real")],
+      { env: { ...EVENT, E2E_BLOB_DIR: blobs } },
+    );
+    expect(nestedSrc.code).toBe(2);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
   });
   it("spaces runs its whole suite: an html report locally, a blob in a CI shard", () => {
     const local = run("spaces");
