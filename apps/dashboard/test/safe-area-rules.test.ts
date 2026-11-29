@@ -26,6 +26,12 @@ describe("safe-area insets (viewport-fit=cover)", () => {
       /\.oa-bare\s*{[^}]*padding-top:\s*env\(safe-area-inset-top/,
     );
     expect(v).toMatch(/\.oa-bare::before/);
+    // #3442: on phones the opaque sticky title bar owns safe-area-inset-top
+    // from y=0, and ::before only shows when the visual viewport is panned.
+    expect(v).toMatch(
+      /\.oa-vt\s*{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*padding-top:\s*calc\(8px \+ env\(safe-area-inset-top/,
+    );
+    expect(v).toMatch(/html:not\(\[data-oa-vv-panned\]\)/);
   });
   it("fixed things keep off the notch: toolbar, sheets, toasts", () => {
     expect(css("viewer/viewer.css")).toMatch(

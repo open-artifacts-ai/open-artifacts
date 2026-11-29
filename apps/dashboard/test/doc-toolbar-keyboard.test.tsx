@@ -99,13 +99,22 @@ describe("phone doc toolbar (#2276)", () => {
       document.documentElement.style.getPropertyValue("--oa-vv-bottom");
     expect(top()).toBe("0px");
     expect(bottom()).toBe("844px");
+    expect(document.documentElement.hasAttribute("data-oa-vv-panned")).toBe(
+      false,
+    );
     t.height = 500;
     t.dispatchEvent(new Event("resize"));
     expect(top()).toBe("0px");
     expect(bottom()).toBe("500px");
+    expect(document.documentElement.hasAttribute("data-oa-vv-panned")).toBe(
+      false,
+    );
     t.offsetTop = 300;
     t.dispatchEvent(new Event("scroll"));
     expect(top()).toBe("300px");
+    expect(document.documentElement.hasAttribute("data-oa-vv-panned")).toBe(
+      true,
+    );
     // Independent of innerHeight: a collapsed Safari bar changes it.
     vi.stubGlobal("innerHeight", 900);
     t.dispatchEvent(new Event("scroll"));
@@ -113,6 +122,9 @@ describe("phone doc toolbar (#2276)", () => {
     stop();
     expect(top()).toBe("");
     expect(bottom()).toBe("");
+    expect(document.documentElement.hasAttribute("data-oa-vv-panned")).toBe(
+      false,
+    );
   });
   it("places the bar on the chosen edge of the visible area", () => {
     vi.stubGlobal("innerHeight", 844);
