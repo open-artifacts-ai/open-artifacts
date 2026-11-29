@@ -599,6 +599,48 @@ describe("Antigravity pages entry (agy S5)", () => {
       { state: "linked", name: "open-artifacts", origin: HUB },
     ]);
 
+    // 2b. 0.285.0 swapped user PAT entry with hand-edited `headers`:
+    // do not migrate or risk dropping sign-in; leave byte-for-byte untouched
+    // (working via the compat passthrough) and have doctor + install report `left`.
+    const s2b = setup();
+    const releasedOriginal = `{
+      "headers": {
+        "Authorization": "Bearer {{oa-bus:pages-token}}"
+      },
+      "serverUrl": "${HUB}/mcp"
+    }`;
+    put(
+      s2b.moved,
+      `${JSON.stringify({ entries: [{ name: "open-artifacts", origin: HUB, original: releasedOriginal }] }, null, 2)}\n`,
+    );
+    const customHeadersEntry = {
+      command: BIN[0],
+      args: PROXY_ARGS,
+      env: { [AGY_TOKEN_ENV]: PAT },
+      headers: { "X-Fixture-Label": "fixture-1" },
+    };
+    put(
+      s2b.file,
+      `{\n  "mcpServers": {\n    "open-artifacts": ${JSON.stringify(customHeadersEntry)}\n  }\n}\n`,
+    );
+    expect(agyPagesState(agyEntryIo(s2b.deps), agyTargets(s2b.deps))).toEqual([
+      {
+        state: "left",
+        name: "open-artifacts",
+        note: expect.stringContaining("custom headers"),
+      },
+    ]);
+    const r2b = await installAdapters(s2b.deps);
+    expect(r2b.notes.join("\n")).toContain("custom headers");
+    expect(entry(read(s2b.file))).toEqual(customHeadersEntry);
+    expect(agyPagesState(agyEntryIo(s2b.deps), agyTargets(s2b.deps))).toEqual([
+      {
+        state: "left",
+        name: "open-artifacts",
+        note: expect.stringContaining("custom headers"),
+      },
+    ]);
+
     // 3. Unmigratable legacy proxy (custom non-OA env vars): doctor and install
     // both report `left` with an actionable recovery note instead of looping on `pending`.
     const s3 = setup();

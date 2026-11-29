@@ -289,6 +289,12 @@ function planLegacyMigration(
       note: `left the ${name} entry in ${io.file} as it is: it has custom env (${extraEnvKeys.join(", ")}) that a direct HTTP entry does not use. Replace it with {"serverUrl":"${t.origin}/mcp"} (keeping your other fields) to stop using the legacy proxy.`,
     };
   }
+  if (e.headers !== undefined) {
+    return {
+      kind: "left",
+      note: `left the ${name} entry in ${io.file} as it is: it has custom headers that oa-bus does not merge during migration. Replace it with a direct {"serverUrl":"${t.origin}/mcp"} entry keeping your headers (and Authorization from ${AGY_TOKEN_ENV}, if set) to stop using the legacy proxy.`,
+    };
+  }
   let url: URL;
   try {
     url = mcpUrl(t.origin);
@@ -321,10 +327,7 @@ function planLegacyMigration(
     if ("tokenEnv" in ours.cred) {
       if (!ours.token || !PLAIN_TOKEN.test(ours.token))
         return { kind: "left", note: tokenGoneNote };
-      want.headers = {
-        ...(isRecord(extraTop.headers) ? extraTop.headers : {}),
-        Authorization: `Bearer ${ours.token}`,
-      };
+      want.headers = { Authorization: `Bearer ${ours.token}` };
     }
     return {
       kind: "migrate",
