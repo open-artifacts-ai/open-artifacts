@@ -42,6 +42,7 @@ import {
   agyPluginDir,
   agyPluginFiles,
   agyPluginProblem,
+  uninstallAgyPlugin,
 } from "../src/steps/antigravity.ts";
 import { setHabitsOptOut } from "../src/steps/habits.ts";
 import { leftoverTargets } from "../src/steps/leftovers.ts";
@@ -839,5 +840,38 @@ describe("legacy agy-call PreToolUse upgrade path (#3393)", () => {
     } finally {
       stdin.mockRestore();
     }
+  });
+
+  it("uninstall removes the global agy plugin only when its hook is pinned to this bus home (#3201)", async () => {
+    const { h, deps, dir } = setup();
+    const moved = join(h, ".oa-bus-moved");
+    const defaultBus = join(h, ".oa-bus");
+
+    // Layout 1: moved home owns the plugin; uninstalling the default home must leave it untouched.
+    await installAdapters({ ...deps, busHome: moved });
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(parseAgyPluginHome(read(join(dir, "hooks.json")))).toEqual({
+      home: moved,
+      pinned: true,
+    });
+
+    // Uninstalling the owning moved home removes the plugin.
+    await uninstallAdapters({ ...deps, busHome: moved });
+    expect(existsSync(dir)).toBe(false);
+
+    // Layout 2: default home owns the plugin; uninstalling a moved home leaves it untouched,
+    // and uninstalling the default home removes it.
+    await installAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, moved)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters({ ...deps, busHome: moved });
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
   });
 });
