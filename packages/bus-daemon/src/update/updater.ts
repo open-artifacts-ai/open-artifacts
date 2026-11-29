@@ -221,8 +221,9 @@ export class Updater {
 
   /** The version the instance last named (hello_ok or a push); "Install now" must match it. */
   private named: string | undefined;
-  /** Incremented by clearNamed() so an in-flight /healthz refresh cannot re-commit a cleared name. */
-  private clearGen = 0;
+  /** Monotonic sequence for instance notices/clears; `committedSeq` is the last committed one. */
+  private noticeSeq = 0;
+  private committedSeq = 0;
 
   /**
    * The instance names `version` (BUS_CAPS.runVersion). The one kept previous
@@ -232,8 +233,10 @@ export class Updater {
     if (parseVersion(version) === undefined) return this.instruct({ version });
     const { running } = this.d;
     if (running === undefined) return { kind: "disabled" };
+    const seq = ++this.noticeSeq;
     const s = readPolicy(this.d.home);
     if (version === running) {
+      this.committedSeq = seq;
       clearTimeout(this.retry);
       this.named = version;
       // Named is what runs: a newer staged version is a rollout to stop (#2719).
@@ -248,13 +251,14 @@ export class Updater {
       s.previous === version && compareVersions(version, running) === -1;
     // Do not mutate `this.named` before `instruct` finishes validating
     // (including any async /healthz refresh): overlapping refused pushes must
-    // never clobber an already-staged valid `this.named`.
+    // never clobber an already-staged valid `this.named`, and stale async
+    // completions (`seq < committedSeq`) must never supersede a newer commit.
     return this.instruct(
       {
         version,
         ...(stepBack ? { stepBack: true } : {}),
       },
-      { fromInstance: true, clearGen: this.clearGen },
+      { fromInstance: true, seq },
     );
   }
 
@@ -264,7 +268,7 @@ export class Updater {
    * still works.
    */
   clearNamed(): void {
-    this.clearGen += 1;
+    this.committedSeq = ++this.noticeSeq;
     clearTimeout(this.retry);
     clearTimeout(this.deadline);
     this.named = undefined;
@@ -289,7 +293,7 @@ export class Updater {
   /** The version the instance names. Stages it and swaps once the daemon is idle. */
   async instruct(
     i: Instruction,
-    opts?: { fromInstance?: boolean; clearGen?: number },
+    opts?: { fromInstance?: boolean; seq?: number },
   ): Promise<UpdateOutcome> {
     if (!this.enabled) return { kind: "disabled" };
     const { home, running } = this.d;
@@ -312,16 +316,22 @@ export class Updater {
         dec = accept(s, i, now, { running, server });
       }
     }
+    // A newer instance notice or clear already committed while we awaited
+    // /healthz: drop this stale completion without mutating named or stage.
+    if (
+      opts?.fromInstance &&
+      opts.seq !== undefined &&
+      opts.seq < this.committedSeq
+    ) {
+      return { kind: "disabled" };
+    }
     const invalidTarget =
       !dec.ok &&
       (dec.reason === "ahead_of_server" ||
         dec.reason === "bad_version" ||
         dec.reason === "not_forward");
-    if (
-      opts?.fromInstance &&
-      !invalidTarget &&
-      this.clearGen === opts.clearGen
-    ) {
+    if (opts?.fromInstance && !invalidTarget && opts.seq !== undefined) {
+      this.committedSeq = opts.seq;
       clearTimeout(this.retry);
       this.named = i.version;
     }
@@ -366,7 +376,11 @@ export class Updater {
         return { kind: "staged", version: i.version };
       }
     }
-    const out = await this.stage(i, now);
+    const out = await this.stage(
+      i,
+      now,
+      opts?.fromInstance ? opts.seq : undefined,
+    );
     if (out.kind === "staged") void this.onIdle();
     return out;
   }
@@ -412,7 +426,11 @@ export class Updater {
     });
   }
 
-  private async stage(i: Instruction, now: number): Promise<UpdateOutcome> {
+  private async stage(
+    i: Instruction,
+    now: number,
+    seq?: number,
+  ): Promise<UpdateOutcome> {
     const { home, running } = this.d;
     const from = running as string;
     let verified: VerifiedRelease;
@@ -500,6 +518,15 @@ export class Updater {
       );
       return { kind: "proof_refused", code: "bad_tar" };
     }
+    // If a newer instance-named version or clear superseded this one while we
+    // were downloading/unpacking, do not overwrite or delete the newer stage.
+    if (
+      (seq !== undefined && seq < this.committedSeq) ||
+      (this.named !== undefined && this.named !== i.version)
+    ) {
+      this.dropStaged(i.version);
+      return { kind: "disabled" };
+    }
     // At most one staged version: a newer one replaces the older, keeping the
     // earlier readySince so rapid releases never reset the idle deadline.
     const prev = readPolicy(home).staged;
@@ -542,7 +569,11 @@ export class Updater {
 
   /** Installs a staged, named version when the daemon is idle. */
   async onIdle(): Promise<void> {
-    if (!this.enabled || this.working) return;
+    if (!this.enabled) return;
+    if (this.working) {
+      this.idleCheckPending = true;
+      return;
+    }
     this.working = true;
     try {
       this.idleCheckPending = false;
@@ -598,12 +629,21 @@ export class Updater {
       this.deadline.unref();
       return;
     }
-    await this.switchTo(
+    const out = await this.switchTo(
       st.version,
       true,
       false,
       st.readySince + IDLE_DEADLINE_MS,
     );
+    // If the switch deferred (e.g. hub briefly disconnected or announceSwitch
+    // timed out), arm a retry so a staged version never sits forever.
+    if (out.kind === "retry_later" && this.named === st.version) {
+      this.deadline = setTimeout(() => {
+        this.idleCheckPending = true;
+        if (!this.working) void this.onIdle();
+      }, RETRY_MS);
+      this.deadline.unref();
+    }
   }
 
   /** One poll: held step-back, fetch retry, the "ready" notice, the install request, login-end edge. */
