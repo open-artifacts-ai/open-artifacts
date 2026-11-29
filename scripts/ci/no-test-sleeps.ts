@@ -154,12 +154,17 @@ function stripStringsAndComments(text: string): string {
   return out.join("");
 }
 
-/** Finds the matching `}` for a `{` at `openIdx` in comment/string-stripped code. */
-function findMatchingBrace(code: string, openIdx: number): number {
+/** Finds the matching closing delimiter (`}` or `)`) in stripped code. */
+function findMatching(
+  code: string,
+  openIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
   let depth = 0;
   for (let i = openIdx; i < code.length; i++) {
-    if (code[i] === "{") depth++;
-    else if (code[i] === "}") {
+    if (code[i] === openCh) depth++;
+    else if (code[i] === closeCh) {
       depth--;
       if (depth === 0) return i;
     }
@@ -204,22 +209,28 @@ export function scanText(text: string, file = ""): Hit[] {
     const afterArrow = startIdx + m[0].length;
     let isSleep = false;
     if (stripped[afterArrow] === "{") {
-      const closeIdx = findMatchingBrace(stripped, afterArrow);
+      const closeIdx = findMatching(stripped, afterArrow, "{", "}");
       if (closeIdx !== -1) {
         const body = stripped.slice(afterArrow + 1, closeIdx);
         // Every setTimeout inside a Promise executor must be bound to a timer
-        // variable that is cancelled via clearTimeout(thatVar) in the executor
-        // (a real signal-wait deadline). An uncancellable setTimeout is a sleep.
+        // variable that is cancelled via clearTimeout(thatVar) OUTSIDE the
+        // setTimeout(...) call itself (a real signal-wait deadline).
         for (const tm of body.matchAll(/\bsetTimeout\s*\(/g)) {
           const before = body.slice(0, tm.index);
           const assigned = before.match(
             /(?:\b(?:const|let|var)\s+)?(\w+)\s*=\s*$/,
           );
           const timerVar = assigned?.[1];
+          const openParen = tm.index + tm[0].length - 1;
+          const closeParen = findMatching(body, openParen, "(", ")");
+          const outside =
+            closeParen === -1
+              ? ""
+              : `${body.slice(0, tm.index)} ${body.slice(closeParen + 1)}`;
           const cancelled =
             timerVar !== undefined &&
             new RegExp(`\\bclearTimeout\\s*\\(\\s*${timerVar}\\s*\\)`).test(
-              body,
+              outside,
             );
           if (!cancelled) {
             isSleep = true;
