@@ -1,0 +1,88 @@
+/// <reference types="node" />
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { R } from "@oa/shared";
+import { APP, artifactFrame, expect, test } from "./fixtures";
+
+const root = fileURLToPath(new URL("./fixtures/slides-demo/", import.meta.url));
+
+function files(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
+    const path = join(dir, item.name);
+    if (item.isDirectory()) return files(path);
+    return item.name === "README.md" || item.name === "FONT-LICENSE"
+      ? []
+      : [path];
+  });
+}
+
+test("agent publishes a designed Open Slide deck and presents it", async ({
+  page,
+  member,
+}) => {
+  const uploaded: Record<string, { uploadId: string }> = {};
+  let artifactId: string | undefined;
+  for (const path of files(root)) {
+    const name = relative(root, path).replaceAll("\\", "/");
+    const bytes = readFileSync(path);
+    const reserved = await fetch(APP + R.uploads, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${member.pat}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        path: name,
+        size: bytes.length,
+        ...(artifactId ? { artifactId } : {}),
+      }),
+    });
+    expect(reserved.ok, reserved.ok ? "" : await reserved.text()).toBe(true);
+    const upload = (await reserved.json()) as {
+      artifactId: string;
+      uploadId: string;
+      url: string;
+    };
+    artifactId = upload.artifactId;
+    const sent = await fetch(upload.url, { method: "PUT", body: bytes });
+    expect(sent.status).toBe(204);
+    uploaded[name] = { uploadId: upload.uploadId };
+  }
+
+  const published = await fetch(APP + R.artifacts, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${member.pat}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      id: artifactId,
+      title: "Ideas Into Action",
+      format: "slides",
+      entry: "public-fixture.html",
+      files: uploaded,
+    }),
+  });
+  expect(published.ok, published.ok ? "" : await published.text()).toBe(true);
+  await page.goto(`/a/${artifactId}`);
+  await expect(
+    artifactFrame(page).locator('[data-slide-id="cover"]'),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Exit presentation" }),
+  ).toBeVisible();
+  await expect(page.getByText("Slide 1 of 4")).toBeVisible();
+  if (process.env.OA_SLIDES_DEMO_SHOT)
+    await page.screenshot({
+      path: process.env.OA_SLIDES_DEMO_SHOT,
+      animations: "disabled",
+    });
+  await page.keyboard.press("End");
+  await expect(page.getByText("Slide 4 of 4")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "Present", exact: true }),
+  ).toBeFocused();
+});
