@@ -2,7 +2,13 @@
 // instances links under its own name on every connected instance, while
 // keeping per-instance proof isolation (#2793 S4) and guest-on-first-use
 // privacy (#2793 S3b). Waits are signals (frames arriving), never sleeps.
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,7 +19,8 @@ import {
 import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { daemonHarness, stopAll, wsServer } from "./helpers.ts";
+import { watchUsedToolOf } from "../src/claude-guests.ts";
+import { daemonHarness, deliverFrame, stopAll, wsServer } from "./helpers.ts";
 
 afterEach(stopAll);
 
@@ -179,6 +186,7 @@ async function setup(
     hubC: hubs[1] as Hub | undefined,
     sessions,
     projects,
+    guestsFile: join(filesDir, "claude-guests.json"),
     logs,
   };
 }
@@ -515,5 +523,66 @@ describe("multi-instance linking (#3290)", () => {
     await vi.waitFor(() => expect(s.hubB.of("guest_up")).toHaveLength(1));
     await vi.waitFor(() => expect(s.hubB.of("link_bind")).toHaveLength(1));
     expect(s.hubB.of("link_bind")[0]).toMatchObject({ hash: HASH_B });
+  });
+
+  it("watchUsedToolOf cancel before setup and after setup both resolve false even after a matching append", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-3290-cancel-"));
+    const prefix = "mcp__open-artifacts-b__";
+    const userLine = `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`;
+
+    // Case 1: cancel immediately while paused on the initial read, then append matching tool_use.
+    const f1 = join(dir, "s1.jsonl");
+    writeFileSync(f1, userLine);
+    const w1 = watchUsedToolOf(f1, [prefix], 60_000);
+    w1.cancel();
+    appendFileSync(f1, toolUse(`${prefix}publish_artifact`));
+    expect(await w1.promise).toBe(false);
+
+    // Case 2: cancel while the initial read already finds a match (must still return false).
+    const f2 = join(dir, "s2.jsonl");
+    writeFileSync(f2, toolUse(`${prefix}publish_artifact`));
+    const w2 = watchUsedToolOf(f2, [prefix], 60_000);
+    w2.cancel();
+    expect(await w2.promise).toBe(false);
+
+    // Case 3: cancel after watcher setup (non-matching file, wait until initial read settles
+    // via a second probe on the same file), then append matching tool_use.
+    const f3 = join(dir, "s3.jsonl");
+    writeFileSync(f3, userLine);
+    const w3 = watchUsedToolOf(f3, [prefix], 60_000);
+    // Let the initial async stream read finish so watch() is attached.
+    expect(await watchUsedToolOf(f3, [prefix], 0).promise).toBe(false);
+    await new Promise<void>((r) => setImmediate(r));
+    w3.cancel();
+    appendFileSync(f3, toolUse(`${prefix}publish_artifact`));
+    expect(await w3.promise).toBe(false);
+  });
+
+  it("daemon.stop() cancels an in-flight transcript watch and never persists a guest after shutdown", async () => {
+    const s = await setup({ instances: ["b"] });
+    const guestsFile = s.guestsFile;
+    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(true);
+    writeTranscript(
+      s.projects,
+      "/a/proj",
+      SID,
+      `${JSON.stringify({ type: "user", message: { role: "user", content: "publish to B" } })}\n`,
+    );
+    s.hubB.send({ id: "pb-stop", type: "proof_seen", hash: HASH_B });
+    // An in-order deliver on hubB guarantees proof_seen has been received and
+    // watchUsedToolOf is in flight before stop() runs.
+    s.hubB.send(deliverFrame("1".repeat(16), "sb"));
+    await vi.waitFor(() => expect(s.hubB.of("ack")).toHaveLength(1));
+    await s.h.daemon.stop();
+    // Matching tool_use arrives AFTER daemon.stop(): must never emit guest_up or write claude-guests.json.
+    writeTranscript(
+      s.projects,
+      "/a/proj",
+      SID,
+      toolUse("mcp__open-artifacts-b__publish_artifact"),
+    );
+    await new Promise<void>((r) => setImmediate(r));
+    expect(s.hubB.of("guest_up")).toEqual([]);
+    expect(existsSync(guestsFile)).toBe(false);
   });
 });

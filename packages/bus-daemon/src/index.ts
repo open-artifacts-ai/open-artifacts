@@ -2015,6 +2015,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const TRANSCRIPT_WAIT_MS = cl.transcriptWaitMs ?? 1_500;
   const TRANSCRIPT_WATCHES_MAX = 16;
   const transcriptWatches = new Set<() => void>();
+  let guestsStopped = false;
   const guestRate = new GuestRate(cl.guestRatePerMin ?? 10);
   /** A guest and the ref it is announced under on its instance (`guest:<session ref>`), once announced. */
   type Guest = ClaudeGuest & {
@@ -2235,7 +2236,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       toolPrefixOf,
     );
     let used = false;
-    if (file !== undefined && prefixes.length > 0) {
+    if (!guestsStopped && file !== undefined && prefixes.length > 0) {
       if (
         TRANSCRIPT_WAIT_MS > 0 &&
         transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
@@ -2251,10 +2252,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         used = await usedToolOf(file, prefixes);
       }
     }
+    if (guestsStopped) return;
     if (!used)
       return ignore("the session's transcript shows no call of its tools");
     // Settled while the transcript was read: still the same running session, and still no guest.
-    if (!guestRecOf(g) || guestSet.has(guestKey(g)) || lane.revoked) return;
+    if (
+      guestsStopped ||
+      !guestRecOf(g) ||
+      guestSet.has(guestKey(g)) ||
+      lane.revoked
+    )
+      return;
     const made: Guest = { ...g, ref: newGuestRef() };
     guestSet.set(guestKey(made), made);
     persistGuests();
@@ -5568,6 +5576,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     stop: async () => {
       agyStopped = true;
       codexStopped = true;
+      guestsStopped = true;
+      for (const cancel of [...transcriptWatches]) cancel();
+      transcriptWatches.clear();
       if (codexDiscoverTimer !== undefined) {
         clearTimeout(codexDiscoverTimer);
         codexDiscoverTimer = undefined;
@@ -5586,8 +5597,6 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       resends.stop();
       for (const t of limited.values()) clearTimeout(t);
       for (const t of restoreTimers) clearTimeout(t);
-      for (const cancel of [...transcriptWatches]) cancel();
-      transcriptWatches.clear();
       for (const l of lanes.all()) l.hub.stop();
       codexTaken.flush();
       // A send waiting for delivered is queued at the hub: it answers so, not as an error.

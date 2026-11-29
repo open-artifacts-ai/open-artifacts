@@ -293,15 +293,20 @@ export function watchUsedToolOf(
   prefixes: string[],
   waitMs: number,
 ): { promise: Promise<boolean>; cancel: () => void } {
-  let cancel = () => {};
+  let cancelled = false;
+  let stop: (() => void) | undefined;
+  const cancel = () => {
+    cancelled = true;
+    stop?.();
+  };
   const promise = (async () => {
-    if (prefixes.length === 0) return false;
+    if (prefixes.length === 0 || cancelled) return false;
     let real = transcript;
     try {
       real = realpathSync(transcript);
     } catch {}
-    if (await usedToolOf(real, prefixes)) return true;
-    if (!(waitMs > 0)) return false;
+    if (await usedToolOf(real, prefixes)) return !cancelled;
+    if (cancelled || !(waitMs > 0)) return false;
     return await new Promise<boolean>((resolve) => {
       let settled = false;
       let checking = false;
@@ -315,17 +320,21 @@ export function watchUsedToolOf(
           try {
             w.close();
           } catch {}
-        resolve(ok);
+        resolve(ok && !cancelled);
       };
-      cancel = () => finish(false);
+      stop = () => finish(false);
       // One final read on deadline covers OS watchers (e.g. macOS FSEvents)
       // that coalesce or drop an append notification.
       const timer = setTimeout(() => {
         void usedToolOf(real, prefixes).then(finish, () => finish(false));
       }, waitMs);
       timer.unref?.();
+      if (cancelled) {
+        finish(false);
+        return;
+      }
       const recheck = async () => {
-        if (settled) return;
+        if (settled || cancelled) return;
         if (checking) {
           dirty = true;
           return;
@@ -338,7 +347,7 @@ export function watchUsedToolOf(
               finish(true);
               return;
             }
-          } while (dirty && !settled);
+          } while (dirty && !settled && !cancelled);
         } finally {
           checking = false;
         }
