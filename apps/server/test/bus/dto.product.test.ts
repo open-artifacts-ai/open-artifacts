@@ -63,4 +63,34 @@ describe("agent list app (agy S6)", () => {
       new Date(row("claude-code").updatedAt).toISOString(),
     );
   });
+
+  it("carries roleAutoName only when the held role has auto_name = 1 (#3479)", () => {
+    const autoRole = agentDto(
+      {
+        ...row("codex"),
+        roleName: "Cedar Exit",
+        roleId: "BrA1nPqRsTu4vWxY",
+        roleAutoName: 1,
+      },
+      true,
+    );
+    expect(autoRole.roleAutoName).toBe(true);
+    expect(BusAgentSchema.parse(autoRole)).toEqual(autoRole);
+
+    const explicitRole = agentDto(
+      {
+        ...row("codex"),
+        roleName: "Manager",
+        roleId: "BrA1nPqRsTu4vWxY",
+        roleAutoName: 0,
+      },
+      true,
+    );
+    expect(explicitRole).not.toHaveProperty("roleAutoName");
+    expect(BusAgentSchema.parse(explicitRole)).toEqual(explicitRole);
+
+    const noRole = agentDto({ ...row("codex"), roleAutoName: 1 }, true);
+    expect(noRole).not.toHaveProperty("roleAutoName");
+    expect(BusAgentSchema.parse(noRole)).toEqual(noRole);
+  });
 });
