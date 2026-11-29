@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.279.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.3...v0.279.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** allow agents to run oa-bus upgrade and update non-interactively ([#3388](https://github.com/open-artifacts-ai/open-artifacts/issues/3388)) ([#3390](https://github.com/open-artifacts-ai/open-artifacts/issues/3390)) ([248f34f](https://github.com/open-artifacts-ai/open-artifacts/commit/248f34fbb2ca17b16c3ae49090c2dc3e6af7e499))
+* **ci:** judge release checks by latest run and stop cancelling pr-title ([#3398](https://github.com/open-artifacts-ai/open-artifacts/issues/3398)) ([45552c0](https://github.com/open-artifacts-ai/open-artifacts/commit/45552c0ebf892d0c73766870909c9efb6bc9c830))
+
 ## [0.279.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.2...v0.279.3) (2026-11-29)
 
 
