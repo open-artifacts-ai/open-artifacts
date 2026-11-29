@@ -111,6 +111,9 @@ export function selectHelloCaps(
   return out;
 }
 
+/** Safety bound on frames buffered during a 1-RTT cap renegotiation (#3242). */
+const MAX_PENDING_UPGRADE_FRAMES = 256;
+
 export class HubConnection {
   #ws?: WebSocket;
   #attempt = 0;
@@ -229,7 +232,21 @@ export class HubConnection {
     let upgradedCaps = false;
     let upgradeHelloId: string | undefined;
     let pendingHelloOk: Extract<ServerFrame, { type: "hello_ok" }> | undefined;
+    const pendingFrames: ServerFrame[] = [];
     const extraCaps = this.opts.extraCaps ?? HUB_EXTRA_CAPS;
+    const dispatch = (frame: ServerFrame) => {
+      if (this.#ws !== ws || this.#stopped) return;
+      this.#guard("onFrame", () => this.opts.onFrame(frame));
+    };
+    const flushUpgrade = (
+      helloOk: Extract<ServerFrame, { type: "hello_ok" }>,
+    ) => {
+      upgradeHelloId = undefined;
+      pendingHelloOk = undefined;
+      const queued = pendingFrames.splice(0);
+      dispatch(helloOk);
+      for (const frame of queued) dispatch(frame);
+    };
     // The upgrade itself was answered 429: the cooldown, not a failure.
     let limitedUpgrade = false;
     let keepalive: NodeJS.Timeout | undefined;
@@ -306,60 +323,85 @@ export class HubConnection {
           this.opts.log?.(`dropped ${r.error} frame from hub`);
         }
         const { id } = r;
+        if (
+          id !== undefined &&
+          id === upgradeHelloId &&
+          pendingHelloOk !== undefined
+        ) {
+          flushUpgrade(pendingHelloOk);
+          return;
+        }
         const bad = this.opts.onBadFrame;
         if (id !== undefined && bad)
           this.#guard("onBadFrame", () => bad(id, r.error));
         return;
       }
       markStable();
-      // #3242: if the 101 response header was absent (e.g. stripped by a proxy)
-      // and hello_ok reports a higher cap ceiling, send one follow-up hello
-      // with the full cap list and suppress this intermediate hello_ok. If the
-      // follow-up hello is unexpectedly rejected, fall back to the first hello_ok.
-      if (
-        r.frame.type === "error" &&
-        upgradeHelloId !== undefined &&
-        r.frame.id === upgradeHelloId &&
-        pendingHelloOk !== undefined
-      ) {
-        const fallback = pendingHelloOk;
-        upgradeHelloId = undefined;
-        pendingHelloOk = undefined;
-        this.#guard("onFrame", () => this.opts.onFrame(fallback));
+      // #3242: while a 1-RTT cap-upgrade follow-up hello is in flight, buffer
+      // intervening frames (e.g. install_now, owner_away, run_version) so
+      // hello_ok is always delivered first and frame order is preserved,
+      // whether the follow-up hello succeeds or is rejected.
+      if (upgradeHelloId !== undefined) {
+        if (r.frame.type === "hello_ok" && r.frame.id === upgradeHelloId) {
+          flushUpgrade(r.frame);
+          return;
+        }
+        if (
+          r.frame.type === "error" &&
+          r.frame.id === upgradeHelloId &&
+          pendingHelloOk !== undefined
+        ) {
+          flushUpgrade(pendingHelloOk);
+          return;
+        }
+        pendingFrames.push(r.frame);
+        if (
+          pendingFrames.length >= MAX_PENDING_UPGRADE_FRAMES &&
+          pendingHelloOk !== undefined
+        ) {
+          flushUpgrade(pendingHelloOk);
+        }
         return;
       }
-      if (r.frame.type === "hello_ok") {
-        if (r.frame.max_caps !== undefined && !upgradedCaps) {
-          const desired = selectHelloCaps(
-            r.frame.max_caps,
-            HUB_HELLO_CAPS,
-            extraCaps,
-          );
-          if (desired.length > sentCaps.length) {
-            upgradedCaps = true;
-            sentCaps = desired;
-            const id = frameId();
-            upgradeHelloId = id;
-            pendingHelloOk = r.frame;
-            if (
-              this.send({
+      if (
+        r.frame.type === "hello_ok" &&
+        r.frame.max_caps !== undefined &&
+        !upgradedCaps
+      ) {
+        const desired = selectHelloCaps(
+          r.frame.max_caps,
+          HUB_HELLO_CAPS,
+          extraCaps,
+        );
+        if (desired.length > sentCaps.length) {
+          upgradedCaps = true;
+          sentCaps = desired;
+          const id = frameId();
+          upgradeHelloId = id;
+          pendingHelloOk = r.frame;
+          if (
+            this.send(
+              {
                 v: 1,
                 id,
                 type: "hello",
                 machine_label: this.opts.label,
                 client_version: this.opts.version,
                 caps: desired,
-              })
+              },
+              () => {
+                if (upgradeHelloId === id && pendingHelloOk !== undefined) {
+                  flushUpgrade(pendingHelloOk);
+                }
+              },
             )
-              return;
-            upgradeHelloId = undefined;
-            pendingHelloOk = undefined;
-          }
+          )
+            return;
+          upgradeHelloId = undefined;
+          pendingHelloOk = undefined;
         }
-        upgradeHelloId = undefined;
-        pendingHelloOk = undefined;
       }
-      this.#guard("onFrame", () => this.opts.onFrame(r.frame));
+      dispatch(r.frame);
     });
     ws.on("close", (code, reason) => {
       clearInterval(keepalive);

@@ -237,4 +237,74 @@ describe("daemon hello cap negotiation (#3242)", () => {
     ]);
     expect(stub.hellos).toHaveLength(2);
   });
+
+  it("preserves frame order during 1-RTT proxy fallback when install_now and owner_away arrive between hello_ok replies", async () => {
+    let n = 0;
+    const stub = await startStub({
+      onHello: (f, send) => {
+        n++;
+        if (n === 1) {
+          send(okBase(f.id, { caps: f.caps, max_caps: MAX_CAPS }));
+          // Hub pushes frames immediately after hello_ok #1, before hello #2 arrives.
+          send({ v: 1, id: "now1", type: "install_now" });
+          send({ v: 1, id: "away1", type: "owner_away", until: null });
+        } else {
+          send(okBase(f.id, { caps: f.caps, max_caps: MAX_CAPS }));
+        }
+      },
+    });
+    const client = connectClient(stub.url, EXTRA_20);
+    await client.waitFrame(3);
+    expect(stub.hellos).toHaveLength(2);
+    expect(client.frames.map((f) => f.type)).toEqual([
+      "hello_ok",
+      "install_now",
+      "owner_away",
+    ]);
+    const first = client.frames[0];
+    expect(first?.type === "hello_ok" ? first.caps : undefined).toEqual([
+      ...HUB_HELLO_CAPS,
+      ...EXTRA_20,
+    ]);
+    expect(client.frames.filter((f) => f.type === "install_now")).toHaveLength(
+      1,
+    );
+  });
+
+  it("preserves frame order when the follow-up cap upgrade hello is rejected after an intervening push", async () => {
+    let n = 0;
+    const stub = await startStub({
+      onHello: (f, send) => {
+        n++;
+        if (n === 1) {
+          send(okBase(f.id, { caps: f.caps, max_caps: MAX_CAPS }));
+          send({ v: 1, id: "now1", type: "install_now" });
+          send({ v: 1, id: "away1", type: "owner_away", until: null });
+        } else {
+          send({
+            v: 1,
+            id: f.id,
+            type: "error",
+            code: "bad_frame",
+            message: "refused upgrade",
+          });
+        }
+      },
+    });
+    const client = connectClient(stub.url, EXTRA_20);
+    await client.waitFrame(3);
+    expect(stub.hellos).toHaveLength(2);
+    expect(client.frames.map((f) => f.type)).toEqual([
+      "hello_ok",
+      "install_now",
+      "owner_away",
+    ]);
+    const first = client.frames[0];
+    expect(first?.type === "hello_ok" ? first.caps : undefined).toEqual([
+      ...HUB_HELLO_CAPS,
+    ]);
+    expect(client.frames.filter((f) => f.type === "install_now")).toHaveLength(
+      1,
+    );
+  });
 });

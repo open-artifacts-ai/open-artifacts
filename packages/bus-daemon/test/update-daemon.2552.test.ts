@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 import {
@@ -1246,5 +1247,84 @@ describe("the loop on, end to end (#2552)", () => {
     expect(
       await fetchHealthzVersion("https://oa.example.com", failFetch),
     ).toBeUndefined();
+  });
+
+  it("proxy fallback preserves install_now sent between hello_ok replies (accepted and rejected follow-up hello)", async () => {
+    for (const rejectFollowUp of [false, true]) {
+      const w = await rig();
+      // Keep daemon busy so only install_now (not idle auto-switch) triggers switching.
+      const busy = await w.h.adapter(`busy-proxy-${rejectFollowUp}`, {
+        kind: "pi",
+      });
+      // 1. Initial connection stages and names 1.1.0.
+      const firstHello = await w.h.next("hello");
+      w.h.toDaemon({
+        ...hello("1.1.0"),
+        id: firstHello.id,
+        server_version: "1.1.0",
+      });
+      await vi.waitFor(() =>
+        expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+      );
+      expect(switching(w.h)).toHaveLength(0);
+
+      // 2. Reconnect over a link whose 101 response omits x-oa-bus-max-caps
+      // (resets lane.runCap to false).
+      const prevHellos = w.h.of("hello").length;
+      for (const client of w.h.wss.clients) client.close();
+      await vi.waitFor(() =>
+        expect(w.h.of("hello").length).toBeGreaterThan(prevHellos),
+      );
+      const h1 = w.h.of("hello")[prevHellos] as { id: string; caps?: string[] };
+      expect(h1.caps?.length).toBe(16);
+
+      // Hub sends hello_ok #1 (advertising max_caps: 128) and IMMEDIATELY
+      // pushes install_now before the daemon's follow-up hello arrives.
+      w.h.toDaemon({
+        ...hello("1.1.0"),
+        id: h1.id,
+        server_version: "1.1.0",
+        max_caps: MAX_CAPS,
+      });
+      w.h.toDaemon({ id: "now-proxy", type: "install_now" });
+
+      // Wait for the follow-up cap-upgrade hello (#2) with >16 caps.
+      await vi.waitFor(() =>
+        expect(w.h.of("hello").length).toBe(prevHellos + 2),
+      );
+      const h2 = w.h.of("hello")[prevHellos + 1] as {
+        id: string;
+        caps?: string[];
+      };
+      expect((h2.caps?.length ?? 0) > 16).toBe(true);
+
+      if (rejectFollowUp) {
+        w.h.toDaemon({
+          id: h2.id,
+          type: "error",
+          code: "bad_frame",
+          message: "refused upgrade",
+        });
+      } else {
+        w.h.toDaemon({
+          ...hello("1.1.0"),
+          id: h2.id,
+          server_version: "1.1.0",
+          max_caps: MAX_CAPS,
+        });
+      }
+
+      // The buffered install_now must fire after hello_ok sets lane.runCap=true,
+      // triggering exactly one switch to 1.1.0.
+      await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+      const sw = switching(w.h)[0] as { id: string; to: string };
+      expect(sw.to).toBe("1.1.0");
+      w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+      await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+      expect(switching(w.h)).toHaveLength(1);
+      expect(currentVersion(w.home)).toBe("1.1.0");
+      busy.close();
+      await stopAll();
+    }
   });
 });
