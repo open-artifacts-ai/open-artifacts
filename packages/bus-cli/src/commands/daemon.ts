@@ -114,7 +114,11 @@ export async function daemon(
       ended = true;
       signals.off("SIGINT", onSignal);
       signals.off("SIGTERM", onSignal);
-      void (running?.stop() ?? Promise.resolve()).finally(() => resolve(code));
+      // Drain queued startup and shutdown events before the command returns.
+      void (running?.stop() ?? Promise.resolve())
+        .catch(() => {})
+        .then(() => events.flush().catch(() => {}))
+        .then(() => resolve(code));
     };
     const onSignal = () => end(0);
     signals.once("SIGINT", onSignal);
