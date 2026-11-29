@@ -2521,8 +2521,7 @@ async function transferCountsFor(
   }>();
   const parsedAsks: {
     ref: string;
-    identityId: string | null;
-    agentName: string | null;
+    identityId: string;
     askedMs: number;
   }[] = [];
   for (const row of askRows) {
@@ -2537,12 +2536,15 @@ async function transferCountsFor(
       };
       if (actor.kind !== "user" || actor.ref !== userId || !actor.agent)
         continue;
+      // askingAddress() only delivers answers for asks with a verified bus
+      // identity; unlinked asks never reach any agent or forward on handover.
+      const identityId = actor.agent.identity?.identityId;
+      if (!identityId) continue;
       const askedMs = row.asked_at ? Date.parse(row.asked_at) : Number.NaN;
       if (!Number.isFinite(askedMs)) continue;
       parsedAsks.push({
         ref: actor.ref,
-        identityId: actor.agent.identity?.identityId ?? null,
-        agentName: actor.agent.name?.toLowerCase() ?? null,
+        identityId,
         askedMs,
       });
     } catch {
@@ -2550,32 +2552,25 @@ async function transferCountsFor(
     }
   }
 
-  // Match roleForward's identity rule: an ask carrying an identity matches only
-  // that identity (never falling back to a reused display name on an unlinked
-  // holder or historical move). Only an identity-less ask matches by name.
+  // Match roleForward's identity rule: an ask with a verified identity matches
+  // only that exact identity (never falling back to a display name).
   const matchesOwner = (
-    a: { identityId: string | null; agentName: string | null },
+    a: { identityId: string },
     ownerIdentity: string | null,
-    ownerLname: string,
-  ): boolean =>
-    a.identityId !== null
-      ? ownerIdentity !== null && a.identityId === ownerIdentity
-      : a.agentName === ownerLname;
+  ): boolean => ownerIdentity !== null && a.identityId === ownerIdentity;
 
   for (const [proposalId, ctx] of entries) {
-    const priorLname = ctx.priorName.toLowerCase();
     let asks = 0;
     for (const a of parsedAsks) {
       const inCurrent =
-        a.askedMs >= ctx.heldFrom &&
-        matchesOwner(a, ctx.priorIdentity, priorLname);
+        a.askedMs >= ctx.heldFrom && matchesOwner(a, ctx.priorIdentity);
       const inPriorMove =
         !inCurrent &&
         ctx.priorMoves.some(
           (m) =>
             m.heldFrom <= a.askedMs &&
             a.askedMs < m.at &&
-            matchesOwner(a, m.fromIdentity, m.fromLname),
+            matchesOwner(a, m.fromIdentity),
         );
       if (inCurrent || inPriorMove) asks++;
     }

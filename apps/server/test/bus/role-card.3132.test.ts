@@ -459,10 +459,36 @@ describe("the handover card (#3132)", () => {
       )
       .run();
 
-    // Two open asks by the prior holder (unlinked): one BEFORE heldFrom (excluded),
-    // one AFTER (included), plus a third ask with the SAME display name "platform"
-    // carrying a DIFFERENT non-null identityId (must NOT be counted, matching roleForward).
-    const asker = JSON.stringify({
+    // Give the prior holder a verified bus identity so linked asks forward on handover.
+    const priorIdentityId = "id_prior_holder";
+    await runInDurableObject(s.hub, (i: BusHub) => {
+      const sql = (i as unknown as { ctx: DurableObjectState }).ctx.storage.sql;
+      sql.exec(
+        "update agents set identity_id = ? where id = ?",
+        priorIdentityId,
+        role.agentId,
+      );
+    });
+
+    // Four open asks:
+    // - c_pre: prior holder's identity BEFORE heldFrom (excluded)
+    // - c_dur: prior holder's identity AFTER heldFrom (included)
+    // - c_unlinked: unlinked agent with display name "platform" AFTER heldFrom (excluded: askingAddress returns null)
+    // - c_other_id: different identityId with display name "platform" AFTER heldFrom (excluded)
+    const linkedAsker = JSON.stringify({
+      kind: "user",
+      ref: s.who.userId,
+      agent: {
+        name: "platform",
+        via: null,
+        identity: {
+          identityId: priorIdentityId,
+          name: "platform",
+          kind: "claude",
+        },
+      },
+    });
+    const unlinkedAsker = JSON.stringify({
       kind: "user",
       ref: s.who.userId,
       agent: { name: "platform", via: null },
@@ -484,17 +510,22 @@ describe("the handover card (#3132)", () => {
       `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, held)
        values (?, 't1', 'c_pre', ?, 1, 0, 'Pre?', ?, ?, 0),
               (?, 't2', 'c_dur', ?, 1, 0, 'During?', ?, ?, 0),
-              (?, 't3', 'c_other_id', ?, 1, 0, 'Other?', ?, ?, 0)`,
+              (?, 't3', 'c_unlinked', ?, 1, 0, 'Unlinked?', ?, ?, 0),
+              (?, 't4', 'c_other_id', ?, 1, 0, 'Other?', ?, ?, 0)`,
     )
       .bind(
         artBefore,
         s.who.userId,
-        asker,
+        linkedAsker,
         new Date(heldFrom - 10_000).toISOString(),
         artDuring,
         s.who.userId,
-        asker,
+        linkedAsker,
         new Date(heldFrom + 2_000).toISOString(),
+        artDuring,
+        s.who.userId,
+        unlinkedAsker,
+        new Date(heldFrom + 2_500).toISOString(),
         artDuring,
         s.who.userId,
         otherIdentityAsker,
@@ -502,18 +533,31 @@ describe("the handover card (#3132)", () => {
       )
       .run();
 
-    // Queue one unexpired mention notice for the role in BusHub.
+    // Queue two unexpired mention notices in BusHub:
+    // - comment:m1 parked on the role id (to_identity NULL): transferable (included)
+    // - comment:m_personal pinned to priorIdentityId: personal to prior holder (excluded)
     await runInDurableObject(s.hub, (i: BusHub) => {
       const sql = (i as unknown as { ctx: DurableObjectState }).ctx.storage.sql;
       sql.exec(
-        `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n)
-         values (?, ?, 'comment:m1', 'n1', 'mentioned', 0, ?, 0, ?, 0)`,
+        `insert into notices (to_ns, to_lname, to_identity, ckey, id, text, not_before, expires_at, parked, ack, fold_n)
+         values (?, ?, null, 'comment:m1', 'n1', 'mentioned', 0, ?, 0, ?, 0),
+                (?, ?, ?, 'comment:m_personal', 'n2', 'personal mention', 0, ?, 0, ?, 0)`,
         s.namespace,
         `:${role.id}`,
         Date.now() + 600_000,
         JSON.stringify({
           a: artDuring,
           c: "c_m1",
+          k: "mention",
+          key: "agent:platform",
+        }),
+        s.namespace,
+        "platform",
+        priorIdentityId,
+        Date.now() + 600_000,
+        JSON.stringify({
+          a: artDuring,
+          c: "c_m2",
           k: "mention",
           key: "agent:platform",
         }),

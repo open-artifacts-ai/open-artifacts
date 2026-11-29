@@ -7120,9 +7120,14 @@ export class BusHub extends DurableObject<Env> {
         !p.priorAgentId
       )
         continue;
-      const role = one<{ id: string; namespace: string; setAt: number }>(
+      const role = one<{
+        id: string;
+        namespace: string;
+        lname: string;
+        setAt: number;
+      }>(
         sql,
-        "select id, namespace, set_at as setAt from roles where org_id = ? and id = ?",
+        "select id, namespace, lname, set_at as setAt from roles where org_id = ? and id = ?",
         OWNER_ORG_ID,
         p.roleId,
       );
@@ -7148,20 +7153,20 @@ export class BusHub extends DurableObject<Env> {
           role.id,
         )
         .toArray();
+      // Only count queued mentions the successor can actually receive: notices
+      // parked on the role id or role name with no prior-identity pin
+      // (#identityMismatch drops any notice pinned to the prior holder's identity).
       const noticeRows = sql
         .exec<{ ack: string | null; fold_n: number }>(
           `select ack, fold_n from notices
            where expires_at > ? and ack is not null
-             and (
-               (to_ns = ? and to_lname = ?)
-               or (to_ns = ? and to_lname = ? and (to_identity is null or to_identity = ?))
-             )`,
+             and to_ns = ?
+             and to_identity is null
+             and (to_lname = ? or to_lname = ?)`,
           now,
           role.namespace,
           roleNoticeName(role.id),
-          prior.namespace,
-          prior.name.toLowerCase(),
-          prior.identityId ?? "",
+          role.lname,
         )
         .toArray();
       let mentions = 0;
