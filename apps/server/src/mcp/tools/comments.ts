@@ -70,24 +70,23 @@ function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
 type ToolThread = ReturnType<typeof threadForTool>;
 type ToolComment = ReturnType<typeof commentForTool>;
 
-/** Bounded (< 2 KiB) summary/reference for a single oversized thread on default `list_comments`. */
+/** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
 function summarizeOversizedThread(thread: ToolThread) {
   const first = thread.comments[0];
   const last =
     thread.comments.length > 1
       ? thread.comments[thread.comments.length - 1]
       : undefined;
+  const previewAuthor = (a: ToolComment["author"]) => ({
+    kind: a.kind,
+    ...(a.id !== undefined ? { id: a.id } : {}),
+    name: clipJsonUtf8(a.name, 80),
+    ...(a.for !== undefined ? { for: clipJsonUtf8(a.for, 80) } : {}),
+    ...(a.me ? { me: true } : {}),
+  });
   const preview = (c: ToolComment) => ({
     id: c.id,
-    author: {
-      kind: c.author.kind,
-      ...(c.author.id !== undefined ? { id: c.author.id } : {}),
-      name: clipJsonUtf8(c.author.name, 80),
-      ...(c.author.for !== undefined
-        ? { for: clipJsonUtf8(c.author.for, 80) }
-        : {}),
-      ...(c.author.me ? { me: true } : {}),
-    },
+    author: previewAuthor(c.author),
     createdAt: c.createdAt,
     body: clipJsonUtf8(c.body, 300),
     ...(c.typed ? { typed: true } : {}),
@@ -95,11 +94,34 @@ function summarizeOversizedThread(thread: ToolThread) {
       ? {
           ask: {
             question: clipJsonUtf8(c.ask.question, 200),
-            answered: c.ask.answer !== undefined,
             closed: c.ask.closed,
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
-            ...(c.ask.answer?.yes !== undefined
-              ? { yes: c.ask.answer.yes }
+            ...(c.ask.withdrawn
+              ? { withdrawn: { at: c.ask.withdrawn.at } }
+              : {}),
+            ...(c.ask.answer
+              ? {
+                  answer: {
+                    ...(c.ask.answer.optionId !== undefined
+                      ? { optionId: c.ask.answer.optionId }
+                      : {}),
+                    ...(c.ask.answer.ownWords !== undefined
+                      ? {
+                          ownWords: {
+                            text: clipJsonUtf8(c.ask.answer.ownWords.text, 200),
+                          },
+                        }
+                      : {}),
+                    by: previewAuthor(c.ask.answer.by),
+                    at: c.ask.answer.at,
+                    typed: c.ask.answer.typed,
+                    ...(c.ask.answer.was ? { was: c.ask.answer.was } : {}),
+                    ...(c.ask.answer.verified
+                      ? { verified: c.ask.answer.verified }
+                      : {}),
+                    yes: c.ask.answer.yes,
+                  },
+                }
               : {}),
           },
         }

@@ -810,6 +810,148 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     expect(pairFull.payload.truncated).toBe(false);
   });
 
+  it("P3 list_comments: oversized ask threads preserve documented ask.answer shape (verified pick yes: true + optionId, and own-words yes: false)", async () => {
+    // Case 1: Verified typed pick (optionId: "one", yes: true) on an oversized thread.
+    const art1 = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Oversized Ask Pick ${tag}`,
+        format: "markdown",
+        content: "# Ask Pick\n\nBody.",
+      }),
+    ).payload.id;
+    const ask1 = await tool(client, "add_comment", {
+      id: art1,
+      body: `Root ask: ${"p".repeat(1_800)}`,
+      ask: {
+        question: "Which rollout path should we take?",
+        options: [
+          { id: "one", label: "Path one" },
+          { id: "two", label: "Path two" },
+        ],
+        to: [{ key: "me" }],
+      },
+    });
+    expect(ask1.isError, textOf(ask1)).toBeFalsy();
+    const { threadId: pickThreadId, commentId: pickCommentId } =
+      ask1.structuredContent as { threadId: string; commentId: string };
+    const pickAns = await api(
+      app,
+      R.commentAnswer(art1, pickThreadId, pickCommentId),
+      cookie,
+      { method: "POST", body: { optionId: "one" } },
+    );
+    expect(pickAns.status).toBe(200);
+    for (let i = 1; i <= 7; i++) {
+      const rep = await tool(client, "add_comment", {
+        id: art1,
+        threadId: pickThreadId,
+        body: `Follow-up ${i}: ${"q".repeat(1_800)}`,
+      });
+      expect(rep.isError, textOf(rep)).toBeFalsy();
+    }
+
+    const pickList = parseAgyText<{
+      threads: {
+        id: string;
+        truncated?: boolean;
+        comments: {
+          ask?: {
+            question: string;
+            closed: boolean;
+            answer?: {
+              optionId?: string;
+              yes: boolean;
+              typed: boolean;
+              at: string;
+              by: { kind: string; name: string };
+            };
+          };
+        }[];
+      }[];
+    }>(await rawToolCall(token, "list_comments", { id: art1 }));
+    expect(utf8Bytes(pickList.rawText)).toBeLessThanOrEqual(
+      OFFLOAD_CLIFF_BYTES,
+    );
+    expect(pickList.payload.threads[0]?.truncated).toBe(true);
+    const pickRootAsk = pickList.payload.threads[0]?.comments[0]?.ask;
+    expect(pickRootAsk?.answer).toMatchObject({
+      optionId: "one",
+      yes: true,
+      typed: true,
+    });
+    expect(pickRootAsk?.answer?.at).toBeTruthy();
+    expect(pickRootAsk?.answer?.by.kind).toBe("user");
+    expect((pickRootAsk as Record<string, unknown>)?.yes).toBeUndefined();
+
+    // Case 2: Own-words answer (yes: false, no optionId, ownWords.text present) on an oversized thread.
+    const art2 = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Oversized Ask OwnWords ${tag}`,
+        format: "markdown",
+        content: "# Ask OwnWords\n\nBody.",
+      }),
+    ).payload.id;
+    const ask2 = await tool(client, "add_comment", {
+      id: art2,
+      body: `Root own-words ask: ${"r".repeat(1_800)}`,
+      ask: {
+        question: "Ship option A or B?",
+        options: [
+          { id: "a", label: "Option A" },
+          { id: "b", label: "Option B" },
+        ],
+        to: [{ key: "me" }],
+      },
+    });
+    expect(ask2.isError, textOf(ask2)).toBeFalsy();
+    const { threadId: owThreadId, commentId: owCommentId } =
+      ask2.structuredContent as { threadId: string; commentId: string };
+    const owAns = await api(
+      app,
+      R.commentAnswer(art2, owThreadId, owCommentId),
+      cookie,
+      { method: "POST", body: { ownWords: { text: "Neither: wait for Q4." } } },
+    );
+    expect(owAns.status).toBe(200);
+    for (let i = 1; i <= 7; i++) {
+      const rep = await tool(client, "add_comment", {
+        id: art2,
+        threadId: owThreadId,
+        body: `Discussion ${i}: ${"s".repeat(1_800)}`,
+      });
+      expect(rep.isError, textOf(rep)).toBeFalsy();
+    }
+
+    const owList = parseAgyText<{
+      threads: {
+        id: string;
+        truncated?: boolean;
+        comments: {
+          ask?: {
+            question: string;
+            closed: boolean;
+            answer?: {
+              optionId?: string;
+              ownWords?: { text: string };
+              yes: boolean;
+              typed: boolean;
+            };
+          };
+        }[];
+      }[];
+    }>(await rawToolCall(token, "list_comments", { id: art2 }));
+    expect(utf8Bytes(owList.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(owList.payload.threads[0]?.truncated).toBe(true);
+    const owRootAsk = owList.payload.threads[0]?.comments[0]?.ask;
+    expect(owRootAsk?.answer).toMatchObject({
+      yes: false,
+      typed: true,
+      ownWords: { text: "Neither: wait for Q4." },
+    });
+    expect(owRootAsk?.answer?.optionId).toBeUndefined();
+    expect((owRootAsk as Record<string, unknown>)?.yes).toBeUndefined();
+  });
+
   it("P3 list_comments: explicit answeredSince catch-up reads deliver every matching thread even past 10 KiB without losing matches past cursor", async () => {
     const pubRes = parseAgyText<{ id: string }>(
       await rawToolCall(token, "publish_artifact", {
