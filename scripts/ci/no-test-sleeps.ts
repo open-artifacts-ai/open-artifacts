@@ -1054,7 +1054,18 @@ function shellReadsStdinAsCode(nonRedir: string[]): boolean {
   return operands.length === 0;
 }
 
-/** Returns the logical shell line prefix before `idx`, joining `\\\n` continuations. */
+/** True if the raw line ending at `nl` ends with an active (uncommented, odd-count) backslash continuation. */
+function isRawLineContinuation(src: string, nl: number): boolean {
+  let bs = 0;
+  while (nl - 1 - bs >= 0 && src[nl - 1 - bs] === "\\") bs++;
+  if (bs % 2 === 0) return false;
+  const lineStart = src.lastIndexOf("\n", nl - 1) + 1;
+  const line = collapseQuotedArgs(src.slice(lineStart, nl));
+  // If `#` starts a comment on this line (at start or after whitespace), trailing `\` is inside the comment.
+  return !/(?:^|\s)#/.test(line);
+}
+
+/** Returns the logical shell line prefix before `idx`, joining active `\\\n` continuations. */
 const logicalLinePrefix = (src: string, idx: number): string => {
   let start = idx;
   while (start > 0) {
@@ -1063,7 +1074,7 @@ const logicalLinePrefix = (src: string, idx: number): string => {
       start = 0;
       break;
     }
-    if (nl > 0 && src[nl - 1] === "\\") {
+    if (isRawLineContinuation(src, nl)) {
       start = nl - 1;
       continue;
     }
@@ -1261,11 +1272,19 @@ function maskShell(text: string): string {
         scanArithmetic();
         continue;
       }
-      if (ch === "\\" && text[i + 1] === "\n") {
-        // Line continuation: preserve `\n` for line numbers, mark with `\u0000` so `scanShell` joins logical lines.
-        out.push("\u0000\n");
-        i += 2;
-        continue;
+      if (ch === "\\") {
+        if (text[i + 1] === "\n") {
+          // Line continuation: preserve `\n` for line numbers, mark with `\u0000` so `scanShell` joins logical lines.
+          out.push("\u0000\n");
+          i += 2;
+          continue;
+        }
+        if (i + 1 < text.length) {
+          // Escaped character (including `\\` before `\n`): consume as a pair so the second `\` cannot continue the line.
+          out.push(ch, text[i + 1]);
+          i += 2;
+          continue;
+        }
       }
       if (ch === "\n") {
         out.push("\n");
