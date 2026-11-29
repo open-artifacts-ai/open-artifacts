@@ -2028,6 +2028,66 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(dots[2]).not.toMatch(/bg-\[var/);
   });
 
+  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and omits it when unlinked/vacant (#3452)", () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    open([
+      {
+        key: "role:u1:r1",
+        name: "OA Manager L",
+        online: true,
+        state: "online",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "parrot", color: 3 },
+        machine: "Laptop",
+        folder: "open-artifacts",
+        startedAt: started,
+        askState: "listening",
+      },
+      {
+        key: "role:u1:r2",
+        name: "OA Vacant",
+        online: false,
+        state: "away",
+        askState: "listening",
+      },
+      {
+        key: "role:u2:r3",
+        name: "OA Design",
+        online: true,
+        state: "online",
+        linked: true,
+        product: "Codex",
+        animal: { id: "fox", color: 1 },
+        owner: "Sam",
+        askState: "listening",
+      },
+    ]);
+
+    const mgr = screen.getByRole("option", { name: /OA Manager L/ });
+    expect(mgr.querySelector("span[aria-hidden]")?.className).toMatch(
+      /bg-\[var\(--oa-success-fg/,
+    );
+    const parrot = mgr.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(parrot).toBeInTheDocument();
+    expect(parrot?.dataset.linked).toBe("true");
+    expect(parrot?.dataset.animal).toBe("parrot");
+    expect(parrot?.className).toMatch(/\bsize-4\b/);
+
+    const vacant = screen.getByRole("option", { name: /OA Vacant/ });
+    expect(vacant.querySelector("span[aria-hidden]")?.className).toMatch(
+      /border/,
+    );
+    expect(vacant.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(vacant.querySelector("[data-animal]")).toBeNull();
+
+    const design = screen.getByRole("option", { name: /OA Design/ });
+    const fox = design.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(fox).toBeInTheDocument();
+    expect(fox?.dataset.linked).toBe("true");
+    expect(fox?.dataset.animal).toBe("fox");
+  });
+
   it("shows 'N agents not named yet · Name them' footer linking to /agents when unnamedCount > 0 (#3143)", () => {
     const { rerender } = open(MENU, 0, 1);
     expect(screen.getByText(/1 agent not named yet/)).toBeInTheDocument();
