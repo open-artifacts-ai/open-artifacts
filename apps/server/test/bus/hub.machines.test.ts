@@ -77,6 +77,7 @@ const mirror = (h: BusHubStub) =>
 /** The deliberate RPC surface. Adding a public method means adding it here. */
 const RPC_ALLOWLIST = [
   "actOnAwayRole",
+  "activeWaitingKeys",
   "agentByProof",
   "closeAll",
   "codexCallCheck",
