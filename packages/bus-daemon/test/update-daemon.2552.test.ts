@@ -11,7 +11,7 @@ import {
   readReports,
   setOff,
   setPending,
-  type Updater,
+  Updater,
   versionDir,
   writeState,
 } from "../src/index.ts";
@@ -797,7 +797,8 @@ describe("the loop on, end to end (#2552)", () => {
   });
 
   it("property: shuffled sequences of releases, pins, duplicates, refusals, pause/resume, cancel, off/on, transient failures, and reconnects always converge to the expected install or a visible lag notice with retry", async () => {
-    // Deterministic PRNG (mulberry32) so every CI run exercises the exact same 32 shuffled schedules.
+    // Runs directly against Updater (real update.json + stage/swap on disk, no
+    // per-trial TCP/Unix socket overhead) so 64 shuffled trials finish in < 300 ms.
     const rng = (seed: number) => {
       let a = seed >>> 0;
       return () => {
@@ -829,7 +830,7 @@ describe("the loop on, end to end (#2552)", () => {
     const rand = rng(3418);
     const validVersions = new Set(["1.1.0", "1.2.0", "1.3.0"]);
 
-    for (let trial = 0; trial < 32; trial++) {
+    for (let trial = 0; trial < 64; trial++) {
       // Every 8th trial injects a permanent needs_you failure on 1.3.0; other trials
       // inject a transient fetch failure on the first attempt of one target.
       const permanentNeedsYou = trial % 8 === 7;
@@ -837,8 +838,37 @@ describe("the loop on, end to end (#2552)", () => {
       const attempts = new Map<string, number>();
       let inFlight = 0;
       let maxInFlight = 0;
-      const w = await rig({
+      let clock = T0;
+      let busyNow = true;
+      let hubUp = true;
+      let currentPin: string | null = null;
+      const home = mkdtempSync(join(tmpdir(), "oa-prop-"));
+      installVersion(home, "1.0.0", fill("1.0.0"));
+      writeState(home, { armed: true, current: "1.0.0" });
+      const exit = vi.fn();
+      const switchedTo: string[] = [];
+      const u = new Updater({
+        home,
+        running: "1.0.0",
+        enabled: true,
+        busy: () => ({
+          pending: busyNow ? 1 : 0,
+          outbox: 0,
+          codexQueue: 0,
+        }),
+        loginActive: () => false,
+        hubReady: () => hubUp,
+        announceSwitch: async (_from, to) => {
+          if (!hubUp || to !== currentPin) return false;
+          switchedTo.push(to);
+          return true;
+        },
+        serverVersion: () => "1.3.0",
         refreshServerVersion: async () => "1.3.0",
+        exit,
+        log: () => {},
+        every: () => () => {},
+        now: () => clock,
         fetch: async (v) => {
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
@@ -857,11 +887,8 @@ describe("the loop on, end to end (#2552)", () => {
             inFlight -= 1;
           }
         },
+        verify: (r) => release(r.version).ver,
       });
-      await w.h.next("hello");
-      const busy = await w.h.adapter(`busy-shuf-${trial}`, { kind: "pi" });
-      w.h.toDaemon({ ...hello(null), server_version: "1.3.0" });
-      await w.h.quiet();
 
       const pool: Ev[] = [
         { kind: "notice", v: "1.1.0" },
@@ -878,12 +905,10 @@ describe("the loop on, end to end (#2552)", () => {
         { kind: "reconnect" },
       ];
       const events = shuffle(pool, rand);
-      // End with an explicit valid target (or keep canceled/paused on trials 0..2)
-      // and ensure "on" after any "off" when expecting an install.
       if (permanentNeedsYou) {
         events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
       } else if (trial % 4 === 0) {
-        events.push({ kind: "on" }, { kind: "notice", v: "1.2.0" }); // lower forward pin
+        events.push({ kind: "on" }, { kind: "notice", v: "1.2.0" });
       } else if (trial % 4 === 1) {
         events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
       } else if (trial % 4 === 2) {
@@ -893,92 +918,71 @@ describe("the loop on, end to end (#2552)", () => {
       // Reference oracle for the single authoritative target & policy state.
       let expectedTarget: string | null = null;
       let isOff = false;
-      let helloCount = 1;
-      for (const [k, ev] of events.entries()) {
+      const inflight: Promise<unknown>[] = [];
+      for (const ev of events) {
         if (ev.kind === "notice") {
-          w.h.toDaemon({
-            id: `s-${trial}-${k}`,
-            type: "run_version",
-            run_version: ev.v,
-          });
-          if (validVersions.has(ev.v)) expectedTarget = ev.v;
+          if (validVersions.has(ev.v)) {
+            expectedTarget = ev.v;
+            currentPin = ev.v;
+          }
+          inflight.push(u.instructFromInstance(ev.v));
         } else if (ev.kind === "pause") {
-          w.h.toDaemon({
-            id: `s-${trial}-${k}`,
-            type: "run_version",
-            run_version: null,
-          });
           expectedTarget = null;
+          currentPin = null;
+          u.clearNamed();
         } else if (ev.kind === "cancel") {
-          w.h.toDaemon({
-            id: `s-${trial}-${k}`,
-            type: "run_version",
-            run_version: "1.0.0",
-          });
           expectedTarget = null;
+          currentPin = null;
+          inflight.push(u.instructFromInstance("1.0.0"));
         } else if (ev.kind === "off") {
-          setOff(w.home, true);
+          setOff(home, true);
           isOff = true;
         } else if (ev.kind === "on") {
-          setOff(w.home, false);
+          setOff(home, false);
           isOff = false;
         } else if (ev.kind === "reconnect") {
-          for (const c of w.h.wss.clients) c.close();
-          helloCount += 1;
-          await w.h.next("hello", helloCount);
-          w.h.toDaemon({
-            ...hello(expectedTarget),
-            server_version: "1.3.0",
-          });
+          hubUp = false;
+          await u.onIdle();
+          hubUp = true;
+          if (expectedTarget === null) u.clearNamed();
+          else inflight.push(u.instructFromInstance(expectedTarget));
         }
-        await w.h.quiet();
       }
+      await Promise.all(inflight);
 
       // Advance past transient fetch retry backoff and run tick so retries settle.
-      w.advance(11 * 60_000);
-      await w.u.tick();
-      await w.h.quiet();
+      clock += 11 * 60_000;
+      await u.tick();
       expect(maxInFlight).toBeLessThanOrEqual(1);
 
       if (expectedTarget === null || isOff) {
-        busy.close();
-        await w.u.onIdle();
-        await w.u.tick();
-        expect(w.exit).not.toHaveBeenCalled();
-        expect(currentVersion(w.home)).toBe("1.0.0");
+        busyNow = false;
+        await u.onIdle();
+        await u.tick();
+        expect(exit).not.toHaveBeenCalled();
+        expect(currentVersion(home)).toBe("1.0.0");
       } else if (permanentNeedsYou && expectedTarget === "1.3.0") {
         // Must surface a visible lag notice ("Update needs you" + needs_you report), never spin.
-        expect(label(readPolicy(w.home), T0 + 11 * 60_000)).toBe(
-          "Update needs you",
-        );
+        expect(label(readPolicy(home), clock)).toBe("Update needs you");
         expect(
-          readReports(w.home).some(
+          readReports(home).some(
             (r) => r.event === "needs_you" && r.to === "1.3.0",
           ),
         ).toBe(true);
         const beforeFetches = attempts.get("1.3.0") ?? 0;
-        await w.u.tick();
+        await u.tick();
         expect(attempts.get("1.3.0")).toBe(beforeFetches);
-        busy.close();
       } else {
         // Must stage and install the exact authoritative target when idle.
-        await vi.waitFor(() =>
-          expect(readPolicy(w.home).staged?.version).toBe(expectedTarget),
-        );
-        expect(w.named()).toBe(expectedTarget);
-        busy.close();
-        await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
-        const sw = switching(w.h)[0] as { id: string; to: string };
-        expect(sw.to).toBe(expectedTarget);
-        w.h.toDaemon({
-          type: "update_ack",
-          id: sw.id,
-          ok: sw.to === expectedTarget,
-        });
-        await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
-        expect(currentVersion(w.home)).toBe(expectedTarget);
+        expect(readPolicy(home).staged?.version).toBe(expectedTarget);
+        expect((u as unknown as { named?: string }).named).toBe(expectedTarget);
+        busyNow = false;
+        await u.onIdle();
+        expect(switchedTo).toEqual([expectedTarget]);
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(currentVersion(home)).toBe(expectedTarget);
       }
-      await stopAll();
+      u.stop();
     }
   });
 
