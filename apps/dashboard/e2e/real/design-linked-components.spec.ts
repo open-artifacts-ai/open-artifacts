@@ -14,7 +14,14 @@ import {
   viewerPath,
 } from "@oa/shared";
 import type { Locator } from "@playwright/test";
-import { APP, expect, test } from "./fixtures";
+import {
+  APP,
+  createToken,
+  expect,
+  freshEmail,
+  loginAs,
+  test,
+} from "./fixtures";
 
 test("edits a three-card Portal Main and preserves instance geometry, content and review anchors", async ({
   page,
@@ -388,6 +395,165 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     ).toBeEnabled();
     await shot("desktop-three-card-update");
 
+    const viewport = workspace
+      .locator('[style*="translate("][style*="scale("]')
+      .first();
+    const initialCamera = await viewport.getAttribute("style");
+    const panSurface = await workspace
+      .locator("[data-canvas-pan-surface]")
+      .boundingBox();
+    if (!panSurface) throw new Error("Canvas pan surface unavailable");
+    const x = panSurface.x + panSurface.width - 30;
+    const y = panSurface.y + panSurface.height - 38;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 55, y - 35, { steps: 5 });
+    await page.mouse.up();
+    await expect(viewport).not.toHaveAttribute("style", initialCamera ?? "");
+    const pannedCamera = await viewport.getAttribute("style");
+    if (!pannedCamera) throw new Error("Panned camera unavailable");
+    const mainTrigger = cardForm.getByRole("button", { name: "Edit Main" });
+    const saveMain = main.getByRole("button", { name: "Save Main" });
+    const cancelMain = main.getByRole("button", {
+      name: "Cancel",
+      exact: true,
+    });
+    await mainTrigger.click();
+    await main.getByLabel("Component name").fill("Discard this name");
+    await cancelMain.click();
+    await expect(viewport).toHaveAttribute("style", pannedCamera);
+    await expect(mainTrigger).toBeFocused();
+
+    const peerContext = await browser.newContext();
+    const peer = new Client({ name: "Portal collaborator", version: "1.0.0" });
+    try {
+      const peerPage = await peerContext.newPage();
+      const email = freshEmail("linked-peer");
+      await loginAs(peerPage, email, "member");
+      expect(
+        (
+          await mcp.callTool({
+            name: "share_artifact",
+            arguments: { id: created.id, email, role: "editor" },
+          })
+        ).isError,
+      ).toBeFalsy();
+      const pat = await createToken(peerPage);
+      await peer.connect(
+        new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+          requestInit: { headers: { authorization: `Bearer ${pat}` } },
+        }),
+      );
+      const editRemote = async (field: "cta" | "padding") => {
+        const current = await inspect();
+        const components = current.native.components;
+        const definition = components?.value?.definitions[primary.definitionId];
+        if (!definition || !components) throw new Error("Main unavailable");
+        const result = await peer.callTool({
+          name: "design_apply",
+          arguments: {
+            id: created.id,
+            requestId: randomUUID(),
+            baseVersion: current.version,
+            componentOp: {
+              kind: "updateDefinition",
+              componentsRevision: components.revision,
+              definitionId: primary.definitionId,
+              name: definition.name,
+              nodes: definition.nodes.map((node, index) =>
+                field === "cta" && node.id === ctaMember
+                  ? { ...node, label: "Collaborator CTA" }
+                  : field === "padding" && index === 0
+                    ? {
+                        ...node,
+                        appearance: { ...node.appearance, padding: 37 },
+                      }
+                    : node,
+              ),
+              addedLayerIdsByInstance: {},
+            },
+          },
+        });
+        return DesignCommitSchema.parse(result.structuredContent);
+      };
+      const stagePadding = async (value: string) => {
+        await mainTrigger.click();
+        await mainProperties
+          .getByLabel("Padding (px)", { exact: true })
+          .fill(value);
+        await mainProperties
+          .getByRole("button", { name: "Save properties" })
+          .click();
+        await expect(saveMain).toBeEnabled();
+      };
+      const rebase = main.getByRole("button", {
+        name: "Use current version as base",
+      });
+      await stagePadding("31");
+      const remote = await editRemote("cta");
+      await saveMain.click();
+      await expect(rebase).toBeEnabled();
+      expect((await inspect()).version).toBe(remote.version);
+      await rebase.click();
+      await expect(saveMain).toBeEnabled();
+      const requestIds: string[] = [];
+      let responseLost = false;
+      const applyRoute = `**${designPath(created.id)}`;
+      await page.route(applyRoute, async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        requestIds.push(route.request().postDataJSON().requestId);
+        if (responseLost) return route.continue();
+        const response = await route.fetch();
+        if (!response.ok()) return route.fulfill({ response });
+        responseLost = true;
+        return route.abort("failed");
+      });
+      await saveMain.click();
+      await expect
+        .poll(async () => (await inspect()).version)
+        .toBe(remote.version + 1);
+      await expect(saveMain).toBeEnabled();
+      const rebased = await changed(() => saveMain.click());
+      await page.unroute(applyRoute);
+      expect(requestIds).toHaveLength(2);
+      expect(requestIds[1]).toBe(requestIds[0]);
+      expect(rebased.version).toBe(remote.version + 1);
+      const nextMain = (await inspect(rebased.version)).native.components?.value
+        ?.definitions[primary.definitionId];
+      expect(nextMain?.nodes[0].appearance?.padding).toBe(31);
+      expect(nextMain?.nodes.find(({ id }) => id === ctaMember)?.label).toBe(
+        "Collaborator CTA",
+      );
+      await expect(viewport).toHaveAttribute("style", pannedCamera);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const active = document.activeElement;
+            return (
+              active?.textContent?.trim() === "Edit Main" ||
+              active?.hasAttribute("data-design-layer-row")
+            );
+          }),
+        )
+        .toBe(true);
+
+      await stagePadding("35");
+      const overlapping = await editRemote("padding");
+      await saveMain.click();
+      await rebase.click();
+      await expect(
+        main.getByText(/Review overlapping changes.*padding/),
+      ).toBeVisible();
+      await expect(saveMain).toBeDisabled();
+      expect((await inspect()).version).toBe(overlapping.version);
+      await cancelMain.click();
+      await expect(viewport).toHaveAttribute("style", pannedCamera);
+      await expect(mainTrigger).toBeFocused();
+    } finally {
+      await peer.close();
+      await peerContext.close();
+    }
+
     await cardForm.getByRole("button", { name: "Detach instance" }).click();
     await expect
       .poll(async () => (await inspect()).native.elements[freeMarker]?.value)
@@ -418,6 +584,9 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
           .locator(
             `[aria-label="Versions"] button[data-version="${overridden.version}"]`,
           )
+          .tap();
+        await review
+          .getByRole("button", { name: "Close panel", exact: true })
           .tap();
         const phoneWorkspace = review.getByRole("region", {
           name: "Design workspace",

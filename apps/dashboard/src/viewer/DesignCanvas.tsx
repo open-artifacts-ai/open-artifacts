@@ -211,7 +211,12 @@ export function DesignCanvas({
     page?: string;
     artboard?: string;
     ancestry: string[];
+    camera: Camera;
+    trigger: HTMLButtonElement;
   }>(undefined);
+  const mainFocus = useRef<{ trigger: HTMLButtonElement; layerId?: string }>(
+    undefined,
+  );
   const [creatingLayer, setCreatingLayer] = useState(false);
   const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
@@ -1942,7 +1947,7 @@ export function DesignCanvas({
                   variant="ghost"
                   size="sm"
                   disabled={!canEdit || propertiesDirty}
-                  onClick={() => openMain(id)}
+                  onClick={(event) => openMain(id, event.currentTarget)}
                 >
                   Edit Main
                 </Button>
@@ -2320,7 +2325,7 @@ export function DesignCanvas({
                 }
                 onDirty={setComponentDirty}
                 onSaved={setComponentUntil}
-                editMain={() => openMain(lineage.definitionId)}
+                editMain={(trigger) => openMain(lineage.definitionId, trigger)}
                 detach={() =>
                   void componentOp({
                     kind: "detachInstances",
@@ -2354,7 +2359,27 @@ export function DesignCanvas({
       </div>
     </>
   );
-  const openMain = (id: string) => {
+  useLayoutEffect(() => {
+    if (editingDefinition || !mainFocus.current) return;
+    const { trigger, layerId } = mainFocus.current;
+    mainFocus.current = undefined;
+    if (
+      trigger.isConnected &&
+      !trigger.disabled &&
+      trigger.getClientRects().length
+    ) {
+      trigger.focus({ preventScroll: true });
+      if (document.activeElement === trigger) return;
+    }
+    if (
+      layerId &&
+      workspace.current &&
+      focusLayerRow(workspace.current, layerId)
+    )
+      return;
+    canvas.current?.focus({ preventScroll: true });
+  }, [editingDefinition]);
+  const openMain = (id: string, trigger: HTMLButtonElement) => {
     if (propertiesDirty || saving) return;
     const ancestry: string[] = [];
     let ancestor = element;
@@ -2366,6 +2391,8 @@ export function DesignCanvas({
       page: page?.id,
       artboard: selectedArtboard,
       ancestry,
+      camera: viewport,
+      trigger,
     };
     setCamera(viewport);
     setEditingDefinition(id);
@@ -2403,6 +2430,16 @@ export function DesignCanvas({
           ) ??
           pages.find(({ id }) => id === origin?.page) ??
           pages[0];
+        if (origin && restoredPage) {
+          setCameraByPage((previous) => ({
+            ...previous,
+            [restoredPage.id]: origin.camera,
+          }));
+          mainFocus.current = {
+            trigger: origin.trigger,
+            layerId: next?.layer.id,
+          };
+        }
         changeSelection({
           page: restoredPage?.id,
           artboard: next
@@ -2411,7 +2448,7 @@ export function DesignCanvas({
               ? artboard
               : restoredPage?.boards[0]?.id,
           element: next?.layer.id,
-          focus: true,
+          focus: false,
         });
       }}
     />

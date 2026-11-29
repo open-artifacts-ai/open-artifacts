@@ -4,15 +4,19 @@ import {
   type DesignDefinitionNode,
   DesignDefinitionNodeSchema,
   type DesignLayout,
+  DesignSnapshotSchema,
   type DesignSource,
   designAppearanceField,
   designElementField,
+  designPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvas } from "./DesignCanvas";
 import type { Camera } from "./designGeometry";
+import { rebaseDesignMain, sameMainValue } from "./designMainRebase";
 import type { DesignSelection } from "./designSelection";
 import { DesignProperties } from "./panels/DesignProperties";
 import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
@@ -47,6 +51,8 @@ export function DesignMainWorkspace({
 }) {
   const definition = native.components?.value?.definitions[definitionId];
   const [base, setBase] = useState(() => ({ version, native }));
+  const [rebasing, setRebasing] = useState(false);
+  const [rebaseError, setRebaseError] = useState<string>();
   const [original] = useState(() => definition);
   const [nodes, setNodes] = useState<DesignDefinitionNode[]>(() =>
     original ? structuredClone(original.nodes) : [],
@@ -88,13 +94,12 @@ export function DesignMainWorkspace({
   const retry = useRef<DesignIntent>(undefined);
   const root = nodes[0];
   const propertyDraft = Object.keys(editor.draft).length > 0;
-  const unsaved =
-    name.trim() !== original?.name ||
-    JSON.stringify(nodes) !== JSON.stringify(original?.nodes);
+  const previous = base.native.components?.value?.definitions[definitionId];
+  const unsaved = !sameMainValue({ name: name.trim(), nodes }, previous);
   const uploading = Object.values(editor.imageSelections ?? {}).some(
     (selection) => selection?.busy,
   );
-  const pending = commit.status === "saving";
+  const pending = commit.status === "saving" || rebasing;
   if (!root || !original)
     return (
       <section className="p-4">
@@ -229,7 +234,6 @@ export function DesignMainWorkspace({
   const save = async () => {
     if (!name.trim() || propertyDraft || uploading || pending || !unsaved)
       return;
-    const previous = base.native.components?.value?.definitions[definitionId];
     if (!previous) return;
     const existingIds = new Set(previous.nodes.map(({ id }) => id));
     const additions = nodes.filter(({ id }) => !existingIds.has(id));
@@ -277,6 +281,52 @@ export function DesignMainWorkspace({
       onClose(result.version, new Set(nodes.map(({ id }) => id)));
     } catch {
       // Keep the same request and layer mappings available for a retry.
+    }
+  };
+  const rebase = async () => {
+    if (!previous || pending || propertyDraft || uploading) return;
+    setRebasing(true);
+    setRebaseError(undefined);
+    try {
+      const latest = await api.get(
+        designPath(artifactId),
+        DesignSnapshotSchema,
+      );
+      const current =
+        latest.native?.components?.value?.definitions[definitionId];
+      if (!latest.native || !current) {
+        setRebaseError(
+          "Main was removed. Copy your draft values before leaving.",
+        );
+        return;
+      }
+      const result = rebaseDesignMain(
+        previous,
+        { name: name.trim(), nodes },
+        current,
+      );
+      if ("conflicts" in result) {
+        setRebaseError(
+          `Review overlapping changes before rebasing: ${result.conflicts.join(", ")}. Your draft is still open.`,
+        );
+        return;
+      }
+      setBase({ native: latest.native, version: latest.version });
+      setName(result.value.name);
+      setNodes(result.value.nodes);
+      if (!result.value.nodes.some(({ id }) => id === selection.element))
+        setSelection({
+          page: keys.page,
+          artboard: keys.board,
+          element: root.id,
+        });
+      setDraftVersion((value) => value + 1);
+      retry.current = undefined;
+      commit.clearError("properties");
+    } catch {
+      setRebaseError("The current version couldn't be loaded. Try again.");
+    } finally {
+      setRebasing(false);
     }
   };
   return (
@@ -340,6 +390,11 @@ export function DesignMainWorkspace({
             Main was removed. Copy your draft values before leaving.
           </p>
         )}
+        {rebaseError && (
+          <p role="alert" className="basis-full text-sm text-destructive">
+            {rebaseError}
+          </p>
+        )}
         {commit.error && (
           <div className="flex basis-full flex-wrap items-center gap-2">
             <p role="alert" className="text-sm text-destructive">
@@ -350,11 +405,8 @@ export function DesignMainWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setBase({ native, version });
-                  retry.current = undefined;
-                  commit.clearError("properties");
-                }}
+                disabled={pending || uploading || propertyDraft}
+                onClick={() => void rebase()}
               >
                 Use current version as base
               </Button>
