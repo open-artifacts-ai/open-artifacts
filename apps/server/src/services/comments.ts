@@ -3088,6 +3088,34 @@ async function addThreadInner(
     throw e;
   }
   const root = t.comments[0];
+  if (root?.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId: a.id,
+        key: r.slot,
+        threadId: t.id,
+        commentId: root.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, a.id)
+        .commentsDelete({
+          threadId: t.id,
+          commentId: root.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId: a.id,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
@@ -3106,20 +3134,6 @@ async function addThreadInner(
       askInfo(root),
       heldAskOwners(r.held),
     );
-  if (root?.ask && r.slot && who.kind === "user") {
-    try {
-      await insertOwnAskSlot(env, {
-        artifactId: a.id,
-        key: r.slot,
-        threadId: t.id,
-        commentId: root.id,
-        placedBy: who.id,
-        placedAgent: who.agent?.name ?? null,
-      });
-    } catch (e) {
-      console.error("ask_slot_insert_failed", a.id, r.slot, e);
-    }
-  }
   // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
   if (root?.ask?.replaces) {
     await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
@@ -3552,6 +3566,34 @@ async function addReplyInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
+  if (c.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId,
+        key: r.slot,
+        threadId,
+        commentId: c.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, artifactId)
+        .commentsDelete({
+          threadId,
+          commentId: c.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) await bindPictures(env, claim.holder, threadId, c.id);
   opts.written?.(c);
   if (who.kind === "user" && r.held?.length)
@@ -3567,20 +3609,6 @@ async function addReplyInner(
       askInfo(c),
       heldAskOwners(r.held),
     );
-  if (c.ask && r.slot && who.kind === "user") {
-    try {
-      await insertOwnAskSlot(env, {
-        artifactId,
-        key: r.slot,
-        threadId,
-        commentId: c.id,
-        placedBy: who.id,
-        placedAgent: who.agent?.name ?? null,
-      });
-    } catch (e) {
-      console.error("ask_slot_insert_failed", artifactId, r.slot, e);
-    }
-  }
   if (c.ask?.replaces) {
     await indexDeleted(env, artifactId, threadId, c.ask.replaces, false);
     invalidateAskSlotsCache(artifactId);

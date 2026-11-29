@@ -3,7 +3,12 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 
-/** #2536: 5-second per-viewer cache for GET /api/v1/artifacts/:id/ask-slots. */
+/**
+ * #2536: 5-second per-viewer cache for GET /api/v1/artifacts/:id/ask-slots.
+ * Lives in a single isolate, so `invalidateAskSlotsCache` only clears this
+ * isolate; other isolates can serve a stale list for up to 5 seconds (e.g.
+ * right after a share is revoked), which is acceptable at a 5 s TTL.
+ */
 export const ASK_SLOTS_CACHE_TTL_MS = 5_000;
 const ASK_SLOTS_CACHE_MAX = 500;
 const slotCache = new Map<
@@ -97,22 +102,33 @@ export async function insertOwnAskSlot(
     placedAgent?: string | null;
   },
 ): Promise<void> {
-  await stmt(
-    env.DB,
-    `insert into artifact_ask_slots
-       (artifact_id, slot_key, home_artifact_id, thread_id, comment_id, note, placed_by, placed_agent, created_at)
-     values (?, ?, ?, ?, ?, null, ?, ?, ?)`,
-  )
-    .bind(
-      input.artifactId,
-      input.key,
-      input.artifactId,
-      input.threadId,
-      input.commentId,
-      input.placedBy,
-      input.placedAgent ?? null,
-      new Date().toISOString(),
+  try {
+    await stmt(
+      env.DB,
+      `insert into artifact_ask_slots
+         (artifact_id, slot_key, home_artifact_id, thread_id, comment_id, note, placed_by, placed_agent, created_at)
+       values (?, ?, ?, ?, ?, null, ?, ?, ?)`,
     )
-    .run();
+      .bind(
+        input.artifactId,
+        input.key,
+        input.artifactId,
+        input.threadId,
+        input.commentId,
+        input.placedBy,
+        input.placedAgent ?? null,
+        new Date().toISOString(),
+      )
+      .run();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/unique|primary key/i.test(msg)) {
+      throw new ApiError(
+        "slot_taken",
+        `Ask slot "${input.key}" is already taken on this page.`,
+      );
+    }
+    throw e;
+  }
   invalidateAskSlotsCache(input.artifactId);
 }

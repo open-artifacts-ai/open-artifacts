@@ -710,6 +710,49 @@ describe("ask slots: the read route", () => {
     }
   });
 
+  it("rolls back the ask and returns 409 slot_taken when ask.slot insert races on PK (#2536)", async () => {
+    const p = await page(owner, "Raced slot");
+    // Simulate a racing writer claiming the slot between assertSlotAvailable and insertOwnAskSlot.
+    await E.DB.prepare(
+      `CREATE TRIGGER test_race_ask_slot BEFORE INSERT ON artifact_ask_slots
+       WHEN NEW.slot_key = 'raced-slot'
+       BEGIN
+         SELECT RAISE(ABORT, 'UNIQUE constraint failed: artifact_ask_slots.artifact_id, artifact_ask_slots.slot_key');
+       END`,
+    ).run();
+    try {
+      await expect(
+        addThread(
+          E,
+          { id: p, format: "html", currentVersion: 1 } as never,
+          { kind: "user", id: owner.userId, typed: true },
+          { userId: owner.userId, short: "v1", owner: true, moderator: true },
+          {
+            anchor: NOTE,
+            body: "Raced ask",
+            ask: {
+              question: "Should this roll back?",
+              options: OPTS,
+              to: [{ key: owner.userId }],
+              slot: "raced-slot",
+            },
+          },
+          { moderator: true },
+        ),
+      ).rejects.toMatchObject({ code: "slot_taken" });
+
+      // The just-posted ask thread must be rolled back (no orphaned thread or slot).
+      const threadsRes = await api(app, R.comments(p), owner.cookie);
+      const threads = (await threadsRes.json()) as { threads: unknown[] };
+      expect(threads.threads).toHaveLength(0);
+
+      const listed = (await (await slots(p, owner)).json()) as AskSlot[];
+      expect(listed).toEqual([]);
+    } finally {
+      await E.DB.prepare("DROP TRIGGER IF EXISTS test_race_ask_slot").run();
+    }
+  });
+
   it("caches GET /ask-slots per viewer for 5s and invalidates on place/remove (#2536)", async () => {
     const home = await page(owner, "Cache Home");
     const shown = await page(owner, "Cache Board");
