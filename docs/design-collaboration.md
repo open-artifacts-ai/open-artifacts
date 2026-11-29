@@ -10,6 +10,8 @@ Select an Artboard and choose **Duplicate Artboard** to copy its layers, layout,
 
 Open **Shared styles** in Properties to create or edit a named style. Select a layer and choose its **Shared style** to apply it. An empty property uses the inherited value when the style defines one. Enter a local value to override the style on that layer. Containers also expose **Wrap layers** so you can choose whether children stay in one line. Save properties to publish the shared changes and local overrides together.
 
+Use **Width sizing** and **Height sizing** in Properties to choose **Fixed**, **Fill available space**, or **Hug contents**. Fixed uses the pixel value. Fill uses the parent’s available space and divides it between siblings set to fill in the same row or column. Hug follows the contents. Fill and Hug keep the stored pixel value so it returns if you switch back to Fixed. These controls also work in shared styles. For MCP, set `widthMode` or `heightMode` on the appearance. Existing designs without a sizing mode retain their original sizing.
+
 ## Artboard interaction requirements
 
 A person should be able to create, find, edit, and review an Artboard without knowing the canvas shortcuts. Keep the canvas, Layers, and Properties in sync so the current target is clear before any edit.

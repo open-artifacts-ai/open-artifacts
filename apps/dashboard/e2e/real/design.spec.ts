@@ -2184,6 +2184,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
   const mobile = randomUUID();
   const makeCatalog = (id: string, device: "desktop" | "mobile") => {
     const root = randomUUID();
+    const infrastructure = randomUUID();
     return {
       id,
       name: device === "desktop" ? "桌面目錄" : "手機目錄",
@@ -2211,6 +2212,18 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
           appearance: { color: "#FFFFFF" },
         },
         { id: randomUUID(), parentId: root, kind: "input", label: "搜尋服務" },
+        {
+          id: infrastructure,
+          parentId: root,
+          kind: "container",
+          label: "Infrastructure services",
+          appearance: {
+            direction: "row",
+            widthMode: "fill",
+            padding: 0,
+            gap: 12,
+          },
+        },
         ...[
           "Imgify",
           "Monei",
@@ -2222,10 +2235,20 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
           "AdGuard",
         ].map((label) => ({
           id: randomUUID(),
-          parentId: root,
+          parentId:
+            label === "Portainer" || label === "AdGuard"
+              ? infrastructure
+              : root,
           kind: "button",
           label,
-          appearance: { style: "service" },
+          appearance: {
+            style: "service",
+            ...(label === "Portainer"
+              ? { widthMode: "hug" }
+              : label === "AdGuard"
+                ? { widthMode: "fill" }
+                : {}),
+          },
           ...(label === "Imgify" && { targetBoardId: details }),
         })),
       ],
@@ -2288,12 +2311,21 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
         scrollWidth: 390,
         scrollHeight: 850,
       });
-      await previewPage.locator("[data-design-surface]").evaluate((element) => {
-        const last = element.querySelector<HTMLElement>(
-          '[data-surface-layer="button"]:last-child',
-        );
-        if (last) last.style.marginTop = "850px";
-      });
+      const [natural, remaining, row] = await previewPage
+        .getByRole("button", { name: "Portainer" })
+        .evaluate((element) => [
+          element.getBoundingClientRect().width,
+          element.nextElementSibling?.getBoundingClientRect().width ?? 0,
+          element.parentElement?.getBoundingClientRect().width ?? 0,
+        ]);
+      expect(natural).toBeGreaterThan(0);
+      expect(remaining).toBeGreaterThan(natural);
+      expect(natural + remaining + 12).toBeCloseTo(row, 1);
+      await previewPage
+        .getByRole("button", { name: "AdGuard" })
+        .evaluate((element) => {
+          element.style.marginTop = "850px";
+        });
       const overflowing = await previewPage.evaluate<{
         overflow: string[];
         scrollHeight: number;
@@ -2432,7 +2464,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       "aria-pressed",
       "true",
     );
-    await duplicate.getByRole("button", { name: "AdGuard" }).click();
+    await duplicate.getByRole("button", { name: "AdGuard" }).press("Enter");
     await expect(
       page.getByRole("combobox", { name: "Shared style", exact: true }),
     ).toHaveValue("service");
@@ -2476,12 +2508,32 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
     await shared.locator("summary").click();
     await container.press("Enter");
     await page
+      .getByRole("combobox", { name: "Width sizing", exact: true })
+      .selectOption("fill");
+    await page
       .getByRole("combobox", { name: "Wrap layers", exact: true })
       .selectOption("true");
     await page
       .getByRole("button", { name: "Save properties", exact: true })
       .click();
     await expect(container.locator("..")).toHaveCSS("flex-wrap", "wrap");
+    await expect(container.locator("..")).toHaveCSS("width", "390px");
+    const head = DesignSnapshotSchema.parse(
+      (
+        await client.callTool({
+          name: "design_inspect",
+          arguments: { id },
+        })
+      ).structuredContent,
+    );
+    const copied = head.native?.layout.value[0]?.boards.find(
+      ({ name }) => name === "桌面目錄 copy",
+    );
+    assert(copied);
+    const savedBoard = await page.request.get(
+      R.versionFile(id, head.version, designBoardPath(copied.id)),
+    );
+    expect(await savedBoard.text()).toContain("width:100%");
   } finally {
     await client.close();
   }

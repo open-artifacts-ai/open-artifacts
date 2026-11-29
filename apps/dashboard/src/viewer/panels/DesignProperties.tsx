@@ -41,7 +41,14 @@ import {
 } from "./designArtboardFields";
 
 type Snapshot = z.infer<typeof DesignSnapshotSchema>;
+const sizingModes = [
+  ["fixed", "Fixed"],
+  ["fill", "Fill available space"],
+  ["hug", "Hug contents"],
+] as const;
 const appearanceControls = {
+  widthMode: { label: "Width sizing", options: sizingModes },
+  heightMode: { label: "Height sizing", options: sizingModes },
   width: { label: "Width (px)", range: [1, 4096] },
   height: { label: "Height (px)", range: [1, 4096] },
   gap: { label: "Gap (px)", range: [0, 256] },
@@ -107,7 +114,9 @@ const styleKeys = [
   "color",
   "fontSize",
   "radius",
+  "widthMode",
   "width",
+  "heightMode",
   "height",
   "direction",
   "wrap",
@@ -543,7 +552,15 @@ export function DesignProperties({
     .flatMap(({ boards }) => boards)
     .flatMap(({ elements }) => elements)
     .find(({ id }) => id === selectedElement)?.kind;
-  const keys: AppearanceKey[] = ["style", "width", "height", "radius", "fill"];
+  const keys: AppearanceKey[] = [
+    "style",
+    "widthMode",
+    "width",
+    "heightMode",
+    "height",
+    "radius",
+    "fill",
+  ];
   if (kind === "container")
     keys.push("direction", "wrap", "align", "justify", "gap", "padding");
   if (

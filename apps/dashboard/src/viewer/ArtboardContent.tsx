@@ -88,7 +88,10 @@ export function ArtboardContent({
     selectedElement,
     onClippedSelection,
   ]);
-  const renderChildren = (parentId?: string): ReactNode =>
+  const renderChildren = (
+    parentId?: string,
+    parentDirection?: "row" | "column",
+  ): ReactNode =>
     artboard.elements
       .filter((item) => item.parentId === parentId)
       .map((item) => {
@@ -103,7 +106,7 @@ export function ArtboardContent({
           ? imageBase && new URL(image, imageBase).href
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
-        const style = designElementStyles(item.kind, look);
+        const style = designElementStyles(item.kind, look, parentDirection);
         const failed = !!imageSrc && failedImages[item.id] === imageSrc;
         const select = (event: MouseEvent) => {
           event.stopPropagation();
@@ -150,7 +153,7 @@ export function ArtboardContent({
                 onClick={select}
               />
               {item.kind === "container" ? (
-                renderChildren(item.id)
+                renderChildren(item.id, look?.direction ?? "column")
               ) : item.kind === "image" ? (
                 imageContent
               ) : item.kind === "input" ? (
@@ -204,17 +207,37 @@ export function ArtboardContent({
                 className="absolute inset-0 cursor-pointer rounded-[inherit] hover:outline hover:outline-blue-600 focus-visible:outline focus-visible:outline-blue-600"
                 onClick={select}
               />
-              {renderChildren(item.id)}
+              {renderChildren(item.id, look?.direction ?? "column")}
             </div>
           );
         }
+        const responsive =
+          look?.widthMode !== undefined || look?.heightMode !== undefined;
+        const {
+          width,
+          height,
+          flexGrow,
+          flexShrink,
+          flexBasis,
+          minWidth,
+          minHeight,
+          ...decoration
+        } = style;
         const control = (
           <button
             type="button"
             data-design-element={item.id}
             aria-label={failed ? `${label}: image unavailable` : label}
             aria-pressed={selected}
-            style={style}
+            style={
+              responsive
+                ? {
+                    ...decoration,
+                    ...(width !== undefined && { width: "100%" }),
+                    ...(height !== undefined && { height: "100%" }),
+                  }
+                : style
+            }
             className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
             onClick={select}
           >
@@ -227,7 +250,23 @@ export function ArtboardContent({
         );
         const target = item.targetBoardId;
         return (
-          <div key={item.id} className="max-w-full min-w-0">
+          <div
+            key={item.id}
+            className="max-w-full min-w-0"
+            style={
+              responsive
+                ? {
+                    width,
+                    height,
+                    flexGrow,
+                    flexShrink,
+                    flexBasis,
+                    minWidth,
+                    minHeight,
+                  }
+                : undefined
+            }
+          >
             {item.kind === "heading" ? (
               <h3 className="text-2xl font-semibold leading-tight @min-[480px]:text-4xl">
                 {control}

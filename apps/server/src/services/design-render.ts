@@ -131,6 +131,7 @@ function renderElements(
   standalone: boolean,
   surface: boolean,
   parentId?: string,
+  parentDirection?: "row" | "column",
 ): string {
   return elements
     .filter((element) => element.parentId === parentId)
@@ -141,7 +142,7 @@ function renderElements(
         native.styles?.value,
       );
       const style = Object.entries(
-        designElementStyles(element.kind, appearance),
+        designElementStyles(element.kind, appearance, parentDirection),
       )
         .map(
           ([key, value]) =>
@@ -155,7 +156,7 @@ function renderElements(
         case "text":
           return `<p ${attrs}>${label}</p>`;
         case "container":
-          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, surface, element.id)}</div>`;
+          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, surface, element.id, appearance?.direction ?? "column")}</div>`;
         case "rectangle":
         case "ellipse":
           return `<div ${attrs} aria-hidden="true"></div>`;

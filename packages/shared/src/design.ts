@@ -68,6 +68,8 @@ const DesignStyleNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 const DesignStyleSchema = z.strictObject({
   width: pixels(1, 4096).optional(),
   height: pixels(1, 4096).optional(),
+  widthMode: z.enum(["fixed", "fill", "hug"]).optional(),
+  heightMode: z.enum(["fixed", "fill", "hug"]).optional(),
   gap: pixels(0, 256).optional(),
   padding: pixels(0, 256).optional(),
   radius: pixels(0, 256).optional(),
@@ -111,11 +113,14 @@ export function designMark(asset: "sun" | "moon") {
 export function designElementStyles(
   kind: DesignElementKind,
   appearance?: DesignAppearance | null,
+  parentDirection?: "row" | "column",
 ) {
   const shape = kind === "rectangle" || kind === "ellipse";
   const {
     width = shape ? 96 : kind === "image" ? 64 : undefined,
     height = shape ? 64 : undefined,
+    widthMode,
+    heightMode,
     gap = kind === "container" ? 12 : undefined,
     padding = kind === "container" ? 12 : undefined,
     radius,
@@ -127,9 +132,31 @@ export function designElementStyles(
     align,
     justify,
   } = appearance ?? {};
+  const grow =
+    (parentDirection === "row" && widthMode === "fill") ||
+    (parentDirection === "column" && heightMode === "fill");
+  const size = (
+    mode: typeof widthMode,
+    pixels: number | undefined,
+    mainAxis: boolean,
+  ) =>
+    mode === "fill"
+      ? mainAxis
+        ? "0px"
+        : "100%"
+      : mode === "hug"
+        ? "fit-content"
+        : pixels === undefined
+          ? undefined
+          : `${pixels}px`;
+  const inlineSize = size(widthMode, width, parentDirection === "row");
+  const blockSize = size(heightMode, height, parentDirection === "column");
   return {
-    ...(width !== undefined && { width: `${width}px` }),
-    ...(height !== undefined && { height: `${height}px` }),
+    ...(inlineSize !== undefined && { width: inlineSize }),
+    ...(blockSize !== undefined && { height: blockSize }),
+    ...(grow && { flexGrow: 1, flexShrink: 1, flexBasis: "0%" }),
+    ...(grow && parentDirection === "row" && { minWidth: "0px" }),
+    ...(grow && parentDirection === "column" && { minHeight: "0px" }),
     ...(gap !== undefined && { gap: `${gap}px` }),
     ...(padding !== undefined && { padding: `${padding}px` }),
     ...(fontSize !== undefined && { fontSize: `${fontSize}px` }),
