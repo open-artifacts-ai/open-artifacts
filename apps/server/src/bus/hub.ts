@@ -1545,7 +1545,7 @@ function assignName(
   selfId: string,
   now: number,
   kind: NameKind = "chosen",
-  reclaim?: { kind: string },
+  reclaim?: { kind: string; away?: boolean },
   harness = false,
   /** #3132: a chosen name held by another session asks for its role (pending). */
   takeover = false,
@@ -1584,6 +1584,7 @@ function assignName(
     // is not `OA Manager`.
     if (
       reclaim &&
+      reclaim.away !== false &&
       base === asked &&
       !droppedRefusedChars(proposed, { harness })
     ) {
@@ -2299,7 +2300,7 @@ function agentUp(
     id,
     now,
     f.name_kind,
-    replacement ? undefined : { kind: f.kind },
+    { kind: f.kind, away: !replacement },
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
@@ -2502,24 +2503,38 @@ function agentUp(
 }
 
 /**
- * #1295: the daemon says `agent_ref` is the old `replaces` session of the same
- * live process (a /clear). The old ref's agent row is re-keyed to the new ref,
- * so the agent_up that follows reopens it: same name and former names, and its
- * pending mail (kept or flushed) instead of `<name>-2`. Only an agent of this
- * same machine, only when the new ref is not already known; otherwise nothing
- * changes and the new ref registers as any other. An old session still open
- * is closed first into `away` (its address kept), so the agent_up always
- * takes the reopen path: the old session's delivered bodies go, its pending
- * mail stays. A role holder keeps its row and returns its roles for an explicit move.
+ * #1295 / #3424: the daemon says `f.agent_ref` is the old `replaces` session of
+ * the same live process (a /clear). The old ref's agent row is re-keyed to the
+ * new ref, so the agent_up that follows reopens it: same id, name, former
+ * names, roles, and pending mail (kept or flushed) instead of `<name>-2` or a
+ * handover card.
+ *
+ * Security boundary (#3132):
+ * - Same authenticated machine (`machine_id = ?`) and org (`org_id = ?`) only.
+ * - Never overwrites a ref already known on this machine (`oldRef === newRef`
+ *   or `newRef` already in `agents`).
+ * - Same harness `kind` (a live process never changes harness across /clear).
+ * - If the old row holds any role:
+ *   - Must be live or hold an unexpired `away` reservation (never a `gone` or
+ *     expired closed row).
+ *   - Must keep the same scope (`global` matches, and non-global `namespace`
+ *     matches).
+ *   - If `f.name_chosen === true` (and not default), `f.proposed_name` must
+ *     match the old row's name, `superseded_name`, or one of its held roles
+ *     (so switching to a differently-named session never renames or hijacks a
+ *     role).
+ * Otherwise nothing changes and the new ref registers normally (going through
+ * #3132 consent/handover if it asks for a held name).
  */
 function takeOver(
   sql: SqlStorage,
   machineId: string,
   oldRef: string,
-  newRef: string,
+  f: AgentUpFrame,
   now: number,
-): { holderId: string; namespace: string; asked: string }[] | undefined {
-  if (oldRef === newRef) return;
+): boolean {
+  const newRef = f.agent_ref;
+  if (oldRef === newRef) return false;
   if (
     one(
       sql,
@@ -2528,29 +2543,65 @@ function takeOver(
       newRef,
     ) !== null
   )
-    return;
-  const roles = all<{ holderId: string; namespace: string; asked: string }>(
+    return false;
+  const old = one<{
+    id: string;
+    name: string;
+    kind: string;
+    namespace: string;
+    global: number;
+    live: number;
+    supersededName: string | null;
+  }>(
     sql,
-    `select a.id as holderId, r.namespace, r.name as asked from agents a
-       join roles r on r.org_id = a.org_id and r.agent_id = a.id
-       where a.machine_id = ? and a.native_ref = ? and a.org_id = ?`,
+    "select id, name, kind, namespace, global, live, superseded_name as supersededName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     oldRef,
     OWNER_ORG_ID,
   );
-  if (roles.length) return roles;
+  if (!old || old.kind !== f.kind) return false;
+  const roles = all<{ lname: string }>(
+    sql,
+    "select lname from roles where org_id = ? and agent_id = ?",
+    OWNER_ORG_ID,
+    old.id,
+  );
+  if (roles.length > 0) {
+    const sameScope =
+      old.global === (f.global ? 1 : 0) &&
+      (f.global || old.namespace === f.namespace);
+    if (!sameScope) return false;
+    const stillActive =
+      old.live === 1 ||
+      one(
+        sql,
+        "select 1 as x from former_names indexed by former_names_agent where agent_id = ? and expires_at > ? and kind = 'away' limit 1",
+        old.id,
+        now,
+      ) !== null;
+    if (!stillActive) return false;
+    if (f.name_chosen === true && f.name_kind !== "default") {
+      const asked = candidateName(f.proposed_name).toLowerCase();
+      const matchesOld =
+        asked === old.name.toLowerCase() ||
+        (old.supersededName !== null && asked === old.supersededName) ||
+        roles.some((r) => r.lname === asked);
+      if (!matchesOld) return false;
+    }
+  }
   const taken = one<{ id: string; live: number }>(
     sql,
-    "update agents set native_ref = ? where machine_id = ? and native_ref = ? and org_id = ? returning id, live",
+    "update agents set native_ref = ? where id = ? and machine_id = ? and native_ref = ? and org_id = ? returning id, live",
     newRef,
+    old.id,
     machineId,
     oldRef,
     OWNER_ORG_ID,
   );
-  if (!taken) return;
+  if (!taken) return false;
   // The old session's proofs end here: the new session binds its own.
   dropProofs(sql, JSON.stringify([taken.id]));
-  if (taken.live !== 1) return;
+  if (taken.live !== 1) return true;
   sql.exec(
     `update agents set live = 0, last_name = name, updated_at = ?, away_since = ?, ${CLOSE_CLEAR} where id = ?`,
     now,
@@ -2558,6 +2609,7 @@ function takeOver(
     taken.id,
   );
   awayNames(sql, JSON.stringify([taken.id]), now);
+  return true;
 }
 
 /** Closes an open agent (its session ended); returns it, or null. */
@@ -7788,25 +7840,13 @@ export class BusHub extends DurableObject<Env> {
           sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES.machine);
           return;
         }
-        // A changed native ref starts a new session. Keep a role holder's row
-        // and mail under its original ref until the member decides the move.
+        // #1295 / #3424: same-machine /clear (`replaces`) re-keys the live
+        // process's existing row (roles and pending mail included). Cross-machine,
+        // cross-session, mismatched-harness/scope/name, and gone/expired claims
+        // are ignored here and fall through to #3132's handover consent flow.
         const replacedRef = f.replaces;
-        const replacedRoles =
-          replacedRef !== undefined && mailboxGated(ws)
-            ? takeOver(sql, machineId, replacedRef, f.agent_ref, this.#now())
-            : undefined;
-        if (replacedRoles && replacedRef !== undefined) {
-          const closed = this.#withReachNotice(() =>
-            agentDown(sql, machineId, replacedRef, this.#now()),
-          );
-          if (closed) {
-            this.#closeSessions([closed.id]);
-            notifyRoster(
-              this.ctx,
-              { namespaces: [closed.namespace], global: closed.global === 1 },
-              ws,
-            );
-          }
+        if (replacedRef !== undefined && mailboxGated(ws)) {
+          takeOver(sql, machineId, replacedRef, f, this.#now());
         }
         // #1766: where this session's follows are, read before agentUp (a
         // reclaim deletes the away row). Only an address still this session's:
@@ -7848,14 +7888,6 @@ export class BusHub extends DurableObject<Env> {
         // #3132: it asked for a name another session holds.
         if (a && pending) this.#askTakeover(a, pending);
         else if (a) this.#syncChosenRole(before, a, f);
-        if (a && replacedRoles)
-          for (const role of replacedRoles) {
-            if (
-              role.namespace !== a.namespace ||
-              role.asked.toLowerCase() !== pending?.asked.toLowerCase()
-            )
-              this.#askTakeover(a, role);
-          }
         const rekeyed = a ? this.#rekeyFollows(before, a) : undefined;
         if (a) {
           // Its queued mail, then what it missed as a sender.

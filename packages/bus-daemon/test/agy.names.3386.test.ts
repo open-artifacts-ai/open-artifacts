@@ -657,4 +657,42 @@ describe("Antigravity /rename on the bus (#3386)", () => {
       name_chosen: true,
     });
   });
+
+  it("#3424: switching from a named conversation A to a differently-named conversation B in the same agy does not send replaces", async () => {
+    const dir = cliDir();
+    writeFileSync(
+      historyOf(dir),
+      `${slash(A, "/rename Lead A")}${slash(B, "/rename Lead B")}`,
+    );
+    const { h, hook } = await setup(dir);
+    await hook({ conversationId: A });
+    await vi.waitFor(() =>
+      expect(h.of("agent_up").find((u) => u.agent_ref === A)).toMatchObject({
+        agent_ref: A,
+        proposed_name: "Lead A",
+        name_chosen: true,
+      }),
+    );
+    h.toDaemon({
+      id: "ok-a",
+      type: "agent_ok",
+      agent_ref: A,
+      bus_name: "Lead A",
+    });
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef(A)?.busName).toBe("Lead A"),
+    );
+
+    await hook({ conversationId: B });
+    await vi.waitFor(() =>
+      expect(h.of("agent_up").some((u) => u.agent_ref === B)).toBe(true),
+    );
+    const upB = h.of("agent_up").find((u) => u.agent_ref === B);
+    expect(upB).toMatchObject({
+      agent_ref: B,
+      proposed_name: "Lead B",
+      name_chosen: true,
+    });
+    expect(upB).not.toHaveProperty("replaces");
+  });
 });

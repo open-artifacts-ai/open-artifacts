@@ -3809,12 +3809,22 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const keepOldName =
           old !== undefined &&
           !(hello.kind === "antigravity" && adapterChoseName);
+        // #3424: only replace the prior conversation on a genuine continuation
+        // (same-process /clear, starting placeholder -> joined conversation, or
+        // same name). Switching to a differently-named agy conversation leaves
+        // the prior conversation's role intact.
+        const replaceOld =
+          old &&
+          old.instance === instance &&
+          (old.starting === true ||
+            keepOldName ||
+            proposedName.toLowerCase() === old.busName.toLowerCase())
+            ? old
+            : undefined;
         seenAt.set(hello.agent_ref, ++seenSeq);
-        if (old) takenOver.add(old.ref);
+        if (replaceOld) takenOver.add(replaceOld.ref);
         const rec = agents.up({
-          ...(old && old.instance === instance
-            ? { replaces: handoverOf(old) }
-            : {}),
+          ...(replaceOld ? { replaces: handoverOf(replaceOld) } : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
           proposedName: keepOldName ? old.busName : proposedName,
@@ -3835,8 +3845,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...(mine ? { sessionName: mine.name } : {}),
           ...(mine?.nameChosen || adapterChoseName ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
-          ...(carryLinks(instance, prev, old) !== undefined
-            ? { linkHashes: carryLinks(instance, prev, old) as string[] }
+          ...(carryLinks(instance, prev, replaceOld) !== undefined
+            ? { linkHashes: carryLinks(instance, prev, replaceOld) as string[] }
             : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
           ...(agyChosenName !== undefined
