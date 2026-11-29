@@ -634,6 +634,7 @@ describe("RPC surface", () => {
     expect(own).toEqual([
       "actOnAwayRole",
       "activeWaitingKeys",
+      "agentByNativeRef",
       "agentByProof",
       "closeAll",
       "codexCallCheck",

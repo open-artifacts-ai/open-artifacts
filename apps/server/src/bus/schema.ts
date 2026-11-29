@@ -722,6 +722,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   sql.exec(
     "create trigger if not exists agent_proofs_close_unaway after update of live on agents when new.live = 0 and new.away_since is null begin delete from agent_proofs where agent_id = new.id; end",
   );
+  // #3393: direct lookup of live sessions by harness-set native_ref (agy, Codex, OpenCode).
+  sql.exec(
+    "create index if not exists agents_live_native_ref on agents(org_id, kind, native_ref) where live = 1",
+  );
   // B14: send_keys.final (1 once the key's receipt left pending), set
   // wherever a receipt is finalized (settle, #expire). Backfilled from
   // receipts in the step that adds it (a missing receipt counts as final).

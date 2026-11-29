@@ -78,6 +78,7 @@ const mirror = (h: BusHubStub) =>
 const RPC_ALLOWLIST = [
   "actOnAwayRole",
   "activeWaitingKeys",
+  "agentByNativeRef",
   "agentByProof",
   "closeAll",
   "codexCallCheck",
