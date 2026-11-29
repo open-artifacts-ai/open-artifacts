@@ -173,7 +173,6 @@ export const BUS_CAPS = {
    * listed it, and listed in `hello_ok.caps`.
    */
   codexCheck: "codex_check",
-  agyCheck: "agy_check",
   /**
    * #3363: waiting_permission status state. Advertised via upgrade header
    * (WAITING_PERMISSION_HEADER) so hello.caps stays <= 16 for older hubs.
@@ -211,7 +210,5 @@ export function hasCap(
   return hello?.caps?.includes(cap) ?? false;
 }
 
-/** Native agy proof support on the upgrade; legacy hubs accept at most 16 hello caps. */
-export const AGY_CHECK_HEADER = "x-oa-bus-agy-check";
 /** #3363: waiting_permission status support on the upgrade; legacy hubs accept at most 16 hello caps. */
 export const WAITING_PERMISSION_HEADER = "x-oa-bus-waiting-permission";

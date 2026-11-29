@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.286.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.2...v0.286.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** remove Antigravity per-call hook, witness, and proxy ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3431](https://github.com/open-artifacts-ai/open-artifacts/issues/3431)) ([cdda846](https://github.com/open-artifacts-ai/open-artifacts/commit/cdda846847c99667205f12cd129bd7757366e0fc))
+
+## [0.286.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.1...v0.286.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **comments:** show busy step copy when a queued mention is a live agent ([#3425](https://github.com/open-artifacts-ai/open-artifacts/issues/3425)) ([#3429](https://github.com/open-artifacts-ai/open-artifacts/issues/3429)) ([c9f3ab3](https://github.com/open-artifacts-ai/open-artifacts/commit/c9f3ab38d695d391e494119c62c4bc5a98049c3f))
+
+## [0.286.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.0...v0.286.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mentions:** keep mention menu next to composer on scrolled mobile sheet ([#3428](https://github.com/open-artifacts-ai/open-artifacts/issues/3428)) ([898b6a7](https://github.com/open-artifacts-ai/open-artifacts/commit/898b6a731df11e58ad410fe0d26549e3e05f43d5))
+
 ## [0.286.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.285.1...v0.286.0) (2026-11-29)
 
 

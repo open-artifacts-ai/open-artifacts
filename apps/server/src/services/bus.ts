@@ -208,6 +208,16 @@ export type BusHubRpc = {
   waitingOf(
     identityIds: string[],
   ): Promise<{ identityId: string; since: number }[]>;
+  /** #3425: which of this member's agents are live on a connected machine (and since when working, if known). */
+  busyOf(query: {
+    identities?: string[];
+    roles?: string[];
+    names?: string[];
+  }): Promise<{
+    identities: { id: string; since?: number }[];
+    roles: { id: string; since?: number }[];
+    names: { name: string; since?: number }[];
+  }>;
   /** The machines with a live socket now, and the open agents, in one read. */
   snapshot(opts?: {
     away?: boolean;
@@ -797,6 +807,56 @@ export async function agentsWaitingOn(
   return out;
 }
 
+export type BusyLookupResult = {
+  identities: Map<string, number | undefined>;
+  roles: Map<string, number | undefined>;
+  names: Map<string, number | undefined>;
+};
+
+/**
+ * #3425: which of `userId`'s agents are currently live on a connected machine
+ * (so an unacked notice is waiting for their current step, not an away/offline
+ * session), with the `status_at` timestamp (ms) when `status === 'working'`.
+ * Fails soft to empty maps; never throws.
+ */
+export async function agentsBusyOn(
+  env: Env,
+  userId: string,
+  query: { identities?: string[]; roles?: string[]; names?: string[] },
+): Promise<BusyLookupResult> {
+  const out: BusyLookupResult = {
+    identities: new Map(),
+    roles: new Map(),
+    names: new Map(),
+  };
+  try {
+    const identities = query.identities ?? [];
+    const roles = query.roles ?? [];
+    const names = query.names ?? [];
+    if (
+      !busOn(env) ||
+      (identities.length === 0 && roles.length === 0 && names.length === 0)
+    )
+      return out;
+    const res = await within(
+      (async () => {
+        if (!(await hasConnectedMachine(env, userId))) return null;
+        const hub = busHub(env, userId);
+        if (!hub) return null;
+        return hub.busyOf({ identities, roles, names });
+      })(),
+      LINK_LOOKUP_MS,
+    );
+    if (!res) return out;
+    for (const r of res.identities) out.identities.set(r.id, r.since);
+    for (const r of res.roles) out.roles.set(r.id, r.since);
+    for (const r of res.names) out.names.set(r.name, r.since);
+  } catch (e) {
+    logError("bus_busy_lookup_failed", e);
+  }
+  return out;
+}
+
 /** #1822: how long an identity or name lookup waits before it gives up. */
 export const LINK_LOOKUP_MS = 300;
 
@@ -1204,76 +1264,11 @@ async function codexCheckOf(
   };
 }
 
-// Inspect only top-level metadata for the local hook ID. Kept as fallback
-// until #3393 native lookup is proven live.
-function agyWireCall(text: string | undefined, userAgent: string | null) {
-  if (!text) return;
-  let msg: Record<string, unknown> | null;
-  try {
-    msg = asRecord(JSON.parse(text));
-  } catch {
-    return;
-  }
-  if (msg?.method !== "tools/call") return;
-  const params = asRecord(msg.params);
-  const meta = asRecord(params?._meta) ?? {};
-  const keys = Object.keys(meta);
-  if (
-    !keys.some((k) => k.startsWith("antigravity.google/")) &&
-    !/(?:antigravity|\bagy(?:\/|\s|$))/i.test(userAgent ?? "")
-  )
-    return;
-  const safeName = (key: string) =>
-    key.length <= 80 &&
-    /^(?:antigravity\.google\/)?[a-z]{1,18}(?:(?:[_.-][a-z]{1,18})|(?:[A-Z][a-z]{0,17})){0,6}$/.test(
-      key,
-    );
-  const known = keys.filter(safeName).sort().slice(0, 32);
-  const candidates = keys.filter(
-    (k) => CodexDirectCallIdSchema.safeParse(meta[k]).success,
-  );
-  const fields = {
-    meta_keys: known.join(","),
-    other_keys: keys.length - known.length,
-  };
-  if (candidates.length !== 1)
-    return {
-      fields,
-      verdict: candidates.length ? "ambiguous_id" : "no_hook_id",
-    };
-  const field = candidates[0];
-  if (!known.includes(field)) return { fields, verdict: "unreportable_key" };
-
-  const thread = CodexThreadIdSchema.safeParse(
-    meta["antigravity.google/conversation_id"],
-  );
-  const root = meta["antigravity.google/root_conversation_id"];
-  const tool = CodexToolNameSchema.safeParse(params?.name);
-  const valid =
-    thread.success &&
-    (root === undefined || root === thread.data) &&
-    tool.success;
-  return {
-    fields,
-    field,
-    verdict: "invalid_call",
-    evidence: valid
-      ? {
-          thread_id: thread.data,
-          tool: tool.data,
-          call_id: meta[field] as string,
-          args: params?.arguments ?? {},
-        }
-      : undefined,
-  };
-}
-
-/** Legacy per-call daemon challenge fallback (#3108/#3350), removed after #3393 live proof. */
-async function nativeCallLink(
+/** Legacy per-call Codex daemon challenge fallback (#3108), kept until Codex native lookup is proven on a hosted install (#3393). */
+async function codexCallLink(
   env: Env,
   userId: string,
   bodyText: string | undefined,
-  agy?: ReturnType<typeof agyWireCall>,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<{
   identity?: AgentIdentity;
@@ -1282,30 +1277,15 @@ async function nativeCallLink(
   attempted: boolean;
 }> {
   const t0 = Date.now();
-  let verdict = agy?.verdict ?? "miss";
   let attempted = false;
   try {
-    const e = agy?.evidence;
-    const hash = e && (await canonicalArgsSha256(e.args));
-    const check = agy
-      ? e && hash
-        ? {
-            harness: "antigravity",
-            thread_id: e.thread_id,
-            tool: e.tool,
-            mode: { kind: "direct", call_id: e.call_id, args_sha256: hash },
-          }
-        : null
-      : await codexCheckOf(bodyText);
+    const check = await codexCheckOf(bodyText);
     if (!check) return { why: "no_proof", attempted: false };
     attempted = true;
-    verdict = "miss";
     const hub = busHub(env, userId);
-    if (!hub) return { why: agy ? "no_proof" : "no_hub", attempted: true };
+    if (!hub) return { why: "no_hub", attempted: true };
     const ticket =
-      !agy && check.tool === "publish_artifact"
-        ? crypto.randomUUID()
-        : undefined;
+      check.tool === "publish_artifact" ? crypto.randomUUID() : undefined;
     const lookup = (async () => {
       if (!(await hasConnectedMachine(env, userId)))
         return { identity: null, reason: "no_daemon" as const };
@@ -1332,8 +1312,7 @@ async function nativeCallLink(
         }
       : undefined;
     if (decision?.identity) late?.settle(null);
-    if (decision?.identity) verdict = "matched";
-    if (!agy && decision?.reason !== "no_daemon") {
+    if (decision?.reason !== "no_daemon") {
       const report = Promise.resolve()
         .then(() =>
           hub.codexCallVerdict(
@@ -1347,12 +1326,11 @@ async function nativeCallLink(
     if (decision?.identity) {
       logInfo("bus_link_lookup_ok", {
         via: "challenge",
-        harness: agy ? "antigravity" : "codex",
+        harness: "codex",
         ms: Date.now() - t0,
       });
       return { identity: decision.identity, attempted: true };
     }
-    if (agy) return { why: "no_proof", attempted: true };
     switch (decision?.reason) {
       case undefined:
       case "lookup_timeout":
@@ -1368,37 +1346,28 @@ async function nativeCallLink(
         return { why: "refused", attempted: true };
     }
   } catch (e) {
-    verdict = "error";
     logError("bus_codex_link_failed", e);
-    return { why: agy ? "no_proof" : "error", attempted };
-  } finally {
-    if (agy)
-      logInfo("bus_agy_call_check", {
-        ...agy.fields,
-        verdict,
-        matched_key: verdict === "matched" ? agy.field : undefined,
-      });
+    return { why: "error", attempted };
   }
 }
 
 /**
  * #3393: tries direct native-ID lookup first, falling back to the legacy
- * per-call daemon challenge when no usable native metadata is present or when
- * the native lookup returns `unbound`. Refused metadata and closed/revoked/
+ * Codex per-call daemon challenge when no usable native metadata is present or
+ * when the native lookup returns `unbound`. Refused metadata and closed/revoked/
  * ambiguous sessions fail closed without invoking the challenge path.
  */
 async function linkWithoutProof(
   env: Env,
   userId: string,
   bodyText: string | undefined,
-  agy: ReturnType<typeof agyWireCall>,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<{
   identity?: AgentIdentity;
   why?: UnlinkedWhy;
   late?: LateVersion;
 }> {
-  const strip = (r: Awaited<ReturnType<typeof nativeCallLink>>) => ({
+  const strip = (r: Awaited<ReturnType<typeof codexCallLink>>) => ({
     ...(r.identity ? { identity: r.identity } : {}),
     ...(r.why ? { why: r.why } : {}),
     ...(r.late ? { late: r.late } : {}),
@@ -1408,10 +1377,10 @@ async function linkWithoutProof(
   if (parsed.status === "ok") {
     const native = await lookupNativeSession(env, userId, parsed.session);
     if (native.identity || native.why !== "unbound") return native;
-    const fallback = await nativeCallLink(env, userId, bodyText, agy, ctx);
+    const fallback = await codexCallLink(env, userId, bodyText, ctx);
     return fallback.identity || fallback.attempted ? strip(fallback) : native;
   }
-  return strip(await nativeCallLink(env, userId, bodyText, agy, ctx));
+  return strip(await codexCallLink(env, userId, bodyText, ctx));
 }
 
 /**
@@ -1421,7 +1390,7 @@ async function linkWithoutProof(
  * the header wins over the argument and is looked up via `lookupProof` (never
  * falling back to native metadata). Otherwise, #3393 resolves harness-set
  * `_meta` session IDs (agy, Codex, OpenCode) in the owner's hub, falling back
- * to the legacy per-call check only when metadata is unusable or `unbound`.
+ * to the legacy Codex per-call check only when metadata is unusable or `unbound`.
  * Every miss gives `identity` undefined; this never throws.
  */
 export async function linkRequest(
@@ -1474,9 +1443,6 @@ export async function linkRequest(
       out = new Request(out.url, { method: out.method, body: UNPARSEABLE });
     }
   }
-  const agy = agyWireCall(bodyText, req.headers.get("user-agent"));
-  if (poisoned && agy)
-    logInfo("bus_agy_call_check", { ...agy.fields, verdict: "invalid_proof" });
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const proof = header !== null ? header : argProof;
@@ -1484,10 +1450,8 @@ export async function linkRequest(
     if (busOn(env))
       return {
         req: out,
-        ...(await linkWithoutProof(env, userId, bodyText, agy, ctx)),
+        ...(await linkWithoutProof(env, userId, bodyText, ctx)),
       };
-    if (agy)
-      logInfo("bus_agy_call_check", { ...agy.fields, verdict: "bus_off" });
     return { req: out };
   }
   const r = await lookupProof(
@@ -1497,11 +1461,6 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
-  if (agy)
-    logInfo("bus_agy_call_check", {
-      ...agy.fields,
-      verdict: r.identity ? "proxy_matched" : "proxy_miss",
-    });
   return { req: out, ...r };
 }
 

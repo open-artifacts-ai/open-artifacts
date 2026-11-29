@@ -2,7 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import {
   AGENT_CAP_MESSAGES,
-  AGY_CHECK_HEADER,
   type AgentKind,
   AgentRefSchema,
   type AgentUpFrame,
@@ -364,7 +363,6 @@ type ErrorCode = Extract<ServerFrame, { type: "error" }>["code"];
  * processed and its close runs no bookkeeping.
  */
 type Attachment = {
-  agyCheck?: true;
   waitingPermission?: true;
   machineId: string;
   codexVerdicts?: true;
@@ -433,7 +431,6 @@ const HUB_CAPS = [
   BUS_CAPS.mailExpiry,
   BUS_CAPS.sessionsGone,
   BUS_CAPS.codexCheck,
-  BUS_CAPS.agyCheck,
   BUS_CAPS.waitingPermission,
 ];
 
@@ -5974,7 +5971,6 @@ export class BusHub extends DurableObject<Env> {
   ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }> {
     const miss = (reason: CodexLinkReason) => ({ identity: null, reason });
     const c = check as {
-      harness?: unknown;
       thread_id?: unknown;
       tool?: unknown;
       mode?: {
@@ -5987,11 +5983,6 @@ export class BusHub extends DurableObject<Env> {
     const thread = CodexThreadIdSchema.safeParse(c?.thread_id);
     const tool = CodexToolNameSchema.safeParse(c?.tool);
     if (!thread.success || !tool.success || !c?.mode)
-      return miss("invalid_check");
-    if (c.harness !== undefined && c.harness !== "antigravity")
-      return miss("invalid_check");
-    const harness = c.harness ?? "codex";
-    if (harness === "antigravity" && c.mode.kind !== "direct")
       return miss("invalid_check");
     let mode:
       | { kind: "direct"; call_id: string; args_sha256: string }
@@ -6010,7 +6001,7 @@ export class BusHub extends DurableObject<Env> {
     // `once` is the (thread, call) that links at most once; `key` also binds
     // the tool and the args hash or item, so another tool or args never joins
     // a running check nor shares its miss.
-    const once = `${harness}\n${thread.data}\n${mode.call_id}`;
+    const once = `codex\n${thread.data}\n${mode.call_id}`;
     const key = `${once}\n${tool.data}\n${mode.kind === "code" ? mode.item_id : mode.args_sha256}`;
     const now = this.#now();
     if (this.#codexAdmitted.has(once)) return miss("already_used");
@@ -6033,7 +6024,7 @@ export class BusHub extends DurableObject<Env> {
     }
     this.#codexStarts.push(now);
     const owner =
-      ticket && harness === "codex" && tool.data === "publish_artifact"
+      ticket && tool.data === "publish_artifact"
         ? this.ctx.storage.sql
             .exec<{ machine_id: string }>(
               "select machine_id from agents where native_ref = ? and kind = 'codex' and live = 1 and org_id = ? limit 2",
@@ -6087,14 +6078,7 @@ export class BusHub extends DurableObject<Env> {
       }
       return decision;
     };
-    const p = this.#codexAsk(
-      thread.data,
-      tool.data,
-      mode,
-      harness,
-      pending,
-      admit,
-    ).then(
+    const p = this.#codexAsk(thread.data, tool.data, mode, pending, admit).then(
       async (raw) => {
         const decision = admit(raw);
         if (pending && decision.reason !== "lookup_timeout") {
@@ -6125,7 +6109,6 @@ export class BusHub extends DurableObject<Env> {
     mode:
       | { kind: "direct"; call_id: string; args_sha256: string }
       | { kind: "code"; call_id: string; item_id: string },
-    harness: "codex" | "antigravity",
     pending: { ticket: string; socket: WebSocket } | undefined,
     admit: (decision: {
       identity: AgentIdentity | null;
@@ -6148,7 +6131,6 @@ export class BusHub extends DurableObject<Env> {
       for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
         if (ws.readyState !== OPEN || isReplaced(ws) || !codexCheckGated(ws))
           continue;
-        if (harness === "antigravity" && !attachmentOf(ws)?.agyCheck) continue;
         const id = frameId();
         const answered = new Promise<WebSocket | null>((resolve) => {
           this.#codexPending.set(id, {
@@ -6164,7 +6146,6 @@ export class BusHub extends DurableObject<Env> {
             v: 1,
             id,
             type: "codex_call_check",
-            ...(harness === "antigravity" ? { harness } : {}),
             thread_id: thread,
             tool,
             mode,
@@ -6190,14 +6171,7 @@ export class BusHub extends DurableObject<Env> {
             else if (--left === 0) resolve(null);
           });
       });
-      const response =
-        harness === "antigravity"
-          ? Promise.all(waits).then((answers) => {
-              const matches = answers.filter((ws) => ws !== null);
-              return matches.length === 1 ? matches[0] : null;
-            })
-          : first;
-      const ws = await Promise.race([response, late]);
+      const ws = await Promise.race([first, late]);
       if (ws === "timeout" && pending) {
         const index = asked.indexOf(pending.socket);
         const id = frameIds[index];
@@ -6208,8 +6182,7 @@ export class BusHub extends DurableObject<Env> {
             ticket: pending.ticket,
             done: (ok) => {
               const identity = ok
-                ? admit(this.#codexIdentity(pending.socket, thread, harness))
-                    .identity
+                ? admit(this.#codexIdentity(pending.socket, thread)).identity
                 : null;
               return identity
                 ? this.#versions.prove(pending.ticket, pending.socket, identity)
@@ -6225,7 +6198,7 @@ export class BusHub extends DurableObject<Env> {
           reason: ws === "timeout" ? "lookup_timeout" : "daemon_refused",
         };
       }
-      return { ...this.#codexIdentity(ws, thread, harness), socket: ws };
+      return { ...this.#codexIdentity(ws, thread), socket: ws };
     } finally {
       clearTimeout(timer);
       for (const id of frameIds)
@@ -6236,7 +6209,6 @@ export class BusHub extends DurableObject<Env> {
   #codexIdentity(
     ws: WebSocket,
     thread: string,
-    harness: "codex" | "antigravity",
   ): { identity: AgentIdentity | null; reason: CodexLinkReason } {
     const machineId = attachmentOf(ws)?.machineId;
     if (!machineId || isReplaced(ws) || ws.readyState !== OPEN)
@@ -6245,23 +6217,21 @@ export class BusHub extends DurableObject<Env> {
     // here, as bindProof does at a first bind (the hub's own row, one write).
     this.ctx.storage.sql.exec(
       `update agents set identity_id = ? where machine_id = ? and native_ref = ?
-            and kind = ? and live = 1 and org_id = ? and identity_id is null`,
+            and kind = 'codex' and live = 1 and org_id = ? and identity_id is null`,
       randomHex(32),
       machineId,
       thread,
-      harness,
       OWNER_ORG_ID,
     );
     const id = one<AgentIdentity>(
       this.ctx.storage.sql,
       `select a.identity_id as identityId, a.namespace, a.name, a.kind
            from agents a
-          where a.machine_id = ? and a.native_ref = ? and a.kind = ?
+          where a.machine_id = ? and a.native_ref = ? and a.kind = 'codex'
             and a.live = 1 and a.org_id = ? and a.identity_id is not null
             and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)`,
       machineId,
       thread,
-      harness,
       OWNER_ORG_ID,
     );
     if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });
@@ -6435,6 +6405,147 @@ export class BusHub extends DurableObject<Env> {
       if (!out.has(r.identityId))
         out.set(r.identityId, Number(r.since ?? this.#now()));
     return [...out].map(([identityId, since]) => ({ identityId, since }));
+  }
+
+  /**
+   * #3425: which of the requested agents in this member's hub are currently
+   * live on a connected, unrevoked machine (so an unacked notice is waiting
+   * for the agent's current step, not an away/offline session), plus when they
+   * started working (`since`, ms) if `status = 'working'`. At most
+   * NAMES_OF_MAX per category. Worker only.
+   */
+  async busyOf(query: {
+    identities?: string[];
+    roles?: string[];
+    names?: string[];
+  }): Promise<{
+    identities: { id: string; since?: number }[];
+    roles: { id: string; since?: number }[];
+    names: { name: string; since?: number }[];
+  }> {
+    const clean = (xs: string[] | undefined) =>
+      Array.isArray(xs)
+        ? [
+            ...new Set(xs.filter((x) => typeof x === "string" && x !== "")),
+          ].slice(0, NAMES_OF_MAX)
+        : [];
+    const identityIds = clean(query?.identities);
+    const roleIds = clean(query?.roles);
+    const names = [...new Set(clean(query?.names).map((n) => n.toLowerCase()))];
+    const online = new Map<string, boolean>();
+    const isOnline = (machineId: string): boolean => {
+      let on = online.get(machineId);
+      if (on === undefined) {
+        on = machineOnline(this.ctx, machineId);
+        online.set(machineId, on);
+      }
+      return on;
+    };
+    const sinceOf = (status: string | null, statusAt: number | null) =>
+      status === "working" &&
+      statusAt !== null &&
+      Number.isFinite(Number(statusAt))
+        ? Number(statusAt)
+        : undefined;
+    const merge = (
+      map: Map<string, number | undefined>,
+      key: string,
+      since: number | undefined,
+    ) => {
+      if (!map.has(key)) {
+        map.set(key, since);
+        return;
+      }
+      const prev = map.get(key);
+      if (since !== undefined && (prev === undefined || since < prev)) {
+        map.set(key, since);
+      }
+    };
+
+    const sql = this.ctx.storage.sql;
+    const idMap = new Map<string, number | undefined>();
+    if (identityIds.length > 0) {
+      const rows = sql
+        .exec<{
+          id: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select a.identity_id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from agents a join machines m on m.id = a.machine_id
+            where a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and a.identity_id in (${identityIds.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          ...identityIds,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(idMap, r.id, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    const roleMap = new Map<string, number | undefined>();
+    if (roleIds.length > 0) {
+      const rows = sql
+        .exec<{
+          id: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select ro.id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from roles ro
+             join agents a on a.id = ro.agent_id
+             join machines m on m.id = a.machine_id
+            where ro.org_id = ? and a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and ro.id in (${roleIds.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          OWNER_ORG_ID,
+          ...roleIds,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(roleMap, r.id, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    const nameMap = new Map<string, number | undefined>();
+    if (names.length > 0) {
+      const rows = sql
+        .exec<{
+          lname: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select lower(a.name) as lname, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from agents a join machines m on m.id = a.machine_id
+            where a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and lower(a.name) in (${names.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          ...names,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(nameMap, r.lname, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    return {
+      identities: [...idMap].map(([id, since]) =>
+        since !== undefined ? { id, since } : { id },
+      ),
+      roles: [...roleMap].map(([id, since]) =>
+        since !== undefined ? { id, since } : { id },
+      ),
+      names: [...nameMap].map(([name, since]) =>
+        since !== undefined ? { name, since } : { name },
+      ),
+    };
   }
 
   /** #1299: answers true. Reads no member data and arms no alarm (the constructor still creates the schema); the hosted canary's liveness probe. */
@@ -7195,7 +7306,6 @@ export class BusHub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, machineId]);
     server.serializeAttachment({
       machineId,
-      ...(req.headers.get(AGY_CHECK_HEADER) === "1" ? { agyCheck: true } : {}),
       ...(req.headers.get(WAITING_PERMISSION_HEADER) === "1"
         ? { waitingPermission: true }
         : {}),
@@ -7585,15 +7695,11 @@ export class BusHub extends DurableObject<Env> {
                       c !== BUS_CAPS.mailExpiry &&
                       c !== BUS_CAPS.sessionsGone &&
                       c !== BUS_CAPS.codexCheck &&
-                      c !== BUS_CAPS.agyCheck &&
                       c !== BUS_CAPS.waitingPermission) ||
-                    (c === BUS_CAPS.agyCheck
-                      ? !!attachmentOf(ws)?.agyCheck &&
-                        hasCap(f, BUS_CAPS.codexCheck)
-                      : c === BUS_CAPS.waitingPermission
-                        ? !!attachmentOf(ws)?.waitingPermission ||
-                          hasCap(f, BUS_CAPS.waitingPermission)
-                        : hasCap(f, c)),
+                    (c === BUS_CAPS.waitingPermission
+                      ? !!attachmentOf(ws)?.waitingPermission ||
+                        hasCap(f, BUS_CAPS.waitingPermission)
+                      : hasCap(f, c)),
                 ),
               }
             : {}),

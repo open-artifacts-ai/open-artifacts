@@ -45,6 +45,7 @@ import {
   textOf,
 } from "./ownWords";
 import { isPersonKey } from "./people";
+import { onViewport } from "./viewport";
 
 const MUTED = "text-muted-foreground";
 
@@ -124,15 +125,46 @@ export function nextAskFor(
 }
 
 type DState = MentionDelivery;
-/** What a mark shows: a queued notice is "sending" until the comment is HELD_AFTER_MS old. */
-type Shown = DState | "sending";
-const isWait = (d: Shown) => d === "queued" || d === "gone";
+/** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
+type Shown = DState | "sending" | "busy";
+const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
 
 /** A queued notice is delivered within moments; it is "held" only after this long. */
 export const HELD_AFTER_MS = 30_000;
 
+/** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+function busyDuration(
+  busySince?: string,
+  now = Date.now(),
+): string | undefined {
+  if (!busySince) return undefined;
+  const since = Date.parse(busySince);
+  if (!Number.isFinite(since)) return undefined;
+  const mins = Math.floor((now - since) / 60_000);
+  if (mins < 1) return undefined;
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${h} hr ${rem} min` : `${h} hr`;
+}
+
+/** #3425: plain-English delivery copy when a live agent is busy in its current step. */
+export const busyText = (
+  name: string,
+  busySince?: string,
+  now = Date.now(),
+): string => {
+  const dur = busyDuration(busySince, now);
+  return dur
+    ? `Will reach ${name} when it finishes its current step (busy for ${dur})`
+    : `Will reach ${name} when it finishes its current step`;
+};
+
 /** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
-function useShown(createdAt: string | undefined, states: readonly DState[]) {
+function useShown(
+  createdAt: string | undefined,
+  items: readonly { delivery: DState; busy?: boolean }[],
+) {
   const [, tick] = useState(0);
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
   // The end of "sending", fixed on first sight and clamped: a client clock running
@@ -144,32 +176,41 @@ function useShown(createdAt: string | undefined, states: readonly DState[]) {
       : Date.now() + Math.min(HELD_AFTER_MS, born + HELD_AFTER_MS - Date.now());
   const end = until.current;
   const sending = Date.now() < end;
-  const pending = sending && states.includes("queued");
+  const pending =
+    sending && items.some((x) => x.delivery === "queued" && !x.busy);
   useEffect(() => {
     if (!pending) return;
     const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
     return () => clearTimeout(t);
   }, [pending, end]);
-  return (d: DState): Shown => (d === "queued" && sending ? "sending" : d);
+  return (d: DState, busy?: boolean): Shown =>
+    d === "queued" ? (busy ? "busy" : sending ? "sending" : "queued") : d;
 }
 
-/** #2229: the details a mark opens, always "<agent>: <state>". A mention's gone is its own word. */
-export const markText = (name: string, d: Shown, mention = false) =>
-  `${name}: ${
-    d === "sending"
-      ? "sending"
-      : d === "queued"
-        ? "held until it's back"
-        : d === "gone"
-          ? mention
-            ? "not on the bus"
-            : "expired, offline too long"
-          : d === "withdrawn"
-            ? "removed before delivery"
-            : d === "seen"
-              ? "seen"
-              : "delivered"
-  }`;
+/** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
+export const markText = (
+  name: string,
+  d: Shown,
+  mention = false,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : `${name}: ${
+        d === "sending"
+          ? "sending"
+          : d === "queued"
+            ? "held until it's back"
+            : d === "gone"
+              ? mention
+                ? "not on the bus"
+                : "expired, offline too long"
+              : d === "withdrawn"
+                ? "removed before delivery"
+                : d === "seen"
+                  ? "seen"
+                  : "delivered"
+      }`;
 
 /** Two ticks for delivered or seen, a clock for held or expired. */
 export function DeliveryIcon({ d }: { d: Shown }) {
@@ -286,14 +327,18 @@ function MarkedChip({
   face: Parameters<typeof PartyFace>[0]["p"] & {
     name: string;
     delivery: DState;
+    busy?: boolean;
+    busySince?: string;
   };
   p: Parameters<typeof PartyFace>[0]["p"];
   guest: boolean;
   createdAt?: string;
 }) {
   const { open, props, float } = useDetail();
-  const shown = useShown(createdAt, [face.delivery])(face.delivery);
-  const detail = markText(face.name, shown, true);
+  const shown = useShown(createdAt, [
+    { delivery: face.delivery, busy: face.busy },
+  ])(face.delivery, face.busy);
+  const detail = markText(face.name, shown, true, face.busySince);
   const did = useId();
   return (
     <span className="relative inline-block align-middle">
@@ -305,6 +350,7 @@ function MarkedChip({
         type="button"
         data-mention-chip=""
         data-delivery={face.delivery}
+        data-delivery-busy={shown === "busy" ? "" : undefined}
         aria-describedby={did}
         aria-expanded={open}
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-accent-soft)] px-1 py-0.5 text-[var(--oa-accent-fg)] font-[inherit] text-[length:inherit]"
@@ -328,13 +374,20 @@ function MarkedChip({
   );
 }
 
-/** #2229: a problem's sentence, shown on the first comment it happens in. */
-const problemLine = (name: string, d: DState, notified: boolean) =>
-  d === "queued"
-    ? `${name} is offline. Held until it's back.`
-    : notified
-      ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
-      : `${name} isn't on the bus anymore. Mention another agent.`;
+/** #2229/#3425: a problem's sentence, shown on the first comment it happens in. */
+const problemLine = (
+  name: string,
+  d: Shown,
+  notified: boolean,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : d === "queued"
+      ? `${name} is offline. Held until it's back.`
+      : notified
+        ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
+        : `${name} isn't on the bus anymore. Mention another agent.`;
 
 type Problem = { id: string; m: CommentNotified; notified: boolean };
 
@@ -375,12 +428,12 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old.
+  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy).
   const shownOf = useShown(
     c.createdAt,
-    all.map((p) => p.m.delivery),
+    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy })),
   );
-  const list = all.filter((p) => shownOf(p.m.delivery) !== "sending");
+  const list = all.filter((p) => shownOf(p.m.delivery, p.m.busy) !== "sending");
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
@@ -393,7 +446,12 @@ export function Delivery({
           className="flex items-center gap-1"
         >
           <PartyFace p={m} guest={guest} />
-          {problemLine(m.name, m.delivery, notified)}
+          {problemLine(
+            m.name,
+            shownOf(m.delivery, m.busy),
+            notified,
+            m.busySince,
+          )}
         </li>
       ))}
     </ul>
@@ -424,10 +482,10 @@ export function DeliveryFaces({
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
   const shownOf = useShown(
     createdAt,
-    merged.map((m) => m.delivery),
+    merged.map((m) => ({ delivery: m.delivery, busy: m.busy })),
   );
   if (!merged.length) return null;
-  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery) }));
+  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery, m.busy) }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
   const rank = (d: Shown) => (isWait(d) ? 2 : d === "sending" ? 1 : 0);
@@ -448,7 +506,9 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows.map((m) => markText(m.name, m.shown, m.mention)).join(". ")}
+        {rows
+          .map((m) => markText(m.name, m.shown, m.mention, m.busySince))
+          .join(". ")}
       </span>
       <button
         type="button"
@@ -490,7 +550,7 @@ export function DeliveryFaces({
               className="flex items-center gap-1.5"
             >
               <PartyFace p={m} />
-              {markText(m.name, m.shown, m.mention)}
+              {markText(m.name, m.shown, m.mention, m.busySince)}
             </span>
           ))}
         </span>
@@ -1440,6 +1500,8 @@ type MentionedProps = {
     key: string;
     name: string;
     delivery?: DState;
+    busy?: boolean;
+    busySince?: string;
     /** A mentioned person, shown with their initials. */
     person?: CommentAuthor;
   })[];
@@ -1715,6 +1777,68 @@ const rowName = (a: ArtifactAgent & { personName?: string }) =>
       ? a.name.slice(0, -` (${a.owner})`.length)
       : a.name;
 
+export type MentionMenuPos = {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+};
+
+/**
+ * Computes fixed-position coordinates for MentionMenu next to `anchor`, kept
+ * inside the visible area (`visualViewport` when present, so iOS keyboard
+ * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
+ * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
+ * composer instead of floating at the top of the viewport.
+ */
+export function mentionMenuPos(
+  anchor: { top: number; bottom: number; right: number },
+  vp: {
+    innerWidth: number;
+    innerHeight: number;
+    vvTop?: number;
+    vvLeft?: number;
+    vvWidth?: number;
+    vvHeight?: number;
+  },
+): MentionMenuPos {
+  const GAP = 4;
+  const PAD = 8;
+  const MAX_H = 460;
+  const MIN_H = 48;
+  const vvTop = Math.max(0, vp.vvTop ?? 0);
+  const vvLeft = Math.max(0, vp.vvLeft ?? 0);
+  const vvWidth = vp.vvWidth ?? vp.innerWidth;
+  const vvHeight = vp.vvHeight ?? vp.innerHeight;
+  const vvBottom = vvTop + vvHeight;
+  const vvRight = vvLeft + vvWidth;
+
+  const width = Math.min(400, vvWidth - 24);
+  const right = Math.min(anchor.right, vvRight - 12);
+  const left = Math.max(vvLeft + 12, right - width);
+
+  const below = vvBottom - (anchor.bottom + GAP) - PAD;
+  const above = anchor.top - GAP - (vvTop + PAD);
+
+  if (below >= 220 || below >= above) {
+    const top = Math.max(vvTop + PAD, anchor.bottom + GAP);
+    const maxHeight = Math.min(MAX_H, Math.max(MIN_H, vvBottom - top - PAD));
+    return { top, left, width, maxHeight };
+  }
+  const bottomEdge = Math.min(vvBottom - PAD, anchor.top - GAP);
+  const maxHeight = Math.min(
+    MAX_H,
+    Math.max(MIN_H, bottomEdge - (vvTop + PAD)),
+  );
+  return {
+    bottom: vp.innerHeight - bottomEdge,
+    left,
+    width,
+    maxHeight,
+  };
+}
+
 export function MentionMenu({
   id,
   matches,
@@ -1737,46 +1861,41 @@ export function MentionMenu({
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
 }) {
-  const [pos, setPos] = useState<{
-    top: number;
-    left: number;
-    width: number;
-    maxHeight: number;
-  } | null>(null);
+  const [pos, setPos] = useState<MentionMenuPos | null>(null);
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
     const place = () => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const width = Math.min(400, vw - 24);
-      const right = Math.min(r.right, vw - 12);
-      const left = Math.max(12, right - width);
-      const below = vh - r.bottom - 16;
-      const above = r.top - 16;
-      if (below >= 220 || below >= above) {
-        setPos({
-          top: r.bottom + 4,
-          left,
-          width,
-          maxHeight: Math.min(460, Math.max(160, below)),
-        });
-      } else {
-        const maxHeight = Math.min(460, Math.max(160, above));
-        setPos({
-          top: Math.max(12, r.top - maxHeight - 4),
-          left,
-          width,
-          maxHeight,
-        });
-      }
+      const vv = window.visualViewport;
+      setPos(
+        mentionMenuPos(r, {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          vvTop: vv?.offsetTop,
+          vvLeft: vv?.offsetLeft,
+          vvWidth: vv?.width,
+          vvHeight: vv?.height,
+        }),
+      );
     };
     place();
+    const offViewport = onViewport(place);
+    const sheet = el.closest("[data-sheet-height]");
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(place);
+      ro.observe(el);
+      if (sheet) ro.observe(sheet);
+    }
+    sheet?.addEventListener("transitionend", place);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      offViewport();
+      ro?.disconnect();
+      sheet?.removeEventListener("transitionend", place);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -1869,7 +1988,8 @@ export function MentionMenu({
       style={
         pos
           ? {
-              top: pos.top,
+              ...(pos.top !== undefined ? { top: pos.top } : {}),
+              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
               left: pos.left,
               width: pos.width,
               maxHeight: pos.maxHeight,

@@ -609,7 +609,7 @@ function agyEntryIs(
   );
 }
 
-/** agy S5: what the Antigravity pages entries step reads and writes. */
+/** #3393: what the Antigravity pages entries step reads and writes. */
 export const agyEntryIo = (
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "busBin" | "hub">,
 ): AgyEntryIo => {
@@ -625,22 +625,9 @@ export const agyEntryIo = (
       writeAtomic(p.agyMcp, text);
     },
     writeMoved: (data) => writeAtomic(p.agyPages, data, 0o600),
-    busBin: deps.busBin ?? [],
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
-    // A host slug loses dots, hyphens, ports and the scheme. Never use it to
-    // choose a credential for an Antigravity proxy.
-    patFile: (origin) =>
-      join(
-        deps.home,
-        ".open-artifacts",
-        "pats",
-        encodeURIComponent(new URL(origin).origin),
-      ),
-    stopped: stoppedBus(deps, false),
-    keptOf: (owner) =>
-      join(owner ?? join(deps.home, ".oa-bus"), "agy-pages-entries.json"),
   };
 };
 
