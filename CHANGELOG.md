@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.11](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.10...v0.286.11) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ci:** recover from partial e2e-report blob downloads and verify ZIPs ([#3414](https://github.com/open-artifacts-ai/open-artifacts/issues/3414)) ([#3415](https://github.com/open-artifacts-ai/open-artifacts/issues/3415)) ([dae29ce](https://github.com/open-artifacts-ai/open-artifacts/commit/dae29ce328b70d7956064ff8fe4cbbd5a3edfc74))
+
 ## [0.286.10](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.9...v0.286.10) (2026-11-29)
 
 
