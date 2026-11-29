@@ -1,0 +1,153 @@
+import {
+  type DesignApplySchema,
+  DesignCommitSchema,
+  designPath,
+} from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import type { z } from "zod";
+import { ApiClientError, api } from "../api/client";
+
+export type DesignTarget = {
+  page?: string;
+  artboard?: string;
+  ids?: readonly string[];
+  operation?: "add-page" | "rename-page" | "geometry";
+};
+type Command =
+  | Omit<z.infer<typeof DesignApplySchema>, "requestId">
+  | { version: number };
+export type DesignIntent = {
+  command: Command;
+  requestId: string;
+  source: "canvas" | "properties";
+  target: DesignTarget;
+};
+export type DesignSave = {
+  status: "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";
+  intent?: DesignIntent;
+  error?: string;
+  saved?: z.infer<typeof DesignCommitSchema> & {
+    undoable: boolean;
+    target: DesignTarget;
+  };
+};
+
+export function designIntent(
+  command: Command,
+  source: DesignIntent["source"],
+  target: DesignTarget,
+): DesignIntent {
+  return { command, source, target, requestId: crypto.randomUUID() };
+}
+
+export function useDesignCommitState() {
+  return {
+    state: useState<DesignSave>({ status: "idle" }),
+    lock: useRef(false),
+  };
+}
+
+export function useDesignCommit(
+  id: string,
+  mode: "current" | "read-only" | "pinned",
+  dirty: boolean,
+  store: ReturnType<typeof useDesignCommitState>,
+  uploading: boolean,
+  refresh: () => void,
+) {
+  const queryClient = useQueryClient();
+  const [state, setState] = store.state;
+  const { lock } = store;
+  const canSubmit = mode === "current" && state.status !== "saving";
+  const submit = async (intent: DesignIntent) => {
+    if (!canSubmit || lock.current) throw new Error("Editing is unavailable.");
+    lock.current = true;
+    setState((previous) => ({
+      ...previous,
+      status: "saving",
+      intent,
+      error: undefined,
+    }));
+    const undo = "version" in intent.command;
+    try {
+      const result = await api.send(
+        "POST",
+        `${designPath(id)}${undo ? "/undo" : ""}`,
+        { ...intent.command, requestId: intent.requestId },
+        DesignCommitSchema,
+      );
+      const saved = { ...result, target: intent.target, undoable: !undo };
+      setState({ status: "saved", saved });
+      return result;
+    } catch (error) {
+      setState((previous) => ({
+        ...previous,
+        status:
+          error instanceof ApiClientError && error.code === "version_conflict"
+            ? "conflict"
+            : "error",
+        error:
+          error instanceof Error
+            ? error.message
+            : "Couldn't save Design changes.",
+      }));
+      throw error;
+    } finally {
+      lock.current = false;
+      void queryClient.invalidateQueries({ queryKey: ["design", id] });
+      refresh();
+    }
+  };
+  const clearError = (source: DesignIntent["source"]) => {
+    if (lock.current) return;
+    setState((previous) =>
+      previous.intent?.source === source
+        ? { status: previous.saved ? "saved" : "idle", saved: previous.saved }
+        : previous,
+    );
+  };
+  const status =
+    dirty && (state.status === "idle" || state.status === "saved")
+      ? "dirty"
+      : state.status;
+  const undoDisabledReason =
+    mode !== "current"
+      ? "This version is read only"
+      : state.status === "saving" ||
+          dirty ||
+          uploading ||
+          (state.error && state.intent?.source === "canvas")
+        ? "Finish the pending change first"
+        : !state.saved?.undoable
+          ? "No saved change to undo"
+          : state.status === "conflict" &&
+              state.intent &&
+              "version" in state.intent.command
+            ? "A newer edit prevents Undo"
+            : undefined;
+  const undo = () => {
+    const saved = state.saved;
+    if (undoDisabledReason || !saved) return;
+    const command = { version: saved.version };
+    const intent =
+      state.intent &&
+      "version" in state.intent.command &&
+      state.intent.command.version === command.version
+        ? state.intent
+        : designIntent(command, "properties", saved.target);
+    return submit(intent);
+  };
+  return {
+    ...state,
+    status,
+    mode,
+    canSubmit,
+    submit,
+    clearError,
+    undo,
+    undoDisabledReason,
+  };
+}
+
+export type DesignCommitController = ReturnType<typeof useDesignCommit>;

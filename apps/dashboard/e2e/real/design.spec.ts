@@ -39,6 +39,273 @@ import {
   test,
 } from "./fixtures";
 
+test("ordered layer selection saves one guarded appearance batch and supports actor Undo", async ({
+  page,
+  browser,
+  member,
+}) => {
+  const created = await page.request.post(DESIGN_CREATE_PATH, {
+    headers: { "X-OA-Request": "1" },
+    data: {
+      title: "Batch appearance",
+      requestId: randomUUID(),
+      template: "blank",
+    },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const inspect = async () =>
+    DesignSnapshotSchema.parse(
+      await (await page.request.get(designPath(id))).json(),
+    );
+  const first = randomUUID();
+  const second = randomUUID();
+  const boardId = randomUUID();
+  const seeded = await page.request.post(designPath(id), {
+    headers: { "X-OA-Request": "1" },
+    data: {
+      requestId: randomUUID(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "layout",
+          revision: (await inspect()).native?.layout.revision,
+          value: [
+            {
+              id: randomUUID(),
+              name: "Batch page",
+              boards: [
+                {
+                  id: boardId,
+                  name: "Batch board",
+                  device: "desktop",
+                  mode: "authoring",
+                  background: "#f1f5f9",
+                  elements: [first, second].map((id) => ({
+                    id,
+                    kind: "rectangle",
+                  })),
+                },
+              ],
+            },
+          ],
+        },
+        ...[first, second].flatMap((layer, index) => [
+          {
+            field: designElementField(layer),
+            revision: null,
+            value: `Shape ${index + 1}`,
+          },
+          {
+            field: designAppearanceField(layer),
+            revision: null,
+            value: {
+              fill: index ? "#00aa00" : "#aa0000",
+              width: 160,
+              height: 60,
+            },
+          },
+        ]),
+      ],
+    },
+  });
+  expect(seeded.ok()).toBeTruthy();
+  const source = await inspect();
+  const peerContext = await browser.newContext();
+  const mcp = new Client({ name: "Batch permission setup", version: "1.0.0" });
+  try {
+    const peer = await peerContext.newPage();
+    const email = freshEmail("design-batch-peer");
+    await loginAs(peer, email, "member");
+    await mcp.connect(
+      new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+        requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+      }),
+    );
+    expect(
+      (
+        await mcp.callTool({
+          name: "share_artifact",
+          arguments: { id, email, role: "editor" },
+        })
+      ).isError,
+    ).toBeFalsy();
+
+    await page.goto(viewerPath(id));
+    const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+    const one = canvas.locator(`[data-design-element="${first}"]`);
+    const two = canvas.locator(`[data-design-element="${second}"]`);
+    const props = page.getByRole("button", { name: "Properties", exact: true });
+    if ((await props.getAttribute("aria-expanded")) !== "true")
+      await props.click();
+    await one.click();
+    await two.click({ modifiers: ["Shift"] });
+    await expect(one).toHaveAttribute("aria-pressed", "true");
+    await expect(two).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    const layers = page.getByRole("region", { name: "Batch board layers" });
+    await expect(
+      layers.getByRole("button", { name: /^Shape 1/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      layers.getByRole("button", { name: /^Shape 2/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    const fill = page.getByLabel("Fill (hex)", { exact: true });
+    await expect(fill).toHaveAttribute("placeholder", "Mixed");
+    await fill.fill("#112233");
+    await fill.press("Delete");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    const save = page.getByRole("button", { name: "Save properties" });
+    const lostResponse = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === designPath(id),
+    );
+    await page.route(
+      `**${designPath(id)}`,
+      async (route) => {
+        const response = await route.fetch();
+        expect(response.ok()).toBeTruthy();
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await save.click();
+    const request = (await lostResponse).postDataJSON();
+    expect(
+      request.changes.map(({ field }: { field: string }) => field),
+    ).toEqual([designAppearanceField(first), designAppearanceField(second)]);
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(fill).toHaveValue("#112233");
+    const retry = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === designPath(id),
+    );
+    await save.click();
+    expect((await retry).postDataJSON()).toEqual(request);
+    const batchVersion = source.version + 1;
+    await expect(
+      page.getByRole("link", { name: `Saved v${batchVersion}` }),
+    ).toBeVisible();
+    const committed = await inspect();
+    expect(committed.version).toBe(batchVersion);
+    for (const layer of [first, second]) {
+      expect(committed.native?.appearance?.[layer].value?.fill).toBe("#112233");
+    }
+
+    await expect(
+      page.getByRole("button", { name: `Undo v${batchVersion}` }),
+    ).toBeEnabled();
+    await two.press("ControlOrMeta+z");
+    await expect(
+      page.getByRole("link", { name: `Saved v${batchVersion + 1}` }),
+    ).toBeVisible();
+    const undone = await inspect();
+    expect(undone.native?.appearance?.[first].value?.fill).toBe("#aa0000");
+    expect(undone.native?.appearance?.[second].value?.fill).toBe("#00aa00");
+
+    await fill.fill("#334455");
+    const peerEdit = await peer.request.post(designPath(id), {
+      headers: { "X-OA-Request": "1" },
+      data: {
+        requestId: randomUUID(),
+        baseVersion: undone.version,
+        changes: [
+          {
+            field: designAppearanceField(second),
+            revision: undone.native?.appearance?.[second].revision,
+            value: {
+              ...undone.native?.appearance?.[second].value,
+              fill: "#445566",
+            },
+          },
+        ],
+      },
+    });
+    expect(peerEdit.ok()).toBeTruthy();
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Another edit");
+    await expect(fill).toHaveValue("#334455");
+    const conflicted = await inspect();
+    expect(conflicted.version).toBe(undone.version + 1);
+    expect(conflicted.native?.appearance?.[first].value?.fill).toBe("#aa0000");
+    expect(conflicted.native?.appearance?.[second].value?.fill).toBe("#445566");
+
+    await page.getByRole("button", { name: "Discard draft" }).click();
+    await one.click();
+    await one.dispatchEvent("keydown", { key: "Delete", isComposing: true });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await one.press("Delete");
+    const remove = page.getByRole("dialog", { name: "Remove Shape 1?" });
+    await expect(remove).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(remove).toBeHidden();
+    await expect(one).toBeFocused();
+    expect((await inspect()).version).toBe(conflicted.version);
+
+    await two.click({ modifiers: ["Shift"] });
+    await fill.fill("#778899");
+    const layout = conflicted.native?.layout;
+    if (!layout) throw new Error("Missing Layout");
+    const removedTarget = await peer.request.post(designPath(id), {
+      headers: { "X-OA-Request": "1" },
+      data: {
+        requestId: randomUUID(),
+        baseVersion: conflicted.version,
+        changes: [
+          {
+            field: "layout",
+            revision: layout.revision,
+            value: layout.value.map((entry) => ({
+              ...entry,
+              boards: entry.boards.map((board) => ({
+                ...board,
+                elements: board.elements.filter(({ id }) => id !== second),
+              })),
+            })),
+          },
+          {
+            field: designElementField(second),
+            revision: conflicted.native?.elements[second].revision,
+            value: null,
+          },
+          {
+            field: designAppearanceField(second),
+            revision: conflicted.native?.appearance?.[second].revision,
+            value: null,
+          },
+        ],
+      },
+    });
+    expect(removedTarget.ok()).toBeTruthy();
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Another edit");
+    await page
+      .getByRole("button", { name: "Use current version as base" })
+      .click();
+    await expect(page.getByRole("alert")).toContainText(
+      "A drafted item was removed",
+    );
+    await expect(save).toBeDisabled();
+    expect((await inspect()).version).toBe(conflicted.version + 1);
+
+    await page.goto(viewerPath(id, source.version));
+    await one.click();
+    await one.press("Delete");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Save properties" }),
+    ).toHaveCount(0);
+    expect((await inspect()).version).toBe(conflicted.version + 1);
+  } finally {
+    await mcp.close();
+    await peerContext.close();
+  }
+});
+
 test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", async ({
   page,
   member,
@@ -1004,6 +1271,24 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     await ready();
     await expect(desktop).toBeInViewport();
     await expect(mobile).toBeInViewport();
+    await page
+      .getByRole("button", { name: "Page management", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "Add page", exact: true }).click();
+    const recoveryPage = page.getByRole("dialog", {
+      name: "Add page",
+      exact: true,
+    });
+    await recoveryPage
+      .getByLabel("Page name", { exact: true })
+      .fill("Recovery detour");
+    await recoveryPage.getByLabel("Page name", { exact: true }).press("Enter");
+    await expect(recoveryPage).toBeHidden();
+    await page
+      .getByRole("navigation", { name: "Design pages" })
+      .getByRole("button", { name: "Page 1", exact: true })
+      .click();
+    await ready();
     const original = await inspect();
     const base = original.native?.layout;
     if (!base) throw new Error("Missing Canvas source");
@@ -1019,9 +1304,12 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     if (!handleBox) throw new Error("Missing Artboard handle");
     const x = handleBox.x + handleBox.width / 2;
     const y = handleBox.y + handleBox.height / 2;
+    let failedGeometry: unknown;
     await page.route(`**${designPath(id)}`, async (route) => {
-      if (route.request().method() === "POST") await route.abort("failed");
-      else await route.continue();
+      if (route.request().method() === "POST") {
+        failedGeometry = route.request().postDataJSON();
+        await route.abort("failed");
+      } else await route.continue();
     });
     await page.mouse.move(x, y);
     await page.mouse.down();
@@ -1040,24 +1328,21 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     expect((await inspect()).version).toBe(original.version);
     await page.unroute(`**${designPath(id)}`);
     await page
-      .getByRole("button", { name: "Page management", exact: true })
+      .getByRole("navigation", { name: "Design pages" })
+      .getByRole("button", { name: "Recovery detour", exact: true })
       .click();
-    await page.getByRole("menuitem", { name: "Add page", exact: true }).click();
-    const recoveryPage = page.getByRole("dialog", {
-      name: "Add page",
-      exact: true,
-    });
-    await recoveryPage
-      .getByLabel("Page name", { exact: true })
-      .fill("Recovery detour");
-    await recoveryPage.getByLabel("Page name", { exact: true }).press("Enter");
-    await expect(recoveryPage).toBeHidden();
     await expect(
       page
         .getByRole("navigation", { name: "Design pages" })
         .getByRole("button", { name: "Recovery detour", exact: true }),
     ).toHaveAttribute("aria-current", "page");
+    const retriedGeometry = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === designPath(id),
+    );
     await retryGeometry.click();
+    expect((await retriedGeometry).postDataJSON()).toEqual(failedGeometry);
     await expect(retryGeometry).toHaveCount(0);
     await page
       .getByRole("navigation", { name: "Design pages" })
@@ -1654,6 +1939,11 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     await expect(
       guest.getByRole("button", { name: "Save properties" }),
     ).toHaveCount(0);
+
+    await guest
+      .getByRole("button", { name: "Mobile headline", exact: true })
+      .press("Delete");
+    await expect(guest.getByRole("dialog")).toHaveCount(0);
 
     const handoff = (await call("design_inspect", { includeComments: true }))
       .structuredContent;

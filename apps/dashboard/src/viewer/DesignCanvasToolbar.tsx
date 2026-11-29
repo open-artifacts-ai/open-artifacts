@@ -61,6 +61,9 @@ export function DesignCanvasToolbar({
     name: string;
     remove: () => Promise<boolean>;
     disabled: boolean;
+    open: boolean;
+    restoreKeyboardFocus: () => boolean;
+    setOpen: (open: boolean) => void;
   };
   artboardPreview?: { title: string; url: string; sandbox: string };
   addElement?: (kind: DesignElementKind) => Promise<void>;
@@ -77,8 +80,6 @@ export function DesignCanvasToolbar({
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const [listOpen, setListOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteError, setDeleteError] = useState(false);
   const [restoreInsertFocus, setRestoreInsertFocus] = useState(false);
   useEffect(() => {
     // Deleting the final board unmounts its dialog while saving still disables
@@ -191,7 +192,7 @@ export function DesignCanvasToolbar({
             align="start"
             className="data-[state=open]:animate-none!"
             onCloseAutoFocus={(event) => {
-              if (deleteOpen) event.preventDefault();
+              if (deleteArtboard?.open) event.preventDefault();
             }}
           >
             {duplicateArtboard && (
@@ -209,8 +210,7 @@ export function DesignCanvasToolbar({
               <DropdownMenuItem
                 disabled={deleteArtboard.disabled}
                 onSelect={() => {
-                  setDeleteError(false);
-                  setDeleteOpen(true);
+                  deleteArtboard.setOpen(true);
                 }}
               >
                 <Trash2 /> Delete Artboard
@@ -255,17 +255,17 @@ export function DesignCanvasToolbar({
       )}
       {deleteArtboard && (
         <Dialog
-          open={deleteOpen}
+          open={deleteArtboard.open}
           onOpenChange={(open) => {
             if (deleting) return;
-            setDeleteOpen(open);
-            setDeleteError(false);
+            deleteArtboard.setOpen(open);
           }}
         >
           <DialogContent
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              (actionsTrigger.current ?? insertTrigger.current)?.focus();
+              if (!deleteArtboard.restoreKeyboardFocus())
+                (actionsTrigger.current ?? insertTrigger.current)?.focus();
             }}
           >
             <DialogTitle>Delete {deleteArtboard.name}?</DialogTitle>
@@ -273,11 +273,6 @@ export function DesignCanvasToolbar({
               This removes its layers and incoming prototype links. You can undo
               this in Properties.
             </DialogDescription>
-            {deleteError && (
-              <p role="alert" className="text-sm text-destructive">
-                Couldn't delete the Artboard. Try again.
-              </p>
-            )}
             <div className="flex flex-wrap justify-end gap-2">
               <DialogClose asChild>
                 <Button variant="outline" disabled={deleting}>
@@ -291,10 +286,8 @@ export function DesignCanvasToolbar({
                   setDeleting(true);
                   const saved = await deleteArtboard.remove();
                   setDeleting(false);
-                  if (saved) {
-                    setDeleteOpen(false);
-                    setRestoreInsertFocus(true);
-                  } else setDeleteError(true);
+                  deleteArtboard.setOpen(false);
+                  if (saved) setRestoreInsertFocus(true);
                 }}
               >
                 {deleting ? "Deleting…" : "Delete Artboard"}

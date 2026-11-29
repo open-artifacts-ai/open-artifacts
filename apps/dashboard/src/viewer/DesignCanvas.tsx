@@ -2,7 +2,6 @@ import {
   DESIGN_POSITION_LIMIT,
   DESIGN_SURFACE_CSS,
   type DesignApplySchema,
-  DesignCommitSchema,
   type DesignElementKind,
   type DesignLayout,
   DesignSnapshotSchema,
@@ -13,11 +12,7 @@ import {
   designPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import {
-  keepPreviousData,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { MessageSquarePlus, MoveDiagonal } from "lucide-react";
 import {
   type CSSProperties,
@@ -34,6 +29,7 @@ import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
 import { DesignLayers } from "./DesignLayers";
 import { DesignPageDialog } from "./DesignPageDialog";
+import { designKeyboardCommand, runDesignCommand } from "./designCommands";
 import {
   type Artboard,
   type ArtboardRect,
@@ -49,7 +45,14 @@ import {
   type Point,
   startDrag,
 } from "./designGeometry";
+import type { DesignSelection } from "./designSelection";
 import { SANDBOX } from "./frame";
+import {
+  type DesignCommitController,
+  type DesignIntent,
+  type DesignTarget,
+  designIntent,
+} from "./useDesignCommit";
 
 export function useDesignSnapshot(
   id: string,
@@ -70,51 +73,37 @@ export function useDesignSnapshot(
   });
 }
 
-export type DesignSelection = {
-  page?: string;
-  element?: string;
-  artboard?: string;
-  focus?: boolean;
-  replaceImage?: string;
+type LayoutBase = {
+  version: number;
+  layout: NonNullable<DesignSource["native"]>["layout"];
 };
 
 export function DesignCanvas({
-  id,
-  onCommit,
-  onCanvasSaved,
+  commit,
   source,
   native,
   imageBase,
   selection,
   onSelect,
-  editable,
   properties,
   comments,
   version,
 }: {
-  id: string;
-  onCommit: () => void;
-  onCanvasSaved: (saved: z.infer<typeof DesignCommitSchema>) => void;
+  commit: DesignCommitController;
   source: DesignSource;
   native: NonNullable<DesignSource["native"]>;
   imageBase?: string;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
-  editable: boolean;
   properties?: { open: boolean; onClick: () => void };
   comments: CommentsApi;
   version: number;
 }) {
-  const queryClient = useQueryClient();
+  const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
     layout: DesignLayout;
     until?: number;
   }>();
-  const [geometryDraft, setGeometryDraft] = useState<{
-    id: string;
-    change: Pick<Artboard, "position" | "size">;
-  }>();
-  const writeLock = useRef(false);
   const [error, setError] = useState("");
   const pages =
     pending && (pending.until === undefined || pending.until > version)
@@ -136,6 +125,15 @@ export function DesignCanvas({
     .find(({ id }) => id === selection.element);
   const label = element && native.elements[element.id]?.value;
   const canvas = useRef<HTMLDivElement>(null);
+  const keyboardDeleteTarget = useRef<HTMLElement>(undefined);
+  const restoreDeleteFocus = () => {
+    const target = keyboardDeleteTarget.current;
+    keyboardDeleteTarget.current = undefined;
+    if (!target?.isConnected) return false;
+    target.focus();
+    return true;
+  };
+  const [confirmDelete, setConfirmDelete] = useState<"layer" | "artboard">();
   const [camera, setCamera] = useState<Camera>();
   const [hand, setHand] = useState(false);
   const [clippedSelection, setClippedSelection] = useState<string>();
@@ -145,7 +143,7 @@ export function DesignCanvas({
     size?: ArtboardSize;
   }>();
   const drag = useRef<CanvasDrag>(undefined);
-  const moveBase = useRef<string>(undefined);
+  const moveBase = useRef<LayoutBase>(undefined);
   const suppressClick = useRef(false);
   const artboards = page?.boards ?? [];
   const rects = artboardRects(artboards);
@@ -163,6 +161,36 @@ export function DesignCanvas({
   const selectedBoardName = artboards.find(
     ({ id }) => id === selectedArtboard,
   )?.name;
+  const selectedIds = (
+    selection.selectedIds ?? (element ? [element.id] : [])
+  ).filter((id) =>
+    artboards.some(
+      (board) =>
+        board.id === selectedArtboard &&
+        board.elements.some((layer) => layer.id === id),
+    ),
+  );
+  const selectLayer = (id: string, extend: boolean, focus = false) => {
+    const sameBoard = artboards
+      .find(({ id }) => id === selectedArtboard)
+      ?.elements.some((layer) => layer.id === id);
+    if (!extend || !sameBoard) {
+      onSelect({ page: page?.id, element: id, selectedIds: [id], focus });
+      return;
+    }
+    const included = selectedIds.includes(id);
+    const next = included
+      ? selectedIds.filter((item) => item !== id)
+      : [...selectedIds, id];
+    onSelect({
+      page: page?.id,
+      element:
+        included && element && element.id !== id ? element.id : next.at(-1),
+      selectedIds: next,
+      artboard: selectedArtboard,
+      focus,
+    });
+  };
   const selectionPath = [];
   const selectedLayers = artboards.find(
     ({ id }) => id === selectedArtboard,
@@ -196,80 +224,140 @@ export function DesignCanvas({
     }
   }, [selection]);
 
-  const saveLayout = async (
+  const canvasIntent =
+    commit.intent?.source === "canvas" ? commit.intent : undefined;
+  const failedCanvas = canvasIntent && commit.error;
+  const saving = commit.status === "saving" || (pending?.until ?? 0) > version;
+  const disabledReason = !editable
+    ? "This version is read only"
+    : saving
+      ? "A change is saving"
+      : failedCanvas
+        ? "Resolve the unsaved Canvas change"
+        : undefined;
+  const canEdit = !disabledReason;
+  const sendLayout = async (intent: DesignIntent) => {
+    if (!editable || !commit.canSubmit || "version" in intent.command)
+      return false;
+    const layout = intent.command.changes.find(
+      ({ field }) => field === "layout",
+    )?.value as DesignLayout;
+    setPending({ layout });
+    try {
+      const saved = await commit.submit(intent);
+      setPending({ layout, until: saved.version });
+      setPreview(undefined);
+      return true;
+    } catch {
+      setPending(undefined);
+      return false;
+    }
+  };
+  const saveLayout = (
     layout: DesignLayout,
     extra: z.infer<typeof DesignApplySchema>["changes"] = [],
+    target: DesignTarget = {
+      page: page?.id,
+      artboard: selectedArtboard,
+      ids: selectedIds,
+    },
+    base: LayoutBase = { version, layout: native.layout },
   ) => {
-    if (!editable || writeLock.current || (pending?.until ?? 0) > version)
-      return false;
-    writeLock.current = true;
+    if (!canEdit) return Promise.resolve(false);
     setError("");
-    setPending({ layout });
-    const path = designPath(id);
-    try {
-      const saved = await api.send(
-        "POST",
-        path,
+    return sendLayout(
+      designIntent(
         {
-          requestId: crypto.randomUUID(),
-          baseVersion: version,
+          baseVersion: base.version,
           changes: [
             {
               field: "layout",
-              revision: native.layout.revision,
+              revision: base.layout.revision,
               value: layout,
             },
             ...extra,
           ],
         },
-        DesignCommitSchema,
-      );
-      setPending({ layout, until: saved.version });
-      onCanvasSaved(saved);
-      onCommit();
-      return true;
-    } catch (failure) {
-      setPending(undefined);
-      setError(
-        failure instanceof Error
-          ? failure.message
-          : "Couldn't save the Canvas.",
-      );
-      void queryClient.invalidateQueries({ queryKey: ["design", id] });
-      onCommit();
-      return false;
-    } finally {
-      writeLock.current = false;
-    }
+        "canvas",
+        target,
+      ),
+    );
   };
-  const saving =
-    pending !== undefined &&
-    (pending.until === undefined || pending.until > version);
   const updateArtboard = async (
     id: string,
     change: Pick<Artboard, "position" | "size">,
+    base?: LayoutBase,
   ) => {
-    if (!pages.some(({ boards }) => boards.some((board) => board.id === id))) {
-      setError(
-        "This Artboard was removed. Discard the retained position or size.",
-      );
+    if (!canEdit) return;
+    const layout = base?.layout.value ?? pages;
+    const target = layout.find(({ boards }) =>
+      boards.some((board) => board.id === id),
+    );
+    if (!target) {
+      setError("This Artboard was removed.");
       return;
     }
-    const saved = await saveLayout(
-      pages.map((entry) => ({
-        ...entry,
-        boards: entry.boards.map((artboard) =>
-          artboard.id === id ? { ...artboard, ...change } : artboard,
-        ),
-      })),
-    );
-    if (saved) {
-      setGeometryDraft(undefined);
-      setPreview(undefined);
-    } else {
-      setGeometryDraft({ id, change });
+    if (
+      !(await saveLayout(
+        layout.map((entry) => ({
+          ...entry,
+          boards: entry.boards.map((artboard) =>
+            artboard.id === id ? { ...artboard, ...change } : artboard,
+          ),
+        })),
+        [],
+        { page: target.id, artboard: id, operation: "geometry" },
+        base,
+      ))
+    )
       setPreview({ id, ...change });
+  };
+  const savePage = async (name: string, rename: boolean) => {
+    const operation = rename ? "rename-page" : "add-page";
+    const retained =
+      failedCanvas && canvasIntent.target.operation === operation
+        ? canvasIntent
+        : undefined;
+    const pageId =
+      retained?.target.page ?? (rename ? page?.id : crypto.randomUUID());
+    if (!pageId) return false;
+    let saved: boolean;
+    if (retained && "changes" in retained.command) {
+      if (commit.status === "conflict") return false;
+      const previous = retained.command.changes[0].value as DesignLayout;
+      if (previous.find(({ id }) => id === pageId)?.name === name) {
+        saved = await sendLayout(retained);
+      } else {
+        const changes = [
+          {
+            ...retained.command.changes[0],
+            value: previous.map((entry) =>
+              entry.id === pageId ? { ...entry, name } : entry,
+            ),
+          },
+        ];
+        saved = await sendLayout(
+          designIntent(
+            { ...retained.command, changes },
+            "canvas",
+            retained.target,
+          ),
+        );
+      }
+    } else {
+      if (rename && page?.name === name) return true;
+      const layout = rename
+        ? pages.map((entry) =>
+            entry.id === pageId ? { ...entry, name } : entry,
+          )
+        : [...pages, { id: pageId, name, boards: [] }];
+      saved = await saveLayout(layout, [], { page: pageId, operation });
     }
+    if (saved && !rename) {
+      setCamera(undefined);
+      onSelect({ page: pageId });
+    }
+    return saved;
   };
   const addArtboard = async (device: Artboard["device"]) => {
     const current = page ?? {
@@ -436,6 +524,7 @@ export function DesignCanvas({
         ),
       })),
       extra,
+      { page: page?.id, artboard: board.id, ids: selectedIds },
     );
   const changeParent = (parentId?: string) => {
     if (!activeArtboard || !element) return;
@@ -561,6 +650,64 @@ export function DesignCanvas({
     )
       onSelect({ page: page?.id, element: id });
   };
+  const removeLayerDisabled =
+    disabledReason ??
+    (!element || selectedIds.length > 1 ? "Select one layer" : undefined);
+  const removeBoardDisabled =
+    disabledReason ?? (!selectionBoard ? "Select an Artboard" : undefined);
+  const commands = {
+    addArtboard: {
+      run: addArtboard,
+      disabledReason:
+        disabledReason ?? (boardLimit ? "Artboard limit reached" : undefined),
+    },
+    addLayer: {
+      run: addElement,
+      disabledReason:
+        disabledReason ??
+        (!activeArtboard
+          ? "Select an Artboard"
+          : elementCount >= 96
+            ? "Layer limit reached"
+            : undefined),
+    },
+    removeLayer: {
+      run: () => setConfirmDelete("layer"),
+      disabledReason: removeLayerDisabled,
+    },
+    removeArtboard: {
+      run: () => setConfirmDelete("artboard"),
+      disabledReason: removeBoardDisabled,
+    },
+    undo: { run: commit.undo, disabledReason: commit.undoDisabledReason },
+    cancel: {
+      run: () => {
+        if (drag.current) {
+          drag.current = undefined;
+          setPreview(undefined);
+        } else if (hand) setHand(false);
+        else onSelect({ page: page?.id });
+      },
+      disabledReason:
+        drag.current || hand || element || selectedBoardName
+          ? undefined
+          : "No selection or gesture",
+    },
+  };
+  const onCanvasKey = (event: KeyboardEvent<HTMLElement>) => {
+    const key = designKeyboardCommand(event);
+    const command =
+      key === "remove"
+        ? element
+          ? commands.removeLayer
+          : commands.removeArtboard
+        : key && commands[key];
+    if (!command || command.disabledReason) return;
+    event.preventDefault();
+    if (key === "remove" && event.target instanceof HTMLElement)
+      keyboardDeleteTarget.current = event.target;
+    void runDesignCommand(command).catch(() => undefined);
+  };
   const zoom = (factor: number, center?: Point) => {
     const node = canvas.current;
     if (!node) return;
@@ -652,10 +799,6 @@ export function DesignCanvas({
       !suppressClick.current
     )
       return;
-    if (moveBase.current !== native.layout.revision) {
-      setError("The Canvas changed during this edit. Drag the Artboard again.");
-      return;
-    }
     const pos = dragPoint(event, active);
     if (active.resize) {
       const size = dragSize(pos, active.resize);
@@ -664,7 +807,7 @@ export function DesignCanvas({
         size.height !== active.resize.height
       ) {
         setCamera(viewport);
-        updateArtboard(active.artboard, { size });
+        void updateArtboard(active.artboard, { size }, moveBase.current);
       }
       return;
     }
@@ -672,7 +815,7 @@ export function DesignCanvas({
     if (position.x !== active.origin.x || position.y !== active.origin.y) {
       // Freeze the overview camera so moving an Artboard doesn't recenter the drop.
       setCamera(viewport);
-      updateArtboard(active.artboard, { position });
+      void updateArtboard(active.artboard, { position }, moveBase.current);
     }
   };
   const pan = (event: PointerEvent<HTMLDivElement>) => {
@@ -705,7 +848,8 @@ export function DesignCanvas({
     rect: ArtboardRect,
     resize = false,
   ) => {
-    if (!editable || saving) return;
+    if (!canEdit || event.nativeEvent.isComposing || event.keyCode === 229)
+      return;
     const step = event.shiftKey ? 32 : 8;
     const offset = {
       ArrowLeft: [-step, 0],
@@ -736,8 +880,8 @@ export function DesignCanvas({
     resize = false,
   ) => {
     suppressClick.current = false;
-    if (!editable || saving || !event.isPrimary || event.button !== 0) return;
-    moveBase.current = native.layout.revision;
+    if (!canEdit || !event.isPrimary || event.button !== 0) return;
+    moveBase.current = { version, layout: native.layout };
     drag.current = startDrag(
       event,
       resize ? { x: 0, y: 0 } : rect,
@@ -796,26 +940,13 @@ export function DesignCanvas({
           {editable && (
             <DesignPageDialog
               rename={
-                page && !saving
-                  ? {
-                      name: page.name,
-                      save: async (name) =>
-                        saveLayout(
-                          pages.map((entry) =>
-                            entry.id === page.id ? { ...entry, name } : entry,
-                          ),
-                        ),
-                    }
+                page &&
+                (canEdit || canvasIntent?.target.operation === "rename-page")
+                  ? { name: page.name, save: (name) => savePage(name, true) }
                   : undefined
               }
-              disabled={saving || pages.length >= 12}
-              save={async (name) => {
-                const next = { id: crypto.randomUUID(), name, boards: [] };
-                if (!(await saveLayout([...pages, next]))) return false;
-                setCamera(undefined);
-                onSelect({ page: next.id });
-                return true;
-              }}
+              disabled={!canEdit || pages.length >= 12}
+              save={(name) => savePage(name, false)}
             />
           )}
         </div>
@@ -825,8 +956,12 @@ export function DesignCanvas({
           onFocusArtboard={(id) =>
             onSelect({ page: page?.id, artboard: id, focus: true })
           }
-          addArtboard={editable ? addArtboard : undefined}
-          addDisabled={saving || boardLimit}
+          addArtboard={
+            editable
+              ? (device) => runDesignCommand(commands.addArtboard, device)
+              : undefined
+          }
+          addDisabled={!!commands.addArtboard.disabledReason}
           duplicateArtboard={
             editable && artboards.length ? duplicateArtboard : undefined
           }
@@ -835,13 +970,19 @@ export function DesignCanvas({
               ? {
                   name: selectionBoard?.name ?? "Artboard",
                   remove: deleteArtboard,
-                  disabled: saving || !selectionBoard,
+                  disabled: !!commands.removeArtboard.disabledReason,
+                  open: confirmDelete === "artboard",
+                  restoreKeyboardFocus: restoreDeleteFocus,
+                  setOpen: (open) => {
+                    if (open) void runDesignCommand(commands.removeArtboard);
+                    else setConfirmDelete(undefined);
+                  },
                 }
               : undefined
           }
           duplicateDisabled={
             !selectionBoard ||
-            saving ||
+            !canEdit ||
             boardLimit ||
             elementCount + (selectionBoard?.elements.length ?? 0) > 96
           }
@@ -855,32 +996,41 @@ export function DesignCanvas({
                 }
               : undefined
           }
-          addElement={editable ? addElement : undefined}
-          addElementDisabled={
-            !activeArtboard ||
-            saving ||
-            pages
-              .flatMap(({ boards }) => boards)
-              .reduce((count, board) => count + board.elements.length, 0) >= 96
+          addElement={
+            editable
+              ? (kind) => runDesignCommand(commands.addLayer, kind)
+              : undefined
           }
+          addElementDisabled={!!commands.addLayer.disabledReason}
           layers={
             layersArtboard && (
               <DesignLayers
                 board={layersArtboard}
                 labels={native.elements}
                 selected={element}
-                select={(id) => {
+                selectedIds={selectedIds}
+                select={(id, extend) => {
                   setHand(false);
-                  onSelect({ page: page?.id, element: id, focus: true });
+                  selectLayer(id, !!extend, !extend);
                 }}
-                changeParent={editable && !saving ? changeParent : undefined}
+                changeParent={
+                  canEdit && selectedIds.length < 2 ? changeParent : undefined
+                }
                 duplicate={
                   elementCount + copiedLayers.length <= 96
                     ? () => void duplicateLayer()
                     : undefined
                 }
                 move={moveLayer}
-                remove={removeLayer}
+                remove={
+                  commands.removeLayer.disabledReason ? undefined : removeLayer
+                }
+                confirm={confirmDelete === "layer"}
+                restoreKeyboardFocus={restoreDeleteFocus}
+                setConfirm={(open) => {
+                  if (open) void runDesignCommand(commands.removeLayer);
+                  else setConfirmDelete(undefined);
+                }}
               />
             )
           }
@@ -969,31 +1119,28 @@ export function DesignCanvas({
         </div>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
-        {(error || geometryDraft) && (
-          <div
-            role="alert"
-            className="absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm"
-          >
-            <p className="text-destructive">
-              {error || "Unsaved Artboard position or size."}
+        {editable && (error || failedCanvas) && (
+          <div className="absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm">
+            <p role="alert" className="text-destructive">
+              {error || commit.error}
             </p>
-            {geometryDraft && (
+            {failedCanvas && (
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={saving}
-                  onClick={() =>
-                    void updateArtboard(geometryDraft.id, geometryDraft.change)
-                  }
+                  disabled={saving || commit.status === "conflict"}
+                  onClick={() => void sendLayout(canvasIntent)}
                 >
-                  Retry position or size
+                  {canvasIntent.target.operation === "geometry"
+                    ? "Retry position or size"
+                    : "Retry Canvas change"}
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={saving}
                   onClick={() => {
-                    setGeometryDraft(undefined);
+                    commit.clearError("canvas");
                     setPreview(undefined);
                     setError("");
                   }}
@@ -1034,15 +1181,7 @@ export function DesignCanvas({
               setCamera(fitArtboards(event.currentTarget, [rects[index]]));
             }
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !event.defaultPrevented) {
-              if (hand) setHand(false);
-              else if (element || selectedBoardName)
-                onSelect({ page: page?.id });
-              else return;
-              event.preventDefault();
-            }
-          }}
+          onKeyDown={onCanvasKey}
           onPointerDown={pan}
           onPointerMove={updateDrag}
           onPointerUp={finishDrag}
@@ -1131,14 +1270,13 @@ export function DesignCanvas({
                     imageBase={imageBase}
                     version={version}
                     selectedElement={element?.id}
+                    selectedIds={selectedIds}
                     onClippedSelection={
                       selectedArtboard === artboard.id
                         ? setClippedSelection
                         : undefined
                     }
-                    onSelect={(element) =>
-                      onSelect({ page: page?.id, element })
-                    }
+                    onSelect={selectLayer}
                     onReplaceImage={
                       editable && properties
                         ? (element) => {
@@ -1170,7 +1308,7 @@ export function DesignCanvas({
                       type="button"
                       aria-label={`Resize ${artboard.name}`}
                       title={`${size.width} × ${size.height}`}
-                      disabled={saving}
+                      disabled={!canEdit}
                       className="absolute right-0 bottom-0 touch-none cursor-nwse-resize"
                       style={{
                         transform: `scale(${1 / viewport.scale})${artboard.background === undefined ? "" : " translate(50%,50%)"}`,

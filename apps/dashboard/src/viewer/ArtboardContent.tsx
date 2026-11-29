@@ -24,6 +24,7 @@ export function ArtboardContent({
   imageBase,
   version,
   selectedElement,
+  selectedIds,
   onClippedSelection,
   onSelect,
   onOpenArtboard,
@@ -39,7 +40,8 @@ export function ArtboardContent({
   version: number;
   selectedElement?: string;
   onClippedSelection?: (element: string | undefined) => void;
-  onSelect: (id: string) => void;
+  selectedIds?: readonly string[];
+  onSelect: (id: string, extend: boolean) => void;
   onOpenArtboard: (id: string) => void;
   onReplaceImage?: (id: string) => void;
 }) {
@@ -95,7 +97,8 @@ export function ArtboardContent({
     artboard.elements
       .filter((item) => item.parentId === parentId)
       .map((item) => {
-        const selected = selectedElement === item.id;
+        const selected =
+          selectedIds?.includes(item.id) ?? selectedElement === item.id;
         const label = elements[item.id]?.value ?? item.kind;
         const look = resolveDesignAppearance(
           appearance?.[item.id]?.value,
@@ -110,7 +113,7 @@ export function ArtboardContent({
         const failed = !!imageSrc && failedImages[item.id] === imageSrc;
         const select = (event: MouseEvent) => {
           event.stopPropagation();
-          onSelect(item.id);
+          onSelect(item.id, event.shiftKey);
         };
         const controlClass =
           "max-w-full cursor-pointer break-words text-left outline-offset-4 outline-blue-600 hover:outline focus-visible:outline aria-pressed:outline aria-pressed:outline-2";
@@ -147,6 +150,9 @@ export function ArtboardContent({
               <button
                 type="button"
                 data-design-element={item.id}
+                data-design-primary={
+                  selectedElement === item.id ? "" : undefined
+                }
                 aria-label={failed ? `${label}: image unavailable` : label}
                 aria-pressed={selected}
                 className={`absolute inset-0 cursor-pointer rounded-[inherit] ${controlClass}`}
@@ -202,6 +208,9 @@ export function ArtboardContent({
               <button
                 type="button"
                 data-design-element={item.id}
+                data-design-primary={
+                  selectedElement === item.id ? "" : undefined
+                }
                 aria-label={label}
                 aria-pressed={selected}
                 className="absolute inset-0 cursor-pointer rounded-[inherit] hover:outline hover:outline-blue-600 focus-visible:outline focus-visible:outline-blue-600"
@@ -227,6 +236,7 @@ export function ArtboardContent({
           <button
             type="button"
             data-design-element={item.id}
+            data-design-primary={selectedElement === item.id ? "" : undefined}
             aria-label={failed ? `${label}: image unavailable` : label}
             aria-pressed={selected}
             style={

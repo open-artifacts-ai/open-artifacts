@@ -1,18 +1,8 @@
 import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
-  DESIGN_FIELDS,
   DESIGN_POSITION_LIMIT,
-  type DesignAppearance,
-  DesignAppearanceSchema,
-  type DesignApplySchema,
-  DesignCommitSchema,
-  type DesignField,
-  DesignLabelSchema,
-  DesignLayoutSchema,
   DesignSnapshotSchema,
-  DesignStylesSchema,
-  designAppearanceField,
   designElementField,
   designPath,
 } from "@oa/shared";
@@ -28,145 +18,45 @@ import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
 import { useDesignSnapshot } from "../DesignCanvas";
-import { DesignImageInput, type ImageSelection } from "./DesignImageInput";
+import { type DesignSelection, liveDesignSelection } from "../designSelection";
+import { type DesignCommitController, designIntent } from "../useDesignCommit";
+import { DesignImageInput } from "./DesignImageInput";
 import {
   ARTBOARD_FIELDS,
-  type ArtboardField,
   type ArtboardProperty,
-  applyArtboardDraft,
   artboardField,
-  artboardFieldValue,
   isArtboardField,
   partsOf,
 } from "./designArtboardFields";
 
-type Snapshot = z.infer<typeof DesignSnapshotSchema>;
-const sizingModes = [
-  ["fixed", "Fixed"],
-  ["fill", "Fill available space"],
-  ["hug", "Hug contents"],
-] as const;
-const appearanceControls = {
-  widthMode: { label: "Width sizing", options: sizingModes },
-  heightMode: { label: "Height sizing", options: sizingModes },
-  width: { label: "Width (px)", range: [1, 4096] },
-  height: { label: "Height (px)", range: [1, 4096] },
-  gap: { label: "Gap (px)", range: [0, 256] },
-  padding: { label: "Padding (px)", range: [0, 256] },
-  radius: { label: "Corner radius (px)", range: [0, 256] },
-  fontSize: { label: "Text size (px)", range: [8, 160] },
-  fill: { label: "Fill (hex)" },
-  color: { label: "Text color (hex)" },
-  direction: {
-    label: "Layout direction",
-    options: [
-      ["column", "Vertical"],
-      ["row", "Horizontal"],
-    ],
-  },
-  style: { label: "Shared style" },
-  wrap: {
-    label: "Wrap layers",
-    options: [
-      ["true", "Wrap"],
-      ["false", "Keep in one line"],
-    ],
-  },
-  image: { label: "Upload image", file: true },
-  align: {
-    label: "Cross-axis alignment",
-    options: [
-      ["start", "Start"],
-      ["center", "Center"],
-      ["end", "End"],
-      ["stretch", "Stretch"],
-    ],
-  },
-  justify: {
-    label: "Main-axis alignment",
-    options: [
-      ["start", "Start"],
-      ["center", "Center"],
-      ["end", "End"],
-      ["space-between", "Space between"],
-    ],
-  },
-  asset: {
-    label: "Image asset",
-    options: [
-      ["sun", "Sun"],
-      ["moon", "Moon"],
-    ],
-  },
-} as const;
-type AppearanceKey = keyof typeof appearanceControls;
-type AppearanceInput = `appearance.${string}.${AppearanceKey}`;
-const isAppearance = (field: string): field is AppearanceInput =>
-  field.startsWith("appearance.");
-const appearanceParts = (field: AppearanceInput) => {
-  const [, id, key] = field.split(".");
-  return { id, key: key as AppearanceKey };
-};
-const appearanceInput = (id: string, key: AppearanceKey): AppearanceInput =>
-  `appearance.${id}.${key}`;
-const styleKeys = [
-  "fill",
-  "color",
-  "fontSize",
-  "radius",
-  "widthMode",
-  "width",
-  "heightMode",
-  "height",
-  "direction",
-  "wrap",
-  "align",
-  "justify",
-  "gap",
-  "padding",
-] as const;
-type StyleKey = (typeof styleKeys)[number];
-type StyleField = `styles.${string}.${StyleKey}`;
-const styleField = (name: string, key: StyleKey): StyleField =>
-  `styles.${name}.${key}`;
-const isStyleField = (field: string): field is StyleField =>
-  field.startsWith("styles.");
-const styleParts = (field: StyleField) => {
-  const [, name, key] = field.split(".");
-  return { name, key: key as StyleKey };
-};
-const appearanceValue = (key: AppearanceKey, text: string) =>
-  key === "wrap"
-    ? text === "true"
-    : "range" in appearanceControls[key]
-      ? Number(text)
-      : text;
-type PrototypeField = `prototype.${string}`;
-const prototypeField = (id: string): PrototypeField => `prototype.${id}`;
-const isPrototypeField = (field: string): field is PrototypeField =>
-  field.startsWith("prototype.");
-const prototypeLayerId = (field: PrototypeField) =>
-  field.slice("prototype.".length);
-type EditableField =
-  | DesignField
-  | ReturnType<typeof designElementField>
-  | ArtboardField
-  | AppearanceInput
-  | StyleField
-  | PrototypeField;
-type Draft = Partial<Record<EditableField, string>>;
-export type DesignEditorState = {
-  base?: Snapshot;
-  draft: Draft;
-  uploads?: Record<string, string>;
-  imageSelections?: Partial<Record<EditableField, ImageSelection>>;
-  imageError?: { field: EditableField; message: string; retryable?: boolean };
-  request?: { key: string; id: string };
-  busy?: boolean;
-  error?: string;
-  conflict?: boolean;
-  saved?: { version: number; url: string; undoable: boolean };
-};
+import {
+  type AppearanceKey,
+  appearanceControls,
+  appearanceInput,
+  appearanceParts,
+  type BatchAppearanceKey,
+  batchAppearanceKeys,
+  buildPropertyCommand,
+  type DesignEditorState,
+  type Draft,
+  draftTarget,
+  type EditableField,
+  elementPrefix,
+  fieldOf,
+  isAppearance,
+  isElement,
+  isPrototypeField,
+  isStyleField,
+  prototypeField,
+  prototypeLayerId,
+  readBatchAppearance,
+  styleField,
+  styleKeys,
+  styleParts,
+  updateBatchAppearance,
+  updatePropertyDraft,
+} from "./designPropertyDraft";
+
 const fieldGroups = [
   [
     "Welcome board",
@@ -191,58 +81,6 @@ const fieldGroups = [
     ],
   ],
 ] as const;
-
-const elementPrefix = "element.";
-const elementIdOf = (field: EditableField) => field.slice(elementPrefix.length);
-const isElement = (
-  field: EditableField,
-): field is ReturnType<typeof designElementField> =>
-  field.startsWith(elementPrefix);
-const fieldOf = (snapshot: Snapshot, field: EditableField) => {
-  if (isPrototypeField(field)) {
-    const layout = snapshot.native?.layout;
-    const button = layout?.value
-      .flatMap(({ boards }) => boards)
-      .flatMap(({ elements }) => elements)
-      .find(
-        ({ id, kind }) => id === prototypeLayerId(field) && kind === "button",
-      );
-    return button && layout
-      ? { value: button.targetBoardId ?? "", revision: layout.revision }
-      : undefined;
-  }
-  if (isStyleField(field)) {
-    const { name, key } = styleParts(field);
-    const styles = snapshot.native?.styles;
-    return {
-      value: String(styles?.value?.[name]?.[key] ?? ""),
-      revision: styles?.revision ?? null,
-    };
-  }
-  if (isArtboardField(field)) {
-    const layout = snapshot.native?.layout;
-    if (layout)
-      return {
-        value: artboardFieldValue(layout.value, field),
-        revision: layout.revision,
-      };
-  } else if (isAppearance(field)) {
-    const { id, key } = appearanceParts(field);
-    if (snapshot.native?.elements[id]?.value == null) return;
-    const appearance = snapshot.native?.appearance?.[id];
-    return {
-      value:
-        key === "wrap"
-          ? String(appearance?.value?.wrap ?? "")
-          : (appearance?.value?.[key] ?? ""),
-      revision: appearance?.revision ?? null,
-    };
-  } else if (isElement(field)) {
-    return snapshot.native?.elements[elementIdOf(field)];
-  } else {
-    return snapshot.fields[field];
-  }
-};
 
 const conflictDetails = z.object({
   currentVersion: z.number(),
@@ -269,8 +107,8 @@ export function DesignProperties({
   fixedVersion,
   state,
   setState,
-  onCommit,
-  selectedElement,
+  commit,
+  selection,
   replaceImage,
   selectedArtboard,
 }: {
@@ -280,14 +118,14 @@ export function DesignProperties({
   fixedVersion: boolean;
   state: DesignEditorState;
   setState: Dispatch<SetStateAction<DesignEditorState>>;
-  onCommit: () => void;
-  selectedElement?: string;
+  commit: DesignCommitController;
+  selection: DesignSelection;
   replaceImage?: string;
   selectedArtboard?: string;
 }) {
   const path = designPath(id);
   const inspected = editable
-    ? Math.max(version, state.saved?.version ?? 0)
+    ? Math.max(version, commit.saved?.version ?? 0)
     : version;
   const query = useDesignSnapshot(id, inspected, true, editable);
   const inputId = useId();
@@ -298,6 +136,11 @@ export function DesignProperties({
     (selection) => selection?.busy,
   );
   const snapshot = query.data;
+  const activeSelection = liveDesignSelection(
+    selection,
+    snapshot?.native?.elements,
+  );
+  const selectedElement = activeSelection.element;
   const base = editable ? (state.base ?? snapshot) : snapshot;
   if (query.isPending) return <Skeleton className="h-28 w-full" />;
   if (!base || !snapshot)
@@ -309,153 +152,38 @@ export function DesignProperties({
         </Button>
       </p>
     );
+  const canvasDraft = commit.intent?.source === "canvas" && !!commit.error;
+  const blocked = !commit.canSubmit || canvasDraft;
   const dirty = Object.keys(state.draft).length > 0;
   const awaitingBase = query.isPlaceholderData && !state.base;
-  const updateDraft = (
-    previous: DesignEditorState,
-    field: EditableField,
-    value: string,
-    uploadId?: string,
-  ) => {
-    const draft: Draft = { ...previous.draft, [field]: value };
-    const draftBase = previous.base ?? base;
-    if (value === String(fieldOf(draftBase, field)?.value)) delete draft[field];
-    const hasDraft = Object.keys(draft).length > 0;
-    return {
-      ...previous,
-      ...(!hasDraft ? { error: undefined, conflict: false } : {}),
-      base: hasDraft ? draftBase : undefined,
-      uploads: uploadId
-        ? { ...previous.uploads, [value]: uploadId }
-        : previous.uploads,
-      draft,
-      request: undefined,
-    };
-  };
   const update = (field: EditableField, value: string) =>
-    setState((previous) => updateDraft(previous, field, value));
+    setState((previous) => updatePropertyDraft(base, previous, field, value));
   const run = async (undo: boolean) => {
-    if (lock.current || state.busy || uploading || !editable) return;
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
-    if (!undo) {
-      const artboardChanges: [ArtboardField, string][] = [];
-      const prototypeChanges = new Map<string, string>();
-      const appearances = new Map<string, Partial<DesignAppearance>>();
-      const styles = { ...base.native?.styles?.value };
-      let stylesChanged = false;
-      for (const [name, text] of Object.entries(state.draft)) {
-        if (text === undefined) continue;
-        const field = name as EditableField;
-        const original = fieldOf(base, field);
-        if (original?.value == null)
-          throw new Error("The selected item is missing");
-        if (isPrototypeField(field)) {
-          prototypeChanges.set(prototypeLayerId(field), text);
-          continue;
-        }
-        if (isArtboardField(field)) {
-          artboardChanges.push([field, text]);
-          continue;
-        }
-        if (isStyleField(field)) {
-          const { name, key } = styleParts(field);
-          const style = {
-            ...(Object.hasOwn(styles, name) ? styles[name] : undefined),
-          };
-          if (text === "") delete style[key];
-          else Object.assign(style, { [key]: appearanceValue(key, text) });
-          styles[name] = style;
-          stylesChanged = true;
-          continue;
-        }
-        if (isAppearance(field)) {
-          const { id, key } = appearanceParts(field);
-          const next = appearances.get(id) ?? {
-            ...base.native?.appearance?.[id]?.value,
-          };
-          if (text === "") delete next[key];
-          else
-            Object.assign(next, {
-              [key]: appearanceValue(key, text),
-            });
-          appearances.set(id, next);
-          continue;
-        }
-        const value =
-          typeof original.value === "number" && text !== ""
-            ? Number(text)
-            : text;
-        changes.push({
-          field,
-          revision: original.revision,
-          value: (isElement(field)
-            ? DesignLabelSchema
-            : DESIGN_FIELDS[field]
-          ).parse(value),
-        });
-      }
-      if (stylesChanged)
-        changes.push({
-          field: "styles",
-          revision: base.native?.styles?.revision ?? null,
-          value: DesignStylesSchema.parse(styles),
-        });
-      for (const [id, value] of appearances) {
-        changes.push({
-          field: designAppearanceField(id),
-          revision: base.native?.appearance?.[id]?.revision ?? null,
-          value: DesignAppearanceSchema.parse(value),
-        });
-      }
-      if ((artboardChanges.length || prototypeChanges.size) && base.native) {
-        const layout = base.native.layout;
-        const boards = applyArtboardDraft(layout.value, artboardChanges);
-        const next = prototypeChanges.size
-          ? boards.map((page) => ({
-              ...page,
-              boards: page.boards.map((board) => ({
-                ...board,
-                elements: board.elements.map((element) => {
-                  const target = prototypeChanges.get(element.id);
-                  return target === undefined
-                    ? element
-                    : { ...element, targetBoardId: target || undefined };
-                }),
-              })),
-            }))
-          : boards;
-        changes.push({
-          field: "layout",
-          revision: layout.revision,
-          value: DesignLayoutSchema.parse(next),
-        });
-      }
-    }
-    const uploads: Record<string, string> = {};
-    for (const { value } of changes) {
-      if (
-        !value ||
-        typeof value !== "object" ||
-        !("image" in value) ||
-        typeof value.image !== "string"
-      )
-        continue;
-      const uploadId = state.uploads?.[value.image];
-      if (uploadId) uploads[value.image] = uploadId;
-    }
-    const command =
-      undo && state.saved
-        ? { version: state.saved.version }
-        : {
-            baseVersion: base.version,
-            changes,
-            ...(Object.keys(uploads).length ? { uploads } : {}),
-          };
+    if (
+      lock.current ||
+      state.busy ||
+      uploading ||
+      blocked ||
+      !editable ||
+      (!undo && state.conflict)
+    )
+      return;
+    if (undo ? !!commit.undoDisabledReason : !dirty) return;
+    const command = undo ? undefined : buildPropertyCommand(base, state);
+    if (command?.changes.length === 0) return;
     const key = JSON.stringify(command);
-    const request =
-      state.request?.key === key
+    const request = !command
+      ? undefined
+      : state.request?.key === key
         ? state.request
-        : { key, id: crypto.randomUUID() };
+        : {
+            key,
+            intent: designIntent(
+              command,
+              "properties",
+              draftTarget(base, state.draft),
+            ),
+          };
     lock.current = true;
     setState((s) => ({
       ...s,
@@ -466,14 +194,9 @@ export function DesignProperties({
       conflict: false,
     }));
     try {
-      const saved = await api.send(
-        "POST",
-        undo ? `${path}/undo` : path,
-        { ...command, requestId: request.id },
-        DesignCommitSchema,
-      );
-      setState({ draft: {}, saved: { ...saved, undoable: !undo } });
-      onCommit();
+      if (undo) await commit.undo();
+      else if (request) await commit.submit(request.intent);
+      setState({ draft: {} });
     } catch (e) {
       const rejected =
         e instanceof ApiClientError
@@ -541,7 +264,7 @@ export function DesignProperties({
     }
   };
   const rebase = async () => {
-    if (lock.current) return;
+    if (lock.current || blocked || !editable) return;
     lock.current = true;
     setState((s) => ({ ...s, busy: true }));
     try {
@@ -559,9 +282,16 @@ export function DesignProperties({
         }));
         return;
       }
+      const draft: Draft = { ...state.draft };
+      for (const field of Object.keys(draft) as EditableField[]) {
+        if (draft[field] === String(fieldOf(latest, field)?.value))
+          delete draft[field];
+      }
+      commit.clearError("properties");
       setState((s) => ({
         ...s,
-        base: latest,
+        draft,
+        base: Object.keys(draft).length ? latest : undefined,
         busy: false,
         error: undefined,
         conflict: false,
@@ -608,8 +338,17 @@ export function DesignProperties({
   )
     keys.push("fontSize", "color");
   if (kind === "image") keys.push("image", "asset");
-  const selected: readonly Field[] =
-    selectedField && fieldOf(base, selectedField)?.value != null
+  const selectedIds = (
+    activeSelection.selectedIds ?? (selectedElement ? [selectedElement] : [])
+  ).filter((id) => snapshot.native?.elements[id]?.value != null);
+  const batch = selectedIds.length > 1;
+  const updateBatch = (key: BatchAppearanceKey, value: string) =>
+    setState((previous) =>
+      updateBatchAppearance(base, previous, selectedIds, key, value),
+    );
+  const selected: readonly Field[] = batch
+    ? []
+    : selectedField && fieldOf(base, selectedField)?.value != null
       ? [
           [
             selectedField,
@@ -664,6 +403,13 @@ export function DesignProperties({
   const otherDrafts = new Map<string, [string, Field[]]>();
   for (const field of draftFields) {
     if (selected.some(([current]) => current === field)) continue;
+    if (
+      batch &&
+      batchAppearanceKeys.some((key) =>
+        selectedIds.some((id) => field === appearanceInput(id, key)),
+      )
+    )
+      continue;
     if (isArtboardField(field)) {
       const { id, property } = partsOf(field);
       const name = boardName(id);
@@ -721,7 +467,7 @@ export function DesignProperties({
         );
       }}
     >
-      {snapshot.native && selected.length === 0 && (
+      {snapshot.native && selected.length === 0 && !batch && (
         <p className="text-sm text-muted-foreground">
           Select an Artboard or element on the Canvas.
         </p>
@@ -833,6 +579,40 @@ export function DesignProperties({
           </fieldset>
         </details>
       )}
+      {batch && (
+        <fieldset
+          disabled={!editable || state.busy || awaitingBase}
+          className="grid gap-2"
+        >
+          <legend className="mb-2 text-sm font-semibold">
+            {selectedIds.length} layers
+          </legend>
+          {batchAppearanceKeys.map((key) => {
+            const { mixed, value } = readBatchAppearance(
+              base,
+              editable ? state.draft : {},
+              selectedIds,
+              key,
+            );
+            const fieldId = `${inputId}-batch-${key}`;
+            return (
+              <label key={key} htmlFor={fieldId} className="grid gap-1 text-sm">
+                {appearanceControls[key].label}
+                <Input
+                  id={fieldId}
+                  type={key === "radius" ? "number" : "text"}
+                  min={key === "radius" ? 0 : undefined}
+                  max={key === "radius" ? 256 : undefined}
+                  pattern={key === "fill" ? "#[0-9a-fA-F]{6}" : undefined}
+                  placeholder={mixed ? "Mixed" : "Default"}
+                  value={mixed ? "" : value}
+                  onChange={(event) => updateBatch(key, event.target.value)}
+                />
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
       {groups.map(([group, fields]) => (
         <fieldset
           key={fields[0]?.[0] ?? group}
@@ -918,7 +698,8 @@ export function DesignProperties({
                           return previous;
                         const next =
                           "path" in result
-                            ? updateDraft(
+                            ? updatePropertyDraft(
+                                base,
                                 previous,
                                 field,
                                 result.path,
@@ -943,7 +724,7 @@ export function DesignProperties({
                     }
                     onClear={() =>
                       setState((previous) => ({
-                        ...updateDraft(previous, field, ""),
+                        ...updatePropertyDraft(base, previous, field, ""),
                         imageSelections: {
                           ...previous.imageSelections,
                           [field]: undefined,
@@ -1091,9 +872,12 @@ export function DesignProperties({
       </p>
       {editable && (
         <div className="flex flex-col gap-2">
-          {state.error && (
+          {(state.error ||
+            (commit.intent?.source === "properties" &&
+              !state.imageError &&
+              commit.error)) && (
             <p role="alert" className="text-sm text-destructive">
-              {state.error}
+              {state.error || commit.error}
             </p>
           )}
           {state.conflict && dirty && (
@@ -1109,7 +893,9 @@ export function DesignProperties({
           <div className="flex flex-wrap gap-2">
             <Button
               type="submit"
-              disabled={!dirty || uploading || state.busy || state.conflict}
+              disabled={
+                !dirty || uploading || state.busy || state.conflict || blocked
+              }
             >
               Save properties
             </Button>
@@ -1118,29 +904,34 @@ export function DesignProperties({
                 variant="ghost"
                 type="button"
                 disabled={state.busy || uploading}
-                onClick={() => setState((s) => ({ saved: s.saved, draft: {} }))}
+                onClick={() => {
+                  commit.clearError("properties");
+                  setState({ draft: {} });
+                }}
               >
                 Discard draft
               </Button>
             )}
           </div>
-          {state.saved && (
+          {commit.saved && (
             <div
               className="flex flex-wrap items-center gap-2 text-sm"
               role="status"
             >
-              <AppLink href={new URL(state.saved.url).pathname}>
-                Saved v{state.saved.version}
+              <AppLink href={new URL(commit.saved.url).pathname}>
+                Saved v{commit.saved.version}
               </AppLink>
-              {state.saved.undoable && (
+              {commit.saved.undoable && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={dirty || uploading || state.busy || state.conflict}
+                  disabled={
+                    uploading || state.busy || !!commit.undoDisabledReason
+                  }
                   onClick={() => void run(true)}
                 >
-                  Undo v{state.saved.version}
+                  Undo v{commit.saved.version}
                 </Button>
               )}
             </div>

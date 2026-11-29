@@ -19,26 +19,32 @@ export function DesignLayers({
   board,
   labels,
   selected,
+  selectedIds,
   select,
   changeParent,
   move,
   remove,
   duplicate,
+  confirm,
+  restoreKeyboardFocus,
+  setConfirm,
 }: {
   board: Artboard;
   labels: NonNullable<DesignSource["native"]>["elements"];
   selected?: Layer;
-  select: (id: string) => void;
+  selectedIds: readonly string[];
+  select: (id: string, extend?: boolean) => void;
   changeParent?: (parentId?: string) => void;
   move?: (direction: -1 | 1) => void;
   remove?: () => Promise<boolean>;
   duplicate?: () => void;
+  confirm: boolean;
+  restoreKeyboardFocus: () => boolean;
+  setConfirm: (open: boolean) => void;
 }) {
   const confirmationTitle = useRef<HTMLHeadingElement>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [failed, setFailed] = useState(false);
   const drawList = (parentId?: string): ReactNode => {
     const children = board.elements.filter(
       (layer) => layer.parentId === parentId,
@@ -53,10 +59,10 @@ export function DesignLayers({
             <Button
               type="button"
               size="sm"
-              variant={selected?.id === layer.id ? "secondary" : "ghost"}
-              aria-pressed={selected?.id === layer.id}
+              variant={selectedIds.includes(layer.id) ? "secondary" : "ghost"}
+              aria-pressed={selectedIds.includes(layer.id)}
               className="w-full min-w-0 justify-between"
-              onClick={() => select(layer.id)}
+              onClick={(event) => select(layer.id, event.shiftKey)}
             >
               <span className="truncate">
                 {labels[layer.id]?.value ?? layer.kind}
@@ -189,12 +195,14 @@ export function DesignLayers({
           open={confirm}
           onOpenChange={(open) => {
             if (removing) return;
-            setFailed(false);
             setConfirm(open);
             if (!open) select(selected.id);
           }}
         >
           <DialogContent
+            onCloseAutoFocus={(event) => {
+              if (restoreKeyboardFocus()) event.preventDefault();
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || removing) return;
               event.preventDefault();
@@ -215,20 +223,14 @@ export function DesignLayers({
               {orderLayers(board.elements, selected.id).length} child layers.
               You can restore them with Undo in Properties.
             </DialogDescription>
-            {failed && (
-              <p role="alert" className="text-sm text-destructive">
-                Couldn't remove the layers. Try again.
-              </p>
-            )}
             <Button
               variant="destructive"
               disabled={removing}
               onClick={async () => {
                 setRemoving(true);
-                setFailed(false);
                 try {
-                  if (await remove?.()) setConfirm(false);
-                  else setFailed(true);
+                  await remove?.();
+                  setConfirm(false);
                 } finally {
                   setRemoving(false);
                 }

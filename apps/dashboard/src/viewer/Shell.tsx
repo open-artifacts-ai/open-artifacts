@@ -64,11 +64,8 @@ import {
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
-import {
-  DesignCanvas,
-  type DesignSelection,
-  useDesignSnapshot,
-} from "./DesignCanvas";
+import { DesignCanvas, useDesignSnapshot } from "./DesignCanvas";
+import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { isDocArtifact, mockDocReadOnly } from "./doc/docMock";
 import { isFresh } from "./doc/fresh";
@@ -89,10 +86,8 @@ import {
   linkHost,
 } from "./navigate";
 import { OlderBanner } from "./OlderBanner";
-import {
-  type DesignEditorState,
-  DesignProperties,
-} from "./panels/DesignProperties";
+import { DesignProperties } from "./panels/DesignProperties";
+import type { DesignEditorState } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
@@ -100,6 +95,7 @@ import { SlowNotice } from "./SlowNotice";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
+import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
@@ -222,11 +218,13 @@ function Viewer({
   onUndelete,
   shown = true,
   designState,
+  designCommitState,
   designSelection,
 }: {
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  designCommitState: ReturnType<typeof useDesignCommitState>;
   designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
   designSelection: [DesignSelection, Dispatch<SetStateAction<DesignSelection>>];
   /** The column's open/closed choice, kept by the shell across version swaps. */
@@ -552,6 +550,22 @@ function Viewer({
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
   const can = useCan(artifact);
+  const designMode = explicitVersion
+    ? "pinned"
+    : shown && authed && can.edit && !gone && !chromeless && !readOnly
+      ? "current"
+      : "read-only";
+  const designCommit = useDesignCommit(
+    artifact.id,
+    designMode,
+    Object.keys(designState[0].draft).length > 0,
+    designCommitState,
+    Object.values(designState[0].imageSelections ?? {}).some(
+      (selection) => selection?.busy,
+    ),
+    () => onAccessLost?.(),
+  );
+
   // #1100: a collaborative doc is edited in place of the frame. An older
   // version of it (opened from Versions) shows what was saved, read-only, in
   // the frame like any version.
@@ -1130,14 +1144,7 @@ function Viewer({
           {!isDoc && native && snapshot.data ? (
             <div className="oa-vmain relative">
               <DesignCanvas
-                id={artifact.id}
-                onCommit={() => onAccessLost?.()}
-                onCanvasSaved={(saved) =>
-                  designState[1]((state) => ({
-                    ...state,
-                    saved: { ...saved, undoable: true },
-                  }))
-                }
+                commit={designCommit}
                 source={snapshot.data}
                 native={native}
                 imageBase={
@@ -1145,11 +1152,8 @@ function Viewer({
                     ? (safeContentUrl(content.current) ?? undefined)
                     : undefined
                 }
-                selection={selection}
+                selection={liveDesignSelection(selection, native?.elements)}
                 onSelect={setSelection}
-                editable={
-                  authed && can.edit && !explicitVersion && !gone && !chromeless
-                }
                 properties={chromeless ? undefined : propertiesToggle}
                 comments={cmt}
                 version={snapshot.data.version}
@@ -1239,14 +1243,14 @@ function Viewer({
                   <DesignProperties
                     id={artifact.id}
                     version={version}
-                    editable={!explicitVersion && gone === null && can.edit}
+                    editable={designMode === "current"}
                     fixedVersion={explicitVersion}
                     state={designState[0]}
                     setState={designState[1]}
-                    selectedElement={selection.element}
                     replaceImage={selection.replaceImage}
                     selectedArtboard={selection.artboard}
-                    onCommit={() => onAccessLost?.()}
+                    commit={designCommit}
+                    selection={liveDesignSelection(selection, native?.elements)}
                   />
                 ) : undefined
               }
@@ -1262,7 +1266,10 @@ function Viewer({
                 native && tab === "properties"
                   ? () =>
                       rootRef.current?.querySelector<HTMLElement>(
-                        "[data-design-element][aria-pressed=true], [data-artboard-select][aria-pressed=true]",
+                        "[data-design-primary]",
+                      ) ??
+                      rootRef.current?.querySelector<HTMLElement>(
+                        "[data-artboard-select][aria-pressed=true]",
                       )
                   : undefined
               }
@@ -1314,6 +1321,7 @@ function ArtifactShell({
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
   const designState = useState<DesignEditorState>({ draft: {} });
+  const designCommitState = useDesignCommitState();
   const designSelection = useState<DesignSelection>({});
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
@@ -1451,6 +1459,7 @@ function ArtifactShell({
               chromeless={chromeless}
               colState={colState}
               designState={designState}
+              designCommitState={designCommitState}
               designSelection={designSelection}
               authed={authed}
               anonymous={me.status === "anonymous"}
