@@ -4,12 +4,8 @@
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import {
-  createServer,
-  request as httpRequest,
-  type IncomingMessage,
-} from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, type IncomingMessage } from "node:http";
+import { type AddressInfo, connect as netConnect } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { type CommentThread, PROTOCOL_VERSION, R } from "@oa/shared";
@@ -246,6 +242,7 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     });
 
   const wsClients = new Set<Duplex>();
+  const tunneledSockets = new Set<Duplex>();
   let resolveWsConnected!: () => void;
   const wsConnected = new Promise<void>((resolve) => {
     resolveWsConnected = resolve;
@@ -418,30 +415,109 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       return json({ error: { code: "not_found", message: "Not found" } }, 404);
     }
 
-    const upstream = httpRequest(
-      {
-        hostname: vite.hostname,
-        port: vite.port,
-        path: req.url,
+    // Proxy Vite assets with undici `fetch` (Happy Eyeballs IPv4/IPv6 + no raw
+    // keep-alive socket ECONNRESET races) and rewrite Origin/Referer to Vite.
+    const upUrl = new URL(req.url ?? "/", vite.origin);
+    const upHeaders = new Headers();
+    const proxyOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (
+        v === undefined ||
+        /^(host|connection|keep-alive|transfer-encoding|accept-encoding)$/i.test(
+          k,
+        )
+      )
+        continue;
+      const val = Array.isArray(v) ? v.join(", ") : v;
+      if (/^(origin|referer)$/i.test(k) && val.startsWith(proxyOrigin)) {
+        upHeaders.set(k, vite.origin + val.slice(proxyOrigin.length));
+      } else {
+        upHeaders.set(k, val);
+      }
+    }
+    let upRes: Response;
+    try {
+      upRes = await fetch(upUrl, {
         method: req.method,
-        headers: { ...req.headers, host: vite.host },
-      },
-      (upRes) => {
-        res.writeHead(upRes.statusCode ?? 502, upRes.headers);
-        upRes.pipe(res);
-      },
-    );
-    upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(502);
-      res.end();
+        headers: upHeaders,
+        redirect: "manual",
+      });
+    } catch {
+      try {
+        upRes = await fetch(upUrl, {
+          method: req.method,
+          headers: upHeaders,
+          redirect: "manual",
+        });
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(502, { "content-type": "text/plain" });
+          res.end(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+    }
+    const outHeaders: Record<string, string> = {};
+    upRes.headers.forEach((v, k) => {
+      if (
+        !/^(transfer-encoding|content-encoding|connection|keep-alive|content-length)$/i.test(
+          k,
+        )
+      )
+        outHeaders[k] = v;
     });
-    req.pipe(upstream);
+    const buf = Buffer.from(await upRes.arrayBuffer());
+    outHeaders["content-length"] = String(buf.length);
+    res.writeHead(upRes.status, outHeaders);
+    res.end(buf);
   });
 
-  proxy.on("upgrade", (req, socket) => {
+  proxy.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (reqUrl.pathname !== R.events(ID)) {
-      socket.destroy();
+      // Tunnel Vite HMR WebSocket upgrades so `/@vite/client` can reload if
+      // another worker triggers lazy dep re-optimization (`504 Outdated Optimize Dep`).
+      const up = netConnect({
+        host: vite.hostname,
+        port: Number(vite.port),
+        autoSelectFamily: true,
+      });
+      tunneledSockets.add(socket);
+      tunneledSockets.add(up);
+      const cleanup = () => {
+        tunneledSockets.delete(socket);
+        tunneledSockets.delete(up);
+      };
+      socket.on("close", () => {
+        cleanup();
+        up.destroy();
+      });
+      up.on("close", () => {
+        cleanup();
+        socket.destroy();
+      });
+      socket.on("error", () => up.destroy());
+      up.on("error", () => socket.destroy());
+      up.on("connect", () => {
+        const hdrs = Object.entries(req.headers)
+          .flatMap(([k, v]) => {
+            if (v === undefined) return [];
+            const val =
+              k.toLowerCase() === "host"
+                ? vite.host
+                : Array.isArray(v)
+                  ? v.join(", ")
+                  : v;
+            return [`${k}: ${val}`];
+          })
+          .join("\r\n");
+        up.write(
+          `${req.method ?? "GET"} ${req.url ?? "/"} HTTP/1.1\r\n${hdrs}\r\n\r\n`,
+        );
+        if (head.length > 0) up.write(head);
+        up.pipe(socket);
+        socket.pipe(up);
+      });
       return;
     }
     const key = req.headers["sec-websocket-key"];
@@ -466,8 +542,12 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
 
   try {
     // ?mock=off skips MSW so every API & WebSocket call hits `proxy` natively.
-    await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=off`);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    const navRes = await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=off`);
+    expect(navRes?.status()).toBe(200);
     await wsConnected;
+    expect(pageErrors).toEqual([]);
 
     const launchCard = page.locator('[data-ask-slot="launch-day"]');
     const runbookCard = page.locator('[data-ask-slot="runbook"]');
@@ -566,6 +646,7 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     });
   } finally {
     for (const sock of wsClients) sock.destroy();
+    for (const sock of tunneledSockets) sock.destroy();
     proxy.closeAllConnections();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
   }
