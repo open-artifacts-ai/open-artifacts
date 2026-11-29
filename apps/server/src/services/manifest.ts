@@ -242,10 +242,11 @@ const DESIGN_RENDER_BYTES = 256 * 1024;
 export function planDesignFiles(
   entry: string,
   files: Record<string, string>,
+  retainedRenderBytes = 0,
 ): Plan {
   return planInlineFiles(
     { entry, files, format: "design" },
-    DESIGN_RENDER_BYTES,
+    DESIGN_RENDER_BYTES - retainedRenderBytes,
     (path) =>
       new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
         path,

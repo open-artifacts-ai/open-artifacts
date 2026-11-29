@@ -1,9 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
+  DesignApplySchema,
+  type DesignResolvedNode,
   DOC_ENTRY,
   designArtboardPreset,
   type GetArtifactResult,
+  projectDesignComponents,
   viewerPath,
 } from "@oa/shared";
 import { authorize } from "../../auth/authz.js";
@@ -135,7 +138,30 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               "Design artboard not found at this version.",
             );
           const ids = new Set(board.elements.map(({ id }) => id));
-          boardElements = ids;
+          const resolvedElements: DesignResolvedNode[] =
+            projectDesignComponents(native)
+              .board(board.id)
+              .map(({ layer, label, appearance, lineage }) => ({
+                ...layer,
+                label,
+                ...(appearance && { appearance }),
+                ...(lineage && { provenance: lineage }),
+              }));
+          boardElements = new Set(resolvedElements.map(({ id }) => id));
+          const componentValue = native.components?.value;
+          const instances = Object.fromEntries(
+            Object.entries(componentValue?.instances ?? {}).filter(([id]) =>
+              ids.has(id),
+            ),
+          );
+          const definitionIds = new Set(
+            Object.values(instances).map(({ definitionId }) => definitionId),
+          );
+          const definitions = Object.fromEntries(
+            Object.entries(componentValue?.definitions ?? {}).filter(([id]) =>
+              definitionIds.has(id),
+            ),
+          );
           if (preview) {
             const size = board.size ?? designArtboardPreset(board.device);
             rendered = await captureDesignBoard(
@@ -151,6 +177,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             version: snapshot.version,
             pageId: page.id,
             board,
+            resolvedElements,
+            ...(native.components && {
+              components: {
+                revision: native.components.revision,
+                value: componentValue && {
+                  schemaVersion: 1,
+                  definitions,
+                  instances,
+                },
+              },
+            }),
             ...(native.styles && { styles: native.styles }),
             ...(rendered && { preview: rendered.geometry }),
             elements: Object.fromEntries(
@@ -211,7 +248,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () =>
         ok(
           "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.",
-          await commitDesign(env, user, id, input, t.agentNow(), t.exec),
+          await commitDesign(
+            env,
+            user,
+            id,
+            DesignApplySchema.parse(input),
+            t.agentNow(),
+            t.exec,
+          ),
         ),
       ),
   );

@@ -1,9 +1,12 @@
 import {
-  DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_FIELDS,
   DESIGN_SOURCE,
   DesignAppearanceSchema,
   type DesignApplySchema,
+  DesignComponentError,
+  type DesignComponentOp,
+  type DesignComponents,
+  DesignComponentsSchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
   DesignImagePathSchema,
@@ -17,7 +20,9 @@ import {
   designFreeSizingIssue,
   digestId,
   type Member,
+  projectDesignComponents,
   resolveDesignAppearance,
+  validateDesignComponentTransition,
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -27,6 +32,11 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { publish, readVersionFile } from "./artifacts.js";
+import {
+  canonicalDesignJson,
+  compileDesignComponent,
+  componentDependencies,
+} from "./design-components.js";
 import { validateDesignImage } from "./design-image.js";
 import { initialDesign, renderDesign } from "./design-render.js";
 import { type ManifestEntry, planDesignFiles } from "./manifest.js";
@@ -34,9 +44,33 @@ import { type ManifestEntry, planDesignFiles } from "./manifest.js";
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
 type Undo = z.infer<typeof DesignUndoSchema>;
-type Change = Apply["changes"][number];
-type Field = Change["field"];
+type PublicChange = Extract<Apply, { changes: unknown }>["changes"][number];
+type Field = PublicChange["field"] | "components";
+type Change = {
+  field: Field;
+  revision: string | null;
+  value: PublicChange["value"] | DesignComponents;
+  merge?: true;
+};
+type Guard = Pick<Change, "field" | "revision">;
+type InverseEnvelope = { schemaVersion: 1; changes: Change[]; guards: Guard[] };
 type Receipt = { version: number; fingerprint: string; inverse: string };
+
+function* authoredImages(
+  native: DesignSource["native"],
+): Generator<[string, string]> {
+  for (const [id, { value }] of Object.entries(native?.appearance ?? {})) {
+    if (value?.image) yield [designAppearanceField(id), value.image];
+  }
+  for (const [id, { nodes }] of Object.entries(
+    native?.components?.value?.definitions ?? {},
+  )) {
+    for (const { id: nodeId, appearance } of nodes) {
+      if (appearance?.image)
+        yield [`definition.${id}.${nodeId}`, appearance.image];
+    }
+  }
+}
 
 async function authoredPlan(
   env: Env,
@@ -45,28 +79,42 @@ async function authoredPlan(
   current: DesignSource & { version: number },
   uploads?: Apply["uploads"],
   undoBase?: number,
+  operation?: DesignComponentOp["kind"],
 ) {
   const plan = planDesignFiles(DESIGN_SOURCE, renderDesign(source));
   const paths = new Set<string>();
-  for (const [elementId, { value }] of Object.entries(
-    source.native?.appearance ?? {},
-  )) {
-    const path = DesignImagePathSchema.safeParse(value?.image);
-    if (path.success) paths.add(path.data);
-    else if (
-      undoBase === undefined &&
-      value?.image &&
-      value.image !== current.native?.appearance?.[elementId]?.value?.image
-    ) {
-      const comma = value.image.indexOf(",");
-      const bytes = decodeBase64(value.image.slice(comma + 1));
-      await validateDesignImage(
-        bytes ?? new Uint8Array(),
-        bytes?.length ?? 0,
-        value.image.slice(5, value.image.indexOf(";")),
-        designAppearanceField(elementId),
-      );
+  const seenInline = new Set<string>();
+  const previous = new Map(authoredImages(current.native));
+  const priorInline = new Set(previous.values());
+  const carriesInline =
+    operation === "createFromSelection" ||
+    operation === "duplicateDefinition" ||
+    operation === "detachInstances";
+  for (const [field, image] of authoredImages(source.native)) {
+    const path = DesignImagePathSchema.safeParse(image);
+    if (path.success) {
+      paths.add(path.data);
+      continue;
     }
+    if (undoBase !== undefined || previous.get(field) === image) continue;
+    // Conversions can move previously verified legacy bytes to another authored origin.
+    if (carriesInline && priorInline.has(image)) continue;
+    if (field.startsWith("definition."))
+      throw new ApiError(
+        "bad_request",
+        "Upload new definition images before saving.",
+        { field },
+      );
+    if (seenInline.has(image)) continue;
+    const comma = image.indexOf(",");
+    const bytes = decodeBase64(image.slice(comma + 1));
+    await validateDesignImage(
+      bytes ?? new Uint8Array(),
+      bytes?.length ?? 0,
+      image.slice(5, image.indexOf(";")),
+      field,
+    );
+    seenInline.add(image);
   }
   for (const path of Object.keys(uploads ?? {})) {
     if (!paths.has(path))
@@ -268,13 +316,22 @@ export async function inspectDesign(
   return { ...source, version: v };
 }
 
-function conflict(source: DesignSource & { version: number }, fields: Field[]) {
+function conflict(
+  source: DesignSource & { version: number },
+  fields: Field[],
+  details: Record<string, unknown> = {},
+) {
   return new ApiError(
     "version_conflict",
     `Design v${source.version} has different field revisions. Inspect the current version before retrying.`,
     {
+      ...details,
       currentVersion: source.version,
-      fields: fields.map((field) => ({ field, ...readField(source, field) })),
+      componentsRevision: source.native?.components?.revision ?? null,
+      fields: [...new Set(fields)].map((field) => ({
+        field,
+        ...readField(source, field),
+      })),
     },
   );
 }
@@ -285,7 +342,8 @@ const absent = { value: null, revision: null } as const;
 function readField(
   source: DesignSource,
   field: Field,
-): Pick<Change, "value" | "revision"> {
+): { value: Change["value"]; revision: string | null } {
+  if (field === "components") return source.native?.components ?? absent;
   if (field === "layout") return source.native?.layout ?? absent;
   if (field === "styles") return source.native?.styles ?? absent;
   if (field.startsWith("element."))
@@ -295,7 +353,7 @@ function readField(
   return source.fields[field as keyof typeof DESIGN_FIELDS];
 }
 
-function normalize(changes: Change[]): Change[] {
+function normalize(changes: PublicChange[]): PublicChange[] {
   const seen = new Set<Field>();
   return changes
     .map(({ field, revision, value, merge }) => {
@@ -333,18 +391,25 @@ function normalize(changes: Change[]): Change[] {
     .sort((a, b) => a.field.localeCompare(b.field));
 }
 
-function validateStyleReferences(native: NonNullable<DesignSource["native"]>) {
+function validateStyleReferences(
+  native: NonNullable<DesignSource["native"]>,
+  undoHead?: DesignSource & { version: number },
+) {
   const styles = native.styles?.value ?? {};
   for (const [id, { value }] of Object.entries(native.appearance ?? {})) {
-    if (value?.style && !Object.hasOwn(styles, value.style))
+    if (value?.style && !Object.hasOwn(styles, value.style)) {
+      const field = designAppearanceField(id);
+      if (undoHead)
+        throw conflict(undoHead, [field, "styles"], { style: value.style });
       throw new ApiError(
         "bad_request",
         "Element references a missing shared style.",
         {
-          field: designAppearanceField(id),
+          field,
           style: value.style,
         },
       );
+    }
   }
 }
 
@@ -395,11 +460,11 @@ function applyChanges(
   current: DesignSource & { version: number },
   changes: Change[],
   applying: boolean,
+  component?: ReturnType<typeof compileDesignComponent>,
 ) {
   const fields = { ...current.fields };
   const native = current.native && {
-    layout: current.native.layout,
-    styles: current.native.styles,
+    ...current.native,
     elements: { ...current.native.elements },
     appearance: current.native.appearance && { ...current.native.appearance },
   };
@@ -409,6 +474,7 @@ function applyChanges(
     if (
       field === "layout" ||
       field === "styles" ||
+      field === "components" ||
       field.startsWith("element.") ||
       field.startsWith("appearance.")
     ) {
@@ -435,6 +501,11 @@ function applyChanges(
           }
         }
         native.layout = { value: layout, revision };
+      } else if (field === "components") {
+        native.components = {
+          value: DesignComponentsSchema.nullable().parse(value),
+          revision,
+        };
       } else if (field === "styles") {
         native.styles = {
           value: DesignStylesSchema.nullable().parse(value),
@@ -454,6 +525,7 @@ function applyChanges(
         const id = elementId(field);
         if (
           applying &&
+          !component &&
           original.value === null &&
           (original.revision !== null || value === null)
         )
@@ -474,37 +546,76 @@ function applyChanges(
     return { field, revision, value: original.value };
   });
   if (native) {
-    validateStyleReferences(native);
+    validateStyleReferences(native, applying ? undefined : current);
     validateFreeSizing(native, applying ? undefined : current);
-    const active = new Set(
-      native.layout.value.flatMap((page) =>
-        page.boards.flatMap((board) => board.elements.map(({ id }) => id)),
-      ),
-    );
-    const states = Object.entries(native.elements);
-    for (const [id, state] of Object.entries(native.appearance ?? {})) {
+    if (applying && !component && current.native) {
+      const markers = (source: NonNullable<DesignSource["native"]>) =>
+        source.layout.value
+          .flatMap(({ boards }) =>
+            boards.flatMap(({ elements }) =>
+              elements
+                .filter(({ kind }) => kind === "instance")
+                .map(({ id }) => id),
+            ),
+          )
+          .sort();
       if (
-        !Object.hasOwn(native.elements, id) ||
-        (!active.has(id) && state.value !== null)
+        JSON.stringify(markers(current.native)) !==
+        JSON.stringify(markers(native))
       )
         throw new ApiError(
           "bad_request",
-          "Appearance requires an active element. Clear its appearance when removing the element.",
+          "Use a component operation to add or remove instance markers.",
+          {
+            reason: "design_component_marker_write",
+            field: "layout",
+          },
         );
+      const projected = projectDesignComponents(current.native);
+      for (const { field } of changes) {
+        if (!field.startsWith("element.") && !field.startsWith("appearance."))
+          continue;
+        const id = elementId(field);
+        if (
+          projected.layer(id)?.lineage ||
+          (current.native.elements[id]?.value === null &&
+            field.startsWith("appearance."))
+        )
+          throw new ApiError(
+            "bad_request",
+            "Use a component operation to edit an instance or definition.",
+            { field },
+          );
+      }
     }
-    if (states.length > DESIGN_ELEMENT_HISTORY_LIMIT)
-      throw new ApiError("bad_request", "Design element ID history is full.", {
-        reason: "design_element_history_full",
-        limit: DESIGN_ELEMENT_HISTORY_LIMIT,
-      });
-    if (
-      states.some(([id, { value }]) => active.has(id) !== (value !== null)) ||
-      [...active].some((id) => !native.elements[id])
-    )
-      throw new ApiError(
-        "bad_request",
-        "Include text changes for all added or removed elements in the layout batch.",
-      );
+    try {
+      if (applying && current.native)
+        validateDesignComponentTransition(
+          current.native,
+          native,
+          component?.representationChanges,
+        );
+      else projectDesignComponents(native);
+    } catch (error) {
+      if (!(error instanceof DesignComponentError)) throw error;
+      const details = {
+        reason: error.reason,
+        target: error.target,
+        axis: error.axis,
+        ...error.counts,
+      };
+      if (!applying) {
+        const dependencies: Field[] = ["layout", "styles", "components"];
+        if (current.native?.appearance?.[error.target])
+          dependencies.push(designAppearanceField(error.target));
+        throw conflict(
+          current,
+          [...changes.map(({ field }) => field), ...dependencies],
+          details,
+        );
+      }
+      throw new ApiError("bad_request", error.message, details);
+    }
   }
   return {
     next: DesignSourceSchema.parse({
@@ -513,6 +624,15 @@ function applyChanges(
       native,
     }),
     inverse,
+  };
+}
+
+function componentTargets(op: DesignComponentOp) {
+  return {
+    ...("instanceId" in op && { instanceId: op.instanceId }),
+    ...("definitionId" in op && { definitionId: op.definitionId }),
+    ...("instanceIds" in op && { instanceIds: op.instanceIds }),
+    ...("rootLayerId" in op && { rootLayerId: op.rootLayerId }),
   };
 }
 
@@ -527,15 +647,16 @@ export async function commitDesign(
   const caller = callerOf(user);
   await authorize(env, caller, id, "publish");
   const actor = await actorOf(user, agent);
-  const applying = "changes" in command;
-  const normalized = applying ? normalize(command.changes) : null;
+  const applying = "baseVersion" in command;
+  const op = "componentOp" in command ? command.componentOp : undefined;
+  const normalized = "changes" in command ? normalize(command.changes) : null;
   const fingerprint = await digest(
     JSON.stringify(
       applying
         ? [
             "apply",
             command.baseVersion,
-            normalized,
+            op ? ["componentOp", canonicalDesignJson(op)] : normalized,
             ...(command.uploads && Object.keys(command.uploads).length
               ? [
                   Object.entries(command.uploads).sort(([a], [b]) =>
@@ -574,20 +695,58 @@ export async function commitDesign(
     if (previous) return previous;
     const current = await inspectDesign(env, caller, id);
     let changes: Change[];
-    if (applying && normalized) {
-      changes = normalized;
+    let dependencies: Guard[] = [];
+    let component: ReturnType<typeof compileDesignComponent> | undefined;
+    if (applying) {
       const base =
         command.baseVersion === current.version
           ? current
           : await inspectDesign(env, caller, id, command.baseVersion);
-      const invalid = changes.filter(
-        ({ field, revision }) => readField(base, field).revision !== revision,
-      );
-      if (invalid.length)
-        throw conflict(
-          current,
-          invalid.map(({ field }) => field),
+      if (op) {
+        if (!base.native || !current.native)
+          throw new ApiError(
+            "bad_request",
+            "This Design uses the sample layout.",
+          );
+        const expected: Guard[] = [
+          { field: "components", revision: op.componentsRevision },
+        ];
+        if ("layoutRevision" in op)
+          expected.push({ field: "layout", revision: op.layoutRevision });
+        for (const field of componentDependencies(base.native, op))
+          expected.push({ field, revision: readField(base, field).revision });
+        const stale = expected.filter(
+          ({ field, revision }) =>
+            readField(base, field).revision !== revision ||
+            readField(current, field).revision !== revision,
         );
+        if (stale.length) {
+          const duplicate = await replay();
+          if (duplicate) return duplicate;
+          throw conflict(
+            current,
+            stale.map(({ field }) => field),
+            componentTargets(op),
+          );
+        }
+        component = compileDesignComponent(current.native, op);
+        changes = [...component.writes].map(([field, value]) => ({
+          field,
+          value,
+          revision: readField(base, field).revision,
+        }));
+        dependencies = expected;
+      } else {
+        changes = normalized ?? [];
+        const invalid = changes.filter(
+          ({ field, revision }) => readField(base, field).revision !== revision,
+        );
+        if (invalid.length)
+          throw conflict(
+            current,
+            invalid.map(({ field }) => field),
+          );
+      }
     } else if ("version" in command) {
       const prior = await env.DB.prepare(
         "select inverse from design_requests where artifact_id = ? and actor = ? and version = ?",
@@ -599,7 +758,11 @@ export async function commitDesign(
           "not_found",
           "No Design change by this author at that version.",
         );
-      changes = JSON.parse(prior.inverse) as Change[];
+      const receipt = JSON.parse(prior.inverse) as Change[] | InverseEnvelope;
+      if (!Array.isArray(receipt) && receipt.schemaVersion !== 1)
+        throw new ApiError("bad_request", "Unsupported Design undo receipt.");
+      changes = Array.isArray(receipt) ? receipt : receipt.changes;
+      dependencies = Array.isArray(receipt) ? [] : receipt.guards;
     } else {
       throw new ApiError("bad_request", "Missing Design changes.");
     }
@@ -618,9 +781,10 @@ export async function commitDesign(
       )
         .bind(id, startingVersion, current.version)
         .first());
+    const checks = [...changes, ...dependencies];
     const stale = restored
-      ? changes
-      : changes.filter(
+      ? checks
+      : checks.filter(
           ({ field, revision }) =>
             readField(current, field).revision !== revision,
         );
@@ -644,12 +808,43 @@ export async function commitDesign(
       // The same request may have committed between the receipt and head reads.
       const duplicate = await replay();
       if (duplicate) return duplicate;
-      throw conflict(current, [
-        ...stale.map(({ field }) => field),
-        ...removedWithAppearance,
-      ]);
+      throw conflict(
+        current,
+        [...stale.map(({ field }) => field), ...removedWithAppearance],
+        op && componentTargets(op),
+      );
     }
-    const { next, inverse } = applyChanges(current, changes, applying);
+    if (component && !changes.length) {
+      if (
+        Object.keys(("uploads" in command ? command.uploads : undefined) ?? {})
+          .length
+      )
+        throw new ApiError(
+          "bad_request",
+          "A no-op cannot consume image uploads.",
+        );
+      return result(current.version);
+    }
+    const { next, inverse } = applyChanges(
+      current,
+      changes,
+      applying,
+      component,
+    );
+    const guardFields = new Set<Field>(
+      component?.guards ?? dependencies.map(({ field }) => field),
+    );
+    for (const { field } of inverse) guardFields.delete(field);
+    const guards = [...guardFields].map((field) => ({
+      field,
+      revision: readField(next, field).revision,
+    }));
+    const receiptInverse: Change[] | InverseEnvelope =
+      component ||
+      dependencies.length ||
+      changes.some(({ field }) => field === "components")
+        ? { schemaVersion: 1, changes: inverse, guards }
+        : inverse;
     try {
       const published = await publish(
         env,
@@ -675,12 +870,13 @@ export async function commitDesign(
               current,
               applying ? command.uploads : undefined,
               applying ? undefined : command.version - 1,
+              op?.kind,
             ),
             receipt: {
               actor,
               requestId: command.requestId,
               fingerprint,
-              inverse: JSON.stringify(inverse),
+              inverse: JSON.stringify(receiptInverse),
             },
           },
         },

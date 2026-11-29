@@ -1,54 +1,25 @@
 import type {
+  DesignDefinitionNode as DefinitionNode,
   DesignAppearance,
   DesignElementKind,
-  DesignLayout,
+  DesignInstance,
+  DesignInstanceAppearance as InstanceAppearance,
+  DesignOrdinaryLayer as OrdinaryLayer,
+  DesignRawLayer as RawLayer,
 } from "./design.js";
 import {
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DesignAppearanceSchema,
   DesignElementKindSchema,
   DesignLabelSchema,
+  designFreeSizingIssue,
   resolveDesignAppearance,
 } from "./design.js";
 
-// TODO(GEO): Bind this structural boundary and the Free sizing check to the
-// shared placement type and effective geometry validator on the integrated base.
-type Placement = { mode: "free"; x: number; y: number };
 type Axis = "width" | "height";
-type SizeAxis = { mode: "fixed"; px: number } | { mode: "hug" | "fill" };
-
-type OrdinaryLayer =
-  DesignLayout[number]["boards"][number]["elements"][number] & {
-    placement?: Placement;
-  };
-type InstanceMarker = {
-  id: string;
-  kind: "instance";
-  parentId?: string;
-  placement?: Placement;
-};
-type RawLayer = OrdinaryLayer | InstanceMarker;
-type DefinitionNode = OrdinaryLayer & {
-  label: string;
-  appearance?: DesignAppearance;
-};
-type InstanceAppearance = Pick<
-  DesignAppearance,
-  "fill" | "color" | "radius" | "fontSize"
->;
-type Instance = {
-  definitionId: string;
-  layerIds: Readonly<Record<string, string>>;
-  overrides: Readonly<
-    Record<
-      string,
-      {
-        label?: string;
-        appearance?: InstanceAppearance;
-      }
-    >
-  >;
-  rootSize?: Partial<Record<Axis, SizeAxis>>;
+type Instance = Omit<DesignInstance, "layerIds" | "overrides"> & {
+  layerIds: Readonly<DesignInstance["layerIds"]>;
+  overrides: Readonly<DesignInstance["overrides"]>;
 };
 
 type Field<T> = { readonly value: T };
@@ -240,27 +211,19 @@ function validateFreeSizing(
   appearance?: DesignAppearance,
 ) {
   if (!layer.placement) return;
-  for (const axis of axes) {
-    const mode = appearance?.[`${axis}Mode`];
-    if (mode === "fill") {
-      throw new DesignComponentError(
-        "design_free_fill",
-        layer.id,
-        `Free ${axis} cannot use Fill.`,
-        undefined,
-        axis,
-      );
-    }
-    if (mode === "fixed" && appearance?.[axis] === undefined) {
-      throw new DesignComponentError(
-        "design_free_fixed_size",
-        layer.id,
-        `Fixed ${axis} requires a pixel size.`,
-        undefined,
-        axis,
-      );
-    }
-  }
+  const issue = designFreeSizingIssue(appearance);
+  if (!issue) return;
+  const message =
+    issue.reason === "design_free_fill"
+      ? `Free layers cannot use Fill for ${issue.axis}.`
+      : `Free layers need a numeric ${issue.axis} for Fixed sizing.`;
+  throw new DesignComponentError(
+    issue.reason,
+    layer.id,
+    message,
+    undefined,
+    issue.axis,
+  );
 }
 
 type Identity =

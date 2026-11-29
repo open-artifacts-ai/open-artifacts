@@ -211,13 +211,85 @@ export function designElementStyles(
     }),
   } as const;
 }
-const Element = z.strictObject({
+export const DesignOrdinaryLayerSchema = z.strictObject({
   id: DesignElementIdSchema,
   kind: DesignElementKindSchema,
   parentId: DesignElementIdSchema.optional(),
   targetBoardId: Revision.optional(),
   placement: DesignLayerPlacementSchema.optional(),
 });
+export const DesignInstanceMarkerSchema = z.strictObject({
+  id: DesignElementIdSchema,
+  kind: z.literal("instance"),
+  parentId: DesignElementIdSchema.optional(),
+  placement: DesignLayerPlacementSchema.optional(),
+});
+export const DesignRawLayerSchema = z.discriminatedUnion("kind", [
+  DesignOrdinaryLayerSchema,
+  DesignInstanceMarkerSchema,
+]);
+export type DesignOrdinaryLayer = z.infer<typeof DesignOrdinaryLayerSchema>;
+export type DesignRawLayer = z.infer<typeof DesignRawLayerSchema>;
+export const DesignDefinitionNodeSchema = DesignOrdinaryLayerSchema.extend({
+  label: Label,
+  appearance: DesignAppearanceSchema.optional(),
+});
+const InstanceAppearance = DesignAppearanceSchema.pick({
+  fill: true,
+  color: true,
+  radius: true,
+  fontSize: true,
+});
+const Override = z.strictObject({
+  label: Label.optional(),
+  appearance: InstanceAppearance.optional(),
+});
+const SizeAxis = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("fixed"), px: pixels(1, 4096) }),
+  z.strictObject({ mode: z.literal("hug") }),
+  z.strictObject({ mode: z.literal("fill") }),
+]);
+const RootSize = z.strictObject({
+  width: SizeAxis.optional(),
+  height: SizeAxis.optional(),
+});
+function boundedIdMap<T extends z.ZodType>(value: T) {
+  return z
+    .record(DesignElementIdSchema, value)
+    .refine((map) => Object.keys(map).length <= 96, "Use up to 96 entries.");
+}
+const IdMap = boundedIdMap(DesignElementIdSchema);
+const Definition = z.strictObject({
+  name: Label,
+  nodes: z.array(DesignDefinitionNodeSchema).min(1).max(96),
+});
+const Instance = z.strictObject({
+  definitionId: DesignElementIdSchema,
+  layerIds: IdMap,
+  overrides: boundedIdMap(Override),
+  rootSize: RootSize.optional(),
+});
+export const DesignComponentsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  definitions: boundedIdMap(Definition),
+  instances: boundedIdMap(Instance),
+});
+export type DesignComponents = z.infer<typeof DesignComponentsSchema>;
+export type DesignDefinitionNode = z.infer<typeof DesignDefinitionNodeSchema>;
+export type DesignInstance = z.infer<typeof Instance>;
+export type DesignInstanceAppearance = z.infer<typeof InstanceAppearance>;
+export const DesignResolvedNodeSchema = DesignOrdinaryLayerSchema.extend({
+  label: Label,
+  appearance: DesignAppearanceSchema.omit({ style: true }).optional(),
+  provenance: z
+    .strictObject({
+      definitionId: DesignElementIdSchema,
+      instanceId: DesignElementIdSchema,
+      definitionNodeId: DesignElementIdSchema,
+    })
+    .optional(),
+});
+export type DesignResolvedNode = z.infer<typeof DesignResolvedNodeSchema>;
 export const DESIGN_ARTBOARD_MIN_SIZE = 160;
 export const DESIGN_ARTBOARD_MAX_SIZE = 4096;
 const Dimension = z
@@ -233,7 +305,7 @@ const Artboard = z.strictObject({
   background: DesignArtboardBackgroundSchema.optional().describe(
     "Edge-to-edge Artboard surface: transparent or a six-digit hex color. Existing Artboards without a background retain their legacy surface.",
   ),
-  elements: z.array(Element).max(96),
+  elements: z.array(DesignRawLayerSchema).max(96),
   position: z
     .strictObject({ x: Coordinate, y: Coordinate })
     .optional()
@@ -273,8 +345,10 @@ export const DesignLayoutSchema = z
         });
       }) &&
       elements.every(
-        ({ kind, targetBoardId }) =>
-          !targetBoardId || (kind === "button" && boardIds.has(targetBoardId)),
+        (layer) =>
+          layer.kind === "instance" ||
+          !layer.targetBoardId ||
+          (layer.kind === "button" && boardIds.has(layer.targetBoardId)),
       )
     );
   }, "Use unique IDs, up to 12 boards and 96 elements. Parent containers must precede their children on the same board, and button links must target existing boards.");
@@ -295,6 +369,7 @@ export const DesignNativeSchema = z.strictObject({
       fieldState(DesignAppearanceSchema.nullable()),
     )
     .optional(),
+  components: fieldState(DesignComponentsSchema.nullable()).optional(),
 });
 export const DesignSourceSchema = z.strictObject({
   renderer: z.literal("html-v1"),
@@ -333,7 +408,7 @@ export const DesignCreateSchema = z.strictObject({
             Artboard.extend({
               elements: z
                 .array(
-                  Element.extend({
+                  DesignOrdinaryLayerSchema.extend({
                     label: Label.optional(),
                     appearance: DesignAppearanceSchema.omit({
                       image: true,
@@ -380,15 +455,126 @@ const Change = z.strictObject({
       "Merge supplied appearance properties instead of replacing the appearance object.",
     ),
 });
-export const DesignApplySchema = z.strictObject({
+const operation = z.strictObject({ componentsRevision: Revision.nullable() });
+const structure = operation.extend({ layoutRevision: Revision });
+const destination = structure.extend({
+  boardId: Revision,
+  parentId: DesignElementIdSchema.optional(),
+  beforeId: DesignElementIdSchema.optional(),
+  layerIds: IdMap,
+});
+const InstanceIds = z.array(DesignElementIdSchema).min(1).max(96);
+export const DesignComponentOpSchema = z.discriminatedUnion("kind", [
+  structure.extend({
+    kind: z.literal("createFromSelection"),
+    boardId: Revision,
+    rootLayerId: DesignElementIdSchema,
+    definitionId: DesignElementIdSchema,
+    name: Label,
+    nodeIdsByLayerId: IdMap,
+  }),
+  destination.extend({
+    kind: z.literal("insertInstance"),
+    definitionId: DesignElementIdSchema,
+    placement: DesignLayerPlacementSchema.optional(),
+    rootSize: RootSize.optional(),
+  }),
+  operation.extend({
+    kind: z.literal("updateDefinition"),
+    definitionId: DesignElementIdSchema,
+    ...Definition.shape,
+    addedLayerIdsByInstance: boundedIdMap(IdMap),
+  }),
+  operation.extend({
+    kind: z.literal("duplicateDefinition"),
+    definitionId: DesignElementIdSchema,
+    newDefinitionId: DesignElementIdSchema,
+    name: Label,
+    nodeIdsByNodeId: IdMap,
+  }),
+  destination.extend({
+    kind: z.literal("duplicateInstance"),
+    instanceId: DesignElementIdSchema,
+    placement: DesignLayerPlacementSchema.nullable().optional(),
+  }),
+  operation.extend({
+    kind: z.literal("setOverride"),
+    instanceId: DesignElementIdSchema,
+    nodeId: DesignElementIdSchema,
+    values: Override,
+  }),
+  operation.extend({
+    kind: z.literal("resetOverrides"),
+    instanceId: DesignElementIdSchema,
+    scope: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("instance") }),
+      z.strictObject({
+        kind: z.literal("member"),
+        nodeId: DesignElementIdSchema,
+        keys: z
+          .array(z.enum(["label", "fill", "color", "radius", "fontSize"]))
+          .min(1)
+          .max(5)
+          .optional(),
+      }),
+    ]),
+  }),
+  structure.extend({
+    kind: z.literal("setInstanceGeometry"),
+    instanceId: DesignElementIdSchema,
+    placement: DesignLayerPlacementSchema.nullable().optional(),
+    rootSize: z
+      .strictObject({
+        width: SizeAxis.nullable().optional(),
+        height: SizeAxis.nullable().optional(),
+      })
+      .optional(),
+  }),
+  structure.extend({
+    kind: z.literal("detachInstances"),
+    instanceIds: InstanceIds,
+  }),
+  structure.extend({
+    kind: z.literal("removeInstances"),
+    instanceIds: InstanceIds,
+    enclosure: z
+      .strictObject({
+        layerIds: InstanceIds.optional(),
+        boardIds: z.array(Revision).min(1).max(12).optional(),
+        pageIds: z.array(Revision).min(1).max(12).optional(),
+      })
+      .optional(),
+  }),
+  operation.extend({
+    kind: z.literal("deleteDefinition"),
+    definitionId: DesignElementIdSchema,
+  }),
+]);
+export type DesignComponentOp = z.infer<typeof DesignComponentOpSchema>;
+export const DesignApplyBaseSchema = z.strictObject({
   requestId: Revision,
   baseVersion: Version,
-  changes: z.array(Change).min(1).max(193),
   uploads: z
     .record(DesignImagePathSchema, z.string().refine(isId))
     .refine((uploads) => Object.keys(uploads).length <= 96)
     .optional(),
 });
+const ApplyChanges = DesignApplyBaseSchema.extend({
+  changes: z.array(Change).min(1).max(193),
+});
+const ApplyComponent = DesignApplyBaseSchema.extend({
+  componentOp: DesignComponentOpSchema,
+});
+export const DesignApplySchema = z.union([ApplyChanges, ApplyComponent]);
+export const DesignApplyToolSchema = DesignApplyBaseSchema.extend({
+  id: DesignInspectSchema.shape.id,
+  changes: ApplyChanges.shape.changes.optional(),
+  componentOp: DesignComponentOpSchema.optional(),
+}).refine(
+  ({ changes, componentOp }) =>
+    (changes === undefined) !== (componentOp === undefined),
+  "Supply exactly one of changes or componentOp.",
+);
 export const DesignUndoSchema = z.strictObject({
   requestId: Revision,
   version: Version,

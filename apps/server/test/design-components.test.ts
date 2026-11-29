@@ -1,0 +1,646 @@
+import { env } from "cloudflare:workers";
+import {
+  DESIGN_CREATE_PATH,
+  DesignCommitSchema,
+  type DesignComponentOp,
+  DesignSnapshotSchema,
+  designBoardPath,
+  designElementField,
+  designPath,
+  projectDesignComponents,
+  R,
+  UploadCreatedSchema,
+} from "@oa/shared";
+import { expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import { api, errOf, login } from "./helpers.js";
+import { connect, textOf, tool } from "./mcp-helpers.js";
+
+const app = createApp();
+const uuid = () => crypto.randomUUID();
+
+async function portal() {
+  const owner = await login(`portal-${uuid()}@example.com`);
+  const [
+    desktop,
+    mobile,
+    group,
+    root,
+    copy,
+    cta,
+    definitionId,
+    main,
+    text,
+    action,
+  ] = Array.from({ length: 10 }, uuid);
+  const post = (path: string, body: unknown) =>
+    api(app, path, owner.cookie, { method: "POST", body });
+  const creation = await post(DESIGN_CREATE_PATH, {
+    requestId: uuid(),
+    title: "Portal cards",
+    styles: {
+      card: { widthMode: "fill", height: 160, radius: 12, fill: "#efeaff" },
+    },
+    pages: [
+      {
+        id: uuid(),
+        name: "Services",
+        boards: [
+          {
+            id: desktop,
+            device: "desktop",
+            name: "Desktop",
+            elements: [
+              { id: group, kind: "container" },
+              {
+                id: root,
+                kind: "container",
+                parentId: group,
+                appearance: { style: "card" },
+              },
+              {
+                id: copy,
+                kind: "heading",
+                parentId: root,
+                label: "Service queue",
+              },
+              {
+                id: cta,
+                kind: "button",
+                parentId: root,
+                label: "Review mobile",
+                targetBoardId: mobile,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: uuid(),
+        name: "Phone",
+        boards: [
+          { id: mobile, device: "mobile", name: "Mobile", elements: [] },
+        ],
+      },
+    ],
+  });
+  expect(creation.status, await creation.clone().text()).toBe(201);
+  const { id } = DesignCommitSchema.parse(await creation.json());
+  const path = designPath(id);
+  const inspect = async (version?: number) => {
+    const snapshot = DesignSnapshotSchema.parse(
+      await (
+        await api(
+          app,
+          version === undefined ? path : `${path}?version=${version}`,
+          owner.cookie,
+        )
+      ).json(),
+    );
+    if (!snapshot.native)
+      throw new Error("Portal Design requires native source");
+    return { ...snapshot, native: snapshot.native };
+  };
+  type Snapshot = Awaited<ReturnType<typeof inspect>>;
+  const payload = <Op extends DesignComponentOp>(
+    base: Snapshot,
+    componentOp: Op,
+    requestId = uuid(),
+  ) => ({ requestId, baseVersion: base.version, componentOp });
+  const revisions = ({ native }: Snapshot) => ({
+    layoutRevision: native.layout.revision,
+    componentsRevision: native.components?.revision ?? null,
+  });
+  const promote = (base: Snapshot) =>
+    payload(base, {
+      kind: "createFromSelection",
+      ...revisions(base),
+      boardId: desktop,
+      rootLayerId: root,
+      definitionId,
+      name: "Portal card",
+      nodeIdsByLayerId: { [root]: main, [copy]: text, [cta]: action },
+    });
+  const saved = async (response: Response) => {
+    expect(response.status, await response.clone().text()).toBe(200);
+    return DesignCommitSchema.parse(await response.json());
+  };
+  return {
+    owner,
+    id,
+    path,
+    inspect,
+    payload,
+    promote,
+    revisions,
+    saved,
+    post,
+    desktop,
+    mobile,
+    root,
+    copy,
+    cta,
+    definitionId,
+    main,
+    text,
+    action,
+    group,
+  };
+}
+
+it("promotes and projects three Portal cards with versioned MCP, comments and HTML parity", async () => {
+  const f = await portal();
+  const initial = await f.inspect();
+  const promote = f.promote(initial);
+  const [first, retry] = await Promise.all([
+    f.post(f.path, promote),
+    f.post(f.path, promote),
+  ]);
+  const promoted = await f.saved(first);
+  expect(await f.saved(retry)).toEqual(promoted);
+  expect(promoted.version).toBe(2);
+  const linked = await f.inspect();
+  expect(linked.native.layout.value[0].boards[0].elements).toEqual([
+    { id: f.group, kind: "container" },
+    { id: f.root, kind: "instance", parentId: f.group },
+  ]);
+  expect(linked.native.elements[f.copy].value).toBeNull();
+
+  const pat = await createPat(env, f.owner.userId, "Components");
+  const client = await connect(pat.token);
+  try {
+    const listed = await client.listTools();
+    expect(
+      JSON.stringify(
+        listed.tools.find(({ name }) => name === "design_apply")?.inputSchema,
+      ),
+    ).toContain("setInstanceGeometry");
+    const [phoneRoot, phoneText, phoneAction, freeRoot, freeText, freeAction] =
+      Array.from({ length: 6 }, uuid);
+    const phone = f.payload(linked, {
+      kind: "insertInstance",
+      ...f.revisions(linked),
+      boardId: f.mobile,
+      definitionId: f.definitionId,
+      rootSize: { width: { mode: "fixed", px: 260 } },
+      layerIds: {
+        [f.main]: phoneRoot,
+        [f.text]: phoneText,
+        [f.action]: phoneAction,
+      },
+    });
+    const phoneResult = await tool(client, "design_apply", {
+      id: f.id,
+      ...phone,
+    });
+    expect(phoneResult.isError, textOf(phoneResult)).toBeFalsy();
+    const withPhone = await f.inspect();
+    await f.saved(
+      await f.post(
+        f.path,
+        f.payload(withPhone, {
+          kind: "insertInstance",
+          ...f.revisions(withPhone),
+          boardId: f.desktop,
+          definitionId: f.definitionId,
+          placement: { mode: "free", x: 18, y: 210 },
+          rootSize: {
+            width: { mode: "fixed", px: 320 },
+            height: { mode: "hug" },
+          },
+          layerIds: {
+            [f.main]: freeRoot,
+            [f.text]: freeText,
+            [f.action]: freeAction,
+          },
+        }),
+      ),
+    );
+    const all = await f.inspect();
+    const changed = await tool(client, "design_apply", {
+      id: f.id,
+      ...f.payload(all, {
+        kind: "setOverride",
+        instanceId: phoneRoot,
+        nodeId: f.text,
+        componentsRevision: all.native.components?.revision ?? null,
+        values: { label: "Mobile queue", appearance: { color: "#123456" } },
+      }),
+    });
+    expect(changed.isError, textOf(changed)).toBeFalsy();
+    const overridden = await f.inspect();
+    const definition =
+      overridden.native.components?.value?.definitions[f.definitionId];
+    if (!definition) throw new Error("Missing Portal Main");
+    const update = await f.saved(
+      await f.post(
+        f.path,
+        f.payload(overridden, {
+          kind: "updateDefinition",
+          definitionId: f.definitionId,
+          componentsRevision: overridden.native.components?.revision ?? null,
+          name: definition.name,
+          nodes: definition.nodes.map((node) =>
+            node.id === f.main
+              ? {
+                  ...node,
+                  appearance: {
+                    ...node.appearance,
+                    padding: 18,
+                    fill: "#d0ffde",
+                  },
+                }
+              : node,
+          ),
+          addedLayerIdsByInstance: {},
+        }),
+      ),
+    );
+    const updated = await f.inspect(update.version);
+    const project = projectDesignComponents(updated.native);
+    expect(project.layer(f.root)?.appearance).toMatchObject({
+      widthMode: "fill",
+      padding: 18,
+      fill: "#d0ffde",
+    });
+    expect(project.layer(phoneRoot)?.appearance).toMatchObject({
+      widthMode: "fixed",
+      width: 260,
+      padding: 18,
+    });
+    expect(project.layer(freeRoot)?.appearance).toMatchObject({
+      widthMode: "fixed",
+      width: 320,
+      heightMode: "hug",
+      padding: 18,
+    });
+    expect(project.layer(phoneText)).toMatchObject({
+      label: "Mobile queue",
+      appearance: { color: "#123456" },
+      lineage: {
+        definitionId: f.definitionId,
+        definitionNodeId: f.text,
+        instanceId: phoneRoot,
+      },
+    });
+
+    const comment = await f.post(R.comments(f.id), {
+      version: update.version,
+      body: "Check the mobile heading",
+      anchor: {
+        kind: "text",
+        exact: "Mobile queue",
+        prefix: "",
+        suffix: "",
+        elementId: phoneText,
+      },
+    });
+    expect(comment.status, await comment.clone().text()).toBe(201);
+    const scope = await tool(client, "design_inspect", {
+      id: f.id,
+      boardId: f.mobile,
+      version: update.version,
+      includeComments: true,
+    });
+    expect(scope.isError, textOf(scope)).toBeFalsy();
+    expect(scope.structuredContent).toMatchObject({
+      resolvedElements: project
+        .board(f.mobile)
+        .map(({ layer, label, appearance, lineage }) => ({
+          ...layer,
+          label,
+          ...(appearance && { appearance }),
+          ...(lineage && { provenance: lineage }),
+        })),
+      elements: { [phoneRoot]: { value: null } },
+      comments: [
+        {
+          anchor: { kind: "text", elementId: phoneText, exact: "Mobile queue" },
+        },
+      ],
+    });
+    const html = async (board: string, version: number) =>
+      (
+        await api(
+          app,
+          R.versionFile(f.id, version, designBoardPath(board)),
+          f.owner.cookie,
+        )
+      ).text();
+    expect(await html(f.mobile, update.version)).toContain(
+      `data-design-element="${phoneText}"`,
+    );
+    expect(await html(f.mobile, update.version)).toContain("Mobile queue");
+    expect(await html(f.desktop, update.version)).toContain(
+      `data-design-element="${freeRoot}"`,
+    );
+    expect(await html(f.mobile, all.version)).not.toContain("Mobile queue");
+    expect(await html(f.desktop, 1)).toContain(
+      `data-design-element="${f.copy}"`,
+    );
+
+    const ordinaryPatch = {
+      field: designElementField(f.copy),
+      revision: updated.native.elements[f.copy].revision,
+      value: "Raw mutation",
+    };
+    expect(
+      (
+        await f.post(f.path, {
+          requestId: uuid(),
+          baseVersion: updated.version,
+          changes: [ordinaryPatch],
+        })
+      ).status,
+    ).toBe(400);
+    const invalid = await tool(client, "design_apply", {
+      id: f.id,
+      ...phone,
+      changes: [ordinaryPatch],
+    });
+    expect(invalid.isError).toBeTruthy();
+    expect((await f.inspect()).version).toBe(updated.version);
+  } finally {
+    await client.close();
+  }
+});
+
+it("guards linked sizing, preserves detach identity and verifies the restore ledger", async () => {
+  const f = await portal();
+  const initial = await f.inspect();
+  await f.saved(await f.post(f.path, f.promote(initial)));
+  const linked = await f.inspect();
+  const place = f.payload(linked, {
+    kind: "setInstanceGeometry",
+    ...f.revisions(linked),
+    instanceId: f.root,
+    placement: { mode: "free", x: -18, y: 8 },
+    rootSize: { width: { mode: "fixed", px: 240 } },
+  });
+  await f.saved(await f.post(f.path, place));
+  const placed = await f.inspect();
+  const resize = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(placed, {
+        kind: "setInstanceGeometry",
+        ...f.revisions(placed),
+        instanceId: f.root,
+        rootSize: { height: { mode: "fixed", px: 145 } },
+      }),
+    ),
+  );
+  const sized = await f.inspect();
+  expect(sized.native.layout.value).toEqual(placed.native.layout.value);
+  expect(sized.native.layout.revision).not.toBe(placed.native.layout.revision);
+  const staleUndo = await f.post(`${f.path}/undo`, {
+    requestId: uuid(),
+    version: placed.version,
+  });
+  expect((await errOf(staleUndo)).code).toBe("version_conflict");
+
+  const reset = await f.post(
+    f.path,
+    f.payload(sized, {
+      kind: "setInstanceGeometry",
+      ...f.revisions(sized),
+      instanceId: f.root,
+      rootSize: { width: null },
+    }),
+  );
+  expect(reset.status).toBe(400);
+  expect(await reset.json()).toMatchObject({
+    error: { details: { reason: "design_free_fill" } },
+  });
+  const unchanged = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(sized, {
+        kind: "setInstanceGeometry",
+        ...f.revisions(sized),
+        instanceId: f.root,
+        rootSize: { height: { mode: "fixed", px: 145 } },
+      }),
+    ),
+  );
+  expect(unchanged.version).toBe(resize.version);
+
+  const detach = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(sized, {
+        kind: "detachInstances",
+        ...f.revisions(sized),
+        instanceIds: [f.root],
+      }),
+    ),
+  );
+  const detached = await f.inspect();
+  expect(detached.native.elements[f.copy].value).toBe("Service queue");
+  const projected = projectDesignComponents(sized.native).board(f.desktop);
+  const ordinary = projectDesignComponents(detached.native).board(f.desktop);
+  expect(ordinary).toEqual(projected.map(({ lineage: _, ...node }) => node));
+  await f.saved(
+    await f.post(`${f.path}/undo`, {
+      requestId: uuid(),
+      version: detach.version,
+    }),
+  );
+  const relinked = await f.inspect();
+  expect(
+    projectDesignComponents(relinked.native).layer(f.copy)?.lineage?.instanceId,
+  ).toBe(f.root);
+
+  const restored = await f.post(R.restoreVersion(f.id, 1), {});
+  expect(restored.status, await restored.clone().text()).toBe(201);
+  const legacy = await f.inspect();
+  expect(legacy.native.components).toBeUndefined();
+  expect(legacy.native.elements[f.main].value).toBeNull();
+  const reused = await f.post(f.path, f.promote(legacy));
+  expect(reused.status).toBe(400);
+  expect((await f.inspect()).version).toBe(legacy.version);
+});
+
+it("retains uploaded images in unused definitions across deletion, Undo and restore", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const linked = await f.inspect();
+  const [unused, root, heading, button, image] = Array.from(
+    { length: 5 },
+    uuid,
+  );
+  await f.saved(
+    await f.post(
+      f.path,
+      f.payload(linked, {
+        kind: "duplicateDefinition",
+        componentsRevision: linked.native.components?.revision ?? null,
+        definitionId: f.definitionId,
+        newDefinitionId: unused,
+        name: "Unused card",
+        nodeIdsByNodeId: {
+          [f.main]: root,
+          [f.text]: heading,
+          [f.action]: button,
+        },
+      }),
+    ),
+  );
+  const copy = await f.inspect();
+  const original = copy.native.components?.value?.definitions[unused];
+  if (!original) throw new Error("Missing copied definition");
+  const bytes = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+    ),
+    (char) => char.charCodeAt(0),
+  );
+  const sha256 = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const path = `design/assets/${sha256}.png`;
+  const upload = await f.post(R.uploads, {
+    artifactId: f.id,
+    path,
+    size: bytes.length,
+    sha256,
+  });
+  expect(upload.status, await upload.clone().text()).toBe(201);
+  const { uploadId, url } = UploadCreatedSchema.parse(await upload.json());
+  const put = await app.fetch(
+    new Request(url, {
+      method: "PUT",
+      body: bytes,
+      headers: { "content-length": String(bytes.length) },
+    }),
+    env,
+    { waitUntil() {}, passThroughOnException() {} } as never,
+  );
+  expect(put.status).toBe(204);
+  const update = f.payload(copy, {
+    kind: "updateDefinition",
+    componentsRevision: copy.native.components?.revision ?? null,
+    definitionId: unused,
+    name: original.name,
+    nodes: [
+      ...original.nodes,
+      {
+        id: image,
+        parentId: root,
+        kind: "image",
+        label: "Logo",
+        appearance: { image: path },
+      },
+    ],
+    addedLayerIdsByInstance: {},
+  });
+  expect((await f.post(f.path, update)).status).toBe(400);
+  expect(await f.inspect()).toEqual(copy);
+  const attached = await f.saved(
+    await f.post(f.path, { ...update, uploads: { [path]: uploadId } }),
+  );
+  const current = await f.inspect();
+  const file = (version: number) =>
+    api(app, R.versionFile(f.id, version, path), f.owner.cookie);
+  expect(
+    new Uint8Array(await (await file(attached.version)).arrayBuffer()),
+  ).toEqual(bytes);
+  const deleted = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(current, {
+        kind: "deleteDefinition",
+        definitionId: unused,
+        componentsRevision: current.native.components?.revision ?? null,
+      }),
+    ),
+  );
+  expect((await file(deleted.version)).status).toBe(404);
+  const undo = await f.saved(
+    await f.post(`${f.path}/undo`, {
+      requestId: uuid(),
+      version: deleted.version,
+    }),
+  );
+  expect(
+    new Uint8Array(await (await file(undo.version)).arrayBuffer()),
+  ).toEqual(bytes);
+  const restored = await f.post(R.restoreVersion(f.id, attached.version), {});
+  expect(restored.status, await restored.clone().text()).toBe(201);
+  expect(
+    new Uint8Array(
+      await (await file((await f.inspect()).version)).arrayBuffer(),
+    ),
+  ).toEqual(bytes);
+});
+
+it("commits and undoes a near-capacity promotion receipt in D1", async () => {
+  const f = await portal();
+  const native = (await f.inspect()).native;
+  const board = native.layout.value[0].boards[0];
+  const extra = Array.from({ length: 92 }, () => ({
+    id: uuid(),
+    kind: "text" as const,
+    parentId: f.root,
+  }));
+  board.elements.push(...extra);
+  const prepared = await f.saved(
+    await f.post(f.path, {
+      requestId: uuid(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "layout",
+          revision: native.layout.revision,
+          value: native.layout.value,
+        },
+        ...extra.flatMap(({ id }) => [
+          {
+            field: designElementField(id),
+            revision: null,
+            value: "x".repeat(160),
+          },
+          {
+            field: `appearance.${id}`,
+            revision: null,
+            value: { fontSize: 16, color: "#abcdef" },
+          },
+        ]),
+      ],
+    }),
+  );
+  const base = await f.inspect(prepared.version);
+  const input = f.promote(base);
+  Object.assign(
+    input.componentOp.nodeIdsByLayerId,
+    Object.fromEntries(extra.map(({ id }) => [id, uuid()])),
+  );
+  const promoted = await f.saved(await f.post(f.path, input));
+  const row = await env.DB.prepare(
+    "select inverse from design_requests where artifact_id = ? and version = ?",
+  )
+    .bind(f.id, promoted.version)
+    .first<{ inverse: string }>();
+  expect(JSON.parse(row?.inverse ?? "null")).toMatchObject({
+    schemaVersion: 1,
+  });
+  expect(row?.inverse?.length ?? 0).toBeGreaterThan(25_000);
+  const snapshot = await f.inspect();
+  expect(
+    projectDesignComponents(snapshot.native).board(f.desktop),
+  ).toHaveLength(96);
+  const undone = await f.saved(
+    await f.post(`${f.path}/undo`, {
+      requestId: uuid(),
+      version: promoted.version,
+    }),
+  );
+  const restored = await f.inspect(undone.version);
+  expect(restored.native.components?.value).toBeNull();
+  expect(
+    projectDesignComponents(restored.native).board(f.desktop),
+  ).toHaveLength(96);
+  expect(Object.keys(restored.native.elements)).toHaveLength(192);
+});
