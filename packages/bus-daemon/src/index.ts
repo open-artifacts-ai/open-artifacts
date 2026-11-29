@@ -1203,7 +1203,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cxBusHome = cx.busHome ?? home();
   const cxConfigHome = cx.configHome ?? (() => codexConfigHome(cxHome));
   const cxWatchLocks = cx.watchLocks ?? true;
-  const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 50;
+  const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 15;
   let onCodexHookThread: (thread: string) => void = () => {};
   let discoverCodexNow: (only?: readonly string[]) => boolean = () => false;
   /** One per daemon: it pins each Codex process's start and the call ids used. */
@@ -4693,7 +4693,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * `oa_bus` tool call (or `/hooks` trust), gated to the one bus home that
    * `$CODEX_HOME/config.toml` routes `[mcp_servers.oa_bus]` to.
    */
-  const CODEX_DISCOVER_TRIES = 5;
+  const CODEX_DISCOVER_TRIES = 8;
   const CODEX_PENDING_MAX = 32;
   const CODEX_SEEN_LOCKS_MAX = 4096;
   const codexPending = new Map<string, number>();
@@ -4707,6 +4707,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   let codexDiscoverStarted = false;
   let codexLockWatcher: FSWatcher | undefined;
+  let codexHomeWatcher: FSWatcher | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
   let codexStopped = false;
 
@@ -4923,7 +4924,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     codexDiscoverTimer.unref?.();
   };
 
+  const closeCodexHomeWatch = (): void => {
+    if (!codexHomeWatcher) return;
+    try {
+      codexHomeWatcher.close();
+    } catch {}
+    codexHomeWatcher = undefined;
+  };
+
   const closeCodexLockWatch = (): void => {
+    closeCodexHomeWatch();
     if (!codexLockWatcher) return;
     try {
       codexLockWatcher.close();
@@ -4932,8 +4942,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   const ensureCodexLockWatch = (): void => {
-    if (codexStopped || !cxWatchLocks || codexLockWatcher || !codexRoutedHere())
+    if (codexStopped || !cxWatchLocks || !codexRoutedHere()) return;
+    if (codexLockWatcher) {
+      closeCodexHomeWatch();
       return;
+    }
     const locksDir = join(cxHome, "thread-writer-locks");
     try {
       const w = watch(locksDir, (_event, filename) => {
@@ -4955,6 +4968,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       });
       if ("unref" in w && typeof w.unref === "function") w.unref();
       codexLockWatcher = w;
+      closeCodexHomeWatch();
+      return;
+    } catch {}
+    // Brand-new Codex profile: thread-writer-locks does not exist yet. Watch
+    // $CODEX_HOME so directory creation immediately attaches the lock watcher
+    // and probes without waiting for the periodic sync tick (#3393).
+    if (codexHomeWatcher) return;
+    try {
+      const onParent = () => {
+        if (codexStopped || !existsSync(locksDir)) return;
+        closeCodexHomeWatch();
+        ensureCodexLockWatch();
+        scheduleCodexDiscover(undefined, 0);
+      };
+      const hw = watch(cxHome, onParent);
+      hw.on("error", () => {
+        try {
+          hw.close();
+        } catch {}
+        if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+      });
+      if ("unref" in hw && typeof hw.unref === "function") hw.unref();
+      codexHomeWatcher = hw;
+      if (existsSync(locksDir)) onParent();
     } catch {}
   };
 

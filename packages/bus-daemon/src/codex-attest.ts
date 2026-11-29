@@ -836,7 +836,27 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       }
     }
     if (candidates.length === 0) return [];
-    const files = candidates.map((t) => lockOf(home, t));
+    // Filter out absent rollouts and subagents BEFORE running lsof/ps (~250 ms
+    // on macOS), so a lock created before rollout flush or a subagent lock never
+    // burns an lsof round-trip (#3393).
+    const ready: { thread: string; rollout: string; cwd: string }[] = [];
+    for (const t of candidates) {
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (!rollout || !plainFile(rollout)) continue;
+      const meta = metaOf(rollout, t);
+      if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
+        continue;
+      if (
+        isSubagent(row ? row.source : meta.source) ||
+        isSubagent(meta.source) ||
+        SPAWNED_SOURCES.has(String(meta.thread_source))
+      )
+        continue;
+      ready.push({ thread: t, rollout, cwd: meta.cwd });
+    }
+    if (ready.length === 0) return [];
+    const files = ready.map((r) => lockOf(home, r.thread));
     const held = deps.holdersOf
       ? deps.holdersOf(files)
       : (deps.platform ?? process.platform) === "linux"
@@ -851,7 +871,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const rows = procs([...pids]);
     if (!rows) return undefined;
     const out: DiscoveredCodex[] = [];
-    for (const t of candidates) {
+    for (const { thread: t, rollout, cwd } of ready) {
       const lock = lockOf(home, t);
       if (!plainFile(lock)) continue;
       let hit: { pid: number; proc: Proc } | undefined;
@@ -864,27 +884,15 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         break;
       }
       if (!hit) continue;
-      const row = threadRow(home, t);
-      const rollout = row?.rollout_path ?? globRollout(home, t);
-      if (!rollout || !plainFile(rollout)) continue;
-      const meta = metaOf(rollout, t);
-      if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
-        continue;
-      if (
-        isSubagent(row ? row.source : meta.source) ||
-        isSubagent(meta.source) ||
-        SPAWNED_SOURCES.has(String(meta.thread_source))
-      )
-        continue;
       const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
       pinned.set(hit.pid, hit.proc.start);
-      proofs.set(key, { cwd: meta.cwd, rollout });
+      proofs.set(key, { cwd, rollout });
       lapsed.delete(key);
       out.push({
         thread: t,
         pid: hit.pid,
         start: hit.proc.start,
-        cwd: meta.cwd,
+        cwd,
       });
     }
     return out;

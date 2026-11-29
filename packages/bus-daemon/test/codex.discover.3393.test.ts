@@ -325,6 +325,9 @@ describe("codexAttestor.discover (#3393)", () => {
     });
     expect(attestor.discover(new Set())).toEqual([]);
 
+    // With an eligible user thread present, transient lsof/ps failure returns undefined.
+    writeThread(w.codexDir, SUBAGENT);
+    w.state.locks.set(SUBAGENT, [P]);
     w.state.lsofUnknown = true;
     expect(attestor.discover(new Set())).toBeUndefined();
     w.state.lsofUnknown = false;
@@ -926,23 +929,29 @@ describe("daemon Codex first-write registration (#3393)", () => {
     expect(rules?.length).toBeGreaterThan(0);
   });
 
-  it("retries shortly after a lock watch event when rollout flushes after the first probe (without waiting for syncNow)", async () => {
+  it("retries shortly after a lock watch event when rollout flushes after the first probe without burning lsof early", async () => {
     const w = makeWorld();
     const myBusHome = tmp("ob-bh3393-");
     let seenUp!: () => void;
     const upReady = new Promise<void>((r) => {
       seenUp = r;
     });
-    let probes = 0;
+    let lockCreated = false;
+    let rolloutFlushed = false;
+    let lsofCalls = 0;
     const holdersOf = (files: string[]) => {
-      const res = w.holdersOf(files);
-      // First probe happens before rollout is flushed; flush rollout immediately after.
-      if (files.some((f) => f.endsWith(`${THREAD}.lock`)) && ++probes === 1) {
+      lsofCalls++;
+      return w.holdersOf(files);
+    };
+    const configHome = () => {
+      // Flush rollout right after the first watch probe sees the lock without rollout.
+      if (lockCreated && !rolloutFlushed) {
+        rolloutFlushed = true;
         queueMicrotask(() => {
           writeThread(w.codexDir, THREAD, { skipLock: true });
         });
       }
-      return res;
+      return myBusHome;
     };
     const h = await daemonHarness({
       attest: undefined,
@@ -951,7 +960,7 @@ describe("daemon Codex first-write registration (#3393)", () => {
         home: w.codexDir,
         busHome: myBusHome,
         discover: true,
-        configHome: () => myBusHome,
+        configHome,
         watchLocks: true,
         discoverDebounceMs: 10,
         procs: w.procs,
@@ -967,10 +976,84 @@ describe("daemon Codex first-write registration (#3393)", () => {
 
     // Real Codex order: lock file created FIRST, rollout flushed after initial probe.
     w.state.locks.set(THREAD, [P]);
+    lockCreated = true;
     writeThread(w.codexDir, THREAD, { skipRollout: true });
 
     await upReady;
-    expect(probes).toBeGreaterThanOrEqual(2);
+    // Rollout check runs before lsof so the pre-rollout probe burns zero lsof calls.
+    expect(lsofCalls).toBe(1);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
+  it("skips lsof/ps in discover() when rollout is absent or thread is a subagent (#3393)", () => {
+    const w = makeWorld();
+    // Lock exists without rollout yet, plus a subagent lock+rollout.
+    writeThread(w.codexDir, THREAD, { skipRollout: true });
+    writeThread(w.codexDir, SUBAGENT, {
+      meta: { source: { subagent: "review" }, thread_source: "subagent" },
+    });
+    w.state.locks.set(THREAD, [P]);
+    w.state.locks.set(SUBAGENT, [P]);
+    let lsofCalls = 0;
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      procs: w.procs,
+      holding: w.holding,
+      holdersOf: (files) => {
+        lsofCalls++;
+        return w.holdersOf(files);
+      },
+    });
+
+    expect(attestor.discover(new Set())).toEqual([]);
+    expect(lsofCalls).toBe(0);
+
+    // Once the user thread's rollout flushes, discover runs lsof once and admits only the user thread.
+    writeThread(w.codexDir, THREAD, { skipLock: true });
+    const found = attestor.discover(new Set());
+    expect(found).toEqual([{ thread: THREAD, pid: P, start: START, cwd: CWD }]);
+    expect(lsofCalls).toBe(1);
+  });
+
+  it("discovers a fresh Codex thread immediately when thread-writer-locks did not exist at daemon start (#3393)", async () => {
+    const w = makeWorld();
+    // Simulate a brand-new Codex profile where thread-writer-locks does not exist yet.
+    rmSync(join(w.codexDir, "thread-writer-locks"), {
+      recursive: true,
+      force: true,
+    });
+    const myBusHome = tmp("ob-bh3393-");
+    let seenUp!: () => void;
+    const upReady = new Promise<void>((r) => {
+      seenUp = r;
+    });
+    const h = await daemonHarness({
+      attest: undefined,
+      // Long sync interval so only the parent-directory watcher can discover it promptly.
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: true,
+        discoverDebounceMs: 10,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        retryMs: 0,
+        relockEvery: 15,
+      },
+    });
+    h.onFrame((f) => {
+      if (f.type === "agent_up" && f.agent_ref === THREAD) seenUp();
+    });
+
+    // Codex creates thread-writer-locks/ and its first lock + rollout AFTER daemon start.
+    w.state.locks.set(THREAD, [P]);
+    writeThread(w.codexDir, THREAD);
+
+    await upReady;
     expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
   });
 });
