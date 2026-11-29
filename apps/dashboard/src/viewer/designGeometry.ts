@@ -13,6 +13,9 @@ export type ArtboardSize = { width: number; height: number };
 export type ArtboardRect = Point & ArtboardSize;
 export type Camera = Point & { scale: number };
 export const DESIGN_CANVAS_TOP = 56;
+// Keep fitted artboard handles above the bottom dock. The handle extends
+// 22px below the board, and the dock occupies the bottom 62px.
+const DESIGN_FIT_BOTTOM = 96;
 
 export function orderLayers(
   layers: Artboard["elements"],
@@ -48,12 +51,21 @@ export function fitArtboards(
   const scale = Math.min(
     1,
     Math.max(1, viewport.clientWidth - 48) / (right - left),
-    Math.max(1, viewport.clientHeight - DESIGN_CANVAS_TOP - 48) /
+    Math.max(
+      1,
+      viewport.clientHeight - DESIGN_CANVAS_TOP - 24 - DESIGN_FIT_BOTTOM,
+    ) /
       (bottom - top),
   );
   return {
     x: (viewport.clientWidth - (right + left) * scale) / 2,
-    y: (viewport.clientHeight + DESIGN_CANVAS_TOP - (bottom + top) * scale) / 2,
+    y:
+      (viewport.clientHeight +
+        DESIGN_CANVAS_TOP +
+        24 -
+        DESIGN_FIT_BOTTOM -
+        (bottom + top) * scale) /
+      2,
     scale,
   };
 }
