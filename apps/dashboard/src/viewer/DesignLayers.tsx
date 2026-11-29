@@ -10,7 +10,7 @@ import {
   PopoverTrigger,
 } from "@oa/ui/shadcn";
 import { Layers } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type Artboard, orderLayers } from "./designGeometry";
 
 type Layer = Artboard["elements"][number];
@@ -34,6 +34,7 @@ export function DesignLayers({
   remove?: () => Promise<boolean>;
   duplicate?: () => void;
 }) {
+  const confirmationTitle = useRef<HTMLHeadingElement>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -193,8 +194,20 @@ export function DesignLayers({
             if (!open) select(selected.id);
           }}
         >
-          <DialogContent>
-            <DialogTitle>
+          <DialogContent
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || removing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setConfirm(false);
+              select(selected.id);
+            }}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              confirmationTitle.current?.focus();
+            }}
+          >
+            <DialogTitle ref={confirmationTitle} tabIndex={-1}>
               Remove {labels[selected.id]?.value ?? selected.kind}?
             </DialogTitle>
             <DialogDescription>

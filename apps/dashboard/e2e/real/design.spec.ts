@@ -2969,6 +2969,7 @@ test("duplicating a container preserves descendants and appearance after reopeni
       exact: true,
     });
     await expect(removal.getByText(/1 child layers/)).toBeVisible();
+    await expect(removal.getByRole("heading")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(removal).toBeHidden();
     expect(
@@ -3026,9 +3027,7 @@ test("authors add and rename pages while recovering a failed save at phone width
   const id = new URL(page.url()).pathname.split("/")[2];
   await page.getByRole("button", { name: "Close panel", exact: true }).click();
   const navigation = page.getByRole("navigation", { name: "Design pages" });
-  await navigation
-    .getByRole("button", { name: "Add page", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
   const add = page.getByRole("dialog", { name: "Add page", exact: true });
   await add.getByLabel("Page name", { exact: true }).fill("Service details");
   await page.route(`**${designPath(id)}`, async (route) => {
@@ -3053,9 +3052,7 @@ test("authors add and rename pages while recovering a failed save at phone width
   await expect(
     navigation.getByRole("button", { name: "Service details", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  await navigation
-    .getByRole("button", { name: "Rename page", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Rename page", exact: true }).click();
   const rename = page.getByRole("dialog", { name: "Rename page", exact: true });
   await rename.getByLabel("Page name", { exact: true }).fill("服務詳情");
   await rename.getByLabel("Page name", { exact: true }).press("Enter");
@@ -3067,9 +3064,7 @@ test("authors add and rename pages while recovering a failed save at phone width
   await expect(
     page.getByRole("region", { name: "Mobile Artboard 1", exact: true }),
   ).toBeVisible();
-  await navigation
-    .getByRole("button", { name: "Add page", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Add page", exact: true }).click();
   await add.getByLabel("Page name", { exact: true }).fill("Overview");
   await add.getByLabel("Page name", { exact: true }).press("Enter");
   await expect(add).toBeHidden();

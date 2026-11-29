@@ -762,22 +762,24 @@ export function DesignCanvas({
   return (
     <div className="absolute inset-0 flex flex-col bg-muted/40" style={style}>
       <div className="border-b border-border bg-background px-4 py-2">
-        <nav className="flex flex-wrap gap-1" aria-label="Design pages">
-          {pages.map(({ id, name }) => (
-            <Button
-              key={id}
-              size="sm"
-              className="max-w-full min-w-0"
-              variant={id === page?.id ? "secondary" : "ghost"}
-              aria-current={id === page?.id ? "page" : undefined}
-              onClick={() => {
-                setCamera(undefined);
-                onSelect({ page: id });
-              }}
-            >
-              <span className="truncate">{name}</span>
-            </Button>
-          ))}
+        <div className="flex flex-wrap gap-1">
+          <nav className="flex flex-wrap gap-1" aria-label="Design pages">
+            {pages.map(({ id, name }) => (
+              <Button
+                key={id}
+                size="sm"
+                className="max-w-full min-w-0"
+                variant={id === page?.id ? "secondary" : "ghost"}
+                aria-current={id === page?.id ? "page" : undefined}
+                onClick={() => {
+                  setCamera(undefined);
+                  onSelect({ page: id });
+                }}
+              >
+                <span className="truncate">{name}</span>
+              </Button>
+            ))}
+          </nav>
           {editable && (
             <>
               <DesignPageDialog
@@ -805,7 +807,7 @@ export function DesignCanvas({
               )}
             </>
           )}
-        </nav>
+        </div>
         <DesignCanvasToolbar
           artboards={artboards}
           selectedArtboard={selectedArtboard}
