@@ -921,13 +921,32 @@ function scanPython(text: string, file: string): Hit[] {
  */
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
 
+/** Replaces quoted spans in a single-line prefix with `x` so spaces inside quotes stay one word. */
+const collapseQuotedArgs = (s: string): string =>
+  s.replace(/'[^']*'|"(\\.|[^"\\])*"/g, "x");
+
+/** Inserts a leading space before redirection operators attached to a command word (e.g. `sleep</dev/null`). */
+const separateAttachedRedirs = (s: string): string =>
+  s.replace(
+    /(^|\s)(\d*(?:<<<|<<-?|>>|<>|<&|>&|&>|&>>|<|>))|(<<<|<<-?|>>|<>|<&|>&|&>|&>>|<|>)/g,
+    (
+      _m,
+      lead: string | undefined,
+      fdRedir: string | undefined,
+      redir: string,
+    ) => (fdRedir ? `${lead ?? ""}${fdRedir}` : ` ${redir}`),
+  );
+
 /** Returns the command word of a shell segment (after control keywords, redirections, env assignments, and wrappers). */
 function segmentCommandWord(seg: string): {
   cmd: string;
   argCount: number;
   args: string[];
 } {
-  const words = stripRedirections(seg.trim().split(/\s+/).filter(Boolean));
+  const normalized = separateAttachedRedirs(collapseQuotedArgs(seg));
+  const words = stripRedirections(
+    normalized.trim().split(/\s+/).filter(Boolean),
+  );
   let i = 0;
   while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
   while (i < words.length) {
@@ -1050,6 +1069,9 @@ function isShellInlineCodePrefix(linePrefix: string): boolean {
   const nonRedir = stripRedirections(args);
   // `sh <<< 'sleep 0.01'` feeds stdin to the shell only when stdin is executed as code.
   if (/<<<\s*$/.test(last)) return shellReadsStdinAsCode(nonRedir);
+  // A quoted string immediately after a redirection operator (`< "my file"`, `>"out"`) is a filename, not `-c` code.
+  if (/(?:^|\s|\S)\d*(?:<<-?|>>|<>|<&|>&|&>|&>>|<|>)\s*$/.test(last))
+    return false;
   // For `sh -c <script> [arg0 arg1 ...]`, only the first operand after options is code.
   const { hasC, operands } = parseShellInvocation(nonRedir);
   return hasC && operands.length === 0;
