@@ -93,6 +93,7 @@ export interface Ctx {
   /** A time in the install's two-year life, in ms. */
   time: () => number;
   scale: number;
+  nativeDesign: boolean;
   count: (table: keyof typeof SHAPE) => number;
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
@@ -115,6 +116,7 @@ const START = Date.UTC(2024, 10, 1);
 const SPAN = 2 * 365 * 86_400_000;
 const ROLES = ["viewer", "editor", "manager"] as const;
 const FORMATS = ["html", "markdown", "code", "pdf", "image"] as const;
+const DESIGN_ARTIFACT_INTERVAL = 100;
 const WORDS =
   "plan report launch budget roadmap draft notes review design spec chart weekly metrics onboarding migration release audit summary sales hiring".split(
     " ",
@@ -344,13 +346,17 @@ export const RULES: Record<string, Rule> = {
         owner_id: owner.id,
         title: `${words(c, 3)} ${i}`,
         description: c.rand() < 0.5 ? words(c, 8) : null,
-        format: c.weighted({
-          html: 6,
-          markdown: 2,
-          code: 1,
-          pdf: 0.5,
-          image: 0.5,
-        }),
+        format:
+          c.nativeDesign && i % DESIGN_ARTIFACT_INTERVAL === 0
+            ? "design"
+            : c.weighted({
+                html: 6,
+                markdown: 2,
+                code: 1,
+                pdf: 0.5,
+                image: 0.5,
+              }),
+        archived: i % 20 === 0 ? 1 : 0,
         visibility: c.weighted({ private: 6, team: 3, public: 1 }),
         current_version: 1 + (i % 4),
         capabilities: '{"db":false,"viewer":false,"storage":false}',
@@ -388,10 +394,28 @@ export const RULES: Record<string, Rule> = {
         created_by: a.owner,
         created_at: c.time(),
         text_indexed: 1,
-        format: c.pick(FORMATS),
+        format:
+          c.nativeDesign && Math.floor(i / 4) % DESIGN_ARTIFACT_INTERVAL === 0
+            ? "design"
+            : c.pick(FORMATS),
         agent_via: c.rand() < 0.5 ? "mcp" : null,
         index_failed: 0,
         thumb_failed: 0,
+      };
+    },
+  },
+  design_requests: {
+    rows: (c) => Math.ceil(c.artifacts.length / DESIGN_ARTIFACT_INTERVAL),
+    row(i, c) {
+      const artifact = c.artifacts[i * DESIGN_ARTIFACT_INTERVAL];
+      if (!artifact) return null;
+      return {
+        artifact_id: artifact.id,
+        actor: artifact.owner,
+        request_id: `seed-design-${i}`,
+        version: 1,
+        fingerprint: "seed",
+        inverse: "[]",
       };
     },
   },
@@ -1106,7 +1130,7 @@ function prng(seed: number): () => number {
   };
 }
 
-function context(scale: number): Ctx {
+function context(scale: number, nativeDesign: boolean): Ctx {
   const rand = prng(1213);
   const int = (n: number) => Math.floor(rand() * n);
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -1130,6 +1154,7 @@ function context(scale: number): Ctx {
     },
     time: () => START + int(SPAN),
     scale,
+    nativeDesign,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
     sharedSpaces: [],
@@ -1162,7 +1187,7 @@ export function seed(
     );
   }
   const tables = new Set(seedableTables(db));
-  const c = context(opts.scale ?? 1);
+  const c = context(opts.scale ?? 1, tables.has("design_requests"));
   const out: Record<string, number> = {};
   const t0 = performance.now();
   for (const [table, rule] of Object.entries(rules)) {
