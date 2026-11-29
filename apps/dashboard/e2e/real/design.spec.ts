@@ -2916,6 +2916,42 @@ test("duplicating a container preserves descendants and appearance after reopeni
       fill: "#123456",
       radius: 12,
     });
+    await page.keyboard.press("Escape");
+    const properties = page.getByRole("button", {
+      name: "Properties",
+      exact: true,
+    });
+    if ((await properties.getAttribute("aria-expanded")) !== "true")
+      await properties.click();
+    await page.getByRole("button", { name: /^Undo v/ }).click();
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native?.layout.value[0].boards[0].elements.length,
+      )
+      .toBe(2);
+    const restored = await inspect();
+    expect(
+      restored.native?.layout.value[0].boards[0].elements.map(({ id }) => id),
+    ).toEqual([container, button]);
+    expect(restored.native?.elements[copy.id]?.value).toBeNull();
+    expect(restored.native?.appearance?.[copy.id]?.value).toBeNull();
+    await page
+      .getByRole("button", { name: "Close panel", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Service card container", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Duplicate layer", exact: true })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native?.layout.value[0].boards[0].elements.length,
+      )
+      .toBe(4);
     await page.reload();
     await expect(
       page
