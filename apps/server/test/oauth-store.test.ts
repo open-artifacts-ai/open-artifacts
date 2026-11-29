@@ -23,7 +23,12 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
-import { admitStage } from "../src/services/upload-staging.js";
+import { publish } from "../src/services/artifacts.js";
+import { createDesign } from "../src/services/design.js";
+import {
+  admitStage,
+  stagedUploadPrefix,
+} from "../src/services/upload-staging.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -322,11 +327,11 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * listed deliveries older than 30 days (one D1 batch, counted per statement),
  * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
  * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * The upload lifecycle adds 4 even with inactive staging: the protocol
- * checks in purge, upload expiry and legacy journal recovery, and the
- * legacy journal page select, which reads its cursor inline.
+ * Inactive staging adds the upload expiry and legacy journal protocol
+ * checks, plus the journal page select. The old purge select is replaced
+ * by a conditional turn claim that also checks for eligible artifacts.
  */
-const NIGHTLY_QUERIES = 34;
+const NIGHTLY_QUERIES = 33;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -794,7 +799,7 @@ describe("#769 and revocation", () => {
       path: "active idle",
       active: true,
       backlog: false,
-      queries: 37,
+      queries: 36,
       leases: 0,
       markers: 0,
     },
@@ -802,7 +807,7 @@ describe("#769 and revocation", () => {
       path: "daily-only lease night",
       active: true,
       backlog: true,
-      queries: 50,
+      queries: 49,
       leases: 1,
       markers: 0,
     },
@@ -810,7 +815,7 @@ describe("#769 and revocation", () => {
       path: "daily-only marker night",
       active: true,
       backlog: true,
-      queries: 46,
+      queries: 45,
       leases: 0,
       markers: 3,
     },
@@ -818,7 +823,7 @@ describe("#769 and revocation", () => {
       path: "winning daily slot",
       active: true,
       backlog: true,
-      queries: 46,
+      queries: 45,
       leases: 0,
       markers: 0,
     },
@@ -826,7 +831,7 @@ describe("#769 and revocation", () => {
       path: "regular recovery tick",
       active: true,
       backlog: true,
-      queries: 30,
+      queries: 31,
       leases: 3,
       markers: 3,
     },
@@ -837,6 +842,9 @@ describe("#769 and revocation", () => {
       const stageIds: string[] = [];
       const legacyKeys: string[] = [];
       const orphanKeys: string[] = [];
+      const purgeIds: string[] = [];
+      const purgeBacklog =
+        path === "daily-only lease night" || path === "winning daily slot";
       const userId = backlog
         ? (await login(email("nightly"))).userId
         : undefined;
@@ -855,6 +863,48 @@ describe("#769 and revocation", () => {
             .run();
           await env.FILES.put(key, "old");
         }
+      }
+      if (purgeBacklog && userId) {
+        const owner = {
+          id: userId,
+          email: email("purge"),
+          name: null,
+          lastSeenAt: null,
+          role: "member" as const,
+        };
+        const design = await createDesign(
+          env,
+          owner,
+          {
+            title: "Expired native Design",
+            requestId: crypto.randomUUID(),
+            template: "blank",
+          },
+          null,
+        );
+        const html = await publish(
+          env,
+          owner,
+          {
+            title: "Expired HTML",
+            format: "html",
+            content: "<p>Expired HTML</p>",
+          },
+          null,
+        );
+        purgeIds.push(design.id, html.id);
+        // This still-live legacy slot must be journaled by the artifact
+        // purge, independently of the nightly legacy-expiry cutoff.
+        const id = newId();
+        const key = `files/${design.id}/pending`;
+        legacyKeys.push(key);
+        await env.DB.prepare(
+          `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, received_at)
+           values (?, ?, ?, ?, 3, 'text/plain', 'pending.txt', ?, -1)`,
+        )
+          .bind(id, design.id, userId, key, Date.now())
+          .run();
+        await env.FILES.put(key, "old");
       }
       if (active)
         await env.DB.prepare(
@@ -887,6 +937,40 @@ describe("#769 and revocation", () => {
           await env.FILES.put(key, crypto.randomUUID(), {
             customMetadata: { kind: "ready" },
           });
+        }
+      }
+      if (purgeBacklog && userId) {
+        const [designId, htmlId] = purgeIds;
+        for (let i = 0; i < 3; i++) {
+          expect(
+            await admitStage(env, {
+              id: newId(),
+              artifactId: designId,
+              userId,
+              size: 3,
+              type: "text/plain",
+              path: `linked-${i}.txt`,
+              digest: null,
+              now: 0,
+              reserve: false,
+            }),
+          ).toBe(true);
+        }
+        await env.DB.prepare(
+          "update uploads set created_at = ?, stage_revision = stage_revision + 1 where artifact_id = ? and stage_cell is not null",
+        )
+          .bind(Date.now(), designId)
+          .run();
+        await env.FILES.put(`${stagedUploadPrefix(designId)}retained`, "asset");
+        await env.DB.prepare(
+          "update artifacts set deleted_at = case id when ? then 1 else 2 end where id in (?, ?)",
+        )
+          .bind(designId, designId, htmlId)
+          .run();
+        if (path === "daily-only lease night") {
+          await env.DB.prepare(
+            "insert into settings (key, value) values ('cron_purge_turn_daily', 'purge')",
+          ).run();
         }
       }
       // A backlog past one night's OAuth slot: expired rows only.
@@ -959,22 +1043,66 @@ describe("#769 and revocation", () => {
           .bind(`${prefix}%`)
           .first<number>("n");
         expect(left).toBe(tickOnly ? n : 1);
-        for (const key of legacyKeys)
+        for (const key of legacyKeys.slice(0, 2))
           expect(Boolean(await env.FILES.head(key))).toBe(tickOnly);
+        const purgeRemaining = () =>
+          env.DB.prepare(
+            "select id from artifacts where id in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(purgeIds))
+            .all<{ id: string }>();
 
-        if (path === "daily-only lease night") {
-          // A dedicated daily trigger can reach both queues without a recovery
-          // trigger. Move the schedule forward through both lanes and past
-          // the initial caps without releasing any untouched lease early.
-          for (let i = 1; i <= 6; i++) await fire(DAILY_CRON, at + i * 2 * day);
+        if (purgeBacklog) {
+          expect((await purgeRemaining()).results).toHaveLength(2);
+          if (cron === DAILY_CRON) {
+            await env.DB.prepare(
+              "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+            )
+              .bind(n - 1, `${prefix}purge:`, nowS() - 10)
+              .run();
+          }
+          const next = countingDb(env.DB);
+          await fire(
+            cron,
+            at + (cron === DAILY_CRON ? 2 * day : 2 * 60_000),
+            next.db,
+          );
+          expect(next.sqls.length).toBeLessThanOrEqual(50);
+          expect(next.oauthKv()).toHaveLength(
+            cron === DAILY_CRON ? OAUTH_SWEEP_QUERIES : 0,
+          );
+          console.log("PURGE CENSUS", path, next.sqls.length);
+          expect((await purgeRemaining()).results.map(({ id }) => id)).toEqual([
+            purgeIds[1],
+          ]);
+          expect(
+            (await env.FILES.list({ prefix: `files/${purgeIds[0]}/` })).objects,
+          ).toHaveLength(0);
+          expect(
+            (await env.FILES.list({ prefix: stagedUploadPrefix(purgeIds[0]) }))
+              .objects,
+          ).toHaveLength(0);
+          expect((await remainingLeases()).results).toHaveLength(
+            stageIds.length - leases,
+          );
+          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+          // Skip dates to verify the persisted turns are independent of
+          // calendar parity, and keep counting every separate invocation.
+          for (let i = 2; i <= 10; i++) {
+            const follow = countingDb(env.DB);
+            await fire(
+              cron,
+              at + i * (cron === DAILY_CRON ? 2 * day : 2 * 60_000),
+              follow.db,
+            );
+            expect(follow.sqls.length).toBeLessThanOrEqual(50);
+          }
+          expect((await purgeRemaining()).results).toHaveLength(0);
+          expect(
+            (await env.FILES.list({ prefix: `files/${purgeIds[1]}/` })).objects,
+          ).toHaveLength(0);
           expect((await remainingLeases()).results).toHaveLength(0);
           expect(await remainingMarkers()).toBe(0);
-        } else if (path === "winning daily slot") {
-          const next = countingDb(env.DB);
-          await fire(RECOVERY_CRON, at + 2 * 60_000, next.db);
-          expect(next.sqls.length).toBeLessThanOrEqual(50);
-          expect((await remainingLeases()).results).toHaveLength(1);
-          expect(await remainingMarkers()).toBe(1);
         }
       } finally {
         f.mockRestore();
@@ -1004,7 +1132,7 @@ describe("#769 and revocation", () => {
           await env.FILES.delete([...orphanKeys, ...legacyKeys]);
         }
         await env.DB.prepare(
-          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran')",
+          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery')",
         ).run();
       }
     },

@@ -97,11 +97,19 @@ describe("purgeDeleted", () => {
     // and calls cron's scheduled.
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
+    const purge = (await waits[0]) as PromiseSettledResult<unknown>[];
+    expect(purge.map((s) => s.status)).toEqual([
+      "fulfilled", // purge
+      "fulfilled", // OAuth
+      "fulfilled", // mark the day
+    ]);
+    waits.length = 0;
+    await worker.scheduled?.({} as ScheduledController, env, ctx);
+    expect(waits).toHaveLength(1);
     const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
     f.mockRestore();
     expect(settled.map((s) => s.status)).toEqual([
-      "fulfilled",
-      "fulfilled",
+      "fulfilled", // sweepUploads
       "fulfilled", // sweepPictures (#2508)
       "fulfilled", // sweepInboxLater (#2762)
       "fulfilled", // sweepEmailEvents (#2650)

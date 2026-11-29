@@ -23,6 +23,7 @@ import {
   purgeDeleted,
   reindexStale,
   sweepLostIndexJobs,
+  takePurgeTurn,
 } from "./services/artifacts.js";
 import { sweepAuditEvents } from "./services/audit.js";
 import { drainRunVersionFanout } from "./services/bus.js";
@@ -243,6 +244,11 @@ async function run(
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
     const nightly = inDailySlot(at) && (await claimDaily(env, at));
+    const now = Date.now();
+    if (!nightly && (await takePurgeTurn(env, now, "recovery"))) {
+      ctx.waitUntil(purgeDeleted(env, now, true));
+      return;
+    }
     // Leave staged maintenance to the other ticks when this tick runs the
     // whole daily inventory. waitUntil tasks share the invocation's budget.
     ctx.waitUntil(
@@ -265,21 +271,19 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (nightly) daily(env, ctx, Date.now(), false, "slot");
+    if (nightly) await daily(env, ctx, now, false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
-    daily(env, ctx, Date.now(), false, "daily");
-    return;
+    return daily(env, ctx, Date.now(), false, "daily");
   }
   if (event.cron === DAILY_CRON) {
     // Self-host: the slot tick may have claimed the day already (a late
     // 03:17 delivery), so DAILY_CRON claims it too; one run either way.
     if (!(await claimDaily(env, event.scheduledTime ?? Date.now()))) return;
-    daily(env, ctx, Date.now(), false, "daily");
-    return;
+    return daily(env, ctx, Date.now(), false, "daily");
   }
-  daily(env, ctx, Date.now(), true, "daily");
+  return daily(env, ctx, Date.now(), true, "daily");
 }
 
 /**
@@ -346,50 +350,65 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
   }
 }
 
-function daily(
+async function daily(
   env: Env,
   ctx: ExecutionContext,
   now: number,
   mark: boolean,
   via: "slot" | "daily",
-): void {
+): Promise<void> {
   // One line per daily run: Platform checks exactly one per UTC day.
   logInfo("cron_daily_ran", { day: utcDay(now), via });
-  ctx.waitUntil(
-    Promise.allSettled([
-      purgeDeleted(env, now),
-      sweepUploads(env, now, via === "slot" ? "legacy" : "daily"),
-      sweepPictures(env, now),
-      sweepInboxLater(env, now),
-      sweepEmailEvents(env, now),
-      sweepUngrantedClients(env, now),
-      // Expired OAuth store rows (reads already skip them) and old tombstones.
+  const purgeOnly = via === "daily" && (await takePurgeTurn(env, now, "daily"));
+  const dayMark = mark
+    ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
+    : null;
+  if (purgeOnly) {
+    // A standalone daily trigger alternates purge and the other daily jobs
+    // under backlog. OAuth still gets its bounded slot on every daily run.
+    settleDaily(ctx, [
+      purgeDeleted(env, now, true),
       sweepOAuthStore(env, now),
-      reindexStale(env, now),
-      sweepEmailCounters(env, now),
-      sweepLoginCodes(env, now),
-      // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
-      env.HOSTED === "1" ? null : checkLatestRelease(env, now),
-      expirePending(env, now, { cron: true }),
-      sweepAuditEvents(env, now),
-      // #2632: the one setup reminder, three days after a first login.
-      sendSetupReminders(env, now),
-      // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
-      backfillActivation(env),
-      // #2577: held requests past their 7 days lapse; old lapsed ones go.
-      lapseHeld(env, now),
-      // #2851: a held target whose D1 request row failed to write gets its row.
-      reconcileHeld(env, now),
-      // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
-      // lost one.
-      directoryMode(env) === "off" ? null : kickSync(env, "cron"),
-      // Another self-host cron marks the day, so a slot tick doesn't run it
-      // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
-      // per-install triggers): nothing to mark.
-      mark
-        ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
-        : null,
-    ]).then((rs) => {
+      dayMark,
+    ]);
+    return;
+  }
+  settleDaily(ctx, [
+    sweepUploads(env, now, via === "slot" ? "legacy" : "daily"),
+    sweepPictures(env, now),
+    sweepInboxLater(env, now),
+    sweepEmailEvents(env, now),
+    sweepUngrantedClients(env, now),
+    // Expired OAuth store rows (reads already skip them) and old tombstones.
+    sweepOAuthStore(env, now),
+    reindexStale(env, now),
+    sweepEmailCounters(env, now),
+    sweepLoginCodes(env, now),
+    // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
+    env.HOSTED === "1" ? null : checkLatestRelease(env, now),
+    expirePending(env, now, { cron: true }),
+    sweepAuditEvents(env, now),
+    // #2632: the one setup reminder, three days after a first login.
+    sendSetupReminders(env, now),
+    // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
+    backfillActivation(env),
+    // #2577: held requests past their 7 days lapse; old lapsed ones go.
+    lapseHeld(env, now),
+    // #2851: a held target whose D1 request row failed to write gets its row.
+    reconcileHeld(env, now),
+    // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
+    // lost one.
+    directoryMode(env) === "off" ? null : kickSync(env, "cron"),
+    // Another self-host cron marks the day, so a slot tick doesn't run it
+    // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
+    // per-install triggers): nothing to mark.
+    dayMark,
+  ]);
+}
+
+function settleDaily(ctx: ExecutionContext, jobs: unknown[]) {
+  ctx.waitUntil(
+    Promise.allSettled(jobs).then((rs) => {
       for (const r of rs)
         if (r.status === "rejected") logError("cron_task_failed", r.reason);
       return rs;

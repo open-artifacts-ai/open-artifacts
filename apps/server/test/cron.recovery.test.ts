@@ -150,7 +150,7 @@ describe("the daily slot", () => {
 });
 
 describe("RECOVERY_CRON", () => {
-  it("an idle tick with thumbnails and push: the sweep and fan-out, five D1 statements, no daily work", async () => {
+  it("an idle tick with thumbnails and push: the sweep and fan-out, six D1 statements, no daily work", async () => {
     await scanDone();
     const { env: e, n } = counting({
       ...(env as Env),
@@ -170,12 +170,12 @@ describe("RECOVERY_CRON", () => {
     await c.drain();
     // The text and pdf-thumbnail windows (one indexed read each), the
     // drain's cursor read (#2719), the first-comment scan's marker read
-    // (#2953), and the upload protocol check.
-    expect(n.q).toBe(5);
+    // (#2953), the upload protocol check, and the purge eligibility check.
+    expect(n.q).toBe(6);
     expect(await ranDay()).toBeNull();
   });
 
-  it("an idle tick with push and without server thumbnails executes four D1 statements", async () => {
+  it("an idle tick with push and without server thumbnails executes five D1 statements", async () => {
     await scanDone();
     const { env: e, n } = counting(env as Env);
     const c = ctxOf();
@@ -185,8 +185,8 @@ describe("RECOVERY_CRON", () => {
       c.ctx,
     );
     await c.drain();
-    // Sweep, fan-out cursor, scan marker, and upload protocol check.
-    expect(n.q).toBe(4);
+    // Sweep, fan-out cursor, scan marker, upload protocol check, and purge eligibility check.
+    expect(n.q).toBe(5);
   });
 
   it("the 03:16 tick runs no daily work; the 03:18 tick runs it once and logs it; 03:20 doesn't", async () => {

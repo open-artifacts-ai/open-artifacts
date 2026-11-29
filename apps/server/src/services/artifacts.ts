@@ -2631,31 +2631,61 @@ export const purgeBackoff = (attempts: number) =>
   2 ** Math.min(Math.max(attempts, 1) - 1, 5) * DAY - 60_000;
 type PurgeBudget = { deletes: number; listed: number };
 const canPurge = (b: PurgeBudget) => b.deletes > 0 && b.listed > 0;
+const PURGE_ELIGIBLE = `deleted_at is not null and (deleted_at < ?1
+  or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id))
+  and (purge_after is null or purge_after <= ?2)`;
+
+/** Alternate purge with the other work on an actual callback, while eligible. */
+export async function takePurgeTurn(
+  env: Env,
+  now: number,
+  cadence: "daily" | "recovery",
+): Promise<boolean> {
+  const turn = await env.DB.prepare(
+    `insert into settings (key, value)
+     select ?3, 'purge' where exists (select 1 from artifacts where ${PURGE_ELIGIBLE})
+     on conflict (key) do update set value =
+       case settings.value when 'purge' then 'other' else 'purge' end
+     returning value`,
+  )
+    .bind(now - LIMITS.softDeleteDays * DAY, now, `cron_purge_turn_${cadence}`)
+    .first<string>("value")
+    .catch((error) => {
+      logError("purge_turn_failed", error);
+      return null;
+    });
+  return turn === "purge";
+}
 
 /**
  * Hard-deletes artifacts soft-deleted more than softDeleteDays ago, at most
- * PURGE_BATCH per run, PURGE_R2_DELETES deletes and PURGE_KEYS_LISTED listed
- * keys; the rest wait for the next
- * run. Per artifact: R2 `files/{id}/` (restored versions share these keys) and
+ * PURGE_BATCH per run, with a smaller limit on scheduled turns. Per artifact:
+ * R2 `files/{id}/` (restored versions share these keys) and
  * `thumbs/{id}.webp`, then DO storage, then the rows (versions/shares cascade).
  * Returns the number purged.
  */
-export async function purgeDeleted(env: Env, now: number): Promise<number> {
+export async function purgeDeleted(
+  env: Env,
+  now: number,
+  scheduled = false,
+): Promise<number> {
   const staged = await stagingActive(env);
   const cutoff = now - LIMITS.softDeleteDays * DAY;
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
     `select id, rowid as rid, purge_attempts as attempts from artifacts
-     where deleted_at is not null and (deleted_at < ?
-       or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id))
-       and (purge_after is null or purge_after <= ?)
+     where ${PURGE_ELIGIBLE}
      order by purge_attempts, deleted_at limit ?`,
   )
-    .bind(cutoff, now, staged ? 12 : PURGE_BATCH)
+    .bind(cutoff, now, scheduled ? 1 : staged ? 12 : PURGE_BATCH)
     .all<{ id: string; rid: number; attempts: number }>();
   const budget: PurgeBudget = {
-    deletes: PURGE_R2_DELETES,
+    // A scheduled turn bounds per-artifact D1 work: two selection reads,
+    // three protocol/fence statements, five for legacy slots, up to 18
+    // for staged leases, four storage guards, and nine terminal writes.
+    // A fenced artifact with more pages resumes on its next purge turn.
+    deletes: scheduled ? 4 : PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   };
   let purged = 0;
