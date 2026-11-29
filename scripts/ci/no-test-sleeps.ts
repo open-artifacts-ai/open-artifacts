@@ -114,9 +114,21 @@ function timerCalleeName(
   return undefined;
 }
 
+const isAbortSignalTimeout = (expr: ts.Expression): boolean => {
+  const u = unwrap(expr);
+  return (
+    ts.isCallExpression(u) &&
+    ts.isPropertyAccessExpression(u.expression) &&
+    u.expression.name.text === "timeout" &&
+    ts.isIdentifier(u.expression.expression) &&
+    u.expression.expression.text === "AbortSignal"
+  );
+};
+
 function collectAliases(sf: ts.SourceFile) {
   const timers = new Map<string, string>();
   const timerDecls = new Map<string, ts.Node>();
+  const timeoutSignals = new Set<string>();
   const fns: FnMap = new Map();
   visit(sf, (n) => {
     if (ts.isFunctionDeclaration(n) && n.name) fns.set(n.name.text, n);
@@ -127,6 +139,7 @@ function collectAliases(sf: ts.SourceFile) {
     ) {
       const init = unwrap(n.initializer);
       if (isFn(init)) fns.set(n.name.text, init);
+      else if (isAbortSignalTimeout(init)) timeoutSignals.add(n.name.text);
       else if (isModImport(init, isTimersMod)) timers.set(n.name.text, "*");
       else {
         const t = timerCalleeName(init, timers);
@@ -162,7 +175,7 @@ function collectAliases(sf: ts.SourceFile) {
     }
     return undefined;
   });
-  return { timers, timerDecls, fns };
+  return { timers, timerDecls, timeoutSignals, fns };
 }
 
 function findDeclInScope(ident: ts.Identifier): ts.Node | undefined {
@@ -609,7 +622,13 @@ export function scanText(text: string, file = ""): Hit[] {
     true,
     scriptKindFor(file),
   );
-  const { timers, timerDecls, fns } = collectAliases(sf);
+  const { timers, timerDecls, timeoutSignals, fns } = collectAliases(sf);
+  const isTimeoutSignalRef = (expr: ts.Expression | undefined): boolean => {
+    if (!expr) return false;
+    const u = unwrap(expr);
+    if (isAbortSignalTimeout(u)) return true;
+    return ts.isIdentifier(u) && timeoutSignals.has(u.text);
+  };
   const byLine = new Map<number, Hit>();
   const add = (node: ts.Node, why: string) => {
     const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -669,6 +688,36 @@ export function scanText(text: string, file = ""): Hit[] {
       n.expression.name.text === "waitForTimeout"
     ) {
       add(n, "waitForTimeout");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      n.expression.expression.text === "Atomics" &&
+      (n.expression.name.text === "wait" ||
+        n.expression.name.text === "waitAsync")
+    ) {
+      add(n, "Atomics.wait");
+    } else if (
+      ts.isCallExpression(n) &&
+      ((ts.isIdentifier(n.expression) && n.expression.text === "once") ||
+        (ts.isPropertyAccessExpression(n.expression) &&
+          n.expression.name.text === "once")) &&
+        isTimeoutSignalRef(n.arguments[0]) &&
+        n.arguments[1] &&
+        ts.isStringLiteral(n.arguments[1]) &&
+      n.arguments[1].text === "abort"
+    ) {
+      add(n, "AbortSignal.timeout wait");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "addEventListener" &&
+      isTimeoutSignalRef(n.expression.expression) &&
+      n.arguments[0] &&
+      ts.isStringLiteral(n.arguments[0]) &&
+      n.arguments[0].text === "abort"
+    ) {
+      add(n, "AbortSignal.timeout wait");
     } else if (
       ts.isNewExpression(n) &&
       isPromiseCtor(n.expression) &&

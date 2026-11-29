@@ -99,6 +99,25 @@ describe("no-test-sleeps", () => {
       "await promise;",
     ].join("\n");
     expect(scanText(rejectDeadlineWithResolvers)).toEqual([]);
+
+    const expiryOnlyWaits = [
+      "const signal = AbortSignal.timeout(50);",
+      'await once(signal, "abort");',
+      'expect(Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)).toBe("timed-out");',
+    ].join("\n");
+    expect(scanText(expiryOnlyWaits).map((h) => [h.line, h.why])).toEqual([
+      [2, "AbortSignal.timeout wait"],
+      [3, "Atomics.wait"],
+    ]);
+
+    const explicitAbortAndFetchDeadline = [
+      "const controller = new AbortController();",
+      'const wait = once(controller.signal, "abort");',
+      "controller.abort();",
+      "await wait;",
+      "await fetch(url, { signal: AbortSignal.timeout(15_000) });",
+    ].join("\n");
+    expect(scanText(explicitAbortAndFetchDeadline)).toEqual([]);
   });
 
   it("permits simulated time under active fake timers and flags real sleeps after reset or Date-only fakes", () => {
