@@ -2907,10 +2907,31 @@ test("keyboard users create, resize, and preview a Design at phone width", async
   await tabTo(properties);
   await properties.press("Enter");
   await expect(properties).toHaveAttribute("aria-expanded", "true");
+  const id = new URL(page.url()).pathname.split("/")[2];
+  const inspectGeometry = async (version?: number) => {
+    const response = await page.request.get(designPath(id), {
+      params: version === undefined ? {} : { version: String(version) },
+    });
+    expect(response.ok()).toBe(true);
+    return DesignSnapshotSchema.parse(await response.json());
+  };
+  const beforeGeometry = await inspectGeometry();
+  const originalPosition = await copy.getAttribute("data-artboard-position");
   const width = page.getByLabel("Width", { exact: true });
-  await tabTo(width);
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("360");
+  const originalWidth = await width.inputValue();
+  const originalHeight = await page
+    .getByLabel("Height", { exact: true })
+    .inputValue();
+  for (const [name, value] of [
+    ["Width", "360"],
+    ["Height", "820"],
+    ["X", "120"],
+    ["Y", "72"],
+  ]) {
+    await tabTo(page.getByLabel(name, { exact: true }));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(value);
+  }
   await activate(
     page.getByRole("button", { name: "Save properties", exact: true }),
   );
@@ -2918,6 +2939,43 @@ test("keyboard users create, resize, and preview a Design at phone width", async
     "width",
     "360px",
   );
+  await expect(copy.locator("[data-design-surface]")).toHaveCSS(
+    "height",
+    "820px",
+  );
+  await expect(copy).toHaveAttribute("data-artboard-position", "120,72");
+  const afterGeometry = await inspectGeometry();
+  const movedBoard = afterGeometry.native?.layout.value
+    .flatMap((entry) => entry.boards)
+    .find((entry) => entry.name === "Mobile Artboard 1 copy");
+  expect(movedBoard?.position).toEqual({ x: 120, y: 72 });
+  expect(movedBoard?.size).toEqual({ width: 360, height: 820 });
+  await activate(
+    page.getByRole("button", {
+      name: `Undo v${afterGeometry.version}`,
+      exact: true,
+    }),
+  );
+  await expect(copy).toHaveAttribute(
+    "data-artboard-position",
+    originalPosition ?? "",
+  );
+  await expect(copy.locator("[data-design-surface]")).toHaveCSS(
+    "width",
+    `${originalWidth}px`,
+  );
+  await expect(copy.locator("[data-design-surface]")).toHaveCSS(
+    "height",
+    `${originalHeight}px`,
+  );
+  const undoneGeometry = await inspectGeometry();
+  expect(undoneGeometry.version).toBe(afterGeometry.version + 1);
+  expect(undoneGeometry.native?.layout.value).toEqual(
+    beforeGeometry.native?.layout.value,
+  );
+  expect(
+    (await inspectGeometry(beforeGeometry.version)).native?.layout.value,
+  ).toEqual(beforeGeometry.native?.layout.value);
   await page.keyboard.press("Escape");
 
   const preview = page.getByRole("button", {
