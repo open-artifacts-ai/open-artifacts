@@ -66,6 +66,7 @@ import {
   type Camera,
   type CanvasDrag,
   clampPosition,
+  DESIGN_CANVAS_TOP,
   dragPoint,
   dragSize,
   fitArtboards,
@@ -222,7 +223,21 @@ export function DesignCanvas({
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const leftOpen = left ?? !narrow;
+  const workspace = useRef<HTMLElement>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
+  useLayoutEffect(() => {
+    const node = workspace.current;
+    if (!node) return;
+    const measure = () => setWorkspaceWidth(node.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const hasProperties = !!(element || selection.artboard);
+  const canExpandLayers =
+    workspaceWidth >= 230 + 224 + (hasProperties ? 304 : 0);
+  const leftOpen = (left ?? !narrow) && canExpandLayers;
   const [drawer, setDrawer] = useState<"layers" | "properties">();
   const drawerTrigger = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<"design" | "inspect">("design");
@@ -375,17 +390,22 @@ export function DesignCanvas({
       artboard: selectedArtboard,
     });
   };
-  const selectionPath = [];
   const selectedLayers = artboards.find(
     ({ id }) => id === selectedArtboard,
   )?.elements;
-  for (let layer = element; layer; ) {
-    selectionPath.unshift(native.elements[layer.id]?.value ?? layer.kind);
-    const parentId = layer.parentId;
-    layer = parentId
-      ? selectedLayers?.find(({ id }) => id === parentId)
-      : undefined;
-  }
+  const layerPath = (layers: Artboard["elements"], id?: string) => {
+    const path: string[] = [];
+    let layer = layers.find((item) => item.id === id);
+    while (layer) {
+      const { parentId } = layer;
+      path.unshift(native.elements[layer.id]?.value ?? layer.kind);
+      layer = parentId
+        ? layers.find((item) => item.id === parentId)
+        : undefined;
+    }
+    return path;
+  };
+  const selectionPath = layerPath(selectedLayers ?? [], element?.id);
   if (selectedBoardName && element) selectionPath.unshift(selectedBoardName);
 
   // Keep an automatic overview centered as the viewport or visible layout changes.
@@ -1133,6 +1153,7 @@ export function DesignCanvas({
     );
   }, [comments.threads, onPositions, native.elements]);
   const style = {
+    "--design-canvas-top": `${DESIGN_CANVAS_TOP}px`,
     "--oa-board-gap": `${source.fields["token.spacing"].value}px`,
     "--oa-board-corner": `${source.fields["component.button.corner"].value}px`,
   } as CSSProperties;
@@ -1251,6 +1272,14 @@ export function DesignCanvas({
                           element: item.id,
                           selectedIds: [item.id],
                         };
+                    const ancestors = item.board
+                      ? []
+                      : layerPath(board.elements, item.id).slice(0, -1);
+                    const context = [
+                      resultPage.name,
+                      board.name,
+                      ...ancestors,
+                    ].join(" / ");
                     return (
                       <li key={item.id} className="flex items-center gap-1">
                         <Button
@@ -1270,15 +1299,18 @@ export function DesignCanvas({
                           <span className="max-w-full truncate">
                             {item.name}
                           </span>
-                          <span className="max-w-full truncate text-xs text-muted-foreground">
-                            {resultPage.name} / {board.name}
+                          <span
+                            title={context}
+                            className="max-w-full truncate text-xs text-muted-foreground"
+                          >
+                            {context}
                           </span>
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
                           className="size-10"
-                          aria-label={`Locate ${item.name} in ${resultPage.name} / ${board.name}`}
+                          aria-label={`Locate ${item.name} in ${context}`}
                           title={`Locate ${item.name}`}
                           onClick={() => {
                             setHand(false);
@@ -1448,6 +1480,7 @@ export function DesignCanvas({
   );
   return (
     <section
+      ref={workspace}
       aria-label="Design workspace"
       className="absolute inset-0 isolate flex bg-background"
       style={style}
@@ -1465,8 +1498,15 @@ export function DesignCanvas({
               aria-expanded={leftOpen}
               aria-label="Pages and layers"
               className="size-10"
-              title="Pages and layers"
-              onClick={() => setLeft(!leftOpen)}
+              title={
+                canExpandLayers
+                  ? "Pages and layers"
+                  : "Close the adjacent panel to expand Layers"
+              }
+              aria-disabled={!canExpandLayers}
+              onClick={() => {
+                if (canExpandLayers) setLeft(!leftOpen);
+              }}
             >
               {leftOpen ? (
                 <PanelLeftClose {...designIcon} />
@@ -1483,8 +1523,15 @@ export function DesignCanvas({
               size="icon"
               className="mx-auto size-10"
               aria-label="Show layers"
-              title="Show layers"
-              onClick={() => setLeft(true)}
+              title={
+                canExpandLayers
+                  ? "Show layers"
+                  : "Close the adjacent panel to expand Layers"
+              }
+              aria-disabled={!canExpandLayers}
+              onClick={() => {
+                if (canExpandLayers) setLeft(true);
+              }}
             >
               <Layers />
             </Button>
@@ -1534,6 +1581,7 @@ export function DesignCanvas({
               <Button
                 size="icon"
                 variant="ghost"
+                className="size-10"
                 aria-label="Edit selected layers"
                 title="Edit selected layers"
                 onClick={() => {
@@ -1726,7 +1774,7 @@ export function DesignCanvas({
           ref={canvas}
           aria-label="Canvas"
           tabIndex={-1}
-          className={`absolute inset-0 touch-none overflow-clip ${hand ? "cursor-grab" : ""}`}
+          className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {
             if (
               event.target instanceof Element &&
@@ -1756,7 +1804,7 @@ export function DesignCanvas({
             if (
               item.right <= bounds.left ||
               item.left >= bounds.right ||
-              item.bottom <= bounds.top ||
+              item.bottom <= bounds.top + DESIGN_CANVAS_TOP ||
               item.top >= bounds.bottom
             ) {
               setCamera(fitArtboards(event.currentTarget, [rects[index]]));
@@ -1926,7 +1974,10 @@ export function DesignCanvas({
             )
               propertyFocus.current = false;
           }}
-          className="flex w-[304px] shrink-0 flex-col border-l border-border bg-card"
+          style={{
+            width: Math.max(0, Math.min(304, workspaceWidth - 56 - 224)),
+          }}
+          className="flex shrink-0 flex-col border-l border-border bg-card"
         >
           {rightPanel}
         </aside>

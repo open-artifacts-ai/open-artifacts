@@ -463,10 +463,40 @@ export function DesignProperties({
     ...designGroups,
   ];
 
+  const cancelDraft = () => {
+    commit.clearError("properties");
+    setState({ draft: {} });
+  };
+
   return (
     <form
       className="flex flex-col gap-4 py-2"
       data-oa-composing={editable && (dirty || state.busy) ? "" : undefined}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          !editable ||
+          !dirty ||
+          state.busy ||
+          uploading ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229 ||
+          !(event.target instanceof Node) ||
+          !event.currentTarget.contains(event.target)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancelDraft();
+        if (event.target instanceof HTMLButtonElement) {
+          event.currentTarget
+            .querySelector<HTMLElement>(
+              "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)",
+            )
+            ?.focus();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void run(false).catch(() =>
@@ -922,10 +952,7 @@ export function DesignProperties({
                 variant="ghost"
                 type="button"
                 disabled={state.busy || uploading}
-                onClick={() => {
-                  commit.clearError("properties");
-                  setState({ draft: {} });
-                }}
+                onClick={cancelDraft}
               >
                 Cancel
               </Button>
