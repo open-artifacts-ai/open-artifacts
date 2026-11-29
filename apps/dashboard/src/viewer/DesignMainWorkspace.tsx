@@ -181,6 +181,31 @@ export function DesignMainWorkspace({
           ...(look && { appearance: look }),
         });
       });
+      const boardIds = new Set(
+        native.layout.value.flatMap(({ boards }) => boards.map(({ id }) => id)),
+      );
+      const nodeIds = new Set<string>();
+      const containers = new Set<string>();
+      for (const [index, node] of next.entries()) {
+        if (
+          nodeIds.has(node.id) ||
+          (index === 0
+            ? node.kind !== "container" ||
+              node.parentId !== undefined ||
+              node.placement !== undefined
+            : !node.parentId || !containers.has(node.parentId))
+        )
+          throw new Error(
+            "Keep every Main layer in the ordinary container tree.",
+          );
+        if (
+          node.targetBoardId &&
+          (node.kind !== "button" || !boardIds.has(node.targetBoardId))
+        )
+          throw new Error("A prototype link must target an existing Artboard.");
+        nodeIds.add(node.id);
+        if (node.kind === "container") containers.add(node.id);
+      }
       setNodes(next);
       if (editor.imageFiles)
         setImageFiles((previous) => ({ ...previous, ...editor.imageFiles }));

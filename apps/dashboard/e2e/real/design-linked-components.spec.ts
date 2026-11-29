@@ -195,7 +195,11 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     const ctaMember = Object.entries(primary.layerIds).find(
       ([, id]) => id === cta,
     )?.[0];
-    if (!titleMember || !ctaMember) throw new Error("Missing promoted member");
+    const badgeMember = Object.entries(primary.layerIds).find(
+      ([, id]) => id === badge,
+    )?.[0];
+    if (!titleMember || !ctaMember || !badgeMember)
+      throw new Error("Missing promoted member");
     await expect(
       cardForm.getByText("Portal service card", { exact: true }),
     ).toBeVisible();
@@ -314,13 +318,28 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       .getByRole("button", { name: "Save properties" })
       .click();
     await expect(
-      mainWorkspace.getByAltText("Service icon", { exact: true }),
+      mainWorkspace
+        .getByRole("button", { name: "Service icon", exact: true })
+        .locator("..")
+        .locator("img"),
     ).toHaveAttribute("src", /^blob:/);
     await select(ctaMember, mainWorkspace);
     await mainWorkspace
       .getByLabel("Parent layer")
       .selectOption({ label: "Link group" });
-    await mainProperties.getByLabel("Prototype link").selectOption(phone);
+    await mainProperties
+      .getByRole("combobox", { name: "Prototype link", exact: true })
+      .selectOption(desk);
+    await mainProperties
+      .getByRole("button", { name: "Save properties" })
+      .click();
+    await select(badgeMember, mainWorkspace);
+    await mainWorkspace
+      .getByRole("button", { name: "Move Available", exact: true })
+      .press("ArrowDown");
+    await expect(
+      mainProperties.getByLabel("Y (px)", { exact: true }),
+    ).toHaveValue("125");
     expect((await inspect()).version).toBe(free.version);
     await shot("edit-main");
     const saved = await changed(() =>
@@ -354,7 +373,8 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       appearance: { color: "#063c52" },
     });
     expect(projection.layer(cta)?.layer.parentId).not.toBe(card);
-    expect(projection.layer(cta)?.layer.targetBoardId).toBe(phone);
+    expect(projection.layer(cta)?.layer.targetBoardId).toBe(desk);
+    expect(projection.layer(badge)?.layer.placement?.y).toBe(125);
     const html = await page.request.get(
       R.versionFile(created.id, saved.version, designBoardPath(phone)),
     );

@@ -1700,7 +1700,11 @@ export function DesignCanvas({
     )
   ) {
     try {
-      propertyPreview = buildPropertyCommand(draftLayoutBase, propertyState);
+      propertyPreview = buildPropertyCommand(
+        draftLayoutBase,
+        propertyState,
+        !!workbenchRoot,
+      );
     } catch {
       // An incomplete coordinate remains in Properties until it becomes valid.
     }

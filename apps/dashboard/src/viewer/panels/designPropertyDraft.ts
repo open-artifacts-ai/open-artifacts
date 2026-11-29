@@ -369,7 +369,11 @@ export function updateBatchAppearance(
   );
 }
 
-export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
+export function buildPropertyCommand(
+  base: Snapshot,
+  state: DesignEditorState,
+  definitionDraft = false,
+) {
   const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
   const artboardChanges: [ArtboardField, string][] = [];
   const positionIds = new Set<string>();
@@ -534,7 +538,9 @@ export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
     changes.push({
       field: "layout",
       revision: layout.revision,
-      value: DesignLayoutSchema.parse(next),
+      // The local definition editor validates prototype targets against the
+      // document’s real boards, outside its single draft Artboard.
+      value: definitionDraft ? next : DesignLayoutSchema.parse(next),
     });
   }
   const uploads: Record<string, string> = {};

@@ -253,7 +253,19 @@ export function DesignProperties({
     )
       return;
     if (undo ? !!commit.undoDisabledReason : !dirty) return;
-    const command = undo ? undefined : buildPropertyCommand(base, state);
+    let command: ReturnType<typeof buildPropertyCommand> | undefined;
+    try {
+      command = undo
+        ? undefined
+        : buildPropertyCommand(base, state, !!localSnapshot);
+    } catch (error) {
+      setState((previous) => ({
+        ...previous,
+        error:
+          error instanceof Error ? error.message : "Enter valid properties.",
+      }));
+      return;
+    }
     if (command?.changes.length === 0) {
       commit.clearError("properties");
       setState({ draft: {} });
