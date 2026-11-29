@@ -105,7 +105,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
                         parentId: card,
                         label: "Available",
                         appearance: { width: 86, height: 24 },
-                        placement: { mode: "free", x: 154, y: 124 },
+                        placement: { mode: "free", x: 204, y: 150 },
                       },
                     ],
                   },
@@ -339,7 +339,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       .press("ArrowDown");
     await expect(
       mainProperties.getByLabel("Y (px)", { exact: true }),
-    ).toHaveValue("125");
+    ).toHaveValue("151");
     expect((await inspect()).version).toBe(free.version);
     await shot("edit-main");
     const saved = await changed(() =>
@@ -374,12 +374,18 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
     });
     expect(projection.layer(cta)?.layer.parentId).not.toBe(card);
     expect(projection.layer(cta)?.layer.targetBoardId).toBe(desk);
-    expect(projection.layer(badge)?.layer.placement?.y).toBe(125);
+    expect(projection.layer(badge)?.layer.placement?.y).toBe(151);
     const html = await page.request.get(
       R.versionFile(created.id, saved.version, designBoardPath(phone)),
     );
     expect(html.ok()).toBe(true);
     expect(await html.text()).toContain(`data-design-element="${phoneTitle}"`);
+    await expect(
+      workspace.locator(`[data-design-element="${freeMarker}"]`),
+    ).toHaveCSS("background-color", "rgb(208, 244, 226)");
+    await expect(
+      cardForm.getByRole("button", { name: "Detach instance" }),
+    ).toBeEnabled();
     await shot("desktop-three-card-update");
 
     await cardForm.getByRole("button", { name: "Detach instance" }).click();

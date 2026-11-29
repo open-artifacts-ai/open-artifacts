@@ -2370,60 +2370,61 @@ export function DesignCanvas({
     setCamera(viewport);
     setEditingDefinition(id);
   };
-  if (editingDefinition)
-    return (
-      <DesignMainWorkspace
-        key={editingDefinition}
-        artifactId={artifactId}
-        definitionId={editingDefinition}
-        source={source}
-        native={native}
-        version={version}
-        imageBase={imageBase}
-        commit={commit}
-        comments={comments}
-        onClose={(savedVersion, survivingNodes) => {
-          setEditingDefinition(undefined);
-          if (savedVersion !== undefined) setComponentUntil(savedVersion);
-          const origin = mainOrigin.current;
-          mainOrigin.current = undefined;
-          const next = origin?.ancestry
-            .map((id) => projection?.layer(id))
-            .find(
-              (node) =>
-                node &&
-                (!node.lineage ||
-                  !survivingNodes ||
-                  node.lineage.definitionId !== editingDefinition ||
-                  survivingNodes.has(node.lineage.definitionNodeId)),
-            );
-          const artboard = next?.boardId ?? origin?.artboard;
-          const restoredPage =
-            pages.find(({ boards }) =>
-              boards.some(({ id }) => id === artboard),
-            ) ??
-            pages.find(({ id }) => id === origin?.page) ??
-            pages[0];
-          changeSelection({
-            page: restoredPage?.id,
-            artboard: next
-              ? undefined
-              : restoredPage?.boards.some(({ id }) => id === artboard)
-                ? artboard
-                : restoredPage?.boards[0]?.id,
-            element: next?.layer.id,
-            focus: true,
-          });
-        }}
-      />
-    );
-  return (
+  const mainWorkspace = editingDefinition && (
+    <DesignMainWorkspace
+      key={editingDefinition}
+      artifactId={artifactId}
+      definitionId={editingDefinition}
+      source={source}
+      native={native}
+      version={version}
+      imageBase={imageBase}
+      commit={commit}
+      comments={comments}
+      onClose={(savedVersion, survivingNodes) => {
+        setEditingDefinition(undefined);
+        if (savedVersion !== undefined) setComponentUntil(savedVersion);
+        const origin = mainOrigin.current;
+        mainOrigin.current = undefined;
+        const next = origin?.ancestry
+          .map((id) => projection?.layer(id))
+          .find(
+            (node) =>
+              node &&
+              (!node.lineage ||
+                !survivingNodes ||
+                node.lineage.definitionId !== editingDefinition ||
+                survivingNodes.has(node.lineage.definitionNodeId)),
+          );
+        const artboard = next?.boardId ?? origin?.artboard;
+        const restoredPage =
+          pages.find(({ boards }) =>
+            boards.some(({ id }) => id === artboard),
+          ) ??
+          pages.find(({ id }) => id === origin?.page) ??
+          pages[0];
+        changeSelection({
+          page: restoredPage?.id,
+          artboard: next
+            ? undefined
+            : restoredPage?.boards.some(({ id }) => id === artboard)
+              ? artboard
+              : restoredPage?.boards[0]?.id,
+          element: next?.layer.id,
+          focus: true,
+        });
+      }}
+    />
+  );
+  const workspaceView = (
     <section
       ref={workspace}
       data-design-workspace
       aria-label="Design workspace"
+      aria-hidden={editingDefinition ? true : undefined}
+      inert={Boolean(editingDefinition)}
       className="absolute inset-0 isolate flex bg-background"
-      style={style}
+      style={editingDefinition ? { ...style, visibility: "hidden" } : style}
       onKeyDown={onWorkspaceKey}
     >
       <Dialog
@@ -3167,5 +3168,11 @@ export function DesignCanvas({
         </Dialog>
       )}
     </section>
+  );
+  return (
+    <>
+      {mainWorkspace}
+      {workspaceView}
+    </>
   );
 }

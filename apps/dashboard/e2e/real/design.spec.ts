@@ -1817,7 +1817,10 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       name: "Release desktop",
       exact: true,
     });
-    await expect(renamed).toHaveAttribute("data-artboard-size", "512,480");
+    await expect(renamed).toHaveAttribute(
+      "data-artboard-size",
+      `512,${resizedHeight}`,
+    );
     await expect(mobile).toHaveAttribute("data-artboard-position", "920,192");
     if (shot) await page.screenshot({ path: `${shot}/properties.png` });
 
