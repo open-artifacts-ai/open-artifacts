@@ -266,6 +266,7 @@ export function DesignCanvas({
   }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point>();
+  const selectionActions = useRef<HTMLDivElement>(null);
   const [clippedSelection, setClippedSelection] = useState<string>();
   const [preview, setPreview] = useState<{
     id: string;
@@ -348,10 +349,21 @@ export function DesignCanvas({
         ?.getBoundingClientRect();
       const center = (box.left + box.right) / 2 - frame.left;
       const y = (box.top + box.bottom) / 2 - frame.top - 24;
-      // Keep the action strip clear of layer controls and the artboard title.
-      // If the board fills the viewport, use the canvas margin under Zoom.
-      if (!id && title && title.top - frame.top >= 108) {
-        setActionAnchor({ x: center, y: title.top - frame.top - 56 });
+      // Place artboard actions beside the title, above it, or just inside
+      // the board's top edge when Fit leaves no room outside.
+      if (!id && title && selectionActions.current) {
+        const { offsetWidth: width, offsetHeight: height } =
+          selectionActions.current;
+        const gap = 8;
+        const beside = title.right - frame.left + gap + width / 2;
+        const above = title.top - frame.top - height - gap;
+        if (beside + width / 2 <= frame.width - gap) {
+          setActionAnchor({ x: beside, y: title.top - frame.top });
+        } else if (above >= 54) {
+          setActionAnchor({ x: center, y: above });
+        } else {
+          setActionAnchor({ x: center, y: title.bottom - frame.top + gap });
+        }
       } else if (outline && outline.right + 180 < frame.right) {
         setActionAnchor({ x: outline.right - frame.left + 96, y });
       } else if (outline && outline.left - 180 > frame.left) {
@@ -368,6 +380,8 @@ export function DesignCanvas({
     const observer = new ResizeObserver(update);
     observer.observe(host);
     observer.observe(target);
+    const title = selectedBoard?.querySelector("[data-artboard-select]");
+    if (title) observer.observe(title);
     return () => observer.disconnect();
   }, [
     element?.id,
@@ -1579,9 +1593,10 @@ export function DesignCanvas({
         </p>
         {selected && boardIndex >= 0 && !hand && (
           <div
+            ref={selectionActions}
             className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
             style={{
-              left: `clamp(84px, ${actionAnchor?.x ?? viewport.x + (rects[boardIndex].x + rects[boardIndex].width / 2) * viewport.scale}px, calc(100% - 84px))`,
+              left: `clamp(${element ? 84 : 33}px, ${actionAnchor?.x ?? viewport.x + (rects[boardIndex].x + rects[boardIndex].width / 2) * viewport.scale}px, calc(100% - ${element ? 84 : 33}px))`,
               top: `clamp(54px, ${actionAnchor?.y ?? viewport.y + rects[boardIndex].y * viewport.scale - 80}px, calc(100% - 112px))`,
             }}
           >
@@ -1950,7 +1965,7 @@ export function DesignCanvas({
                       aria-label={`Resize ${artboard.name}`}
                       title={`${size.width} × ${size.height}`}
                       disabled={!canEdit}
-                      className="absolute right-0 bottom-0 size-11 touch-none cursor-nwse-resize"
+                      className="absolute right-0 bottom-0 size-11 touch-none cursor-nwse-resize border-transparent bg-transparent text-[var(--oa-accent-text)] hover:border-transparent hover:bg-transparent hover:text-[var(--oa-accent-text)]"
                       style={{
                         transform: `scale(${1 / viewport.scale})${artboard.background === undefined ? "" : " translate(50%,50%)"}`,
                         transformOrigin: "bottom right",
@@ -1962,7 +1977,9 @@ export function DesignCanvas({
                         nudgeArtboard(event, artboard.id, rect, true)
                       }
                     >
-                      <MoveDiagonal />
+                      <span className="grid size-7 place-items-center rounded border border-[var(--oa-accent-text)] bg-[var(--oa-accent)] shadow-sm">
+                        <MoveDiagonal />
+                      </span>
                     </Button>
                   )}
                 </section>
