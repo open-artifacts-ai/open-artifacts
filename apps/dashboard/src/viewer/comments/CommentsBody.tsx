@@ -699,7 +699,7 @@ function Composer({
   );
   const atCap = mentionedNow.length >= MENTIONS_MAX;
   const found = (() => {
-    if (query === null || menuOff || waitingForFreshAgents) return null;
+    if (query === null || menuOff) return null;
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const list = [
@@ -710,7 +710,12 @@ function Composer({
     ];
     if (list.length > 0) return list;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
-    if (query.trim() !== "" && (!peopleOn || candidatesSettled)) return list;
+    if (
+      query.trim() !== "" &&
+      !waitingForFreshAgents &&
+      (!peopleOn || candidatesSettled)
+    )
+      return list;
     return pickerAgents.length ? list : null;
   })();
   const matches = found ?? [];
