@@ -18,6 +18,7 @@ import { ApiError, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { decodeBase64 } from "../util/base64.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
+import { designBoardMeasurement } from "./design-preview.js";
 
 // Server-side thumbnails (spec §6.9 stretch) through Browser Run, run from the
 // artifact DO's alarm (runtime/do.ts), never on a request, and strictly
@@ -614,27 +615,7 @@ async function shoot(
         "Runtime.evaluate",
         {
           returnByValue: true,
-          expression: `(() => {
-          const board = document.querySelector("article[data-device]");
-          if (!board) return null;
-          Object.assign(board.style, {
-            boxSizing: "border-box", width: "${viewport.width}px",
-            maxWidth: "none", height: "${viewport.height}px", minHeight: "0",
-            overflow: "hidden",
-          });
-          const bounds = board.getBoundingClientRect();
-          const overflow = [...board.querySelectorAll("[data-design-element]")]
-            .filter(element => {
-              const rect = element.getBoundingClientRect();
-              return rect.left < bounds.left - 1 || rect.top < bounds.top - 1 ||
-                rect.right > bounds.right + 1 || rect.bottom > bounds.bottom + 1 ||
-                element.scrollWidth > element.clientWidth + 1 ||
-                element.scrollHeight > element.clientHeight + 1;
-            }).map(element => element.getAttribute("data-design-element"));
-          return { x: bounds.x, y: bounds.y, width: bounds.width,
-            height: bounds.height, overflow, scrollWidth: board.scrollWidth,
-            scrollHeight: board.scrollHeight };
-        })()`,
+          expression: designBoardMeasurement(viewport),
         },
         s,
       );

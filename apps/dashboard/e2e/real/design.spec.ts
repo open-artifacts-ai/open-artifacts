@@ -27,6 +27,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
+import { designBoardMeasurement } from "../../../server/src/services/design-preview";
 import {
   APP,
   artifactFrame,
@@ -2170,6 +2171,7 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
 test("an agent creates and revises the Portal catalog on desktop and mobile", async ({
   page,
   member,
+  browserName,
 }) => {
   const client = new Client({ name: "Portal designer", version: "1.0.0" });
   await client.connect(
@@ -2266,6 +2268,50 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
         })
       ).structuredContent,
     );
+    const preview = await page.request.get(
+      R.versionFile(id, 1, designBoardPath(mobile)),
+    );
+    expect(preview.ok()).toBe(true);
+    const previewPage = await page.context().newPage();
+    try {
+      await previewPage.setViewportSize({ width: 422, height: 882 });
+      await previewPage.setContent(await preview.text());
+      const geometry = await previewPage.evaluate(
+        designBoardMeasurement({ width: 390, height: 850 }),
+      );
+      expect(geometry).toEqual({
+        x: 0,
+        y: 0,
+        width: 390,
+        height: 850,
+        overflow: [],
+        scrollWidth: 390,
+        scrollHeight: 850,
+      });
+      await previewPage.locator("[data-design-surface]").evaluate((element) => {
+        const last = element.querySelector<HTMLElement>(
+          '[data-surface-layer="button"]:last-child',
+        );
+        if (last) last.style.marginTop = "850px";
+      });
+      const overflowing = await previewPage.evaluate(
+        designBoardMeasurement({ width: 390, height: 850 }),
+      );
+      expect(overflowing.overflow).toContain(phone.elements.at(-1)?.id);
+      expect(overflowing.scrollHeight).toBeGreaterThan(850);
+      if (browserName === "chromium") {
+        const session = await previewPage.context().newCDPSession(previewPage);
+        const { data } = await session.send("Page.captureScreenshot", {
+          format: "webp",
+          clip: { x: 0, y: 0, width: 390, height: 850, scale: 1 },
+        });
+        expect(Buffer.from(data, "base64").subarray(8, 12).toString()).toBe(
+          "WEBP",
+        );
+      }
+    } finally {
+      await previewPage.close();
+    }
     await page.goto(viewerPath(id));
     const board = (name: string) =>
       page.getByRole("region", { name, exact: true });
