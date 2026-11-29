@@ -231,6 +231,7 @@ export class HubConnection {
     let sentCaps: string[] = [];
     let upgradedCaps = false;
     let upgradeHelloId: string | undefined;
+    let abandonedUpgradeHelloId: string | undefined;
     let pendingHelloOk: Extract<ServerFrame, { type: "hello_ok" }> | undefined;
     const pendingFrames: ServerFrame[] = [];
     const extraCaps = this.opts.extraCaps ?? HUB_EXTRA_CAPS;
@@ -323,6 +324,10 @@ export class HubConnection {
           this.opts.log?.(`dropped ${r.error} frame from hub`);
         }
         const { id } = r;
+        if (id !== undefined && id === abandonedUpgradeHelloId) {
+          abandonedUpgradeHelloId = undefined;
+          return;
+        }
         if (
           id !== undefined &&
           id === upgradeHelloId &&
@@ -337,6 +342,16 @@ export class HubConnection {
         return;
       }
       markStable();
+      // #3242: if the bounded buffer fallback already dispatched hello_ok #1,
+      // consume the late reply to the follow-up hello without re-initializing.
+      if (
+        abandonedUpgradeHelloId !== undefined &&
+        (r.frame.type === "hello_ok" || r.frame.type === "error") &&
+        r.frame.id === abandonedUpgradeHelloId
+      ) {
+        abandonedUpgradeHelloId = undefined;
+        return;
+      }
       // #3242: while a 1-RTT cap-upgrade follow-up hello is in flight, buffer
       // intervening frames (e.g. install_now, owner_away, run_version) so
       // hello_ok is always delivered first and frame order is preserved,
@@ -359,6 +374,7 @@ export class HubConnection {
           pendingFrames.length >= MAX_PENDING_UPGRADE_FRAMES &&
           pendingHelloOk !== undefined
         ) {
+          abandonedUpgradeHelloId = upgradeHelloId;
           flushUpgrade(pendingHelloOk);
         }
         return;

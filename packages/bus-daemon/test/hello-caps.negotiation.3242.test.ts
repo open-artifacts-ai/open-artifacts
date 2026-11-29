@@ -307,4 +307,64 @@ describe("daemon hello cap negotiation (#3242)", () => {
       1,
     );
   });
+
+  it("at the 256-frame overflow boundary, consumes a late follow-up hello reply without re-initializing and dispatches following frames", async () => {
+    for (const lateKind of ["hello_ok", "error"] as const) {
+      let releaseLate: (() => void) | undefined;
+      let lateArmed!: () => void;
+      const lateReady = new Promise<void>((r) => {
+        lateArmed = r;
+      });
+      let n = 0;
+      const stub = await startStub({
+        onHello: (f, send) => {
+          n++;
+          if (n === 1) {
+            send(okBase(f.id, { caps: f.caps, max_caps: MAX_CAPS }));
+            for (let i = 0; i < 256; i++) {
+              send({ v: 1, id: `away-${i}`, type: "owner_away", until: null });
+            }
+          } else {
+            releaseLate = () => {
+              if (lateKind === "hello_ok") {
+                send(okBase(f.id, { caps: f.caps, max_caps: MAX_CAPS }));
+              } else {
+                send({
+                  v: 1,
+                  id: f.id,
+                  type: "error",
+                  code: "bad_frame",
+                  message: "late refusal",
+                });
+              }
+              send({ v: 1, id: "after-late", type: "install_now" });
+            };
+            lateArmed();
+          }
+        },
+      });
+      const client = connectClient(stub.url, EXTRA_20);
+      // Bounded fallback flushes hello_ok #1 + 256 owner_away frames = 257 frames.
+      await client.waitFrame(257);
+      expect(client.frames[0]?.type).toBe("hello_ok");
+      expect(client.frames.filter((f) => f.type === "hello_ok")).toHaveLength(
+        1,
+      );
+      await lateReady;
+      releaseLate?.();
+      // Only the following ordinary frame (install_now) should arrive (258th frame).
+      await client.waitFrame(258);
+      expect(stub.hellos).toHaveLength(2);
+      expect(client.frames).toHaveLength(258);
+      expect(client.frames.filter((f) => f.type === "hello_ok")).toHaveLength(
+        1,
+      );
+      expect(client.frames.filter((f) => f.type === "error")).toHaveLength(0);
+      expect(client.frames[257]).toEqual({
+        v: 1,
+        id: "after-late",
+        type: "install_now",
+      });
+    }
+  });
 });
