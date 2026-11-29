@@ -105,6 +105,56 @@ async function startMocks() {
         }),
       ),
     );
+  // &publisher=person (#2610): every version was published by a person (no agent).
+  if (params.get("publisher") === "person")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(list.map((v) => ({ ...v, agent: null })));
+      }),
+    );
+  // &publisher=linked (#2610): a bus-linked agent with its animal picture and product.
+  if (params.get("publisher") === "linked")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            agent: {
+              name: "OA Design",
+              version: null,
+              linked: true,
+              product: "Claude Code",
+              animal: { id: "fox", color: 1 },
+            },
+          })),
+        );
+      }),
+    );
+  // &publisher=noname (#2610, OA Axe): the publisher has no name, only an email.
+  if (params.get("publisher") === "noname")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as { createdBy: object }[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            createdBy: {
+              ...v.createdBy,
+              name: null,
+              email: "ada@example.com",
+            },
+          })),
+        );
+      }),
+    );
   // &push=off (#2512 slice 3): the server has no push key (404 push_unavailable).
   if (params.get("push") === "off")
     extra.push(
@@ -193,6 +243,26 @@ async function startMocks() {
           },
           sharedBy:
             params.get("sharedBy") === "none" ? null : { name: "Ada Lovelace" },
+        });
+      }),
+    );
+  // ?pageagent=own|teammate (#2610): the page was published by the caller's
+  // own agent or a teammate's. Members only: a guest never gets it, as on the server.
+  const pageAgent = params.get("pageagent");
+  if ((pageAgent === "own" || pageAgent === "teammate") && role !== "guest")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const body = (await res.json()) as object;
+        return HttpResponse.json({
+          ...body,
+          pageAgent: {
+            key: "agent:0123456789abcdef0123456789abcdef",
+            name: "OA Design",
+            for: pageAgent === "own" ? "Ada Lovelace" : "Leo Urbina",
+            me: pageAgent === "own",
+          },
         });
       }),
     );
@@ -827,7 +897,10 @@ async function startMocks() {
     // ?mock=signed-out (#2080): a signed-out viewer on the public "Landing page", where only signed-in people may comment.
     commentersSignedIn: params.get("mock") === "signed-out",
     // ?mock=bus (#1293): the bus is on, with machines and agents.
-    bus: params.get("mock") === "bus",
+    bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
+    awayName: params.get("mock") === "bus" && params.has("awayName"),
+    handoverAfter:
+      params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
     // examples; &foryou=calm (nothing needs you), empty (first time), back (back from Later) or error (the list fails).
     forYou: forYouVariant(params),

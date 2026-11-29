@@ -608,6 +608,13 @@ export function copy(
       "  add          --name <name>      the local name for the instance (default: from its address)",
       "               --no-open          do not open a browser for approval",
       "  use          --none             turn down the instance this repo suggests",
+      "  status       --agents           all agents, full status text",
+      "               --messages         today's late deliveries",
+      "               --instances        instances and folder mappings",
+      "               --links            live Claude session link status",
+      "               --json             machine-readable JSON on stdout (v: 1; fields: v, version, verdict,",
+      "                                  machine, daemon, instances, folders, attention, project,",
+      "                                  other_projects, messages, links, agents_page_url)",
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
@@ -812,6 +819,32 @@ export function copy(
       fail(`Antigravity is not wired: ${clip(file, 33)} isn't valid JSON`),
       next(`Fix that file, then run ${bus} again.`),
     ],
+    // agy S5, doctor: an Open Artifacts entry in agy's config goes through the proxy.
+    agyPagesLinked: (name: string, host: string, instance?: string) =>
+      done(
+        `Antigravity's ${clip(name, 32)} entry goes through oa-bus (${clip(host, 40)}${instance ? `, instance ${instance}` : ""})`,
+      ),
+    // agy S5, doctor: install would put that entry through the proxy.
+    agyPagesPending: (name: string) => [
+      warn(
+        `Antigravity's ${clip(name, 32)} entry doesn't show pages as the session yet`,
+      ),
+      next(`Run ${bus}, then start a new agy session.`),
+    ],
+    // agy S5, doctor: install leaves that entry as it is; the note says why and the fix.
+    agyPagesLeft: (note: string) => [
+      warn(
+        "An Antigravity Open Artifacts entry doesn't show pages as the session",
+      ),
+      next(note),
+    ],
+    // agy S5, doctor: the proxy's program is gone (oa-bus moved or removed).
+    agyPagesMissing: (name: string, program: string) => [
+      fail(
+        `Antigravity's ${clip(name, 32)} entry runs ${clip(program, 40)}, which is gone, so its tools fail`,
+      ),
+      next(`Run ${bus} again to point it at this oa-bus.`),
+    ],
     // Doctor, when ~/.gemini/config/plugins/oa-bus is a folder install didn't make.
     agyPluginForeign: (dir: string) => [
       fail(`Antigravity is not wired: ${clip(dir, 33)} isn't oa-bus's`),
@@ -821,6 +854,31 @@ export function copy(
     agyPluginOff: () => [
       warn("Antigravity has the oa-bus plugin turned off"),
       next("Turn it on with: agy plugin enable oa-bus"),
+    ],
+    // agy S3, doctor: the one rule that lets a session start its watcher without asking.
+    agyRulePresent: () =>
+      done("Antigravity may start the bus watcher without asking"),
+    agyToolsMissing: (rules: string[]) => [
+      warn(
+        `Antigravity bus tool grants missing or restricted: ${rules.join(", ")}`,
+      ),
+      next(
+        `Run ${bus} to restore missing grants. Review any explicit ask or deny entries in Antigravity settings.`,
+      ),
+    ],
+    agyRuleMissing: () => [
+      warn("Antigravity will ask before it starts the bus watcher"),
+      next(
+        `Run ${bus} to save the one rule that lets it start without asking.`,
+      ),
+    ],
+    agyRuleAltered: (file: string) => [
+      warn(
+        `Antigravity's rule for the bus watcher was changed in ${clip(file, 33)}`,
+      ),
+      next(
+        `Run ${bus} to put it back, and remove any other rule that names agy-watch.`,
+      ),
     ],
     // Doctor, when our entry is in agy's config but turned off there.
     agyDisabled: () => [
@@ -1178,13 +1236,11 @@ export function copy(
     autoUpdateOff: () => "Auto-update is off.",
     autoUpdateOn: () => "Auto-update is on.",
     autoUpdateStatusOff: () => "Auto-update: off",
-    updateNotATerminal: () =>
-      "Run this yourself in a terminal. It's not for an agent to run.",
     updateNothingStaged: (l: string) => `${l}. Nothing is waiting to install.`,
     updateOff: () =>
       `Auto-update is off. Turn it on with ${bus} auto-update on.`,
     updateFailedVersion: (v: string) =>
-      `${v} failed on this machine before, so it won't be installed. The next version will be.`,
+      `${v} failed its last check. The bus will retry automatically.`,
     updatePrompt: (v: string) =>
       `Install ${v} now? The bus restarts for a few seconds. Type yes to continue: `,
     updateDeclined: () => "Nothing was installed.",

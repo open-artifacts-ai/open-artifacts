@@ -11,17 +11,23 @@
 import {
   type AgentStatus,
   AgentStatusSchema,
+  type AgentWaiting,
+  type AgentWaitingInput,
   BAD_NS_CHARS,
   LIMITS,
+  PermissionWaitLabelSchema,
   STATUS_WINDOW_MS,
   StatusLabelSchema,
   StatusStateSchema,
 } from "@oa/bus-protocol";
 import { iso } from "./dto.js";
 
-/** SET clause clearing applied and pending status (no values). */
+/** SET clause clearing applied/pending status and daemon-set waiting state (no values). */
 export const STATUS_CLEAR =
-  "status = null, status_label = null, status_at = null, status_next = null, status_due = null";
+  "status = null, status_label = null, status_at = null, status_next = null, status_due = null, waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null";
+
+/** #3363: wait duration before notifying the owner once per wait. */
+export const WAITING_NOTIFY_MS = 5 * 60_000;
 
 const BAD_LABEL_CHARS = new RegExp(BAD_NS_CHARS.source, "gu");
 
@@ -202,4 +208,144 @@ export function statusWire(r: StatusCols): {
     ...(f.statusLabel === undefined ? {} : { status_label: f.statusLabel }),
     status_at: f.statusAt,
   };
+}
+
+/** Stored daemon-set waiting columns (#3363), as AGENT_COLS reads them. */
+export type WaitingCols = {
+  waitingKind?: string | null;
+  waitingLabel?: string | null;
+  waitingSince?: number | null;
+};
+
+/**
+ * Sets or clears an open agent's daemon-set `waiting` state (#3363) without
+ * touching its self-reported `status`. Returns true only when the row changed.
+ */
+export function applyWaiting(
+  sql: SqlStorage,
+  agentId: string,
+  waiting: AgentWaitingInput | null,
+  now: number,
+): boolean {
+  const row = sql
+    .exec<{ kind: string | null; label: string | null; since: number | null }>(
+      "select waiting_kind as kind, waiting_label as label, waiting_since as since from agents where id = ? and live = 1",
+      agentId,
+    )
+    .toArray()[0];
+  if (row === undefined) return false;
+  if (waiting === null) {
+    if (row.kind === null && row.label === null && row.since === null)
+      return false;
+    sql.exec(
+      "update agents set waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null where id = ?",
+      agentId,
+    );
+    return true;
+  }
+  const isSameWait = row.kind === waiting.kind && row.since !== null;
+  const label = waiting.label ?? (isSameWait ? row.label : null);
+  if (row.kind === waiting.kind && row.label === label && row.since !== null)
+    return false;
+  const since = isSameWait ? (row.since as number) : now;
+  sql.exec(
+    isSameWait
+      ? "update agents set waiting_kind = ?, waiting_label = ?, waiting_since = ? where id = ?"
+      : "update agents set waiting_kind = ?, waiting_label = ?, waiting_since = ?, waiting_notified_at = null where id = ?",
+    waiting.kind,
+    label,
+    since,
+    agentId,
+  );
+  return true;
+}
+
+export type DueWaitingNotification = {
+  id: string;
+  name: string;
+  machineLabel: string;
+  waitingLabel: string | null;
+  waitingSince: number;
+};
+
+/**
+ * #3363: earliest time an unnotified live permission wait hits WAITING_NOTIFY_MS,
+ * or null when none is pending.
+ */
+export function nextWaitingNotifyDue(sql: SqlStorage): number | null {
+  const t = sql
+    .exec<{ t: number | null }>(
+      `select min(a.waiting_since) as t
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and a.waiting_notified_at is null
+          and m.revoked_at is null`,
+    )
+    .one().t;
+  return t === null ? null : t + WAITING_NOTIFY_MS;
+}
+
+/**
+ * #3363: live agents waiting for permission at least WAITING_NOTIFY_MS that have
+ * not yet been notified for this wait. Marks `waiting_notified_at = now` so each
+ * wait notifies at most once even across DO evictions.
+ */
+export function dueWaitingNotifications(
+  sql: SqlStorage,
+  now: number,
+  limit: number,
+): DueWaitingNotification[] {
+  if (limit <= 0) return [];
+  const cutoff = now - WAITING_NOTIFY_MS;
+  const rows = sql
+    .exec<DueWaitingNotification>(
+      `select a.id, a.name, m.label as machineLabel,
+              a.waiting_label as waitingLabel, a.waiting_since as waitingSince
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and a.waiting_since <= ?
+          and a.waiting_notified_at is null and m.revoked_at is null
+        order by a.waiting_since limit ?`,
+      cutoff,
+      limit,
+    )
+    .toArray();
+  if (rows.length > 0) {
+    sql.exec(
+      "update agents set waiting_notified_at = ? where id in (select value from json_each(?))",
+      now,
+      JSON.stringify(rows.map((r) => r.id)),
+    );
+  }
+  return rows;
+}
+
+/** A row's daemon-set waiting state as REST fields, or {} when none or invalid. */
+export function waitingFields(r: WaitingCols): { waiting?: AgentWaiting } {
+  if (r.waitingKind !== "permission" || typeof r.waitingSince !== "number")
+    return {};
+  const since = iso(r.waitingSince);
+  if (!since) return {};
+  const label =
+    typeof r.waitingLabel === "string" &&
+    PermissionWaitLabelSchema.safeParse(r.waitingLabel).success
+      ? (r.waitingLabel as AgentWaiting["label"])
+      : undefined;
+  return {
+    waiting: {
+      kind: "permission",
+      ...(label === undefined ? {} : { label }),
+      since,
+    },
+  };
+}
+
+/** The same, as roster row (wire) fields, gated by `BUS_CAPS.waitingPermission`. */
+export function waitingWire(
+  r: WaitingCols,
+  withWaitingPermission: boolean,
+): { waiting_permission?: AgentWaiting } {
+  if (!withWaitingPermission) return {};
+  const { waiting } = waitingFields(r);
+  return waiting === undefined ? {} : { waiting_permission: waiting };
 }

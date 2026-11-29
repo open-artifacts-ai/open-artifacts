@@ -22,6 +22,10 @@ export const AntigravityAgentSchema = z.strictObject({
   proposedName: z.string().min(1).max(200),
   sentName: z.string().max(200).optional(),
   busName: z.string().min(1).max(200),
+  /** #3386: whether a person chose this conversation's name (/rename). */
+  nameChosen: z.literal(true).optional(),
+  /** #3386: the latest person-chosen /rename observed for this conversation. */
+  sessionName: z.string().min(1).max(200).optional(),
 });
 export type AntigravityAgent = z.infer<typeof AntigravityAgentSchema>;
 

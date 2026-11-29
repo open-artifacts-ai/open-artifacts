@@ -13,6 +13,7 @@
 // it again, which lasting mailboxes (#1295, #1349) build on.
 import {
   BusNameSchema,
+  LIMITS,
   type RefusalReason,
   WireNamespaceSchema,
 } from "@oa/bus-protocol";
@@ -29,6 +30,8 @@ export type RoleResolution =
  * role_moves: the sessions' addresses at the time of the move.
  */
 export type RoleMove = {
+  /** The role_moves row (and its bus.role.moved audit row's) id. */
+  id: string;
   roleId: string;
   /** When the old session started holding the role (ms). */
   heldFrom: number;
@@ -36,14 +39,72 @@ export type RoleMove = {
   at: number;
   fromAgentId: string;
   toAgentId: string;
+  /** The old holder's session link identity, if it had one. */
+  fromIdentity: string | null;
+  /** member: a browser or API write; holder: the holding session handed it over. */
+  by: "member" | "holder";
   from: { namespace: string; name: string };
   to: { namespace: string; name: string };
+};
+
+/** #3389: live session rename side effect produced by putRole. */
+export type AgentRenameEffect = {
+  agentId: string;
+  machineId: string;
+  nativeRef: string;
+  namespace: string;
+  global: boolean;
+  live: boolean;
+  fromName: string;
+  toName: string;
+  /** Whether to rekey D1 follows and identity notices from `fromName` to `toName`. */
+  rekeyFollows: boolean;
+  /** Whether to carry `former` on the `renamed` wire frame. */
+  keepFormer: boolean;
+};
+
+/** #3389: post-SQL side effects BusHub runs after putRole / handOver / decideProposal. */
+export type PutRoleEffects = {
+  renames: AgentRenameEffect[];
+  arms: number[];
+  followMove: {
+    from: { namespace: string; name: string };
+    to: { namespace: string; name: string };
+    heldFrom: number;
+    at: number;
+    roleId: string;
+  } | null;
+};
+
+/** #3389: options passed from BusHub into putRole / handOver / decideProposal. */
+export type PutRoleOptions = {
+  /** Member explicitly confirmed replacing another separately created role held by the target session. */
+  replace?: boolean;
+  /** Mints and commits a non-colliding personal route when moving a holder off a role name. */
+  mintRoute?: (agent: {
+    id: string;
+    namespace: string;
+    kind: string;
+    global: boolean;
+  }) => string;
+  /** Checks whether `name` is taken for a global agent across all scopes. */
+  nameTaken?: (
+    namespace: string,
+    name: string,
+    global: boolean,
+    selfId: string,
+  ) => boolean;
 };
 
 export type PutRoleResult =
   | { ok: true; role: BusRole; moved: RoleMove | null }
   | { ok: false; reason: "invalid"; field: "namespace" | "name" }
+  | { ok: false; reason: "holds_role"; currentRole: string }
   | { ok: false; reason: "name_taken" | "agent_not_open" | "role_limit" };
+
+export type PutRoleOutcome =
+  | { ok: true; role: BusRole; moved: RoleMove | null; effects: PutRoleEffects }
+  | Exclude<PutRoleResult, { ok: true }>;
 
 type Row = Record<string, SqlStorageValue>;
 const all = <T extends Row>(
@@ -68,15 +129,17 @@ export function roleTakenSql(
   lname: string,
   namespace: string,
   global: boolean,
+  /** #3132: a role the agent itself holds never blocks it (the name is the role). */
+  selfId: string | null = null,
 ): { sql: string; binds: SqlStorageValue[] } {
   return global
     ? {
-        sql: "exists (select 1 from roles indexed by roles_lname where org_id = ? and lname = ?)",
-        binds: [orgId, lname],
+        sql: "exists (select 1 from roles indexed by roles_lname where org_id = ? and lname = ? and coalesce(agent_id, '') <> ?)",
+        binds: [orgId, lname, selfId ?? "-"],
       }
     : {
-        sql: "exists (select 1 from roles where org_id = ? and namespace = ? and lname = ?)",
-        binds: [orgId, namespace, lname],
+        sql: "exists (select 1 from roles where org_id = ? and namespace = ? and lname = ? and coalesce(agent_id, '') <> ?)",
+        binds: [orgId, namespace, lname, selfId ?? "-"],
       };
 }
 
@@ -113,15 +176,21 @@ type StoredRole = {
   namespace: string;
   name: string;
   agentId: string | null;
+  autoName: number;
   setAt: number;
   holderName: string | null;
+  privateSessionName: number | null;
   held: number;
+  awayHolder: number;
+  awayMachine: string | null;
+  awaySince: number | null;
 };
 
-const ROLE_SELECT = `select r.id, r.namespace, r.name, r.agent_id as agentId, r.set_at as setAt,
-    h.name as holderName,
+const ROLE_SELECT = `select r.id, r.namespace, r.name, r.agent_id as agentId, r.auto_name as autoName, r.set_at as setAt,
+    h.name as holderName, h.takeover_route = h.name as privateSessionName, m.label as awayMachine, h.away_since as awaySince,
+    (r.agent_id is not null and (h.id is null or h.live = 0)) as awayHolder,
     (h.id is not null and h.live = 1 and (h.namespace = r.namespace or h.global = 1)) as held
-  from roles r left join agents h on h.id = r.agent_id`;
+  from roles r left join agents h on h.id = r.agent_id left join machines m on m.id = h.machine_id`;
 
 const roleDto = (r: StoredRole): BusRole => ({
   id: r.id,
@@ -129,7 +198,16 @@ const roleDto = (r: StoredRole): BusRole => ({
   name: r.name,
   agentId: r.agentId,
   holderName: r.holderName,
+  ...(r.autoName === 1 ? { autoName: true as const } : {}),
+  ...(r.privateSessionName === 1 ? { privateSessionName: true as const } : {}),
   vacant: r.held !== 1,
+  ...(r.awayHolder === 1
+    ? {
+        awayHolder: true as const,
+        ...(r.awayMachine && { awayMachine: r.awayMachine }),
+        ...(r.awaySince != null && { awaySince: iso(r.awaySince) }),
+      }
+    : {}),
   setAt: iso(r.setAt),
 });
 
@@ -157,19 +235,197 @@ const roleRow = (
   namespace: string,
   lname: string,
 ) =>
-  one<{ id: string; agentId: string | null; heldSince: number | null }>(
+  one<{
+    id: string;
+    name: string;
+    lname: string;
+    agentId: string | null;
+    autoName: number;
+    heldSince: number | null;
+  }>(
     sql,
-    "select id, agent_id as agentId, held_since as heldSince from roles where org_id = ? and namespace = ? and lname = ?",
+    "select id, name, lname, agent_id as agentId, auto_name as autoName, held_since as heldSince from roles where org_id = ? and namespace = ? and lname = ?",
     orgId,
     namespace,
     lname,
   );
 
+type HeldRoleRow = {
+  id: string;
+  namespace: string;
+  name: string;
+  lname: string;
+  autoName: number;
+  heldSince: number | null;
+};
+
+/** #3389: all roles currently held by `agentId` (non-auto first, most recent first). */
+const rolesHeldBy = (
+  sql: SqlStorage,
+  orgId: string,
+  agentId: string,
+): HeldRoleRow[] =>
+  all<HeldRoleRow>(
+    sql,
+    `select id, namespace, name, lname, auto_name as autoName, held_since as heldSince
+       from roles where org_id = ? and agent_id = ?
+      order by auto_name asc, set_at desc, rowid desc`,
+    orgId,
+    agentId,
+  );
+
+/** #3389/#1346: true when role (`namespace`, `lname`) currently has any reach grant. */
+export const roleHasReach = (
+  sql: SqlStorage,
+  orgId: string,
+  namespace: string,
+  lname: string,
+): boolean =>
+  one(
+    sql,
+    "select 1 from reach_grants where org_id = ? and role_ns = ? and lname = ? limit 1",
+    orgId,
+    namespace,
+    lname,
+  ) !== null;
+
+const ROLE_NOTICE_FOLD_MAX = 50;
+
+function parseNoticeAcks(s: string | null): string[] {
+  if (!s) return [];
+  try {
+    const v = JSON.parse(s);
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+type StoredNotice = {
+  ckey: string;
+  id: string;
+  text: string;
+  notBefore: number;
+  expiresAt: number;
+  parked: number;
+  ack: string | null;
+  foldN: number;
+  foldRef: string | null;
+  foldAcks: string | null;
+  toIdentity: string | null;
+  meta: string | null;
+};
+
+/**
+ * #3389: moves waiting notices from `(fromNs, fromLname)` to `(toNs, toLname)`.
+ * On a `(to_ns, to_lname, ckey)` clash, merges the two rows — keeping the newer
+ * notice's id/text/meta and combining `fold_n` and `fold_acks` (bounded) — so
+ * neither notice nor its folded targets are dropped.
+ */
+export function moveNotices(
+  sql: SqlStorage,
+  fromNs: string,
+  fromLname: string,
+  toNs: string,
+  toLname: string,
+  unboundOnly: boolean,
+): void {
+  if (fromNs === toNs && fromLname === toLname) return;
+  const cols = `ckey, id, text, not_before as notBefore, expires_at as expiresAt, parked,
+    ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks,
+    to_identity as toIdentity, meta`;
+  const srcRows = all<StoredNotice>(
+    sql,
+    `select ${cols} from notices where to_ns = ? and to_lname = ?${unboundOnly ? " and to_identity is null" : ""}`,
+    fromNs,
+    fromLname,
+  );
+  for (const src of srcRows) {
+    const dst = one<StoredNotice>(
+      sql,
+      `select ${cols} from notices where to_ns = ? and to_lname = ? and ckey = ?`,
+      toNs,
+      toLname,
+      src.ckey,
+    );
+    if (dst === null) {
+      sql.exec(
+        "update notices set to_ns = ?, to_lname = ? where to_ns = ? and to_lname = ? and ckey = ?",
+        toNs,
+        toLname,
+        fromNs,
+        fromLname,
+        src.ckey,
+      );
+      continue;
+    }
+    const srcNewer =
+      src.expiresAt > dst.expiresAt ||
+      (src.expiresAt === dst.expiresAt && src.notBefore >= dst.notBefore);
+    const keep = srcNewer ? src : dst;
+    const other = srcNewer ? dst : src;
+    const mergedAcks = [
+      ...parseNoticeAcks(other.foldAcks),
+      ...(other.ack ? [other.ack] : []),
+      ...parseNoticeAcks(keep.foldAcks),
+    ].slice(-ROLE_NOTICE_FOLD_MAX);
+    const foldN = keep.foldN + other.foldN + 1;
+    const foldRef = keep.foldRef ?? other.foldRef;
+    sql.exec(
+      `update notices set id = ?, text = ?, not_before = ?, expires_at = ?, parked = ?,
+         ack = ?, fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ?, meta = ?
+       where to_ns = ? and to_lname = ? and ckey = ?`,
+      keep.id,
+      keep.text,
+      Math.min(keep.notBefore, other.notBefore),
+      Math.max(keep.expiresAt, other.expiresAt),
+      Math.max(keep.parked, other.parked),
+      keep.ack,
+      foldN,
+      foldRef,
+      mergedAcks.length > 0 ? JSON.stringify(mergedAcks) : null,
+      keep.toIdentity ?? other.toIdentity,
+      keep.meta,
+      toNs,
+      toLname,
+      src.ckey,
+    );
+    sql.exec(
+      "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
+      fromNs,
+      fromLname,
+      src.ckey,
+    );
+  }
+}
+
+type RoleAgentRow = {
+  id: string;
+  namespace: string;
+  name: string;
+  kind: string;
+  machineId: string;
+  nativeRef: string;
+  global: number;
+  live: number;
+  takeoverRoute: string | null;
+};
+
+const roleAgentRow = (sql: SqlStorage, orgId: string, id: string) =>
+  one<RoleAgentRow>(
+    sql,
+    `select id, namespace, name, kind, machine_id as machineId, native_ref as nativeRef,
+            global, live, takeover_route as takeoverRoute
+       from agents where org_id = ? and id = ?`,
+    orgId,
+    id,
+  );
+
 /**
  * putRole's checks, writing nothing: ok with the role as stored (null: it
- * would be created), or the refusal putRole would answer. A proposal
- * (#1372) runs the same checks when it is made and again, through putRole,
- * when it is confirmed.
+ * would be created) and any role currently held by `agentId`, or the refusal
+ * putRole would answer. A proposal (#1372) runs the same checks when it is
+ * made and again, through putRole, when it is confirmed.
  */
 export function checkRole(
   sql: SqlStorage,
@@ -179,14 +435,19 @@ export function checkRole(
   agentId: string | null,
   now: number,
   max: number = BUS_ROLE_MAX,
+  opts?: Pick<PutRoleOptions, "replace">,
 ):
   | {
       ok: true;
       existing: {
         id: string;
+        name: string;
+        lname: string;
         agentId: string | null;
+        autoName: number;
         heldSince: number | null;
       } | null;
+      heldByTarget: HeldRoleRow[];
     }
   | RoleRefusal {
   if (!WireNamespaceSchema.safeParse(namespace).success)
@@ -204,24 +465,39 @@ export function checkRole(
     if (agent === null || (agent.global !== 1 && agent.namespace !== namespace))
       return { ok: false, reason: "agent_not_open" };
   }
+  const existing = roleRow(sql, orgId, namespace, lname);
+  const heldByTarget = agentId !== null ? rolesHeldBy(sql, orgId, agentId) : [];
+  // #3132: a role that exists already owns its name, even when a session
+  // (its holder, now named after it) wears it: a repoint is no new claim.
   const former = formerReservedSql(orgId, lname, now, namespace, false, null);
-  const taken = one<{ x: number }>(
-    sql,
-    `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1 and (namespace = ? or global = 1))
+  const taken =
+    existing !== null
+      ? null
+      : one<{ x: number }>(
+          sql,
+          `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1 and (namespace = ? or global = 1))
          or ${former.sql}
          or exists (select 1 from minted_names where org_id = ? and lname = ? and agent_id is not ?)) as x`,
-    orgId,
-    lname,
-    namespace,
-    ...former.binds,
-    orgId,
-    lname,
-    agentId,
-  );
+          orgId,
+          lname,
+          namespace,
+          ...former.binds,
+          orgId,
+          lname,
+          agentId,
+        );
   if (taken?.x === 1) return { ok: false, reason: "name_taken" };
-  const existing = roleRow(sql, orgId, namespace, lname);
+  const sole = heldByTarget.length === 1 ? heldByTarget[0] : null;
+  // Renaming a sole auto name-role (without explicit reach) in place adds no row.
+  const renamesInPlace =
+    existing === null &&
+    sole !== null &&
+    sole.autoName === 1 &&
+    sole.namespace === namespace &&
+    !roleHasReach(sql, orgId, sole.namespace, sole.lname);
   if (
     existing === null &&
+    !renamesInPlace &&
     (one<{ n: number }>(
       sql,
       "select count(*) as n from roles where org_id = ?",
@@ -229,26 +505,260 @@ export function checkRole(
     )?.n ?? 0) >= max
   )
     return { ok: false, reason: "role_limit" };
-  return { ok: true, existing };
+  // #3389: a session holds at most one role. Assigning a different role to a
+  // session that already holds a separately created role (or a role with
+  // explicit reach grants) asks first; never stacks.
+  const otherPerson = heldByTarget.find(
+    (r) =>
+      (existing === null || r.id !== existing.id) &&
+      (r.autoName !== 1 || roleHasReach(sql, orgId, r.namespace, r.lname)),
+  );
+  if (otherPerson !== undefined && !opts?.replace)
+    return { ok: false, reason: "holds_role", currentRole: otherPerson.name };
+  return { ok: true, existing, heldByTarget };
+}
+
+/** Leaves `oldName` as a chosen former name on `agent` during grace (capped, never fails a role write). */
+function recordRoleFormer(
+  sql: SqlStorage,
+  orgId: string,
+  agent: RoleAgentRow,
+  oldName: string,
+  newName: string,
+  now: number,
+): number | null {
+  const newLname = newName.toLowerCase();
+  const oldLname = oldName.toLowerCase();
+  sql.exec(
+    `delete from former_names where agent_id = ? and lname = ? and global = ?${agent.global === 1 ? "" : " and namespace = ?"}`,
+    agent.id,
+    newLname,
+    agent.global,
+    ...(agent.global === 1 ? [] : [agent.namespace]),
+  );
+  if (oldLname === newLname) return null;
+  sql.exec(
+    `delete from former_names where agent_id = ? and lname = ? and global = ?${agent.global === 1 ? "" : " and namespace = ?"}`,
+    agent.id,
+    oldLname,
+    agent.global,
+    ...(agent.global === 1 ? [] : [agent.namespace]),
+  );
+  const until = now + LIMITS.formerNameGraceMs;
+  sql.exec(
+    `insert into former_names (agent_id, org_id, name, lname, kind, expires_at, namespace, global)
+     values (?, ?, ?, ?, 'chosen', ?, ?, ?)`,
+    agent.id,
+    orgId,
+    oldName,
+    oldLname,
+    until,
+    agent.namespace,
+    agent.global,
+  );
+  sql.exec(
+    `delete from former_names where agent_id = ? and kind not in ('held', 'away')
+       and rowid not in (
+         select rowid from former_names
+          where agent_id = ? and kind not in ('held', 'away')
+          order by expires_at desc, rowid desc limit ?
+       )`,
+    agent.id,
+    agent.id,
+    LIMITS.maxFormerNames,
+  );
+  return until;
+}
+
+/** Moves a displaced or vacated holder off `roleLname` onto a fresh personal route. */
+function moveAgentOffRoleName(
+  sql: SqlStorage,
+  orgId: string,
+  agent: RoleAgentRow,
+  roleLname: string,
+  now: number,
+  mintRoute: NonNullable<PutRoleOptions["mintRoute"]>,
+): AgentRenameEffect | null {
+  sql.exec(
+    `delete from former_names where org_id = ? and agent_id = ? and lname = ? and global = ?${agent.global === 1 ? "" : " and namespace = ?"}`,
+    orgId,
+    agent.id,
+    roleLname,
+    agent.global,
+    ...(agent.global === 1 ? [] : [agent.namespace]),
+  );
+  if (agent.name.toLowerCase() !== roleLname) return null;
+  const route = mintRoute({
+    id: agent.id,
+    namespace: agent.namespace,
+    kind: agent.kind,
+    global: agent.global === 1,
+  });
+  sql.exec(
+    `update agents set name = ?, updated_at = ?, name_chosen = 0,
+       takeover_role_id = null, takeover_route = null
+     where id = ?`,
+    route,
+    now,
+    agent.id,
+  );
+  return {
+    agentId: agent.id,
+    machineId: agent.machineId,
+    nativeRef: agent.nativeRef,
+    namespace: agent.namespace,
+    global: agent.global === 1,
+    live: agent.live === 1,
+    fromName: agent.name,
+    toName: route,
+    rekeyFollows: true,
+    keepFormer: false,
+  };
+}
+
+/** Renames `agent` to match the role it now holds (`targetName`). */
+function renameAgentToRole(
+  sql: SqlStorage,
+  orgId: string,
+  agent: RoleAgentRow,
+  targetName: string,
+  now: number,
+  opts: PutRoleOptions | undefined,
+  leaveFormer: boolean,
+  effects: PutRoleEffects,
+): string {
+  const targetLname = targetName.toLowerCase();
+  const oldName = agent.name;
+  const oldLname = oldName.toLowerCase();
+  const wasPrivate = agent.takeoverRoute === agent.name;
+  // A global agent's bus name must stay unique across every namespace; skip
+  // renaming it only if another namespace already holds that name live.
+  if (
+    agent.global === 1 &&
+    oldLname !== targetLname &&
+    opts?.nameTaken?.(agent.namespace, targetName, true, agent.id)
+  ) {
+    sql.exec(
+      "update agents set name_chosen = 1, takeover_role_id = null, takeover_route = null where id = ?",
+      agent.id,
+    );
+    return oldName;
+  }
+  if (oldName === targetName) {
+    sql.exec(
+      "update agents set name_chosen = 1, takeover_role_id = null, takeover_route = null where id = ?",
+      agent.id,
+    );
+    return targetName;
+  }
+  const keepFormer = leaveFormer && !wasPrivate && oldLname !== targetLname;
+  if (keepFormer) {
+    const until = recordRoleFormer(sql, orgId, agent, oldName, targetName, now);
+    if (until !== null) effects.arms.push(until);
+  } else {
+    sql.exec(
+      `delete from former_names where agent_id = ? and lname = ? and global = ?${agent.global === 1 ? "" : " and namespace = ?"}`,
+      agent.id,
+      targetLname,
+      agent.global,
+      ...(agent.global === 1 ? [] : [agent.namespace]),
+    );
+  }
+  // Remember the pre-role harness title so reconnects carrying it keep the role;
+  // when replacing a separately created role (`leaveFormer === false`), keep the
+  // earlier superseded title if one was already recorded.
+  const superseded =
+    !wasPrivate && leaveFormer && oldLname !== targetLname ? oldLname : null;
+  sql.exec(
+    `update agents set name = ?, updated_at = ?, name_chosen = 1,
+       takeover_role_id = null, takeover_route = null,
+       superseded_name = coalesce(?, superseded_name)
+     where id = ?`,
+    targetName,
+    now,
+    superseded,
+    agent.id,
+  );
+  if (leaveFormer && oldLname !== targetLname) {
+    moveNotices(
+      sql,
+      agent.namespace,
+      oldLname,
+      agent.namespace,
+      targetLname,
+      true,
+    );
+  }
+  effects.renames.push({
+    agentId: agent.id,
+    machineId: agent.machineId,
+    nativeRef: agent.nativeRef,
+    namespace: agent.namespace,
+    global: agent.global === 1,
+    live: agent.live === 1,
+    fromName: oldName,
+    toName: targetName,
+    rekeyFollows: leaveFormer,
+    keepFormer,
+  });
+  return targetName;
+}
+
+/**
+ * #3389: folds an auto name-role (no explicit reach) into `targetRole`, merging
+ * parked notices and follows, refusing pending proposals, and deleting the old
+ * role. Never copies `reach_grants` (#1346: reach never passes silently).
+ */
+export function foldAutoRoleInto(
+  sql: SqlStorage,
+  orgId: string,
+  oldRole: { id: string; namespace: string; lname: string },
+  targetRole: { id: string; namespace: string; name: string; lname: string },
+  now: number,
+): void {
+  moveNotices(
+    sql,
+    oldRole.namespace,
+    `:${oldRole.id}`,
+    targetRole.namespace,
+    `:${targetRole.id}`,
+    false,
+  );
+  sql.exec(
+    "insert or ignore into role_follows (role_id, artifact_id) select ?, artifact_id from role_follows where role_id = ?",
+    targetRole.id,
+    oldRole.id,
+  );
+  sql.exec("delete from role_follows where role_id = ?", oldRole.id);
+  sql.exec(
+    "delete from reach_grants where org_id = ? and role_ns = ? and lname = ?",
+    orgId,
+    oldRole.namespace,
+    oldRole.lname,
+  );
+  sql.exec(
+    "update role_proposals set status = 'refused', reason = 'no_role', decided_at = ? where org_id = ? and role_id = ? and status = 'pending'",
+    now,
+    orgId,
+    oldRole.id,
+  );
+  sql.exec("delete from roles where org_id = ? and id = ?", orgId, oldRole.id);
 }
 
 /**
  * Sets role (`namespace`, `name`) to `agentId`, or vacates it (null),
  * creating it if needed (a new random id); re-pointing keeps its id, and the
- * stored display name follows the latest call. Refused (nothing written,
- * checkRole):
- * - invalid (with the field): not a wire namespace, or not a bus name
- *   (reserved names too);
- * - agent_not_open: the agent isn't open, or is neither in `namespace` nor
- *   global;
- * - name_taken: a live agent visible in `namespace` (in it, or a global) has
- *   the name, or an agent holds it as a chosen or held former name still in
- *   its grace reserved there (R393b; OpenBus #451: in the scope the name was
- *   left in, live or not, formerReservedSql, as nameTaken), any case; or it
- *   was minted for an
- *   agent other than `agentId` (OpenBus #446: a minted name is never handed
- *   on, in any scope, so a default former name needs no reservation);
- * - role_limit: `max` roles exist and this would add one.
+ * stored display name follows the latest call.
+ *
+ * #3389 (one identity per session):
+ * - A session holds at most one role, and its bus name becomes that role's name.
+ * - Assigning a role to a session holding its auto name-role (#3252) renames/
+ *   replaces it cleanly (freeing the old name-role and moving mail and follows).
+ * - Assigning a role to a session holding a separately created role refuses
+ *   `holds_role` unless `opts.replace` is true, and vacates the old role rather
+ *   than stacking.
+ * - Moving a role off a prior holder gives the prior holder a fresh personal
+ *   route so the new holder wears the role's name.
  */
 export function putRole(
   sql: SqlStorage,
@@ -259,18 +769,212 @@ export function putRole(
   now: number,
   newId: () => string,
   max: number = BUS_ROLE_MAX,
-): PutRoleResult {
-  const c = checkRole(sql, orgId, namespace, name, agentId, now, max);
+  opts?: PutRoleOptions,
+): PutRoleOutcome {
+  const c = checkRole(sql, orgId, namespace, name, agentId, now, max, opts);
   if (!c.ok) return c;
   const lname = name.toLowerCase();
-  const id = c.existing?.id ?? newId();
+  const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
   const prior = c.existing?.agentId ?? null;
-  // #3132: a holder keeps its start through a rename; a new holder starts now.
-  const heldSince =
-    c.existing && prior === agentId ? (c.existing.heldSince ?? now) : now;
+
+  // Case 1: Vacating or creating a vacant role (`agentId === null`).
+  if (agentId === null) {
+    const id = c.existing?.id ?? newId();
+    sql.exec(
+      `insert into roles (id, org_id, namespace, name, lname, agent_id, auto_name, set_at, held_since)
+       values (?, ?, ?, ?, ?, null, 0, ?, ?)
+       on conflict (org_id, namespace, lname) do update set name = excluded.name, agent_id = null, auto_name = 0, set_at = excluded.set_at, held_since = excluded.held_since`,
+      id,
+      orgId,
+      namespace,
+      name,
+      lname,
+      now,
+      now,
+    );
+    if (prior !== null && opts?.mintRoute) {
+      const priorAgent = roleAgentRow(sql, orgId, prior);
+      if (priorAgent) {
+        const displaced = moveAgentOffRoleName(
+          sql,
+          orgId,
+          priorAgent,
+          lname,
+          now,
+          opts.mintRoute,
+        );
+        if (displaced) effects.renames.push(displaced);
+      }
+    }
+    const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);
+    if (row === null) throw new Error("role row missing after write");
+    return { ok: true, role: roleDto(row), moved: null, effects };
+  }
+
+  const targetAgent = roleAgentRow(sql, orgId, agentId);
+  if (targetAgent === null) return { ok: false, reason: "agent_not_open" };
+
+  // Case 2: Target already holds this exact role (e.g. case update or plain
+  // re-save). Preserve `auto_name` so a plain re-save does not turn an auto
+  // name-role into a separately created role; fold/vacate any legacy extras.
+  if (c.existing !== null && prior === agentId) {
+    const otherHeld = c.heldByTarget.filter((r) => r.id !== c.existing?.id);
+    let hadPersonOther = false;
+    for (const r of otherHeld) {
+      if (r.autoName === 1 && !roleHasReach(sql, orgId, r.namespace, r.lname)) {
+        foldAutoRoleInto(
+          sql,
+          orgId,
+          r,
+          { id: c.existing.id, namespace, name, lname },
+          now,
+        );
+      } else {
+        hadPersonOther = true;
+        sql.exec(
+          "update roles set agent_id = null, set_at = ? where org_id = ? and id = ?",
+          now,
+          orgId,
+          r.id,
+        );
+      }
+    }
+    sql.exec(
+      "update roles set name = ?, set_at = ? where org_id = ? and id = ?",
+      name,
+      now,
+      orgId,
+      c.existing.id,
+    );
+    renameAgentToRole(
+      sql,
+      orgId,
+      targetAgent,
+      name,
+      now,
+      opts,
+      !hadPersonOther,
+      effects,
+    );
+    const row = one<StoredRole>(
+      sql,
+      `${ROLE_SELECT} where r.id = ?`,
+      c.existing.id,
+    );
+    if (row === null) throw new Error("role row missing after write");
+    return { ok: true, role: roleDto(row), moved: null, effects };
+  }
+
+  // Case 3: Creating a new role on a session holding only its auto name-role
+  // (no explicit reach) in the same namespace — rename the role in place
+  // ("Rename the existing role").
+  const soleHeld = c.heldByTarget.length === 1 ? c.heldByTarget[0] : null;
+  if (
+    c.existing === null &&
+    soleHeld !== null &&
+    soleHeld.autoName === 1 &&
+    soleHeld.namespace === namespace &&
+    !roleHasReach(sql, orgId, soleHeld.namespace, soleHeld.lname)
+  ) {
+    const id = soleHeld.id;
+    sql.exec(
+      "update roles set name = ?, lname = ?, auto_name = 0, set_at = ? where org_id = ? and id = ?",
+      name,
+      lname,
+      now,
+      orgId,
+      id,
+    );
+    sql.exec(
+      "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending'",
+      now,
+      orgId,
+      id,
+      lname,
+    );
+    renameAgentToRole(sql, orgId, targetAgent, name, now, opts, true, effects);
+    const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);
+    if (row === null) throw new Error("role row missing after write");
+    return { ok: true, role: roleDto(row), moved: null, effects };
+  }
+
+  // Case 4: Assigning an existing role (vacant or moving from `prior`), or
+  // creating a new role on a session with no role or a confirmed replacement.
+  const id = c.existing?.id ?? newId();
+  let moved: RoleMove | null = null;
+  let priorAgent: RoleAgentRow | null = null;
+  let displaced: AgentRenameEffect | null = null;
+
+  if (c.existing !== null && prior !== null && prior !== agentId) {
+    priorAgent = roleAgentRow(sql, orgId, prior);
+    moved = recordMove(
+      sql,
+      orgId,
+      id,
+      prior,
+      agentId,
+      c.existing.heldSince ?? now,
+      now,
+      newId,
+    );
+    if (priorAgent && opts?.mintRoute) {
+      displaced = moveAgentOffRoleName(
+        sql,
+        orgId,
+        priorAgent,
+        lname,
+        now,
+        opts.mintRoute,
+      );
+      if (displaced) {
+        effects.renames.push(displaced);
+        if (moved !== null) {
+          sql.exec(
+            "update role_moves set personal_route = ?, route_retired_at = ? where id = ?",
+            displaced.toName,
+            now,
+            moved.id,
+          );
+        }
+      }
+    } else if (priorAgent === null) {
+      // Purged holder row: clear any lingering former_names reservation for the role name.
+      sql.exec(
+        "delete from former_names where org_id = ? and agent_id = ? and lname = ? and (global = 1 or namespace = ?)",
+        orgId,
+        prior,
+        lname,
+        namespace,
+      );
+    }
+  }
+
+  // Clear any other role(s) currently held by `agentId` before writing `id`.
+  const otherHeld = c.heldByTarget.filter((r) => r.id !== id);
+  let hadPersonOther = false;
+  for (const held of otherHeld) {
+    if (
+      held.autoName === 1 &&
+      !roleHasReach(sql, orgId, held.namespace, held.lname)
+    ) {
+      foldAutoRoleInto(sql, orgId, held, { id, namespace, name, lname }, now);
+    } else {
+      // Separately created role (or role with explicit reach) confirmed with
+      // `replace: true`: vacate it, leaving its reach and name intact on the role.
+      hadPersonOther = true;
+      sql.exec(
+        "update roles set agent_id = null, set_at = ? where org_id = ? and id = ?",
+        now,
+        orgId,
+        held.id,
+      );
+    }
+  }
+
   sql.exec(
-    `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since) values (?, ?, ?, ?, ?, ?, ?, ?)
-     on conflict (org_id, namespace, lname) do update set name = excluded.name, agent_id = excluded.agent_id, set_at = excluded.set_at, held_since = excluded.held_since`,
+    `insert into roles (id, org_id, namespace, name, lname, agent_id, auto_name, set_at, held_since)
+     values (?, ?, ?, ?, ?, ?, 0, ?, ?)
+     on conflict (org_id, namespace, lname) do update set name = excluded.name, agent_id = excluded.agent_id, auto_name = 0, set_at = excluded.set_at, held_since = excluded.held_since`,
     id,
     orgId,
     namespace,
@@ -278,24 +982,238 @@ export function putRole(
     lname,
     agentId,
     now,
-    heldSince,
+    now,
   );
+
+  // #3132: a take-over ask the move answers (the role now held by the one
+  // who asked) is settled, so no card is left for it. Run BEFORE clearing
+  // `takeover_role_id` on `targetAgent`.
+  if (moved !== null)
+    sql.exec(
+      `update role_proposals set status = 'applied', decided_at = ?
+         where org_id = ? and role_id = ? and agent_id = ? and status = 'pending'
+           and exists (select 1 from agents a where a.id = role_proposals.agent_id
+             and a.takeover_role_id = role_proposals.role_id)`,
+      now,
+      orgId,
+      id,
+      agentId,
+    );
+
+  // When replacing a separately created role (`hadPersonOther`), that old role
+  // stays vacant in `roles`: do not keep it as a former name or move its
+  // follows onto the new role.
+  const leaveFormer = !hadPersonOther;
+  const targetNewName = renameAgentToRole(
+    sql,
+    orgId,
+    targetAgent,
+    name,
+    now,
+    opts,
+    leaveFormer,
+    effects,
+  );
+
+  if (moved !== null && priorAgent !== null) {
+    effects.followMove = {
+      from: {
+        namespace: priorAgent.namespace,
+        name: displaced?.toName ?? priorAgent.name,
+      },
+      to: {
+        namespace: targetAgent.namespace,
+        name: targetNewName,
+      },
+      heldFrom: moved.heldFrom,
+      at: moved.at,
+      roleId: id,
+    };
+  }
+
   const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);
   if (row === null) throw new Error("role row missing after write");
-  const moved =
-    prior !== null && agentId !== null && prior !== agentId
-      ? recordMove(
-          sql,
-          orgId,
-          id,
-          prior,
-          agentId,
-          c.existing?.heldSince ?? now,
-          now,
-          newId,
-        )
-      : null;
-  return { ok: true, role: roleDto(row), moved };
+  return { ok: true, role: roleDto(row), moved, effects };
+}
+
+/**
+ * #3132, Leo's pick 2026-11-26 ("The name is the role, automatically"): a
+ * session in a namespace (not global) under the name it asked for, a chosen
+ * one (not a harness default), holds the role of that name from its first
+ * message, when no role there has it yet, the session holds no role yet, and
+ * the cap has room. True when the role was created. The role then follows a
+ * rename of the session.
+ */
+export function claimNameRole(
+  sql: SqlStorage,
+  orgId: string,
+  agent: { id: string; namespace: string; name: string; global: number },
+  now: number,
+  newId: () => string,
+  max: number = BUS_ROLE_MAX,
+): boolean {
+  if (agent.global === 1) return false;
+  if (rolesHeldBy(sql, orgId, agent.id).length > 0) return false;
+  const lname = agent.name.toLowerCase();
+  if (roleRow(sql, orgId, agent.namespace, lname) !== null) return false;
+  const n =
+    one<{ n: number }>(
+      sql,
+      "select count(*) as n from roles where org_id = ?",
+      orgId,
+    )?.n ?? 0;
+  if (n >= max) return false;
+  sql.exec(
+    `insert into roles (id, org_id, namespace, name, lname, agent_id, auto_name, set_at, held_since)
+     values (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    newId(),
+    orgId,
+    agent.namespace,
+    agent.name,
+    lname,
+    agent.id,
+    now,
+    now,
+  );
+  return true;
+}
+
+/**
+ * #3132: the role's live holder hands it to its open agent `agentName`, at
+ * once (Leo's pick, 2026-11-26: "The holder hands it over, or you
+ * approve"). not_holder when the session with `identityId` is not the
+ * role's live holder, or names itself: then nothing is handed over and the
+ * caller only proposes. Otherwise putRole's answer (ambiguous: two open agents have the
+ * name).
+ */
+export type HandOverResult =
+  | PutRoleResult
+  | { ok: false; reason: "ambiguous" | "not_holder" };
+
+export type HandOverOutcome =
+  | PutRoleOutcome
+  | { ok: false; reason: "ambiguous" | "not_holder" };
+
+export function handOver(
+  sql: SqlStorage,
+  orgId: string,
+  identityId: string,
+  namespace: string,
+  name: string,
+  agentName: string,
+  now: number,
+  newId: () => string,
+  max: number = BUS_ROLE_MAX,
+  opts?: PutRoleOptions,
+): HandOverOutcome {
+  const notHolder = { ok: false, reason: "not_holder" } as const;
+  const role = roleRow(sql, orgId, namespace, name.toLowerCase());
+  if (role?.agentId == null) return notHolder;
+  const holder = one<{ id: string }>(
+    sql,
+    `select id from agents where org_id = ? and id = ? and live = 1 and identity_id = ?
+       and (namespace = ? or global = 1)`,
+    orgId,
+    role.agentId,
+    identityId,
+    namespace,
+  );
+  if (holder === null) return notHolder;
+  const named = all<{ id: string }>(
+    sql,
+    `select id from agents where org_id = ? and lower(name) = ? and live = 1
+       and (namespace = ? or global = 1) limit 2`,
+    orgId,
+    agentName.toLowerCase(),
+    namespace,
+  );
+  if (named.length > 1) return { ok: false, reason: "ambiguous" };
+  const to = named[0]?.id ?? "";
+  if (to === holder.id) return notHolder;
+  const r = putRole(sql, orgId, namespace, name, to, now, newId, max, opts);
+  if (!r.ok || r.moved === null) return r;
+  sql.exec(
+    "update role_moves set moved_by = 'holder' where id = ?",
+    r.moved.id,
+  );
+  return { ...r, moved: { ...r.moved, by: "holder" } };
+}
+
+/** #3132: a move whose bus.role.moved audit row D1 does not have yet. */
+export type MoveAudit = {
+  id: string;
+  roleId: string;
+  fromAgentId: string;
+  toAgentId: string;
+  /** The holder's session link identity, for a hand-over by the holder. */
+  fromIdentity: string | null;
+  by: "member" | "holder";
+  at: number;
+  /** The moving request's credential, kept when its first write failed. */
+  cred: { kind: string; id: string | null } | null;
+};
+
+/** The oldest `max` moves not audited yet. */
+export function pendingMoveAudits(
+  sql: SqlStorage,
+  orgId: string,
+  max: number,
+): MoveAudit[] {
+  return all<{
+    id: string;
+    roleId: string;
+    fromAgentId: string;
+    toAgentId: string;
+    fromIdentity: string | null;
+    by: string;
+    at: number;
+    credKind: string | null;
+    credId: string | null;
+  }>(
+    sql,
+    `select id, role_id as roleId, from_agent_id as fromAgentId, to_agent_id as toAgentId,
+       from_identity as fromIdentity, moved_by as by, at, cred_kind as credKind, cred_id as credId
+     from role_moves indexed by role_moves_unaudited where audited = 0 and org_id = ? order by at limit ?`,
+    orgId,
+    max,
+  ).map((r) => ({
+    id: r.id,
+    roleId: r.roleId,
+    fromAgentId: r.fromAgentId,
+    toAgentId: r.toAgentId,
+    fromIdentity: r.fromIdentity,
+    by: r.by === "holder" ? "holder" : "member",
+    at: r.at,
+    cred: r.credKind === null ? null : { kind: r.credKind, id: r.credId },
+  }));
+}
+
+/**
+ * Settles move audits: `done` are in D1 now; `held` failed and keep the
+ * moving request's credential for the retry (a credential already kept is
+ * never replaced).
+ */
+export function settleMoveAudits(
+  sql: SqlStorage,
+  orgId: string,
+  done: string[],
+  held: { id: string; cred: { kind: string; id: string | null } | null }[],
+): void {
+  for (const id of done)
+    sql.exec(
+      "update role_moves set audited = 1 where org_id = ? and id = ?",
+      orgId,
+      id,
+    );
+  for (const h of held)
+    if (h.cred !== null)
+      sql.exec(
+        "update role_moves set cred_kind = ?, cred_id = ? where org_id = ? and id = ? and audited = 0 and cred_kind is null",
+        h.cred.kind,
+        h.cred.id,
+        orgId,
+        h.id,
+      );
 }
 
 /**
@@ -315,19 +1233,25 @@ function recordMove(
   newId: () => string,
 ): RoleMove | null {
   const row = (id: string) =>
-    one<{ namespace: string; name: string; identity: string | null }>(
+    one<{
+      namespace: string;
+      name: string;
+      identity: string | null;
+      machine: string | null;
+    }>(
       sql,
-      "select namespace, name, identity_id as identity from agents where org_id = ? and id = ?",
+      "select a.namespace, a.name, a.identity_id as identity, m.label as machine from agents a left join machines m on m.id = a.machine_id where a.org_id = ? and a.id = ?",
       orgId,
       id,
     );
   const from = row(fromId);
   const to = row(toId);
   if (from === null || to === null) return null;
+  const id = newId();
   sql.exec(
-    `insert into role_moves (id, org_id, role_id, from_agent_id, from_ns, from_lname, from_identity, to_agent_id, held_from, at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    newId(),
+    `insert into role_moves (id, org_id, role_id, from_agent_id, from_ns, from_lname, from_identity, to_agent_id, held_from, at, from_machine_label, audited)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+    id,
     orgId,
     roleId,
     fromId,
@@ -337,16 +1261,114 @@ function recordMove(
     toId,
     heldFrom,
     now,
+    from.machine,
   );
   return {
+    id,
     roleId,
     heldFrom,
     at: now,
     fromAgentId: fromId,
     toAgentId: toId,
+    fromIdentity: from.identity,
+    by: "member",
     from: { namespace: from.namespace, name: from.name },
     to: { namespace: to.namespace, name: to.name },
   };
+}
+
+/** Holding intervals use the same half-open bounds as roleForward. */
+export type RoleInterval = {
+  roleId: string;
+  namespace: string;
+  role: string;
+  holder: string | null;
+  privateHolder?: number | null;
+  machine: string | null;
+  holderMachine: string | null;
+  holderKind: string | null;
+  since: number;
+  until: number | null;
+};
+
+export type AgentNameRow = {
+  identityId: string;
+  name?: string;
+  intervals?: RoleInterval[];
+};
+
+export function roleIntervals(
+  sql: SqlStorage,
+  orgId: string,
+  identityId: string,
+) {
+  return all<RoleInterval>(
+    sql,
+    `select r.id as roleId, r.namespace as namespace, r.name as role, null as holder, a.takeover_route = a.name as privateHolder, machine.label as machine, null as holderMachine, null as holderKind, coalesce(r.held_since, r.set_at) as since, null as until
+       from roles r join agents a on a.id = r.agent_id
+       left join machines machine on machine.id = a.machine_id
+       where r.org_id = ? and a.identity_id = ?
+     union all
+     select r.id, r.namespace, r.name, case when r.agent_id <> m.from_agent_id then h.name end, h.takeover_route = h.name, m.from_machine_label, machine.label, h.kind, m.held_from, m.at
+       from role_moves m indexed by role_moves_identity
+       join roles r on r.id = m.role_id
+       left join agents h on h.id = r.agent_id
+       left join machines machine on machine.id = h.machine_id
+       where m.org_id = ? and m.from_identity = ?
+     order by since desc, role`,
+    orgId,
+    identityId,
+    orgId,
+    identityId,
+  );
+}
+
+/** #3335: a role's current name and holder, for comment views keyed by role id. */
+export type RoleFaceRow = {
+  roleId: string;
+  namespace: string;
+  name: string;
+  holder?: string;
+  holderIdentityId?: string;
+  holderKind?: string;
+  holderMachine?: string;
+};
+
+export function roleFaces(
+  sql: SqlStorage,
+  orgId: string,
+  roleIds: string[],
+): RoleFaceRow[] {
+  if (roleIds.length === 0) return [];
+  return all<{
+    roleId: string;
+    namespace: string;
+    name: string;
+    holder: string | null;
+    holderIdentityId: string | null;
+    holderKind: string | null;
+    holderMachine: string | null;
+  }>(
+    sql,
+    `select r.id as roleId, r.namespace, r.name,
+            case when a.takeover_route = a.name then null else a.name end as holder,
+            a.identity_id as holderIdentityId,
+            a.kind as holderKind, m.label as holderMachine
+       from roles r
+       left join agents a on a.id = r.agent_id
+       left join machines m on m.id = a.machine_id
+      where r.org_id = ? and r.id in (${roleIds.map(() => "?").join(",")})`,
+    orgId,
+    ...roleIds,
+  ).map((r) => ({
+    roleId: r.roleId,
+    namespace: r.namespace,
+    name: r.name,
+    ...(r.holder ? { holder: r.holder } : {}),
+    ...(r.holderIdentityId ? { holderIdentityId: r.holderIdentityId } : {}),
+    ...(r.holderKind ? { holderKind: r.holderKind } : {}),
+    ...(r.holderMachine ? { holderMachine: r.holderMachine } : {}),
+  }));
 }
 
 /**
@@ -359,8 +1381,8 @@ function recordMove(
  * mention of the old name) goes with the role it handed on last. `identity` set: the moves of the session with that
  * identity. Otherwise the moves from address (ns, lname), only while no
  * other agent has taken that name since (a namesake inherits nothing,
- * #3208). None applies while the session holds any role (its mail is its
- * own), or once the role is vacant, removed or held by nobody live. Null:
+ * #3208). Undated mail stays with a session that currently holds a role.
+ * A vacant, removed or offline target role cannot forward a notice. Null:
  * deliver as addressed.
  */
 export function roleForward(
@@ -372,13 +1394,10 @@ export function roleForward(
   /** When the subject began; null: a new message to the session (a mention). */
   originAt: number | null,
 ): AgentRow | null {
-  // Only while the session holds no role now (a holder's mail is its own).
-  // A dated subject goes with the role it held then: held_from <= originAt <
-  // the move. An undated one, a new message to the session's old name, goes
-  // with the role it handed on last.
-  const window = originAt === null ? "1 = 1" : "m.held_from <= ? and ? < m.at";
-  const scope = `${window}
-    and not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)`;
+  const scope =
+    originAt === null
+      ? "not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)"
+      : "m.held_from <= ? and ? < m.at";
   const times = originAt === null ? [] : [originAt, originAt];
   const order =
     originAt === null
@@ -392,6 +1411,7 @@ export function roleForward(
            ${order} limit 1`
       : `select m.role_id as roleId, m.from_agent_id as fromId from role_moves m indexed by role_moves_from
            where m.org_id = ? and m.from_ns = ? and m.from_lname = ? and ${scope}
+             ${originAt === null ? "and m.retired_from_name = 0" : ""}
              and not exists (select 1 from agents a where a.org_id = m.org_id
                and lower(a.name) = m.from_lname and a.namespace = m.from_ns
                and a.id <> m.from_agent_id)
@@ -418,7 +1438,27 @@ export function deleteRole(
   sql: SqlStorage,
   orgId: string,
   id: string,
+  release?: {
+    now: number;
+    mintRoute: NonNullable<PutRoleOptions["mintRoute"]>;
+    effects: PutRoleEffects;
+    /** Explicit "Free" on an away role: release the away holder's name too. */
+    forceFree?: boolean;
+  },
 ): boolean {
+  const target = release
+    ? one<{
+        agentId: string | null;
+        namespace: string;
+        lname: string;
+        autoName: number;
+      }>(
+        sql,
+        "select agent_id as agentId, namespace, lname, auto_name as autoName from roles where org_id = ? and id = ?",
+        orgId,
+        id,
+      )
+    : null;
   // #1346: the role's reach goes with it.
   sql.exec(
     `delete from reach_grants where org_id = ? and (role_ns, lname) in
@@ -429,10 +1469,37 @@ export function deleteRole(
   );
   // #3132: and the pages it carried.
   sql.exec("delete from role_follows where role_id = ?", id);
-  return (
+  const deleted =
     sql.exec("delete from roles where org_id = ? and id = ?", orgId, id)
-      .rowsWritten > 0
-  );
+      .rowsWritten > 0;
+  if (deleted && target?.agentId && release) {
+    const holder = roleAgentRow(sql, orgId, target.agentId);
+    // Deleting an auto name-role keeps the session's own name; deleting a role
+    // on an away holder keeps its away mailbox hold unless explicitly freed.
+    if (
+      holder &&
+      (release.forceFree || (target.autoName === 0 && holder.live === 1))
+    ) {
+      const movedOff = moveAgentOffRoleName(
+        sql,
+        orgId,
+        holder,
+        target.lname,
+        release.now,
+        release.mintRoute,
+      );
+      if (movedOff) release.effects.renames.push(movedOff);
+    } else if (holder === null && release.forceFree) {
+      sql.exec(
+        "delete from former_names where org_id = ? and agent_id = ? and lname = ? and (global = 1 or namespace = ?)",
+        orgId,
+        target.agentId,
+        target.lname,
+        target.namespace,
+      );
+    }
+  }
+  return deleted;
 }
 
 /**

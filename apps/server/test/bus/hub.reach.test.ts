@@ -2,7 +2,8 @@
 // reach other namespaces: its live holder sees and messages the agents there,
 // and they reply to it, only on sockets whose hello listed BUS_CAPS.reach.
 // Nothing else in the target namespace sees the holder, and reach is never
-// transitive. Rows are written through the hub's Worker-only putReach (as
+// transitive. #3132: a new session asking an away holder's name never takes its
+// mail or reach (it gets a suffix), so who sent the mail no longer matters. Rows are written through the hub's Worker-only putReach (as
 // hub.links.test.ts uses putLink); no frame writes one.
 import { BUS_CAPS, type ClientFrame, type ServerFrame } from "@oa/bus-protocol";
 import { BUS_REACH_MAX, BUS_REACH_PER_ROLE } from "@oa/shared";
@@ -17,10 +18,14 @@ import {
   inOwnerHub,
   machine,
   ns,
-  up,
+  up as plainUp,
   waitFor,
 } from "./helpers.js";
 import { eventually } from "./helpers.ts";
+
+/** #3143: only a name a person gave is a role, so these tests' sessions choose theirs. */
+const up = (...a: Parameters<typeof plainUp>): ReturnType<typeof plainUp> =>
+  ({ ...plainUp(...a), name_chosen: true }) as ClientFrame;
 
 let seq = 0;
 const uniq = (t: string) => `${t}-${++seq}x${Date.now() % 1e8}`;
@@ -46,7 +51,7 @@ async function connect(caps: string[] | undefined): Promise<Daemon> {
 }
 
 async function agent(d: Daemon, ref: string, name: string, namespace: string) {
-  d.send(up(`u${++seq}`, ref, name, namespace));
+  d.send(plainUp(`u${++seq}`, ref, name, namespace));
   expect((await waitFor(d, "agent_ok")).bus_name).toBe(name);
 }
 
@@ -145,7 +150,7 @@ describe("reach out", () => {
   it("lists the target namespace's agents for the holder, with their own namespace, own first", async () => {
     const w = await world();
     const rows = await list(w.dh, "h");
-    expect(names(rows)).toEqual([w.hn, w.pn, w.bn, w.cn].sort());
+    expect(names(rows)).toEqual(["lead", w.pn, w.bn, w.cn].sort());
     expect(rows.find((r) => r.bus_name === w.bn)?.namespace).toBe(w.y);
     expect(rows[0]?.namespace).toBe(w.x);
     w.close();
@@ -154,7 +159,9 @@ describe("reach out", () => {
   it("sends by name, with or without to_namespace", async () => {
     const w = await world();
     expect((await send(w.dh, "h", w.bn)).state).toBe("pending");
-    expect(((await waitFor(w.db, "deliver")) as Deliver).from_name).toBe(w.hn);
+    expect(((await waitFor(w.db, "deliver")) as Deliver).from_name).toBe(
+      "lead",
+    );
     expect((await send(w.dh, "h", w.cn, w.y)).state).toBe("pending");
     w.close();
   });
@@ -217,7 +224,7 @@ describe("visibility", () => {
 
   it("is not transitive: the holder's peers do not reach Y, Y's agents do not reach X's others", async () => {
     const w = await world();
-    expect(names(await list(w.dp, "p"))).toEqual([w.hn, w.pn].sort());
+    expect(names(await list(w.dp, "p"))).toEqual(["lead", w.pn].sort());
     expect((await send(w.dp, "p", w.bn)).reason).toBe("unknown_agent");
     expect((await send(w.dp, "p", w.bn, w.y)).reason).toBe("other_namespace");
     // Y's role reaching Z gives X's holder nothing in Z.
@@ -243,7 +250,7 @@ describe("resolution", () => {
     await agent(dt, "t", twin, w.x);
     await agent(dt2, "t2", twin, w.y);
     expect((await send(w.dh, "h", twin)).state).toBe("pending");
-    expect(((await waitFor(dt, "deliver")) as Deliver).from_name).toBe(w.hn);
+    expect(((await waitFor(dt, "deliver")) as Deliver).from_name).toBe("lead");
     dt.close();
     dt2.close();
     w.close();
@@ -273,7 +280,11 @@ describe("the role is the key", () => {
     const hub = await hubOf();
     expect((await hub.putRole(w.x, "lead", null)).ok).toBe(true);
     expect((await send(w.dh, "h", w.bn)).reason).toBe("unknown_agent");
-    expect(names(await list(w.dh, "h"))).toEqual([w.hn, w.pn].sort());
+    // Vacating moves the former holder off "lead" onto a personal route.
+    const ownRows = await list(w.dh, "h");
+    expect(ownRows).toHaveLength(2);
+    expect(names(ownRows)).toContain(w.pn);
+    expect(names(ownRows)).not.toContain("lead");
     expect((await hub.listReach()).some((g) => g.roleNamespace === w.x)).toBe(
       true,
     );
@@ -298,7 +309,11 @@ describe("the role is the key", () => {
   it("a role renamed in case keeps its grants listed under the new name and applying", async () => {
     const w = await world();
     const hub = await hubOf();
-    await holds(w.x, "LEAD", w.hn);
+    const hid = (await hub.snapshot()).agents.find(
+      (a) => a.namespace === w.x && a.name === "lead",
+    )?.id;
+    expect(hid).toBeTruthy();
+    expect((await hub.putRole(w.x, "LEAD", hid!)).ok).toBe(true);
     const mine = (await hub.listReach()).filter((g) => g.roleNamespace === w.x);
     expect(mine.length).toBeGreaterThan(0);
     expect(mine.every((g) => g.roleName === "LEAD")).toBe(true);
@@ -322,39 +337,41 @@ describe("the role is the key", () => {
 });
 
 describe("the holder is read from where it is now", () => {
-  const reachOf = async (name: string) => {
-    const id = await idOf(name);
-    return inOwnerHub((st) =>
-      reachNamespaces(st.storage.sql, OWNER_ORG_ID, id),
-    );
-  };
+  const reachOfId = (id: string) =>
+    inOwnerHub((st) => reachNamespaces(st.storage.sql, OWNER_ORG_ID, id));
 
   it("a holder that moves to another namespace keeps no reach, either way", async () => {
     const w = await world();
-    expect(await reachOf(w.hn)).toEqual([w.y]);
+    const hid = (await (await hubOf()).snapshot()).agents.find(
+      (a) => a.namespace === w.x && a.name === "lead",
+    )!.id;
+    expect(await reachOfId(hid)).toEqual([w.y]);
     const z = ns("rz");
     w.dh.send(up(`u${++seq}`, "h", w.hn, z));
     await waitFor(w.dh, "agent_ok");
-    expect(await reachOf(w.hn)).toEqual([]);
+    expect(await reachOfId(hid)).toEqual([]);
     expect((await send(w.dh, "h", w.bn)).reason).toBe("unknown_agent");
     expect((await send(w.db, "b", w.hn, w.x)).state).toBe("refused");
     expect((await send(w.db, "b", w.hn, z)).state).toBe("refused");
     // Back home, the role reads held again and reach returns.
     w.dh.send(up(`u${++seq}`, "h", w.hn, w.x));
     await waitFor(w.dh, "agent_ok");
-    expect(await reachOf(w.hn)).toEqual([w.y]);
+    expect(await reachOfId(hid)).toEqual([w.y]);
     expect((await send(w.dh, "h", w.bn)).state).toBe("pending");
     w.close();
   });
 
   it("a holder that flips global loses reach until it flips back", async () => {
     const w = await world();
+    const hid = (await (await hubOf()).snapshot()).agents.find(
+      (a) => a.namespace === w.x && a.name === "lead",
+    )!.id;
     w.dh.send(up(`u${++seq}`, "h", w.hn, w.x, true));
     await waitFor(w.dh, "agent_ok");
-    expect(await reachOf(w.hn)).toEqual([]);
+    expect(await reachOfId(hid)).toEqual([]);
     w.dh.send(up(`u${++seq}`, "h", w.hn, w.x, false));
     await waitFor(w.dh, "agent_ok");
-    expect(await reachOf(w.hn)).toEqual([w.y]);
+    expect(await reachOfId(hid)).toEqual([w.y]);
     w.close();
   });
 });
@@ -364,7 +381,7 @@ describe("the reply path by every name", () => {
     const w = await world();
     w.dh.send({ v: 1, id: `d${++seq}`, type: "agent_down", agent_ref: "h" });
     await waitUntilAway(w);
-    const r = await send(w.db, "b", w.hn, w.x);
+    const r = await send(w.db, "b", "lead", w.x);
     expect(r.state).not.toBe("refused");
     // The peer is not reachable the same way.
     expect((await send(w.db, "b", w.pn, w.x)).state).toBe("refused");
@@ -390,6 +407,7 @@ describe("the reply path by every name", () => {
       v: 1,
       id: `r${++seq}`,
       type: "rename",
+      name_chosen: true,
       agent_ref: "h",
       proposed_name: fresh,
       name_kind: "chosen",
@@ -402,6 +420,7 @@ describe("the reply path by every name", () => {
       v: 1,
       id: `r${++seq}`,
       type: "rename",
+      name_chosen: true,
       agent_ref: "p",
       proposed_name: uniq("pr"),
       name_kind: "chosen",
@@ -425,9 +444,11 @@ async function waitUntilAway(w: { x: string; hn: string }) {
   const hub = await hubOf();
   await eventually(
     async () =>
-      expect((await hub.snapshot()).agents.some((a) => a.name === w.hn)).toBe(
-        false,
-      ),
+      expect(
+        (await hub.snapshot()).agents.some(
+          (a) => a.namespace === w.x && a.name === "lead",
+        ),
+      ).toBe(false),
     { interval: 20 },
   );
 }
@@ -438,6 +459,7 @@ async function renameTo(d: Daemon, ref: string, name: string) {
     v: 1,
     id,
     type: "rename",
+    name_chosen: true,
     agent_ref: ref,
     proposed_name: name,
   } as ClientFrame);
@@ -458,40 +480,37 @@ async function holderAway(w: World) {
   await waitUntilAway(w);
 }
 
-/** Tries to take the away holder's name: by agent_up or by a live peer's rename. */
+/** Tries to take the away holder's name ("lead"): by agent_up or by a live peer's rename. */
 async function takeName(w: World, how: "up" | "rename") {
   if (how === "rename") {
-    const got = await renameTo(w.dp, "p", w.hn);
+    const got = await renameTo(w.dp, "p", "lead");
     return { got, d: w.dp, extra: null as Daemon | null };
   }
   const dn = await connect(REACH);
-  dn.send(up(`u${++seq}`, "newcomer", w.hn, w.x));
+  dn.send(up(`u${++seq}`, "newcomer", "lead", w.x));
   return { got: (await waitFor(dn, "agent_ok")).bus_name, d: dn, extra: dn };
 }
 
 async function expectBlocked(w: World, how: "up" | "rename") {
   const t = await takeName(w, how);
-  expect(t.got).not.toBe(w.hn);
-  expect(t.got.startsWith(w.hn)).toBe(true);
+  expect(t.got).not.toBe("lead");
+  expect(t.got.startsWith("lead")).toBe(true);
   await fence(t.d);
   expect(delivers(t.d)).toEqual([]);
   t.extra?.close();
 }
 
+/** #3132: a newcomer asking the away name gets a suffix and none of its mail, whoever sent it. */
 async function expectReclaimed(w: World, how: "up" | "rename") {
-  const t = await takeName(w, how);
-  expect(t.got).toBe(w.hn);
-  await waitFor(t.d, "deliver");
-  t.extra?.close();
-  return t;
+  await expectBlocked(w, how);
 }
 
-describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1346)", () => {
+describe("a new session asking an away name never gets its mail or reach (#1742, #1346, #3132)", () => {
   for (const how of ["up", "rename"] as const) {
     it(`${how}: pending mail from another namespace blocks the takeover`, async () => {
       const w = await world();
       await holderAway(w);
-      expect((await send(w.db, "b", w.hn, w.x)).state).toBe("pending");
+      expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
       await expectBlocked(w, how);
       w.close();
     });
@@ -499,7 +518,7 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
     it(`${how}: still blocks after deleteReach`, async () => {
       const w = await world();
       await holderAway(w);
-      expect((await send(w.db, "b", w.hn, w.x)).state).toBe("pending");
+      expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
       const hub = await hubOf();
       for (const g of await hub.listReach()) await hub.deleteReach(g.id);
       await expectBlocked(w, how);
@@ -509,16 +528,28 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
     it(`${how}: still blocks after the role is re-pointed`, async () => {
       const w = await world();
       await holderAway(w);
-      expect((await send(w.db, "b", w.hn, w.x)).state).toBe("pending");
+      expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
       await holds(w.x, "lead", w.pn);
-      await expectBlocked(w, how);
+      if (how === "rename") {
+        // w.dp ("p") now holds "lead"; a third live agent renaming to "lead" gets a suffix and no mail.
+        const dq = await connect(REACH);
+        await agent(dq, "q", uniq("other"), w.x);
+        const got = await renameTo(dq, "q", "lead");
+        expect(got).not.toBe("lead");
+        expect(got.startsWith("lead")).toBe(true);
+        await fence(dq);
+        expect(delivers(dq)).toEqual([]);
+        dq.close();
+      } else {
+        await expectBlocked(w, how);
+      }
       w.close();
     });
 
     it(`${how}: still blocks after the role is deleted`, async () => {
       const w = await world();
       await holderAway(w);
-      expect((await send(w.db, "b", w.hn, w.x)).state).toBe("pending");
+      expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
       const hub = await hubOf();
       const role = (await hub.listRoles()).find(
         (r) => r.namespace === w.x && r.name === "lead",
@@ -532,7 +563,7 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
   it("a purged sender blocks (no row counts as not global)", async () => {
     const w = await world();
     await holderAway(w);
-    expect((await send(w.db, "b", w.hn, w.x)).state).toBe("pending");
+    expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
     const bid = await idOf(w.bn);
     w.db.close();
     await inOwnerHub((s) => {
@@ -542,24 +573,24 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
     w.close();
   });
 
-  it("a granted role with no cross-namespace mail is reclaimed from, and the newcomer gets no reach", async () => {
+  it("a granted role with no cross-namespace mail: the newcomer still gets a suffix and no reach", async () => {
     const w = await world();
     await holderAway(w);
     const dn = await connect(REACH);
-    dn.send(up(`u${++seq}`, "newcomer", w.hn, w.x));
-    expect((await waitFor(dn, "agent_ok")).bus_name).toBe(w.hn);
+    dn.send(up(`u${++seq}`, "newcomer", "lead", w.x));
+    expect((await waitFor(dn, "agent_ok")).bus_name).toBe("lead-2");
     expect(names(await list(dn, "newcomer"))).not.toContain(w.bn);
     dn.close();
     w.close();
   });
 
-  it("same-namespace mail does not block, by agent_up or rename", async () => {
+  it("same-namespace mail: the newcomer gets a suffix and none of it, by agent_up or rename", async () => {
     for (const how of ["up", "rename"] as const) {
       const w = await world();
       const dq = await connect(REACH);
       await agent(dq, "q", uniq("mate"), w.x);
       await holderAway(w);
-      expect((await send(dq, "q", w.hn)).state).toBe("pending");
+      expect((await send(dq, "q", "lead")).state).toBe("pending");
       await expectReclaimed(w, how);
       dq.close();
       w.close();
@@ -567,7 +598,7 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
   });
 
   for (const how of ["up", "rename"] as const) {
-    it(`${how}: mail from a linked namespace does not block`, async () => {
+    it(`${how}: mail from a linked namespace: the newcomer gets a suffix and none of it`, async () => {
       const w = await world();
       const hub = await hubOf();
       for (const g of await hub.listReach()) await hub.deleteReach(g.id);
@@ -575,13 +606,13 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
       const dl = await connect([...REACH, BUS_CAPS.links]);
       await agent(dl, "l", uniq("linked"), w.y);
       await holderAway(w);
-      expect((await send(dl, "l", w.hn, w.x)).state).toBe("pending");
+      expect((await send(dl, "l", "lead", w.x)).state).toBe("pending");
       await expectReclaimed(w, how);
       dl.close();
       w.close();
     });
 
-    it(`${how}: mail from a global sender does not block`, async () => {
+    it(`${how}: mail from a global sender: the newcomer gets a suffix and none of it`, async () => {
       const w = await world();
       const hub = await hubOf();
       for (const g of await hub.listReach()) await hub.deleteReach(g.id);
@@ -589,7 +620,7 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
       dg.send(up(`u${++seq}`, "g", uniq("glob"), ns("rg"), true));
       await waitFor(dg, "agent_ok");
       await holderAway(w);
-      const r = await send(dg, "g", w.hn, w.x);
+      const r = await send(dg, "g", "lead", w.x);
       expect(r.state).toBe("pending");
       await expectReclaimed(w, how);
       dg.send({ v: 1, id: `d${++seq}`, type: "agent_down", agent_ref: "g" });
@@ -611,7 +642,7 @@ describe("name reclaim never hands cross-namespace mail to a newcomer (#1742, #1
 describe("caps", () => {
   it("a holder on a socket without reach sees today's isolation", async () => {
     const w = await world([BUS_CAPS.ids]);
-    expect(names(await list(w.dh, "h"))).toEqual([w.hn, w.pn].sort());
+    expect(names(await list(w.dh, "h"))).toEqual(["lead", w.pn].sort());
     expect((await send(w.dh, "h", w.bn)).reason).toBe("unknown_agent");
     w.close();
   });

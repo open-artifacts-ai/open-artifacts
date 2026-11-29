@@ -192,6 +192,7 @@ export type StoredComment = {
   asked?: StoredTarget[];
   /** #2770: the people this comment @mentions, by user id (comment_targets kind "person"). */
   people?: string[];
+  personLabels?: Record<string, string>;
   /** #2035: the participant agents a person's reply also told (comment_targets kind "reply"). */
   notified?: StoredTarget[];
   /** #2577: agents of other people this comment's delivery is held for (comment_targets kind "held"): `held` until their person allows it, `releasing` between the allow and the notice. */
@@ -222,6 +223,7 @@ export type NewExtras = {
   asked?: StoredAgent[];
   /** #2770: people @mentioned, by user id; already checked to be able to read the artifact. */
   people?: string[];
+  personLabels?: Record<string, string>;
   /** A reply addressed to the ask's author (#1614): stored as a mention of its agents, under its own kind so the notice can be bounded. */
   asker?: StoredAgent[];
   /** #2577: held for the agent's person; the words stay, undelivered, and agents of that person read a placeholder. `way`: mention | reply | ask | page. */
@@ -592,6 +594,10 @@ function attachExtras(
     const c = byId.get(r.comment_id);
     if (!c) continue;
     if (r.kind === "person") {
+      if (r.name) {
+        c.personLabels ??= {};
+        c.personLabels[r.key] = r.name;
+      }
       c.people = [...(c.people ?? []), r.key];
       continue;
     }
@@ -812,10 +818,11 @@ export function insertExtras(
   for (const id of x.people ?? [])
     sql.exec(
       `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
-       values (?, ?, 'person', ?, '', 'noted', null, null)`,
+       values (?, ?, 'person', ?, ?, 'noted', null, null)`,
       commentId,
       threadId,
       id,
+      x.personLabels?.[id] ?? "",
     );
   for (const h of x.held ?? [])
     addHeld(sql, threadId, commentId, h.agent, h.way);
@@ -845,6 +852,7 @@ export function askedByOf(
   requestId: string,
   actor: StoredActor,
   key: string,
+  sessionKey?: string,
 ): { commentId: string; userId: string } | undefined {
   const id = actor.agent?.identity?.identityId;
   if (!id) return undefined;
@@ -858,31 +866,39 @@ export function askedByOf(
   const by = src && (JSON.parse(src.author) as StoredActor);
   if (!by || by.kind !== "user" || by.typed !== true || by.agent)
     return undefined;
-  const rows = sql
-    .exec<{
-      kind: string;
-      state: string;
-      owner: string | null;
-      identity: string | null;
-    }>(
-      "select kind, state, owner, identity from comment_targets where comment_id = ? and key = ? and kind in ('mention', 'asker', 'reply', 'held', 'asked')",
-      requestId,
-      key,
-    )
-    .toArray();
-  const mine = (r: (typeof rows)[number]) =>
-    r.owner === actor.ref &&
-    (JSON.parse(r.identity ?? "{}") as { identityId?: string }).identityId ===
-      id;
-  const holds = rows.filter((r) => r.kind === "held");
-  const released =
-    holds.length > 0 && holds.every((h) => h.state === "allowed" && mine(h));
-  const delivered =
-    holds.length === 0 &&
-    rows.some(
-      (r) => mine(r) && (r.state === "delivered" || r.state === "seen"),
-    );
-  return released || delivered
+  const check = (targetKey: string, allowRole: boolean): boolean => {
+    const rows = sql
+      .exec<{
+        kind: string;
+        state: string;
+        owner: string | null;
+        identity: string | null;
+      }>(
+        "select kind, state, owner, identity from comment_targets where comment_id = ? and key = ? and kind in ('mention', 'asker', 'reply', 'held', 'asked')",
+        requestId,
+        targetKey,
+      )
+      .toArray();
+    const roleKey =
+      allowRole &&
+      /^role:[1-9A-HJ-NP-Za-km-z]{16}:[0-9a-f]{32}$/.test(targetKey);
+    const mine = (r: (typeof rows)[number]) =>
+      r.owner === actor.ref &&
+      (roleKey ||
+        (JSON.parse(r.identity ?? "{}") as { identityId?: string })
+          .identityId === id);
+    const holds = rows.filter((r) => r.kind === "held");
+    const released =
+      holds.length > 0 && holds.every((h) => h.state === "allowed" && mine(h));
+    const delivered =
+      holds.length === 0 &&
+      rows.some(
+        (r) => mine(r) && (r.state === "delivered" || r.state === "seen"),
+      );
+    return released || delivered;
+  };
+  return check(key, true) ||
+    (sessionKey !== undefined && sessionKey !== key && check(sessionKey, false))
     ? { commentId: requestId, userId: by.ref }
     : undefined;
 }
@@ -1261,6 +1277,7 @@ const participantOfRow = (r: ParticipantSql): ParticipantRow => ({
   namespace: r.namespace,
   ...(r.page === 1 ? { page: true as const } : {}),
   ...(r.identity ? { identity: JSON.parse(r.identity) as StoredIdentity } : {}),
+  ...(r.joinedAt ? { joinedAt: r.joinedAt } : {}),
   removed: r.removed === 1,
 });
 
@@ -1272,8 +1289,10 @@ export function participantsOf(
   const out = new Map<string, ParticipantRow[]>();
   if (threadIds.length === 0) return out;
   for (const r of sql.exec<ParticipantSql & { thread_id: string }>(
-    `select thread_id, key, name, owner, namespace, page, removed, identity from comment_participants
-     where thread_id in (select value from json_each(?)) order by key`,
+    `select p.thread_id, p.key, p.name, p.owner, p.namespace, p.page, p.removed, p.identity,
+       coalesce(p.joined_at, (select min(c.created_at) from comments c where c.thread_id = p.thread_id)) as joinedAt
+     from comment_participants p
+     where p.thread_id in (select value from json_each(?)) order by p.key`,
     JSON.stringify(threadIds),
   )) {
     const list = out.get(r.thread_id) ?? [];

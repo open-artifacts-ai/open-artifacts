@@ -45,8 +45,14 @@ import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
+import {
+  PublisherLine,
+  usePictureOnly,
+  usePublisherStage,
+} from "./PublisherLine";
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
+import { publisherFor } from "./publisher";
 import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
@@ -270,7 +276,10 @@ export function TitleBar({
   asks,
   org = "",
   outsider = false,
+  meId = null,
 }: {
+  /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
+  meId?: string | null;
   /** #2509: the instance's name, which a team badge shows. */
   org?: string;
   /** #2590: a signed-in guest, outside the team: no Share. */
@@ -364,7 +373,55 @@ export function TitleBar({
     else go("/");
   };
 
-  const info = useVersionInfo(artifact.id, version, authed).data;
+  // #2610: every viewer reads who published the version on screen (a
+  // signed-out visitor too, on a page they may open).
+  const info = useVersionInfo(artifact.id, version).data;
+  const publisher = info
+    ? publisherFor(
+        info,
+        // Guests and signed-out visitors: the person only, never the agent.
+        // Signed out: the real name or nothing, never an email (OA Axe).
+        { outsider: outsider || !authed, meId, signedOut: !authed },
+        artifact.currentVersion,
+      )
+    : null;
+  const pictureOnly = usePictureOnly();
+  const left = useRef<HTMLDivElement>(null);
+  const right = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState(false);
+  const pStage = usePublisherStage(
+    bar,
+    left,
+    right,
+    pictureOnly,
+    [
+      artifact.title,
+      artifact.visibility,
+      org,
+      version,
+      publisher?.agent?.name ?? publisher?.person.id ?? "",
+      pill ? asks.count : "",
+      comments?.open,
+      !!live,
+      authed,
+    ].join("|"),
+  );
+  // On a phone, tapping the picture, the title or the access chip opens the
+  // combined access-plus-publisher sheet (screens v4).
+  const opensSheet = phone && authed && publisher !== null;
+  // Who first published the page (version 1) for the desktop card: already on
+  // `info` when viewing v1; fetched lazily on v2+ with `artifact.owner` as fallback.
+  const v1 = useVersionInfo(
+    artifact.id,
+    1,
+    authed && !phone && sheet && version !== 1,
+  ).data;
+  const firstPublisher =
+    version === 1 && info
+      ? { person: info.createdBy, createdAt: info.createdAt }
+      : v1
+        ? { person: v1.createdBy, createdAt: v1.createdAt }
+        : { person: artifact.owner, createdAt: artifact.createdAt };
   const entry = info?.entry;
   const iconFormat =
     info?.format ??
@@ -455,7 +512,10 @@ export function TitleBar({
       data-bar-stage={inBetween ? stage : undefined}
       className="oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2 [@media(width>600px)_and_(width<960px)]:flex-nowrap"
     >
-      <div className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]">
+      <div
+        ref={left}
+        className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]"
+      >
         {phone && !outsider && (
           <ShButton
             variant="ghost"
@@ -477,16 +537,42 @@ export function TitleBar({
           </h1>
         ) : canEdit ? (
           <EditableTitle artifact={artifact} />
+        ) : opensSheet ? (
+          <h1 className={H1}>
+            <button
+              type="button"
+              data-title-opens-sheet=""
+              onClick={() => setSheet(true)}
+              className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+            >
+              {artifact.title}
+            </button>
+          </h1>
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
-        <VisibilityBadge
-          visibility={artifact.visibility}
-          iconOnly={stage >= 2 || phone}
-          org={org}
-        />
+        {opensSheet ? (
+          <button
+            type="button"
+            data-chip-opens-sheet=""
+            onClick={() => setSheet(true)}
+            className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+          >
+            <VisibilityBadge
+              visibility={artifact.visibility}
+              iconOnly={stage >= 2 || phone}
+              org={org}
+            />
+          </button>
+        ) : (
+          <VisibilityBadge
+            visibility={artifact.visibility}
+            iconOnly={stage >= 2 || phone}
+            org={org}
+          />
+        )}
         {/* #2932: one access label. A signed-in person sees their access named
-            (Viewer, Can comment, Editor…), in a space or on a page shared with
+            (Viewer, Commenter, Editor…), in a space or on a page shared with
             them; the owner off a space sees none. "View only" is only for a
             visitor with no role to name (a link visitor) who can't write data.
             The data note rides on the label as a tooltip. */}
@@ -494,9 +580,7 @@ export function TitleBar({
           const named =
             authed && (!!artifact.space || artifact.access !== "owner");
           if (!named && !viewOnly) return null;
-          const label = named
-            ? ownAccessLabel(artifact, outsider)
-            : "View only";
+          const label = named ? ownAccessLabel(artifact) : "View only";
           return viewOnly ? (
             <TooltipProvider>
               <Tooltip>
@@ -524,8 +608,28 @@ export function TitleBar({
             </span>
           );
         })()}
+        {publisher && (
+          <PublisherLine
+            p={publisher}
+            first={firstPublisher}
+            phone={phone}
+            stage={pStage}
+            signedIn={authed}
+            artifact={artifact}
+            org={org}
+            open={sheet}
+            onOpenChange={setSheet}
+            canSeeVersions={authed && !outsider}
+            onVersions={() => {
+              if (!versionsOpen) onVersions();
+            }}
+          />
+        )}
       </div>
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap">
+      <div
+        ref={right}
+        className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+      >
         {pill && (
           <ShButton
             variant="outline"

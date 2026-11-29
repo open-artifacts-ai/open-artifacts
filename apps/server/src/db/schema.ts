@@ -8,6 +8,7 @@ import {
 import { sql } from "drizzle-orm";
 import {
   check,
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -38,6 +39,7 @@ export const users = sqliteTable(
     name: text("name").notNull(),
     /** The name the user chose (PATCH /me); never touched by sign-in. */
     displayName: text("display_name"),
+    handle: text("handle"),
     role: text("role").notNull(),
     createdAt: integer("created_at").notNull(),
     lastSeenAt: integer("last_seen_at"),
@@ -100,7 +102,12 @@ export const users = sqliteTable(
      */
     commentEmail: integer("comment_email").notNull().default(1),
   },
-  () => [check("users_role_check", inList("role", RoleSchema.options))],
+  (t) => [
+    check("users_role_check", inList("role", RoleSchema.options)),
+    uniqueIndex("users_handle_unique")
+      .on(t.handle)
+      .where(sql`${t.handle} is not null`),
+  ],
 );
 
 // P3: every artifact lives in a space. A personal space's id is its owner's
@@ -258,6 +265,8 @@ export const directoryGroups = sqliteTable(
   {
     groupId: text("group_id").primaryKey(),
     email: text("email").notNull(),
+    /** Display name from Google Directory (never an email); null until synced/looked up (#2458). */
+    name: text("name"),
     parentIds: text("parent_ids").notNull().default("[]"),
     gen: integer("gen").notNull().default(0),
   },
@@ -305,7 +314,20 @@ export const auditEvents = sqliteTable(
     actorCredKind: text("actor_cred_kind"),
     actorCredId: text("actor_cred_id"),
   },
-  (t) => [index("audit_events_at_idx").on(t.at)],
+  (t) => [
+    index("audit_events_at_idx").on(t.at),
+    index("audit_events_actor_at_idx")
+      .on(t.actorId, t.at)
+      .where(sql`${t.actorId} is not null`),
+    index("audit_events_action_at_idx").on(t.action, t.at),
+    index("audit_events_target_at_idx").on(t.targetType, t.targetId, t.at),
+    index("audit_events_cred_at_idx")
+      .on(t.actorCredKind, t.at)
+      .where(sql`${t.actorCredKind} in ('oauth_grant', 'pat')`),
+    index("audit_events_space_at_idx")
+      .on(t.spaceId, t.at)
+      .where(sql`${t.spaceId} is not null`),
+  ],
 );
 
 export const artifacts = sqliteTable(
@@ -371,6 +393,7 @@ export const artifacts = sqliteTable(
     /** Failed purge runs so far; each failure defers the next try (cron backoff). */
     purgeAttempts: integer("purge_attempts").notNull().default(0),
     /** Not retried by the purge cron before this time (ms); null = due. */
+    archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
   },
   (t) => [
@@ -509,11 +532,31 @@ export const shares = sqliteTable(
       .notNull()
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
+    /** Opaque per-share id (#2458) so deleted-share rowid reuse never misattributes audit rows. */
+    shareId: text("share_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.email] }),
     index("shares_email_idx").on(t.email),
     check("shares_role_check", inList("role", ["viewer", "editor"])),
+  ],
+);
+
+/** Compatibility grants for pre-3269 shares. See migration 0054 for the legacy writer triggers. */
+export const legacyViewerComments = sqliteTable(
+  "legacy_viewer_comments",
+  {
+    id: integer("id").primaryKey(),
+    artifactId: text("artifact_id").notNull(),
+    email: text("email").notNull(),
+    canComment: integer("can_comment").notNull(),
+  },
+  (t) => [
+    index("legacy_viewer_by_share").on(t.artifactId, t.email, t.id),
+    foreignKey({
+      columns: [t.artifactId, t.email],
+      foreignColumns: [shares.artifactId, shares.email],
+    }).onDelete("cascade"),
   ],
 );
 
@@ -801,6 +844,7 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
   needsYouBrowser: integer("needs_you_browser").notNull().default(0),
+  // Legacy (#3024): Updates are list-only; never read or written. Dropped in step 8.
   updatesBrowser: integer("updates_browser").notNull().default(0),
   browserAllAsks: integer("browser_all_asks").notNull().default(0),
   quietStart: text("quiet_start"),
@@ -809,7 +853,7 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   lockDetail: integer("lock_detail").notNull().default(0),
   // #2577 S2: 1 = the member's agents hear nobody outside (no holds, mentions refused).
   agentRequestsOff: integer("agent_requests_off").notNull().default(0),
-  // #2577: 1 = a request held for the member also sends a browser push (default: inbox only).
+  // Legacy (#3024): a held request is part of Needs you now; never read or written. Dropped in step 8.
   phonePush: integer("phone_push").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -850,13 +894,23 @@ export const pushSubscriptions = sqliteTable(
     p256dh: text("p256dh").notNull(),
     auth: text("auth").notNull(),
     label: text("label"),
-    // This browser's own switches (design v10): Needs-you and Updates on it.
+    // Legacy (#3024): a row is an enrolled device and has no switches of its own;
+    // never read or written. Dropped in step 8.
     needsYou: integer("needs_you").notNull().default(1),
     updates: integer("updates").notNull().default(0),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
+    installationId: text("installation_id"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
   },
-  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+  (t) => [
+    index("push_subscriptions_user_idx").on(t.userId),
+    uniqueIndex("push_subscriptions_installation_idx").on(
+      t.userId,
+      t.installationId,
+    ),
+  ],
 );
 
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);
@@ -932,11 +986,20 @@ export const busMachines = sqliteTable(
       .references(() => users.id),
     label: text("label").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
+    busVersion: text("bus_version"),
+    lagSince: integer("lag_since"),
+    failureVersion: text("failure_version"),
+    failureAt: integer("failure_at"),
     createdAt: integer("created_at").notNull(),
     lastUsedAt: integer("last_used_at"),
     revokedAt: integer("revoked_at"),
   },
-  (t) => [index("bus_machines_user_idx").on(t.userId, t.revokedAt)],
+  (t) => [
+    index("bus_machines_user_idx").on(t.userId, t.revokedAt),
+    index("bus_machines_version_idx")
+      .on(t.busVersion)
+      .where(sql`${t.revokedAt} is null`),
+  ],
 );
 
 // #2552 the latest update report of each machine (BUS_CAPS.runVersion): one

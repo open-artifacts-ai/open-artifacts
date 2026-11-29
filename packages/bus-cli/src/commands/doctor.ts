@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   MIN_PROMPT_ID_VERSION,
   opencodeVersion,
@@ -30,14 +30,18 @@ import {
 } from "../context.ts";
 import { readMachine } from "../machine.ts";
 import {
+  agyEntryIo,
   agyProblem,
+  agyTargets,
   checkAdapters,
   codexProxyProblem,
   type Harness,
   opencodeProxyProblem,
   skippedProxyEntries,
 } from "../steps/adapters.ts";
-import { agyPluginProblem } from "../steps/antigravity.ts";
+import { agyPagesState } from "../steps/agy-proof.ts";
+import { agyRuleState } from "../steps/agy-rule.ts";
+import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import {
   claudePluginsState,
   claudeVersion,
@@ -219,7 +223,7 @@ function codexChecks(
   const skill = codexSkillState({ home: ctx.userHome, env: ctx.env });
   if (skill.file && skill.block && skill.shared)
     out.warn(c.codexSkillSharedTwice());
-  else if (skill.file && skill.block)
+  else if (skill.file && skill.block && !skill.separate)
     out.warn(
       c.codexSkillTwice(tilde(ctx, skill.file), tilde(ctx, skill.block)),
     );
@@ -358,8 +362,48 @@ export async function doctor(ctx: Ctx): Promise<number> {
       else fail(c.notWired(h));
       if (bad?.problem === "disabled" && wiring[h] === "configured")
         warn(c.agyDisabled());
+      say(ctx, `Antigravity — ${habitsLine(ctx)}`);
+      // agy S5: each Open Artifacts entry, and whether it links pages.
+      if (bad?.problem !== "malformed")
+        try {
+          const deps = {
+            home: ctx.userHome,
+            busHome: ctx.home,
+            env: ctx.env,
+            busBin: ctx.service.argv?.() ?? [],
+            ...(hub !== undefined ? { hub } : {}),
+          };
+          for (const l of agyPagesState(
+            agyEntryIo(deps),
+            agyTargets(deps),
+            ctx.which,
+          ))
+            if (l.state === "linked")
+              pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
+            else if (l.state === "pending") warn(c.agyPagesPending(l.name));
+            else if (l.state === "missing")
+              fail(c.agyPagesMissing(l.name, l.program));
+            else warn(c.agyPagesLeft(l.note));
+        } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
+      // agy S3: the always-allow rule for exactly the watcher's line.
+      if (wiring[h] === "configured") {
+        const bin = ctx.service.argv?.();
+        // agy S2b: the watcher's line pins the home, default too, like the hook.
+        const rule = agyRuleState(
+          ctx.userHome,
+          ctx.home,
+          bin === undefined
+            ? undefined
+            : agyWatchCommand(bin, resolve(ctx.home)),
+        );
+        if (rule.missingTools.length)
+          warn(c.agyToolsMissing(rule.missingTools));
+        if (rule.state === "present") pass(c.agyRulePresent());
+        else if (rule.state === "missing") warn(c.agyRuleMissing());
+        else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
+      }
       continue;
     }
     let version: string | undefined;

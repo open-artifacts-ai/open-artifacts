@@ -3,7 +3,9 @@ import { fileURLToPath } from "node:url";
 import { markLive } from "@oa/bus-daemon";
 import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
+import { agyCall } from "./commands/agy-call.ts";
 import { agyHello } from "./commands/agy-hello.ts";
+import { agyWatch } from "./commands/agy-watch.ts";
 import { autoUpdate } from "./commands/auto-update.ts";
 import { daemon } from "./commands/daemon.ts";
 import { doctor } from "./commands/doctor.ts";
@@ -15,12 +17,14 @@ import { logs } from "./commands/logs.ts";
 import { mcp } from "./commands/mcp.ts";
 import { mcpProof } from "./commands/mcp-proof.ts";
 import { namespace } from "./commands/namespace.ts";
+import { rules } from "./commands/rules.ts";
 import { skill } from "./commands/skill.ts";
 import { status } from "./commands/status.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { installViaDaemon, update } from "./commands/update.ts";
 import { upgrade } from "./commands/upgrade.ts";
 import { use } from "./commands/use.ts";
+import { waitingHook } from "./commands/waiting-hook.ts";
 import { askDaemon, type Ctx, realCtx, say, sayErr } from "./context.ts";
 import { type Command, parse } from "./index.ts";
 
@@ -66,7 +70,9 @@ export async function main(
   if (
     !TERMINAL.has(cmd.cmd) &&
     cmd.cmd !== "install" &&
-    cmd.cmd !== "uninstall"
+    cmd.cmd !== "uninstall" &&
+    cmd.cmd !== "rules" &&
+    cmd.cmd !== "waiting-hook"
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
@@ -132,6 +138,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       // The adapter servers read OA_BUS_HOME themselves.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
       return mcp(cmd.harness, ctx);
+    case "rules":
+      return rules(cmd, ctx);
     case "mcp-proof":
       // The daemon socket is found from OA_BUS_HOME, as the adapter servers do.
       return mcpProof(
@@ -141,12 +149,33 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         },
         ctx,
       );
+    case "agy-call":
+      return agyCall(ctx);
     case "agy-hello":
       // agy S2: the oa-bus agy plugin's SessionStart hook; OA_BUS_HOME as the adapters read it.
       return agyHello(ctx);
+    case "agy-watch":
+      // agy S3: the session's watcher, started once per agy process.
+      return agyWatch(ctx);
+    case "waiting-hook":
+      // #3363: Claude Code permission-wait hook.
+      return waitingHook(ctx);
     case "mcp-proxy": {
       // #1856: OpenCode's or Codex's stand-in for the instance's /mcp; stdio, no listener.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      if (cmd.for === "antigravity") {
+        // agy S5: each call carries its conversation's link proof.
+        const { startAgyProxy } = await import(
+          "@oa/bus-adapter-claude-code/agy-proxy"
+        );
+        await startAgyProxy({
+          instance: cmd.hub,
+          ...(cmd.name ? { instanceName: cmd.name } : {}),
+          ...(cmd.tokenFile ? { tokenFile: cmd.tokenFile } : {}),
+          ...(cmd.tokenEnv ? { tokenEnv: cmd.tokenEnv } : {}),
+        });
+        return undefined;
+      }
       if (cmd.for === "codex") {
         const { startCodexProxy } = await import(
           "@oa/bus-adapter-claude-code/codex-proxy"
@@ -166,7 +195,13 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       return undefined;
     }
     case "status":
-      return status(ctx);
+      return status(ctx, {
+        ...(cmd.agents ? { agents: true } : {}),
+        ...(cmd.messages ? { messages: true } : {}),
+        ...(cmd.instances ? { instances: true } : {}),
+        ...(cmd.links ? { links: true } : {}),
+        ...(cmd.json ? { json: true } : {}),
+      });
     case "logs":
       return logs(ctx);
     case "doctor":

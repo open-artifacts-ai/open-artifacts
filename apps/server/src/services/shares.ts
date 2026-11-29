@@ -1,6 +1,7 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type Member,
+  newId,
   type Role,
   type Share,
   type ShareRecipient,
@@ -22,6 +23,7 @@ import { requireTeamPlan } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { shares, users } from "../db/schema.js";
 import {
+  LEGACY_COMMENT,
   SHARE_ROLE_CASE,
   shareRoleSql,
   storedShare,
@@ -70,7 +72,7 @@ export const MAX_SHARES = 200;
 const GUEST_LINE: Record<ShareRole, string> = {
   viewer: "They're a guest, so they can only view.",
   commenter: "They're a guest, so they can view and comment.",
-  editor: "They're a guest, so they can only view for now.",
+  editor: "Editor once they join the team. Until then, they can only view.",
 };
 export const guestShareLine = (s: { role: ShareRole }): string =>
   GUEST_LINE[s.role];
@@ -101,7 +103,7 @@ export async function listShares(
   const rows = await getDb(env)
     .select({
       email: shares.email,
-      role: shareRoleSql(),
+      role: shareRoleSql<ShareRole>(),
       createdAt: shares.createdAt,
       orgRole: users.role,
       uid: users.id,
@@ -151,8 +153,9 @@ export async function listShares(
 
 /**
  * artifact.share / artifact.unshare for the change's batch, placed right
- * after it: written only when that statement changed a row. The grantee's
- * address is never recorded.
+ * after it: written only when that statement changed a row. Stores ids only
+ * (grantee user id, or the share's rowid for an outside address), never an
+ * email address.
  */
 const shareAudit = (
   env: Env,
@@ -160,6 +163,7 @@ const shareAudit = (
   user: Member,
   artifact: { id: string; spaceId: string | null },
   detail: Record<string, unknown>,
+  detailSql?: { sql: string; args: unknown[] },
 ) =>
   audit(
     env,
@@ -169,6 +173,7 @@ const shareAudit = (
     {
       spaceId: artifact.spaceId,
       detail,
+      ...(detailSql ? { detailSql } : {}),
       when: { sql: "changes() > 0", args: [] },
     },
   );
@@ -222,12 +227,9 @@ export async function putShare(
   if (!email) throw new ApiError("bad_request", "Invalid email");
   if (email === normalizeEmail(user.email))
     throw new ApiError("bad_request", "Cannot share with yourself");
-  // No role given: a guest comments, anyone else views.
   const reach = await shareReach(env, email);
   const guest = await guestRecipients(env)(email, reach.role);
-  // An outsider is never stored as editor: a guest comments at most.
-  const asked = s.role ?? (guest ? "commenter" : "viewer");
-  const role: ShareRole = guest && asked === "editor" ? "commenter" : asked;
+  const role = s.role ?? "editor";
   const stored = storedShare(role);
   // #2590: with the owner's switch off, no new share to an address outside
   // the instance (no user row here). A person already in stays shareable.
@@ -246,21 +248,60 @@ export async function putShare(
   // The audit row rides in the same batch, written only when the upsert
   // changed a row (a share refused at the cap, or a re-share at the same
   // role, writes none).
-  const [res] = await env.DB.batch<{
+  const [, res] = await env.DB.batch<{
     email: string;
     role: string;
     createdAt: number;
   }>([
+    // Materialize a preserved grant before the upsert compares roles so that
+    // a repeated Commenter grant stays a no-op and a Viewer downgrade is audited.
+    env.DB.prepare(`UPDATE shares SET can_comment = 1
+      WHERE artifact_id = ? AND email = ? AND role = 'viewer' AND can_comment = 0 AND ${LEGACY_COMMENT}`).bind(
+      id,
+      email,
+    ),
     env.DB.prepare(
-      `INSERT INTO shares (artifact_id, email, role, can_comment, created_by, created_at)
-       SELECT ?1, ?2, ?3, ?7, ?4, ?5
+      `INSERT INTO shares (artifact_id, email, role, can_comment, created_by, created_at, share_id)
+       SELECT ?1, ?2, ?3, ?7, ?4, ?5, ?8
        WHERE (SELECT count(*) FROM shares WHERE artifact_id = ?1) < ?6
           OR EXISTS (SELECT 1 FROM shares WHERE artifact_id = ?1 AND email = ?2)
-       ON CONFLICT (artifact_id, email) DO UPDATE SET role = excluded.role, can_comment = excluded.can_comment
+       ON CONFLICT (artifact_id, email) DO UPDATE SET
+         role = excluded.role,
+         can_comment = excluded.can_comment,
+         share_id = coalesce(shares.share_id, excluded.share_id)
          WHERE shares.role <> excluded.role OR shares.can_comment <> excluded.can_comment
        RETURNING email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt`,
-    ).bind(id, email, stored.role, user.id, now, MAX_SHARES, stored.canComment),
-    shareAudit(env, "artifact.share", user, artifact, { role }),
+    ).bind(
+      id,
+      email,
+      stored.role,
+      user.id,
+      now,
+      MAX_SHARES,
+      stored.canComment,
+      newId(),
+    ),
+    shareAudit(
+      env,
+      "artifact.share",
+      user,
+      artifact,
+      { role },
+      {
+        sql: `case
+          when exists (select 1 from users where email = ?)
+            then json_object('granteeUserId', (select id from users where email = ?))
+          else json_object(
+            'shareRowId', (select rowid from shares where artifact_id = ? and email = ?),
+            'shareId', (select share_id from shares where artifact_id = ? and email = ?)
+          )
+        end`,
+        args: [email, email, id, email, id, email],
+      },
+    ),
+    env.DB.prepare(
+      "DELETE FROM legacy_viewer_comments WHERE artifact_id = ? AND email = ?",
+    ).bind(id, email),
   ]);
   // No row back: unchanged (already at this role) or refused at the cap.
   const row =
@@ -361,7 +402,12 @@ export const OUTSIDE_EMAILS_PER_INSTANCE_PER_DAY_TRIAL = 20;
 async function emailShare(
   env: Env,
   user: Member,
-  artifact: { id: string; title: string; format: string; doc: number },
+  artifact: {
+    id: string;
+    title: string;
+    format: string;
+    doc: number;
+  },
   email: string,
   role: ShareRole,
   /** The methods that admit the recipient and, with none, why (shareReach). */
@@ -602,7 +648,21 @@ export async function deleteShare(
       env.DB,
       "DELETE FROM shares WHERE artifact_id = ? AND email = ? RETURNING email",
     ).bind(id, e),
-    shareAudit(env, "artifact.unshare", user, artifact, {}),
+    shareAudit(
+      env,
+      "artifact.unshare",
+      user,
+      artifact,
+      {},
+      {
+        sql: `case
+          when exists (select 1 from users where email = ?)
+            then json_object('granteeUserId', (select id from users where email = ?))
+          else '{}'
+        end`,
+        args: [e, e],
+      },
+    ),
   ]);
   if (!out?.results.length) throw new ApiError("not_found", "Not found");
   // Closes the artifact's sockets and records the change in its DO, so a

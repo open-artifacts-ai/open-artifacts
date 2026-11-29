@@ -2,6 +2,8 @@ import {
   type AgentKind,
   AgentKindSchema,
   AgentRefSchema,
+  AgentWaitingInputSchema,
+  AgentWaitingSchema,
   BusNameSchema,
   CODEX_SPAWNED_SOURCES,
   IsoTimeSchema,
@@ -101,9 +103,24 @@ export const ADAPTER_CAPS = {
    * the frame only to a daemon whose welcome listed it.
    */
   link: "link",
+  /**
+   * `agy_watch` (agy S3): this antigravity connection is the watcher of one
+   * agy process, not a conversation. Its hello names the watcher's own pid
+   * and the agy process's start time; the daemon walks the watcher's parents
+   * to that agy process and pushes it `agy_deliver` frames, which it answers
+   * with `ack` or `agy_failed`. Any other request on it is refused.
+   */
+  agyWatch: "agy_watch",
 } as const;
 
 export { REACH_PROPOSAL_MAX };
+
+/** agy S3: the daemon's refusal of a second watcher for one agy process. */
+export const AGY_WATCHER_RUNNING =
+  "an oa-bus watcher already runs for this agy process";
+/** agy S3: the daemon's refusal of a watcher whose agy process has no conversation on the bus. */
+export const AGY_NO_SESSION =
+  "no conversation of this agy process is on the bus yet";
 
 export const Hello = z.object({
   ...base,
@@ -124,6 +141,8 @@ export const Hello = z.object({
     .max(64)
     .refine(isWellFormed, WELL_FORMED)
     .optional(),
+  /** Pi observed a person choose the proposed name. */
+  name_chosen: z.literal(true).optional(),
   /** What this adapter can decode (ADAPTER_CAPS); absent means none. */
   caps: z.array(z.string().max(32)).max(16).optional(),
   /**
@@ -207,7 +226,14 @@ export const Habits = z.object({
   ...base,
   ...optIn,
   type: z.literal("habits"),
+  /**
+   * #3393: Codex's SessionStart hook (`oa-bus rules codex-hook`) passes the
+   * thread's `session_id` from stdin so the daemon discovers and registers it
+   * immediately before the first OA write (verified against lock + rollout).
+   */
+  codex_thread: AGENT_REF.optional(),
 });
+export type HabitsRequest = z.infer<typeof Habits>;
 export const Self = z.object({
   ...base,
   ...optIn,
@@ -247,6 +273,8 @@ export const Rename = z.object({
   ...optIn,
   type: z.literal("rename"),
   name: z.string().min(1).max(64).refine(isWellFormed, WELL_FORMED),
+  /** Pi observed a person choose this name. */
+  name_chosen: z.literal(true).optional(),
 });
 /**
  * Follow, unfollow or list follows (#1317). The agent is the connection's
@@ -303,7 +331,7 @@ export type StatusRequest = z.infer<typeof StatusRequest>;
  */
 export const LinkProofRequest = z.object({
   ...base,
-  type: z.literal("link_proof"),
+  type: z.enum(["link_proof", "agy_call_seen"]),
   pid: z.number().int().positive(),
   hash: LinkProofHashSchema,
   /**
@@ -315,8 +343,29 @@ export const LinkProofRequest = z.object({
     .string()
     .regex(/^[a-z0-9-]{1,32}$/)
     .optional(),
+  /**
+   * agy S5: the Antigravity conversation this proof is for, from the
+   * tools/call `_meta` agy sends. Present, `pid` is an agy process and the
+   * daemon binds the hash only to the live antigravity session of that pid
+   * and conversation. Absent, the request is Claude's, as before.
+   */
+  conversation: AGENT_REF.optional(),
 });
 export type LinkProofRequest = z.infer<typeof LinkProofRequest>;
+
+/**
+ * #3363: harness hook or local helper telling the daemon a live agent is
+ * waiting on a permission prompt (or cleared it with `waiting: null`).
+ * No hello, like `link_proof`: the socket is the user's own (0600).
+ * Agents cannot set this via `set_status`.
+ */
+export const SetWaitingRequest = z.strictObject({
+  ...base,
+  type: z.literal("set_waiting"),
+  agent_ref: AGENT_REF,
+  waiting: AgentWaitingInputSchema.nullable(),
+});
+export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 
 /**
  * A harness adapter telling the daemon its root's proof hash on its own
@@ -333,6 +382,21 @@ export const AdapterLinkProof = z
   .strict();
 export type AdapterLinkProof = z.infer<typeof AdapterLinkProof>;
 
+/**
+ * agy S3: the watcher could not hand `msg_id` to agy (`agentapi
+ * send-message` failed). Nothing reached the session, so the daemon may try
+ * again; a watcher answers each push with this or with `ack` (an ack means
+ * agy said it took the message). `outcome: "unknown"`: an earlier hand-off
+ * may have reached agy and agy's mailbox cannot say, so the watcher neither
+ * sends it again nor calls it delivered; the receipt stays pending.
+ */
+export const AgyFailed = z.object({
+  ...base,
+  type: z.literal("agy_failed"),
+  msg_id: MsgIdSchema,
+  outcome: z.literal("unknown").optional(),
+});
+
 export const AdapterFrame = z.discriminatedUnion("type", [
   Hello,
   Send,
@@ -348,6 +412,7 @@ export const AdapterFrame = z.discriminatedUnion("type", [
   ProposeReach,
   Habits,
   AdapterLinkProof,
+  AgyFailed,
 ]);
 export type AdapterFrame = z.infer<typeof AdapterFrame>;
 
@@ -393,6 +458,8 @@ export const AgentInfo = z.object({
   status: StatusStateSchema.optional(),
   status_label: StatusLabelSchema.optional(),
   status_at: IsoTimeSchema.optional(),
+  /** #3363: daemon-set waiting state, separate from `status` and from away `waiting` count. */
+  waiting_permission: AgentWaitingSchema.optional(),
   /** `self` with `row` only: config files refused or noted. Older adapters ignore it. */
   config_files: z.array(ConfigFile).optional(),
   /** `self` only (#2759): when the owner's quiet hours end, ISO UTC, while they last. */
@@ -503,6 +570,19 @@ export const Deliver = z
   .refine((d) => (d.body === undefined) !== (d.notice === undefined), {
     message: "deliver needs exactly one of body or notice",
   });
+/**
+ * agy S3: one bus message for the watcher to hand to agy with `agentapi
+ * send-message <conversation_id> <text>`. `text` is the framed message, as
+ * every harness reads a peer's (header, then the body as data); the watcher
+ * passes it as one argument and never reads it.
+ */
+export const AgyDeliver = z.object({
+  ...base,
+  type: z.literal("agy_deliver"),
+  msg_id: MsgIdSchema,
+  conversation_id: AGENT_REF,
+  text: z.string().min(1),
+});
 /** A short local notice from Open Artifacts bus (the sender's mail expired or was refused); never a message. */
 export const Notice = z.object({
   ...base,
@@ -556,6 +636,8 @@ export const StatusReply = z.object({
           status: StatusStateSchema.optional(),
           status_label: StatusLabelSchema.optional(),
           status_at: IsoTimeSchema.optional(),
+          /** #3363: daemon-set waiting state, separate from self-reported status. */
+          waiting: AgentWaitingSchema.optional(),
         }),
       ),
     }),
@@ -618,6 +700,8 @@ export const StatusReply = z.object({
         excerpt: z.string().optional(),
         /** When it was delivered, ms since the epoch. */
         at: z.number(),
+        /** Delivery delay in ms (deliveredAt - sentAt); absent from older daemons (#3328 S2). */
+        delay_ms: z.number().int().nonnegative().optional(),
       }),
     )
     .optional(),
@@ -631,6 +715,13 @@ export const LinkProofed = z.object({
   bound: z.boolean(),
 });
 
+/** The reply to `set_waiting` (#3363): whether a live agent's waiting state was forwarded. */
+export const WaitingSet = z.object({
+  ...base,
+  type: z.literal("waiting_set"),
+  applied: z.boolean(),
+});
+
 /** The reply to `habits`: the rules, or null when this install opted out. */
 export const HabitsReply = z.object({
   ...base,
@@ -640,12 +731,14 @@ export const HabitsReply = z.object({
 
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
+  WaitingSet,
   Welcome,
   Receipt,
   Roster,
   Agent,
   Body,
   Deliver,
+  AgyDeliver,
   Notice,
   ErrorFrame,
   StatusReply,

@@ -45,4 +45,22 @@ describe("agent list app (agy S6)", () => {
     expect(d.kind).toBe("kiro");
     expect(validAgents([d])).toEqual([d]);
   });
+
+  it("carries startedAt from sessionStartedAt, falling back to updatedAt (#3143)", () => {
+    const started = Date.UTC(2026, 0, 2, 8, 10);
+    const withStart = agentDto(
+      { ...row("claude-code"), sessionStartedAt: started },
+      true,
+    );
+    expect(withStart.startedAt).toBe(new Date(started).toISOString());
+    expect(BusAgentSchema.parse(withStart)).toEqual(withStart);
+
+    const legacy = agentDto(
+      { ...row("claude-code"), sessionStartedAt: 0 },
+      true,
+    );
+    expect(legacy.startedAt).toBe(
+      new Date(row("claude-code").updatedAt).toISOString(),
+    );
+  });
 });

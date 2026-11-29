@@ -1,6 +1,6 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { type Member, newId, type Role, type UserRef } from "@oa/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { withCap, withPlan } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
@@ -16,9 +16,11 @@ import { getDb } from "../db/client.js";
 import { shares, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { publicName, readsAsAgent } from "./agent-display.js";
 import { inviteAcceptAuditDrizzle, signInAuditByEmail } from "./audit.js";
 import { outsiderLoginOff } from "./outside.js";
+import { handleAvailability } from "./person-handles.js";
 
 type UserRow = typeof users.$inferSelect;
 type NameFields = Pick<UserRow, "email" | "name" | "displayName">;
@@ -30,6 +32,10 @@ export function idpName(name: string | null, email: string): string | null {
   const n = (name ?? "").trim();
   return n && n.toLowerCase() !== localPart(email).toLowerCase() ? n : null;
 }
+
+/** Only a usable provider name can replace the name an inviter supplied. */
+export const inviteLoginName = (name: string | null, email: string) =>
+  publicName({ name: idpName(name, email) });
 
 /** The name to render: display name, else a real IdP name, else the full email. Never the bare local part. */
 export function effectiveName(u: NameFields): string {
@@ -88,13 +94,14 @@ export function toMember(
   r: Pick<
     UserRow,
     "id" | "email" | "name" | "displayName" | "role" | "lastSeenAt"
-  >,
+  > & { handle?: string | null },
 ): Member {
   const email = normalizeEmail(r.email) ?? r.email;
   return {
     id: r.id,
     email,
     name: shownEffectiveName({ ...r, email }),
+    ...(r.handle !== undefined ? { handle: r.handle } : {}),
     role: r.role as Role,
     lastSeenAt:
       r.lastSeenAt == null ? null : new Date(r.lastSeenAt).toISOString(),
@@ -118,6 +125,7 @@ export function insertUser(
     createdAt: number;
     lastSeenAt?: number;
     invitedAt?: number;
+    displayName?: string;
   },
 ) {
   return getDb(env)
@@ -149,8 +157,18 @@ export function googleLinkStmts(
       // One owner: an 'owner' insert while an owner row exists becomes a member.
       `insert into users (id, email, name, role, created_at, last_seen_at) values (?1, ?2, ?3,
          case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5)
-       on conflict(email) do update set last_seen_at = excluded.last_seen_at where users.status = 'active'`,
-    ).bind(newId(), p.email, p.name ?? defaultName(p.email), p.role, p.now),
+       on conflict(email) do update set last_seen_at = excluded.last_seen_at,
+         name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then excluded.name else users.name end,
+         display_name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then null else users.display_name end
+         where users.status = 'active'`,
+    ).bind(
+      newId(),
+      p.email,
+      p.name ?? defaultName(p.email),
+      p.role,
+      p.now,
+      inviteLoginName(p.name, p.email),
+    ),
     stmt(
       env.DB,
       `insert into identities (provider, subject, tenant, user_id, created_at)
@@ -250,11 +268,17 @@ export async function upsertOnLogin(
       (await outsiderLoginOff(env, existing.id, e))
     )
       return null;
-    const set: Partial<UserRow> = { lastSeenAt: Date.now() };
-    if (name !== null) set.name = name;
     const update = db
       .update(users)
-      .set(set)
+      .set({
+        lastSeenAt: Date.now(),
+        name: name ?? undefined,
+        ...(inviteLoginName(name, e)
+          ? {
+              displayName: sql`case when ${users.invitedAt} is not null and ${users.lastSeenAt} is null then null else ${users.displayName} end`,
+            }
+          : {}),
+      })
       .where(eq(users.id, existing.id))
       .returning();
     // A never-seen row may be an invite: invite.accept goes first, while
@@ -483,6 +507,7 @@ export function nameHiddenAs(u: NameFields): NameHiddenAs {
 }
 
 export type Profile = {
+  handle: string | null;
   displayName: string | null;
   suggestedName: string | null;
   needsDisplayName: boolean;
@@ -492,10 +517,13 @@ export type Profile = {
   nameHiddenAs: NameHiddenAs;
 };
 
-function toProfile(r: NameFields & { commentEmail: number }): Profile {
+function toProfile(
+  r: NameFields & { commentEmail: number; handle: string | null },
+): Profile {
   const suggestedName = idpName(r.name, r.email);
   return {
     displayName: r.displayName,
+    handle: r.handle,
     suggestedName,
     needsDisplayName: !r.displayName && !suggestedName,
     commentEmail: r.commentEmail !== 0,
@@ -511,6 +539,7 @@ export async function getProfile(env: Env, id: string): Promise<Profile> {
         email: users.email,
         name: users.name,
         displayName: users.displayName,
+        handle: users.handle,
         commentEmail: users.commentEmail,
       })
       .from(users)
@@ -528,11 +557,12 @@ export async function getProfile(env: Env, id: string): Promise<Profile> {
 export async function setDisplayName(
   env: Env,
   id: string,
-  patch: { displayName?: string; commentEmail?: boolean },
+  patch: { displayName?: string; commentEmail?: boolean; handle?: string },
 ): Promise<{ member: Member; profile: Profile }> {
   const [row] = await getDb(env)
     .update(users)
     .set({
+      handle: patch.handle,
       ...(patch.displayName !== undefined
         ? { displayName: patch.displayName }
         : {}),
@@ -540,8 +570,21 @@ export async function setDisplayName(
         ? { commentEmail: patch.commentEmail ? 1 : 0 }
         : {}),
     })
-    .where(eq(users.id, id))
+    .where(
+      and(
+        eq(users.id, id),
+        patch.handle === undefined
+          ? undefined
+          : sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id})`,
+      ),
+    )
     .returning();
+  if (!row && patch.handle)
+    throw new ApiError(
+      "conflict",
+      `@${patch.handle} is taken`,
+      await handleAvailability(env, id, patch.handle),
+    );
   if (!row) throw new Error("user not found");
   return { member: toMember(row), profile: toProfile(row) };
 }

@@ -1,7 +1,14 @@
 import {
   type ArtifactPatch,
   ArtifactSummarySchema,
+  AUDIT_WINDOW_HEADER,
+  type AuditCategory,
+  type AuditPage,
+  AuditPageSchema,
+  type AuditVia,
+  type AwayRoleAction,
   BUS_MACHINES_PAUSED_HEADER,
+  BUS_MACHINES_VERSIONS_HEADER,
   type BusAddress,
   BusAgentsSchema,
   type BusLinkPut,
@@ -13,6 +20,7 @@ import {
   BusRoleSchema,
   BusRolesSchema,
   DocVersionResultSchema,
+  HandleAvailabilitySchema,
   type ListQueryInput,
   ListQuerySchema,
   type Me,
@@ -130,6 +138,21 @@ export const qk = {
   restrictedGroups: ["directory", "restricted"] as const,
   orgMappings: ["directory", "org-mappings"] as const,
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
+  auditAll: ["audit"] as const,
+  audit: (q: AuditQueryParams) => ["audit", q] as const,
+};
+
+export type AuditQueryParams = {
+  actor?: string;
+  category?: AuditCategory;
+  via?: AuditVia;
+  from?: string;
+  to?: string;
+  target?: string;
+};
+
+export type AuditPageWithWindow = AuditPage & {
+  windowDays: number | null;
 };
 
 type SpacesQueryInput = z.input<typeof SpacesQuerySchema>;
@@ -307,7 +330,10 @@ export const useBusMachines = (enabled = true) =>
     // the plain `{ machines }` answer it can parse.
     queryFn: ({ signal }) =>
       api.get(R.busMachines, BusMachinesSchema, signal, {
-        headers: { [BUS_MACHINES_PAUSED_HEADER]: "1" },
+        headers: {
+          [BUS_MACHINES_PAUSED_HEADER]: "1",
+          [BUS_MACHINES_VERSIONS_HEADER]: "1",
+        },
       }),
     refetchInterval: BUS_POLL_MS,
   });
@@ -393,9 +419,20 @@ export const usePutBusRole = () => {
   return useMutation({
     mutationFn: (v: BusRolePut) =>
       api.send("PUT", R.busRoles, v, z.object({ role: BusRoleSchema })),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.busRoles }),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.busRoles }),
+        qc.invalidateQueries({ queryKey: qk.busAgents }),
+      ]),
   });
 };
+export const useAwayRoleAction = () =>
+  useInvalidating(
+    (action: AwayRoleAction) => api.send("POST", R.busRoles, action),
+    () => [qk.busRoles, qk.busAgents],
+    "Couldn’t update the held name.",
+  );
+
 /** Remove a role (DELETE R.busRole(id), idempotent). */
 export const useDeleteBusRole = () =>
   useInvalidating(
@@ -720,7 +757,21 @@ export const useUpdateMe = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
-    onSuccess: (me) => qc.setQueryData(qk.me, me),
+    onSuccess: (me) => {
+      qc.setQueryData(qk.me, me);
+      void qc.invalidateQueries({ queryKey: qk.members });
+    },
+    onError: (error, patch) => {
+      if (
+        patch.handle &&
+        error instanceof ApiClientError &&
+        error.status === 409
+      ) {
+        const check = HandleAvailabilitySchema.safeParse(error.details);
+        if (check.success)
+          qc.setQueryData(["handle-availability", patch.handle], check.data);
+      }
+    },
   });
 };
 
@@ -1258,3 +1309,36 @@ export const useResetIdentity = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.members }),
   });
 };
+
+/** Infinite audit log pages (#2458), capturing X-OA-Audit-Window-Days from each response. */
+export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
+  useInfiniteQuery({
+    enabled,
+    queryKey: qk.audit(params),
+    initialPageParam: undefined as string | undefined,
+    retry: (count, err) =>
+      !(err instanceof ApiClientError && err.status < 500) && count < 2,
+    queryFn: async ({ pageParam, signal }): Promise<AuditPageWithWindow> => {
+      let windowDays: number | null = null;
+      const page = await api.get(
+        withQuery(R.audit, {
+          ...params,
+          limit: 50,
+          cursor: pageParam,
+        }),
+        AuditPageSchema,
+        signal,
+        {
+          onResponse: (res) => {
+            const raw = res.headers.get(AUDIT_WINDOW_HEADER);
+            if (raw && /^\d+$/.test(raw.trim())) {
+              const n = Number(raw.trim());
+              if (n > 0) windowDays = n;
+            }
+          },
+        },
+      );
+      return { ...page, windowDays };
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });

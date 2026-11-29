@@ -196,13 +196,12 @@ describe("a scrubbed row (agent_via r:) reads as the stand-in forever", () => {
       const text = JSON.stringify(r);
       expect(text).not.toContain("7k3w");
       expect(text).not.toContain("Ivy Instance's agent");
-      expect(r.artifact.lastAgent).toEqual(SCRUBBED);
-      // Members read linked false (#2118); signed out carries no face field.
+      // Signed-out readers never see an agent (#2610); members read the stand-in
+      // and linked false (#2118).
+      expect(r.artifact.lastAgent).toEqual(auth === null ? null : SCRUBBED);
       expect(r.versions[0]?.agent).toEqual(
-        auth === null ? SCRUBBED : { ...SCRUBBED, linked: false },
+        auth === null ? null : { ...SCRUBBED, linked: false },
       );
-      if (auth === null)
-        expect(r.versions[0]?.agent).not.toHaveProperty("linked");
     }
     expect(await row(id, 1)).toEqual({
       agent_name: MEMBERS_AGENT,
@@ -481,7 +480,7 @@ describe("publicName never carries an email", () => {
     expect(publicName({ name: "n".repeat(90) })).toBe("n".repeat(80));
   });
 
-  it("anonymous readers of a public link get the fallback, not the address", async () => {
+  it("readers of a public link get the fallback (or no agent signed out), not the address", async () => {
     // effectiveName: a member with no real name is named by their own email.
     const long = `${"b".repeat(90)}-${tag}@x.com`;
     const bob = { ...(await login(long)), email: long };
@@ -489,10 +488,17 @@ describe("publicName never carries an email", () => {
       .bind(long, bob.userId)
       .run();
     const id = await pub(bob, token());
-    const r = await reads(id, null);
+    const memberRead = await reads(id, carol.cookie);
     const fallback = { name: MEMBERS_AGENT, version: "1", masked: true };
-    expect(r.artifact.lastAgent).toEqual(fallback);
-    expect(r.versions[0]?.agent).toEqual(fallback);
+    expect(memberRead.artifact.lastAgent).toEqual(fallback);
+    expect(memberRead.versions[0]?.agent).toEqual({
+      ...fallback,
+      linked: false,
+    });
+    const anon = await reads(id, null);
+    expect(JSON.stringify(anon)).not.toContain(long);
+    expect(anon.artifact.lastAgent).toBeNull();
+    expect(anon.versions[0]?.agent).toBeNull();
   });
 });
 

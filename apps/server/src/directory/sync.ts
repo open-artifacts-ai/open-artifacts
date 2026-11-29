@@ -1952,6 +1952,15 @@ export class SyncEngine {
         called = true;
         try {
           const g = await getGroup(token, w.target);
+          if (g?.name && !g.name.includes("@")) {
+            await stmt(
+              this.env.DB,
+              "update directory_groups set name = ?1 where group_id = ?2 and (name is null or name <> ?1)",
+            )
+              .bind(g.name.trim(), w.target)
+              .run()
+              .catch(() => {});
+          }
           if (g?.directMembersCount !== 0) hold = "over_half";
         } catch (e) {
           if (!groupRefusal(e)) throw e;

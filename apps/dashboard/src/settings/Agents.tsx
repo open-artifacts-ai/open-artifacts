@@ -20,6 +20,7 @@ import { useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
+  useBusAgents,
   useOAuthClients,
   useRevokeOAuthClient,
   useRevokeToken,
@@ -31,9 +32,10 @@ import { Modal } from "../layout/Modal";
 import { TabStrip } from "../layout/TabStrip";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { AgentRequests } from "./AgentRequests";
-import { AgentRow } from "./AgentRow";
+import { AgentRow, grantProduct } from "./AgentRow";
 import {
   AgentSetupCard,
   useCanSetUpAgent,
@@ -245,42 +247,74 @@ function OAuthClients() {
   const confirmLast = useConfirmLastRevoke();
   // Capped (guest, restricted): renaming answers 404, so no label controls.
   const revokeOnly = useRevokeOnly();
+  const bus = useBusAgents(!revokeOnly);
   const [target, setTarget] = useState<{
     grantId: string;
     clientName: string;
   } | null>(null);
   if (revokeOnly && !q.isError && !q.data?.length) return null;
+  const liveByProduct = (product: string) =>
+    (bus.data?.agents ?? [])
+      .filter((a) => a.state === "live" && a.product === product)
+      .sort(
+        (x, y) =>
+          (Date.parse(y.startedAt ?? y.updatedAt) || 0) -
+          (Date.parse(x.startedAt ?? x.updatedAt) || 0),
+      );
   return (
     <SettingsCard
       id="oa-oauth-h"
-      title="Connected agents"
+      title="Connected apps"
       subtitle={
-        revokeOnly ? AGENTS_LINE : "Agents you approved can publish as you."
+        revokeOnly
+          ? AGENTS_LINE
+          : "Apps you approved can publish as you. One app can run many agents."
       }
     >
       {q.isError ? (
         <p role="alert" className={errorText}>
-          Couldn't load connected agents.
+          Couldn't load connected apps.
         </p>
       ) : q.data?.length === 0 ? (
         <div className="grid gap-[var(--oa-space-1)]">
-          <p className="m-0">No agents connected yet.</p>
+          <p className="m-0">No apps connected yet.</p>
           <p className={`m-0 ${muted}`}>
             Connect any AI agent with the MCP server above. It shows here once
             you approve it.
           </p>
         </div>
       ) : (
-        <ul className="grid p-0">
-          {q.data?.map((c) => (
-            <AgentRow
-              key={c.grantId}
-              c={c}
-              canLabel={!revokeOnly}
-              onRevoke={() => setTarget(c)}
-            />
-          ))}
-        </ul>
+        <>
+          <ul className="grid p-0">
+            {q.data?.map((c) => {
+              const product = grantProduct(c.clientName);
+              return (
+                <AgentRow
+                  key={c.grantId}
+                  c={c}
+                  canLabel={!revokeOnly}
+                  onRevoke={() => setTarget(c)}
+                  liveAgents={
+                    !revokeOnly && bus.data && product
+                      ? liveByProduct(product)
+                      : undefined
+                  }
+                />
+              );
+            })}
+          </ul>
+          {!revokeOnly && (
+            <p className={`m-0 ${muted}`}>
+              Talk to any of them with @ on any page.{" "}
+              <AppLink
+                href="/agents"
+                className="text-[var(--oa-accent-fg)] hover:underline"
+              >
+                View all agents
+              </AppLink>
+            </p>
+          )}
+        </>
       )}
       {target && (
         <Confirm
@@ -325,8 +359,12 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <Modal
-      // Mid-request or with the token on screen, only Done closes it.
-      onClose={() => !busy && !created && onClose()}
+      // Mid-request it stays open; with the token on screen, Esc and the X
+      // close it like Done (the parent unmounts this, dropping the token).
+      onClose={() => !busy && onClose()}
+      wide
+      stickyFooter
+      blockOutside={!!created}
       title={created ? "Token created" : "Create token"}
       description={
         created
@@ -365,7 +403,7 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
                 hidden. In Claude Code, type <Kbd>!</Kbd> and a space, then
                 paste the line.
               </p>
-              <Code code={saveTokenCommand()} label="Copy save command" wrap />
+              <Code code={saveTokenCommand()} label="Copy save command" />
               <p className={muted}>
                 Then set up your client below. Never paste the token into chat
                 or into a config file.

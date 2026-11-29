@@ -19,6 +19,7 @@ import {
 import { isId } from "./ids.js";
 import { INLINE_TOO_LARGE_MESSAGE, LIMITS } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
+import { PersonHandleSchema } from "./person-handle.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -75,13 +76,14 @@ export function resolveDataWriters(
 }
 export const RoleSchema = z.enum(["owner", "admin", "member", "guest"]);
 export type Role = z.infer<typeof RoleSchema>;
-/**
- * A share's role. "commenter" opens the page like a viewer and adds comments
- * and replies for a guest (a guest with "viewer" cannot comment); for a
- * member it reads as "viewer".
- */
+/** Viewer reads, Commenter may also comment, and Editor may publish versions. */
 export const ShareRoleSchema = z.enum(["viewer", "commenter", "editor"]);
 export type ShareRole = z.infer<typeof ShareRoleSchema>;
+
+/** Names used in the sharing menu, title bar and email. */
+export function shareRoleLabel(role: ShareRole): string {
+  return { viewer: "Viewer", commenter: "Commenter", editor: "Editor" }[role];
+}
 /**
  * The caller's level on one artifact. "owner": the personal owner only;
  * "manager": a space manager on a shared-space artifact (same actions as owner
@@ -361,7 +363,25 @@ export const PublishResultSchema = z.object({
 });
 export type PublishResult = z.infer<typeof PublishResultSchema>;
 
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member. Never sent to a guest or a signed-out
+ * visitor; absent for a page a person published or when that agent is gone.
+ */
+export const PageAgentSchema = z.object({
+  /** The roster key (R.artifactAgents), what @mentions use. */
+  key: z.string(),
+  /** The agent's own name (or role name when published by a role holder). */
+  name: z.string(),
+  /** The person it acts for, by public name (never an email). */
+  for: z.string(),
+  /** The caller's own agent. */
+  me: z.boolean(),
+});
+export type PageAgent = z.infer<typeof PageAgentSchema>;
+
 export const ArtifactSummarySchema = z.object({
+  archived: z.boolean().optional(),
   id: z.string(),
   title: z.string().min(1).max(200),
   description: z.string().nullable(),
@@ -373,6 +393,8 @@ export const ArtifactSummarySchema = z.object({
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
   lastAgent: AgentRefSchema.nullable(),
+  /** #2610: the page's publishing agent, GET R.artifact only and members only. */
+  pageAgent: PageAgentSchema.optional(),
   thumbnailUrl: z.string().nullable(),
   /**
    * The version the thumbnail depicts (server capture or client upload);
@@ -390,6 +412,8 @@ export const ArtifactSummarySchema = z.object({
   space: SpaceRefSchema.optional(),
   /** Hosted M1: what the caller may do (artifactCan). Optional: absent unless spaces are on. */
   can: ArtifactCanSchema.optional(),
+  /** The signed-in recipient’s directly assigned page role. */
+  shareRole: ShareRoleSchema.optional(),
   /** #682: the Comments setting (on by default). Absent: the server has no comments (older than #1496), so the shell shows none. */
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
@@ -494,6 +518,7 @@ const listQuery = (format: typeof FormatSchema) =>
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(100).default(25),
+      archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
@@ -652,6 +677,7 @@ export type ShareResult = z.infer<typeof ShareResultSchema>;
 
 export const ArtifactPatchSchema = z
   .strictObject({
+    archived: z.boolean(),
     title: z.string().trim().min(1).max(200),
     description: z.string().max(2000),
     visibility: VisibilitySchema,
@@ -713,6 +739,8 @@ export const MemberSchema = z.object({
   directoryManaged: z.boolean().optional(),
   /** GET R.members, owners and admins only, on every row but a guest's: that person's setup (#2632). */
   setup: MemberSetupSchema.optional(),
+  /** The person's @-mention handle (#3375), or null when not yet set. Optional: older servers omit it. */
+  handle: z.string().nullable().optional(),
 });
 export type Member = z.infer<typeof MemberSchema>;
 
@@ -720,12 +748,6 @@ export type Member = z.infer<typeof MemberSchema>;
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
 /** The roles a role change may name: an invite's, but never guest. */
 export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
-
-export const MemberInviteSchema = z.strictObject({
-  email: z.string().email(),
-  role: MemberRoleInputSchema,
-});
-export type MemberInvite = z.infer<typeof MemberInviteSchema>;
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
@@ -763,7 +785,7 @@ export type MemberPatch = z.infer<typeof MemberPatchSchema>;
 
 export const ShareInputSchema = z.strictObject({
   email: z.string().email(),
-  /** Absent: "commenter" for a guest, "viewer" for anyone else. */
+  /** Absent: Editor. A guest assigned Editor can only view until joining as a member. */
   role: ShareRoleSchema.optional(),
 });
 export type ShareInput = z.infer<typeof ShareInputSchema>;
@@ -910,6 +932,7 @@ export const MeSchema = z.object({
     .optional(),
   /** The name the user chose (PATCH R.me), or null. */
   displayName: z.string().nullable(),
+  handle: z.string().nullable().optional(),
   /** The IdP's name for the user when it is a real name (not the email's local part), else null. */
   suggestedName: z.string().nullable(),
   /** No chosen name and no usable IdP name: ask the user for one. */
@@ -985,14 +1008,25 @@ export const DisplayNameSchema = z
   .refine((s) => !NAME_FILLERS.test(s), "Name contains invalid characters")
   .refine((s) => !namesAnAgent(s), "Name must not read as an agent");
 
+export const MemberInviteSchema = z.strictObject({
+  email: z.string().email(),
+  role: MemberRoleInputSchema,
+  name: DisplayNameSchema.refine(
+    (s) => !s.normalize("NFKC").includes("@"),
+    "Enter a name, not an email address",
+  ).optional(),
+});
+export type MemberInvite = z.infer<typeof MemberInviteSchema>;
+
 export const MePatchSchema = z
   .strictObject({
     displayName: DisplayNameSchema.optional(),
+    handle: PersonHandleSchema.optional(),
     commentEmail: z.boolean().optional(),
   })
   .refine(
-    (p) => p.displayName !== undefined || p.commentEmail !== undefined,
-    "Send displayName or commentEmail",
+    (p) => Object.keys(p).length > 0,
+    "Send displayName, handle or commentEmail",
   );
 export type MePatch = z.infer<typeof MePatchSchema>;
 
@@ -1088,6 +1122,7 @@ export type OAuthClient = z.infer<typeof OAuthClientSchema>;
  * asked in time (unknown), never true once revoked.
  */
 export const BusMachineSchema = z.strictObject({
+  busVersion: z.string().nullable().optional(),
   id: z.string(),
   /** Client-supplied at the device step; not editable in v1. */
   label: z.string(),
@@ -1100,6 +1135,7 @@ export type BusMachine = z.infer<typeof BusMachineSchema>;
 
 /** GET R.busMachines: active newest first, then revoked newest first, at most 100. */
 export const BusMachinesSchema = z.strictObject({
+  instanceVersion: z.string().optional(),
   machines: z.array(BusMachineSchema).max(100),
   /**
    * #2552: whether the owner paused every instance-driven machine update.
@@ -1118,6 +1154,18 @@ export const BUS_STATUS_STATES = [
   "blocked",
   "waiting_on_owner",
 ] as const;
+export const BUS_PERMISSION_WAIT_LABELS = [
+  "run a command",
+  "edit a file",
+  "use a tool",
+  "other",
+] as const;
+export const BusAgentWaitingSchema = z.strictObject({
+  kind: z.literal("permission"),
+  label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
+  since: z.string(),
+});
+export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
@@ -1140,14 +1188,41 @@ export const BusAgentSchema = z.strictObject({
   state: z.enum(BUS_AGENT_STATES),
   running: z.boolean(),
   since: z.string().nullable(),
+  /** #3143: when the current session started (ISO); absent on older servers. */
+  startedAt: z.string().optional(),
   updatedAt: z.string(),
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),
   statusAt: z.string().optional(),
-  /** #2311: still on a harness default name (never renamed); present only when true. */
+  /** #3363: daemon-set waiting state (never agent-writable via set_status). */
+  waiting: BusAgentWaitingSchema.optional(),
+  /** #2311: no person-chosen name or role; present only when true. */
   unnamed: z.boolean().optional(),
+  /** #3132: the role it holds in its own namespace: the address to @-mention it by. */
+  role: z.string().optional(),
+  roleId: z.string().optional(),
+  /** #3132: it handed its role on and holds none: the @ list leaves it out (its mail follows the role). */
+  handedOver: z.boolean().optional(),
+  /** #3132: the role it asked to take over, while that waits: the @ list leaves it out (no "-2"). */
+  privateSessionName: z.boolean().optional(),
+  pendingRole: z.string().optional(),
 });
 export type BusAgent = z.infer<typeof BusAgentSchema>;
+
+/**
+ * agy S2b: an Antigravity session the bus found running before its first
+ * message. The daemon marks it with this status label (state `idle`); it is
+ * the bus's word, not the agent's. Same value as bus-protocol's
+ * AGY_STARTING_LABEL.
+ */
+export const BUS_STARTING_LABEL = "starting";
+export const busAgentStarting = (
+  a: Pick<BusAgent, "kind" | "state" | "status" | "statusLabel">,
+): boolean =>
+  a.kind === "antigravity" &&
+  a.state === "live" &&
+  a.status === "idle" &&
+  a.statusLabel === BUS_STARTING_LABEL;
 
 /**
  * GET R.busAgents. `live` is false when the bus could not be asked (off, unbound, timeout): agents is then [].

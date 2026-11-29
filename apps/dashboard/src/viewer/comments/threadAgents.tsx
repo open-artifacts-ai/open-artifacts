@@ -5,6 +5,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@oa/ui/shadcn";
+import { X } from "lucide-react";
 import {
   type RefObject,
   useEffect,
@@ -23,7 +24,7 @@ import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
 const GAP = 6;
-const CHIP =
+export const CHIP =
   "inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-background pl-1 text-foreground";
 
 /** What a chip says: face, name, and (when the caller may remove) the ×. */
@@ -89,7 +90,7 @@ const Ghost = ({ a }: { a: ThreadAgent }) => (
   <span className={`${CHIP} ${chipPad(a)}`}>
     <PartyFace p={a} />
     {a.name}
-    {a.canRemove && <span className="inline-block size-[18px]" />}
+    {a.canRemove && <span className="inline-block size-6" />}
   </span>
 );
 
@@ -159,6 +160,13 @@ export function useAgentRemoval(t: CommentThread, api: CommentsApi) {
     if (!listed) dropped.current = true;
     else if (dropped.current) setGone(null);
   }, [listed, gone]);
+  // #3263: a reply makes the removal final; the line goes with it.
+  const replies = t.comments.length;
+  const seen = useRef(replies);
+  useEffect(() => {
+    if (replies > seen.current) setGone(null);
+    seen.current = replies;
+  }, [replies]);
   // Optimistic: the chip goes (and Undo shows) at once; a refusal puts it back
   // and shows the error line.
   const run = (a: ThreadAgent, removed: boolean) => {
@@ -182,6 +190,8 @@ export function useAgentRemoval(t: CommentThread, api: CommentsApi) {
     err,
     agents,
     run,
+    /** Drop the line: the view it sits in is closing (#3263). */
+    clear: () => setGone(null),
   };
 }
 
@@ -297,7 +307,7 @@ export function ThreadAgents({
                   <button
                     type="button"
                     aria-label={`Stop notifying ${a.name}`}
-                    className="inline-flex size-[18px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none text-muted-foreground hover:bg-muted hover:text-foreground"
                     data-agent-x={a.key}
                     aria-disabled={
                       (set.isPending && set.variables?.key === a.key) ||
@@ -308,7 +318,7 @@ export function ThreadAgents({
                         run(a, true);
                     }}
                   >
-                    ×
+                    <X className="size-3" aria-hidden="true" />
                   </button>
                 </Tip>
               </span>

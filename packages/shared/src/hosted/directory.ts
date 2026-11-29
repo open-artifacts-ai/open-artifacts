@@ -323,7 +323,55 @@ export const AuditCredSchema = z.object({
 });
 export type AuditCred = z.infer<typeof AuditCredSchema>;
 
-/** GET R.audit?cursor&limit (org owner, admin) -> Page<AuditEvent>; R.auditExport is NDJSON of the same. */
+/** Activity filter categories for Settings > Audit log (#2458). */
+export const AUDIT_CATEGORIES = [
+  "logins",
+  "members",
+  "sharing",
+  "pages",
+  "spaces",
+  "agents",
+  "directory",
+  "security",
+  "plan",
+] as const;
+export const AuditCategorySchema = z.enum(AUDIT_CATEGORIES);
+export type AuditCategory = z.infer<typeof AuditCategorySchema>;
+
+/** "By hand or agent" filter values for Settings > Audit log (#2458). */
+export const AuditViaSchema = z.enum(["hand", "agent", "token"]);
+export type AuditVia = z.infer<typeof AuditViaSchema>;
+
+/** Target types accepted by the ?target=<type>:<id> audit filter (#2458). */
+export const AuditTargetKindSchema = z.enum(["artifact", "space", "user"]);
+export type AuditTargetKind = z.infer<typeof AuditTargetKindSchema>;
+
+/** Export formats for GET R.auditExport (#2458). */
+export const AuditExportFormatSchema = z.enum(["ndjson", "csv"]);
+export type AuditExportFormat = z.infer<typeof AuditExportFormatSchema>;
+
+/** Maximum matching rows a single CSV export serves (#2458). */
+export const AUDIT_CSV_MAX_ROWS = 10_000;
+
+/**
+ * Read-time display enrichment for an AuditEvent (#2458). Optional so older
+ * servers, minimal mocks, and existing API callers remain compatible.
+ */
+export const AuditEventDisplaySchema = z.object({
+  actorName: z.string().nullable().optional(),
+  actorRemoved: z.boolean().optional(),
+  actorErased: z.boolean().optional(),
+  credLabel: z.string().nullable().optional(),
+  credClient: z.string().nullable().optional(),
+  targetName: z.string().nullable().optional(),
+  targetRemoved: z.boolean().optional(),
+  targetErased: z.boolean().optional(),
+  spaceName: z.string().nullable().optional(),
+  refs: z.record(z.string(), z.string()).optional(),
+});
+export type AuditEventDisplay = z.infer<typeof AuditEventDisplaySchema>;
+
+/** GET R.audit?cursor&limit (org owner, admin) -> AuditPage; R.auditExport is NDJSON or CSV of the same. */
 export const AuditEventSchema = z.object({
   id: z.string(),
   at: z.string(),
@@ -357,5 +405,19 @@ export const AuditEventSchema = z.object({
   spaceId: z.string().nullable(),
   reason: AuditReasonSchema.nullable(),
   detail: z.record(z.string(), z.unknown()).nullable(),
+  /** Optional read-time display labels resolved by the server (#2458). */
+  display: AuditEventDisplaySchema.optional(),
 });
 export type AuditEvent = z.infer<typeof AuditEventSchema>;
+
+export const AuditPageSchema = z.object({
+  items: z.array(AuditEventSchema),
+  nextCursor: z.string().nullable(),
+  /** Exact count of matching rows up to AUDIT_CSV_MAX_ROWS (first page only; optional for older servers). */
+  total: z.number().int().nonnegative().optional(),
+  /** True when more than AUDIT_CSV_MAX_ROWS rows match the active filters (first page only). */
+  totalCapped: z.boolean().optional(),
+  /** True when at least one readable event exists in the caller's window, ignoring client filters (first page only). */
+  hasAny: z.boolean().optional(),
+});
+export type AuditPage = z.infer<typeof AuditPageSchema>;

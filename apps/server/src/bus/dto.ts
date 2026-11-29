@@ -1,9 +1,8 @@
 import { type BusAgent, BusAgentSchema } from "@oa/shared";
 import { logWarn } from "../log.js";
 import { productOf } from "../services/agent-display.js";
-import { isDefaultAgentName } from "./default-names.js";
 import type { AgentRow } from "./rows.js";
-import { statusFields } from "./status.js";
+import { statusFields, waitingFields } from "./status.js";
 
 /**
  * Epoch ms to ISO 8601 (UTC, `Z`); null stays null. Never throws: an
@@ -21,14 +20,22 @@ export function iso(ms: number | null): string | null {
 /** An open agent row joined with its (unrevoked) machine's label. */
 export type AgentWithMachine = Omit<AgentRow, "sessionStartRowid"> & {
   machineLabel: string;
+  /** agents.session_started_at (#3143): when the current session started (ms); 0 on older rows. */
+  sessionStartedAt?: number | null;
   /** agents.away_since (#1295): when a closed agent went away. */
   awaySince?: number | null;
   /** agents.name_chosen (#2311): the name was set by a rename of kind chosen. */
   nameChosen?: number;
-  /** #2311: the current name is one the hub minted for this agent. */
-  minted?: number;
   /** #2311: a role names this agent. */
   roleHolder?: number;
+  /** #3132: the role it holds in its own namespace, by name. */
+  roleName?: string | null;
+  roleId?: string | null;
+  /** #3132: it handed a role on and holds none now. */
+  handedOver?: number;
+  /** #3132: the role it asked to take over, while that ask is pending. */
+  privateSessionName?: number | null;
+  pendingRole?: string | null;
 };
 
 /**
@@ -55,14 +62,21 @@ export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
       a.live !== 1 && a.awaySince !== undefined && a.awaySince !== null
         ? iso(a.awaySince)
         : null,
+    startedAt:
+      a.sessionStartedAt !== undefined &&
+      a.sessionStartedAt !== null &&
+      a.sessionStartedAt > 0
+        ? iso(a.sessionStartedAt)
+        : iso(a.updatedAt),
     updatedAt: iso(a.updatedAt),
-    // #2311: still on a harness default name (never renamed by a user or session).
-    ...(a.nameChosen === 0 &&
-    a.roleHolder === 0 &&
-    isDefaultAgentName(a.name, a.kind, a.minted === 1)
-      ? { unnamed: true }
-      : {}),
+    ...(a.nameChosen === 0 && a.roleHolder === 0 ? { unnamed: true } : {}),
     ...statusFields(a),
+    ...waitingFields(a),
+    ...(a.roleName ? { role: a.roleName } : {}),
+    ...(a.roleId ? { roleId: a.roleId } : {}),
+    ...(a.handedOver === 1 ? { handedOver: true } : {}),
+    ...(a.privateSessionName === 1 ? { privateSessionName: true } : {}),
+    ...(a.pendingRole ? { pendingRole: a.pendingRole } : {}),
   };
 };
 

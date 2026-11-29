@@ -3,7 +3,9 @@ export {
   connectDaemon,
   type DaemonClient,
   DaemonSilentError,
+  daemonHabits,
   daemonLinkProof,
+  daemonSetWaiting,
   daemonStatus,
   HelloRefused,
 } from "./client.ts";

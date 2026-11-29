@@ -4,6 +4,7 @@ import {
   type CommentAuthor,
   type CommentMention,
   MENTION_CANDIDATES_Q_MAX,
+  type MentionCandidate,
   MentionCandidatesSchema,
   R,
 } from "@oa/shared";
@@ -18,11 +19,13 @@ export const mentionsWithPeople = (c: {
   people?: readonly CommentAuthor[];
 }): (CommentMention & { person?: CommentAuthor })[] => [
   ...(c.mentions ?? []),
-  ...(c.people ?? []).map((p) => ({
-    key: personAsAgent(p).key,
-    name: p.name,
-    person: p,
-  })),
+  ...(c.people ?? []).flatMap((p) =>
+    [...new Set([p.mentionedAs ?? p.name, p.name])].map((name) => ({
+      key: personAsAgent(p).key,
+      name,
+      person: p,
+    })),
+  ),
 ];
 
 /** A person in the composer's mention list: keyed apart from agents. */
@@ -31,9 +34,13 @@ export const isPersonKey = (k: string) => k.startsWith(PERSON_KEY);
 export const personId = (k: string) => k.slice(PERSON_KEY.length);
 
 /** A picked person as the entry the @-text matching works on (by name). */
-export const personAsAgent = (p: CommentAuthor): ArtifactAgent => ({
+export const personAsAgent = (
+  p: MentionCandidate,
+): ArtifactAgent & { personName?: string; canRead?: boolean } => ({
   key: `${PERSON_KEY}${p.id ?? p.name}`,
-  name: p.name,
+  name: p.handle ?? p.name,
+  ...(p.handle ? { personName: p.name } : {}),
+  ...(p.canRead === false ? { canRead: false } : {}),
   online: false,
 });
 
@@ -60,7 +67,7 @@ export function useMentionCandidates(
   id: string,
   q: string | null,
   enabled: boolean,
-): CommentAuthor[] {
+): { items: MentionCandidate[]; settled: boolean } {
   const typed = q?.trim() ?? "";
   const settled = useDebounced(typed, 150);
   const ask =
@@ -82,5 +89,8 @@ export function useMentionCandidates(
         signal,
       ),
   });
-  return ask && res.data ? res.data.items : [];
+  return {
+    items: ask && res.data ? res.data.items : [],
+    settled: ask && !res.isFetching && (res.isSuccess || res.isError),
+  };
 }

@@ -141,7 +141,11 @@ describe("@ lists people with the agents (#2770)", () => {
       }),
     );
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@da");
     const list = await within(c).findByRole("listbox", {
       name: "Agents and people",
@@ -179,7 +183,11 @@ describe("@ lists people with the agents (#2770)", () => {
     ]);
     server.use(http.post(CAND, () => HttpResponse.json({ items: [] })));
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@");
     await within(c).findByRole("listbox");
     // The first row is the unpickable one: the active row is the next.
@@ -191,7 +199,9 @@ describe("@ lists people with the agents (#2770)", () => {
   it("picks with the keyboard, shows a pill, and sends the id in people", async () => {
     serve();
     server.use(
-      http.post(CAND, () => HttpResponse.json({ items: [DANA, DANIELLE] })),
+      http.post(CAND, () =>
+        HttpResponse.json({ items: [DANA, { ...DANIELLE, handle: "dan-o" }] }),
+      ),
     );
     const all = calls("POST");
     // The candidates search is a POST too: only comments count here.
@@ -207,28 +217,35 @@ describe("@ lists people with the agents (#2770)", () => {
       },
     };
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@da");
     await within(c).findByRole("listbox");
     await waitFor(() =>
       expect(within(c).getAllByRole("option")).toHaveLength(2),
     );
     expect(b.getAttribute("aria-activedescendant")).toMatch(/-0$/);
+    expect(within(c).getAllByRole("option")[1]).toHaveTextContent(
+      "Danielle Okafor @dan-o",
+    );
     fireEvent.keyDown(b, { key: "ArrowDown" });
     fireEvent.keyDown(b, { key: "Enter" });
-    expect((b as HTMLTextAreaElement).value).toBe("@Danielle Okafor ");
+    expect((b as HTMLTextAreaElement).value).toBe("@dan-o ");
     expect(
       within(c).getByRole("button", {
-        name: "Remove mention of Danielle Okafor",
+        name: "Remove mention of dan-o",
       }),
     ).toBeTruthy();
-    expect(within(c).getByText("Will notify Danielle Okafor")).toBeTruthy();
+    expect(within(c).getByText("Will notify dan-o")).toBeTruthy();
     expect(within(c).queryByRole("listbox")).toBeNull();
-    type(b, "@Danielle Okafor can you check?");
+    type(b, "@dan-o can you check?");
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts.length).toBeGreaterThan(0));
     expect(posts[0]?.body).toMatchObject({
-      body: "@Danielle Okafor can you check?",
+      body: "@dan-o can you check?",
       people: ["usr_danielle"],
     });
     expect(posts[0]?.body).not.toHaveProperty("mentions");
@@ -251,7 +268,11 @@ describe("@ lists people with the agents (#2770)", () => {
       },
     };
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@dana");
     await waitFor(() =>
       expect(within(c).getAllByRole("option")).toHaveLength(1),
@@ -285,7 +306,11 @@ describe("@ lists people with the agents (#2770)", () => {
       }),
     );
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@s");
     // Past the debounce, so the slow request is on its way.
     await settle(250);
@@ -328,7 +353,11 @@ describe("@ lists people with the agents (#2770)", () => {
       },
     };
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, `${many.map((a) => `@${a.name}`).join(" ")} @dana`);
     await waitFor(() =>
       expect(within(c).getAllByRole("option")).toHaveLength(1),
@@ -348,10 +377,95 @@ describe("@ lists people with the agents (#2770)", () => {
   it("offers no people from a server without the route", async () => {
     serve();
     mount(viewerPath(OWNED));
-    const { c, b } = await box();
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
     type(b, "@da");
     await settle(300);
     expect(within(c).queryByText("Dana Whitfield")).toBeNull();
+  });
+
+  it('shows No one called "<q>" here when a query matches nobody (#3376)', async () => {
+    serve([]);
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@zzz");
+    expect(
+      await within(c).findByText('No one called "zzz" here'),
+    ).toBeInTheDocument();
+  });
+
+  it("lets a commenter search and mention the page owner (#3376)", async () => {
+    const posts: unknown[] = [];
+    serve([]);
+    server.use(
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...fixtures.artifacts.find((a) => a.id === OWNED),
+          access: "viewer",
+          can: {
+            edit: false,
+            share: false,
+            setVisibility: false,
+            delete: false,
+            transfer: false,
+            move: false,
+            dataWrite: true,
+            comment: true,
+          },
+        }),
+      ),
+      http.post(
+        `*${R.artifactMentionCandidates(OWNED)}`,
+        async ({ request }) => {
+          const { q } = (await request.json()) as { q: string };
+          return HttpResponse.json({
+            items: "gerardo".startsWith(q.toLowerCase()) ? [DANA] : [],
+          });
+        },
+      ),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        posts.push(await request.json());
+        return HttpResponse.json(
+          {
+            id: "t1",
+            anchor: { kind: "note" },
+            version: 1,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: "2026-11-05T10:00:00Z",
+            comments: [],
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@ger");
+    const opt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    fireEvent.mouseDown(opt);
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ people: [DANA.id] });
   });
 });
 
@@ -399,5 +513,189 @@ describe("a posted comment that mentions people (#2770)", () => {
     expect(chip.textContent).toContain("@Dana Whitfield");
     expect(chip.querySelector("[data-avatar]")?.textContent).toBe("DW");
     expect(document.body.textContent).not.toContain("dana@acme.test");
+  });
+});
+
+describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
+  it("owner sees 'Can't see this page', gets the share confirm on Comment, and can share as commenter, share as viewer, or mention without sharing", async () => {
+    serve([]);
+    const nonReader = { ...DANA, canRead: false as const };
+    const posts: unknown[] = [];
+    server.use(
+      http.post(CAND, () => HttpResponse.json({ items: [nonReader] })),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        const body = (await request.json()) as { body: string };
+        posts.push(body);
+        return HttpResponse.json(
+          {
+            id: `t-share-${posts.length}`,
+            anchor: { kind: "note" },
+            version: 1,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: "2026-11-05T10:00:00Z",
+            comments: [
+              {
+                id: `c-share-${posts.length}`,
+                body: body.body,
+                author: { kind: "user", id: "owner", name: "Leo", me: true },
+                createdAt: "2026-11-05T10:00:00Z",
+                editedAt: null,
+                typed: true,
+                can: { edit: true, delete: true },
+                people: [DANA],
+              },
+            ],
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+
+    // 1. Share as commenter
+    type(b, "@dana");
+    const opt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    expect(opt).toHaveTextContent("Can't see this page");
+    fireEvent.mouseDown(opt);
+    expect(within(c).queryByText(/Will notify/)).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    expect(posts).toHaveLength(0);
+    expect(
+      await within(c).findByText("Share with Dana Whitfield?"),
+    ).toBeTruthy();
+    expect(
+      within(c).getByRole("button", { name: "Share as commenter" }),
+    ).toBeTruthy();
+    expect(
+      within(c).getByRole("button", { name: "Share as viewer" }),
+    ).toBeTruthy();
+    expect(
+      within(c).getByRole("button", { name: "Mention without sharing" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Share as commenter" }),
+    );
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      people: [DANA.id],
+      sharePeople: "commenter",
+    });
+
+    // 2. Share as viewer
+    type(b, "@dana");
+    fireEvent.mouseDown(
+      await within(c).findByRole("option", { name: /Dana Whitfield/ }),
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Share as viewer" }),
+    );
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]).toMatchObject({
+      people: [DANA.id],
+      sharePeople: "viewer",
+    });
+
+    // 3. Mention without sharing
+    type(b, "@dana");
+    fireEvent.mouseDown(
+      await within(c).findByRole("option", { name: /Dana Whitfield/ }),
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Mention without sharing" }),
+    );
+    await waitFor(() => expect(posts).toHaveLength(3));
+    expect(posts[2]).toMatchObject({ people: [DANA.id] });
+    expect(posts[2]).not.toHaveProperty("sharePeople");
+  });
+
+  it("commenter (cannot share) sees 'Can't see this page', gets the ask-the-owner note, and posts without sharePeople", async () => {
+    serve([]);
+    const nonReader = { ...DANA, canRead: false as const };
+    const posts: unknown[] = [];
+    const base = fixtures.artifacts.find((a) => a.id === OWNED);
+    server.use(
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...base,
+          access: "viewer",
+          can: {
+            edit: false,
+            share: false,
+            setVisibility: false,
+            delete: false,
+            transfer: false,
+            move: false,
+            dataWrite: true,
+            comment: true,
+          },
+        }),
+      ),
+      http.post(CAND, () => HttpResponse.json({ items: [nonReader] })),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        const body = (await request.json()) as { body: string };
+        posts.push(body);
+        return HttpResponse.json(
+          {
+            id: "t-com-unshared",
+            anchor: { kind: "note" },
+            version: 1,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: "2026-11-05T10:00:00Z",
+            comments: [
+              {
+                id: "c-com-unshared",
+                body: body.body,
+                author: { kind: "user", id: "com", name: "Leo", me: true },
+                createdAt: "2026-11-05T10:00:00Z",
+                editedAt: null,
+                typed: true,
+                can: { edit: true, delete: true },
+                people: [DANA],
+                notice:
+                  "Dana Whitfield can't see this page. Ask the owner to share it.",
+              },
+            ],
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@dana");
+    const opt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    expect(opt).toHaveTextContent("Can't see this page");
+    fireEvent.mouseDown(opt);
+    expect(
+      within(c).getByText(
+        "Dana Whitfield can't see this page. Ask the owner to share it.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    expect(within(c).queryByText("Share with Dana Whitfield?")).toBeNull();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ people: [DANA.id] });
+    expect(posts[0]).not.toHaveProperty("sharePeople");
   });
 });

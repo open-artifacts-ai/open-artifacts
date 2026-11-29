@@ -22,7 +22,7 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
-import { queueMentionPush, queueUpdatePush } from "./push.js";
+import { queueMentionPush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -47,8 +47,6 @@ export const itemExcerpt = (s: string): string => {
 };
 
 export type NewItem = {
-  /** #2770: "needs_you" for a mention of the person; every other item is an Update (a mention of their agent included). */
-  level?: "needs_you" | "update";
   userId: string;
   kind: ItemKind;
   /** The idempotency key, unique per person: "reply:<comment id>". */
@@ -62,6 +60,10 @@ export type NewItem = {
   agentName?: string;
   at: number;
 };
+
+/** Personal mentions belong in Needs you. Mentions of the recipient's agent belong in Updates. */
+const isPersonalMention = (item: NewItem) =>
+  item.kind === "mention" && item.key.startsWith("person:");
 
 /**
  * Writes the items whose person can still read the artifact now (a member,
@@ -105,9 +107,11 @@ export async function writeInboxItems(
     const rows = candidates.filter((it) =>
       ok.has(`${it.userId}|${it.artifactId}`),
     );
-    for (let i = 0; i < rows.length; i += 50)
-      await env.DB.batch(
-        rows.slice(i, i + 50).map((r) =>
+    const mentions: NewItem[] = [];
+    for (let i = 0; i < rows.length; i += 50) {
+      const batch = rows.slice(i, i + 50);
+      const inserted = await env.DB.batch(
+        batch.map((r) =>
           stmt(
             env.DB,
             `insert or ignore into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at)
@@ -116,7 +120,7 @@ export async function writeInboxItems(
             newId(),
             r.userId,
             r.kind,
-            r.level ?? "update",
+            isPersonalMention(r) ? "needs_you" : "update",
             r.key,
             r.artifactId,
             r.threadId ?? null,
@@ -128,32 +132,29 @@ export async function writeInboxItems(
           ),
         ),
       );
-    if (!pushOn(env) || rows.length === 0) return;
-    // A thread can have many recipients and few enrolled browsers. Resolve
-    // those recipients together before scheduling their individual items.
+      for (const [index, row] of batch.entries()) {
+        if (inserted[index]?.meta.changes && isPersonalMention(row))
+          mentions.push(row);
+      }
+    }
+    // A replay of an already indexed mention must not send another push.
+    if (!pushOn(env) || mentions.length === 0) return;
     const enrolled = await stmt(
       env.DB,
       "select distinct user_id from push_subscriptions where user_id in (select value from json_each(?1))",
     )
-      .bind(JSON.stringify([...new Set(rows.map((r) => r.userId))]))
+      .bind(JSON.stringify([...new Set(mentions.map((r) => r.userId))]))
       .all<{ user_id: string }>();
     const hasDevice = new Set(enrolled.results.map((r) => r.user_id));
-    for (const r of rows) {
+    for (const r of mentions) {
       if (!hasDevice.has(r.userId)) continue;
-      const base = {
+      await queueMentionPush(env, r.userId, {
         key: r.key,
         artifactId: r.artifactId,
         threadId: r.threadId ?? "",
         askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
-      };
-      if (r.key.startsWith("person:"))
-        await queueMentionPush(env, r.userId, base);
-      else
-        await queueUpdatePush(env, r.userId, {
-          ...base,
-          agentKey: r.actor.agent?.identity?.identityId ?? null,
-        });
+      });
     }
   } catch (e) {
     logWarn("inbox_items_write_failed", e);
@@ -211,10 +212,25 @@ export async function recordCommentItems(
     const seen = new Set<string>();
     const items: NewItem[] = [];
     const at = Date.parse(c.createdAt);
-    // #2770: a person @mentioned is a Needs-you item, and the one item they get from this comment.
-    if (c.author.kind !== "guest")
+    // #2770, #3376 part 2: a person @mentioned gets a Needs-you item only when
+    // they can read the artifact (so mentioning without sharing never leaks).
+    if (c.author.kind !== "guest" && (c.people?.length ?? 0) > 0) {
+      const mentionedUsers = await getUsers(env, c.people ?? []);
+      const ordered = (c.people ?? [])
+        .map((id) => mentionedUsers.get(id))
+        .filter((u): u is Member => !!u);
+      const levels = ordered.length
+        ? await accessLevels(
+            env,
+            ordered.map((u) => callerOf(u)),
+            j.artifactId,
+          )
+        : [];
+      const readable = new Set(
+        ordered.filter((_, i) => levels[i]?.artifact).map((u) => u.id),
+      );
       for (const userId of c.people ?? []) {
-        if (seen.has(userId)) continue;
+        if (seen.has(userId) || !readable.has(userId)) continue;
         // A sender's daily cap on these items: over it the comment stands, no more items are written.
         if (
           c.author.kind === "user" &&
@@ -235,7 +251,6 @@ export async function recordCommentItems(
         items.push({
           userId,
           kind: "mention",
-          level: "needs_you",
           key: `person:${c.id}`,
           artifactId: j.artifactId,
           threadId: j.threadId,
@@ -245,6 +260,7 @@ export async function recordCommentItems(
           at: Number.isNaN(at) ? Date.now() : at,
         });
       }
+    }
     for (const kind of ORDER)
       for (const userId of by.get(kind) ?? []) {
         if (seen.has(userId)) continue;

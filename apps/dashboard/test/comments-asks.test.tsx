@@ -1955,7 +1955,7 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     ]);
   });
 
-  const open = (agents: ArtifactAgent[], active = 0) =>
+  const open = (agents: ArtifactAgent[], active = 0, unnamedCount?: number) =>
     render(
       <MentionMenu
         id="m"
@@ -1963,17 +1963,62 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
         all={agents}
         active={active}
         onPick={() => {}}
+        unnamedCount={unnamedCount}
       />,
     );
 
-  it("away reads 'away 19h' with a hollow dot, online reads 'online'", () => {
-    open(matchAgents(MENU, "oa") ?? []);
-    expect(
-      screen.getByRole("option", { name: /OA Backend.*away 19h/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("option", { name: /OA Comments.*online(?! ·)/ }),
-    ).toBeInTheDocument();
+  it("away reads 'away 19h' with a hollow dot; live own rows show app mark, machine icon, folder and since HH:MM with no 'online' text (#3143)", () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const rich: ArtifactAgent[] = [
+      {
+        key: "a:mgr",
+        name: "OA Manager L",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "a:kiro",
+        name: "OA Kiro",
+        online: true,
+        state: "online",
+        appKind: "kiro",
+        machine: "workstation",
+        folder: "subtitles",
+        startedAt: started,
+      },
+      {
+        key: "a:away-role",
+        name: "OA Backend",
+        session: "backend-1",
+        online: false,
+        state: "away",
+        product: "Codex",
+        machine: "workstation",
+        lastActiveAt: hoursAgo(19),
+      },
+    ];
+    open(rich);
+    const mgr = screen.getByRole("option", { name: /OA Manager L/ });
+    expect(mgr).toHaveTextContent(/Claude Code/);
+    expect(mgr).toHaveTextContent(/MacBook/);
+    expect(mgr).toHaveTextContent(/open-artifacts/);
+    expect(mgr).toHaveTextContent(/since 08:10/);
+    expect(mgr.textContent).not.toMatch(/\bonline\b/i);
+    expect(mgr.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(mgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
+
+    const kiro = screen.getByRole("option", { name: /OA Kiro/ });
+    expect(kiro).toHaveTextContent(/kiro/);
+    expect(kiro).toHaveTextContent(/workstation/);
+    expect(kiro).toHaveTextContent(/subtitles/);
+    expect(kiro.querySelector("[data-app-mark]")).toBeInTheDocument();
+
+    const away = screen.getByRole("option", { name: /OA Backend.*away 19h/ });
+    expect(away).toBeInTheDocument();
     const dots = screen
       .getAllByRole("option")
       .map((o) => o.querySelector("span[aria-hidden]")?.className ?? "");
@@ -1982,22 +2027,87 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(dots[2]).not.toMatch(/bg-\[var/);
   });
 
-  it("adds the machine only on rows whose name stem repeats", () => {
+  it("shows 'N agents not named yet · Name them' footer linking to /agents when unnamedCount > 0 (#3143)", () => {
+    const { rerender } = open(MENU, 0, 1);
+    expect(screen.getByText(/1 agent not named yet/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Name them" })).toHaveAttribute(
+      "href",
+      "/agents",
+    );
+
+    rerender(
+      <MentionMenu
+        id="m"
+        matches={MENU}
+        all={MENU}
+        active={0}
+        onPick={() => {}}
+        unnamedCount={3}
+      />,
+    );
+    expect(screen.getByText(/3 agents not named yet/)).toBeInTheDocument();
+
+    rerender(
+      <MentionMenu
+        id="m"
+        matches={MENU}
+        all={MENU}
+        active={0}
+        onPick={() => {}}
+        unnamedCount={0}
+      />,
+    );
+    expect(screen.queryByText(/not named yet/)).not.toBeInTheDocument();
+  });
+
+  it.each(["online", "away"] as const)(
+    "shows the %s role holder’s machine in the @ menu",
+    (state) => {
+      const role: ArtifactAgent = {
+        key: "a:plat",
+        name: "OA Platform",
+        session: "OA Platform-2",
+        online: state === "online",
+        state,
+        lastActiveAt: hoursAgo(0),
+        machine: "workstation",
+      };
+      open([role]);
+      expect(
+        screen.getByRole("option", {
+          name: /OA Platform.*workstation/,
+        }),
+      ).toBeInTheDocument();
+      if (state === "away") {
+        expect(screen.getByRole("option")).toHaveTextContent(/away/);
+      } else {
+        expect(screen.getByRole("option").textContent).not.toMatch(
+          /\bonline\b/i,
+        );
+      }
+      expect(screen.getByRole("option")).not.toHaveTextContent("OA Platform-2");
+      expect(matchAgents([role], "oa plat")?.map((a) => a.key)).toEqual([
+        "a:plat",
+      ]);
+    },
+  );
+
+  it("shows the machine on every own row that has one (#3143)", () => {
     open(matchAgents(MENU, "oa") ?? []);
     expect(
-      screen.getByRole("option", { name: /OA Manager-2.*online · laptop/ }),
+      screen.getByRole("option", { name: /OA Manager-2.*laptop/ }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("option", {
-        name: /OA Manager(?!-).*away 19h · workstation/,
+        name: /OA Manager(?!-).*workstation.*away 19h|OA Manager(?!-).*away 19h.*workstation/,
       }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("option", { name: /OA Backend/ }).textContent,
-    ).not.toMatch(/workstation/);
+    ).toMatch(/workstation/);
     expect(
       screen.getByRole("option", { name: /OA Comments/ }).textContent,
-    ).not.toMatch(/laptop/);
+    ).toMatch(/laptop/);
   });
 
   it("another member's agent leads with its owner, shows state only, and no machine", () => {
@@ -2029,10 +2139,10 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     const away = screen.getByRole("option", { name: /away · Sam's$/ });
     expect(away.querySelector("b")?.textContent).toBe("OA Manager-2");
     expect(away.textContent).not.toMatch(/\d+[mhd]|laptop|workstation/);
-    // A stem repeating only against someone else's agent adds no machine.
+    // Your own agent shows its machine; teammate's never does (#3143).
     expect(
       screen.getByRole("option", { name: /OA Comments/ }).textContent,
-    ).not.toMatch(/laptop/);
+    ).toMatch(/laptop/);
   });
 
   it("an agent with no state (the bus did not answer) is a plain row: no dot, empty state, not dimmed, sorted last", () => {
@@ -2245,7 +2355,7 @@ describe("@ picker details", () => {
     expect(removeMention("hi @Bob Smith go", "Bob Smith", both)).toBe("hi go");
   });
 
-  it("marks agents online or away in text; one with no state shows no dot or text", async () => {
+  it("marks live agents with a green dot and no 'online' text; one with no state shows no dot or text (#3143)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
     const c = await col();
@@ -2257,12 +2367,14 @@ describe("@ picker details", () => {
     const menu = await within(c).findByRole("listbox", {
       name: "Agents on this page",
     });
-    expect(
-      within(menu).getByRole("option", { name: /OA Product.*online/ }),
-    ).toBeTruthy();
-    expect(
-      within(menu).getByRole("option", { name: /OA Design/ }).textContent,
-    ).toBe("OA Design");
+    const prod = within(menu).getByRole("option", { name: /OA Product/ });
+    expect(prod.querySelector("span[aria-hidden]")?.className).toMatch(
+      /bg-\[var\(--oa-success-fg/,
+    );
+    expect(prod.textContent).not.toMatch(/\bonline\b/i);
+    const design = within(menu).getByRole("option", { name: /OA Design/ });
+    expect(design.textContent).toBe("OA Design");
+    expect(design.querySelector("span[aria-hidden]")).toBeNull();
   });
 
   it("does not resend the answer already picked", async () => {
@@ -2414,7 +2526,7 @@ describe("agent list loads on composer focus", () => {
     );
   });
 
-  it("keeps the plain placeholder for a viewer", async () => {
+  it("hints at @ in the placeholder for a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2437,11 +2549,11 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     expect(await wholePage(c)).toHaveAttribute(
       "placeholder",
-      "Comment on the whole page",
+      "Add a comment. Type @ to mention an agent or a person.",
     );
   });
 
-  it("makes no call for a viewer who can't mention", async () => {
+  it("loads agents on focus for a member commenter (#3376)", async () => {
     const n = agentCalls();
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
@@ -2465,8 +2577,7 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     const box = await wholePage(c);
     fireEvent.focus(box);
-    await settle(50);
-    expect(n.count).toBe(0);
+    await waitFor(() => expect(n.count).toBe(1));
   });
 
   it("retries a 5xx on the next focus but never a 404", async () => {
@@ -2541,7 +2652,7 @@ describe("agent list loads on composer focus", () => {
 });
 
 describe("round 3 copy", () => {
-  it("shows the wake hint to a commenter who can't mention", async () => {
+  it("does not show the editors-only wake hint to a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2566,11 +2677,8 @@ describe("round 3 copy", () => {
       name: "Comment on the whole page",
     });
     fireEvent.focus(box);
-    expect(within(c).queryByText(/can wake agents/)).toBeNull();
     fireEvent.change(box, { target: { value: "hi @Codex" } });
-    expect(
-      within(c).getByText("Only the owner and editors can wake agents."),
-    ).toBeInTheDocument();
+    expect(within(c).queryByText(/can wake agents/)).toBeNull();
   });
 });
 
