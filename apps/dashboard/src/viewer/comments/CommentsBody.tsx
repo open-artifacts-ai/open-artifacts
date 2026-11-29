@@ -635,17 +635,15 @@ function Composer({
     mentionable && wantAgents && api.canMention && api.canComment,
   );
   const agents = agentsQ.data;
+  const agentsNotFound =
+    agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
   // stays at the sheet's bottom for a long thread too. The outlet carries the
   // surface, the padding and the safe-area inset; the card keeps it elsewhere.
   const slot = useActionRowSlot(float && open);
   const retryAgents = () => {
     if (!wantAgents) setWantAgents(true);
-    if (
-      agentsQ.isError &&
-      !agentsQ.isFetching &&
-      !(agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404)
-    )
+    if (agentsQ.isError && !agentsQ.isFetching && !agentsNotFound)
       void agentsQ.refetch();
   };
   // #3376: people and agents share one list for any member who can comment.
@@ -666,6 +664,35 @@ function Composer({
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
   );
+  // #3479: whenever the @ picker opens or reopens in this composer, bypass the
+  // 30s cache and fetch a fresh roster before offering agent rows, so a session
+  // that just exited cannot reappear from stale cached data.
+  const pickerWanted =
+    peopleOn && query !== null && !menuOff && matchAgents(pool, query) !== null;
+  const [wasPickerWanted, setWasPickerWanted] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [settledNonce, setSettledNonce] = useState(0);
+  if (pickerWanted !== wasPickerWanted) {
+    setWasPickerWanted(pickerWanted);
+    if (pickerWanted && !agentsNotFound) {
+      if (!wantAgents) setWantAgents(true);
+      if (agentsQ.data !== undefined || agentsQ.isError) {
+        setRefreshNonce((n) => n + 1);
+      }
+    }
+  }
+  const refetchAgentsRef = useRef(agentsQ.refetch);
+  refetchAgentsRef.current = agentsQ.refetch;
+  useEffect(() => {
+    if (refreshNonce === 0) return;
+    const n = refreshNonce;
+    void refetchAgentsRef.current().finally(() => {
+      if (mounted.current) setSettledNonce((s) => (s < n ? n : s));
+    });
+  }, [refreshNonce]);
+  const waitingForFreshAgents = refreshNonce !== settledNonce;
+  const pickerAgents =
+    waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
   const unreadablePicked = picked.filter(
     (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
@@ -676,15 +703,20 @@ function Composer({
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const list = [
-      ...(matchAgents(agents ?? [], query) ?? []),
+      ...(matchAgents(pickerAgents, query) ?? []),
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
     if (list.length > 0) return list;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
-    if (query.trim() !== "" && (!peopleOn || candidatesSettled)) return list;
-    return agents?.length ? list : null;
+    if (
+      query.trim() !== "" &&
+      !waitingForFreshAgents &&
+      (!peopleOn || candidatesSettled)
+    )
+      return list;
+    return pickerAgents.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
@@ -1074,7 +1106,7 @@ function Composer({
         <MentionMenu
           id={menuId}
           matches={matches}
-          all={agents}
+          all={pickerAgents}
           active={activeIdx}
           query={query ?? ""}
           onPick={pick}
