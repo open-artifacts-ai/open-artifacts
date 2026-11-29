@@ -7,6 +7,7 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { designBoardMeasurement } from "@oa/render/design";
 import {
   DESIGN_ASSET,
   DESIGN_CREATE_PATH,
@@ -28,7 +29,6 @@ import {
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
-import { designBoardMeasurement } from "../../../server/src/services/design-preview";
 import {
   APP,
   artifactFrame,

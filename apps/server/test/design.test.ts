@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { initialDesign, renderDesign } from "@oa/render/design";
 import {
   ContentUrlSchema,
   DESIGN_ASSET,
@@ -19,7 +20,6 @@ import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { publish } from "../src/services/artifacts.js";
-import { initialDesign, renderDesign } from "../src/services/design-render.js";
 import { planDesignFiles } from "../src/services/manifest.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";

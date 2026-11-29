@@ -1,3 +1,4 @@
+import { initialDesign, renderDesign } from "@oa/render/design";
 import {
   DESIGN_FIELDS,
   DESIGN_SOURCE,
@@ -38,7 +39,6 @@ import {
   componentDependencies,
 } from "./design-components.js";
 import { validateDesignImage } from "./design-image.js";
-import { initialDesign, renderDesign } from "./design-render.js";
 import { type ManifestEntry, planDesignFiles } from "./manifest.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;

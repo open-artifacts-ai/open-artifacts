@@ -1,13 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
+import { renderDesign } from "@oa/render/design";
 import {
   DESIGN_PREVIEW,
   DESIGN_SOURCE,
@@ -18,8 +17,7 @@ import {
   R,
   viewerPath,
 } from "@oa/shared";
-import { renderDesign } from "../../../server/src/services/design-render";
-import { APP, expect, test } from "./fixtures";
+import { APP, expect, runLocalWrangler, test } from "./fixtures";
 
 function dimensionsOf(node: Element) {
   if (!(node instanceof HTMLElement)) throw new Error("Missing HTML layer");
@@ -32,27 +30,11 @@ function seedLegacyVersion(
   source: DesignSource,
   boardId: string,
 ) {
-  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
-  if (!dir || !/^[A-Za-z0-9_-]+$/.test(id) || !Number.isSafeInteger(version))
-    throw new Error("Missing local Playwright store or invalid fixture ID");
-  const server = fileURLToPath(new URL("../../../server/", import.meta.url));
-  const wrangler = join(server, "node_modules/.bin/wrangler");
-  const run = (...args: string[]) =>
-    execFileSync(
-      wrangler,
-      [
-        ...args,
-        "--local",
-        "-c",
-        join(dir, "wrangler.json"),
-        "--persist-to",
-        join(dir, "state"),
-      ],
-      { cwd: server, encoding: "utf8", env: { ...process.env, CI: "1" } },
-    );
+  if (!/^[A-Za-z0-9_-]+$/.test(id) || !Number.isSafeInteger(version))
+    throw new Error("Invalid local fixture ID");
   const where = `artifact_id='${id}' and version=${version}`;
   const query = (command: string) =>
-    run("d1", "execute", "DB", "--json", "--command", command);
+    runLocalWrangler("d1", "execute", "DB", "--json", "--command", command);
   const row = JSON.parse(
     query(`select manifest from versions where ${where}`),
   )[0].results[0];
@@ -75,7 +57,7 @@ function seedLegacyVersion(
       const file = join(scratch, "asset");
       writeFileSync(file, rendered[path]);
       entry.size = Buffer.byteLength(rendered[path]);
-      run(
+      runLocalWrangler(
         "r2",
         "object",
         "put",

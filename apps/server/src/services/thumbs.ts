@@ -1,3 +1,4 @@
+import { designBoardMeasurement } from "@oa/render/design";
 import {
   checkEntry,
   designBoardPath,
@@ -18,7 +19,6 @@ import { ApiError, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { decodeBase64 } from "../util/base64.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
-import { designBoardMeasurement } from "./design-preview.js";
 
 // Server-side thumbnails (spec §6.9 stretch) through Browser Run, run from the
 // artifact DO's alarm (runtime/do.ts), never on a request, and strictly

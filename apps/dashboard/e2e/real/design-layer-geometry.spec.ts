@@ -5,6 +5,11 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
+  designBoardMeasurement,
+  initialDesign,
+  renderDesign,
+} from "@oa/render/design";
+import {
   DESIGN_PREVIEW,
   DesignCommitSchema,
   DesignSnapshotSchema,
@@ -15,11 +20,6 @@ import {
   viewerPath,
 } from "@oa/shared";
 import type { Locator } from "@playwright/test";
-import { designBoardMeasurement } from "../../../server/src/services/design-preview";
-import {
-  initialDesign,
-  renderDesign,
-} from "../../../server/src/services/design-render";
 import { APP, expect, test } from "./fixtures";
 
 const boundsOf = (board: Locator, id: string, parent?: string) =>

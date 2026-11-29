@@ -51,6 +51,24 @@ const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
 const WRANGLER = join(SERVER, "node_modules/.bin/wrangler");
 
+/** Run a fixture command against the disposable local D1 and R2 stores. */
+export function runLocalWrangler(...args: string[]) {
+  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
+  if (!dir) throw new Error("Missing local Playwright store");
+  return execFileSync(
+    WRANGLER,
+    [
+      ...args,
+      "--local",
+      "-c",
+      join(dir, "wrangler.json"),
+      "--persist-to",
+      join(dir, "state"),
+    ],
+    { cwd: SERVER, encoding: "utf8", env: { ...devEnv(), CI: "1" } },
+  );
+}
+
 const run = (cmd: string, args: string[], cwd = ROOT) =>
   execFileSync(cmd, args, { cwd, stdio: "inherit", env: devEnv() });
 
