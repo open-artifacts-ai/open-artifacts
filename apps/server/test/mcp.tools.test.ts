@@ -27,51 +27,18 @@ import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
 import { login, runIndex } from "./helpers.js";
 import {
   APP,
+  BUS_TOOLS,
   callWorker,
   connect,
   E,
   MCP_URL,
+  SPACES_TOOLS,
+  TOOLS,
   type ToolResult,
   textOf,
   tool,
 } from "./mcp-helpers.js";
 
-const TOOLS = [
-  "design_create",
-  "design_inspect",
-  "design_apply",
-  "design_undo",
-  "publish_artifact",
-  "create_upload",
-  "get_artifact",
-  "list_artifacts",
-  "search_artifacts",
-  "list_versions",
-  "restore_version",
-  "share_artifact",
-  "unshare_artifact",
-  "set_visibility",
-  "delete_artifact",
-  "undelete_artifact",
-  "artifact_data_get",
-  "artifact_data_list",
-  "artifact_data_query",
-  "artifact_data_set",
-  "artifact_data_update",
-  "artifact_data_delete",
-  "list_comments",
-  "get_comment_picture",
-  "add_comment",
-  "resolve_comment",
-  "withdraw_ask",
-  "edit_comment",
-  "place_ask",
-  "remove_ask_slot",
-];
-/** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
-const SPACES_TOOLS = [...TOOLS, "list_spaces"];
-/** While the bus is on (the test pool binds BUS_HUB), its one tool too (#1372). */
-const BUS_TOOLS = ["bus_role_propose"];
 /** What an install without spaces must never say to an agent. */
 const SPACES_WORDS = /\bspaces?\b|list_spaces|spaceId/i;
 
@@ -116,7 +83,7 @@ afterAll(async () => {
 });
 
 describe("MCP tools over PAT", () => {
-  it("tools/list has the 24 tools and the bus's (spaces off: no list_spaces)", async () => {
+  it("tools/list exposes the public tools and the bus tool with spaces off", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [...TOOLS, ...BUS_TOOLS].sort(),
