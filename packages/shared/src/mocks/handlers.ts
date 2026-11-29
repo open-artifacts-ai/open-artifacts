@@ -817,9 +817,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     req: Request,
   ): ArtifactSummary => {
     const out = redactArt(a, req);
-    if (isAnon(req)) return out;
-    const canShare = out.can ? out.can.share : full(out);
-    if (!canShare) return out;
+    const canShare = !isAnon(req) && (out.can ? out.can.share : full(out));
+    if (!canShare) {
+      if (out.shareCount === undefined) return out;
+      const { shareCount: _, ...rest } = out;
+      return rest;
+    }
     return { ...out, shareCount: shares[a.id]?.length ?? 0 };
   };
   const mark = (text: string, needle: string) => {
