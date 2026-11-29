@@ -220,23 +220,26 @@ export async function startServer(): Promise<() => Promise<void>> {
     await new Promise<void>((resolve, reject) => {
       const logged = () => readFileSync(logPath, "utf8");
       const watcher = watch(logPath);
-      const done = (err?: Error) => {
+      const cleanup = () => {
         clearTimeout(deadline);
         watcher.close();
         proc.off("exit", check);
-        if (err) reject(err);
-        else resolve();
       };
       const check = () => {
-        if (exited)
-          done(new Error(`fixtures: wrangler dev did not start\n${logged()}`));
-        else if (logged().includes(marker)) done();
+        if (exited) {
+          cleanup();
+          reject(
+            new Error(`fixtures: wrangler dev did not start\n${logged()}`),
+          );
+        } else if (logged().includes(marker)) {
+          cleanup();
+          resolve();
+        }
       };
-      const deadline = setTimeout(
-        () =>
-          done(new Error(`fixtures: wrangler dev did not start\n${logged()}`)),
-        120_000,
-      );
+      const deadline = setTimeout(() => {
+        cleanup();
+        reject(new Error(`fixtures: wrangler dev did not start\n${logged()}`));
+      }, 120_000);
       watcher.on("change", check);
       proc.once("exit", check);
       // The line may already be there before the watch began.
@@ -250,16 +253,26 @@ export async function startServer(): Promise<() => Promise<void>> {
         `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
     return async () => {
-      const gone = new Promise<boolean>((r) =>
-        exited ? r(true) : proc.once("exit", () => r(true)),
-      );
+      const gone = exited
+        ? Promise.resolve(true)
+        : new Promise<void>((resolve, reject) => {
+            const onDone = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              proc.removeListener("exit", onDone);
+              reject(new Error("wrangler exit timeout"));
+            }, 10_000).unref();
+            proc.once("exit", onDone);
+          }).then(
+            () => true,
+            () => false,
+          );
       kill();
-      const timeout = new Promise<boolean>((r) =>
-        setTimeout(() => r(false), 10_000).unref(),
-      );
       // Still up after SIGTERM: kill the whole group (workerd too) while the
       // group is certainly still ours.
-      if (!(await Promise.race([gone, timeout]))) kill("SIGKILL");
+      if (!(await gone)) kill("SIGKILL");
       process.removeListener("exit", onExit);
       rmSync(dir, { recursive: true, force: true });
     };
