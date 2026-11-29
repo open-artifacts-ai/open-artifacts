@@ -375,7 +375,14 @@ export function DesignProperties({
   const rebase = async () => {
     // Rebase explicitly fetches the latest source, including while the normal
     // version query is still showing a placeholder after a conflict.
-    if (lock.current || !commit.canSubmit || canvasDraft || !editable) return;
+    if (
+      lock.current ||
+      commit.mode !== "current" ||
+      commit.status === "saving" ||
+      canvasDraft ||
+      !editable
+    )
+      return;
     lock.current = true;
     setState((s) => ({ ...s, busy: true }));
     try {

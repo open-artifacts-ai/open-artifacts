@@ -47,6 +47,7 @@ export type DesignSave = {
   error?: string;
   retryable?: boolean;
   errorDetails?: unknown;
+  minimumSourceVersion?: number;
   saved?: z.infer<typeof DesignCommitSchema> & {
     undoable: boolean;
     target: DesignTarget;
@@ -65,6 +66,7 @@ export function useDesignCommitState() {
   return {
     state: useState<DesignSave>({ status: "idle" }),
     lock: useRef(false),
+    minimumSourceVersion: useRef(0),
   };
 }
 
@@ -74,14 +76,29 @@ export function useDesignCommit(
   dirty: boolean,
   store: ReturnType<typeof useDesignCommitState>,
   uploading: boolean,
+  sourceVersion: number | undefined,
   refresh: () => void,
 ) {
   const queryClient = useQueryClient();
   const [state, setState] = store.state;
-  const { lock } = store;
-  const canSubmit = mode === "current" && state.status !== "saving";
+  const { lock, minimumSourceVersion } = store;
+  const writable = mode === "current" && state.status !== "saving";
+  const sourceReady =
+    sourceVersion !== undefined &&
+    sourceVersion >= (state.minimumSourceVersion ?? 0);
+  const canSubmit = writable && sourceReady;
   const submit = async (intent: DesignIntent) => {
-    if (!canSubmit || lock.current) throw new Error("Editing is unavailable.");
+    const undo = "version" in intent.command;
+    // The receipt can arrive before React paints a loading state or fetches the
+    // new source. Check the synchronously recorded version for old callbacks.
+    if (
+      !writable ||
+      lock.current ||
+      (!undo &&
+        (sourceVersion === undefined ||
+          sourceVersion < minimumSourceVersion.current))
+    )
+      throw new Error("Editing is unavailable while the Design updates.");
     lock.current = true;
     setState((previous) => ({
       ...previous,
@@ -91,7 +108,6 @@ export function useDesignCommit(
       retryable: undefined,
       errorDetails: undefined,
     }));
-    const undo = "version" in intent.command;
     try {
       const result = await api.send(
         "POST",
@@ -99,10 +115,36 @@ export function useDesignCommit(
         { ...intent.command, requestId: intent.requestId },
         DesignCommitSchema,
       );
+      minimumSourceVersion.current = Math.max(
+        minimumSourceVersion.current,
+        result.version,
+      );
       const saved = { ...result, target: intent.target, undoable: !undo };
-      setState({ status: "saved", saved });
+      setState({
+        status: "saved",
+        saved,
+        minimumSourceVersion: minimumSourceVersion.current,
+      });
       return result;
     } catch (error) {
+      if (
+        error instanceof ApiClientError &&
+        error.code === "version_conflict"
+      ) {
+        const details = error.details;
+        if (
+          details &&
+          typeof details === "object" &&
+          "currentVersion" in details &&
+          typeof details.currentVersion === "number" &&
+          Number.isSafeInteger(details.currentVersion)
+        ) {
+          minimumSourceVersion.current = Math.max(
+            minimumSourceVersion.current,
+            details.currentVersion,
+          );
+        }
+      }
       setState((previous) => ({
         ...previous,
         status:
@@ -110,6 +152,7 @@ export function useDesignCommit(
             ? "conflict"
             : "error",
         retryable: retryableDesignError(error),
+        minimumSourceVersion: minimumSourceVersion.current,
         errorDetails:
           error instanceof ApiClientError ? error.details : undefined,
         error:
@@ -128,7 +171,11 @@ export function useDesignCommit(
     if (lock.current) return;
     setState((previous) =>
       previous.intent?.source === source
-        ? { status: previous.saved ? "saved" : "idle", saved: previous.saved }
+        ? {
+            status: previous.saved ? "saved" : "idle",
+            saved: previous.saved,
+            minimumSourceVersion: previous.minimumSourceVersion,
+          }
         : previous,
     );
   };

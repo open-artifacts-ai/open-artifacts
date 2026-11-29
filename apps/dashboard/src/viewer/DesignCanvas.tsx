@@ -231,6 +231,7 @@ export function DesignCanvas({
   definitionGeometry?: {
     rootId: string;
     blocked?: string;
+    busy?: boolean;
     intent: (preview: MeasuredPreview) => DesignIntent;
     submit: (intent: DesignIntent) => Promise<void>;
     error?: string;
@@ -640,6 +641,7 @@ export function DesignCanvas({
     : undefined;
   const saving =
     commit.status === "saving" ||
+    (editable && !commit.canSubmit) ||
     (pending?.until ?? 0) > version ||
     componentUntil > version;
   const disabledReason = !editable
@@ -1530,6 +1532,7 @@ export function DesignCanvas({
   };
   const changeParent = (parentId?: string) => {
     if (
+      !canEdit ||
       !activeArtboard ||
       !authoredLayer ||
       authoredLayer.id === workbenchRoot ||
@@ -2445,8 +2448,9 @@ export function DesignCanvas({
         setHand(false);
         selectLayer(id, !!extend);
       }}
+      parentDisabled={!canEdit}
       changeParent={
-        canEdit &&
+        editable &&
         !propertiesDirty &&
         selectedIds.length < 2 &&
         !projectedChild &&
@@ -2455,6 +2459,8 @@ export function DesignCanvas({
           : undefined
       }
       duplicate={
+        canEdit &&
+        !propertiesDirty &&
         !projectedChild &&
         (!workbenchRoot || element?.id !== workbenchRoot) &&
         (authoredLayer?.kind === "instance" ||
@@ -2505,7 +2511,7 @@ export function DesignCanvas({
             }
           : undefined
       }
-      move={moveLayer}
+      move={canEdit ? moveLayer : undefined}
       remove={commands.removeLayer.disabledReason ? undefined : removeLayer}
       confirm={confirmDelete === "layer" && board.id === selectedArtboard}
       restoreKeyboardFocus={restoreDeleteFocus}
@@ -3176,7 +3182,7 @@ export function DesignCanvas({
           source={source}
           version={version}
           imageBase={imageBase}
-          saving={saving}
+          saving={commit.status === "saving" || !!definitionGeometry?.busy}
           failure={
             definitionGeometry?.error ??
             (canvasIntent?.target.operation === "measured-edit"
@@ -3944,7 +3950,7 @@ export function DesignCanvas({
                   key={inline.id}
                   label={inline.label}
                   value={draftLabel}
-                  busy={saving}
+                  busy={commit.status === "saving"}
                   onChange={changeInline}
                   onSave={() => void saveInline()}
                   onCancel={closeInline}

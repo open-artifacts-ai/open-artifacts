@@ -377,6 +377,7 @@ export function DesignMainWorkspace({
           setPropertyState={setEditor}
           definitionGeometry={{
             rootId: root.id,
+            busy: pending,
             blocked: unsaved
               ? "Save or cancel your current Main changes before measuring the saved definition."
               : undefined,

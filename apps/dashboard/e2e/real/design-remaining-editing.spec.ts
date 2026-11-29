@@ -411,7 +411,9 @@ test("stages cross-parent grouping at tablet width and leaves review read-only",
     expect(native.appearance?.[y]?.value?.widthMode).toBeUndefined();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(
-      page.getByRole("button", { name: "Group", exact: true }),
+      page
+        .getByRole("button", { name: "Group", exact: true })
+        .and(page.locator("button:not([data-design-select])")),
     ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Ungroup", exact: true }),

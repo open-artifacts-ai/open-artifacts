@@ -21,6 +21,7 @@ export function DesignLayers({
   selectedIds,
   select,
   changeParent,
+  parentDisabled,
   move,
   reorderHandle,
   remove,
@@ -39,6 +40,7 @@ export function DesignLayers({
   selectedIds: readonly string[];
   select: (id: string, extend?: boolean) => void;
   changeParent?: (parentId?: string) => void;
+  parentDisabled?: boolean;
   reorderHandle?: (id: string) => ComponentProps<"button"> | undefined;
   move?: (direction: -1 | 1) => void;
   remove?: () => Promise<boolean>;
@@ -130,6 +132,7 @@ export function DesignLayers({
             <select
               name="parent-layer"
               aria-label="Parent layer"
+              disabled={parentDisabled}
               className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
               value={selected.parentId ?? ""}
               onChange={(event) =>

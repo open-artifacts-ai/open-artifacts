@@ -322,9 +322,11 @@ function Viewer({
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const design = fmt === "design";
+  const minimumDesignVersion =
+    designCommitState.state[0].minimumSourceVersion ?? 0;
   const snapshot = useDesignSnapshot(
     artifact.id,
-    version,
+    explicitVersion ? version : Math.max(version, minimumDesignVersion),
     design,
     !explicitVersion,
   );
@@ -581,6 +583,7 @@ function Viewer({
     Object.values(designState[0].imageSelections ?? {}).some(
       (selection) => selection?.busy,
     ),
+    native ? snapshot.data?.version : undefined,
     () => onAccessLost?.(),
   );
 

@@ -26,6 +26,13 @@ export function applyMeasuredSize(
 
 type Group = Extract<DesignMeasuredEdit, { kind: "group" }>;
 
+function siblingPaintOrder<T extends DesignRawLayer>(siblings: readonly T[]) {
+  return [
+    ...siblings.filter((layer) => !layer.placement),
+    ...siblings.filter((layer) => layer.placement),
+  ];
+}
+
 export function editMeasuredTree<T extends DesignRawLayer>(
   layers: readonly T[],
   edit: DesignMeasuredEdit,
@@ -96,12 +103,29 @@ export function editMeasuredTree<T extends DesignRawLayer>(
         "Ungroup requires exactly the container's direct children.",
       );
     const siblings = children.get(wrapper.parentId) ?? [];
+    const expanded = members.map((member) => patch(member, wrapper.parentId));
+    const expandedById = new Map(expanded.map((member) => [member.id, member]));
+    const previousPaintOrder = siblingPaintOrder(members).map(
+      ({ id }) => expandedById.get(id) as T,
+    );
+    const finalPaintOrder = siblingPaintOrder(previousPaintOrder);
+    if (
+      finalPaintOrder.some(
+        (layer, index) => layer !== previousPaintOrder[index],
+      )
+    )
+      throw new Error(
+        "Ungroup cannot preserve the member paint order with these placement modes.",
+      );
+    const flow = previousPaintOrder.filter((layer) => !layer.placement);
+    const free = previousPaintOrder.filter((layer) => layer.placement);
+    const ordered = expanded.map(
+      (member) => (member.placement ? free : flow).shift() as T,
+    );
     children.set(
       wrapper.parentId,
       siblings.flatMap((layer) =>
-        layer.id === wrapper.id
-          ? members.map((member) => patch(member, wrapper.parentId))
-          : [layer],
+        layer.id === wrapper.id ? ordered : [layer],
       ),
     );
   } else {
@@ -131,13 +155,10 @@ export function editMeasuredTree<T extends DesignRawLayer>(
         ...(roots.has(layer.id) ? [] : [layer]),
       ]),
     );
-    const paintOrder = (parent?: string): T[] => {
-      const entries = layers.filter((layer) => layer.parentId === parent);
-      return [
-        ...entries.filter((layer) => !layer.placement),
-        ...entries.filter((layer) => layer.placement),
-      ].flatMap((layer) => [layer, ...paintOrder(layer.id)]);
-    };
+    const paintOrder = (parent?: string): T[] =>
+      siblingPaintOrder(
+        layers.filter((layer) => layer.parentId === parent),
+      ).flatMap((layer) => [layer, ...paintOrder(layer.id)]);
     children.set(
       wrapper.id,
       paintOrder()

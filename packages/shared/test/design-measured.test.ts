@@ -80,4 +80,34 @@ describe("measured edit", () => {
       ["linked", "wrapper"],
     ]);
   });
+
+  it("preserves prior paint order when Ungroup changes a Flow member to Free", () => {
+    const origin = { mode: "free", x: 0, y: 0 } as const;
+    const layers: DesignRawLayer[] = [
+      { id: "wrapper", kind: "container", placement: origin },
+      {
+        id: "above",
+        kind: "rectangle",
+        parentId: "wrapper",
+        placement: origin,
+      },
+      { id: "below", kind: "rectangle", parentId: "wrapper" },
+    ];
+    const edit: DesignMeasuredEdit = {
+      kind: "ungroup",
+      wrapperId: "wrapper",
+      rootIds: ["above", "below"],
+      patches: { above: { placement: origin }, below: {} },
+    };
+    const noWrapper = () => {
+      throw new Error("Ungroup cannot add a wrapper");
+    };
+    const order = () =>
+      editMeasuredTree(layers, edit, noWrapper).map(({ id }) => id);
+    expect(order()).toEqual(["above", "below"]);
+    edit.patches.below.placement = origin;
+    expect(order()).toEqual(["below", "above"]);
+    edit.patches.above.placement = null;
+    expect(order).toThrow(/cannot preserve the member paint order/);
+  });
 });
