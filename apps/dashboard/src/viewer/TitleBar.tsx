@@ -716,7 +716,7 @@ export function TitleBar({
               )
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
-              <span className={stage >= 1 ? "sr-only" : undefined}>
+              <span className={stage >= 1 ? "sr-only" : "max-[365px]:sr-only"}>
                 Comments
               </span>
             )}{" "}
