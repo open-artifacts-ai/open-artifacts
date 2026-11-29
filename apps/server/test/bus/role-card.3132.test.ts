@@ -459,16 +459,32 @@ describe("the handover card (#3132)", () => {
       )
       .run();
 
-    // Two open asks by the prior holder: one BEFORE heldFrom (excluded), one AFTER (included).
+    // Two open asks by the prior holder (unlinked): one BEFORE heldFrom (excluded),
+    // one AFTER (included), plus a third ask with the SAME display name "platform"
+    // carrying a DIFFERENT non-null identityId (must NOT be counted, matching roleForward).
     const asker = JSON.stringify({
       kind: "user",
       ref: s.who.userId,
       agent: { name: "platform", via: null },
     });
+    const otherIdentityAsker = JSON.stringify({
+      kind: "user",
+      ref: s.who.userId,
+      agent: {
+        name: "platform",
+        via: null,
+        identity: {
+          identityId: "id_other_session",
+          name: "platform",
+          kind: "claude",
+        },
+      },
+    });
     await env.DB.prepare(
       `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, held)
        values (?, 't1', 'c_pre', ?, 1, 0, 'Pre?', ?, ?, 0),
-              (?, 't2', 'c_dur', ?, 1, 0, 'During?', ?, ?, 0)`,
+              (?, 't2', 'c_dur', ?, 1, 0, 'During?', ?, ?, 0),
+              (?, 't3', 'c_other_id', ?, 1, 0, 'Other?', ?, ?, 0)`,
     )
       .bind(
         artBefore,
@@ -479,6 +495,10 @@ describe("the handover card (#3132)", () => {
         s.who.userId,
         asker,
         new Date(heldFrom + 2_000).toISOString(),
+        artDuring,
+        s.who.userId,
+        otherIdentityAsker,
+        new Date(heldFrom + 3_000).toISOString(),
       )
       .run();
 

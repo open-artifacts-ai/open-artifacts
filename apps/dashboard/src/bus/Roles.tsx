@@ -20,7 +20,8 @@ import {
   TableRow,
   useIsMobile,
 } from "@oa/ui/shadcn";
-import { Fragment, useState } from "react";
+import { useLocation } from "@tanstack/react-router";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import {
   useBusAgents,
@@ -31,7 +32,6 @@ import {
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
 import { Notice } from "../layout/Notice";
-import { relativeTime } from "../library/time";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { OptionSelect } from "../settings/OptionSelect";
 import { errorText, muted, SettingsCard, STACK } from "../settings/ui";
@@ -266,8 +266,26 @@ export function RolesTab() {
   const agents = useBusAgents();
   const remove = useDeleteBusRole();
   const stacked = useIsMobile();
+  const targetProposal = useLocation({
+    select: (l) => new URLSearchParams(l.searchStr).get("proposal"),
+  });
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrolled = useRef<string | null>(null);
   const [editing, setEditing] = useState<BusRole | "new" | null>(null);
   const [removing, setRemoving] = useState<BusRole | null>(null);
+  useEffect(() => {
+    if (!targetProposal || !roles.data?.live) return;
+    if (scrolled.current === targetProposal) return;
+    const el = [
+      ...(rootRef.current?.querySelectorAll<HTMLElement>("[data-role-card]") ??
+        []),
+    ].find((node) => node.dataset.roleCard === targetProposal);
+    if (!el) return;
+    scrolled.current = targetProposal;
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center" });
+    }
+  }, [targetProposal, roles.data]);
   if (roles.isPending) return <p className={`m-0 ${muted}`}>Loading…</p>;
   if (roles.isError)
     return (
@@ -317,7 +335,7 @@ export function RolesTab() {
     </span>
   );
   return (
-    <div className={STACK}>
+    <div ref={rootRef} className={STACK}>
       {waiting.length > 0 && (
         <SettingsCard
           id="oa-proposals-h"
@@ -325,14 +343,18 @@ export function RolesTab() {
           subtitle="An AI agent asked for a change. Nothing changes unless you say yes."
         >
           <ul className="m-0 grid list-none gap-[var(--oa-space-2)] p-0">
-            {waiting.map((p) => (
-              <li
-                key={p.id}
-                className="rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
-              >
-                <RoleCard card={cardOf(p, live)} />
-              </li>
-            ))}
+            {waiting.map((p) => {
+              const targeted = targetProposal === p.id;
+              return (
+                <li
+                  key={p.id}
+                  data-role-card-target={targeted ? "" : undefined}
+                  className={`rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] ${targeted ? "ring-2 ring-[var(--oa-accent)]" : ""}`}
+                >
+                  <RoleCard card={cardOf(p, live)} />
+                </li>
+              );
+            })}
           </ul>
         </SettingsCard>
       )}
@@ -368,7 +390,12 @@ export function RolesTab() {
                 <span className={muted}>Set {shortDate(r.setAt)}</span>
                 {actions(r)}
                 {onRow(r).map((p) => (
-                  <RoleCardBox key={p.id} p={p} agents={live} />
+                  <RoleCardBox
+                    key={p.id}
+                    p={p}
+                    agents={live}
+                    targeted={targetProposal === p.id}
+                  />
                 ))}
               </li>
             ))}
@@ -413,7 +440,11 @@ export function RolesTab() {
                   {onRow(r).map((p) => (
                     <TableRow key={p.id} data-role-card-row={p.id}>
                       <TableCell colSpan={5}>
-                        <RoleCardBox p={p} agents={live} />
+                        <RoleCardBox
+                          p={p}
+                          agents={live}
+                          targeted={targetProposal === p.id}
+                        />
                       </TableCell>
                     </TableRow>
                   ))}
@@ -487,12 +518,17 @@ function RoleRowSentence({
 function RoleCardBox({
   p,
   agents,
+  targeted = false,
 }: {
   p: BusRoleProposal;
   agents: BusAgent[];
+  targeted?: boolean;
 }) {
   return (
-    <div className="rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]">
+    <div
+      data-role-card-target={targeted ? "" : undefined}
+      className={`rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] ${targeted ? "ring-2 ring-[var(--oa-accent)]" : ""}`}
+    >
       <RoleCard card={cardOf(p, agents)} />
     </div>
   );

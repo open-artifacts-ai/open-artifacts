@@ -2550,26 +2550,32 @@ async function transferCountsFor(
     }
   }
 
+  // Match roleForward's identity rule: an ask carrying an identity matches only
+  // that identity (never falling back to a reused display name on an unlinked
+  // holder or historical move). Only an identity-less ask matches by name.
+  const matchesOwner = (
+    a: { identityId: string | null; agentName: string | null },
+    ownerIdentity: string | null,
+    ownerLname: string,
+  ): boolean =>
+    a.identityId !== null
+      ? ownerIdentity !== null && a.identityId === ownerIdentity
+      : a.agentName === ownerLname;
+
   for (const [proposalId, ctx] of entries) {
     const priorLname = ctx.priorName.toLowerCase();
     let asks = 0;
     for (const a of parsedAsks) {
       const inCurrent =
         a.askedMs >= ctx.heldFrom &&
-        (ctx.priorIdentity !== null
-          ? a.identityId === ctx.priorIdentity ||
-            (a.identityId === null && a.agentName === priorLname)
-          : a.agentName === priorLname);
+        matchesOwner(a, ctx.priorIdentity, priorLname);
       const inPriorMove =
         !inCurrent &&
         ctx.priorMoves.some(
           (m) =>
             m.heldFrom <= a.askedMs &&
             a.askedMs < m.at &&
-            (m.fromIdentity !== null
-              ? a.identityId === m.fromIdentity ||
-                (a.identityId === null && a.agentName === m.fromLname)
-              : a.agentName === m.fromLname),
+            matchesOwner(a, m.fromIdentity, m.fromLname),
         );
       if (inCurrent || inPriorMove) asks++;
     }
