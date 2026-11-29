@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.5...v0.286.6) (2026-11-29)
+
+
+### Bug Fixes
+
+* **test:** match phone ask-count Comments button in link-host-shots ([#3450](https://github.com/open-artifacts-ai/open-artifacts/issues/3450)) ([#3451](https://github.com/open-artifacts-ai/open-artifacts/issues/3451)) ([245420e](https://github.com/open-artifacts-ai/open-artifacts/commit/245420edb65b29822d3f8f35e4c06ced7bb1b69a))
+
 ## [0.286.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.4...v0.286.5) (2026-11-29)
 
 
