@@ -182,6 +182,7 @@ export type BusHubRpc = {
   ): Promise<{
     identity: AgentIdentity | null;
     why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    waited?: true;
   }>;
   /** #2793 S3b: tell this member's own daemons a tools/call carried a proof no session holds here (hub.ts). */
   proofSeen(hash: string): Promise<number>;
@@ -805,6 +806,19 @@ export const LINK_LOOKUP_MS = 300;
  */
 export const PROOF_LOOKUP_MS = 1500;
 
+/**
+ * #3393: how long `BusHub.agentByNativeRef` waits event-driven for a connected
+ * daemon's `agent_up` when a well-formed native session ID is not registered yet.
+ */
+export const NATIVE_ARRIVE_WAIT_MS = 2000;
+
+/**
+ * #3393: Worker-side timeout wrapping `lookupNativeSession` (D1 machine check +
+ * `BusHub.agentByNativeRef` wait), strictly above `NATIVE_ARRIVE_WAIT_MS` so
+ * the hub's own deadline settles as `unbound` rather than a Worker timeout.
+ */
+export const NATIVE_LOOKUP_MS = 3000;
+
 /** #2110: a successful lookup at least this slow is logged (bus_link_lookup_ok). */
 export const LINK_LOOKUP_SLOW_MS = 150;
 
@@ -1106,7 +1120,7 @@ async function lookupNativeSession(
   try {
     const r = await within(
       (async (): Promise<
-        | { identity: AgentIdentity | null; why?: string }
+        | { identity: AgentIdentity | null; why?: string; waited?: true }
         | "no_machine"
         | "no_hub"
       > => {
@@ -1115,7 +1129,7 @@ async function lookupNativeSession(
         if (!hub) return "no_hub";
         return hub.agentByNativeRef(session.kind, session.ref);
       })(),
-      PROOF_LOOKUP_MS,
+      NATIVE_LOOKUP_MS,
     );
     if (r === null) return none("timeout");
     if (r === "no_machine") return none("no_machine");
@@ -1124,6 +1138,7 @@ async function lookupNativeSession(
     logInfo("bus_link_lookup_ok", {
       via: "native",
       harness: session.kind,
+      ...(r.waited ? { waited: true } : {}),
       ms: Date.now() - t0,
     });
     return { identity: r.identity };

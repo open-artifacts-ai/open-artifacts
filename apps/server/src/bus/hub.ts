@@ -74,6 +74,7 @@ import {
   type BusCloseKind,
   busCloseKind,
   MAX_ACTIVE_MACHINES,
+  NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
@@ -453,6 +454,13 @@ const CODEX_CHECK_WINDOW_MS = 60_000;
 const CODEX_ITEM_LINKS = 50;
 const CODEX_MISS_MS = 5_000;
 const CODEX_MAP_MAX = 2048;
+
+/** #3393: bounds for the event-driven `agent_up` waiter in `agentByNativeRef`. */
+const NATIVE_WAIT_MISS_MS = 60_000;
+const NATIVE_WAIT_MISS_MAX = 256;
+const NATIVE_WAITERS_MAX = 64;
+const nativeWaitKey = (kind: string, nativeRef: string) =>
+  `${kind}\0${nativeRef}`;
 
 /** #3108: `codex_call_check` goes to, and `codex_call_checked` comes from, only a socket whose hello listed BUS_CAPS.codexCheck. */
 const codexCheckGated = (ws: WebSocket): boolean => {
@@ -4278,6 +4286,11 @@ export class BusHub extends DurableObject<Env> {
     hub.#followGate = gate;
   }
 
+  /** Tests only, like setTestClock: number of in-flight native-ref `agent_up` waiters. */
+  static nativeWaiterCount(hub: BusHub): number {
+    return hub.#nativeWaiterCount;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Every daemon socket gets "pong" for "ping" from the runtime, without
@@ -5446,24 +5459,33 @@ export class BusHub extends DurableObject<Env> {
     return found ?? asGuest;
   }
 
-  /**
-   * #3393: direct lookup of a live session by harness-set native_ref
-   * (Antigravity, Codex, OpenCode) in this member's own hub. Fails closed
-   * unless exactly one live eligible row on an unrevoked machine matches.
-   * Mints `identity_id` on first link if not yet set. Worker only.
-   */
-  async agentByNativeRef(
+  #nativeWaiters = new Map<string, Set<(reason: "up" | "gone") => void>>();
+  #nativeWaiterCount = 0;
+  #nativeWaitMiss = new Map<string, number>();
+
+  #hasLiveDaemon(except?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws === except) continue;
+      const a = attachmentOf(ws);
+      if (
+        ws.readyState === OPEN &&
+        a !== null &&
+        !a.replaced &&
+        !a.revoked &&
+        !a.rateLimited
+      )
+        return true;
+    }
+    return false;
+  }
+
+  #lookupNativeRef(
     kind: string,
     nativeRef: string,
-  ): Promise<{
+  ): {
     identity: AgentIdentity | null;
     why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
-  }> {
-    if (
-      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
-      !AgentRefSchema.safeParse(nativeRef).success
-    )
-      return { identity: null, why: "other" };
+  } {
     const sql = this.ctx.storage.sql;
     const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
       sql,
@@ -5518,6 +5540,111 @@ export class BusHub extends DurableObject<Env> {
     if (any.every((r) => r.revoked !== null))
       return { identity: null, why: "revoked" };
     return { identity: null, why: "closed" };
+  }
+
+  #waitNativeRef(key: string): Promise<"up" | "gone" | "timeout"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (reason: "up" | "gone" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.#nativeWaiters.get(key);
+        if (set?.delete(onWake)) {
+          this.#nativeWaiterCount--;
+          if (set.size === 0) this.#nativeWaiters.delete(key);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason: "up" | "gone") => done(reason);
+      let set = this.#nativeWaiters.get(key);
+      if (!set) {
+        set = new Set();
+        this.#nativeWaiters.set(key, set);
+      }
+      set.add(onWake);
+      this.#nativeWaiterCount++;
+      timer = setTimeout(() => done("timeout"), NATIVE_ARRIVE_WAIT_MS);
+    });
+  }
+
+  #wakeNativeWaiters(kind: string, nativeRef: string): void {
+    const key = nativeWaitKey(kind, nativeRef);
+    this.#nativeWaitMiss.delete(key);
+    const set = this.#nativeWaiters.get(key);
+    if (!set) return;
+    for (const wake of [...set]) wake("up");
+  }
+
+  #wakeAllNativeWaiters(): void {
+    for (const set of [...this.#nativeWaiters.values()]) {
+      for (const wake of [...set]) wake("gone");
+    }
+  }
+
+  /**
+   * #3393: direct lookup of a live session by harness-set native_ref
+   * (Antigravity, Codex, OpenCode) in this member's own hub. Fails closed
+   * unless exactly one live eligible row on an unrevoked machine matches.
+   * When an unknown-but-well-formed ID arrives while a daemon is connected
+   * (e.g. a fresh session's first write beating `agent_up`), waits event-driven
+   * on `agent_up` for up to `NATIVE_ARRIVE_WAIT_MS` before returning `unbound`.
+   * Mints `identity_id` on first link if not yet set. Worker only.
+   */
+  async agentByNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    waited?: true;
+  }> {
+    if (
+      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
+      !AgentRefSchema.safeParse(nativeRef).success
+    )
+      return { identity: null, why: "other" };
+    const first = this.#lookupNativeRef(kind, nativeRef);
+    if (first.identity !== null || first.why !== "unbound") return first;
+
+    // Fast-path guards: never wait if this ref is already live under another
+    // harness, no daemon is connected, a recent wait for this key already timed
+    // out, or the hub's concurrent waiter cap is reached.
+    const otherKind = one<{ ok: number }>(
+      this.ctx.storage.sql,
+      `select 1 as ok from agents
+        where org_id = ? and native_ref = ? and kind != ? and live = 1
+        limit 1`,
+      OWNER_ORG_ID,
+      nativeRef,
+      kind,
+    );
+    if (otherKind !== null) return first;
+    if (!this.#hasLiveDaemon()) return first;
+
+    const key = nativeWaitKey(kind, nativeRef);
+    const now = this.#now();
+    const missUntil = this.#nativeWaitMiss.get(key);
+    if (missUntil !== undefined) {
+      if (missUntil > now) return first;
+      this.#nativeWaitMiss.delete(key);
+    }
+    if (this.#nativeWaiterCount >= NATIVE_WAITERS_MAX) return first;
+
+    const reason = await this.#waitNativeRef(key);
+    const after = this.#lookupNativeRef(kind, nativeRef);
+    if (after.identity !== null)
+      return { identity: after.identity, waited: true };
+    if (reason === "timeout" && after.why === "unbound") {
+      this.#nativeWaitMiss.delete(key);
+      this.#nativeWaitMiss.set(key, this.#now() + NATIVE_WAIT_MISS_MS);
+      if (this.#nativeWaitMiss.size > NATIVE_WAIT_MISS_MAX) {
+        const oldest = this.#nativeWaitMiss.keys().next().value;
+        if (oldest !== undefined) this.#nativeWaitMiss.delete(oldest);
+      }
+    }
+    return after;
   }
 
   /**
@@ -6589,6 +6716,8 @@ export class BusHub extends DurableObject<Env> {
     // The instance stays usable (empty), as on a first wake.
     this.ctx.storage.sql.exec(HUB_SCHEMA);
     migrateHub(this.ctx.storage.sql);
+    this.#nativeWaitMiss.clear();
+    this.#wakeAllNativeWaiters();
     logEvent("wiped");
     if (closed > 0) await this.#goneFromIndex();
   }
@@ -6625,6 +6754,7 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "access changed");
       n++;
     }
+    this.#wakeAllNativeWaiters();
     // #1350: a revocation's machines never come back: their offline clock
     // starts now (the sockets above are marked, so none counts as online),
     // and the 24 h reap closes their agents. Not at once: queued mail keeps
@@ -6686,6 +6816,7 @@ export class BusHub extends DurableObject<Env> {
       }
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
+    if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
 
     // The roster change is read while the agents are still open.
     const change = machineChange(sql, id);
@@ -7026,6 +7157,7 @@ export class BusHub extends DurableObject<Env> {
       logEvent("rate_limited", { kind: "frames", machineId });
     }
     closeSocket(ws, LIMITS.rateLimitCloseCode, "rate limited");
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     return true;
   }
 
@@ -7354,6 +7486,8 @@ export class BusHub extends DurableObject<Env> {
         if (f.name_chosen === true && f.name_kind !== "default")
           this.#noteNamed();
         const a = registeredAgent(sql, machineId, f.agent_ref);
+        // #3393: wake any in-flight `agentByNativeRef` waiting for this session.
+        if (a) this.#wakeNativeWaiters(a.kind, a.nativeRef);
         // #3132: it asked for a name another session holds.
         if (a && pending) this.#askTakeover(a, pending);
         else if (a) this.#syncChosenRole(before, a, f);
@@ -8628,6 +8762,7 @@ export class BusHub extends DurableObject<Env> {
 
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     const machineId = machineOf(ws);
     if (!machineId || isReplaced(ws)) return;
     if (machineOnline(this.ctx, machineId, ws)) return;
