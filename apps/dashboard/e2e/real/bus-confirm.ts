@@ -42,12 +42,19 @@ export async function approveMachine(page: Page): Promise<string> {
   await page.goto(`${APP}/bus/approve`);
   await page.locator("#code").fill(dev.user_code);
   await page.getByRole("button", { name: /continue|next|check/i }).click();
+  // Wait for step 1's POST /bus/approve to render the decision form before
+  // listening for step 2's decide POST (#3444): registering waitForResponse
+  // immediately after clicking Continue can catch step 1's 200 instead.
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect(approve).toBeVisible();
   const [approved] = await Promise.all([
     page.waitForResponse(
       (r) =>
-        r.url().endsWith("/bus/approve") && r.request().method() === "POST",
+        r.url().endsWith("/bus/approve") &&
+        r.request().method() === "POST" &&
+        (r.request().postData() ?? "").includes("decide"),
     ),
-    page.getByRole("button", { name: "Approve", exact: true }).click(),
+    approve.click(),
   ]);
   // The status is what counts, and it is known with the headers: neither a
   // success nor a failure waits on the body (a held body would stall it, and
