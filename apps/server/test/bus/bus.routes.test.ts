@@ -554,9 +554,10 @@ describe("approval page: the person types the code (RFC 8628 5.4)", () => {
     );
     const csrf = csrfOf(html);
     expect(csrf).not.toBe("");
-    // Drop the random values (user code and form CSRF token) before checking
-    // that neither colo, city nor ASN leaked into the page (#1428).
-    const noRandom = html.split(d.user_code).join("").split(csrf).join("");
+    // Drop the random values (form CSRF token first — it is longer and its
+    // base64url suffix could contain the 9-char user code — then user code)
+    // before checking that neither colo, city nor ASN leaked into the page (#1428).
+    const noRandom = html.split(csrf).join("").split(d.user_code).join("");
     expect(noRandom).not.toContain("FRA");
     expect(noRandom).not.toContain("Frankfurt");
     expect(noRandom).not.toContain("3320");
