@@ -2,7 +2,7 @@ import {
   DESIGN_FIELDS,
   type DesignAppearance,
   DesignAppearanceSchema,
-  type DesignApplySchema,
+  type DesignApplyChangesSchema,
   type DesignField,
   DesignLabelSchema,
   type DesignLayerPlacement,
@@ -369,7 +369,7 @@ export function updateBatchAppearance(
 }
 
 export function buildPropertyCommand(base: Snapshot, state: DesignEditorState) {
-  const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+  const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
   const artboardChanges: [ArtboardField, string][] = [];
   const positionIds = new Set<string>();
   const prototypeChanges = new Map<string, string>();

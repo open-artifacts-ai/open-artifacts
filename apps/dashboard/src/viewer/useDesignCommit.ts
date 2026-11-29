@@ -1,5 +1,6 @@
 import {
-  type DesignApplySchema,
+  type DesignApplyChangesSchema,
+  type DesignApplyComponentSchema,
   DesignCommitSchema,
   designPath,
 } from "@oa/shared";
@@ -17,10 +18,12 @@ export type DesignTarget = {
     | "rename-page"
     | "geometry"
     | "layer-geometry"
-    | "add-layer";
+    | "add-layer"
+    | "component-insert";
 };
 type Command =
-  | Omit<z.infer<typeof DesignApplySchema>, "requestId">
+  | Omit<z.infer<typeof DesignApplyChangesSchema>, "requestId">
+  | Omit<z.infer<typeof DesignApplyComponentSchema>, "requestId">
   | { version: number };
 export type DesignIntent = {
   command: Command;

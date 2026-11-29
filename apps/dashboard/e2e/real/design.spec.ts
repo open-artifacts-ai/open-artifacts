@@ -11,7 +11,7 @@ import {
   DESIGN_ASSET,
   DESIGN_CREATE_PATH,
   DESIGN_PREVIEW,
-  DesignApplySchema,
+  DesignApplyChangesSchema,
   DesignCommitSchema,
   DesignHandoffSchema,
   type DesignLayout,
@@ -380,7 +380,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         exact: true,
       })
       .click();
-    const command = DesignApplySchema.parse((await request).postDataJSON());
+    const command = DesignApplyChangesSchema.parse((await request).postDataJSON());
     const newField = command.changes.find(({ field }) =>
       field.startsWith("element."),
     );
@@ -472,7 +472,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await field("Element text").fill("Workspace preferences");
     const commit = (
       base: typeof initial,
-      changes: z.infer<typeof DesignApplySchema>["changes"],
+      changes: z.infer<typeof DesignApplyChangesSchema>["changes"],
     ) =>
       call("design_apply", {
         requestId: randomUUID(),
@@ -774,7 +774,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     });
     await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     const invalidPath = `design/assets/${createHash("sha256").update(pendingRecovery).digest("hex")}.png`;
-    const failedRequests: Array<z.infer<typeof DesignApplySchema>> = [];
+    const failedRequests: Array<z.infer<typeof DesignApplyChangesSchema>> = [];
     await page.route(
       saveRoute,
       (route) => {
@@ -851,7 +851,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     );
     await save.click();
     const newRequest = (await replacementRequest).postDataJSON() as z.infer<
-      typeof DesignApplySchema
+      typeof DesignApplyChangesSchema
     >;
     expect(newRequest.requestId).not.toBe(failedRequests[0].requestId);
     expect(newRequest.uploads?.[replacementPath]).toBeTruthy();
@@ -1873,7 +1873,7 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
       );
     const apply = (
       baseVersion: number,
-      changes: z.infer<typeof DesignApplySchema>["changes"],
+      changes: z.infer<typeof DesignApplyChangesSchema>["changes"],
     ) =>
       call("design_apply", { baseVersion, changes, requestId: randomUUID() });
     const empty = await inspect();

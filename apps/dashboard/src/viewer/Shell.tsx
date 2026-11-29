@@ -1168,7 +1168,7 @@ function Viewer({
                     ? (safeContentUrl(content.current) ?? undefined)
                     : undefined
                 }
-                selection={liveDesignSelection(selection, native?.elements)}
+                selection={liveDesignSelection(selection, native)}
                 onSelect={setSelection}
                 cameras={designCameras}
                 shown={shown}
@@ -1193,7 +1193,7 @@ function Viewer({
                           commit={designCommit}
                           selection={liveDesignSelection(
                             selection,
-                            native?.elements,
+                            native,
                           )}
                         />
                       )

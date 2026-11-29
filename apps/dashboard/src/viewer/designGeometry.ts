@@ -200,6 +200,8 @@ export type LayerGeometry = {
   base: LayoutBase;
   placement: DesignLayerPlacement;
   appearance: NonNullable<DesignSource["native"]>["appearance"];
+  componentsRevision?: string | null;
+  look?: DesignAppearance;
   measured?: NonNullable<ReturnType<typeof measureLayer>>;
 };
 
@@ -207,6 +209,7 @@ export type LayerPreview = {
   id: string;
   placement?: DesignLayerPlacement;
   look?: DesignAppearance;
+  resizedAxes?: ("width" | "height")[];
 };
 
 export function applyLayerPlacement(
@@ -242,8 +245,8 @@ export function layerDelta(
       return { id, placement: { mode: "free", x, y } };
     return;
   }
-  const look = { ...layer.appearance?.[id]?.value };
-  let changed = false;
+  const look = { ...(layer.look ?? layer.appearance?.[id]?.value) };
+  const resizedAxes: ("width" | "height")[] = [];
   for (const axis of ["width", "height"] as const) {
     const amount = axis === "width" ? delta.x : delta.y;
     if (!Math.round(amount)) continue;
@@ -254,9 +257,9 @@ export function layerDelta(
     if (size === measured[axis]) continue;
     look[axis] = size;
     look[`${axis}Mode`] = "fixed";
-    changed = true;
+    resizedAxes.push(axis);
   }
-  if (changed) return { id, look };
+  if (resizedAxes.length) return { id, look, resizedAxes };
 }
 
 export function isLayerDrag(

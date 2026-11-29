@@ -559,16 +559,16 @@ export const DesignApplyBaseSchema = z.strictObject({
     .refine((uploads) => Object.keys(uploads).length <= 96)
     .optional(),
 });
-const ApplyChanges = DesignApplyBaseSchema.extend({
+export const DesignApplyChangesSchema = DesignApplyBaseSchema.extend({
   changes: z.array(Change).min(1).max(193),
 });
-const ApplyComponent = DesignApplyBaseSchema.extend({
+export const DesignApplyComponentSchema = DesignApplyBaseSchema.extend({
   componentOp: DesignComponentOpSchema,
 });
-export const DesignApplySchema = z.union([ApplyChanges, ApplyComponent]);
+export const DesignApplySchema = z.union([DesignApplyChangesSchema, DesignApplyComponentSchema]);
 export const DesignApplyToolSchema = DesignApplyBaseSchema.extend({
   id: DesignInspectSchema.shape.id,
-  changes: ApplyChanges.shape.changes.optional(),
+  changes: DesignApplyChangesSchema.shape.changes.optional(),
   componentOp: DesignComponentOpSchema.optional(),
 }).refine(
   ({ changes, componentOp }) =>

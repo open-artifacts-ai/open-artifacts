@@ -1,5 +1,6 @@
 import {
   type DesignSource,
+  type projectDesignComponents,
   designElementStyles,
   designMark,
   resolveDesignAppearance,
@@ -19,6 +20,7 @@ export function ArtboardContent({
   artboard,
   height,
   elements,
+  projection,
   appearance,
   styles,
   imageBase,
@@ -36,6 +38,7 @@ export function ArtboardContent({
   artboard: Artboard;
   height: number;
   elements: NonNullable<DesignSource["native"]>["elements"];
+  projection?: ReturnType<typeof projectDesignComponents>;
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
   styles?: NonNullable<DesignSource["native"]>["styles"];
   imageBase?: string;
@@ -137,10 +140,12 @@ export function ArtboardContent({
     artboard.elements
       .filter((item) => item.parentId === parentId)
       .map((item) => {
+        if (item.kind === "instance") return null;
         const selected =
           selectedIds?.includes(item.id) ?? selectedElement === item.id;
-        const label = elements[item.id]?.value ?? item.kind;
-        const look = resolveDesignAppearance(
+        const linked = projection?.layer(item.id);
+        const label = linked?.label ?? elements[item.id]?.value ?? item.kind;
+        const look = linked?.lineage && appearance?.[item.id]?.value == null ? linked.appearance : resolveDesignAppearance(
           appearance?.[item.id]?.value,
           styles?.value,
         );

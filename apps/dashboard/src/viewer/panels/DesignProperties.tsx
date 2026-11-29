@@ -184,7 +184,7 @@ export function DesignProperties({
   const snapshot = query.data;
   const activeSelection = liveDesignSelection(
     selection,
-    snapshot?.native?.elements,
+    snapshot?.native,
   );
   const selectedElement = activeSelection.element;
   const creation =

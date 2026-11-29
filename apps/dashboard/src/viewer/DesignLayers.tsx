@@ -1,4 +1,3 @@
-import type { DesignSource } from "@oa/shared";
 import {
   Button,
   Dialog,
@@ -13,7 +12,9 @@ type Layer = Artboard["elements"][number];
 
 export function DesignLayers({
   board,
-  labels,
+  labelOf,
+  validParentIds,
+  structureBlocked,
   selected,
   selectedIds,
   select,
@@ -21,12 +22,15 @@ export function DesignLayers({
   move,
   remove,
   duplicate,
+  duplicateReason,
   confirm,
   restoreKeyboardFocus,
   setConfirm,
 }: {
   board: Artboard;
-  labels: NonNullable<DesignSource["native"]>["elements"];
+  labelOf: (id: string) => string | null | undefined;
+  validParentIds?: ReadonlySet<string>;
+  structureBlocked?: string;
   selected?: Layer;
   selectedIds: readonly string[];
   select: (id: string, extend?: boolean) => void;
@@ -34,6 +38,7 @@ export function DesignLayers({
   move?: (direction: -1 | 1) => void;
   remove?: () => Promise<boolean>;
   duplicate?: () => void;
+  duplicateReason?: string;
   confirm: boolean;
   restoreKeyboardFocus: () => boolean;
   setConfirm: (open: boolean) => void;
@@ -62,7 +67,7 @@ export function DesignLayers({
               onClick={(event) => select(layer.id, event.shiftKey)}
             >
               <span className="truncate">
-                {labels[layer.id]?.value ?? layer.kind}
+                {labelOf(layer.id) ?? layer.kind}
               </span>
               <span className="shrink-0 capitalize text-muted-foreground">
                 {layer.placement ? "Free" : layer.kind}
@@ -91,6 +96,7 @@ export function DesignLayers({
       <section className="pl-3" aria-label={`${board.name} layers`}>
         {drawList()}
       </section>
+      {selected && structureBlocked && <p className="mt-2 text-xs text-muted-foreground">{structureBlocked}</p>}
       {selected && changeParent && (
         <div className="mt-2 grid gap-2 border-t border-border pt-2">
           <label className="grid gap-1 text-sm">
@@ -108,11 +114,11 @@ export function DesignLayers({
               {board.elements
                 .filter(
                   ({ id, kind }) =>
-                    kind === "container" && !excludedParents.has(id),
+                    kind === "container" && !excludedParents.has(id) && (!validParentIds || validParentIds.has(id)),
                 )
                 .map(({ id }) => (
                   <option key={id} value={id}>
-                    {labels[id]?.value ?? "Container"}
+                    {labelOf(id) ?? "Container"}
                   </option>
                 ))}
             </select>
@@ -123,6 +129,7 @@ export function DesignLayers({
               variant="outline"
               size="sm"
               disabled={!duplicate}
+              title={duplicateReason}
               onClick={duplicate}
             >
               Duplicate layer
@@ -187,7 +194,7 @@ export function DesignLayers({
             }}
           >
             <DialogTitle ref={confirmationTitle} tabIndex={-1}>
-              Remove {labels[selected.id]?.value ?? selected.kind}?
+              Remove {labelOf(selected.id) ?? selected.kind}?
             </DialogTitle>
             <DialogDescription>
               This removes the selected layer and{" "}

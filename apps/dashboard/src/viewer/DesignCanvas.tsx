@@ -4,8 +4,11 @@ import {
   DESIGN_SURFACE_CSS,
   type DesignAppearance,
   DesignAppearanceSchema,
-  type DesignApplySchema,
+  type DesignApplyChangesSchema,
   type DesignElementKind,
+  type DesignOrdinaryLayer,
+  projectDesignComponents,
+  type DesignComponentOp,
   type DesignLayout,
   DesignLayoutSchema,
   DesignSnapshotSchema,
@@ -44,6 +47,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -191,6 +195,10 @@ export function DesignCanvas({
   comments: CommentsApi;
   version: number;
 }) {
+  const [componentUntil, setComponentUntil] = useState(0);
+  const [componentDirty, setComponentDirty] = useState(false);
+  const [componentName, setComponentName] = useState<string>();
+  const [editingDefinition, setEditingDefinition] = useState<string>();
   const [creatingLayer, setCreatingLayer] = useState(false);
   const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
@@ -214,21 +222,38 @@ export function DesignCanvas({
       ? pending
       : undefined;
   const pages = pendingHead?.layout ?? native.layout.value;
+  const projection = useMemo(() => projectDesignComponents(native), [native]);
+  const visibleLayers = (board: Artboard): DesignOrdinaryLayer[] =>
+    board.elements.flatMap((raw) => {
+      if (raw.kind !== "instance") return [raw];
+      const linked = projection.layer(raw.id);
+      if (!linked) return [];
+      return projection.board(linked.boardId)
+        .filter(({ lineage }) => lineage?.instanceId === raw.id)
+        .map(({ layer }) => layer.id === raw.id
+          ? { ...layer, parentId: raw.parentId, placement: raw.placement }
+          : layer);
+    });
+  const layerLabel = (id: string) => projection.layer(id)?.label ?? native.elements[id]?.value;
+  const selectedEffective = selection.element ? projection.layer(selection.element) : undefined;
+  const lineage = selectedEffective?.lineage;
   const selectedPage =
     (selection.element || selection.artboard) &&
     pages.find(({ boards }) =>
       boards.some(
         ({ id, elements }) =>
           id === selection.artboard ||
-          elements.some((item) => item.id === selection.element),
+          id === selectedEffective?.boardId || elements.some((item) => item.id === selection.element),
       ),
     );
   const page =
     selectedPage || pages.find(({ id }) => id === selection.page) || pages[0];
-  const element = page?.boards
+  const authoredLayer = page?.boards
     .flatMap(({ elements }) => elements)
     .find(({ id }) => id === selection.element);
-  const label = element && native.elements[element.id]?.value;
+  const element = authoredLayer ?? selectedEffective?.layer;
+  const projectedChild = Boolean(lineage && lineage.instanceId !== element?.id);
+  const label = element && layerLabel(element.id);
   const canvas = useRef<HTMLDivElement>(null);
   const propertyIds = useId();
   const layerScroll = useRef(0);
@@ -327,7 +352,7 @@ export function DesignCanvas({
   const selectedArtboard =
     selection.artboard ??
     artboards.find((artboard) =>
-      artboard.elements.some((item) => item.id === selection.element),
+      visibleLayers(artboard).some((item) => item.id === selection.element),
     )?.id;
 
   const selectedBoardName = artboards.find(
@@ -339,10 +364,11 @@ export function DesignCanvas({
     artboards.some(
       (board) =>
         board.id === selectedArtboard &&
-        board.elements.some((layer) => layer.id === id),
+        visibleLayers(board).some((layer) => layer.id === id),
     ),
   );
   const onSelect = (next: DesignSelection) => {
+    if (componentDirty && next.element !== selection.element) return;
     // Opening or closing Properties changes the visible canvas width. Keep
     // the current transform so a plain selection cannot move the artboards.
     if (
@@ -422,9 +448,8 @@ export function DesignCanvas({
     viewport.scale,
   ]);
   const selectLayer = (id: string, extend: boolean) => {
-    const sameBoard = artboards
-      .find(({ id }) => id === selectedArtboard)
-      ?.elements.some((layer) => layer.id === id);
+    const board = artboards.find(({ id }) => id === selectedArtboard);
+    const sameBoard = board && visibleLayers(board).some((layer) => layer.id === id);
     if (!extend || !sameBoard) {
       onSelect({ page: page?.id, element: id, selectedIds: [id] });
       return;
@@ -441,15 +466,14 @@ export function DesignCanvas({
       artboard: selectedArtboard,
     });
   };
-  const selectedLayers = artboards.find(
-    ({ id }) => id === selectedArtboard,
-  )?.elements;
+  const selectedBoard = artboards.find(({ id }) => id === selectedArtboard);
+  const selectedLayers = selectedBoard && visibleLayers(selectedBoard);
   const layerPath = (layers: Artboard["elements"], id?: string) => {
     const path: string[] = [];
     let layer = layers.find((item) => item.id === id);
     while (layer) {
       const { parentId } = layer;
-      path.unshift(native.elements[layer.id]?.value ?? layer.kind);
+      path.unshift(layerLabel(layer.id) ?? layer.kind);
       layer = parentId
         ? layers.find((item) => item.id === parentId)
         : undefined;
@@ -487,7 +511,7 @@ export function DesignCanvas({
       ? canvasIntent.target.ids?.[0]
       : undefined;
   const failedLayerLabel =
-    failedLayerId && native.elements[failedLayerId]?.value;
+    failedLayerId && layerLabel(failedLayerId);
   const conflictFields = (
     commit.errorDetails as
       | { fields?: { field: string; value: unknown }[] }
@@ -504,7 +528,7 @@ export function DesignCanvas({
         .flatMap(({ elements }) => elements)
         .find(({ id }) => id === failedLayerId)?.placement
     : undefined;
-  const saving = commit.status === "saving" || (pending?.until ?? 0) > version;
+  const saving = commit.status === "saving" || (pending?.until ?? 0) > version || componentUntil > version;
   const disabledReason = !editable
     ? "This version is read only"
     : saving
@@ -514,12 +538,13 @@ export function DesignCanvas({
         : undefined;
   const canEdit = !disabledReason;
   const propertiesDirty =
-    !!propertyState && Object.keys(propertyState.draft).length > 0;
+    componentDirty || (!!propertyState && Object.keys(propertyState.draft).length > 0);
   const canEditGeometry =
     canEdit &&
     !compact &&
     !hand &&
     !propertiesDirty &&
+    !projectedChild &&
     selectedIds.length === 1;
   const cancelDrag = useCallback(() => {
     const active = drag.current;
@@ -564,7 +589,7 @@ export function DesignCanvas({
   );
 
   const sendLayout = async (intent: DesignIntent) => {
-    if (!editable || !commit.canSubmit || "version" in intent.command)
+    if (!editable || !commit.canSubmit || !("changes" in intent.command))
       return false;
     const layout = intent.command.changes.find(
       ({ field }) => field === "layout",
@@ -592,7 +617,7 @@ export function DesignCanvas({
   };
   const saveLayout = (
     layout: DesignLayout,
-    extra: z.infer<typeof DesignApplySchema>["changes"] = [],
+    extra: z.infer<typeof DesignApplyChangesSchema>["changes"] = [],
     target: DesignTarget = {
       page: page?.id,
       artboard: selectedArtboard,
@@ -744,11 +769,48 @@ export function DesignCanvas({
   const selectionBoard = artboards.find(({ id }) => id === selectedArtboard);
   const elementCount = pages
     .flatMap(({ boards }) => boards)
-    .reduce((count, board) => count + board.elements.length, 0);
+    .reduce((count, board) => count + visibleLayers(board).length, 0);
   const boardLimit =
     pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12;
+  const components = native.components?.value;
+  const componentRevision = native.components?.revision ?? null;
+  const componentRevisions = { componentsRevision: componentRevision, layoutRevision: native.layout.revision };
+  const sendComponent = async (intent: DesignIntent) => {
+    if (!editable || !commit.canSubmit) return false;
+    try {
+      const saved = await commit.submit(intent);
+      setComponentUntil(saved.version);
+      const nextId = intent.target.ids?.[0];
+      if (nextId && intent.target.operation === "component-insert")
+        changeSelection({ page: intent.target.page, artboard: intent.target.artboard, element: nextId, focus: true });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const componentOp = (op: DesignComponentOp, target?: DesignTarget) =>
+    sendComponent(designIntent({ baseVersion: version, componentOp: op }, "canvas",
+      target ?? { page: page?.id, artboard: activeArtboard?.id, ids: selectedIds }));
+  const containsInstance = (layers: Artboard["elements"]) => layers.some(({ kind }) => kind === "instance");
+  const insertLinked = (definitionId: string, duplicate?: string) => {
+    const definition = components?.definitions[definitionId];
+    if (!definition || !activeArtboard || !canEdit || propertiesDirty) return;
+    const marker = duplicate && activeArtboard.elements.find(({ id }) => id === duplicate);
+    const parentId = marker
+      ? marker.parentId
+      : authoredLayer?.kind === "container" ? authoredLayer.id : authoredLayer?.parentId;
+    const layerIds = Object.fromEntries(definition.nodes.map(({ id }) => [id, crypto.randomUUID()]));
+    const instanceId = layerIds[definition.nodes[0].id];
+    const siblings = marker && activeArtboard.elements.filter(({ parentId }) => parentId === marker.parentId);
+    const beforeId = siblings && marker ? siblings[siblings.indexOf(marker) + 1]?.id : undefined;
+    const destination = { ...componentRevisions, boardId: activeArtboard.id, parentId, beforeId, layerIds };
+    void componentOp(duplicate
+      ? { ...destination, kind: "duplicateInstance", instanceId: duplicate }
+      : { ...destination, kind: "insertInstance", definitionId },
+      { page: page?.id, artboard: activeArtboard.id, ids: [instanceId], operation: "component-insert" });
+  };
   const duplicateArtboard = async () => {
-    if (!page || !selectionBoard) return;
+    if (!page || !selectionBoard || containsInstance(selectionBoard.elements)) return;
     const source = selectionBoard;
     const ids = new Map(
       source.elements.map(({ id }) => [id, crypto.randomUUID()]),
@@ -771,10 +833,10 @@ export function DesignCanvas({
         ...layer,
         id: ids.get(layer.id) ?? layer.id,
         ...(layer.parentId && { parentId: ids.get(layer.parentId) }),
-        ...(layer.targetBoardId === source.id && { targetBoardId: boardId }),
+        ...(layer.kind === "button" && layer.targetBoardId === source.id && { targetBoardId: boardId }),
       })),
     };
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
     for (const [original, cloned] of ids) {
       changes.push({
         field: designElementField(cloned),
@@ -805,7 +867,20 @@ export function DesignCanvas({
   const deleteArtboard = async () => {
     if (!page || !selectionBoard) return false;
     const target = selectionBoard.id;
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const instanceIds = selectionBoard.elements.filter(({ kind }) => kind === "instance").map(({ id }) => id);
+    if (instanceIds.length) {
+      const saved = await componentOp({
+        kind: "removeInstances", ...componentRevisions, instanceIds,
+        enclosure: { boardIds: [target] },
+      });
+      if (saved) {
+        const index = artboards.findIndex(({ id }) => id === target);
+        const next = artboards[index + 1] ?? artboards[index - 1];
+        onSelect({ page: page.id, artboard: next?.id, focus: !!next });
+      }
+      return saved;
+    }
+    const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
     for (const { id } of selectionBoard.elements) {
       const label = native.elements[id];
       const appearance = native.appearance?.[id];
@@ -830,14 +905,14 @@ export function DesignCanvas({
           .map((board) => {
             if (
               !board.elements.some(
-                ({ targetBoardId }) => targetBoardId === target,
+                (layer) => layer.kind === "button" && layer.targetBoardId === target,
               )
             )
               return board;
             return {
               ...board,
               elements: board.elements.map((layer) =>
-                layer.targetBoardId === target
+                layer.kind === "button" && layer.targetBoardId === target
                   ? { ...layer, targetBoardId: undefined }
                   : layer,
               ),
@@ -856,7 +931,7 @@ export function DesignCanvas({
   const saveElements = (
     board: Artboard,
     elements: Artboard["elements"],
-    extra?: z.infer<typeof DesignApplySchema>["changes"],
+    extra?: z.infer<typeof DesignApplyChangesSchema>["changes"],
     target: DesignTarget = {
       page: page?.id,
       artboard: board.id,
@@ -876,6 +951,7 @@ export function DesignCanvas({
   const changeParent = (parentId?: string) => {
     if (
       !activeArtboard ||
+      !authoredLayer ||
       !element ||
       parentId === element.parentId ||
       propertiesDirty
@@ -916,7 +992,7 @@ export function DesignCanvas({
     );
   };
   const moveLayer = (direction: -1 | 1) => {
-    if (!activeArtboard || !element) return;
+    if (!activeArtboard || !authoredLayer || !element) return;
     const next = [...activeArtboard.elements];
     const siblings = next.filter(
       (item) =>
@@ -931,12 +1007,17 @@ export function DesignCanvas({
     void saveElements(activeArtboard, orderLayers(next));
   };
   const copiedLayers =
-    element && activeArtboard
-      ? [element, ...orderLayers(activeArtboard.elements, element.id)]
+    authoredLayer && activeArtboard
+      ? [authoredLayer, ...orderLayers(activeArtboard.elements, authoredLayer.id)]
       : [];
   const duplicateLayer = async () => {
-    if (!activeArtboard || !element || elementCount + copiedLayers.length > 96)
+    if (!activeArtboard || !authoredLayer || elementCount + copiedLayers.length > 96)
       return;
+    if (authoredLayer.kind === "instance" && lineage) {
+      insertLinked(lineage.definitionId, authoredLayer.id);
+      return;
+    }
+    if (containsInstance(copiedLayers)) return;
     const ids = new Map(
       copiedLayers.map(({ id }) => [id, crypto.randomUUID()]),
     );
@@ -945,7 +1026,7 @@ export function DesignCanvas({
       id: ids.get(layer.id) ?? layer.id,
       parentId: ids.get(layer.parentId ?? "") ?? layer.parentId,
     }));
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
     for (const layer of copiedLayers) {
       const cloned = ids.get(layer.id) ?? layer.id;
       changes.push({
@@ -972,9 +1053,18 @@ export function DesignCanvas({
       onSelect({ page: page?.id, element: copies[0].id, focus: true });
   };
   const removeLayer = async () => {
-    if (!activeArtboard || !element) return false;
+    if (!activeArtboard || !authoredLayer) return false;
+    const instanceIds = copiedLayers.filter(({ kind }) => kind === "instance").map(({ id }) => id);
+    if (instanceIds.length) {
+      const saved = await componentOp({
+        kind: "removeInstances", ...componentRevisions, instanceIds,
+        ...(authoredLayer.kind !== "instance" && { enclosure: { layerIds: [authoredLayer.id] } }),
+      });
+      if (saved) onSelect({ page: page?.id, artboard: activeArtboard.id });
+      return saved;
+    }
     const removed = new Set(copiedLayers.map(({ id }) => id));
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
     for (const id of removed) {
       changes.push(
         {
@@ -1002,10 +1092,10 @@ export function DesignCanvas({
     return false;
   };
   const addElement = async (kind: DesignElementKind) => {
-    if (!activeArtboard) return;
+    if (!activeArtboard || projectedChild) return;
     const id = crypto.randomUUID();
     const parentId =
-      element?.kind === "container" ? element.id : element?.parentId;
+      authoredLayer?.kind === "container" ? authoredLayer.id : authoredLayer?.parentId;
     const labels = {
       heading: "Heading",
       text: "Text",
@@ -1045,7 +1135,7 @@ export function DesignCanvas({
   };
   const removeLayerDisabled =
     disabledReason ??
-    (!element || selectedIds.length > 1 ? "Select one layer" : undefined);
+    (projectedChild ? "Edit Main to remove this layer" : !element || selectedIds.length > 1 ? "Select one layer" : undefined);
   const removeBoardDisabled =
     disabledReason ?? (!selectionBoard ? "Select an Artboard" : undefined);
   const commands = {
@@ -1058,7 +1148,7 @@ export function DesignCanvas({
       run: addElement,
       disabledReason:
         disabledReason ??
-        (!activeArtboard
+        (projectedChild ? "Edit Main to add child layers" : !activeArtboard
           ? "Select an Artboard"
           : elementCount >= 96
             ? "Layer limit reached"
@@ -1215,12 +1305,30 @@ export function DesignCanvas({
       base: { version, layout: native.layout },
       placement: element.placement,
       appearance: native.appearance,
+      ...(lineage && {
+        componentsRevision: componentRevision,
+        look: selectedEffective?.appearance,
+      }),
       measured,
     };
   };
   const submitLayerGeometry = (layer: LayerGeometry, preview: LayerPreview) => {
     const { id, target, base } = layer;
     const { placement, look } = preview;
+    if (layer.componentsRevision && look && preview.resizedAxes?.length) {
+      const rootSize = Object.fromEntries(preview.resizedAxes.map((axis) => [axis, { mode: "fixed", px: look[axis] }]));
+      const intent = designIntent({
+        baseVersion: base.version,
+        componentOp: { kind: "setInstanceGeometry", instanceId: id,
+          componentsRevision: layer.componentsRevision, layoutRevision: base.layout.revision, rootSize },
+      }, "canvas", target);
+      void sendComponent(intent).then((saved) => {
+        if (!saved) return;
+        setPreview(undefined);
+        announceGeometry("Instance size saved.");
+      });
+      return;
+    }
     const layout = placement
       ? applyLayerPlacement(base.layout.value, target.artboard, id, placement)
       : base.layout.value;
@@ -1474,10 +1582,9 @@ export function DesignCanvas({
       ?.flatMap(({ boards }) => boards)
       .find(({ id }) => id === board.id)
       ?.elements.find(({ id }) => element?.id === id);
-    if (!layerPreview?.placement && !draftLayer) return board;
     return {
       ...board,
-      elements: board.elements.map((layer) => {
+      elements: visibleLayers(board).map((layer) => {
         if (layerPreview?.placement && layer.id === layerPreview.id)
           return { ...layer, placement: layerPreview.placement };
         if (draftLayer?.id === layer.id)
@@ -1488,8 +1595,9 @@ export function DesignCanvas({
   };
   const geometryId =
     selectedIds.length === 1 &&
+    !projectedChild &&
     element &&
-    activeArtboard?.elements.some(({ placement }) => placement) &&
+    activeArtboard && visibleLayers(activeArtboard).some(({ placement }) => placement) &&
     (clippedSelection !== element.id || isLayerDrag(drag.current))
       ? element.id
       : undefined;
@@ -1556,9 +1664,9 @@ export function DesignCanvas({
                 id,
                 top: null,
                 state:
-                  native.elements[anchor.elementId]?.value == null
+                  projection.layer(anchor.elementId) === undefined
                     ? ("orphan" as const)
-                    : native.elements[anchor.elementId]?.value === anchor.exact
+                    : projection.layer(anchor.elementId)?.label === anchor.exact
                       ? ("exact" as const)
                       : ("partial" as const),
               },
@@ -1566,7 +1674,7 @@ export function DesignCanvas({
           : [],
       ),
     );
-  }, [comments.threads, onPositions, native.elements]);
+  }, [comments.threads, onPositions, projection]);
   const style = {
     "--design-canvas-top": `${DESIGN_CANVAS_TOP}px`,
     "--oa-board-gap": `${source.fields["token.spacing"].value}px`,
@@ -1580,8 +1688,10 @@ export function DesignCanvas({
   const locate = () => onSelect({ ...selection, focus: true });
   const renderLayers = (board: Artboard) => (
     <DesignLayers
-      board={board}
-      labels={native.elements}
+      board={{ ...board, elements: visibleLayers(board) }}
+      labelOf={layerLabel}
+      validParentIds={new Set(board.elements.filter(({ kind }) => kind === "container").map(({ id }) => id))}
+      structureBlocked={projectedChild ? "Edit Main to change this layer’s structure." : undefined}
       selected={board.id === selectedArtboard ? element : undefined}
       selectedIds={selectedIds}
       select={(id, extend) => {
@@ -1589,15 +1699,16 @@ export function DesignCanvas({
         selectLayer(id, !!extend);
       }}
       changeParent={
-        canEdit && !propertiesDirty && selectedIds.length < 2
+        canEdit && !propertiesDirty && selectedIds.length < 2 && !projectedChild
           ? changeParent
           : undefined
       }
       duplicate={
-        elementCount + copiedLayers.length <= 96
-          ? () => void duplicateLayer()
-          : undefined
+        !projectedChild && (authoredLayer?.kind === "instance" || !containsInstance(copiedLayers)) &&
+        elementCount + copiedLayers.length <= 96 ? () => void duplicateLayer() : undefined
       }
+      duplicateReason={authoredLayer?.kind !== "instance" && containsInstance(copiedLayers)
+        ? "Duplicate linked instances individually." : undefined}
       move={moveLayer}
       remove={commands.removeLayer.disabledReason ? undefined : removeLayer}
       confirm={confirmDelete === "layer" && board.id === selectedArtboard}
@@ -1607,6 +1718,36 @@ export function DesignCanvas({
         else setConfirmDelete(undefined);
       }}
     />
+  );
+  const componentSection = !compact && (
+    <section aria-label="Components" className="grid gap-2 border-t border-border p-3">
+      <h2 className="text-xs font-semibold">Components</h2>
+      {editable && authoredLayer?.kind === "container" && selectedIds.length === 1 && (
+        <Button size="sm" variant="outline" disabled={!canEdit || propertiesDirty || containsInstance(copiedLayers)}
+          title={containsInstance(copiedLayers) ? "A Main cannot contain a linked instance." : undefined}
+          onClick={() => setComponentName(label ?? "Component")}>Create component</Button>
+      )}
+      {Object.entries(components?.definitions ?? {}).map(([id, definition]) => {
+        const inUse = Object.values(components?.instances ?? {}).some(({ definitionId }) => definitionId === id);
+        return <div key={id} className="grid gap-1 border-t border-border py-2">
+          <p className="break-words text-sm font-medium">{definition.name}</p>
+          {editable && <div className="flex flex-wrap gap-1">
+            <Button variant="ghost" size="sm" disabled={!canEdit || propertiesDirty} onClick={() => setEditingDefinition(id)}>Edit Main</Button>
+            <Button variant="ghost" size="sm" disabled={!canEdit || !activeArtboard || propertiesDirty ||
+              elementCount + definition.nodes.length > 96}
+              onClick={() => insertLinked(id)}>Insert instance</Button>
+            <Button variant="ghost" size="sm" disabled={!canEdit || propertiesDirty}
+              onClick={() => void componentOp({ kind: "duplicateDefinition", definitionId: id, componentsRevision: componentRevision,
+                newDefinitionId: crypto.randomUUID(), name: `${definition.name.slice(0, 155)} copy`,
+                nodeIdsByNodeId: Object.fromEntries(definition.nodes.map(({ id: nodeId }) => [nodeId, crypto.randomUUID()])),
+              })}>Duplicate Main</Button>
+            <Button variant="ghost" size="sm" disabled={!canEdit || inUse || propertiesDirty}
+              title={inUse ? "Detach or remove linked instances first." : undefined}
+              onClick={() => void componentOp({ kind: "deleteDefinition", definitionId: id, componentsRevision: componentRevision })}>Delete Main</Button>
+          </div>}
+        </div>;
+      })}
+    </section>
   );
   const leftPanel = (
     <>
@@ -1670,9 +1811,9 @@ export function DesignCanvas({
               resultPage.boards.flatMap((board) =>
                 [
                   { id: board.id, name: board.name, board: true },
-                  ...board.elements.map(({ id, kind }) => ({
+                  ...visibleLayers(board).map(({ id, kind }) => ({
                     id,
-                    name: native.elements[id]?.value ?? kind,
+                    name: layerLabel(id) ?? kind,
                     board: false,
                   })),
                 ]
@@ -1691,7 +1832,7 @@ export function DesignCanvas({
                         };
                     const ancestors = item.board
                       ? []
-                      : layerPath(board.elements, item.id).slice(0, -1);
+                      : layerPath(visibleLayers(board), item.id).slice(0, -1);
                     const context = [
                       resultPage.name,
                       board.name,
@@ -1777,6 +1918,7 @@ export function DesignCanvas({
           ))
         )}
       </section>
+      {componentSection}
       <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
         {artboards.length} artboards · {elementCount} layers
       </p>
@@ -1886,7 +2028,8 @@ export function DesignCanvas({
             key={element?.id ?? selectionBoard.id}
             board={selectionBoard}
             rect={rects[boardIndex]}
-            layer={element}
+            layer={authoredLayer?.kind === "instance" ? selectedEffective?.layer : element?.kind === "instance" ? undefined : element}
+            projection={projection}
             count={selectedIds.length}
             native={native}
             canvas={canvas}
@@ -1904,6 +2047,31 @@ export function DesignCanvas({
       style={style}
       onKeyDown={onWorkspaceKey}
     >
+      <Dialog open={componentName !== undefined} onOpenChange={(open) => { if (!open) setComponentName(undefined); }}>
+        <DialogContent>
+          <DialogTitle>Create component</DialogTitle>
+          <DialogDescription>The selected container becomes the first linked instance.</DialogDescription>
+          <form className="grid gap-3" onSubmit={(event) => {
+            event.preventDefault();
+            if (!componentName?.trim() || !authoredLayer || !activeArtboard) return;
+            const operation: DesignComponentOp = { kind: "createFromSelection", ...componentRevisions,
+              boardId: activeArtboard.id, rootLayerId: authoredLayer.id, definitionId: crypto.randomUUID(),
+              name: componentName.trim(), nodeIdsByLayerId: Object.fromEntries(copiedLayers.map(({ id }) => [id, crypto.randomUUID()])),
+            };
+            setComponentName(undefined);
+            void componentOp(operation);
+          }}>
+            <label className="grid gap-1 text-sm">Component name
+              <input className="h-9 rounded-md border border-input bg-background px-2" required maxLength={160}
+                value={componentName ?? ""} onChange={(event) => setComponentName(event.currentTarget.value)} />
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setComponentName(undefined)}>Cancel</Button>
+              <Button type="submit" disabled={!canEdit || !componentName?.trim()}>Create component</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
       {!compact && (
         <aside
           aria-label="Pages and layers"
@@ -2106,8 +2274,11 @@ export function DesignCanvas({
                     }
                   : undefined
               }
+              duplicateDisabledReason={selectionBoard && containsInstance(selectionBoard.elements)
+                ? "Duplicate linked instances individually." : undefined}
               duplicateDisabled={
                 !selectionBoard ||
+                containsInstance(selectionBoard.elements) ||
                 !canEdit ||
                 boardLimit ||
                 elementCount + (selectionBoard?.elements.length ?? 0) > 96
@@ -2159,7 +2330,7 @@ export function DesignCanvas({
                   <Button
                     size="sm"
                     disabled={saving}
-                    onClick={() => void sendLayout(canvasIntent)}
+                    onClick={() => void ("componentOp" in canvasIntent.command ? sendComponent(canvasIntent) : sendLayout(canvasIntent))}
                   >
                     {["geometry", "layer-geometry"].includes(
                       canvasIntent.target.operation ?? "",
@@ -2328,6 +2499,7 @@ export function DesignCanvas({
                     artboard={modelForBoard(artboard)}
                     height={size.height}
                     elements={native.elements}
+                    projection={projection}
                     appearance={shownAppearance}
                     styles={native.styles}
                     imageBase={imageBase}
