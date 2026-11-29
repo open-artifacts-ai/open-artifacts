@@ -103,6 +103,19 @@ describe("check-bus-bundle (#2999)", () => {
     expect(bad.errors[0]).toMatch(/missing-dep-xyz/);
   });
 
+  it("ignores import/require text inside comments and string literals", () => {
+    const code = `
+      /*
+       * import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+       * await import("@oa/not-real");
+       */
+      const equalCode = 'require("ajv/dist/runtime/equal").default';
+      const hint = "import('@oa/in-a-string')";
+      console.log(equalCode, hint);
+    `;
+    expect(extractBundleSpecifiers(code)).toEqual([]);
+  });
+
   it("fails when the bundle directory has no JS files", () => {
     const dir = makeTemp();
     const res = checkBusBundle(dir);

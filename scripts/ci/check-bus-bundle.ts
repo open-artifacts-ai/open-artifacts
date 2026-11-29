@@ -1,36 +1,57 @@
 // #2994 / #2999: verifies a built @open-artifacts/bus bundle leaves no
 // workspace imports (@oa/* — static or dynamic import()) and, when given the
 // installed tarball directory, that every external specifier resolves there.
+// Uses TypeScript's real AST parser so comments and string literals (e.g.
+// bundled JSDoc examples or ajv codegen strings) are never false positives.
 // Usage: node --experimental-strip-types scripts/ci/check-bus-bundle.ts <bundle-dir> [--installed <pkg-dir>]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const NAME = "check-bus-bundle";
 
 const JS_EXT = /\.(?:[cm]?js)$/;
 
-const SPECIFIER_PATTERNS: readonly RegExp[] = [
-  // Static: import ... from "x", export ... from "x"
-  /\bfrom\s*["']([^"'\n]+)["']/g,
-  // Side-effect static: import "x"
-  /(?:^|[;\n])\s*import\s+["']([^"'\n]+)["']/g,
-  // Dynamic: import("x"), import('x'), import(`x`)
-  /\bimport\s*\(\s*["'`]([^"'`$\n]+)["'`]\s*\)/g,
-  // CommonJS: require("x"), require('x')
-  /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
-];
-
-/** Extracts all static, dynamic, and CJS module specifiers from a JS bundle. */
-export function extractBundleSpecifiers(code: string): string[] {
-  const found = new Set<string>();
-  for (const re of SPECIFIER_PATTERNS) {
-    re.lastIndex = 0;
-    for (let m = re.exec(code); m !== null; m = re.exec(code)) {
-      if (m[1]) found.add(m[1]);
-    }
+function staticStringLiteral(node: ts.Expression | undefined): string | null {
+  if (!node) return null;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
   }
+  return null;
+}
+
+/** Extracts all real static, dynamic import(), and require() specifiers via AST. */
+export function extractBundleSpecifiers(code: string): string[] {
+  const sf = ts.createSourceFile(
+    "bundle.js",
+    code,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
+  const found = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier
+    ) {
+      const spec = staticStringLiteral(node.moduleSpecifier);
+      if (spec) found.add(spec);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (
+        callee.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(callee) && callee.text === "require")
+      ) {
+        const spec = staticStringLiteral(node.arguments[0]);
+        if (spec) found.add(spec);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return [...found];
 }
 
@@ -90,9 +111,6 @@ export function checkBusBundle(
         req.resolve(spec);
       } catch (e) {
         const codeErr = (e as NodeJS.ErrnoException).code;
-        // Pure-ESM packages with an `exports` map lacking a `require` condition
-        // throw ERR_PACKAGE_PATH_NOT_EXPORTED even when installed; check the
-        // package's own package.json before failing.
         if (codeErr === "ERR_PACKAGE_PATH_NOT_EXPORTED") {
           const pkgName = spec.startsWith("@")
             ? spec.split("/").slice(0, 2).join("/")
