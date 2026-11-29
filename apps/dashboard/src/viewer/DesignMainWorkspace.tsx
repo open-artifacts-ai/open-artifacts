@@ -47,7 +47,10 @@ export function DesignMainWorkspace({
   imageBase?: string;
   commit: DesignCommitController;
   comments: CommentsApi;
-  onClose: (version?: number, survivingNodes?: ReadonlySet<string>) => void;
+  onClose: (
+    readyVersion?: number,
+    survivingNodes?: ReadonlySet<string>,
+  ) => void;
 }) {
   const definition = native.components?.value?.definitions[definitionId];
   const [base, setBase] = useState(() => ({ version, native }));
@@ -92,6 +95,7 @@ export function DesignMainWorkspace({
     useState<DesignCommitController["saved"]>();
   const cameras = useState<Record<string, Camera | undefined>>({});
   const retry = useRef<DesignIntent>(undefined);
+  const confirmedVersion = useRef(version);
   const root = nodes[0];
   const propertyDraft = Object.keys(editor.draft).length > 0;
   const previous = base.native.components?.value?.definitions[definitionId];
@@ -292,6 +296,7 @@ export function DesignMainWorkspace({
         designPath(artifactId),
         DesignSnapshotSchema,
       );
+      confirmedVersion.current = latest.version;
       const current =
         latest.native?.components?.value?.definitions[definitionId];
       if (!latest.native || !current) {
@@ -357,8 +362,16 @@ export function DesignMainWorkspace({
             variant="ghost"
             disabled={pending || uploading}
             onClick={() => {
+              const conflictVersion = (
+                commit.errorDetails as { currentVersion?: unknown } | undefined
+              )?.currentVersion;
               commit.clearError("properties");
-              onClose();
+              onClose(
+                Math.max(
+                  confirmedVersion.current,
+                  typeof conflictVersion === "number" ? conflictVersion : 0,
+                ),
+              );
             }}
           >
             {unsaved || propertyDraft ? "Cancel" : "Back to design"}

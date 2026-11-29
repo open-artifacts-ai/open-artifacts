@@ -2408,9 +2408,10 @@ export function DesignCanvas({
       imageBase={imageBase}
       commit={commit}
       comments={comments}
-      onClose={(savedVersion, survivingNodes) => {
+      onClose={(readyVersion, survivingNodes) => {
         setEditingDefinition(undefined);
-        if (savedVersion !== undefined) setComponentUntil(savedVersion);
+        if (readyVersion !== undefined)
+          setComponentUntil((previous) => Math.max(previous, readyVersion));
         const origin = mainOrigin.current;
         mainOrigin.current = undefined;
         const next = origin?.ancestry
@@ -2431,10 +2432,11 @@ export function DesignCanvas({
           pages.find(({ id }) => id === origin?.page) ??
           pages[0];
         if (origin && restoredPage) {
-          setCameraByPage((previous) => ({
-            ...previous,
-            [restoredPage.id]: origin.camera,
-          }));
+          if (restoredPage.id === origin.page)
+            setCameraByPage((previous) => ({
+              ...previous,
+              [restoredPage.id]: origin.camera,
+            }));
           mainFocus.current = {
             trigger: origin.trigger,
             layerId: next?.layer.id,

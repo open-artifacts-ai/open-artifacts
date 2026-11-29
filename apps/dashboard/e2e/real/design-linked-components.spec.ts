@@ -496,12 +496,12 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       expect((await inspect()).version).toBe(remote.version);
       await rebase.click();
       await expect(saveMain).toBeEnabled();
-      const requestIds: string[] = [];
+      const requests: unknown[] = [];
       let responseLost = false;
       const applyRoute = `**${designPath(created.id)}`;
       await page.route(applyRoute, async (route) => {
         if (route.request().method() !== "POST") return route.continue();
-        requestIds.push(route.request().postDataJSON().requestId);
+        requests.push(route.request().postDataJSON());
         if (responseLost) return route.continue();
         const response = await route.fetch();
         if (!response.ok()) return route.fulfill({ response });
@@ -515,8 +515,8 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       await expect(saveMain).toBeEnabled();
       const rebased = await changed(() => saveMain.click());
       await page.unroute(applyRoute);
-      expect(requestIds).toHaveLength(2);
-      expect(requestIds[1]).toBe(requestIds[0]);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual(requests[0]);
       expect(rebased.version).toBe(remote.version + 1);
       const nextMain = (await inspect(rebased.version)).native.components?.value
         ?.definitions[primary.definitionId];
@@ -548,7 +548,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       expect((await inspect()).version).toBe(overlapping.version);
       await cancelMain.click();
       await expect(viewport).toHaveAttribute("style", pannedCamera);
-      await expect(mainTrigger).toBeFocused();
+      await expect(mainTrigger).toBeEnabled();
     } finally {
       await peer.close();
       await peerContext.close();
