@@ -2958,6 +2958,54 @@ test("duplicating a container preserves descendants and appearance after reopeni
         .getByRole("region", { name: "Services", exact: true })
         .getByRole("button", { name: "Open service", exact: true }),
     ).toHaveCount(2);
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Service card container", exact: true })
+      .first()
+      .click();
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    const removal = page.getByRole("dialog", {
+      name: "Remove Service card?",
+      exact: true,
+    });
+    await expect(removal.getByText(/1 child layers/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(removal).toBeHidden();
+    expect(
+      (await inspect()).native?.layout.value[0].boards[0].elements,
+    ).toHaveLength(4);
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    await expect(
+      page
+        .getByRole("button", { name: "Service card container", exact: true })
+        .first(),
+    ).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await removal
+      .getByRole("button", { name: "Remove layers", exact: true })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native?.layout.value[0].boards[0].elements.length,
+      )
+      .toBe(2);
+    await page.keyboard.press("Escape");
+    if ((await properties.getAttribute("aria-expanded")) !== "true")
+      await properties.click();
+    await page.getByRole("button", { name: /^Undo v/ }).click();
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native?.layout.value[0].boards[0].elements.length,
+      )
+      .toBe(4);
+    await page.reload();
+    await expect(
+      page
+        .getByRole("region", { name: "Services", exact: true })
+        .getByRole("button", { name: "Open service", exact: true }),
+    ).toHaveCount(2);
   } finally {
     await client.close();
   }

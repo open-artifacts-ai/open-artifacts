@@ -488,33 +488,34 @@ export function DesignCanvas({
       onSelect({ page: page?.id, element: copies[0].id, focus: true });
   };
   const removeLayer = async () => {
-    if (
-      !activeArtboard ||
-      !element ||
-      activeArtboard.elements.some(({ parentId }) => parentId === element.id)
-    )
-      return;
-    const changes: z.infer<typeof DesignApplySchema>["changes"] = [
-      {
-        field: designElementField(element.id),
-        revision: native.elements[element.id].revision,
-        value: null,
-      },
-    ];
-    const appearance = native.appearance?.[element.id];
-    changes.push({
-      field: designAppearanceField(element.id),
-      revision: appearance?.revision ?? null,
-      value: null,
-    });
+    if (!activeArtboard || !element) return false;
+    const removed = new Set(copiedLayers.map(({ id }) => id));
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    for (const id of removed) {
+      changes.push(
+        {
+          field: designElementField(id),
+          revision: native.elements[id].revision,
+          value: null,
+        },
+        {
+          field: designAppearanceField(id),
+          revision: native.appearance?.[id]?.revision ?? null,
+          value: null,
+        },
+      );
+    }
     if (
       await saveElements(
         activeArtboard,
-        activeArtboard.elements.filter(({ id }) => id !== element.id),
+        activeArtboard.elements.filter(({ id }) => !removed.has(id)),
         changes,
       )
-    )
+    ) {
       onSelect({ page: page?.id, artboard: activeArtboard.id });
+      return true;
+    }
+    return false;
   };
   const addElement = async (kind: DesignElementKind) => {
     if (!activeArtboard) return;
@@ -866,7 +867,7 @@ export function DesignCanvas({
                     : undefined
                 }
                 move={moveLayer}
-                remove={() => void removeLayer()}
+                remove={removeLayer}
               />
             )
           }
