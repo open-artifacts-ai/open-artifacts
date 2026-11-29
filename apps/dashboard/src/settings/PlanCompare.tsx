@@ -86,15 +86,19 @@ const POINTS: Record<Column, string[]> = {
     "Everything in Solo",
     "Invite people; viewers are free",
     "Shared spaces and company login",
+    "Audit log (30 days)",
   ],
   business: [
     "Everything in Team",
     "Google group sync",
-    "Audit log (coming)",
+    "Audit log (400 days)",
     "Custom domain (coming)",
   ],
 };
-const GROUPS: { title: string; rows: { row: string; on: Column[] }[] }[] = [
+type CompareRow =
+  | { row: string; on: Column[]; cells?: undefined }
+  | { row: string; cells: Partial<Record<Column, string>>; on?: undefined };
+const GROUPS: { title: string; rows: CompareRow[] }[] = [
   {
     title: "Work with agents",
     rows: [
@@ -132,7 +136,7 @@ const GROUPS: { title: string; rows: { row: string; on: Column[] }[] }[] = [
     title: "Admin and security",
     rows: [
       { row: "Google group sync", on: ["business"] },
-      { row: "Audit log (coming)", on: ["business"] },
+      { row: "Audit log", cells: { team: "30 days", business: "400 days" } },
       { row: "Custom domain (coming)", on: ["business"] },
     ],
   },
@@ -521,34 +525,41 @@ export function PlanCompare({
                     >
                       {r.row}
                     </TableHead>
-                    {ORDER.map((c) => (
-                      <TableCell
-                        key={c}
-                        className={`text-center ${c === "team" ? TINT : ""}`}
-                      >
-                        {r.on.includes(c) ? (
-                          <>
-                            <span
-                              aria-hidden="true"
-                              className="text-[var(--oa-success)]"
-                            >
-                              ✓
+                    {ORDER.map((c) => {
+                      const text = r.cells?.[c];
+                      return (
+                        <TableCell
+                          key={c}
+                          className={`text-center ${c === "team" ? TINT : ""}`}
+                        >
+                          {text ? (
+                            <span className="font-medium text-[var(--oa-success)]">
+                              {text}
                             </span>
-                            <span className="sr-only">Included</span>
-                          </>
-                        ) : (
-                          <>
-                            <span
-                              aria-hidden="true"
-                              className="text-muted-foreground"
-                            >
-                              —
-                            </span>
-                            <span className="sr-only">Not included</span>
-                          </>
-                        )}
-                      </TableCell>
-                    ))}
+                          ) : r.on?.includes(c) ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-[var(--oa-success)]"
+                              >
+                                ✓
+                              </span>
+                              <span className="sr-only">Included</span>
+                            </>
+                          ) : (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-muted-foreground"
+                              >
+                                —
+                              </span>
+                              <span className="sr-only">Not included</span>
+                            </>
+                          )}
+                        </TableCell>
+                      );
+                    })}
                   </TableRow>
                 ))}
               </Fragment>
