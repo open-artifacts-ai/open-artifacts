@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.286.8](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.7...v0.286.8) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** resolve Antigravity /rename run before first conversation message ([#3386](https://github.com/open-artifacts-ai/open-artifacts/issues/3386)) ([#3439](https://github.com/open-artifacts-ai/open-artifacts/issues/3439)) ([88155be](https://github.com/open-artifacts-ai/open-artifacts/commit/88155be0f072fc69e550dd891e24ea81a4ed71b1))
+* **ci:** the flaky tracker creates its labels, and a reconcile does a bounded share of the backlog ([#3241](https://github.com/open-artifacts-ai/open-artifacts/issues/3241)) ([063d23c](https://github.com/open-artifacts-ai/open-artifacts/commit/063d23c9b5e725d42be4255d2f9f568456ff8847))
+* **mobile:** prevent iOS auto-zoom on text-field focus ([#3438](https://github.com/open-artifacts-ai/open-artifacts/issues/3438)) ([#3440](https://github.com/open-artifacts-ai/open-artifacts/issues/3440)) ([f4a4e43](https://github.com/open-artifacts-ai/open-artifacts/commit/f4a4e43afc1671d506d8eacbc0a16b2c3f8bee3a))
+* **test:** wait for Approve form and match decide POST in approveMachine ([#3444](https://github.com/open-artifacts-ai/open-artifacts/issues/3444)) ([#3445](https://github.com/open-artifacts-ai/open-artifacts/issues/3445)) ([664d933](https://github.com/open-artifacts-ai/open-artifacts/commit/664d933a7568742b3cb6cdde3253913c7c6b2a3f))
+
 ## [0.286.7](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.6...v0.286.7) (2026-11-29)
 
 
