@@ -68,18 +68,22 @@ export function useMentionCandidates(
   q: string | null,
   enabled: boolean,
 ): { items: MentionCandidate[]; settled: boolean } {
+  const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
-  const settled = useDebounced(typed, 150);
+  const debounced = useDebounced(typed, 150);
+  // #3432: bare `@` (`typed === ""`) fetches immediately and is cached per page
+  // so repeated `@` triggers across threads stay gentle on the rate limit.
+  const isBare = open && typed === "";
+  const settled = isBare ? "" : debounced;
   const ask =
-    enabled &&
-    settled !== "" &&
-    settled === typed &&
+    open &&
+    (isBare || (settled !== "" && settled === typed)) &&
     settled.length <= MENTION_CANDIDATES_Q_MAX;
   const res = useQuery<z.infer<typeof MentionCandidatesSchema>>({
     enabled: ask,
     queryKey: ["mention-candidates", id, settled],
     retry: false,
-    staleTime: 30_000,
+    staleTime: isBare ? 5 * 60_000 : 30_000,
     queryFn: ({ signal }) =>
       api.send(
         "POST",

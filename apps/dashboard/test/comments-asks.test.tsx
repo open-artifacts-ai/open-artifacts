@@ -2242,6 +2242,8 @@ describe("@ picker details", () => {
   it("mentions only whole @names after whitespace, longest first", async () => {
     withAgents();
     const posts = calls("POST");
+    const commentPosts = () =>
+      posts.filter((p) => p.path === R.comments(OWNED));
     mount(viewerPath(OWNED));
     const { c, box } = await noteBox();
     fireEvent.change(box, {
@@ -2249,8 +2251,8 @@ describe("@ picker details", () => {
     });
     // Close the menu the trailing text may open, then send.
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(posts.length).toBeGreaterThan(0));
-    const sent = posts[0]?.body as { mentions: { key: string }[] };
+    await waitFor(() => expect(commentPosts().length).toBeGreaterThan(0));
+    const sent = commentPosts()[0]?.body as { mentions: { key: string }[] };
     const keys = sent.mentions.map((m) => m.key).sort();
     expect(keys).toEqual(["agent:bob", "agent:product"]);
   });
@@ -2300,12 +2302,14 @@ describe("@ picker details", () => {
     expect(await within(c).findByRole("alert")).toHaveTextContent(
       "Mention at most 10 agents or people in one comment.",
     );
-    expect(posts).toHaveLength(0);
+    expect(posts.filter((p) => p.path === R.comments(OWNED))).toHaveLength(0);
   });
 
   it("lists who will be notified and removes chips", async () => {
     withAgents();
     const posts = calls("POST");
+    const commentPosts = () =>
+      posts.filter((p) => p.path === R.comments(OWNED));
     mount(viewerPath(OWNED));
     const c = await col();
     const box = await within(c).findByRole("textbox", {
@@ -2329,8 +2333,8 @@ describe("@ picker details", () => {
     expect(box).toHaveValue("@OA Design and go");
     expect(within(c).getByText("Will notify OA Design")).toBeTruthy();
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(posts.length).toBeGreaterThan(0));
-    const sent = posts[0]?.body as Record<string, unknown>;
+    await waitFor(() => expect(commentPosts().length).toBeGreaterThan(0));
+    const sent = commentPosts()[0]?.body as Record<string, unknown>;
     expect(sent.mentions).toEqual([{ key: "agent:design" }]);
     expect(sent).not.toHaveProperty("assign");
   });

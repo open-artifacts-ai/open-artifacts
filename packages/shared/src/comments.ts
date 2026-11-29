@@ -626,7 +626,8 @@ export const MENTION_CANDIDATES_Q_MAX = 40;
 export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
-  q: z.string().min(1).max(MENTION_CANDIDATES_Q_MAX),
+  q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
 /** One candidate from POST R.artifactMentionCandidates (#2770, #3376 part 2). */
