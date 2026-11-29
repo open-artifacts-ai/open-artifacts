@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.285.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.285.0...v0.285.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **roles:** unify session identity with its single role ([#3389](https://github.com/open-artifacts-ai/open-artifacts/issues/3389)) ([#3397](https://github.com/open-artifacts-ai/open-artifacts/issues/3397)) ([1eba289](https://github.com/open-artifacts-ai/open-artifacts/commit/1eba2899aa4a25dab05c35e80d8658296c83c497))
+
 ## [0.285.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.284.0...v0.285.0) (2026-11-29)
 
 
