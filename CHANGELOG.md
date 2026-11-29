@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.294.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.4...v0.294.0) (2026-11-29)
+
+
+### Features
+
+* **pi:** expose create_upload and publish_artifact directly in Pi 1.6 (Refs [#3167](https://github.com/open-artifacts-ai/open-artifacts/issues/3167)) ([#3517](https://github.com/open-artifacts-ai/open-artifacts/issues/3517)) ([13e4663](https://github.com/open-artifacts-ai/open-artifacts/commit/13e466369be6decc87e08dc25e9c0b8e0500c1ba))
+
+
+### Bug Fixes
+
+* **asks:** bypass browser HTTP cache on ask-slots refetch and invalidate on status/edit/take-back ([#3504](https://github.com/open-artifacts-ai/open-artifacts/issues/3504)) ([#3509](https://github.com/open-artifacts-ai/open-artifacts/issues/3509)) ([1a74335](https://github.com/open-artifacts-ai/open-artifacts/commit/1a743351e00da976b04ee4f96864ed5b0274646c))
+* **bus:** replay unacked notices from half-open sockets on reconnect ([#3514](https://github.com/open-artifacts-ai/open-artifacts/issues/3514)) ([#3518](https://github.com/open-artifacts-ai/open-artifacts/issues/3518)) ([e05b7e4](https://github.com/open-artifacts-ai/open-artifacts/commit/e05b7e47a1fcc6adefaf83c0cfba33bb504990b0))
+
 ## [0.293.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.3...v0.293.4) (2026-11-29)
 
 
