@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.289.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.1...v0.289.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mcp:** include JSON payload in content text for non-structuredContent clients ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3480](https://github.com/open-artifacts-ai/open-artifacts/issues/3480)) ([23a94c5](https://github.com/open-artifacts-ai/open-artifacts/commit/23a94c5635445aa20172d3c4b70397baff870aa2))
+
 ## [0.289.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.0...v0.289.1) (2026-11-29)
 
 
