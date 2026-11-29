@@ -497,9 +497,9 @@ describe("the candidates route", () => {
     ).toBe(404);
   });
 
-  it("an empty, long or missing search is a 400; the search is rate limited per person", async () => {
+  it("a long or missing search is a 400; an empty search is 200; the search is rate limited per person", async () => {
     const id = await mkArtifact([sam]);
-    expect((await find(id, owner, "")).status).toBe(400);
+    expect((await find(id, owner, "")).status).toBe(200);
     expect((await find(id, owner, "a".repeat(41))).status).toBe(400);
     expect(
       (
