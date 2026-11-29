@@ -136,7 +136,7 @@ import {
   trimAway,
   writeCodexAway,
 } from "./codex-away.ts";
-import { readCodexControlThreads } from "./codex-control.ts";
+import { MAX_CONTROL_READS, readCodexControlThreads } from "./codex-control.ts";
 import { type CodexThreadName, codexThreadNames } from "./codex-names.ts";
 import { AckTracker, replayAcks, TakenWatch } from "./codex-taken.ts";
 import {
@@ -4686,18 +4686,37 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let codexStopped = false;
   const CODEX_CONTROL_RETRIES = 3;
   const CODEX_CONTROL_BACKOFF_CAP_MS = 2_000;
+  const CODEX_CONTROL_RETRIES_MAX = MAX_CONTROL_READS * 4;
   let codexControlInFlight = false;
   const codexControlInFlightIds = new Set<string>();
-  const codexControlQueued = new Set<string>();
+  const codexControlInFlightRetryMissing = new Set<string>();
+  const codexControlQueued = new Map<string, boolean>();
   const codexControlNewLocks = new Set<string>();
-  const codexControlRetries = new Map<string, number>();
+  const codexControlRetries = new Map<
+    string,
+    { tries: number; retryMissing: boolean }
+  >();
   let codexControlRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const enqueueCodexControl = (thread: string, retryMissing: boolean): void => {
+    const prev = codexControlQueued.get(thread);
+    if (prev !== undefined) {
+      if (retryMissing && !prev) codexControlQueued.set(thread, true);
+      return;
+    }
+    if (codexControlQueued.size >= CODEX_SEEN_LOCKS_MAX) {
+      const oldest = codexControlQueued.keys().next().value;
+      if (oldest !== undefined) codexControlQueued.delete(oldest);
+    }
+    codexControlQueued.set(thread, retryMissing);
+  };
 
   const clearCodexControlState = (): void => {
     if (codexControlRetryTimer !== undefined) {
       clearTimeout(codexControlRetryTimer);
       codexControlRetryTimer = undefined;
     }
+    codexControlInFlightRetryMissing.clear();
     codexControlQueued.clear();
     codexControlNewLocks.clear();
     codexControlRetries.clear();
@@ -4863,7 +4882,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (agents.byRef(t)?.live) codexControlRetries.delete(t);
     if (codexControlRetries.size === 0) return;
     let minTries = CODEX_CONTROL_RETRIES;
-    for (const tries of codexControlRetries.values())
+    for (const { tries } of codexControlRetries.values())
       if (tries < minTries) minTries = tries;
     const delay = Math.min(
       cxControlRetryMs * 2 ** Math.max(0, minTries - 1),
@@ -4872,39 +4891,63 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     codexControlRetryTimer = setTimeout(() => {
       codexControlRetryTimer = undefined;
       if (codexStopped || !codexRoutedHere()) return;
-      const due: string[] = [];
-      for (const t of [...codexControlRetries.keys()]) {
+      const due: [string, boolean][] = [];
+      for (const [t, rec] of [...codexControlRetries.entries()]) {
         if (agents.byRef(t)?.live) codexControlRetries.delete(t);
-        else due.push(t);
+        else due.push([t, rec.retryMissing]);
       }
-      if (due.length > 0) probeCodexControl(due);
+      if (due.length > 0) probeCodexControlEntries(due);
     }, delay);
     codexControlRetryTimer.unref?.();
   };
 
   /**
    * #3027: event-driven query against Codex's local app-server control socket
-   * for fresh untouched TUIs (lock held, no rollout file yet). Coalesces
-   * overlapping event triggers so at most one WebSocket probe runs at a time,
-   * uses bounded exponential backoff ONLY after a transient failure, and
-   * ignores late replies after stop.
+   * for fresh untouched TUIs (lock held, no rollout file yet). Processes IDs in
+   * bounded batches of MAX_CONTROL_READS (64) so no lock is silently dropped,
+   * coalesces overlapping triggers to one WebSocket at a time, uses bounded
+   * exponential backoff ONLY after a transient failure (or a temporary per-ID
+   * read error on a newly seen lock/hook), and ignores late replies after stop.
    */
-  const probeCodexControl = (only: readonly string[]): void => {
+  const probeCodexControlEntries = (
+    entries: readonly [string, boolean][],
+  ): void => {
     if (codexStopped || !codexRoutedHere()) return;
-    const pendingOnly = only.filter((t) => !agents.byRef(t)?.live);
-    if (pendingOnly.length === 0) return;
+    const pending = new Map<string, boolean>();
+    for (const [t, retryMissing] of entries) {
+      if (agents.byRef(t)?.live) continue;
+      pending.set(t, (pending.get(t) ?? false) || retryMissing);
+    }
+    if (pending.size === 0) return;
     if (codexControlInFlight) {
-      for (const t of pendingOnly) {
-        if (!codexControlInFlightIds.has(t)) codexControlQueued.add(t);
+      for (const [t, retryMissing] of pending) {
+        if (codexControlInFlightIds.has(t)) {
+          if (retryMissing) codexControlInFlightRetryMissing.add(t);
+          continue;
+        }
+        enqueueCodexControl(t, retryMissing);
       }
       return;
     }
     codexControlInFlight = true;
     codexControlInFlightIds.clear();
-    for (const t of pendingOnly) codexControlInFlightIds.add(t);
+    codexControlInFlightRetryMissing.clear();
+    let count = 0;
+    for (const [t, retryMissing] of pending) {
+      if (count < MAX_CONTROL_READS) {
+        codexControlInFlightIds.add(t);
+        if (retryMissing) codexControlInFlightRetryMissing.add(t);
+        count++;
+      } else {
+        enqueueCodexControl(t, retryMissing);
+      }
+    }
     const reqOnly = [...codexControlInFlightIds];
     void (async () => {
       let transient = false;
+      let controlMap:
+        | Awaited<ReturnType<typeof readCodexControlThreads>>
+        | undefined;
       try {
         const control = await cxControlThreads(cxHome, {
           known: codexKnownRefs(),
@@ -4915,6 +4958,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           transient = true;
           return;
         }
+        controlMap = control;
         if (control.size > 0) {
           const found = codexCheck.discover(
             codexKnownRefs(),
@@ -4931,41 +4975,71 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // Transient probe error: retry with bounded backoff.
         transient = true;
       } finally {
+        const retryMissingSet = new Set(codexControlInFlightRetryMissing);
         codexControlInFlight = false;
         codexControlInFlightIds.clear();
+        codexControlInFlightRetryMissing.clear();
         if (!codexStopped && codexRoutedHere()) {
+          const retryEntries: [string, boolean][] = [];
           if (transient) {
             for (const t of reqOnly) {
-              if (agents.byRef(t)?.live) {
+              if (agents.byRef(t)?.live) codexControlRetries.delete(t);
+              else retryEntries.push([t, retryMissingSet.has(t)]);
+            }
+          } else {
+            for (const t of reqOnly) {
+              if (
+                !agents.byRef(t)?.live &&
+                retryMissingSet.has(t) &&
+                !controlMap?.has(t)
+              ) {
+                retryEntries.push([t, true]);
+              } else {
                 codexControlRetries.delete(t);
-                continue;
               }
-              const next = (codexControlRetries.get(t) ?? 0) + 1;
+            }
+          }
+          if (retryEntries.length > 0) {
+            for (const [t, rm] of retryEntries) {
+              const prev = codexControlRetries.get(t);
+              const next = (prev?.tries ?? 0) + 1;
               if (next <= CODEX_CONTROL_RETRIES) {
                 if (
-                  !codexControlRetries.has(t) &&
-                  codexControlRetries.size >= CODEX_PENDING_MAX
+                  !prev &&
+                  codexControlRetries.size >= CODEX_CONTROL_RETRIES_MAX
                 ) {
                   const oldest = codexControlRetries.keys().next().value;
                   if (oldest !== undefined) codexControlRetries.delete(oldest);
                 }
-                codexControlRetries.set(t, next);
+                codexControlRetries.set(t, {
+                  tries: next,
+                  retryMissing: (prev?.retryMissing ?? false) || rm,
+                });
               } else {
                 codexControlRetries.delete(t);
               }
             }
             scheduleCodexControlRetry();
-          } else {
-            for (const t of reqOnly) codexControlRetries.delete(t);
           }
           if (codexControlQueued.size > 0) {
-            const next = [...codexControlQueued];
-            codexControlQueued.clear();
-            probeCodexControl(next);
+            const nextBatch: [string, boolean][] = [];
+            for (const entry of codexControlQueued) {
+              codexControlQueued.delete(entry[0]);
+              if (!agents.byRef(entry[0])?.live) nextBatch.push(entry);
+              if (nextBatch.length >= MAX_CONTROL_READS) break;
+            }
+            if (nextBatch.length > 0) probeCodexControlEntries(nextBatch);
           }
         }
       }
     })();
+  };
+
+  const probeCodexControl = (
+    only: readonly string[],
+    retryMissing = false,
+  ): void => {
+    probeCodexControlEntries(only.map((t) => [t, retryMissing]));
   };
 
   const discoverCodex = (only?: readonly string[]): boolean => {
@@ -5022,7 +5096,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         unadmitted.push(t);
       }
     }
-    if (unadmitted.length > 0) probeCodexControl(unadmitted);
+    if (unadmitted.length > 0) probeCodexControl(unadmitted, true);
   };
 
   const flushCodexPending = (): void => {
@@ -5162,7 +5236,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         persistCodex();
       }
       codexControlRetries.delete(parsed.data);
-      probeCodexControl([parsed.data]);
+      probeCodexControl([parsed.data], true);
       if (cxWatchLocks) scheduleCodexDiscover(parsed.data);
       else queueCodexPending(parsed.data);
     }
@@ -5187,7 +5261,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (parsed.success && !agents.byRef(parsed.data)?.live)
           unadmitted.push(parsed.data);
       }
-      if (unadmitted.length > 0) probeCodexControl(unadmitted);
+      if (unadmitted.length > 0) {
+        unadmitted.sort();
+        probeCodexControl(unadmitted, false);
+      }
       return;
     }
     flushCodexPending();

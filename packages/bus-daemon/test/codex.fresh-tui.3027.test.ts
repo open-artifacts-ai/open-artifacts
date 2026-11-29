@@ -3,17 +3,26 @@
 // yet). They must still join the bus at startup, work alongside other fresh or
 // resumed TUIs on the same shared PID, and upgrade seamlessly once the rollout
 // materializes for tool calls.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonHabits } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocketServer } from "ws";
 import {
   type CodexControlThread,
   codexAttestor,
   isSubagent,
   type Proc,
 } from "../src/codex-attest.ts";
+import { MAX_CONTROL_READS } from "../src/codex-control.ts";
 import { daemonHarness, deliverFrame, hello, stopAll } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -123,7 +132,10 @@ function makeWorld() {
     opts?: { known?: ReadonlySet<string>; only?: readonly string[] },
   ) => {
     const out = new Map<string, CodexControlThread>();
-    const ids = opts?.only ?? [...state.control.keys()];
+    const ids = (opts?.only ?? [...state.control.keys()]).slice(
+      0,
+      MAX_CONTROL_READS,
+    );
     for (const id of ids) {
       if (opts?.known?.has(id)) continue;
       const t = state.control.get(id);
@@ -820,6 +832,246 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       await vi.advanceTimersByTimeAsync(60_000);
       for (let i = 0; i < 6; i++) h.daemon.syncNow();
       expect(callCount).toBe(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discovers a fresh untouched TUI behind 64 non-live lock files on startup in bounded batches, then stays quiet", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-batch-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // 64 non-live lock files sorting strictly before THREAD_FRESH (01a2286d-...).
+    for (let i = 1; i <= MAX_CONTROL_READS; i++) {
+      const stale = `01a22800-0000-7000-8000-${String(i).padStart(12, "0")}`;
+      writeLock(w.codexDir, stale);
+    }
+    // 65th lock: a live fresh untouched TUI with no rollout yet.
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    const batches: (readonly string[] | undefined)[] = [];
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          batches.push(opts?.only ? [...opts.only] : undefined);
+          return w.controlThreads(home, opts);
+        },
+        controlRetryMs: 25,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    });
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toHaveLength(MAX_CONTROL_READS);
+    expect(batches[1]).toEqual([THREAD_FRESH]);
+
+    // Quiet relock cycles send zero more control requests.
+    for (let i = 0; i < 12; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(batches).toHaveLength(2);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+  });
+
+  it("retries a temporary per-ID thread/read RPC error on a new lock without a new lock or prompt, with bounded retries", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-rpcerr-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // Real trusted Unix-domain control socket using default readCodexControlThreads.
+    const ctlDir = join(w.codexDir, "app-server-control");
+    mkdirSync(ctlDir, { mode: 0o700 });
+    const sockDir = join(w.codexDir, "target");
+    mkdirSync(sockDir, { mode: 0o700 });
+    const sockPath = join(sockDir, "s");
+    symlinkSync(sockPath, join(ctlDir, "app-server-control.sock"));
+
+    let readsForFresh = 0;
+    const reads: string[] = [];
+    const server = createServer();
+    const wss = new WebSocketServer({ server });
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          id?: number;
+          method?: string;
+          params?: { threadId?: string };
+        };
+        if (msg.method === "initialize") {
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+        } else if (msg.method === "thread/read") {
+          const tid = msg.params?.threadId ?? "";
+          reads.push(tid);
+          if (tid === THREAD_FRESH) {
+            readsForFresh++;
+            if (readsForFresh === 1) {
+              // First read races thread registration: temporary per-ID RPC error.
+              ws.send(
+                JSON.stringify({
+                  id: msg.id,
+                  error: { code: -32602, message: "thread not loaded yet" },
+                }),
+              );
+            } else {
+              ws.send(
+                JSON.stringify({
+                  id: msg.id,
+                  result: {
+                    thread: {
+                      id: THREAD_FRESH,
+                      cwd: CWD,
+                      source: "vscode",
+                      threadSource: "user",
+                      parentThreadId: null,
+                      attachedToThreadId: null,
+                      ephemeral: false,
+                      status: { type: "idle" },
+                    },
+                  },
+                }),
+              );
+            }
+          } else {
+            ws.send(
+              JSON.stringify({
+                id: msg.id,
+                error: { code: -32602, message: "thread not found" },
+              }),
+            );
+          }
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(sockPath, r));
+
+    try {
+      const h = await daemonHarness({
+        attest: undefined,
+        claude: { syncMs: 60_000 },
+        codex: {
+          home: w.codexDir,
+          busHome: busDir,
+          discover: true,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          // Default readCodexControlThreads hits our real Unix-domain control server.
+          controlRetryMs: 25,
+          watchLocks: false,
+          relockEvery: 2,
+          retryMs: 0,
+        },
+      });
+
+      // New lock arrives before Codex finishes exposing it on thread/read.
+      w.state.locks.set(THREAD_FRESH, [APP_PID]);
+      writeLock(w.codexDir, THREAD_FRESH);
+      h.daemon.syncNow();
+
+      // Recovers on bounded retry without any new lock, hook, or prompt.
+      await vi.waitFor(() => {
+        expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      });
+      expect(readsForFresh).toBe(2);
+
+      // Quiet relock cycles send zero more thread/read requests.
+      for (let i = 0; i < 12; i++) h.daemon.syncNow();
+      await h.barrier();
+      expect(reads).toEqual([THREAD_FRESH, THREAD_FRESH]);
+    } finally {
+      wss.close();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("caps retries on a permanent per-ID unavailable read on a new lock (fake timers)", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-rpcbound-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    let callCount = 0;
+    const waiters: (() => void)[] = [];
+    const nextCall = () =>
+      new Promise<void>((r) => {
+        waiters.push(r);
+      });
+
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        // Simulates readCodexControlThreads returning an empty Map after per-ID RPC error.
+        controlThreads: async () => {
+          callCount++;
+          waiters.shift()?.();
+          return new Map<string, CodexControlThread>();
+        },
+        controlRetryMs: 150,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      w.state.locks.set(THREAD_FRESH_2, [APP_PID]);
+      writeLock(w.codexDir, THREAD_FRESH_2);
+
+      const c1 = nextCall();
+      h.daemon.syncNow();
+      await c1;
+      expect(callCount).toBe(1);
+
+      const c2 = nextCall();
+      await vi.advanceTimersByTimeAsync(150);
+      await c2;
+      expect(callCount).toBe(2);
+
+      const c3 = nextCall();
+      await vi.advanceTimersByTimeAsync(300);
+      await c3;
+      expect(callCount).toBe(3);
+
+      const c4 = nextCall();
+      await vi.advanceTimersByTimeAsync(600);
+      await c4;
+      expect(callCount).toBe(4);
+
+      // Strictly bounded: stops after 3 retries (4 total attempts) and stays quiet.
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 6; i++) h.daemon.syncNow();
+      expect(callCount).toBe(4);
     } finally {
       vi.useRealTimers();
     }

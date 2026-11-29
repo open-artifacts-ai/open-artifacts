@@ -27,7 +27,7 @@ export type ReadControlThreadsOpts = {
 const CONTROL_TIMEOUT_MS = 2_000;
 const CONTROL_MAX_PAYLOAD = 256 * 1024;
 const MAX_LOADED_PAGES = 4;
-const MAX_CONTROL_READS = 64;
+export const MAX_CONTROL_READS = 64;
 
 /**
  * A private leaf is renameable if another user controls a parent. Sticky /tmp
