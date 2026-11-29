@@ -5,18 +5,20 @@ import {
   type DesignAppearance,
   DesignAppearanceSchema,
   type DesignApplyChangesSchema,
-  type DesignElementKind,
-  type DesignOrdinaryLayer,
-  projectDesignComponents,
   type DesignComponentOp,
+  type DesignElementKind,
+  DesignLabelSchema,
   type DesignLayout,
   DesignLayoutSchema,
+  type DesignMeasuredEdit,
+  type DesignOrdinaryLayer,
   DesignSnapshotSchema,
   type DesignSource,
   designAppearanceField,
   designBoardPath,
   designElementField,
   designPath,
+  projectDesignComponents,
 } from "@oa/shared";
 import {
   Button,
@@ -40,9 +42,11 @@ import {
 } from "lucide-react";
 import {
   type CSSProperties,
+  type Dispatch,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useId,
@@ -52,11 +56,16 @@ import {
   useState,
 } from "react";
 import type { z } from "zod";
-import { api } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
+import { DesignInlineEditor } from "./DesignInlineEditor";
 import { DesignLayers } from "./DesignLayers";
+import {
+  DesignMeasuredDialog,
+  type MeasuredDraft,
+} from "./DesignMeasuredDialog";
 import { DesignPageDialog } from "./DesignPageDialog";
 import {
   DESIGN_ZOOM_MAX,
@@ -68,6 +77,7 @@ import {
   designIcon,
 } from "./DesignWorkspaceControls";
 import { designKeyboardCommand, runDesignCommand } from "./designCommands";
+import { flowPeers, insertFlow } from "./designFlowSlots";
 import {
   type Artboard,
   type ArtboardRect,
@@ -93,12 +103,24 @@ import {
   type Point,
   startDrag,
 } from "./designGeometry";
+import {
+  type MeasuredPreview,
+  previewMeasuredEdit,
+} from "./designMeasuredPreview";
 import type { DesignSelection } from "./designSelection";
+import {
+  captureSnap,
+  type SnapCapture,
+  type SnapLine,
+  snapDelta,
+} from "./designSnap";
 import { SANDBOX } from "./frame";
 import {
   buildPropertyCommand,
   type DesignEditorState,
   isPosition,
+  type Snapshot,
+  updatePropertyDraft,
 } from "./panels/designPropertyDraft";
 import {
   type DesignCommitController,
@@ -106,6 +128,7 @@ import {
   type DesignTarget,
   designIntent,
 } from "./useDesignCommit";
+import { useDesignFlowReorder } from "./useDesignFlowReorder";
 
 export function useDesignSnapshot(
   id: string,
@@ -171,6 +194,8 @@ export function DesignCanvas({
   onSelect: changeSelection,
   properties,
   propertyState,
+  setPropertyState,
+  definitionGeometry,
   comments,
   cameras: [cameraByPage, setCameraByPage],
   shown,
@@ -187,6 +212,16 @@ export function DesignCanvas({
   onSelect: (selection: DesignSelection) => void;
   properties?: (creatingLayer: boolean) => ReactNode;
   propertyState?: DesignEditorState;
+  setPropertyState?: Dispatch<SetStateAction<DesignEditorState>>;
+  definitionGeometry?: {
+    rootId: string;
+    blocked?: string;
+    intent: (preview: MeasuredPreview) => DesignIntent;
+    submit: (intent: DesignIntent) => Promise<void>;
+    error?: string;
+    retryable?: boolean;
+    clearError: () => void;
+  };
   cameras: ReturnType<typeof useDesignCameras>;
   shown: boolean;
   compact: boolean;
@@ -195,6 +230,23 @@ export function DesignCanvas({
   comments: CommentsApi;
   version: number;
 }) {
+  const [measured, setMeasured] = useState<MeasuredDraft>();
+  const measurement = useRef<AbortController | undefined>(undefined);
+  const [inline, setInline] = useState<{
+    id: string;
+    board: string;
+    label: string;
+    base: Snapshot;
+    projected?: {
+      instanceId: string;
+      nodeId: string;
+      componentsRevision: string | null;
+    };
+    text?: string;
+    error?: string;
+    intent?: DesignIntent;
+    conflict?: boolean;
+  }>();
   const [componentUntil, setComponentUntil] = useState(0);
   const [componentDirty, setComponentDirty] = useState(false);
   const [componentName, setComponentName] = useState<string>();
@@ -206,6 +258,8 @@ export function DesignCanvas({
     appearance?: typeof native.appearance;
     until?: number;
   }>();
+  const snap = useRef<SnapCapture>(undefined);
+  const [snapLines, setSnapLines] = useState<SnapLine[]>([]);
   const [layerPreview, setLayerPreview] = useState<LayerPreview>();
   const [geometryAnnouncement, announceGeometry] = useState("");
   const [geometryAnchor, setGeometryAnchor] = useState<{
@@ -228,14 +282,20 @@ export function DesignCanvas({
       if (raw.kind !== "instance") return [raw];
       const linked = projection.layer(raw.id);
       if (!linked) return [];
-      return projection.board(linked.boardId)
+      return projection
+        .board(linked.boardId)
         .filter(({ lineage }) => lineage?.instanceId === raw.id)
-        .map(({ layer }) => layer.id === raw.id
-          ? { ...layer, parentId: raw.parentId, placement: raw.placement }
-          : layer);
+        .map(({ layer }) =>
+          layer.id === raw.id
+            ? { ...layer, parentId: raw.parentId, placement: raw.placement }
+            : layer,
+        );
     });
-  const layerLabel = (id: string) => projection.layer(id)?.label ?? native.elements[id]?.value;
-  const selectedEffective = selection.element ? projection.layer(selection.element) : undefined;
+  const layerLabel = (id: string) =>
+    projection.layer(id)?.label ?? native.elements[id]?.value;
+  const selectedEffective = selection.element
+    ? projection.layer(selection.element)
+    : undefined;
   const lineage = selectedEffective?.lineage;
   const selectedPage =
     (selection.element || selection.artboard) &&
@@ -243,7 +303,8 @@ export function DesignCanvas({
       boards.some(
         ({ id, elements }) =>
           id === selection.artboard ||
-          id === selectedEffective?.boardId || elements.some((item) => item.id === selection.element),
+          id === selectedEffective?.boardId ||
+          elements.some((item) => item.id === selection.element),
       ),
     );
   const page =
@@ -356,6 +417,13 @@ export function DesignCanvas({
       visibleLayers(artboard).some((item) => item.id === selection.element),
     )?.id;
 
+  useEffect(() => {
+    setMeasured(undefined);
+    return () => {
+      measurement.current?.abort();
+      measurement.current = undefined;
+    };
+  }, [selectedArtboard, shown, compact]);
   const selectedBoardName = artboards.find(
     ({ id }) => id === selectedArtboard,
   )?.name;
@@ -463,7 +531,8 @@ export function DesignCanvas({
   ]);
   const selectLayer = (id: string, extend: boolean) => {
     const board = artboards.find(({ id }) => id === selectedArtboard);
-    const sameBoard = board && visibleLayers(board).some((layer) => layer.id === id);
+    const sameBoard =
+      board && visibleLayers(board).some((layer) => layer.id === id);
     if (!extend || !sameBoard) {
       onSelect({ page: page?.id, element: id, selectedIds: [id] });
       return;
@@ -524,8 +593,7 @@ export function DesignCanvas({
     failedCanvas && canvasIntent.target.operation === "layer-geometry"
       ? canvasIntent.target.ids?.[0]
       : undefined;
-  const failedLayerLabel =
-    failedLayerId && layerLabel(failedLayerId);
+  const failedLayerLabel = failedLayerId && layerLabel(failedLayerId);
   const conflictFields = (
     commit.errorDetails as
       | { fields?: { field: string; value: unknown }[] }
@@ -542,7 +610,10 @@ export function DesignCanvas({
         .flatMap(({ elements }) => elements)
         .find(({ id }) => id === failedLayerId)?.placement
     : undefined;
-  const saving = commit.status === "saving" || (pending?.until ?? 0) > version || componentUntil > version;
+  const saving =
+    commit.status === "saving" ||
+    (pending?.until ?? 0) > version ||
+    componentUntil > version;
   const disabledReason = !editable
     ? "This version is read only"
     : saving
@@ -552,7 +623,9 @@ export function DesignCanvas({
         : undefined;
   const canEdit = !disabledReason;
   const propertiesDirty =
-    componentDirty || (!!propertyState && Object.keys(propertyState.draft).length > 0);
+    componentDirty ||
+    !!inline ||
+    (!!propertyState && Object.keys(propertyState.draft).length > 0);
   const canEditGeometry =
     canEdit &&
     !compact &&
@@ -560,12 +633,26 @@ export function DesignCanvas({
     !propertiesDirty &&
     !projectedChild &&
     selectedIds.length === 1;
+  const allowFlow =
+    canEdit &&
+    !compact &&
+    !hand &&
+    !propertiesDirty &&
+    !editingDefinition &&
+    !measured;
+  const flow = useDesignFlowReorder(
+    allowFlow && shown,
+    selectedArtboard,
+    element?.id,
+  );
   const cancelDrag = useCallback(() => {
     const active = drag.current;
     if (!active) return;
     drag.current = undefined;
     if (active.captureTarget?.hasPointerCapture(active.pointer))
       active.captureTarget.releasePointerCapture(active.pointer);
+    snap.current = undefined;
+    setSnapLines([]);
     setLayerPreview(undefined);
     setPreview(undefined);
   }, []);
@@ -788,7 +875,10 @@ export function DesignCanvas({
     pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12;
   const components = native.components?.value;
   const componentRevision = native.components?.revision ?? null;
-  const componentRevisions = { componentsRevision: componentRevision, layoutRevision: native.layout.revision };
+  const componentRevisions = {
+    componentsRevision: componentRevision,
+    layoutRevision: native.layout.revision,
+  };
   const sendComponent = async (intent: DesignIntent) => {
     if (!editable || !commit.canSubmit) return false;
     try {
@@ -796,35 +886,76 @@ export function DesignCanvas({
       setComponentUntil(saved.version);
       const nextId = intent.target.ids?.[0];
       if (nextId && intent.target.operation === "component-insert")
-        changeSelection({ page: intent.target.page, artboard: intent.target.artboard, element: nextId, focus: true });
+        changeSelection({
+          page: intent.target.page,
+          artboard: intent.target.artboard,
+          element: nextId,
+          focus: true,
+        });
       return true;
     } catch {
       return false;
     }
   };
   const componentOp = (op: DesignComponentOp, target?: DesignTarget) =>
-    sendComponent(designIntent({ baseVersion: version, componentOp: op }, "canvas",
-      target ?? { page: page?.id, artboard: activeArtboard?.id, ids: selectedIds }));
-  const containsInstance = (layers: Artboard["elements"]) => layers.some(({ kind }) => kind === "instance");
+    sendComponent(
+      designIntent(
+        { baseVersion: version, componentOp: op },
+        "canvas",
+        target ?? {
+          page: page?.id,
+          artboard: activeArtboard?.id,
+          ids: selectedIds,
+        },
+      ),
+    );
+  const containsInstance = (layers: Artboard["elements"]) =>
+    layers.some(({ kind }) => kind === "instance");
   const insertLinked = (definitionId: string, duplicate?: string) => {
     const definition = components?.definitions[definitionId];
     if (!definition || !activeArtboard || !canEdit || propertiesDirty) return;
-    const marker = duplicate && activeArtboard.elements.find(({ id }) => id === duplicate);
+    const marker =
+      duplicate && activeArtboard.elements.find(({ id }) => id === duplicate);
     const parentId = marker
       ? marker.parentId
-      : authoredLayer?.kind === "container" ? authoredLayer.id : authoredLayer?.parentId;
-    const layerIds = Object.fromEntries(definition.nodes.map(({ id }) => [id, crypto.randomUUID()]));
+      : authoredLayer?.kind === "container"
+        ? authoredLayer.id
+        : authoredLayer?.parentId;
+    const layerIds = Object.fromEntries(
+      definition.nodes.map(({ id }) => [id, crypto.randomUUID()]),
+    );
     const instanceId = layerIds[definition.nodes[0].id];
-    const siblings = marker && activeArtboard.elements.filter(({ parentId }) => parentId === marker.parentId);
-    const beforeId = siblings && marker ? siblings[siblings.indexOf(marker) + 1]?.id : undefined;
-    const destination = { ...componentRevisions, boardId: activeArtboard.id, parentId, beforeId, layerIds };
-    void componentOp(duplicate
-      ? { ...destination, kind: "duplicateInstance", instanceId: duplicate }
-      : { ...destination, kind: "insertInstance", definitionId },
-      { page: page?.id, artboard: activeArtboard.id, ids: [instanceId], operation: "component-insert" });
+    const siblings =
+      marker &&
+      activeArtboard.elements.filter(
+        ({ parentId }) => parentId === marker.parentId,
+      );
+    const beforeId =
+      siblings && marker
+        ? siblings[siblings.indexOf(marker) + 1]?.id
+        : undefined;
+    const destination = {
+      ...componentRevisions,
+      boardId: activeArtboard.id,
+      parentId,
+      beforeId,
+      layerIds,
+    };
+    void componentOp(
+      duplicate
+        ? { ...destination, kind: "duplicateInstance", instanceId: duplicate }
+        : { ...destination, kind: "insertInstance", definitionId },
+      {
+        page: page?.id,
+        artboard: activeArtboard.id,
+        ids: [instanceId],
+        operation: "component-insert",
+      },
+    );
   };
   const duplicateArtboard = async () => {
-    if (!page || !selectionBoard || containsInstance(selectionBoard.elements)) return;
+    if (!page || !selectionBoard || containsInstance(selectionBoard.elements))
+      return;
     const source = selectionBoard;
     const ids = new Map(
       source.elements.map(({ id }) => [id, crypto.randomUUID()]),
@@ -847,7 +978,8 @@ export function DesignCanvas({
         ...layer,
         id: ids.get(layer.id) ?? layer.id,
         ...(layer.parentId && { parentId: ids.get(layer.parentId) }),
-        ...(layer.kind === "button" && layer.targetBoardId === source.id && { targetBoardId: boardId }),
+        ...(layer.kind === "button" &&
+          layer.targetBoardId === source.id && { targetBoardId: boardId }),
       })),
     };
     const changes: z.infer<typeof DesignApplyChangesSchema>["changes"] = [];
@@ -881,10 +1013,14 @@ export function DesignCanvas({
   const deleteArtboard = async () => {
     if (!page || !selectionBoard) return false;
     const target = selectionBoard.id;
-    const instanceIds = selectionBoard.elements.filter(({ kind }) => kind === "instance").map(({ id }) => id);
+    const instanceIds = selectionBoard.elements
+      .filter(({ kind }) => kind === "instance")
+      .map(({ id }) => id);
     if (instanceIds.length) {
       const saved = await componentOp({
-        kind: "removeInstances", ...componentRevisions, instanceIds,
+        kind: "removeInstances",
+        ...componentRevisions,
+        instanceIds,
         enclosure: { boardIds: [target] },
       });
       if (saved) {
@@ -919,7 +1055,8 @@ export function DesignCanvas({
           .map((board) => {
             if (
               !board.elements.some(
-                (layer) => layer.kind === "button" && layer.targetBoardId === target,
+                (layer) =>
+                  layer.kind === "button" && layer.targetBoardId === target,
               )
             )
               return board;
@@ -962,6 +1099,348 @@ export function DesignCanvas({
       extra,
       target,
     );
+  const commitFlow = (board: Artboard, id: string) => {
+    const baseline = { version, layout: native.layout };
+    return (elements: Artboard["elements"]) => {
+      const layout = baseline.layout.value.map((page) => ({
+        ...page,
+        boards: page.boards.map((entry) =>
+          entry.id === board.id ? { ...entry, elements } : entry,
+        ),
+      }));
+      void saveLayout(
+        layout,
+        [],
+        { page: page?.id, artboard: board.id, ids: [id] },
+        baseline,
+      );
+    };
+  };
+  const measureSelection = async (
+    kind: "group" | "ungroup" | "align",
+    axis: "x" | "y" = "x",
+    edge: "start" | "center" | "end" = "start",
+  ) => {
+    if (!allowFlow || !activeArtboard || inline) return;
+    const live = canvas.current?.querySelector<HTMLElement>(
+      `#board-${CSS.escape(activeArtboard.id)}`,
+    );
+    if (!live) return;
+    const idx = artboards.findIndex(({ id }) => id === activeArtboard.id);
+    const size = rects[idx];
+    const choices = selectedIds.map((id) =>
+      activeArtboard.elements.find((layer) => layer.id === id),
+    );
+    if (!choices.length || choices.some((layer) => !layer)) return;
+    const chosen = new Set(selectedIds);
+    const isNested = (id: string) => {
+      let parent = activeArtboard.elements.find(
+        (layer) => layer.id === id,
+      )?.parentId;
+      while (parent) {
+        if (chosen.has(parent)) return true;
+        parent = activeArtboard.elements.find(
+          ({ id }) => id === parent,
+        )?.parentId;
+      }
+      return false;
+    };
+    const roots =
+      kind === "ungroup"
+        ? activeArtboard.elements
+            .filter(({ parentId }) => parentId === authoredLayer?.id)
+            .map(({ id }) => id)
+        : selectedIds.filter((id) => !isNested(id));
+    if (
+      !roots.length ||
+      (kind !== "ungroup" && roots.length < 2) ||
+      roots.includes(definitionGeometry?.rootId ?? "") ||
+      (kind === "ungroup" && authoredLayer?.kind !== "container")
+    )
+      return;
+    const patches = Object.fromEntries(roots.map((id) => [id, {}]));
+    const title =
+      kind === "group"
+        ? "Group layers"
+        : kind === "ungroup"
+          ? "Ungroup layers"
+          : "Align layers";
+    if (definitionGeometry?.blocked) {
+      setMeasured({ title, error: definitionGeometry.blocked });
+      return;
+    }
+    const baselineParent = activeArtboard.elements.find(
+      ({ id }) => id === roots[0],
+    )?.parentId;
+    const parentLook = baselineParent
+      ? projection.layer(baselineParent)?.appearance
+      : undefined;
+    const peers = flowPeers(activeArtboard.elements, roots[0]);
+    const slots = peers.flatMap(({ id }, index) =>
+      roots.includes(id) ? [index] : [],
+    );
+    const flowGroup =
+      slots.length === roots.length &&
+      slots.at(-1) === slots[0] + slots.length - 1;
+    const edit: DesignMeasuredEdit =
+      kind === "group"
+        ? {
+            kind,
+            rootIds: roots,
+            patches,
+            wrapper: {
+              id: crypto.randomUUID(),
+              label: "Group",
+              placement: flowGroup ? undefined : { mode: "free", x: 0, y: 0 },
+              appearance: {
+                padding: 0,
+                gap:
+                  parentLook?.gap ??
+                  (baselineParent ? 12 : source.fields["token.spacing"].value),
+                direction: parentLook?.direction ?? "column",
+                align: parentLook?.align ?? "start",
+                wrap: parentLook?.wrap ?? false,
+              },
+            },
+          }
+        : kind === "ungroup"
+          ? {
+              kind,
+              rootIds: roots,
+              patches,
+              wrapperId: authoredLayer?.id ?? "",
+            }
+          : { kind, rootIds: roots, patches, axis, edge };
+    const token = new AbortController();
+    measurement.current = token;
+    setMeasured({ title });
+    try {
+      const state = await previewMeasuredEdit({
+        board: activeArtboard,
+        size,
+        native,
+        source,
+        version,
+        imageBase,
+        live,
+        scale: viewport.scale,
+        edit,
+        scopeRoot: definitionGeometry?.rootId,
+        signal: token.signal,
+        fallback: kind === "ungroup" || (kind === "group" && flowGroup),
+      });
+      if (measurement.current !== token) return;
+      const moved =
+        state.edit.kind === "group" ? [state.edit.wrapper.id] : roots;
+      setMeasured({
+        title,
+        state,
+        size,
+        intent:
+          definitionGeometry?.intent(state) ??
+          designIntent(
+            {
+              baseVersion: version,
+              componentOp: {
+                kind: "editMeasuredGeometry",
+                ...componentRevisions,
+                boardId: activeArtboard.id,
+                edit: state.edit,
+              },
+            },
+            "canvas",
+            {
+              page: page?.id,
+              artboard: activeArtboard.id,
+              ids: moved,
+              operation: "measured-edit",
+            },
+          ),
+      });
+    } catch (error) {
+      if (measurement.current === token)
+        setMeasured({
+          title,
+          error:
+            error instanceof Error
+              ? error.message
+              : "The selection could not be measured.",
+        });
+    }
+  };
+  const cancelMeasured = () => {
+    measurement.current?.abort();
+    measurement.current = undefined;
+    definitionGeometry?.clearError();
+    commit.clearError("canvas");
+    setMeasured(undefined);
+  };
+  const saveMeasured = async () => {
+    const intent = measured?.intent;
+    if (!intent || saving) return;
+    if (definitionGeometry) {
+      await definitionGeometry.submit(intent);
+      return;
+    }
+    const saved = await sendComponent(intent);
+    if (!saved) return;
+    setMeasured(undefined);
+    onSelect({
+      page: intent.target.page,
+      artboard: intent.target.artboard,
+      element: intent.target.ids?.[0],
+      selectedIds: intent.target.ids,
+    });
+  };
+  const openInline = (id: string) => {
+    if (
+      !canEdit ||
+      compact ||
+      hand ||
+      editingDefinition ||
+      inline ||
+      !setPropertyState ||
+      !activeArtboard
+    )
+      return;
+    const field = designElementField(id);
+    if (
+      componentDirty ||
+      Object.keys(propertyState?.draft ?? {}).some((key) => key !== field)
+    )
+      return;
+    const target = projection.layer(id);
+    if (!target || !["heading", "text", "button"].includes(target.layer.kind))
+      return;
+    const owner = target.lineage;
+    setInline({
+      id,
+      board: target.boardId,
+      label: target.label,
+      base: propertyState?.base ?? { ...source, version },
+      projected: owner && {
+        instanceId: owner.instanceId,
+        nodeId: owner.definitionNodeId,
+        componentsRevision: componentRevision,
+      },
+    });
+  };
+  const draftLabel =
+    inline &&
+    (inline.projected
+      ? (inline.text ?? inline.label)
+      : (propertyState?.draft[designElementField(inline.id)] ?? inline.label));
+  const changeInline = (value: string) => {
+    if (!inline) return;
+    const text = value.replace(/[\r\n]+/g, " ");
+    if (!inline.projected)
+      setPropertyState?.((previous) =>
+        updatePropertyDraft(
+          inline.base,
+          previous,
+          designElementField(inline.id),
+          text,
+        ),
+      );
+    setInline({
+      ...inline,
+      ...(inline.projected && { text }),
+      error: undefined,
+      intent: undefined,
+    });
+  };
+  const closeInline = () => {
+    if (!inline) return;
+    setInline(undefined);
+    const field = designElementField(inline.id);
+    if (!inline.projected)
+      setPropertyState?.((previous) => {
+        const draft = { ...previous.draft };
+        delete draft[field];
+        return Object.keys(draft).length ? { ...previous, draft } : { draft };
+      });
+    const control = canvas.current?.querySelector<HTMLButtonElement>(
+      `[data-design-select="${CSS.escape(inline.id)}"]`,
+    );
+    if (control?.tabIndex === 0) control.focus({ preventScroll: true });
+    else if (workspace.current) focusLayerRow(workspace.current, inline.id);
+  };
+  const saveInline = async () => {
+    if (!inline || saving || inline.conflict || !projection.layer(inline.id))
+      return;
+    const result = DesignLabelSchema.safeParse(draftLabel);
+    if (!result.success) {
+      setInline({ ...inline, error: "Enter 1–160 characters." });
+      return;
+    }
+    if (result.data === inline.label) {
+      closeInline();
+      return;
+    }
+    const field = designElementField(inline.id);
+    const { projected, base } = inline;
+    const command = projected
+      ? {
+          baseVersion: base.version,
+          componentOp: {
+            kind: "setOverride" as const,
+            ...projected,
+            values: { label: result.data },
+          },
+        }
+      : {
+          baseVersion: base.version,
+          changes: [
+            {
+              field,
+              revision: base.native?.elements[inline.id]?.revision ?? null,
+              value: result.data,
+            },
+          ],
+        };
+    const intent =
+      inline.intent ??
+      designIntent(command, "properties", {
+        artboard: inline.board,
+        ids: [inline.id],
+      });
+    try {
+      const saved = await commit.submit(intent);
+      setComponentUntil(saved.version);
+      closeInline();
+    } catch (error) {
+      const conflict =
+        error instanceof ApiClientError && error.code === "version_conflict";
+      setInline({
+        ...inline,
+        conflict,
+        intent: conflict ? undefined : intent,
+        error: error instanceof Error ? error.message : "Could not save text.",
+      });
+    }
+  };
+  const reviewInline = () => {
+    if (!inline) return;
+    const current = projection.layer(inline.id);
+    if (!current) return;
+    const base = { ...source, version };
+    const field = designElementField(inline.id);
+    if (!inline.projected && draftLabel !== undefined)
+      setPropertyState?.(() =>
+        updatePropertyDraft(base, { draft: {} }, field, draftLabel),
+      );
+    setInline({
+      ...inline,
+      base,
+      label: current.label,
+      conflict: false,
+      error: undefined,
+      projected: inline.projected && {
+        ...inline.projected,
+        componentsRevision: componentRevision,
+      },
+    });
+  };
   const changeParent = (parentId?: string) => {
     if (
       !activeArtboard ||
@@ -1007,6 +1486,17 @@ export function DesignCanvas({
   };
   const moveLayer = (direction: -1 | 1) => {
     if (!activeArtboard || !authoredLayer || !element) return;
+    if (!element.placement) {
+      const peers = flowPeers(activeArtboard.elements, element.id);
+      const index = peers.findIndex(({ id }) => id === element.id);
+      const next = insertFlow(
+        activeArtboard.elements,
+        element.id,
+        index + direction,
+      );
+      if (next) commitFlow(activeArtboard, element.id)(next);
+      return;
+    }
     const next = [...activeArtboard.elements];
     const siblings = next.filter(
       (item) =>
@@ -1022,10 +1512,17 @@ export function DesignCanvas({
   };
   const copiedLayers =
     authoredLayer && activeArtboard
-      ? [authoredLayer, ...orderLayers(activeArtboard.elements, authoredLayer.id)]
+      ? [
+          authoredLayer,
+          ...orderLayers(activeArtboard.elements, authoredLayer.id),
+        ]
       : [];
   const duplicateLayer = async () => {
-    if (!activeArtboard || !authoredLayer || elementCount + copiedLayers.length > 96)
+    if (
+      !activeArtboard ||
+      !authoredLayer ||
+      elementCount + copiedLayers.length > 96
+    )
       return;
     if (authoredLayer.kind === "instance" && lineage) {
       insertLinked(lineage.definitionId, authoredLayer.id);
@@ -1068,11 +1565,17 @@ export function DesignCanvas({
   };
   const removeLayer = async () => {
     if (!activeArtboard || !authoredLayer) return false;
-    const instanceIds = copiedLayers.filter(({ kind }) => kind === "instance").map(({ id }) => id);
+    const instanceIds = copiedLayers
+      .filter(({ kind }) => kind === "instance")
+      .map(({ id }) => id);
     if (instanceIds.length) {
       const saved = await componentOp({
-        kind: "removeInstances", ...componentRevisions, instanceIds,
-        ...(authoredLayer.kind !== "instance" && { enclosure: { layerIds: [authoredLayer.id] } }),
+        kind: "removeInstances",
+        ...componentRevisions,
+        instanceIds,
+        ...(authoredLayer.kind !== "instance" && {
+          enclosure: { layerIds: [authoredLayer.id] },
+        }),
       });
       if (saved) onSelect({ page: page?.id, artboard: activeArtboard.id });
       return saved;
@@ -1109,7 +1612,9 @@ export function DesignCanvas({
     if (!activeArtboard || projectedChild) return;
     const id = crypto.randomUUID();
     const parentId =
-      authoredLayer?.kind === "container" ? authoredLayer.id : authoredLayer?.parentId;
+      authoredLayer?.kind === "container"
+        ? authoredLayer.id
+        : authoredLayer?.parentId;
     const labels = {
       heading: "Heading",
       text: "Text",
@@ -1149,7 +1654,11 @@ export function DesignCanvas({
   };
   const removeLayerDisabled =
     disabledReason ??
-    (projectedChild ? "Edit Main to remove this layer" : !element || selectedIds.length > 1 ? "Select one layer" : undefined);
+    (projectedChild
+      ? "Edit Main to remove this layer"
+      : !element || selectedIds.length > 1
+        ? "Select one layer"
+        : undefined);
   const removeBoardDisabled =
     disabledReason ?? (!selectionBoard ? "Select an Artboard" : undefined);
   const commands = {
@@ -1162,11 +1671,13 @@ export function DesignCanvas({
       run: addElement,
       disabledReason:
         disabledReason ??
-        (projectedChild ? "Edit Main to add child layers" : !activeArtboard
-          ? "Select an Artboard"
-          : elementCount >= 96
-            ? "Layer limit reached"
-            : undefined),
+        (projectedChild
+          ? "Edit Main to add child layers"
+          : !activeArtboard
+            ? "Select an Artboard"
+            : elementCount >= 96
+              ? "Layer limit reached"
+              : undefined),
     },
     removeLayer: {
       run: () => setConfirmDelete("layer"),
@@ -1236,7 +1747,7 @@ export function DesignCanvas({
     void runDesignCommand(command).catch(() => undefined);
   };
   const zoom = (factor: number, center?: Point) => {
-    if (isLayerDrag(drag.current)) return;
+    if (isLayerDrag(drag.current) || flow.hasPointer()) return;
     const node = canvas.current;
     if (!node) return;
     setCamera((previous) => {
@@ -1261,7 +1772,7 @@ export function DesignCanvas({
     const node = canvas.current;
     if (!node) return;
     const wheel = (event: WheelEvent) => {
-      if (drag.current) {
+      if (drag.current || flow.hasPointer()) {
         event.preventDefault();
         return;
       }
@@ -1330,12 +1841,26 @@ export function DesignCanvas({
     const { id, target, base } = layer;
     const { placement, look } = preview;
     if (layer.componentsRevision && look && preview.resizedAxes?.length) {
-      const rootSize = Object.fromEntries(preview.resizedAxes.map((axis) => [axis, { mode: "fixed", px: look[axis] }]));
-      const intent = designIntent({
-        baseVersion: base.version,
-        componentOp: { kind: "setInstanceGeometry", instanceId: id,
-          componentsRevision: layer.componentsRevision, layoutRevision: base.layout.revision, rootSize },
-      }, "canvas", target);
+      const rootSize = Object.fromEntries(
+        preview.resizedAxes.map((axis) => [
+          axis,
+          { mode: "fixed", px: look[axis] },
+        ]),
+      );
+      const intent = designIntent(
+        {
+          baseVersion: base.version,
+          componentOp: {
+            kind: "setInstanceGeometry",
+            instanceId: id,
+            componentsRevision: layer.componentsRevision,
+            layoutRevision: base.layout.revision,
+            rootSize,
+          },
+        },
+        "canvas",
+        target,
+      );
       void sendComponent(intent).then((saved) => {
         if (!saved) return;
         setPreview(undefined);
@@ -1374,6 +1899,10 @@ export function DesignCanvas({
     const layer = captureLayer(id, resize);
     if (!layer) return;
     event.stopPropagation();
+    const shell = canvas.current && layerShell(canvas.current, id);
+    snap.current = shell
+      ? captureSnap(shell, viewport.scale, resize)
+      : undefined;
     drag.current = startDrag(event, { x: 0, y: 0 }, viewport.scale, {
       kind: resize ? "layer-resize" : "layer-move",
       layer,
@@ -1410,7 +1939,51 @@ export function DesignCanvas({
     const result = layerDelta(layer, delta);
     if (result) submitLayerGeometry(layer, result);
   };
+  const snappingPreview = (
+    active: CanvasDrag & { layer: LayerGeometry },
+    event: PointerEvent<HTMLElement>,
+  ) => {
+    const raw = dragPoint(event, active);
+    const guides = snap.current;
+    const result = layerDelta(
+      active.layer,
+      guides ? snapDelta(guides, raw, event.altKey) : raw,
+    );
+    const verified =
+      result && guides
+        ? guides.active.filter(({ axis, at }) => {
+            const horizontal = axis === "x";
+            const measured = active.layer.measured;
+            const start = guides.box[axis];
+            let edges: number[];
+            if (measured) {
+              const sizeAxis = horizontal ? "width" : "height";
+              const px = result.look?.[sizeAxis];
+              if (px === undefined || !result.resizedAxes?.includes(sizeAxis))
+                return false;
+              edges = [start + px * guides.scale];
+            } else {
+              const offset =
+                ((result.placement?.[axis] ?? active.layer.placement[axis]) -
+                  active.layer.placement[axis]) *
+                guides.scale;
+              const size = horizontal ? guides.box.width : guides.box.height;
+              edges = [
+                start + offset,
+                start + offset + size / 2,
+                start + offset + size,
+              ];
+            }
+            return edges.some(
+              (edge) => Math.abs(edge - at) <= guides.scale / 2 + 0.01,
+            );
+          })
+        : [];
+    setSnapLines(verified);
+    return result;
+  };
   const updateDrag = (event: PointerEvent<HTMLElement>) => {
+    if (flow.pointerMove(event)) return;
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
     if (
@@ -1424,7 +1997,7 @@ export function DesignCanvas({
     suppressClick.current = true;
     const pos = dragPoint(event, active);
     if (isLayerDrag(active)) {
-      setLayerPreview(layerDelta(active.layer, dragPoint(event, active)));
+      setLayerPreview(snappingPreview(active, event));
     } else if (active.kind === "artboard" && active.resize) {
       setPreview({ id: active.artboard, size: dragSize(pos, active.resize) });
     } else if (active.kind === "artboard") {
@@ -1437,12 +2010,21 @@ export function DesignCanvas({
     }
   };
   const finishDrag = (event: PointerEvent<HTMLElement>) => {
+    const movedFlow = flow.finish(event);
+    if (movedFlow !== undefined) {
+      suppressClick.current = movedFlow;
+      return;
+    }
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
+    const geometry =
+      isLayerDrag(active) && event.type === "pointerup" && suppressClick.current
+        ? snappingPreview(active, event)
+        : undefined;
     cancelDrag();
     if (isLayerDrag(active)) {
       if (event.type === "pointerup" && suppressClick.current) {
-        const result = layerDelta(active.layer, dragPoint(event, active));
+        const result = geometry;
         if (result) submitLayerGeometry(active.layer, result);
       }
       return;
@@ -1611,7 +2193,8 @@ export function DesignCanvas({
     selectedIds.length === 1 &&
     !projectedChild &&
     element &&
-    activeArtboard && visibleLayers(activeArtboard).some(({ placement }) => placement) &&
+    activeArtboard &&
+    visibleLayers(activeArtboard).some(({ placement }) => placement) &&
     (clippedSelection !== element.id || isLayerDrag(drag.current))
       ? element.id
       : undefined;
@@ -1700,12 +2283,45 @@ export function DesignCanvas({
     onSelect({ page: page?.id, artboard: id, focus });
   };
   const locate = () => onSelect({ ...selection, focus: true });
+  const inlineBox =
+    inline &&
+    canvas.current &&
+    layerShell(canvas.current, inline.id)?.getBoundingClientRect();
+  const canvasBox = canvas.current?.getBoundingClientRect();
+  const inlinePosition =
+    inlineBox &&
+    canvasBox &&
+    inlineBox.right > canvasBox.left &&
+    inlineBox.left < canvasBox.right &&
+    inlineBox.bottom > canvasBox.top &&
+    inlineBox.top < canvasBox.bottom
+      ? {
+          left: Math.max(
+            0,
+            Math.min(inlineBox.left - canvasBox.left, canvasBox.width - 225),
+          ),
+          top: Math.max(
+            DESIGN_CANVAS_TOP,
+            Math.min(inlineBox.top - canvasBox.top, canvasBox.height - 115),
+          ),
+        }
+      : { left: 12, top: DESIGN_CANVAS_TOP };
   const renderLayers = (board: Artboard) => (
     <DesignLayers
       board={{ ...board, elements: visibleLayers(board) }}
       labelOf={layerLabel}
-      validParentIds={new Set(board.elements.filter(({ kind }) => kind === "container").map(({ id }) => id))}
-      structureBlocked={projectedChild ? "Edit Main to change this layer’s structure." : undefined}
+      validParentIds={
+        new Set(
+          board.elements
+            .filter(({ kind }) => kind === "container")
+            .map(({ id }) => id),
+        )
+      }
+      structureBlocked={
+        projectedChild
+          ? "Edit Main to change this layer’s structure."
+          : undefined
+      }
       selected={board.id === selectedArtboard ? element : undefined}
       selectedIds={selectedIds}
       select={(id, extend) => {
@@ -1718,11 +2334,55 @@ export function DesignCanvas({
           : undefined
       }
       duplicate={
-        !projectedChild && (authoredLayer?.kind === "instance" || !containsInstance(copiedLayers)) &&
-        elementCount + copiedLayers.length <= 96 ? () => void duplicateLayer() : undefined
+        !projectedChild &&
+        (authoredLayer?.kind === "instance" ||
+          !containsInstance(copiedLayers)) &&
+        elementCount + copiedLayers.length <= 96
+          ? () => void duplicateLayer()
+          : undefined
       }
-      duplicateReason={authoredLayer?.kind !== "instance" && containsInstance(copiedLayers)
-        ? "Duplicate linked instances individually." : undefined}
+      duplicateReason={
+        authoredLayer?.kind !== "instance" && containsInstance(copiedLayers)
+          ? "Duplicate linked instances individually."
+          : undefined
+      }
+      reorderHandle={
+        allowFlow && board.id === selectedArtboard
+          ? (id) => {
+              if (flowPeers(board.elements, id).length < 2) return;
+              return {
+                onPointerDown: (event) => {
+                  const host = event.currentTarget.closest<HTMLElement>(
+                    "section[aria-label$=' layers']",
+                  );
+                  if (host)
+                    flow.pointerDown(
+                      event,
+                      id,
+                      board,
+                      host,
+                      commitFlow(board, id),
+                      true,
+                    );
+                },
+                onPointerMove: (event) => {
+                  flow.pointerMove(event);
+                },
+                onPointerUp: (event) => {
+                  flow.finish(event);
+                },
+                onPointerCancel: (event) => {
+                  flow.finish(event);
+                },
+                onLostPointerCapture: (event) => {
+                  flow.finish(event);
+                },
+                onKeyDown: (event) =>
+                  flow.key(event, id, board, commitFlow(board, id)),
+              };
+            }
+          : undefined
+      }
       move={moveLayer}
       remove={commands.removeLayer.disabledReason ? undefined : removeLayer}
       confirm={confirmDelete === "layer" && board.id === selectedArtboard}
@@ -1734,32 +2394,105 @@ export function DesignCanvas({
     />
   );
   const componentSection = !compact && (
-    <section aria-label="Components" className="grid gap-2 border-t border-border p-3">
+    <section
+      aria-label="Components"
+      className="grid gap-2 border-t border-border p-3"
+    >
       <h2 className="text-xs font-semibold">Components</h2>
-      {editable && authoredLayer?.kind === "container" && selectedIds.length === 1 && (
-        <Button size="sm" variant="outline" disabled={!canEdit || propertiesDirty || containsInstance(copiedLayers)}
-          title={containsInstance(copiedLayers) ? "A Main cannot contain a linked instance." : undefined}
-          onClick={() => setComponentName(label ?? "Component")}>Create component</Button>
-      )}
+      {editable &&
+        authoredLayer?.kind === "container" &&
+        selectedIds.length === 1 && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              !canEdit || propertiesDirty || containsInstance(copiedLayers)
+            }
+            title={
+              containsInstance(copiedLayers)
+                ? "A Main cannot contain a linked instance."
+                : undefined
+            }
+            onClick={() => setComponentName(label ?? "Component")}
+          >
+            Create component
+          </Button>
+        )}
       {Object.entries(components?.definitions ?? {}).map(([id, definition]) => {
-        const inUse = Object.values(components?.instances ?? {}).some(({ definitionId }) => definitionId === id);
-        return <div key={id} className="grid gap-1 border-t border-border py-2">
-          <p className="break-words text-sm font-medium">{definition.name}</p>
-          {editable && <div className="flex flex-wrap gap-1">
-            <Button variant="ghost" size="sm" disabled={!canEdit || propertiesDirty} onClick={() => setEditingDefinition(id)}>Edit Main</Button>
-            <Button variant="ghost" size="sm" disabled={!canEdit || !activeArtboard || propertiesDirty ||
-              elementCount + definition.nodes.length > 96}
-              onClick={() => insertLinked(id)}>Insert instance</Button>
-            <Button variant="ghost" size="sm" disabled={!canEdit || propertiesDirty}
-              onClick={() => void componentOp({ kind: "duplicateDefinition", definitionId: id, componentsRevision: componentRevision,
-                newDefinitionId: crypto.randomUUID(), name: `${definition.name.slice(0, 155)} copy`,
-                nodeIdsByNodeId: Object.fromEntries(definition.nodes.map(({ id: nodeId }) => [nodeId, crypto.randomUUID()])),
-              })}>Duplicate Main</Button>
-            <Button variant="ghost" size="sm" disabled={!canEdit || inUse || propertiesDirty}
-              title={inUse ? "Detach or remove linked instances first." : undefined}
-              onClick={() => void componentOp({ kind: "deleteDefinition", definitionId: id, componentsRevision: componentRevision })}>Delete Main</Button>
-          </div>}
-        </div>;
+        const inUse = Object.values(components?.instances ?? {}).some(
+          ({ definitionId }) => definitionId === id,
+        );
+        return (
+          <div key={id} className="grid gap-1 border-t border-border py-2">
+            <p className="break-words text-sm font-medium">{definition.name}</p>
+            {editable && (
+              <div className="flex flex-wrap gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canEdit || propertiesDirty}
+                  onClick={() => setEditingDefinition(id)}
+                >
+                  Edit Main
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={
+                    !canEdit ||
+                    !activeArtboard ||
+                    propertiesDirty ||
+                    elementCount + definition.nodes.length > 96
+                  }
+                  onClick={() => insertLinked(id)}
+                >
+                  Insert instance
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canEdit || propertiesDirty}
+                  onClick={() =>
+                    void componentOp({
+                      kind: "duplicateDefinition",
+                      definitionId: id,
+                      componentsRevision: componentRevision,
+                      newDefinitionId: crypto.randomUUID(),
+                      name: `${definition.name.slice(0, 155)} copy`,
+                      nodeIdsByNodeId: Object.fromEntries(
+                        definition.nodes.map(({ id: nodeId }) => [
+                          nodeId,
+                          crypto.randomUUID(),
+                        ]),
+                      ),
+                    })
+                  }
+                >
+                  Duplicate Main
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canEdit || inUse || propertiesDirty}
+                  title={
+                    inUse
+                      ? "Detach or remove linked instances first."
+                      : undefined
+                  }
+                  onClick={() =>
+                    void componentOp({
+                      kind: "deleteDefinition",
+                      definitionId: id,
+                      componentsRevision: componentRevision,
+                    })
+                  }
+                >
+                  Delete Main
+                </Button>
+              </div>
+            )}
+          </div>
+        );
       })}
     </section>
   );
@@ -2035,6 +2768,90 @@ export function DesignCanvas({
                   : (label ?? selectedBoardName)}
               </h3>
             </div>
+            {canEdit &&
+              !compact &&
+              !hand &&
+              !inline &&
+              selectedIds.length === 1 &&
+              element &&
+              ["heading", "text", "button"].includes(element.kind) &&
+              Object.keys(propertyState?.draft ?? {}).every(
+                (field) => field === designElementField(element.id),
+              ) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="my-2"
+                  onClick={() => openInline(element.id)}
+                >
+                  Edit text on Canvas
+                </Button>
+              )}
+            {allowFlow &&
+              !inline &&
+              selectedIds.every(
+                (id) =>
+                  id !== definitionGeometry?.rootId &&
+                  selectionBoard.elements.some((layer) => layer.id === id),
+              ) && (
+                <div className="flex flex-wrap gap-2 border-b border-border py-2">
+                  {selectedIds.length > 1 && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void measureSelection("group")}
+                      >
+                        Group
+                      </Button>
+                      <label
+                        className="sr-only"
+                        htmlFor={`${propertyIds}-align`}
+                      >
+                        Align layers
+                      </label>
+                      <select
+                        id={`${propertyIds}-align`}
+                        className="h-10 rounded-md border border-input bg-background px-2 text-sm"
+                        value=""
+                        onChange={(event) => {
+                          const [axis, edge] = event.currentTarget.value.split(
+                            ":",
+                          ) as ["x" | "y", "start" | "center" | "end"];
+                          if (axis && edge)
+                            void measureSelection("align", axis, edge);
+                        }}
+                      >
+                        <option value="">Align layers</option>
+                        <option value="x:start">Align left</option>
+                        <option value="x:center">
+                          Align horizontal centers
+                        </option>
+                        <option value="x:end">Align right</option>
+                        <option value="y:start">Align top</option>
+                        <option value="y:center">Align vertical centers</option>
+                        <option value="y:end">Align bottom</option>
+                      </select>
+                    </>
+                  )}
+                  {selectedIds.length === 1 &&
+                    authoredLayer?.kind === "container" &&
+                    selectionBoard.elements.some(
+                      ({ parentId }) => parentId === authoredLayer.id,
+                    ) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void measureSelection("ungroup")}
+                      >
+                        Ungroup
+                      </Button>
+                    )}
+                </div>
+              )}
             {properties?.(creatingLayer)}
           </div>
         ) : (
@@ -2042,7 +2859,13 @@ export function DesignCanvas({
             key={element?.id ?? selectionBoard.id}
             board={selectionBoard}
             rect={rects[boardIndex]}
-            layer={authoredLayer?.kind === "instance" ? selectedEffective?.layer : element?.kind === "instance" ? undefined : element}
+            layer={
+              authoredLayer?.kind === "instance"
+                ? selectedEffective?.layer
+                : element?.kind === "instance"
+                  ? undefined
+                  : element
+            }
             projection={projection}
             count={selectedIds.length}
             native={native}
@@ -2061,27 +2884,93 @@ export function DesignCanvas({
       style={style}
       onKeyDown={onWorkspaceKey}
     >
-      <Dialog open={componentName !== undefined} onOpenChange={(open) => { if (!open) setComponentName(undefined); }}>
+      {measured && (
+        <DesignMeasuredDialog
+          measured={measured}
+          source={source}
+          version={version}
+          imageBase={imageBase}
+          saving={saving}
+          failure={
+            definitionGeometry?.error ??
+            (canvasIntent?.target.operation === "measured-edit"
+              ? commit.error
+              : undefined)
+          }
+          retryable={definitionGeometry?.retryable ?? commit.retryable}
+          cancel={cancelMeasured}
+          save={() => void saveMeasured()}
+        />
+      )}
+      {flow.indicator && (
+        <div
+          data-design-flow-insertion
+          aria-hidden="true"
+          className="pointer-events-none fixed z-50 bg-primary"
+          style={flow.indicator.rect}
+        />
+      )}
+      <p aria-live="polite" className="sr-only">
+        {flow.message}
+      </p>
+      <Dialog
+        open={componentName !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setComponentName(undefined);
+        }}
+      >
         <DialogContent>
           <DialogTitle>Create component</DialogTitle>
-          <DialogDescription>The selected container becomes the first linked instance.</DialogDescription>
-          <form className="grid gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            if (!componentName?.trim() || !authoredLayer || !activeArtboard) return;
-            const operation: DesignComponentOp = { kind: "createFromSelection", ...componentRevisions,
-              boardId: activeArtboard.id, rootLayerId: authoredLayer.id, definitionId: crypto.randomUUID(),
-              name: componentName.trim(), nodeIdsByLayerId: Object.fromEntries(copiedLayers.map(({ id }) => [id, crypto.randomUUID()])),
-            };
-            setComponentName(undefined);
-            void componentOp(operation);
-          }}>
-            <label className="grid gap-1 text-sm">Component name
-              <input className="h-9 rounded-md border border-input bg-background px-2" required maxLength={160}
-                value={componentName ?? ""} onChange={(event) => setComponentName(event.currentTarget.value)} />
+          <DialogDescription>
+            The selected container becomes the first linked instance.
+          </DialogDescription>
+          <form
+            className="grid gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!componentName?.trim() || !authoredLayer || !activeArtboard)
+                return;
+              const operation: DesignComponentOp = {
+                kind: "createFromSelection",
+                ...componentRevisions,
+                boardId: activeArtboard.id,
+                rootLayerId: authoredLayer.id,
+                definitionId: crypto.randomUUID(),
+                name: componentName.trim(),
+                nodeIdsByLayerId: Object.fromEntries(
+                  copiedLayers.map(({ id }) => [id, crypto.randomUUID()]),
+                ),
+              };
+              setComponentName(undefined);
+              void componentOp(operation);
+            }}
+          >
+            <label className="grid gap-1 text-sm">
+              Component name
+              <input
+                className="h-9 rounded-md border border-input bg-background px-2"
+                required
+                maxLength={160}
+                value={componentName ?? ""}
+                onChange={(event) =>
+                  setComponentName(event.currentTarget.value)
+                }
+              />
             </label>
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => setComponentName(undefined)}>Cancel</Button>
-              <Button type="submit" disabled={!canEdit || !componentName?.trim()}>Create component</Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setComponentName(undefined)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={!canEdit || !componentName?.trim()}
+              >
+                Create component
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -2289,8 +3178,11 @@ export function DesignCanvas({
                     }
                   : undefined
               }
-              duplicateDisabledReason={selectionBoard && containsInstance(selectionBoard.elements)
-                ? "Duplicate linked instances individually." : undefined}
+              duplicateDisabledReason={
+                selectionBoard && containsInstance(selectionBoard.elements)
+                  ? "Duplicate linked instances individually."
+                  : undefined
+              }
               duplicateDisabled={
                 !selectionBoard ||
                 containsInstance(selectionBoard.elements) ||
@@ -2345,7 +3237,11 @@ export function DesignCanvas({
                   <Button
                     size="sm"
                     disabled={saving}
-                    onClick={() => void ("componentOp" in canvasIntent.command ? sendComponent(canvasIntent) : sendLayout(canvasIntent))}
+                    onClick={() =>
+                      void ("componentOp" in canvasIntent.command
+                        ? sendComponent(canvasIntent)
+                        : sendLayout(canvasIntent))
+                    }
                   >
                     {["geometry", "layer-geometry"].includes(
                       canvasIntent.target.operation ?? "",
@@ -2531,7 +3427,34 @@ export function DesignCanvas({
                         selectLayer(id, extend);
                       suppressClick.current = false;
                     }}
-                    onLayerPointerDown={beginLayerDrag}
+                    onLayerPointerDown={(event, id) => {
+                      if (id !== element?.id || element.placement) {
+                        beginLayerDrag(event, id);
+                        return;
+                      }
+                      if (
+                        canvas.current &&
+                        selectedIds.length === 1 &&
+                        !drag.current
+                      )
+                        flow.pointerDown(
+                          event,
+                          id,
+                          artboard,
+                          canvas.current,
+                          commitFlow(artboard, id),
+                        );
+                    }}
+                    labelPreview={
+                      inline &&
+                      inline.board === artboard.id &&
+                      draftLabel !== undefined
+                        ? { id: inline.id, text: draftLabel }
+                        : undefined
+                    }
+                    onEditLabel={
+                      canEdit && !compact && !hand ? openInline : undefined
+                    }
                     onLayerKeyDown={nudgeLayer}
                     onReplaceImage={
                       editable && properties
@@ -2679,6 +3602,55 @@ export function DesignCanvas({
                 )}
               </div>
             )}
+          {snapLines.map(({ axis, at }) => (
+            <div
+              key={axis}
+              data-design-snap-guide
+              aria-hidden
+              className="pointer-events-none absolute z-30 bg-primary"
+              style={
+                axis === "x"
+                  ? {
+                      left: at - (canvasBox?.left ?? 0),
+                      width: 1,
+                      top: 0,
+                      bottom: 0,
+                    }
+                  : {
+                      top: at - (canvasBox?.top ?? 0),
+                      height: 1,
+                      left: 0,
+                      right: 0,
+                    }
+              }
+            />
+          ))}
+          {inline && editable && !compact && draftLabel !== undefined && (
+            <div className="absolute z-40" style={inlinePosition}>
+              <DesignInlineEditor
+                key={inline.id}
+                label={inline.label}
+                value={draftLabel}
+                busy={saving}
+                onChange={changeInline}
+                onSave={() => void saveInline()}
+                onCancel={closeInline}
+                copy={inline.conflict || !projection.layer(inline.id)}
+                error={
+                  !projection.layer(inline.id)
+                    ? "This layer was removed. Copy the draft or cancel."
+                    : inline.conflict
+                      ? `The current text is “${projection.layer(inline.id)?.label}”. Review it before saving your draft.`
+                      : inline.error
+                }
+                review={
+                  inline.conflict && projection.layer(inline.id)
+                    ? reviewInline
+                    : undefined
+                }
+              />
+            </div>
+          )}
           <p aria-live="polite" className="sr-only">
             {geometryAnnouncement}
           </p>

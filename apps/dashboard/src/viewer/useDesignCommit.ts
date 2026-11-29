@@ -17,6 +17,7 @@ export type DesignTarget = {
     | "add-page"
     | "rename-page"
     | "geometry"
+    | "measured-edit"
     | "layer-geometry"
     | "add-layer"
     | "component-insert";

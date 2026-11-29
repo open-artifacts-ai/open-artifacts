@@ -1,8 +1,8 @@
 import {
   type DesignSource,
-  type projectDesignComponents,
   designElementStyles,
   designMark,
+  type projectDesignComponents,
   resolveDesignAppearance,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -32,6 +32,8 @@ export function ArtboardContent({
   onOpenArtboard,
   onReplaceImage,
   onLayerPointerDown,
+  onEditLabel,
+  labelPreview,
   onLayerKeyDown,
 }: {
   outline?: number;
@@ -49,6 +51,8 @@ export function ArtboardContent({
   onSelect: (id: string, extend: boolean, keyboard: boolean) => void;
   onOpenArtboard: (id: string) => void;
   onReplaceImage?: (id: string) => void;
+  labelPreview?: { id: string; text: string };
+  onEditLabel?: (id: string) => void;
   onLayerPointerDown?: (
     event: React.PointerEvent<HTMLButtonElement>,
     id: string,
@@ -144,11 +148,17 @@ export function ArtboardContent({
         const selected =
           selectedIds?.includes(item.id) ?? selectedElement === item.id;
         const linked = projection?.layer(item.id);
-        const label = linked?.label ?? elements[item.id]?.value ?? item.kind;
-        const look = linked?.lineage && appearance?.[item.id]?.value == null ? linked.appearance : resolveDesignAppearance(
-          appearance?.[item.id]?.value,
-          styles?.value,
-        );
+        const label =
+          labelPreview?.id === item.id
+            ? labelPreview.text
+            : (linked?.label ?? elements[item.id]?.value ?? item.kind);
+        const look =
+          linked?.lineage && appearance?.[item.id]?.value == null
+            ? linked.appearance
+            : resolveDesignAppearance(
+                appearance?.[item.id]?.value,
+                styles?.value,
+              );
         const image = look?.image;
         const imageSrc = image?.startsWith("design/assets/")
           ? imageBase && new URL(image, imageBase).href
@@ -219,8 +229,20 @@ export function ArtboardContent({
                 aria-pressed={selected}
                 className={`absolute inset-0 cursor-pointer rounded-[inherit] ${controlClass}`}
                 onClick={select}
+                onDoubleClick={() => onEditLabel?.(item.id)}
                 onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
-                onKeyDown={(event) => onLayerKeyDown?.(event, item.id)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "F2" &&
+                    onEditLabel &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onEditLabel(item.id);
+                  } else onLayerKeyDown?.(event, item.id);
+                }}
               />
               {item.kind === "container" ? (
                 renderChildren(item.id, look?.direction ?? "column")
@@ -281,6 +303,20 @@ export function ArtboardContent({
                 aria-pressed={selected}
                 className="absolute inset-0 cursor-pointer rounded-[inherit] hover:outline hover:outline-blue-600 focus-visible:outline focus-visible:outline-blue-600"
                 onClick={select}
+                onDoubleClick={() => onEditLabel?.(item.id)}
+                onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "F2" &&
+                    onEditLabel &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onEditLabel(item.id);
+                  } else onLayerKeyDown?.(event, item.id);
+                }}
               />
               {renderChildren(item.id, look?.direction ?? "column")}
             </div>
@@ -316,6 +352,20 @@ export function ArtboardContent({
             }
             className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
             onClick={select}
+            onDoubleClick={() => onEditLabel?.(item.id)}
+            onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "F2" &&
+                onEditLabel &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                onEditLabel(item.id);
+              } else onLayerKeyDown?.(event, item.id);
+            }}
           >
             {item.kind === "image"
               ? imageContent

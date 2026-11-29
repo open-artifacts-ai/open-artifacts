@@ -1161,6 +1161,7 @@ function Viewer({
               <DesignCanvas
                 commit={designCommit}
                 propertyState={designState[0]}
+                setPropertyState={designState[1]}
                 source={snapshot.data}
                 native={native}
                 imageBase={
@@ -1191,10 +1192,7 @@ function Viewer({
                           replaceImage={selection.replaceImage}
                           selectedArtboard={selection.artboard}
                           commit={designCommit}
-                          selection={liveDesignSelection(
-                            selection,
-                            native,
-                          )}
+                          selection={liveDesignSelection(selection, native)}
                         />
                       )
                     : undefined
