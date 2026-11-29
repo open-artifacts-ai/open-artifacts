@@ -42,6 +42,9 @@ export function providerOptions(
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
     clientRegistrationEndpoint: OAUTH.register,
+    // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
+    // the global_fetch_strictly_public compatibility flag for SSRF-safe fetches.
+    clientIdMetadataDocumentEnabled: true,
     // Each refresh costs 2 KV writes (Free plan: 1000/day): long-lived access
     // tokens keep agents from refreshing hourly.
     accessTokenTTL: ACCESS_TOKEN_TTL_S,
