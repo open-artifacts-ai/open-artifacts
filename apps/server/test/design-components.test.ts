@@ -828,3 +828,267 @@ it("resets content independently and checks duplicate, removal and detach depend
   expect(deleted.native.components?.value?.definitions).toEqual({});
   expect(deleted.native.elements[f.main]?.value).toBeNull();
 });
+
+it("guards measured sibling labels and groups linked and ordinary roots in one receipt", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const head = await f.inspect();
+  const label = uuid();
+  const value = structuredClone(head.native.layout.value);
+  value[0].boards[0].elements.push({
+    id: label,
+    kind: "text",
+    parentId: f.group,
+  });
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        { field: "layout", revision: head.native.layout.revision, value },
+        {
+          field: designElementField(label),
+          revision: null,
+          value: "Neighbour",
+        },
+      ],
+    }),
+  );
+  const preview = await f.inspect();
+  const wrapper = uuid();
+  const command = (base: typeof preview) =>
+    f.payload(base, {
+      kind: "editMeasuredGeometry",
+      ...f.revisions(base),
+      boardId: f.desktop,
+      edit: {
+        kind: "group",
+        rootIds: [f.root, label],
+        wrapper: {
+          id: wrapper,
+          label: "Editable group",
+          appearance: { padding: 0 },
+        },
+        patches: { [f.root]: { width: 110 }, [label]: {} },
+      },
+    });
+  const rename = async (base: typeof preview, value: string) =>
+    f.saved(
+      await f.post(f.path, {
+        baseVersion: base.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: designElementField(label),
+            revision: base.native.elements[label].revision,
+            value,
+          },
+        ],
+      }),
+    );
+  const stale = command(preview);
+  await rename(preview, "Measured changed");
+  const current = await f.inspect();
+  expect((await f.post(f.path, stale)).status).toBe(409);
+  expect((await f.inspect()).version).toBe(current.version);
+  const request = command(current);
+  const result = await f.saved(await f.post(f.path, request));
+  expect(await f.saved(await f.post(f.path, request))).toEqual(result);
+  const grouped = await f.inspect();
+  expect(grouped.native.layout.value[0].boards[0].elements).toEqual([
+    { id: f.group, kind: "container" },
+    { id: wrapper, kind: "container", parentId: f.group },
+    { id: f.root, kind: "instance", parentId: wrapper },
+    { id: label, kind: "text", parentId: wrapper },
+  ]);
+  expect(grouped.native.components?.value?.instances[f.root]).toMatchObject({
+    ...current.native.components?.value?.instances[f.root],
+    rootSize: { width: { mode: "fixed", px: 110 } },
+  });
+  expect(grouped.native.appearance?.[f.root]).toEqual(
+    current.native.appearance?.[f.root],
+  );
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: grouped.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.group),
+          revision: grouped.native.elements[f.group].revision,
+          value: "Later independent label",
+        },
+      ],
+    }),
+  );
+  await f.saved(
+    await f.post(`${f.path}/undo`, {
+      version: result.version,
+      requestId: uuid(),
+    }),
+  );
+  const undone = await f.inspect();
+  expect(undone.native.layout.value).toEqual(current.native.layout.value);
+  expect(undone.native.elements[f.group].value).toBe("Later independent label");
+  expect(undone.native.elements[wrapper].value).toBeNull();
+  expect(undone.native.components?.value).toEqual(
+    current.native.components?.value,
+  );
+});
+
+it("protects a changed intrinsic label needed by measured Undo", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  const grouped = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [f.copy],
+          wrapper: {
+            id: uuid(),
+            label: "Group",
+            placement: { mode: "free", x: 0, y: 0 },
+            appearance: {},
+          },
+          patches: {
+            [f.copy]: { placement: { mode: "free", x: 0, y: 0 }, width: 160 },
+          },
+        },
+      }),
+    ),
+  );
+  const head = await f.inspect();
+  const changed = await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.copy),
+          revision: head.native.elements[f.copy].revision,
+          value: "A substantially longer intrinsic title",
+        },
+      ],
+    }),
+  );
+  expect(
+    (
+      await f.post(`${f.path}/undo`, {
+        version: grouped.version,
+        requestId: uuid(),
+      })
+    ).status,
+  ).toBe(409);
+  expect((await f.inspect()).version).toBe(changed.version);
+});
+
+it("guards measured size without advancing the unchanged layout", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "align",
+          axis: "x",
+          edge: "start",
+          rootIds: [f.copy],
+          patches: { [f.copy]: { width: 180 } },
+        },
+      }),
+    ),
+  );
+  expect((await f.inspect()).native.layout).toEqual(base.native.layout);
+});
+
+it("accepts exactly 96 active layers and reports active and history limits", async () => {
+  const f = await portal();
+  const replace = async (count: number) => {
+    const head = await f.inspect();
+    const layout = structuredClone(head.native.layout.value);
+    const board = layout[0].boards[0];
+    const oldIds = board.elements.map(({ id }) => id);
+    board.elements = Array.from({ length: count }, () => ({
+      id: uuid(),
+      kind: "text",
+    }));
+    await f.saved(
+      await f.post(f.path, {
+        baseVersion: head.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: "layout",
+            revision: head.native.layout.revision,
+            value: layout,
+          },
+          ...oldIds.flatMap((id) => [
+            {
+              field: designElementField(id),
+              revision: head.native.elements[id].revision,
+              value: null,
+            },
+            ...(head.native.appearance?.[id]?.value
+              ? [
+                  {
+                    field: `appearance.${id}`,
+                    revision: head.native.appearance[id].revision,
+                    value: null,
+                  },
+                ]
+              : []),
+          ]),
+          ...board.elements.map(({ id }) => ({
+            field: designElementField(id),
+            revision: null,
+            value: "Layer",
+          })),
+        ],
+      }),
+    );
+  };
+  const group = async () => {
+    const base = await f.inspect();
+    const root = base.native.layout.value[0].boards[0].elements.find(
+      ({ kind }) => kind === "text",
+    )?.id;
+    if (!root) throw new Error("Missing group member");
+    return f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [root],
+          wrapper: { id: uuid(), label: "Group", appearance: {} },
+          patches: { [root]: {} },
+        },
+      }),
+    );
+  };
+  await replace(95);
+  await f.saved(await group());
+  const active = await group();
+  expect(active.status).toBe(400);
+  expect(await errOf(active)).toMatchObject({
+    details: { active: 97, limit: 96, target: f.desktop },
+  });
+  await replace(0);
+  await replace(96);
+  await replace(60); // Initial 4 + 95 + wrapper + 96 + 60 = 256 historical IDs.
+  const before = await f.inspect();
+  const exhausted = await group();
+  expect(exhausted.status).toBe(400);
+  expect((await f.inspect()).version).toBe(before.version);
+});

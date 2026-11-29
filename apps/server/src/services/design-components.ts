@@ -1,14 +1,18 @@
 import {
+  applyMeasuredSize,
   type DesignAppearance,
   type DesignComponentOp,
   type DesignComponents,
   type DesignInstance,
   type DesignLayout,
+  DesignLayoutSchema,
   type DesignRawLayer,
   type DesignSource,
   designAppearanceField,
   designElementField,
+  editMeasuredTree,
   projectDesignComponents,
+  resolveDesignAppearance,
 } from "@oa/shared";
 import { ApiError } from "../http/errors.js";
 
@@ -57,6 +61,52 @@ export function componentDependencies(
   native: Native,
   op: DesignComponentOp,
 ): Field[] {
+  if (op.kind === "editMeasuredGeometry") {
+    const board = native.layout.value
+      .flatMap(({ boards }) => boards)
+      .find(({ id }) => id === op.boardId);
+    if (!board) return [];
+    const fields: Field[] = board.elements
+      .filter(({ kind }) => kind !== "instance")
+      .flatMap(({ id }) => [designElementField(id), designAppearanceField(id)]);
+    const components = native.components?.value;
+    const usesStyle = board.elements.some(({ id, kind }) =>
+      kind === "instance"
+        ? components?.definitions[
+            components.instances[id]?.definitionId
+          ]?.nodes.some(({ appearance }) => appearance?.style)
+        : native.appearance?.[id]?.value?.style,
+    );
+    if (usesStyle) fields.push("styles");
+    return fields;
+  }
+  if (op.kind === "updateDefinition" && op.measured) {
+    const linked = native.components?.value;
+    const layers = new Set(
+      Object.entries(linked?.instances ?? {})
+        .filter(([, instance]) => instance.definitionId === op.definitionId)
+        .map(([id]) => id),
+    );
+    const fields = new Set<Field>(["layout"]);
+    if (
+      linked?.definitions[op.definitionId]?.nodes.some(
+        ({ appearance }) => appearance?.style,
+      )
+    )
+      fields.add("styles");
+    for (const board of native.layout.value.flatMap(({ boards }) => boards)) {
+      if (!board.elements.some(({ id }) => layers.has(id))) continue;
+      for (const field of componentDependencies(native, {
+        kind: "editMeasuredGeometry",
+        boardId: board.id,
+        componentsRevision: op.componentsRevision,
+        layoutRevision: op.measured.layoutRevision,
+        edit: op.measured.edit,
+      }))
+        fields.add(field);
+    }
+    return [...fields];
+  }
   if (op.kind === "detachInstances") {
     const components = native.components?.value;
     const usesStyle = op.instanceIds.some((id) => {
@@ -299,8 +349,121 @@ export function compileDesignComponent(native: Native, op: DesignComponentOp) {
       );
       break;
     }
+    case "editMeasuredGeometry": {
+      const board = getBoard(op.boardId);
+      const { edit } = op;
+      const measuredRoots = descendants(board.elements, new Set(edit.rootIds));
+      for (const layer of board.elements) {
+        if (!measuredRoots.has(layer.id)) continue;
+        if (layer.kind === "instance") {
+          guards.add("components");
+          const instance = original?.instances[layer.id];
+          if (
+            instance &&
+            original?.definitions[instance.definitionId]?.nodes.some(
+              ({ appearance }) => appearance?.style,
+            )
+          )
+            guards.add("styles");
+          continue;
+        }
+        const local = native.appearance?.[layer.id]?.value;
+        const look = resolveDesignAppearance(local, native.styles?.value);
+        if (local?.style) guards.add("styles");
+        if (
+          ["heading", "text", "button", "input"].includes(layer.kind) &&
+          (look?.width === undefined ||
+            look?.height === undefined ||
+            look?.widthMode === "hug" ||
+            look?.heightMode === "hug")
+        )
+          guards.add(designElementField(layer.id));
+        if (layer.placement || layer.kind === "container")
+          guards.add(designAppearanceField(layer.id));
+      }
+      if (
+        edit.kind === "ungroup" &&
+        native.appearance?.[edit.wrapperId]?.value?.style
+      )
+        guards.add("styles");
+      const layers = attemptMeasured(board.id, () =>
+        editMeasuredTree(board.elements, edit, (wrapper, parentId) => ({
+          id: wrapper.id,
+          kind: "container",
+          parentId,
+          placement: wrapper.placement,
+        })),
+      );
+      if (edit.kind === "group") {
+        reserve(edit.wrapper.id);
+        writes.set(designElementField(edit.wrapper.id), edit.wrapper.label);
+        writes.set(
+          designAppearanceField(edit.wrapper.id),
+          edit.wrapper.appearance,
+        );
+      } else if (edit.kind === "ungroup") {
+        writes.set(designElementField(edit.wrapperId), null);
+        if (native.appearance?.[edit.wrapperId]?.value)
+          writes.set(designAppearanceField(edit.wrapperId), null);
+      }
+      for (const layer of layers) {
+        const patch = edit.patches[layer.id];
+        if (!patch || (patch.width === undefined && patch.height === undefined))
+          continue;
+        if (layer.kind === "instance") {
+          const instance = getInstance(layer.id);
+          instance.rootSize = {
+            ...instance.rootSize,
+            ...(patch.width !== undefined && {
+              width: { mode: "fixed", px: patch.width },
+            }),
+            ...(patch.height !== undefined && {
+              height: { mode: "fixed", px: patch.height },
+            }),
+          };
+        } else {
+          const original = native.appearance?.[layer.id]?.value ?? undefined;
+          const next = applyMeasuredSize(original, patch);
+          if (canonicalDesignJson(next) !== canonicalDesignJson(original))
+            writes.set(designAppearanceField(layer.id), next ?? null);
+        }
+      }
+      board.elements = layers;
+      break;
+    }
     case "updateDefinition": {
       const definition = getDefinition(op.definitionId);
+      if (op.measured) {
+        if (definition.nodes.some(({ appearance }) => appearance?.style))
+          guards.add("styles");
+        const edit = op.measured.edit;
+        const nodes = attemptMeasured(op.definitionId, () =>
+          editMeasuredTree(
+            definition.nodes,
+            edit,
+            (wrapper, parentId) => ({
+              id: wrapper.id,
+              kind: "container",
+              parentId,
+              placement: wrapper.placement,
+              label: wrapper.label,
+              appearance: wrapper.appearance,
+            }),
+            definition.nodes[0].id,
+          ),
+        ).map((node) => {
+          const patch = edit.patches[node.id];
+          return patch
+            ? { ...node, appearance: applyMeasuredSize(node.appearance, patch) }
+            : node;
+        });
+        requireTarget(
+          canonicalDesignJson(nodes) === canonicalDesignJson(op.nodes) &&
+            op.name === definition.name,
+          op.definitionId,
+          "Measured Edit Main may change only the declared geometry.",
+        );
+      }
       const previous = new Set(definition.nodes.map(({ id }) => id));
       const next = new Set(op.nodes.map(({ id }) => id));
       const added = [...next].filter((id) => !previous.has(id));
@@ -544,9 +707,33 @@ export function compileDesignComponent(native: Native, op: DesignComponentOp) {
   const layoutChanged =
     canonicalDesignJson(layout) !== canonicalDesignJson(native.layout.value);
   if (componentsChanged) writes.set("components", components);
+  if (layoutChanged && op.kind === "editMeasuredGeometry") {
+    const active = boards.reduce(
+      (count, board) => count + board.elements.length,
+      0,
+    );
+    const parsed = DesignLayoutSchema.safeParse(layout);
+    if (!parsed.success)
+      throw new ApiError(
+        "bad_request",
+        active > 96
+          ? "Grouping would exceed the 96 active layer limit."
+          : (parsed.error.issues[0]?.message ?? "Invalid measured layout."),
+        { target: op.boardId, active, limit: 96 },
+      );
+  }
   if (layoutChanged || (op.kind === "setInstanceGeometry" && componentsChanged))
     writes.set("layout", layout);
   return { writes, representationChanges, guards };
+}
+
+function attemptMeasured<T>(target: string, run: () => T) {
+  try {
+    return run();
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new ApiError("bad_request", error.message, { target });
+  }
 }
 
 export function canonicalDesignJson(value: unknown) {
