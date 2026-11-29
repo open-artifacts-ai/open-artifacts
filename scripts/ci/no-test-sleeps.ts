@@ -71,7 +71,11 @@ type TimerBindings = {
   setTimeout: Set<ts.Node>;
   clearTimeout: Set<ts.Node>;
   namespaces: Set<ts.Node>;
+  promisify: Set<ts.Node>;
+  utilNamespaces: Set<ts.Node>;
 };
+
+const isUtilModule = (spec: string) => spec === "node:util" || spec === "util";
 
 function unwrapExpr(expr: ts.Expression): ts.Expression {
   let cur = expr;
@@ -85,7 +89,10 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
   return cur;
 }
 
-function isTimersImportExpr(expr: ts.Expression): boolean {
+function isModuleImportExpr(
+  expr: ts.Expression,
+  match: (spec: string) => boolean,
+): boolean {
   const unwrapped = unwrapExpr(expr);
   const inner = ts.isAwaitExpression(unwrapped)
     ? unwrapExpr(unwrapped.expression)
@@ -97,22 +104,58 @@ function isTimersImportExpr(expr: ts.Expression): boolean {
         inner.expression.text === "require")) &&
     !!inner.arguments[0] &&
     ts.isStringLiteral(inner.arguments[0]) &&
-    isTimersModule(inner.arguments[0].text)
+    match(inner.arguments[0].text)
   );
 }
 
-/** Collects imported/aliased `setTimeout`, `clearTimeout`, and `node:timers` namespace bindings. */
+const isTimersImportExpr = (expr: ts.Expression): boolean =>
+  isModuleImportExpr(expr, isTimersModule);
+
+const isUtilImportExpr = (expr: ts.Expression): boolean =>
+  isModuleImportExpr(expr, isUtilModule);
+
+function isPromisifyCallee(
+  expr: ts.Expression,
+  bindings: TimerBindings,
+): boolean {
+  const e = unwrapExpr(expr);
+  if (ts.isIdentifier(e)) {
+    const resolved = resolveBinding(e);
+    if (resolved) return bindings.promisify.has(resolved);
+    return e.text === "promisify";
+  }
+  if (
+    (ts.isPropertyAccessExpression(e) && e.name.text === "promisify") ||
+    (ts.isElementAccessExpression(e) &&
+      ts.isStringLiteral(e.argumentExpression) &&
+      e.argumentExpression.text === "promisify")
+  ) {
+    if (isUtilImportExpr(e.expression)) return true;
+    if (ts.isIdentifier(e.expression)) {
+      const resolved = resolveBinding(e.expression);
+      return !!resolved && bindings.utilNamespaces.has(resolved);
+    }
+  }
+  return false;
+}
+
+/** Collects imported/aliased `setTimeout`, `clearTimeout`, `node:timers`, and `node:util` `promisify` bindings. */
 function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
   const bindings: TimerBindings = {
     setTimeout: new Set(),
     clearTimeout: new Set(),
     namespaces: new Set(),
+    promisify: new Set(),
+    utilNamespaces: new Set(),
   };
   const recordProp = (prop: string, target: ts.Node) => {
     if (prop === "setTimeout") bindings.setTimeout.add(target);
     else if (prop === "clearTimeout") bindings.clearTimeout.add(target);
   };
-  const recordObjectPattern = (pat: ts.ObjectBindingPattern) => {
+  const recordObjectPattern = (
+    pat: ts.ObjectBindingPattern,
+    onProp: (prop: string, target: ts.Node) => void,
+  ) => {
     for (const el of pat.elements) {
       if (!ts.isIdentifier(el.name)) continue;
       const prop = el.propertyName
@@ -121,43 +164,78 @@ function collectTimerBindings(sf: ts.SourceFile): TimerBindings {
           ? el.propertyName.text
           : undefined
         : el.name.text;
-      if (prop) recordProp(prop, el.name);
+      if (prop) onProp(prop, el.name);
     }
+  };
+  const recordUtilProp = (prop: string, target: ts.Node) => {
+    if (prop === "promisify") bindings.promisify.add(target);
   };
   visit(sf, (n) => {
     if (
       ts.isImportDeclaration(n) &&
       ts.isStringLiteral(n.moduleSpecifier) &&
-      isTimersModule(n.moduleSpecifier.text) &&
       n.importClause
     ) {
-      if (n.importClause.name) bindings.namespaces.add(n.importClause.name);
-      const nb = n.importClause.namedBindings;
-      if (nb) {
-        if (ts.isNamespaceImport(nb)) bindings.namespaces.add(nb.name);
-        else if (ts.isNamedImports(nb)) {
-          for (const el of nb.elements) {
-            const orig = el.propertyName ? el.propertyName.text : el.name.text;
-            recordProp(orig, el.name);
+      const spec = n.moduleSpecifier.text;
+      if (isTimersModule(spec)) {
+        if (n.importClause.name) bindings.namespaces.add(n.importClause.name);
+        const nb = n.importClause.namedBindings;
+        if (nb) {
+          if (ts.isNamespaceImport(nb)) bindings.namespaces.add(nb.name);
+          else if (ts.isNamedImports(nb)) {
+            for (const el of nb.elements) {
+              const orig = el.propertyName
+                ? el.propertyName.text
+                : el.name.text;
+              recordProp(orig, el.name);
+            }
+          }
+        }
+      } else if (isUtilModule(spec)) {
+        if (n.importClause.name)
+          bindings.utilNamespaces.add(n.importClause.name);
+        const nb = n.importClause.namedBindings;
+        if (nb) {
+          if (ts.isNamespaceImport(nb)) bindings.utilNamespaces.add(nb.name);
+          else if (ts.isNamedImports(nb)) {
+            for (const el of nb.elements) {
+              const orig = el.propertyName
+                ? el.propertyName.text
+                : el.name.text;
+              recordUtilProp(orig, el.name);
+            }
           }
         }
       }
     } else if (ts.isVariableDeclaration(n) && n.initializer) {
       if (isTimersImportExpr(n.initializer)) {
         if (ts.isIdentifier(n.name)) bindings.namespaces.add(n.name);
-        else if (ts.isObjectBindingPattern(n.name)) recordObjectPattern(n.name);
+        else if (ts.isObjectBindingPattern(n.name))
+          recordObjectPattern(n.name, recordProp);
+      } else if (isUtilImportExpr(n.initializer)) {
+        if (ts.isIdentifier(n.name)) bindings.utilNamespaces.add(n.name);
+        else if (ts.isObjectBindingPattern(n.name))
+          recordObjectPattern(n.name, recordUtilProp);
       } else if (
         ts.isObjectBindingPattern(n.name) &&
-        ts.isIdentifier(n.initializer) &&
-        (GLOBAL_RECEIVERS.has(n.initializer.text) ||
-          bindings.namespaces.has(resolveBinding(n.initializer) as ts.Node))
+        ts.isIdentifier(n.initializer)
       ) {
-        recordObjectPattern(n.name);
+        const resolved = resolveBinding(n.initializer);
+        if (
+          GLOBAL_RECEIVERS.has(n.initializer.text) ||
+          (resolved && bindings.namespaces.has(resolved))
+        ) {
+          recordObjectPattern(n.name, recordProp);
+        } else if (resolved && bindings.utilNamespaces.has(resolved)) {
+          recordObjectPattern(n.name, recordUtilProp);
+        }
       } else if (ts.isIdentifier(n.name)) {
         if (isTimerCallee(n.initializer, "setTimeout", bindings))
           bindings.setTimeout.add(n.name);
         else if (isTimerCallee(n.initializer, "clearTimeout", bindings))
           bindings.clearTimeout.add(n.name);
+        else if (isPromisifyCallee(n.initializer, bindings))
+          bindings.promisify.add(n.name);
       }
     }
     return undefined;
@@ -1623,6 +1701,23 @@ export function scanText(text: string, file = ""): Hit[] {
           bindings.namespaces.has(resolveBinding(n.expression) as ts.Node)))
     ) {
       add(n, "timers/promises");
+    } else if (
+      // `promisify(setTimeout)` / `util.promisify(setTimeout)`
+      ts.isCallExpression(n) &&
+      isPromisifyCallee(n.expression, bindings) &&
+      n.arguments[0] &&
+      isTimerCallee(n.arguments[0], "setTimeout", bindings)
+    ) {
+      add(n, "promisify(setTimeout)");
+    } else if (
+      // `setTimeout[util.promisify.custom]` / `setTimeout[promisify.custom]`
+      ts.isElementAccessExpression(n) &&
+      isTimerCallee(n.expression, "setTimeout", bindings) &&
+      ts.isPropertyAccessExpression(n.argumentExpression) &&
+      n.argumentExpression.name.text === "custom" &&
+      isPromisifyCallee(n.argumentExpression.expression, bindings)
+    ) {
+      add(n, "promisify(setTimeout)");
     } else if (
       // `function sleep*(...)`
       ts.isFunctionDeclaration(n) &&

@@ -59,6 +59,8 @@ describe("no-test-sleeps", () => {
           'import { setTimeout as pause } from "timers/promises";',
           'import { promises } from "node:timers";',
           'await (await import("node:timers")).promises.setTimeout(5);',
+          'import { promisify } from "node:util";',
+          "await promisify(setTimeout)(10);",
           'const { setTimeout: t } = await import("node:timers/promises");',
           "const { setTimeout: delay } = await import(",
           '  "node:timers/promises"',
@@ -85,6 +87,7 @@ describe("no-test-sleeps", () => {
       "timers/promises",
       "timers/promises",
       "timers/promises",
+      "promisify(setTimeout)",
       "timers/promises",
       "timers/promises",
     ]);
