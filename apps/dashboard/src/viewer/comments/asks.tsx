@@ -27,6 +27,7 @@ import {
   useTakeBackAsk,
 } from "../../api/comments";
 import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
+import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
@@ -1842,9 +1843,11 @@ export function mentionMenuPos(
 export function MentionMenu({
   id,
   matches,
+  all = matches,
   active,
   query,
   onPick,
+  onMentionOwner,
   unnamedCount = 0,
   anchorRef,
 }: {
@@ -1856,6 +1859,8 @@ export function MentionMenu({
   /** The typed query after `@`, for the empty-match message (#3376). */
   query?: string;
   onPick: (a: ArtifactAgent) => void;
+  /** #2577 gap 5: fallback when clicking "Mention <owner> instead" if the person isn't in `all`/`matches`. */
+  onMentionOwner?: (owner: string) => void;
   /** #3143: live unnamed agents of the viewer hidden from @; shows "N agents not named yet · Name them" when > 0. */
   unnamedCount?: number;
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
@@ -1948,9 +1953,34 @@ export function MentionMenu({
               Person
             </span>
           ) : a.owner ? (
-            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-              {ownerStateText(a)}
-            </span>
+            <>
+              <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+                {ownerStateText(a)}
+              </span>
+              {a.askState === "off" && (
+                <button
+                  type="button"
+                  data-mention-instead=""
+                  className="mt-0.5 self-start border-0 bg-transparent p-0 text-[length:var(--oa-text-xs)] font-medium text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const owner = a.owner;
+                    if (!owner) return;
+                    const person = [...matches, ...all].find(
+                      (p) =>
+                        isPersonKey(p.key) &&
+                        (p.name === owner ||
+                          firstName(p.name) === firstName(owner)),
+                    );
+                    if (person) onPick(person);
+                    else onMentionOwner?.(owner);
+                  }}
+                >
+                  {`Mention ${a.owner} instead`}
+                </button>
+              )}
+            </>
           ) : (
             <OwnAgentSubtitle a={a} grouped={grouped} />
           )}
