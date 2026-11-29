@@ -165,18 +165,13 @@ export class Updater {
   private deadline?: ReturnType<typeof setTimeout>;
   /** One swap at a time: every switchTo caller goes through this. */
   private switching = false;
-  /** At most one download/stage runs at a time; a newer target queues here and runs next. */
-  private staging: Promise<UpdateOutcome> | undefined;
-  private stagingVersion: string | undefined;
-  private queuedStage:
-    | {
-        i: Instruction;
-        now: number;
-        seq?: number;
-        resolve: (o: UpdateOutcome) => void;
-      }
+  /** At most one download/stage runs at a time, scoped to the active target (`named`). */
+  private downloading:
+    | { version: string; done: Promise<UpdateOutcome> }
     | undefined;
-  private wanted: { i: Instruction; at: number } | undefined;
+  private wanted:
+    | { i: Instruction; at: number; fromInstance: boolean }
+    | undefined;
   private readonly d: UpdaterDeps;
   /** Decided once: the loop's flag, and a running version that is x.y.z. */
   private readonly active: boolean;
@@ -230,15 +225,17 @@ export class Updater {
     this.stopTick();
   }
 
-  /** The version the instance last named (hello_ok or a push); "Install now" must match it. */
+  /** The single authoritative target version the instance last named (hello_ok or push). */
   private named: string | undefined;
-  /** Monotonic sequence for instance notices/clears; `committedSeq` is the last committed one. */
+  /** Whether `named` is an explicit step-back to `previous`. */
+  private namedStepBack = false;
+  /** Monotonic sequence for instance notices/clears; `committedSeq` rejects stale async /healthz completions. */
   private noticeSeq = 0;
   private committedSeq = 0;
 
   /**
    * The instance names `version` (BUS_CAPS.runVersion). The one kept previous
-   * is a step back; the running version is no instruction at all.
+   * is a step back; the running version cancels any active rollout.
    */
   async instructFromInstance(version: string): Promise<UpdateOutcome> {
     if (parseVersion(version) === undefined) return this.instruct({ version });
@@ -249,7 +246,11 @@ export class Updater {
     if (version === running) {
       this.committedSeq = seq;
       clearTimeout(this.retry);
+      clearTimeout(this.deadline);
       this.named = version;
+      this.namedStepBack = false;
+      this.wanted = undefined;
+      this.stepBackHeld = undefined;
       // Named is what runs: a newer staged version is a rollout to stop (#2719).
       const old = s.staged?.version;
       if (old !== undefined && old !== version) {
@@ -260,10 +261,9 @@ export class Updater {
     }
     const stepBack =
       s.previous === version && compareVersions(version, running) === -1;
-    // Do not mutate `this.named` before `instruct` finishes validating
-    // (including any async /healthz refresh): overlapping refused pushes must
-    // never clobber an already-staged valid `this.named`, and stale async
-    // completions (`seq < committedSeq`) must never supersede a newer commit.
+    // Validate (including any async /healthz refresh) before committing `named`:
+    // refused notices never overwrite the active target, and stale async
+    // completions (`seq < committedSeq`) never supersede a later notice/pin/cancel.
     return this.instruct(
       {
         version,
@@ -274,8 +274,8 @@ export class Updater {
   }
 
   /**
-   * The instance names no version (cleared, #2719): nothing it staged may be
-   * swapped in, whatever was named before. The person's own install request
+   * The instance names no version (paused/cleared, #2719): nothing it staged may
+   * be swapped in, whatever was named before. The person's own install request
    * still works.
    */
   clearNamed(): void {
@@ -283,6 +283,9 @@ export class Updater {
     clearTimeout(this.retry);
     clearTimeout(this.deadline);
     this.named = undefined;
+    this.namedStepBack = false;
+    this.wanted = undefined;
+    this.stepBackHeld = undefined;
   }
 
   /**
@@ -301,6 +304,58 @@ export class Updater {
     return this.switchTo(st.version, true);
   }
 
+  /** Latest server version observed via /healthz, scoped to the `serverVersion()` value it refreshed from. */
+  private freshServer:
+    | { base: string | undefined; version: string }
+    | undefined;
+
+  private effectiveServerVersion(): string | undefined {
+    const base = this.d.serverVersion();
+    if (this.freshServer && this.freshServer.base !== base) {
+      this.freshServer = undefined;
+    }
+    if (base && parseVersion(base) !== undefined && this.freshServer) {
+      return compareVersions(this.freshServer.version, base) === 1
+        ? this.freshServer.version
+        : base;
+    }
+    return this.freshServer?.version ?? base;
+  }
+
+  /** Evaluates `accept()`, refreshing stale `serverVersion` from `/healthz` on `ahead_of_server`. */
+  private async validate(
+    s: ReturnType<typeof readPolicy>,
+    i: Instruction,
+    now: number,
+    running: string,
+  ): Promise<Decision> {
+    let server = this.effectiveServerVersion();
+    let dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
+    // A persistent socket's cached hello_ok.server_version goes stale when the
+    // hub deploys a newer release without disconnecting. Refresh from /healthz
+    // before refusing as ahead_of_server.
+    if (
+      !dec.ok &&
+      dec.reason === "ahead_of_server" &&
+      this.d.refreshServerVersion
+    ) {
+      const baseBefore = this.d.serverVersion();
+      const fresh = await this.d.refreshServerVersion().catch(() => undefined);
+      if (fresh !== undefined && parseVersion(fresh) !== undefined) {
+        const baseNow = this.d.serverVersion();
+        const cur = this.freshServer;
+        const prev = cur && cur.base === baseNow ? cur.version : undefined;
+        this.freshServer = {
+          base: baseNow ?? baseBefore,
+          version: prev && compareVersions(prev, fresh) === 1 ? prev : fresh,
+        };
+        server = this.effectiveServerVersion();
+        dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
+      }
+    }
+    return dec;
+  }
+
   /** The version the instance names. Stages it and swaps once the daemon is idle. */
   async instruct(
     i: Instruction,
@@ -311,55 +366,55 @@ export class Updater {
     if (running === undefined) return { kind: "disabled" };
     const now = this.now();
     const s = readPolicy(home);
-    let server = this.d.serverVersion();
-    let dec = accept(s, i, now, { running, ...(server ? { server } : {}) });
-    // A persistent socket's cached hello_ok.server_version goes stale when the
-    // hub deploys a newer release without disconnecting. Refresh from /healthz
-    // before refusing as ahead_of_server.
-    if (
-      !dec.ok &&
-      dec.reason === "ahead_of_server" &&
-      this.d.refreshServerVersion
-    ) {
-      const fresh = await this.d.refreshServerVersion().catch(() => undefined);
-      if (fresh !== undefined && fresh !== server) {
-        server = fresh;
-        dec = accept(s, i, now, { running, server });
+    const dec = await this.validate(s, i, now, running);
+    const fromInstance = opts?.fromInstance === true;
+    // A newer authoritative notice, pin, cancel, or pause already committed
+    // while we awaited /healthz: drop this stale completion untouched.
+    if (fromInstance && opts?.seq !== undefined && opts.seq < this.committedSeq)
+      return { kind: "disabled" };
+    const isInvalidReason = (r: Refusal) =>
+      r === "ahead_of_server" || r === "bad_version" || r === "not_forward";
+    // Even when policy-gated (`off`, `not_armed`, `rate_limited`), validate
+    // target admissibility (including `/healthz` if ahead of cached server)
+    // so an invalid notice never overwrites `named`.
+    let invalidTarget = false;
+    if (!dec.ok) {
+      if (isInvalidReason(dec.reason)) {
+        invalidTarget = true;
+      } else if (fromInstance) {
+        const check = await this.validate(
+          {
+            ...s,
+            off: false,
+            armed: true,
+            unreadable: false,
+            lastAt: undefined,
+            refused: {},
+            startFailures: {},
+          },
+          i,
+          now,
+          running,
+        );
+        if (opts?.seq !== undefined && opts.seq < this.committedSeq)
+          return { kind: "disabled" };
+        invalidTarget = !check.ok && isInvalidReason(check.reason);
       }
     }
-    // A newer instance notice or clear already committed while we awaited
-    // /healthz: drop this stale completion without mutating named or stage.
-    if (
-      opts?.fromInstance &&
-      opts.seq !== undefined &&
-      opts.seq < this.committedSeq
-    ) {
-      return { kind: "disabled" };
-    }
-    const invalidTarget =
-      !dec.ok &&
-      (dec.reason === "ahead_of_server" ||
-        dec.reason === "bad_version" ||
-        dec.reason === "not_forward");
-    // Monotonic forward target: a valid forward notice strictly below the
-    // current forward target changes nothing, regardless of arrival order.
-    const olderForward =
-      dec.ok &&
-      i.stepBack !== true &&
-      this.named !== undefined &&
-      compareVersions(this.named, running) === 1 &&
-      compareVersions(i.version, this.named) === -1;
-    if (olderForward) return { kind: "disabled" };
-    const sameTarget = this.named === i.version;
-    if (
-      opts?.fromInstance &&
-      !invalidTarget &&
-      !sameTarget &&
-      opts.seq !== undefined
-    ) {
+    if (fromInstance && !invalidTarget && opts?.seq !== undefined) {
       this.committedSeq = opts.seq;
-      clearTimeout(this.retry);
+      const stepBack = i.stepBack === true;
+      const changed =
+        this.named !== i.version || this.namedStepBack !== stepBack;
       this.named = i.version;
+      this.namedStepBack = stepBack;
+      if (changed) {
+        clearTimeout(this.retry);
+        if (this.wanted && this.wanted.i.version !== i.version) {
+          this.wanted = undefined;
+        }
+        this.stepBackHeld = undefined;
+      }
     }
     if (!dec.ok) {
       const delay = startupRetryAt(s, i.version) - now;
@@ -396,19 +451,7 @@ export class Updater {
       if (r.kind === "retry_later") this.stepBackHeld = i;
       return r;
     }
-    if (s.staged?.version === i.version && s.staged.manifest) {
-      if (treeMatches(versionDir(home, i.version), s.staged.manifest)) {
-        void this.onIdle();
-        return { kind: "staged", version: i.version };
-      }
-    }
-    const out = await this.stage(
-      i,
-      now,
-      opts?.fromInstance ? this.committedSeq : undefined,
-    );
-    if (out.kind === "staged") void this.onIdle();
-    return out;
+    return this.ensureStaged(i, now, fromInstance);
   }
 
   private refuse(
@@ -452,72 +495,95 @@ export class Updater {
     });
   }
 
-  private stage(
+  /**
+   * Single-flight download & stage scoped to the active target (`this.named`).
+   * At most one download runs at a time; a duplicate or pause->resume of the
+   * same version shares the in-flight download, while a different target waits
+   * for it to drop cleanly and then runs if still active.
+   */
+  private async ensureStaged(
     i: Instruction,
     now: number,
-    seq?: number,
+    fromInstance: boolean,
   ): Promise<UpdateOutcome> {
-    // At most one download runs at a time: coalesce a duplicate of the
-    // in-flight version, or queue the newer target to run right after.
-    if (this.staging) {
-      if (this.stagingVersion === i.version && !this.queuedStage) {
-        return this.staging;
+    const isActive = (): boolean => !fromInstance || this.named === i.version;
+    while (this.downloading) {
+      if (this.downloading.version === i.version) {
+        const out = await this.downloading.done;
+        // If the shared download aborted as disabled during a brief pause
+        // before we resumed, loop to start a fresh download for the active target.
+        if (out.kind === "disabled" && isActive()) continue;
+        if (out.kind === "staged" && isActive()) void this.onIdle();
+        return out;
       }
-      if (this.queuedStage) {
-        this.queuedStage.resolve({ kind: "disabled" });
-      }
-      return new Promise<UpdateOutcome>((resolve) => {
-        this.queuedStage = {
-          i,
-          now,
-          ...(seq !== undefined ? { seq } : {}),
-          resolve,
-        };
-      });
+      await this.downloading.done;
+      if (!isActive()) return { kind: "disabled" };
     }
-    this.stagingVersion = i.version;
-    const run = this.doStage(i, now, seq).finally(() => {
-      this.staging = undefined;
-      this.stagingVersion = undefined;
-      const next = this.queuedStage;
-      this.queuedStage = undefined;
-      if (next) {
-        void this.stage(next.i, next.now, next.seq).then((out) => {
-          if (out.kind === "staged") void this.onIdle();
-          next.resolve(out);
-        });
-      }
+    const { home, running } = this.d;
+    const s = readPolicy(home);
+    if (
+      s.staged?.version === i.version &&
+      s.staged.manifest &&
+      treeMatches(versionDir(home, i.version), s.staged.manifest)
+    ) {
+      if (isActive()) void this.onIdle();
+      return { kind: "staged", version: i.version };
+    }
+    if (!isActive()) return { kind: "disabled" };
+    if (fromInstance && running !== undefined) {
+      const server = this.effectiveServerVersion();
+      const dec = accept(s, i, this.now(), {
+        running,
+        ...(server ? { server } : {}),
+      });
+      if (!dec.ok) return { kind: "refused", reason: dec.reason };
+    }
+    const done = this.doStage(i, now, fromInstance).finally(() => {
+      if (this.downloading?.done === done) this.downloading = undefined;
     });
-    this.staging = run;
-    return run;
+    this.downloading = { version: i.version, done };
+    const out = await done;
+    if (out.kind === "staged" && isActive()) void this.onIdle();
+    return out;
   }
 
   private async doStage(
     i: Instruction,
     now: number,
-    seq?: number,
+    fromInstance: boolean,
   ): Promise<UpdateOutcome> {
     const { home, running } = this.d;
     const from = running as string;
-    const isStale = (): boolean =>
-      (seq !== undefined && seq < this.committedSeq) ||
-      (this.named !== undefined && this.named !== i.version);
+    const isActive = (): boolean => !fromInstance || this.named === i.version;
     let verified: VerifiedRelease;
     try {
       const rel = await (this.d.fetch ?? fetchRelease)(i.version);
-      if (isStale()) return { kind: "disabled" };
+      if (!isActive()) return { kind: "disabled" };
+      if (fromInstance) {
+        const cur = readPolicy(home);
+        if (cur.unreadable || !cur.armed || cur.off) {
+          return {
+            kind: "refused",
+            reason: cur.unreadable
+              ? "unreadable"
+              : cur.off
+                ? "off"
+                : "not_armed",
+          };
+        }
+      }
       verified = (this.d.verify ?? verifyRelease)(rel);
     } catch (e) {
-      if (isStale()) return { kind: "disabled" };
+      if (!isActive()) return { kind: "disabled" };
       if (!(e instanceof ReleaseError)) {
         this.d.log(
           `update ${i.version}: ${e instanceof Error ? e.message : String(e)}`,
         );
-        this.wanted = { i, at: this.now() };
+        this.wanted = { i, at: this.now(), fromInstance };
         return { kind: "retry_later" };
       }
       if (e.code === "fetch_failed") {
-        this.wanted = { i, at: this.now() };
+        this.wanted = { i, at: this.now(), fromInstance };
         return { kind: "retry_later" };
       }
       this.wanted = undefined;
@@ -589,19 +655,14 @@ export class Updater {
       );
       return { kind: "proof_refused", code: "bad_tar" };
     }
-    // At most one staged version: a newer one replaces the older, keeping the
-    // earlier readySince so rapid releases never reset the idle deadline.
-    // Never overwrite or delete a staged release that is newer or equal.
+    // At most one staged version: replaces any different prior stage (e.g. a
+    // newer release or an authoritative instance pin), keeping the earlier
+    // readySince so rapid changes never starve the idle deadline.
     const prev = readPolicy(home).staged;
     const old = prev?.version;
-    if (old !== undefined && compareVersions(i.version, old) === -1) {
-      return { kind: "disabled" };
-    }
     const readySince = prev ? Math.min(prev.readySince, now) : now;
     setStaged(home, i.version, readySince, manifest);
-    if (old !== undefined && compareVersions(i.version, old) === 1) {
-      this.dropStaged(old);
-    }
+    if (old !== undefined && old !== i.version) this.dropStaged(old);
     setNeedsYou(home, false);
     return { kind: "staged", version: i.version };
   }
@@ -730,15 +791,50 @@ export class Updater {
       }
       let justStaged = false;
       if (this.wanted && now - this.wanted.at >= RETRY_MS) {
-        const { i } = this.wanted;
+        const { i, fromInstance } = this.wanted;
         this.wanted = undefined;
-        const out = await this.instruct(i);
-        if (out.kind === "staged") justStaged = true;
+        if (!fromInstance || this.named === i.version) {
+          const out = await this.instruct(
+            i,
+            fromInstance
+              ? { fromInstance: true, seq: this.committedSeq }
+              : undefined,
+          );
+          if (out.kind === "staged") justStaged = true;
+        }
       }
-      const s = readPolicy(this.d.home);
+      let s = readPolicy(this.d.home);
       if (s.unreadable || !s.armed || s.off) return;
       // One-shot: taken even when nothing is staged, so it never lingers.
       const req = takeInstallRequest(this.d.home);
+      // Reconcile the active target when policy unblocks (e.g. auto-update
+      // toggled off -> on, rate limit or backoff expired) without waiting for
+      // another hub push.
+      if (
+        !req &&
+        !s.needsYou &&
+        this.named !== undefined &&
+        this.named !== this.d.running &&
+        !this.downloading &&
+        !this.wanted
+      ) {
+        const readyOnDisk =
+          !this.namedStepBack &&
+          s.staged?.version === this.named &&
+          s.staged.manifest !== undefined &&
+          treeMatches(versionDir(this.d.home, this.named), s.staged.manifest);
+        if (!readyOnDisk) {
+          const out = await this.instruct(
+            {
+              version: this.named,
+              ...(this.namedStepBack ? { stepBack: true } : {}),
+            },
+            { fromInstance: true, seq: this.committedSeq },
+          );
+          if (out.kind === "staged") justStaged = true;
+          s = readPolicy(this.d.home);
+        }
+      }
       const st = s.staged;
       if (!st) return;
       if (readyDue(s, now) && markNotified(this.d.home, st.version, "ready"))
@@ -759,7 +855,8 @@ export class Updater {
           await this.switchTo(st.version, true, true);
         return;
       }
-      if (loginEnded || justStaged) await this.installIfIdle(now);
+      if (loginEnded || justStaged || this.named === st.version)
+        await this.installIfIdle(now);
     } catch (e) {
       this.d.log(`update: ${e instanceof Error ? e.message : String(e)}`);
     } finally {

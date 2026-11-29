@@ -1,18 +1,21 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   currentVersion,
   installVersion,
+  label,
   markFailed,
   readPolicy,
   readReports,
   setOff,
   setPending,
   type Updater,
+  versionDir,
   writeState,
 } from "../src/index.ts";
+import { ReleaseError } from "../src/update/errors.ts";
 import type { FetchedRelease } from "../src/update/fetch.ts";
 import { fetchHealthzVersion } from "../src/update/updater.ts";
 import type { VerifiedRelease } from "../src/update/verify.ts";
@@ -648,21 +651,190 @@ describe("the loop on, end to end (#2552)", () => {
     expect(currentVersion(w.home)).toBe("1.1.0");
   });
 
-  it("property: every shuffled order of valid, older, duplicate, and refused notices converges to the highest released version", async () => {
-    // All 24 permutations of [1.1.0, 1.2.0, 1.3.0, 1.4.0 (ahead_of_server)]
-    // with a duplicate 1.2.0 and a malformed notice interleaved.
-    const perms = <T>(xs: T[]): T[][] =>
-      xs.length <= 1
-        ? [xs]
-        : xs.flatMap((x, idx) =>
-            perms([...xs.slice(0, idx), ...xs.slice(idx + 1)]).map((rest) => [
-              x,
-              ...rest,
-            ]),
-          );
-    const orders = perms(["1.1.0", "1.2.0", "1.3.0", "1.4.0"]);
-    expect(orders).toHaveLength(24);
-    for (const [idx, order] of orders.entries()) {
+  it("pause then resume 1.1.0 before in-flight download finishes (both pause null and cancel 1.0.0) completes and installs 1.1.0", async () => {
+    for (const stopKind of ["pause", "cancel"] as const) {
+      const resolves: Array<(r: FetchedRelease) => void> = [];
+      const w = await rig({
+        fetch: () =>
+          new Promise<FetchedRelease>((resolve) => {
+            resolves.push(resolve);
+          }),
+      });
+      await w.h.next("hello");
+      const busy = await w.h.adapter(`busy-${stopKind}`, { kind: "pi" });
+      w.h.toDaemon({ ...hello(null), server_version: "1.1.0" });
+      await w.h.quiet();
+      // Start downloading 1.1.0.
+      w.h.toDaemon({ id: "p1", type: "run_version", run_version: "1.1.0" });
+      await vi.waitFor(() => expect(resolves).toHaveLength(1));
+      // Pause (null) or cancel (1.0.0), then resume 1.1.0 before the download finishes.
+      w.h.toDaemon({
+        id: "stop",
+        type: "run_version",
+        run_version: stopKind === "pause" ? null : "1.0.0",
+      });
+      w.h.toDaemon({ id: "res", type: "run_version", run_version: "1.1.0" });
+      await w.h.quiet();
+      expect(resolves).toHaveLength(1);
+      expect(w.named()).toBe("1.1.0");
+      // The single in-flight download finishes -> must stage 1.1.0 and install cleanly.
+      resolves[0]?.(release("1.1.0").rel);
+      await vi.waitFor(() =>
+        expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+      );
+      w.h.toDaemon({ id: "now1", type: "install_now" });
+      await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+      const sw = switching(w.h)[0] as { id: string; to: string };
+      expect(sw.to).toBe("1.1.0");
+      w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+      await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+      expect(currentVersion(w.home)).toBe("1.1.0");
+      busy.close();
+    }
+  });
+
+  it("authoritative lower forward instance pin (1.3.0 -> 1.2.0, direct and via pause) replaces stage and installs 1.2.0 when hub only acks its current pin", async () => {
+    for (const withPause of [false, true]) {
+      const w = await rig({ refreshServerVersion: async () => "1.3.0" });
+      await w.h.next("hello");
+      const busy = await w.h.adapter(`busy-pin-${withPause}`, { kind: "pi" });
+      w.h.toDaemon({ ...hello("1.3.0"), server_version: "1.3.0" });
+      await vi.waitFor(() =>
+        expect(readPolicy(w.home).staged?.version).toBe("1.3.0"),
+      );
+      const firstReady = readPolicy(w.home).staged?.readySince;
+      expect(firstReady).toBe(T0);
+      w.advance(10 * 60_000);
+      if (withPause) {
+        w.h.toDaemon({ id: "pause", type: "run_version", run_version: null });
+        await vi.waitFor(() => expect(w.named()).toBeUndefined());
+      }
+      // Owner pins 1.2.0 (lower than default 1.3.0, forward from running 1.0.0).
+      w.h.toDaemon({ id: "pin", type: "run_version", run_version: "1.2.0" });
+      await vi.waitFor(() =>
+        expect(readPolicy(w.home).staged?.version).toBe("1.2.0"),
+      );
+      expect(w.named()).toBe("1.2.0");
+      expect(readPolicy(w.home).staged?.readySince).toBe(firstReady);
+      expect(existsSync(versionDir(w.home, "1.3.0"))).toBe(false);
+      // Hub only acknowledges its current pin (1.2.0).
+      busy.close();
+      await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+      const sw = switching(w.h)[0] as { id: string; to: string };
+      expect(sw.to).toBe("1.2.0");
+      w.h.toDaemon({
+        type: "update_ack",
+        id: sw.id,
+        ok: sw.to === "1.2.0",
+      });
+      await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+      expect(currentVersion(w.home)).toBe("1.2.0");
+    }
+  });
+
+  it("auto-update off blocks download/swap until explicit on, then tick stages and installs", async () => {
+    const w = await rig({ refreshServerVersion: async () => "1.2.0" });
+    await w.h.next("hello");
+    setOff(w.home, true);
+    w.h.toDaemon({ ...hello("1.2.0"), server_version: "1.2.0" });
+    await w.h.quiet();
+    expect(w.named()).toBe("1.2.0");
+    expect(w.fetched).toEqual([]);
+    expect(readPolicy(w.home).staged).toBeUndefined();
+    await w.u.tick();
+    expect(w.fetched).toEqual([]);
+    expect(switching(w.h)).toHaveLength(0);
+    // Explicit "on" -> next tick reconciles and installs 1.2.0 without needing another hub push.
+    setOff(w.home, false);
+    const tickDone = w.u.tick();
+    await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    const sw = switching(w.h)[0] as { id: string; to: string };
+    expect(sw.to).toBe("1.2.0");
+    w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+    await tickDone;
+    await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+    expect(currentVersion(w.home)).toBe("1.2.0");
+  });
+
+  it("restart with an already-staged release reuses the staged files and installs without re-fetching", async () => {
+    const w = await rig();
+    await w.h.next("hello");
+    const busy = await w.h.adapter("busy-restart", { kind: "pi" });
+    w.h.toDaemon({ ...hello("1.1.0"), server_version: "1.1.0" });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    expect(w.fetched).toEqual(["1.1.0"]);
+    busy.close();
+    // Simulate daemon restart while still running 1.0.0 with 1.1.0 already staged on disk.
+    await stopAll();
+    const fetched2: string[] = [];
+    const exit2 = vi.fn();
+    const h2 = await daemonHarness({
+      update: {
+        defaultHome: true,
+        entryFile: join(w.home, "bin/dist/index.js"),
+        exit: exit2,
+        every: () => () => {},
+        deadlineMs: 5000,
+        now: () => T0 + 1000,
+        fetch: async (v) => {
+          fetched2.push(v);
+          return release(v).rel;
+        },
+        verify: (r) => release(r.version).ver,
+      },
+    });
+    await h2.next("hello");
+    h2.toDaemon({ ...hello("1.1.0"), server_version: "1.1.0" });
+    await vi.waitFor(() => expect(switching(h2)).toHaveLength(1));
+    expect(fetched2).toEqual([]);
+    const sw = switching(h2)[0] as { id: string; to: string };
+    expect(sw.to).toBe("1.1.0");
+    h2.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+    await vi.waitFor(() => expect(exit2).toHaveBeenCalledWith(1));
+    expect(currentVersion(w.home)).toBe("1.1.0");
+  });
+
+  it("property: shuffled sequences of releases, pins, duplicates, refusals, pause/resume, cancel, off/on, transient failures, and reconnects always converge to the expected install or a visible lag notice with retry", async () => {
+    // Deterministic PRNG (mulberry32) so every CI run exercises the exact same 32 shuffled schedules.
+    const rng = (seed: number) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const shuffle = <T>(xs: T[], rand: () => number): T[] => {
+      const a = [...xs];
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = a[i] as T;
+        a[i] = a[j] as T;
+        a[j] = tmp;
+      }
+      return a;
+    };
+
+    type Ev =
+      | { kind: "notice"; v: string }
+      | { kind: "pause" }
+      | { kind: "cancel" }
+      | { kind: "off" }
+      | { kind: "on" }
+      | { kind: "reconnect" };
+
+    const rand = rng(3418);
+    const validVersions = new Set(["1.1.0", "1.2.0", "1.3.0"]);
+
+    for (let trial = 0; trial < 32; trial++) {
+      // Every 8th trial injects a permanent needs_you failure on 1.3.0; other trials
+      // inject a transient fetch failure on the first attempt of one target.
+      const permanentNeedsYou = trial % 8 === 7;
+      const failOnceVersion = ["1.1.0", "1.2.0", "1.3.0"][trial % 3] as string;
+      const attempts = new Map<string, number>();
       let inFlight = 0;
       let maxInFlight = 0;
       const w = await rig({
@@ -672,6 +844,14 @@ describe("the loop on, end to end (#2552)", () => {
           maxInFlight = Math.max(maxInFlight, inFlight);
           try {
             await Promise.resolve();
+            const n = (attempts.get(v) ?? 0) + 1;
+            attempts.set(v, n);
+            if (permanentNeedsYou && v === "1.3.0") {
+              throw new ReleaseError("node_too_old", "node too old");
+            }
+            if (!permanentNeedsYou && v === failOnceVersion && n === 1) {
+              throw new ReleaseError("fetch_failed", "transient");
+            }
             return release(v).rel;
           } finally {
             inFlight -= 1;
@@ -679,31 +859,126 @@ describe("the loop on, end to end (#2552)", () => {
         },
       });
       await w.h.next("hello");
-      const busy = await w.h.adapter(`busy-prop-${idx}`, { kind: "pi" });
+      const busy = await w.h.adapter(`busy-shuf-${trial}`, { kind: "pi" });
       w.h.toDaemon({ ...hello(null), server_version: "1.3.0" });
       await w.h.quiet();
-      const seq = [...order, "1.2.0", "not-a-version"];
-      for (const [j, v] of seq.entries()) {
-        w.h.toDaemon({
-          id: `p-${idx}-${j}`,
-          type: "run_version",
-          run_version: v,
-        });
+
+      const pool: Ev[] = [
+        { kind: "notice", v: "1.1.0" },
+        { kind: "notice", v: "1.2.0" },
+        { kind: "notice", v: "1.3.0" },
+        { kind: "notice", v: "1.2.0" }, // duplicate or lower pin
+        { kind: "notice", v: "1.4.0" }, // ahead_of_server refusal
+        { kind: "notice", v: "0.9.0" }, // not_forward refusal
+        { kind: "notice", v: "not-a-version" }, // bad_version refusal
+        { kind: "pause" },
+        { kind: "cancel" },
+        { kind: "off" },
+        { kind: "on" },
+        { kind: "reconnect" },
+      ];
+      const events = shuffle(pool, rand);
+      // End with an explicit valid target (or keep canceled/paused on trials 0..2)
+      // and ensure "on" after any "off" when expecting an install.
+      if (permanentNeedsYou) {
+        events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
+      } else if (trial % 4 === 0) {
+        events.push({ kind: "on" }, { kind: "notice", v: "1.2.0" }); // lower forward pin
+      } else if (trial % 4 === 1) {
+        events.push({ kind: "on" }, { kind: "notice", v: "1.3.0" });
+      } else if (trial % 4 === 2) {
+        events.push({ kind: "on" }, { kind: "notice", v: "1.1.0" });
       }
-      await vi.waitFor(() =>
-        expect(readPolicy(w.home).staged?.version).toBe("1.3.0"),
-      );
+
+      // Reference oracle for the single authoritative target & policy state.
+      let expectedTarget: string | null = null;
+      let isOff = false;
+      let helloCount = 1;
+      for (const [k, ev] of events.entries()) {
+        if (ev.kind === "notice") {
+          w.h.toDaemon({
+            id: `s-${trial}-${k}`,
+            type: "run_version",
+            run_version: ev.v,
+          });
+          if (validVersions.has(ev.v)) expectedTarget = ev.v;
+        } else if (ev.kind === "pause") {
+          w.h.toDaemon({
+            id: `s-${trial}-${k}`,
+            type: "run_version",
+            run_version: null,
+          });
+          expectedTarget = null;
+        } else if (ev.kind === "cancel") {
+          w.h.toDaemon({
+            id: `s-${trial}-${k}`,
+            type: "run_version",
+            run_version: "1.0.0",
+          });
+          expectedTarget = null;
+        } else if (ev.kind === "off") {
+          setOff(w.home, true);
+          isOff = true;
+        } else if (ev.kind === "on") {
+          setOff(w.home, false);
+          isOff = false;
+        } else if (ev.kind === "reconnect") {
+          for (const c of w.h.wss.clients) c.close();
+          helloCount += 1;
+          await w.h.next("hello", helloCount);
+          w.h.toDaemon({
+            ...hello(expectedTarget),
+            server_version: "1.3.0",
+          });
+        }
+        await w.h.quiet();
+      }
+
+      // Advance past transient fetch retry backoff and run tick so retries settle.
+      w.advance(11 * 60_000);
+      await w.u.tick();
       await w.h.quiet();
       expect(maxInFlight).toBeLessThanOrEqual(1);
-      expect(w.named()).toBe("1.3.0");
-      expect(readPolicy(w.home).staged?.version).toBe("1.3.0");
-      busy.close();
-      await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
-      const sw = switching(w.h)[0] as { id: string; to: string };
-      expect(sw.to).toBe("1.3.0");
-      w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
-      await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
-      expect(currentVersion(w.home)).toBe("1.3.0");
+
+      if (expectedTarget === null || isOff) {
+        busy.close();
+        await w.u.onIdle();
+        await w.u.tick();
+        expect(w.exit).not.toHaveBeenCalled();
+        expect(currentVersion(w.home)).toBe("1.0.0");
+      } else if (permanentNeedsYou && expectedTarget === "1.3.0") {
+        // Must surface a visible lag notice ("Update needs you" + needs_you report), never spin.
+        expect(label(readPolicy(w.home), T0 + 11 * 60_000)).toBe(
+          "Update needs you",
+        );
+        expect(
+          readReports(w.home).some(
+            (r) => r.event === "needs_you" && r.to === "1.3.0",
+          ),
+        ).toBe(true);
+        const beforeFetches = attempts.get("1.3.0") ?? 0;
+        await w.u.tick();
+        expect(attempts.get("1.3.0")).toBe(beforeFetches);
+        busy.close();
+      } else {
+        // Must stage and install the exact authoritative target when idle.
+        await vi.waitFor(() =>
+          expect(readPolicy(w.home).staged?.version).toBe(expectedTarget),
+        );
+        expect(w.named()).toBe(expectedTarget);
+        busy.close();
+        await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+        const sw = switching(w.h)[0] as { id: string; to: string };
+        expect(sw.to).toBe(expectedTarget);
+        w.h.toDaemon({
+          type: "update_ack",
+          id: sw.id,
+          ok: sw.to === expectedTarget,
+        });
+        await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+        expect(currentVersion(w.home)).toBe(expectedTarget);
+      }
+      await stopAll();
     }
   });
 
