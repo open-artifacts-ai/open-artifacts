@@ -17,7 +17,12 @@ import { type AgyConversation, agyHello } from "@oa/bus-adapter-claude-code";
 import { connectDaemon } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGY_HISTORY_MAX_BYTES, agyRenamedNames } from "../src/agy-names.ts";
+import {
+  AGY_HISTORY_MAX_BYTES,
+  agyAnnotationTitle,
+  agyRenamedName,
+  agyRenamedNames,
+} from "../src/agy-names.ts";
 import { agyStartingRef } from "../src/agy-procs.ts";
 import { attest } from "../src/attest.ts";
 import type { DaemonDeps } from "../src/index.ts";
@@ -32,6 +37,19 @@ const S0 = agyStartingRef(AGY, "t0");
 
 const cliDir = () => mkdtempSync(join(tmpdir(), "ob-agyn-"));
 const historyOf = (dir: string) => join(dir, "history.jsonl");
+const annotationOf = (dir: string, id: string) => {
+  mkdirSync(join(dir, "annotations"), { recursive: true });
+  return join(dir, "annotations", `${id}.pbtxt`);
+};
+const writeAnnotation = (dir: string, id: string, body: string) =>
+  writeFileSync(annotationOf(dir, id), body);
+const slashNoId = (display: string, workspace = "/w/app") =>
+  `${JSON.stringify({
+    display,
+    timestamp: Date.now(),
+    workspace,
+    type: "slash_command",
+  })}\n`;
 const slash = (conversationId: string, display: string) =>
   `${JSON.stringify({
     display,
@@ -149,6 +167,101 @@ describe("agyRenamedNames (#3386)", () => {
         group: { gid: (gid ?? 0) + 1, isPrivate: () => true },
       }).size,
     ).toBe(0);
+  });
+
+  it("resolves a pre-conversation /rename (missing conversationId in history.jsonl) via annotations/<id>.pbtxt and workspace", () => {
+    const dir = cliDir();
+    // Exact Antigravity 1.5.20 behavior when /rename runs before the first prompt:
+    // history.jsonl records the slash_command without conversationId, then agy
+    // creates the conversation and writes annotations/<id>.pbtxt immediately.
+    writeFileSync(
+      historyOf(dir),
+      slashNoId("/rename agy link demo", "/w/app") +
+        promptLine(A, "Link test from OA Manager L."),
+    );
+    writeAnnotation(dir, A, 'title:"agy link demo"');
+    // Unrenamed concurrent session B in the same workspace (no annotation or auto title).
+    writeAnnotation(dir, B, 'title:"Publishing Test Page and Comment"');
+
+    const names = agyRenamedNames(dir, {
+      candidates: [
+        { ref: A, cwd: "/w/app" },
+        { ref: B, cwd: "/w/app" },
+      ],
+    });
+    expect(names.get(A)).toBe("agy link demo");
+    expect(names.has(B)).toBe(false);
+    expect(agyRenamedName(dir, A, "/w/app")).toBe("agy link demo");
+    expect(agyRenamedName(dir, B, "/w/app")).toBeUndefined();
+
+    // Another workspace with the same auto-generated title does not steal the rename.
+    expect(agyRenamedName(dir, A, "/w/other")).toBeUndefined();
+
+    // Symlinked workspace paths resolve identically.
+    const realWs = mkdtempSync(join(tmpdir(), "ob-agws-real-"));
+    const linkWs = `${realWs}-link`;
+    symlinkSync(realWs, linkWs);
+    const symWsDir = cliDir();
+    writeFileSync(historyOf(symWsDir), slashNoId("/rename Link Demo", realWs));
+    writeAnnotation(symWsDir, A, 'title:"Link Demo"');
+    expect(agyRenamedName(symWsDir, A, linkWs)).toBe("Link Demo");
+
+    // Direct conversationId /rename later in the same session overrides the earlier pre-conversation rename.
+    appendFileSync(historyOf(dir), slash(A, "/rename Later Direct Name"));
+    writeAnnotation(dir, A, 'title:"Later Direct Name"');
+    expect(agyRenamedName(dir, A, "/w/app")).toBe("Later Direct Name");
+  });
+
+  it("decodes protobuf text escapes (quotes, backslashes, octal UTF-8) and trailing fields in annotations/<id>.pbtxt", () => {
+    const dir = cliDir();
+    // Go prototext encodes é (U+00E9) as \303\251 and — (U+2014) as \342\200\224.
+    writeAnnotation(
+      dir,
+      A,
+      'title:"Caf\\303\\251 \\"demo\\" \\342\\200\\224 \\\\1"  last_user_view_time:{seconds:1795915634  nanos:794000000}',
+    );
+    expect(agyAnnotationTitle(dir, A)).toBe('Café "demo" — \\1');
+    writeFileSync(
+      historyOf(dir),
+      slashNoId('/rename Café "demo" — \\1', "/w/app"),
+    );
+    expect(agyRenamedName(dir, A, "/w/app")).toBe('Café "demo" — \\1');
+  });
+
+  it("refuses path traversal, symlinks, FIFOs, and unsafe permissions on annotations/", () => {
+    const dir = cliDir();
+    writeFileSync(historyOf(dir), slashNoId("/rename Safe", "/w/app"));
+    writeFileSync(join(dir, "escape.pbtxt"), 'title:"Safe"');
+    expect(agyAnnotationTitle(dir, "../escape")).toBeUndefined();
+    expect(agyAnnotationTitle(dir, "..")).toBeUndefined();
+
+    const symFileDir = cliDir();
+    writeFileSync(join(symFileDir, "real.pbtxt"), 'title:"Safe"');
+    mkdirSync(join(symFileDir, "annotations"));
+    symlinkSync(
+      join(symFileDir, "real.pbtxt"),
+      join(symFileDir, "annotations", `${A}.pbtxt`),
+    );
+    expect(agyAnnotationTitle(symFileDir, A)).toBeUndefined();
+
+    const symDirParent = cliDir();
+    const realAnn = mkdtempSync(join(tmpdir(), "ob-agann-"));
+    writeFileSync(join(realAnn, `${A}.pbtxt`), 'title:"Safe"');
+    symlinkSync(realAnn, join(symDirParent, "annotations"));
+    expect(agyAnnotationTitle(symDirParent, A)).toBeUndefined();
+
+    const fifoDir = cliDir();
+    mkdirSync(join(fifoDir, "annotations"));
+    execFileSync("mkfifo", [join(fifoDir, "annotations", `${A}.pbtxt`)]);
+    expect(agyAnnotationTitle(fifoDir, A)).toBeUndefined();
+
+    const worldDir = cliDir();
+    writeAnnotation(worldDir, A, 'title:"Safe"');
+    chmodSync(join(worldDir, "annotations", `${A}.pbtxt`), 0o666);
+    const privGroup = { gid: process.getgid?.(), isPrivate: () => true };
+    expect(
+      agyAnnotationTitle(worldDir, A, { group: privGroup }),
+    ).toBeUndefined();
   });
 });
 
@@ -451,5 +564,97 @@ describe("Antigravity /rename on the bus (#3386)", () => {
     const r = await h.next("rename");
     expect(r.proposed_name).toBe("Second Name");
     expect(r).not.toHaveProperty("name_chosen");
+  });
+
+  it("fresh agy -> starting agy-45 -> /rename before first message (id-less history.jsonl + annotations) -> first hello joins as chosen name, not agy-45", async () => {
+    const dir = cliDir();
+    const f = files();
+    const { h, hook } = await setup(dir, { ...f, discover: true });
+    // 1. Fresh interactive agy starts and is listed as starting -> hub assigns agy-45.
+    h.daemon.syncNow();
+    const startUp = await h.next("agent_up");
+    expect(startUp.agent_ref).toBe(S0);
+    h.toDaemon({
+      id: "ok-start",
+      type: "agent_ok",
+      agent_ref: S0,
+      bus_name: "agy-45",
+    });
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef(S0)?.busName).toBe("agy-45"),
+    );
+
+    // 2. Person runs "/rename agy link demo" before sending the first message:
+    // Antigravity writes history.jsonl WITHOUT conversationId, then creates
+    // conversation A and writes annotations/<A>.pbtxt immediately.
+    writeFileSync(historyOf(dir), slashNoId("/rename agy link demo", "/w/app"));
+    writeAnnotation(dir, A, 'title:"agy link demo"');
+
+    // 3. Person sends the first prompt (e.g. post a comment) -> SessionStart
+    // runs agy-hello for conversation A. Even if the hook sends no name_chosen
+    // (defense in depth), daemon resolves the pre-conversation /rename on hello.
+    appendFileSync(
+      historyOf(dir),
+      promptLine(A, "Link test from OA Manager L."),
+    );
+    const w = await hook({ name: undefined, nameChosen: undefined });
+    expect(w.bus_name).toBe("agy link demo");
+
+    // 4. Daemon replaces S0 with A using proposed_name "agy link demo" and name_chosen: true.
+    await vi.waitFor(() =>
+      expect(h.of("agent_up").find((u) => u.agent_ref === A)).toMatchObject({
+        agent_ref: A,
+        kind: "antigravity",
+        replaces: S0,
+        proposed_name: "agy link demo",
+        name_chosen: true,
+      }),
+    );
+    h.toDaemon({
+      id: "ok-named",
+      type: "agent_ok",
+      agent_ref: A,
+      bus_name: "agy link demo",
+    });
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef(A)).toMatchObject({
+        busName: "agy link demo",
+        nameChosen: true,
+        sessionName: "agy link demo",
+      }),
+    );
+  });
+
+  it("already-joined agy-45 whose /rename was recorded without conversationId is renamed on sync", async () => {
+    const dir = cliDir();
+    const { h, hook } = await setup(dir);
+    await hook();
+    await h.next("agent_up");
+    h.toDaemon({
+      id: "ok1",
+      type: "agent_ok",
+      agent_ref: A,
+      bus_name: "agy-45",
+    });
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef(A)?.busName).toBe("agy-45"),
+    );
+
+    // Pre-conversation rename exists in history.jsonl without conversationId,
+    // matched by annotations/<A>.pbtxt and workspace /w/app.
+    writeFileSync(
+      historyOf(dir),
+      slashNoId("/rename agy link demo", "/w/app") +
+        promptLine(A, "Link test from OA Manager L."),
+    );
+    writeAnnotation(dir, A, 'title:"agy link demo"');
+
+    const r = await h.next("rename");
+    expect(r).toMatchObject({
+      agent_ref: A,
+      proposed_name: "agy link demo",
+      name_kind: "chosen",
+      name_chosen: true,
+    });
   });
 });

@@ -373,16 +373,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
             busBin: ctx.service.argv?.() ?? [],
             ...(hub !== undefined ? { hub } : {}),
           };
-          for (const l of agyPagesState(
-            agyEntryIo(deps),
-            agyTargets(deps),
-            ctx.which,
-          ))
+          for (const l of agyPagesState(agyEntryIo(deps), agyTargets(deps)))
             if (l.state === "linked")
               pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
             else if (l.state === "pending") warn(c.agyPagesPending(l.name));
-            else if (l.state === "missing")
-              fail(c.agyPagesMissing(l.name, l.program));
             else warn(c.agyPagesLeft(l.note));
         } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")

@@ -698,4 +698,142 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     expect(posts[0]).toMatchObject({ people: [DANA.id] });
     expect(posts[0]).not.toHaveProperty("sharePeople");
   });
+
+  it("#3432: bare @ suggests people immediately without typing, caches per page/thread, and preserves Can't see this page for mentioned thread non-readers", async () => {
+    const emptyQueries: { q: string; threadId?: string }[] = [];
+    const narrowedQueries: string[] = [];
+    const nonReader = { ...DANIELLE, canRead: false };
+    const threadPerson = {
+      kind: "user" as const,
+      id: "usr_thread",
+      name: "Sam Thread",
+      me: false,
+    };
+    const mentionedNonReader = {
+      kind: "user" as const,
+      id: "usr_zzzoe",
+      name: "E2E zzzoe",
+      me: false,
+    };
+    serve();
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: "t-bare-1",
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-11-05T10:00:00Z",
+              comments: [
+                {
+                  id: "c-bare-1",
+                  body: "Checking bare @ in reply with @zzzoe",
+                  author: threadPerson,
+                  people: [mentionedNonReader],
+                  createdAt: "2026-11-05T10:00:00Z",
+                  editedAt: null,
+                  typed: true,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(CAND, async ({ request }) => {
+        const body = (await request.json()) as { q: string; threadId?: string };
+        if (body.q === "") {
+          emptyQueries.push(body);
+          if (body.threadId === "t-bare-1") {
+            return HttpResponse.json({
+              items: [
+                { ...threadPerson, canRead: true },
+                { ...mentionedNonReader, canRead: false },
+                DANA,
+                nonReader,
+              ],
+            });
+          }
+          return HttpResponse.json({ items: [DANA, nonReader] });
+        }
+        narrowedQueries.push(body.q);
+        return HttpResponse.json({
+          items: [DANA, nonReader].filter((p) =>
+            p.name.toLowerCase().includes(body.q.toLowerCase()),
+          ),
+        });
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const wholeBox = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(wholeBox);
+    type(wholeBox, "@");
+
+    // Bare @ shows people immediately (with "Can't see this page" for non-readers)
+    const danaOpt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    const danielleOpt = await within(c).findByRole("option", {
+      name: /Danielle Okafor/,
+    });
+    expect(danaOpt).toBeTruthy();
+    expect(danielleOpt).toHaveTextContent("Can't see this page");
+    expect(emptyQueries).toEqual([{ q: "" }]);
+
+    // Typing still narrows
+    type(wholeBox, "@danielle");
+    await waitFor(() => expect(narrowedQueries).toContain("danielle"));
+    await waitFor(() =>
+      expect(
+        within(c).queryByRole("option", { name: /Dana Whitfield/ }),
+      ).toBeNull(),
+    );
+    expect(
+      within(c).getByRole("option", { name: /Danielle Okafor/ }),
+    ).toBeTruthy();
+
+    // Reopening bare @ on whole page reuses the per-page cache
+    type(wholeBox, "@");
+    await within(c).findByRole("option", { name: /Dana Whitfield/ });
+    expect(emptyQueries).toEqual([{ q: "" }]);
+    type(wholeBox, "");
+
+    // Open reply box in thread t-bare-1 and type bare @:
+    // server supplies thread participants with authoritative canRead (including Can't see this page for E2E zzzoe)
+    fireEvent.click(within(c).getByRole("button", { name: "Reply" }));
+    const replyBox = await within(c).findByRole("textbox", { name: "Reply" });
+    fireEvent.focus(replyBox);
+    type(replyBox, "@");
+    await within(c).findByRole("option", { name: /Sam Thread/ });
+    const zzzoeOpt = await within(c).findByRole("option", {
+      name: /E2E zzzoe/,
+    });
+    expect(zzzoeOpt).toHaveTextContent("Can't see this page");
+    const opts = within(c)
+      .getAllByRole("option")
+      .map((el) => el.textContent ?? "");
+    const samIdx = opts.findIndex((t) => t.includes("Sam Thread"));
+    const zzzoeIdx = opts.findIndex((t) => t.includes("E2E zzzoe"));
+    const danaIdx = opts.findIndex((t) => t.includes("Dana Whitfield"));
+    expect(samIdx).toBeGreaterThanOrEqual(0);
+    expect(zzzoeIdx).toBeGreaterThan(samIdx);
+    expect(danaIdx).toBeGreaterThan(zzzoeIdx);
+    expect(emptyQueries).toEqual([{ q: "" }, { q: "", threadId: "t-bare-1" }]);
+
+    // Reopening bare @ in the same thread reuses the cached thread result
+    type(replyBox, "");
+    type(replyBox, "@");
+    await within(c).findByRole("option", { name: /E2E zzzoe/ });
+    expect(emptyQueries).toEqual([{ q: "" }, { q: "", threadId: "t-bare-1" }]);
+  });
 });

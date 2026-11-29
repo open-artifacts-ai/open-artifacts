@@ -587,8 +587,8 @@ describe("direct native-ID session linking (#3393)", () => {
     expect(allChallengeLogs).not.toContain(callId);
     expect(allChallengeLogs).not.toContain("fallback-secret-body");
 
-    // 3. No usable native metadata (e.g. agy wire call with unreportable key and missing
-    // conversation_id) falls back to nativeCallLink diagnostics without leaking values.
+    // 3. Antigravity call missing conversation_id fails closed cleanly with no legacy
+    // agy witness check and no metadata leakage (#3393).
     logSpy.mockClear();
     const badKey = "private field";
     const badCallId = `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`;
@@ -603,11 +603,42 @@ describe("direct native-ID session linking (#3393)", () => {
       ),
     );
     expect(noMeta.identity).toBeUndefined();
+    expect(noMeta.why).toBe("no_proof");
     const diag = logSpy.mock.calls.map(([line]) => String(line)).join("\n");
-    expect(diag).toContain("bus_agy_call_check");
-    expect(diag).toContain("unreportable_key");
+    expect(diag).not.toContain("bus_agy_call_check");
     expect(diag).not.toContain(badKey);
     expect(diag).not.toContain(badCallId);
+
+    // Older daemons that still advertise x-oa-bus-agy-check / agy_check keep connecting
+    // and linking Antigravity directly via native session IDs.
+    const oldM = await member();
+    const oldMach = await machine("OldLaptop", oldM.userId);
+    const oldD = await daemon(oldMach.token, { "x-oa-bus-agy-check": "1" });
+    oldD.send({
+      ...hello(id("h")),
+      caps: [...CAPS, "agy_check"],
+    } as ClientFrame);
+    const oldHelloOk = await waitFor(oldD, "hello_ok");
+    expect(oldHelloOk.caps).not.toContain("agy_check");
+    const oldRef = uuid();
+    oldD.send({
+      v: 1,
+      id: id("u"),
+      type: "agent_up",
+      agent_ref: oldRef,
+      kind: "antigravity",
+      proposed_name: "LegacyDaemonAgy",
+      namespace: ns("old"),
+      global: false,
+    } as ClientFrame);
+    const oldAgentOk = await waitFor(oldD, "agent_ok");
+    const oldLinked = await linkRequest(
+      e,
+      oldM.userId,
+      mcpReq(rpcCall("publish_artifact", agyMeta(oldRef))),
+    );
+    expect(oldLinked.identity?.name).toBe(oldAgentOk.bus_name);
+    expect(checksOf(oldD)).toEqual([]);
 
     // 4. Closed / revoked / refused (mixed harness keys, spawned source) NEVER fall back to challenge.
     const beforeChecks = checksOf(s.d).length;

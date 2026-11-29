@@ -808,7 +808,17 @@ export function mountComments(app: AppType): void {
       return c.json({ items: [] });
     const raw = MentionCandidatesBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
-    return c.json(await mentionCandidates(c.env, id, user, viewer, raw.data.q));
+    return c.json(
+      await mentionCandidates(
+        c.env,
+        id,
+        user,
+        viewer,
+        raw.data.q,
+        undefined,
+        raw.data.threadId,
+      ),
+    );
   });
 
   // #2035: stop replies in a thread reaching one agent (DELETE), or undo (PUT).

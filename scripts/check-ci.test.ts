@@ -137,11 +137,112 @@ describe("ci.yml", () => {
     const report = w.jobs["e2e-report"];
     expect(report.needs).toEqual(["e2e-shard"]);
     expect(report.if).toBe("${{ !cancelled() }}");
+    const reportSteps = report.steps as {
+      id?: string;
+      if?: string;
+      run?: string;
+      uses?: string;
+      with?: { path?: string };
+    }[];
     expect(
-      (report.steps as { run?: string }[]).some(
-        (s) => s.run === "bash scripts/ci/e2e.sh merge",
-      ),
+      reportSteps.some((s) => s.run === "bash scripts/ci/e2e.sh merge"),
     ).toBe(true);
+    // #3414: download into a staging dir, validate ZIPs, and retry once on
+    // partial download so truncated archives never reach playwright merge-reports.
+    const dl = reportSteps.find((s) => s.id === "blobs");
+    expect(dl?.with?.path).toContain("blob-stage");
+    const retry = reportSteps.find((s) => s.id === "blobs_retry");
+    expect(retry?.if).toContain("steps.blobs.outcome != 'success'");
+    expect(
+      reportSteps.filter((s) => s.run?.includes("e2e.sh stage-blobs")).length,
+    ).toBe(2);
+  });
+  it("e2e.sh stage-blobs keeps intact ZIPs, drops truncated ones, and merges across retries (#3414)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oa-e2e-stage-"));
+    const blobs = join(tmp, "blobs");
+    const src1 = join(tmp, "stage1");
+    const src2 = join(tmp, "stage2");
+    const payload = join(tmp, "a.txt");
+    writeFileSync(payload, "ok\n");
+    const makeZip = (dest: string) => {
+      execFileSync("mkdir", ["-p", dirname(dest)]);
+      execFileSync("zip", ["-q", dest, payload]);
+    };
+    // Attempt 1: shard-1 intact, shard-2 truncated (missing EOCD).
+    makeZip(join(src1, "real", "shard-1.zip"));
+    makeZip(join(src1, "real", "shard-2.zip"));
+    const full = readFileSync(join(src1, "real", "shard-2.zip"));
+    writeFileSync(
+      join(src1, "real", "shard-2.zip"),
+      full.subarray(0, Math.floor(full.length / 2)),
+    );
+    const r1 = spawnSync(
+      "bash",
+      [join(root, "scripts/ci/e2e.sh"), "stage-blobs", src1],
+      {
+        env: { ...process.env, E2E_BLOB_DIR: blobs },
+        encoding: "utf8",
+      },
+    );
+    expect(r1.status).toBe(0);
+    expect(existsSync(join(blobs, "real", "shard-1.zip"))).toBe(true);
+    expect(existsSync(join(blobs, "real", "shard-2.zip"))).toBe(false);
+    expect(existsSync(src1)).toBe(false);
+    expect(r1.stderr).toContain("skipping incomplete archive real/shard-2.zip");
+
+    // Retry: shard-2 is now intact and joins shard-1.
+    makeZip(join(src2, "real", "shard-2.zip"));
+    const r2 = spawnSync(
+      "bash",
+      [join(root, "scripts/ci/e2e.sh"), "stage-blobs", src2],
+      {
+        env: { ...process.env, E2E_BLOB_DIR: blobs },
+        encoding: "utf8",
+      },
+    );
+    expect(r2.status).toBe(0);
+    expect(existsSync(join(blobs, "real", "shard-1.zip"))).toBe(true);
+    expect(existsSync(join(blobs, "real", "shard-2.zip"))).toBe(true);
+    expect(existsSync(src2)).toBe(false);
+  });
+  it("e2e.sh merge filters out truncated ZIPs before calling playwright merge-reports (#3414)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oa-e2e-merge-"));
+    const blobs = join(tmp, "blobs");
+    const bin = join(tmp, "bin");
+    const log = join(tmp, "seen.txt");
+    const payload = join(tmp, "a.txt");
+    writeFileSync(payload, "ok\n");
+    execFileSync("mkdir", [
+      "-p",
+      bin,
+      join(blobs, "mock"),
+      join(blobs, "real"),
+    ]);
+    execFileSync("zip", ["-q", join(blobs, "mock", "shard-1.zip"), payload]);
+    writeFileSync(
+      join(blobs, "mock", "shard-2.zip"),
+      Buffer.from("PK\x03\x04truncated"),
+    );
+    writeFileSync(join(blobs, "real", "shard-1.zip"), Buffer.from("not-a-zip"));
+    // Stub pnpm: record the exact zip filenames passed to merge-reports.
+    const fakePnpm = join(bin, "pnpm");
+    writeFileSync(
+      fakePnpm,
+      `#!/usr/bin/env bash\ndir="\${@: -1}"\nls "$dir" >> "${log}"\n`,
+      { mode: 0o755 },
+    );
+    const r = spawnSync("bash", [join(root, "scripts/ci/e2e.sh"), "merge"], {
+      env: {
+        ...process.env,
+        E2E_BLOB_DIR: blobs,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(0);
+    expect(readFileSync(log, "utf8").trim()).toBe("shard-1.zip");
+    expect(r.stderr).toContain("skipping incomplete archive");
+    expect(r.stderr).toContain("no intact archives for real; skipping");
   });
   it("runs on merge_group so the merge queue gets its required checks", () => {
     expect(triggers(w)).toContain("merge_group");

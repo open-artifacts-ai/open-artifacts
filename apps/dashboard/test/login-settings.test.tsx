@@ -293,14 +293,34 @@ describe("the domain join", () => {
   });
 
   it("accepted and applying: Saving, then Saved once it's done", async () => {
-    mountLogin("/settings/login", "pending", true);
-    fireEvent.click(await screen.findByRole("switch", SWITCH));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Log in again and turn on" }),
-    );
-    expect(
-      await screen.findByText("Saving. This takes about a minute."),
-    ).toBeVisible();
+    const { http } = await import("msw");
+    let putSeen = false;
+    let releaseApply!: () => void;
+    const applied = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    mountHosted("/settings/login", true, undefined, [
+      http.put(`*${LOGIN_SETTINGS}`, () => {
+        putSeen = true;
+        return undefined;
+      }),
+      http.get(`*${LOGIN_SETTINGS}`, async () => {
+        if (putSeen) await applied;
+        return undefined;
+      }),
+      ...loginHandlers("pending", createHandlers({ hosted: true }), () => true),
+    ]);
+    try {
+      fireEvent.click(await screen.findByRole("switch", SWITCH));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Log in again and turn on" }),
+      );
+      expect(
+        await screen.findByText("Saving. This takes about a minute."),
+      ).toBeVisible();
+    } finally {
+      releaseApply();
+    }
     expect(await screen.findByText("Saved.")).toBeVisible();
     expect(screen.getByRole("switch", SWITCH)).toHaveAttribute(
       "aria-checked",

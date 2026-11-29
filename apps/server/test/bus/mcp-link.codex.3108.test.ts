@@ -4,7 +4,6 @@
 // tests keep the still-present DO challenge path covered until cleanup removes it.
 import { runInDurableObject } from "cloudflare:test";
 import {
-  AGY_CHECK_HEADER,
   BUS_CAPS,
   type ClientFrame,
   CODEX_VERDICT_HEADER,
@@ -60,10 +59,7 @@ async function scene(
 ) {
   const m = await member();
   const mach = await machine("Laptop", m.userId);
-  const d = await daemon(mach.token, {
-    ...headers,
-    ...(kind === "antigravity" ? { [AGY_CHECK_HEADER]: "1" } : {}),
-  });
+  const d = await daemon(mach.token, headers);
   d.send({ ...hello(id("h")), caps } as ClientFrame);
   const ok = await waitFor(d, "hello_ok");
   d.send({
@@ -89,7 +85,6 @@ const reply = (d: Daemon, re: string, ok: boolean) =>
   d.send({ v: 1, id: id("r"), type: "codex_call_checked", re, ok } as never);
 
 type CheckSpec = {
-  harness?: "antigravity";
   thread_id: string;
   tool: string;
   mode:
@@ -113,12 +108,10 @@ const directCheck = async (
   tool = "add_comment",
   args: unknown = {},
   call_id = directCall(),
-  harness?: "antigravity",
 ): Promise<CheckSpec> => {
   const args_sha256 = await canonicalArgsSha256(args);
   if (!args_sha256) throw new Error("unhashable args");
   return {
-    ...(harness ? { harness } : {}),
     thread_id: thread,
     tool,
     mode: { kind: "direct", call_id, args_sha256 },
@@ -147,7 +140,7 @@ describe("hello (#3108)", () => {
   it("lists codex_check only to a hello that listed it", async () => {
     const a = await scene();
     expect(a.ok.caps).toContain(BUS_CAPS.codexCheck);
-    expect(a.ok.caps).not.toContain(BUS_CAPS.agyCheck);
+    expect(a.ok.caps).not.toContain("agy_check");
     const b = await scene([BUS_CAPS.link, BUS_CAPS.ids]);
     expect(b.ok.caps).not.toContain(BUS_CAPS.codexCheck);
   });
@@ -434,22 +427,6 @@ describe("legacy BusHub challenge RPCs (#3108)", () => {
     );
     expect(real.identity).not.toBeNull();
     expect(checksOf(d)).toHaveLength(2);
-  });
-
-  it("checks a legacy agy spec once on BusHub", async () => {
-    const { m, d, thread, ok } = await scene(CAPS, uuid(), {}, "antigravity");
-    expect(ok.caps).toContain(BUS_CAPS.agyCheck);
-    const spec = await directCheck(
-      thread,
-      "get_artifact",
-      { id: "private-page" },
-      directCall(),
-      "antigravity",
-    );
-    expect((await runDecision(m.userId, d, spec, true)).identity?.kind).toBe(
-      "antigravity",
-    );
-    expect((await runDecision(m.userId, null, spec, null)).identity).toBeNull();
   });
 });
 

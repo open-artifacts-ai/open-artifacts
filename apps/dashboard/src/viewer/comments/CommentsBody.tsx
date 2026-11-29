@@ -458,6 +458,15 @@ function LostDrafts({ api }: { api: CommentsApi }) {
   );
 }
 
+/** #3432: true when a thread has any other human participant (author or mentioned person). */
+function threadHasOtherPeople(t: CommentThread): boolean {
+  const isOther = (a: CommentAuthor) =>
+    a.kind === "user" && !a.me && Boolean(a.id);
+  return t.comments.some(
+    (c) => isOther(c.author) || (c.people ?? []).some(isOther),
+  );
+}
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
 function Composer({
   placeholder,
@@ -489,7 +498,10 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
+  mentionThreadId,
 }: {
+  /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
+  mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
   /**
@@ -647,6 +659,7 @@ function Composer({
       api.artifactId,
       peopleOn && !menuOff ? query : null,
       peopleOn,
+      mentionThreadId,
     );
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
@@ -1849,6 +1862,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               mentionPlaceholder="Reply. Type @ to mention an agent or a person."
               submit="Reply"
               mentionable
+              mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
               pictures
               float
               instant

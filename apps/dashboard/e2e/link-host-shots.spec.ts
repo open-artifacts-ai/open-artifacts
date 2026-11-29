@@ -16,7 +16,15 @@ for (const phone of [true]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: phone ? 844 : 800 });
         await page.goto(`/a/${ID}?mock=markdown`);
-        await page.getByRole("button", { name: /^Comments/ }).click();
+        // #2622 / #3450: on a phone (< 600px), once /comments loads with the
+        // seeded unanswered ask, the Comments button's aria-label changes from
+        // "Comments" to "1 ask for you". Match both so the click never races
+        // the comments fetch.
+        await page
+          .getByRole("button", {
+            name: phone ? /^(Comments|\d+ asks? for you)/ : /^Comments/,
+          })
+          .click();
         const body = page.getByText("the guide", { exact: false }).first();
         await expect(body).toBeVisible();
         const para = page.locator("p", { hasText: "the guide" }).first();

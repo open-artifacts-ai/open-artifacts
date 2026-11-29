@@ -300,4 +300,75 @@ describe("#3376 part 2: Google Docs-style mentions and share-on-mention", () => 
       ),
     ).rejects.toThrow();
   });
+
+  it("#3432: bare @ (q: '') returns thread people first, then owner and shared people, then other inside members (up to 8)", async () => {
+    const id = await mkPrivatePage([
+      { user: commenter, role: "commenter" },
+      { user: reader, role: "commenter" },
+    ]);
+    // commenter starts a thread mentioning nonReaderC (without sharing) so both
+    // commenter and nonReaderC are in this thread; owner is the page owner;
+    // reader is shared on the page; nonReaderA/B are other inside members.
+    const postRes = await api(app, R.comments(id), commenter.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: `Thread starter mentioning @zoeg-${tag}`,
+        people: [nonReaderC.userId],
+      },
+    });
+    expect(postRes.status).toBe(201);
+    const thread = (await postRes.json()) as CommentThread;
+
+    const envWithDomains = { ...E, AUTH_DOMAINS: "team.test" } as Env;
+    // From reader's perspective in that thread:
+    // 1. thread participants: commenter (canRead: true), nonReaderC (canRead: false)
+    // 2. page owner & shared: owner (reader is self, excluded)
+    // 3. other inside members: nonReaderA/B (marked canRead: false)
+    const inThread = await api(
+      app,
+      R.artifactMentionCandidates(id),
+      reader.cookie,
+      { method: "POST", body: { q: "", threadId: thread.id } },
+      envWithDomains,
+    );
+    expect(inThread.status).toBe(200);
+    const body = (await inThread.json()) as MentionCandidates;
+    expect(body.items.length).toBeGreaterThan(0);
+    expect(body.items.length).toBeLessThanOrEqual(8);
+    const ids = body.items.map((x) => x.id);
+    // Self, guest, and outside member never appear
+    expect(ids).not.toContain(reader.userId);
+    expect(ids).not.toContain(guest.userId);
+    expect(ids).not.toContain(offMember.userId);
+    // Thread participants first (with authoritative canRead), then page owner
+    expect(ids[0]).toBe(commenter.userId);
+    expect(ids[1]).toBe(nonReaderC.userId);
+    expect(ids[2]).toBe(owner.userId);
+    expect(body.items[0]?.canRead).toBe(true);
+    expect(body.items[1]?.canRead).toBe(false);
+    expect(body.items[2]?.canRead).toBe(true);
+    // Any non-reader in the list is marked canRead: false and comes after owner/shared
+    for (const item of body.items.slice(3)) {
+      if (item.id === nonReaderA.userId || item.id === nonReaderB.userId) {
+        expect(item.canRead).toBe(false);
+      }
+    }
+
+    // Without threadId (whole-page composer) as commenter: owner and reader (shared) come first
+    const wholePage = await api(
+      app,
+      R.artifactMentionCandidates(id),
+      commenter.cookie,
+      { method: "POST", body: { q: "" } },
+      envWithDomains,
+    );
+    expect(wholePage.status).toBe(200);
+    const pageBody = (await wholePage.json()) as MentionCandidates;
+    const pageIds = pageBody.items.map((x) => x.id);
+    expect(pageIds.slice(0, 2)).toEqual([owner.userId, reader.userId]);
+    expect(pageIds).not.toContain(commenter.userId);
+    expect(pageIds).not.toContain(guest.userId);
+    expect(pageIds).not.toContain(offMember.userId);
+  });
 });

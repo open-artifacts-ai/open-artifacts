@@ -1,5 +1,4 @@
 import {
-  AGY_CHECK_HEADER,
   BUS_ROUTES,
   BusNameSchema,
   CODEX_VERDICT_HEADER,
@@ -760,9 +759,6 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
         Upgrade: "websocket",
         [MACHINE_ID_HEADER]: m.id,
         [MACHINE_LABEL_HEADER]: m.label,
-        ...(c.req.header(AGY_CHECK_HEADER) === "1"
-          ? { [AGY_CHECK_HEADER]: "1" }
-          : {}),
         [AUTHZ_AT_HEADER]: String(authzAt),
         ...(c.req.header(CODEX_VERDICT_HEADER) === "1"
           ? { [CODEX_VERDICT_HEADER]: "1" }

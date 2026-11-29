@@ -659,8 +659,25 @@ jobs:
         continue-on-error: true
         with:
           pattern: blob-report-*
-          path: apps/dashboard/blob-report
+          path: ${{ runner.temp }}/blob-stage
           merge-multiple: true
+      - name: Stage intact blob archives
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/e2e.sh stage-blobs "$RUNNER_TEMP/blob-stage"
+      - name: Back off before retrying partial blob download
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        run: sleep 5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        id: blobs_retry
+        continue-on-error: true
+        with:
+          pattern: blob-report-*
+          path: ${{ runner.temp }}/blob-stage
+          merge-multiple: true
+      - name: Stage intact blob archives (retry)
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        run: bash scripts/ci/e2e.sh stage-blobs "$RUNNER_TEMP/blob-stage"
       - id: any
         if: ${{ !cancelled() }}
         run: |
