@@ -10,9 +10,10 @@ import {
   R,
   viewerPath,
 } from "@oa/shared";
-import { expect, test } from "./fixtures";
+import { controlTabKey, expect, test } from "./fixtures";
 
 test("Design workspace supports canvas navigation, inspection and phone review", async ({
+  browserName,
   page,
   member: _member,
 }, testInfo) => {
@@ -288,7 +289,7 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   for (let tabs = 0; tabs < 40; tabs++) {
     if (await cancel.evaluate((button) => button === document.activeElement))
       break;
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(controlTabKey(browserName));
   }
   await expect(cancel).toBeFocused();
   await page.keyboard.press("Escape");

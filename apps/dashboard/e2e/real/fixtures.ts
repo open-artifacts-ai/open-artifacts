@@ -353,3 +353,7 @@ export { expect };
 /** The artifact iframe in the viewer. */
 export const artifactFrame = (page: Page) =>
   page.frameLocator("iframe.oa-vframe");
+
+/** macOS WebKit uses Option+Tab to include buttons in keyboard traversal. */
+export const controlTabKey = (browserName: string) =>
+  browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";

@@ -2069,7 +2069,9 @@ export function DesignCanvas({
                 label="Comments"
                 hint={openComments ? "Comments" : "Comments are unavailable"}
                 aria-disabled={!openComments}
-                onClick={() => {
+                onClick={(event) => {
+                  // WebKit clicks do not focus buttons, so make the panel opener explicit.
+                  if (openComments) event.currentTarget.focus();
                   setDrawer(undefined);
                   openComments?.();
                 }}

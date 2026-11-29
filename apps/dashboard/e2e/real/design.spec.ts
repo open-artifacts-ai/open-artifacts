@@ -32,6 +32,7 @@ import { designBoardMeasurement } from "../../../server/src/services/design-prev
 import {
   APP,
   artifactFrame,
+  controlTabKey,
   createToken,
   expect,
   freshEmail,
@@ -316,6 +317,7 @@ test("ordered layer selection saves one guarded appearance batch and supports ac
 });
 
 test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", async ({
+  browserName,
   page,
   member,
 }) => {
@@ -805,7 +807,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       name: "Choose another image",
     });
     const openPicker = async () => {
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(controlTabKey(browserName));
       await expect(chooseAnother).toBeFocused();
       const opened = page.waitForEvent("filechooser");
       await page.keyboard.press("Enter");
@@ -821,7 +823,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(chooseAnother).toBeFocused();
     await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     await expect(field("Image description")).toHaveValue("Keep this draft");
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(`Shift+${controlTabKey(browserName)}`);
     await expect(retrySave).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(retrySave).toBeFocused();
@@ -1487,6 +1489,13 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     ).toEqual(first.position);
 
     await focusArtboard("Desktop Artboard 1");
+    // Use an exact fractional zoom so both mouse deltas are whole CSS pixels.
+    // WebKit rounds mouse coordinates; arbitrary Fit zoom can lose a pixel.
+    await zoom.click();
+    await page
+      .getByRole("button", { name: "Zoom to 50%", exact: true })
+      .click();
+    await expect(zoom).toHaveAccessibleName("Canvas zoom 50%");
     const desktopResize = resize("Desktop Artboard 1");
     await expect(desktopResize).toBeInViewport();
     const input = await desktopResize.boundingBox();
@@ -3049,15 +3058,25 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       .getByRole("button", { name: "Artboard actions", exact: true })
       .click();
     await remove.click();
+    const deletedCommit = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === designPath(id),
+    );
     await confirmDelete
       .getByRole("button", { name: "Delete Artboard" })
       .click();
     await expect(board("服務詳情")).toHaveCount(0);
+    const deleteResponse = await deletedCommit;
+    expect(deleteResponse.status()).toBe(200);
+    const deletedVersion = DesignCommitSchema.parse(
+      await deleteResponse.json(),
+    ).version;
     const afterDelete = DesignSnapshotSchema.parse(
       (
         await client.callTool({
           name: "design_inspect",
-          arguments: { id },
+          arguments: { id, version: deletedVersion },
         })
       ).structuredContent,
     );
@@ -3070,17 +3089,27 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
             layer.kind !== "instance" && layer.targetBoardId === details,
         ),
     ).toBe(false);
+    const undoneCommit = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `${designPath(id)}/undo`,
+    );
     await page
       .getByRole("button", { name: `Undo v${afterDelete.version}` })
       .click();
     await expect(
       board("服務詳情").getByRole("heading", { name: "Imgify 詳情" }),
     ).toBeVisible();
+    const undoResponse = await undoneCommit;
+    expect(undoResponse.status()).toBe(200);
+    const undoneVersion = DesignCommitSchema.parse(
+      await undoResponse.json(),
+    ).version;
     const afterUndo = DesignSnapshotSchema.parse(
       (
         await client.callTool({
           name: "design_inspect",
-          arguments: { id },
+          arguments: { id, version: undoneVersion },
         })
       ).structuredContent,
     );
@@ -3201,6 +3230,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
 
 test("keyboard users create, resize, and preview a Design at desktop width", async ({
   browser,
+  browserName,
   page,
   member: _member,
 }) => {
@@ -3216,7 +3246,7 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
         await expect(target).toBeFocused();
         return;
       }
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(controlTabKey(browserName));
     }
     await expect(target).toBeFocused();
   };
