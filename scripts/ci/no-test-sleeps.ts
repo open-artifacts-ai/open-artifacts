@@ -559,23 +559,56 @@ function hasIndependentClear(
   return cleared;
 }
 
-const READ_ONLY_METHODS = new Set([
+const PURE_READ_METHODS = new Set([
   "includes",
   "indexOf",
   "lastIndexOf",
   "slice",
   "join",
+  "at",
+  "concat",
+  "toString",
+  "hasOwnProperty",
+]);
+
+const CALLBACK_READ_METHODS = new Set([
   "map",
   "filter",
   "some",
   "every",
   "find",
   "findIndex",
-  "at",
-  "concat",
-  "toString",
-  "hasOwnProperty",
 ]);
+
+/** True if `call` invokes a callback read method whose callback cannot receive the 3rd `array` parameter (nor `arguments`). */
+function isSafeCallbackReadCall(
+  method: string,
+  call: ts.CallExpression,
+): boolean {
+  if (!CALLBACK_READ_METHODS.has(method)) return false;
+  const cb = call.arguments[0];
+  if (!cb || (!ts.isArrowFunction(cb) && !ts.isFunctionExpression(cb)))
+    return false;
+  // A 3rd parameter (or `...rest` or `arguments` in a non-arrow function) receives the array itself.
+  if (
+    cb.parameters.length > 2 ||
+    cb.parameters.some((param) => !!param.dotDotDotToken)
+  )
+    return false;
+  if (ts.isFunctionExpression(cb)) {
+    let usesArguments = false;
+    visit(cb.body, (n) => {
+      if (usesArguments) return false;
+      if (ts.isIdentifier(n) && n.text === "arguments") {
+        usesArguments = true;
+        return false;
+      }
+      return undefined;
+    });
+    if (usesArguments) return false;
+  }
+  return true;
+}
 
 /** True if a call expression is a known read-only assertion/inspection (`expect(...)`, `assert.*(...)`, `console.*(...)`, `JSON.stringify(...)`, `Array.isArray(...)`). */
 function isReadOnlyCall(call: ts.CallExpression): boolean {
@@ -633,11 +666,12 @@ function isUnmutatedConstBinding(
         mutated = true;
         return false;
       }
-      // Calling a method on `opts` or `opts.apis`: only statically known read-only dot methods are safe.
+      // Calling a method on `opts` or `opts.apis`: only strictly read-only dot methods are safe.
       if (ts.isCallExpression(p) && p.expression === cur) {
         if (
           ts.isPropertyAccessExpression(cur) &&
-          READ_ONLY_METHODS.has(cur.name.text)
+          (PURE_READ_METHODS.has(cur.name.text) ||
+            isSafeCallbackReadCall(cur.name.text, p))
         ) {
           return undefined;
         }

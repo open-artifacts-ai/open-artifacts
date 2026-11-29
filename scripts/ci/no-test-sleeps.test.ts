@@ -211,6 +211,18 @@ describe("no-test-sleeps", () => {
     expect(
       found(
         [
+          'const opts = { toFake: ["setTimeout"] };',
+          'opts.toFake.some((_, i, arr) => { arr[i] = "Date"; return true; });',
+          "vi.useFakeTimers({ ...opts });",
+          "await new Promise((resolve) => setTimeout(resolve, 10));",
+          "vi.useRealTimers();",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
           'import { mock } from "node:test";',
           'const opts = { apis: ["setTimeout"] };',
           'expect(opts.apis).toEqual(["setTimeout"]);',
