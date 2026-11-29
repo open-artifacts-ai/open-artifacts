@@ -400,10 +400,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const form = properties.locator(
       `form[data-design-properties-target="${layerId}"]`,
     );
-    const target = form.getByRole("group", { name: "Element", exact: true });
-    await expect(target.locator(`[name="${newField.field}"]`)).toBeEnabled();
+    await expect(form.locator(`[name="${newField.field}"]`)).toBeEnabled();
     const targetField = (name: string) =>
-      target.getByLabel(name, { exact: true });
+      form.getByLabel(name, { exact: true });
 
     if (label !== undefined) {
       const control =
