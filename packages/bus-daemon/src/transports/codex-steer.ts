@@ -1,22 +1,8 @@
-import { lstat, realpath } from "node:fs/promises";
 import { connect } from "node:net";
-import { dirname, join } from "node:path";
 import WebSocket from "ws";
+import { codexControlSocket } from "../codex-control.ts";
 
 export type SteerResult = "fallback" | "accepted" | "uncertain";
-
-/** A private leaf is renameable if another user controls a parent. Sticky /tmp is safe
- * because every child on this canonical path must belong to root or this user. */
-async function trustedParents(path: string, uid: number): Promise<boolean> {
-  const parent = dirname(path);
-  if (parent !== path && !(await trustedParents(parent, uid))) return false;
-  const s = await lstat(path);
-  return (
-    s.isDirectory() &&
-    (s.uid === uid || s.uid === 0) &&
-    ((s.mode & 0o022) === 0 || (s.mode & 0o1000) !== 0)
-  );
-}
 
 /** Use the local Codex daemon's WebSocket API. A stdio-only host has no control socket. */
 export async function steerCodex(
@@ -24,33 +10,8 @@ export async function steerCodex(
   thread: string,
   text: string,
 ): Promise<SteerResult> {
-  const dir = join(home, "app-server-control");
-  let path: string;
-  try {
-    // Recent Codex versions publish a symlink to a short Unix socket path.
-    path = await realpath(join(dir, "app-server-control.sock"));
-    const [directory, targetDir, socket] = await Promise.all([
-      lstat(dir),
-      lstat(dirname(path)),
-      lstat(path),
-    ]);
-    const uid = process.getuid?.();
-    if (
-      uid === undefined ||
-      !directory.isDirectory() ||
-      directory.uid !== uid ||
-      (directory.mode & 0o022) !== 0 ||
-      !targetDir.isDirectory() ||
-      targetDir.uid !== uid ||
-      (targetDir.mode & 0o022) !== 0 ||
-      !socket.isSocket() ||
-      socket.uid !== uid ||
-      !(await trustedParents(dirname(path), uid))
-    )
-      return "fallback";
-  } catch {
-    return "fallback";
-  }
+  const path = await codexControlSocket(home);
+  if (!path) return "fallback";
   return new Promise((resolve) => {
     const ws = new WebSocket("ws://localhost/", {
       createConnection: () => connect(path),

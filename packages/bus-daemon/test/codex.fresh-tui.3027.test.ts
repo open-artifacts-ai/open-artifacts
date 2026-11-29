@@ -1,0 +1,612 @@
+// #3027: fresh untouched Codex 0.172.0 TUIs hold only a thread-writer lock
+// under the shared `codex app-server` (no rollout file or state_5.sqlite row
+// yet). They must still join the bus at startup, work alongside other fresh or
+// resumed TUIs on the same shared PID, and upgrade seamlessly once the rollout
+// materializes for tool calls.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { daemonHabits } from "@oa/bus-ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type CodexControlThread,
+  codexAttestor,
+  isSubagent,
+  type Proc,
+} from "../src/codex-attest.ts";
+import { daemonHarness, deliverFrame, hello, stopAll } from "./helpers.ts";
+
+const dirs: string[] = [];
+const tmp = (p: string) => {
+  const d = mkdtempSync(join(tmpdir(), p));
+  dirs.push(d);
+  return d;
+};
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await stopAll();
+  while (dirs.length > 0) {
+    const d = dirs.pop();
+    if (d) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+const THREAD_FRESH = "01a2286d-4875-73c0-9862-b6556d957833";
+const THREAD_FRESH_2 = "01a2286d-4875-73c0-9862-b6556d957834";
+const THREAD_RESUMED = "01a2286d-4875-73c0-9862-b6556d957835";
+const THREAD_SUB = "01a2286d-4875-73c0-9862-b6556d957836";
+const THREAD_ATTACHED = "01a2286d-4875-73c0-9862-b6556d957837";
+const THREAD_EPHEMERAL = "01a2286d-4875-73c0-9862-b6556d957838";
+const CWD = "/work/project";
+const START = "Sat Nov 28 01:00:00 2026";
+const APP_PID = 70491;
+const ADAPTER_PID = 70520;
+
+const line = (type: string, payload: object) =>
+  `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`;
+
+const metaOf = (id: string, over: object = {}) =>
+  line("session_meta", {
+    id,
+    session_id: id,
+    cwd: CWD,
+    originator: "codex-tui",
+    cli_version: "0.172.0",
+    source: "vscode",
+    thread_source: "user",
+    ...over,
+  });
+
+const oaBusCall = (call_id: string) =>
+  line("response_item", {
+    type: "function_call",
+    id: "fc_1",
+    name: "self",
+    namespace: "mcp__oa_bus",
+    arguments: "{}",
+    call_id,
+  });
+
+function writeLock(codexDir: string, id: string) {
+  const locksDir = join(codexDir, "thread-writer-locks");
+  mkdirSync(locksDir, { recursive: true });
+  writeFileSync(join(locksDir, `${id}.lock`), "");
+}
+
+function writeRollout(
+  codexDir: string,
+  id: string,
+  opts: { meta?: object; call?: string } = {},
+) {
+  const day = join(codexDir, "sessions", "2026", "11", "29");
+  mkdirSync(day, { recursive: true });
+  writeFileSync(
+    join(day, `rollout-2026-11-29T18-49-40-${id}.jsonl`),
+    metaOf(id, opts.meta) + (opts.call ? oaBusCall(opts.call) : ""),
+  );
+}
+
+function writeCodexConfig(codexDir: string, busDir: string) {
+  writeFileSync(
+    join(codexDir, "config.toml"),
+    `[mcp_servers.oa_bus]\ncommand = "/opt/node"\nargs = ["/oa-bus.js", "mcp", "codex"]\nenv = { OA_BUS_HOME = ${JSON.stringify(busDir)} }\ndefault_tools_approval_mode = "approve"\n`,
+  );
+}
+
+function makeWorld() {
+  const codexDir = tmp("ob-cx3027-");
+  mkdirSync(join(codexDir, "thread-writer-locks"), { recursive: true });
+  const state = {
+    locks: new Map<string, number[]>(),
+    procs: new Map<number, Proc>([
+      [APP_PID, { ppid: 1, start: START, comm: "/opt/codex/bin/codex" }],
+      [ADAPTER_PID, { ppid: APP_PID, start: START, comm: "node" }],
+    ]),
+    control: new Map<string, CodexControlThread>(),
+  };
+  const fileOf = (f: string) => f.split("/").pop()?.replace(".lock", "") ?? "";
+  const procs = (pids: number[]) => {
+    const out = new Map<number, Proc>();
+    for (const pid of pids) {
+      const p = state.procs.get(pid);
+      if (p) out.set(pid, p);
+    }
+    return out;
+  };
+  const holding = (pairs: { pid: number; file: string }[]) =>
+    pairs.map((p) => state.locks.get(fileOf(p.file))?.includes(p.pid) ?? false);
+  const holdersOf = (files: string[]) =>
+    new Map(files.map((f) => [f, state.locks.get(fileOf(f)) ?? []]));
+  const controlThreads = async (
+    _home: string,
+    opts?: { known?: ReadonlySet<string>; only?: readonly string[] },
+  ) => {
+    const out = new Map<string, CodexControlThread>();
+    const ids = opts?.only ?? [...state.control.keys()];
+    for (const id of ids) {
+      if (opts?.known?.has(id)) continue;
+      const t = state.control.get(id);
+      if (t) out.set(id, t);
+    }
+    return out;
+  };
+  return { codexDir, state, procs, holding, holdersOf, controlThreads };
+}
+
+describe("codexAttestor fresh unmaterialized TUI discovery (#3027)", () => {
+  it("recognizes camelCase v2 app-server subAgent source as well as snake_case rollout subagent", () => {
+    expect(isSubagent({ subagent: "review" })).toBe(true);
+    expect(isSubagent({ subAgent: "review" })).toBe(true);
+    expect(isSubagent('{"subAgent":"review"}')).toBe(true);
+    expect(isSubagent("subAgent")).toBe(true);
+    expect(isSubagent("vscode")).toBe(false);
+    expect(isSubagent("cli")).toBe(false);
+  });
+
+  it("discovers an unmaterialized lock-only thread via control metadata, skips subagents/attached/ephemeral/notLoaded, and upgrades proof on first attest()", async () => {
+    const w = makeWorld();
+    writeLock(w.codexDir, THREAD_FRESH);
+    writeLock(w.codexDir, THREAD_SUB);
+    writeLock(w.codexDir, THREAD_ATTACHED);
+    writeLock(w.codexDir, THREAD_EPHEMERAL);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.locks.set(THREAD_SUB, [APP_PID]);
+    w.state.locks.set(THREAD_ATTACHED, [APP_PID]);
+    w.state.locks.set(THREAD_EPHEMERAL, [APP_PID]);
+
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    w.state.control.set(THREAD_SUB, {
+      id: THREAD_SUB,
+      cwd: CWD,
+      source: { subAgent: "worker" },
+      threadSource: "user",
+      parentThreadId: THREAD_FRESH,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    w.state.control.set(THREAD_ATTACHED, {
+      id: THREAD_ATTACHED,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: THREAD_FRESH,
+      ephemeral: false,
+      status: "idle",
+    });
+    w.state.control.set(THREAD_EPHEMERAL, {
+      id: THREAD_EPHEMERAL,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: true,
+      status: "idle",
+    });
+
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      procs: w.procs,
+      holding: w.holding,
+      holdersOf: w.holdersOf,
+      retryMs: 0,
+    });
+
+    // Without control metadata, no rollout exists -> nothing discovered.
+    expect(attestor.discover(new Set())).toEqual([]);
+
+    // With control metadata, ONLY the main user thread is discovered.
+    const found = attestor.discover(new Set(), undefined, w.state.control);
+    expect(found).toEqual([
+      { thread: THREAD_FRESH, pid: APP_PID, start: START, cwd: CWD },
+    ]);
+
+    // sweep() keeps it live while APP_PID holds the lock, and drops it once lock is released.
+    expect(
+      attestor.sweep([{ thread: THREAD_FRESH, pid: APP_PID }], true),
+    ).toEqual(new Set([THREAD_FRESH]));
+
+    // Before the rollout materializes, an oa_bus tool call cannot pass attest() (no fake rollout bypass).
+    const h = hello({
+      agent_ref: THREAD_FRESH,
+      kind: "codex",
+      cwd: CWD,
+      pid: ADAPTER_PID,
+      codex: {
+        thread_id: THREAD_FRESH,
+        call_id: "call_fresh_1",
+        ppid: APP_PID,
+      },
+    });
+    expect(attestor.attestNow(h).ok).toBe(false);
+
+    // Once Codex materializes the rollout with an open oa_bus call, attest() upgrades cleanly!
+    writeRollout(w.codexDir, THREAD_FRESH, { call: "call_fresh_1" });
+    expect(attestor.attestNow(h)).toEqual({
+      ok: true,
+      cwd: CWD,
+      pid: APP_PID,
+    });
+
+    // Releasing the writer lock drops liveness on relock sweep.
+    w.state.locks.delete(THREAD_FRESH);
+    expect(
+      attestor.sweep([{ thread: THREAD_FRESH, pid: APP_PID }], true),
+    ).toEqual(new Set());
+  });
+
+  it("refuses a control-reported thread whose writer lock is not held by a live codex process", () => {
+    const w = makeWorld();
+    writeLock(w.codexDir, THREAD_FRESH);
+    // No lock holder!
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      procs: w.procs,
+      holding: w.holding,
+      holdersOf: w.holdersOf,
+      retryMs: 0,
+    });
+    expect(attestor.discover(new Set(), undefined, w.state.control)).toEqual(
+      [],
+    );
+  });
+});
+
+describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", () => {
+  it("registers a fresh untouched TUI and a resumed TUI on the same shared app-server PID at startup", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // Fresh untouched TUI: lock + control metadata ONLY (no rollout, no state_5.sqlite).
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    // Resumed TUI on the exact same shared APP_PID: lock + rollout.
+    writeLock(w.codexDir, THREAD_RESUMED);
+    writeRollout(w.codexDir, THREAD_RESUMED);
+    w.state.locks.set(THREAD_RESUMED, [APP_PID]);
+    writeFileSync(
+      join(w.codexDir, "session_index.jsonl"),
+      `${JSON.stringify({ id: THREAD_RESUMED, thread_name: "Cedar" })}\n`,
+    );
+
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: w.controlThreads,
+        watchLocks: false,
+        retryMs: 0,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
+    });
+    await h.barrier();
+
+    expect(h.daemon.agents.byRef(THREAD_FRESH)).toMatchObject({
+      ref: THREAD_FRESH,
+      kind: "codex",
+      pid: APP_PID,
+      cwd: CWD,
+      live: true,
+    });
+    expect(h.daemon.agents.byRef(THREAD_RESUMED)).toMatchObject({
+      ref: THREAD_RESUMED,
+      kind: "codex",
+      pid: APP_PID,
+      busName: "Cedar",
+      live: true,
+    });
+  });
+
+  it("discovers two fresh untouched TUIs opened via fs.watch on the same shared PID without any prompt or /rename", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-watch-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: w.controlThreads,
+        watchLocks: true,
+        discoverDebounceMs: 10,
+        relockEvery: 1,
+        retryMs: 0,
+      },
+    });
+    const ups: string[] = [];
+    h.onFrame((f) => {
+      if (f.type === "agent_up") ups.push(f.agent_ref);
+    });
+
+    // TUI 1 opens fresh (lock + control metadata, no rollout).
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    writeLock(w.codexDir, THREAD_FRESH);
+
+    // TUI 2 opens fresh on the SAME shared APP_PID (no rollout).
+    w.state.locks.set(THREAD_FRESH_2, [APP_PID]);
+    w.state.control.set(THREAD_FRESH_2, {
+      id: THREAD_FRESH_2,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    writeLock(w.codexDir, THREAD_FRESH_2);
+
+    await vi.waitFor(() => {
+      expect(ups).toContain(THREAD_FRESH);
+      expect(ups).toContain(THREAD_FRESH_2);
+    });
+
+    // Releasing only TUI 2's lock drops only TUI 2; TUI 1 stays live on APP_PID.
+    w.state.locks.delete(THREAD_FRESH_2);
+    w.state.control.delete(THREAD_FRESH_2);
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD_FRESH_2)?.live).toBe(false);
+
+    // A later oa_bus tool call after rollout materialization succeeds seamlessly.
+    writeRollout(w.codexDir, THREAD_FRESH, { call: "call_after_fresh" });
+    const c = await h.adapter(THREAD_FRESH, {
+      kind: "codex",
+      cwd: CWD,
+      pid: ADAPTER_PID,
+      codex: {
+        thread_id: THREAD_FRESH,
+        call_id: "call_after_fresh",
+        ppid: APP_PID,
+      },
+    });
+    expect(c.welcome.type).toBe("welcome");
+    c.close();
+  });
+
+  it("delivers bus mail to a fresh untouched TUI before any prompt and late-acks once Codex materializes the rollout", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-mail-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    const queuedCalls: string[][] = [];
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: w.controlThreads,
+        watchLocks: false,
+        retryMs: 0,
+        resolveBin: () => ({ path: "/usr/local/bin/codex", from: "path" }),
+        wakes: async () => true,
+        run: async (_bin, args) => {
+          queuedCalls.push(args);
+          const msgArg = args.find((a) => a.startsWith("--message=")) ?? "";
+          const text = msgArg.slice("--message=".length);
+          // Simulate Codex waking the fresh TUI and materializing its rollout with the user item.
+          const day = join(w.codexDir, "sessions", "2026", "11", "29");
+          mkdirSync(day, { recursive: true });
+          writeFileSync(
+            join(day, `rollout-2026-11-29T18-49-40-${THREAD_FRESH}.jsonl`),
+            metaOf(THREAD_FRESH) +
+              line("event_msg", { type: "user_message", message: text }),
+          );
+          return { code: 0, stderr: "" };
+        },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    });
+
+    // Hub delivers mail while the TUI has never had a prompt or rollout yet.
+    h.toDaemon(deliverFrame("mmmmmmmmmmmmmmm1", THREAD_FRESH));
+
+    await vi.waitFor(() => {
+      expect(queuedCalls).toHaveLength(1);
+    });
+    expect(queuedCalls[0]).toContain(`--thread=${THREAD_FRESH}`);
+
+    // Next sync scans the newly materialized rollout and sends the late ack.
+    h.daemon.syncNow();
+    await vi.waitFor(() => {
+      expect(h.of("ack").some((f) => f.msg_id === "mmmmmmmmmmmmmmm1")).toBe(
+        true,
+      );
+    });
+  });
+
+  it("handles SessionStart hook on an unmaterialized fresh TUI and respects multi-home isolation", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-hook-");
+    const otherBusDir = tmp("ob-bus3027-other-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    let controlCallsOnOther = 0;
+    const other = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: otherBusDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async () => {
+          controlCallsOnOther++;
+          return w.state.control;
+        },
+        watchLocks: false,
+        retryMs: 0,
+      },
+    });
+
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: w.controlThreads,
+        watchLocks: false,
+        retryMs: 0,
+      },
+    });
+
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    writeLock(w.codexDir, THREAD_FRESH);
+
+    await daemonHabits({ path: h.socketPath, codexThread: THREAD_FRESH });
+
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    });
+    expect(controlCallsOnOther).toBe(0);
+    expect(other.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
+  });
+
+  it("ignores late control-socket responses after daemon.stop()", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-stop-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    writeLock(w.codexDir, THREAD_FRESH);
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+
+    let release!: (m: Map<string, CodexControlThread>) => void;
+    let started!: () => void;
+    const probeStarted = new Promise<void>((r) => {
+      started = r;
+    });
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: () => {
+          started();
+          return new Promise<Map<string, CodexControlThread>>((r) => {
+            release = r;
+          });
+        },
+        watchLocks: false,
+        retryMs: 0,
+      },
+    });
+
+    await probeStarted;
+    await h.daemon.stop();
+    release(w.state.control);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
+  });
+});

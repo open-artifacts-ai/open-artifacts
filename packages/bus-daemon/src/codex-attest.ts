@@ -24,7 +24,10 @@ import {
   LinkProofHashSchema,
 } from "@oa/bus-protocol";
 import { parse as parseToml } from "smol-toml";
+import type { CodexControlThread } from "./codex-control.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
+
+export type { CodexControlThread };
 
 /**
  * The tool namespace Codex gives our MCP entry: `mcp__<entry name>`, so the
@@ -255,6 +258,7 @@ export type CodexAttestor = {
   discover: (
     known: ReadonlySet<string>,
     only?: readonly string[],
+    control?: ReadonlyMap<string, CodexControlThread>,
   ) => DiscoveredCodex[] | undefined;
 };
 
@@ -276,8 +280,8 @@ export type CodexRestore =
   | { unknown: true }
   | { dropped: "other_process" | "no_rollout" | "subagent" | "no_lock" };
 
-/** What a thread proved under one (P, start). */
-type Proof = { cwd: string; rollout: string };
+/** What a thread proved under one (P, start). `rollout` is absent until Codex materializes it (#3027). */
+type Proof = { cwd: string; rollout?: string };
 
 type OpenCall = {
   at: number;
@@ -470,9 +474,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
     let proof = proofs.get(key);
-    // Codex can rotate the rollout while keeping both the host and thread.
-    // Re-prove the new file; replay history belongs to the thread and survives.
-    if (proof && row?.rollout_path && row.rollout_path !== proof.rollout) {
+    // Codex can rotate the rollout while keeping both the host and thread, or
+    // materialize a rollout for a fresh TUI discovered via control metadata (#3027).
+    // Re-prove the on-disk file; replay history belongs to the thread and survives.
+    if (
+      proof &&
+      (!proof.rollout ||
+        (row?.rollout_path && row.rollout_path !== proof.rollout))
+    ) {
       proofs.delete(key);
       lapsed.delete(key);
       proof = undefined;
@@ -515,9 +524,11 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     // written by P (not before P started), and new to us.
     if (used.get(thread)?.has(cx.call_id))
       return no(CODEX_REFUSALS.callNotFound);
+    const provenRollout = proof.rollout;
+    if (!provenRollout) return no(CODEX_REFUSALS.callNotFound);
     let scan = scans.get(thread);
-    if (scan?.rollout !== proof.rollout) {
-      scan = { rollout: proof.rollout, offset: -1, pid: p, ...seen() };
+    if (scan?.rollout !== provenRollout) {
+      scan = { rollout: provenRollout, offset: -1, pid: p, ...seen() };
       scans.set(thread, scan);
     }
     // lstart has one-second resolution: a line stamped within P's first
@@ -804,7 +815,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return r ? admit(r) : false;
   };
 
-  const discover: CodexAttestor["discover"] = (known, only) => {
+  const discover: CodexAttestor["discover"] = (known, only, control) => {
     const home = deps.home ?? codexHome();
     const locksDir = join(home, "thread-writer-locks");
     let candidates: string[];
@@ -836,24 +847,43 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       }
     }
     if (candidates.length === 0) return [];
-    // Filter out absent rollouts and subagents BEFORE running lsof/ps (~250 ms
-    // on macOS), so a lock created before rollout flush or a subagent lock never
-    // burns an lsof round-trip (#3393).
-    const ready: { thread: string; rollout: string; cwd: string }[] = [];
+    // Filter out absent rollouts (unless trusted control-socket metadata covers
+    // an unmaterialized fresh TUI, #3027) and subagents BEFORE running lsof/ps
+    // (~250 ms on macOS), so a lock created before rollout flush or a subagent
+    // lock never burns an lsof round-trip (#3393).
+    const ready: { thread: string; rollout?: string; cwd: string }[] = [];
     for (const t of candidates) {
       const row = threadRow(home, t);
       const rollout = row?.rollout_path ?? globRollout(home, t);
-      if (!rollout || !plainFile(rollout)) continue;
-      const meta = metaOf(rollout, t);
-      if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
+      if (rollout && plainFile(rollout)) {
+        const meta = metaOf(rollout, t);
+        if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
+          continue;
+        if (
+          isSubagent(row ? row.source : meta.source) ||
+          isSubagent(meta.source) ||
+          SPAWNED_SOURCES.has(String(meta.thread_source))
+        )
+          continue;
+        ready.push({ thread: t, rollout, cwd: meta.cwd });
         continue;
+      }
+      const ctrl = control?.get(t);
       if (
-        isSubagent(row ? row.source : meta.source) ||
-        isSubagent(meta.source) ||
-        SPAWNED_SOURCES.has(String(meta.thread_source))
+        !ctrl ||
+        ctrl.id !== t ||
+        typeof ctrl.cwd !== "string" ||
+        !isAbsolute(ctrl.cwd) ||
+        ctrl.status === "notLoaded" ||
+        ctrl.parentThreadId != null ||
+        ctrl.attachedToThreadId != null ||
+        ctrl.ephemeral === true ||
+        isSubagent(row ? row.source : ctrl.source) ||
+        isSubagent(ctrl.source) ||
+        SPAWNED_SOURCES.has(String(ctrl.threadSource))
       )
         continue;
-      ready.push({ thread: t, rollout, cwd: meta.cwd });
+      ready.push({ thread: t, cwd: ctrl.cwd });
     }
     if (ready.length === 0) return [];
     const files = ready.map((r) => lockOf(home, r.thread));
@@ -886,7 +916,10 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       if (!hit) continue;
       const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
       pinned.set(hit.pid, hit.proc.start);
-      proofs.set(key, { cwd, rollout });
+      proofs.set(key, {
+        cwd,
+        ...(rollout !== undefined ? { rollout } : {}),
+      });
       lapsed.delete(key);
       out.push({
         thread: t,
@@ -1218,7 +1251,11 @@ const record = (v: unknown): Record<string, unknown> | undefined =>
     ? (v as Record<string, unknown>)
     : undefined;
 
-/** `source` as Codex stores it: a string (`exec`, `cli`), or `{"subagent":…}`, raw or as JSON text. */
+/**
+ * `source` as Codex stores it: a string (`exec`, `cli`), or `{"subagent":…}`
+ * (rollouts / state_5.sqlite) or `{"subAgent":…}` (v2 app-server RPC, #3027),
+ * raw or as JSON text.
+ */
 export function isSubagent(source: unknown): boolean {
   let s = source;
   if (typeof s === "string" && s.trimStart().startsWith("{"))
@@ -1227,8 +1264,9 @@ export function isSubagent(source: unknown): boolean {
     } catch {
       return true;
     }
-  if (typeof s === "string") return s === "subagent";
-  return record(s)?.subagent !== undefined;
+  if (typeof s === "string") return s === "subagent" || s === "subAgent";
+  const r = record(s);
+  return r?.subagent !== undefined || r?.subAgent !== undefined;
 }
 
 type ThreadRow = { rollout_path: string | undefined; source: unknown };
