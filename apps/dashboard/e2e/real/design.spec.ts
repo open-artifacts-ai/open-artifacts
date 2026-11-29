@@ -146,6 +146,14 @@ test("ordered layer selection saves one guarded appearance batch and supports ac
     await expect(
       layers.getByRole("button", { name: /^Shape 2/ }),
     ).toHaveAttribute("aria-pressed", "true");
+    const batchAction = page.getByRole("button", {
+      name: "Edit selected layers",
+    });
+    const batchHitArea = await batchAction.boundingBox();
+    expect(batchHitArea?.width).toBeGreaterThanOrEqual(40);
+    expect(batchHitArea?.height).toBeGreaterThanOrEqual(40);
+    await batchAction.click();
+    await expect(page.getByRole("tab", { name: "Design" })).toBeFocused();
     const fill = page.getByLabel("Fill (hex)", { exact: true });
     await expect(fill).toHaveAttribute("placeholder", "Mixed");
     await fill.fill("#112233");
@@ -338,6 +346,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     exact: true,
   });
   const properties = page.getByRole("complementary", { name: "Properties" });
+  const tools = page.getByRole("group", { name: "Canvas tools" });
   const screenshotDir = process.env.OA_DESIGN_SCREENSHOTS;
   const save = page.getByRole("button", {
     name: "Save properties",
@@ -351,7 +360,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     label?: string,
     style: Record<string, string> = {},
   ) => {
-    const insert = page.getByRole("button", {
+    const insert = tools.getByRole("button", {
       name:
         kind === "container"
           ? "Artboard and container"
@@ -544,7 +553,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const banner = fixtures
       ? readFileSync(join(fixtures, "review-banner.jpg"))
       : tiny;
-    const imageWidth = fixtures ? 640 : 1;
+    const imageWidth = photo.readUInt32BE(16);
+    const bannerWidth = fixtures
+      ? banner.readUInt16BE(banner.indexOf(Buffer.from([0xff, 0xc0])) + 7)
+      : imageWidth;
     const photoPath = `design/assets/${createHash("sha256").update(photo).digest("hex")}.png`;
     const upload = field("Upload image");
     await upload.setInputFiles({
@@ -828,7 +840,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       await expectImage(
         mobilePhoto,
         `design/assets/${createHash("sha256").update(banner).digest("hex")}.jpg`,
-        imageWidth,
+        bannerWidth,
       );
       console.log(
         `Design JPEG browser upload, save and decode: ${banner.length} bytes in ${Date.now() - started} ms`,
@@ -983,7 +995,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     expect(
       (await call("design_apply", imageCommand)).structuredContent,
     ).toEqual(savedImage.structuredContent);
-    await expectImage(mark, bannerPath, imageWidth);
+    await expectImage(mark, bannerPath, bannerWidth);
     const currentImage = await layer(mark)
       .locator("..")
       .locator("img")
@@ -1018,7 +1030,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const reloadStarted = Date.now();
     await page.reload();
     await selectBoard("Desktop Artboard 1");
-    await expectImage(mark, bannerPath, imageWidth);
+    await expectImage(mark, bannerPath, bannerWidth);
     console.log(
       `Design Chrome reload, select desktop and decode: ${Date.now() - reloadStarted} ms`,
     );
@@ -1261,10 +1273,12 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
   };
 
   try {
-    const insert = page.getByRole("button", {
-      name: "Text",
-      exact: true,
-    });
+    const insert = page
+      .getByRole("group", { name: "Canvas tools" })
+      .getByRole("button", {
+        name: "Text",
+        exact: true,
+      });
     await add.click();
     await page
       .getByRole("menuitem", { name: "Desktop Artboard", exact: true })
@@ -3135,7 +3149,11 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
   await expect(page.getByText("Saving Canvas…", { exact: true })).toHaveCount(
     0,
   );
-  await activate(page.getByRole("button", { name: "Text", exact: true }));
+  await activate(
+    page
+      .getByRole("group", { name: "Canvas tools" })
+      .getByRole("button", { name: "Text", exact: true }),
+  );
   await expect(
     page.getByRole("menuitem", { name: "Heading", exact: true }),
   ).toBeFocused();
@@ -3327,7 +3345,10 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     await expect(insert).toBeEnabled();
     const updatedNote = touchPage.locator(".oa-lchip-done");
     await expect(updatedNote).toBeVisible();
-    await touchPage.getByRole("button", { name: "Text", exact: true }).tap();
+    await touchPage
+      .getByRole("group", { name: "Canvas tools" })
+      .getByRole("button", { name: "Text", exact: true })
+      .tap();
     const headingBeforeExpiry = await touchPage
       .getByRole("menuitem", { name: "Heading", exact: true })
       .boundingBox();
@@ -3480,9 +3501,14 @@ test("duplicating a container preserves descendants and appearance after reopeni
     ).toEqual([container, button]);
     expect(restored.native?.elements[copy.id]?.value).toBeNull();
     expect(restored.native?.appearance?.[copy.id]?.value).toBeNull();
-    await page
-      .getByRole("button", { name: "Service card container", exact: true })
-      .click();
+    await expect(
+      page.locator(`[data-design-element="${copy.id}"]`),
+    ).toHaveCount(0);
+    const originalRow = page
+      .getByRole("region", { name: "Services layers" })
+      .getByRole("button", { name: "Service card container", exact: true });
+    await expect(originalRow).toHaveCount(1);
+    await originalRow.click();
     await page
       .getByRole("button", { name: "Duplicate layer", exact: true })
       .click();

@@ -38,6 +38,11 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   const group = randomUUID();
   const label = randomUUID();
   const duplicate = randomUUID();
+  const secondary = randomUUID();
+  const repeated = [randomUUID(), randomUUID()];
+  const tall = randomUUID();
+  const tallName =
+    "Tall artboard with a descriptive label that reaches across the canvas";
   const applied = await page.request.post(path, {
     headers: { "X-OA-Request": "1" },
     data: {
@@ -63,6 +68,9 @@ test("Design workspace supports canvas navigation, inspection and phone review",
                   elements: [
                     { id: group, kind: "container" },
                     { id: label, kind: "heading", parentId: group },
+                    { id: secondary, kind: "container" },
+                    { id: repeated[0], kind: "heading", parentId: group },
+                    { id: repeated[1], kind: "heading", parentId: secondary },
                   ],
                 },
                 {
@@ -77,10 +85,32 @@ test("Design workspace supports canvas navigation, inspection and phone review",
                 },
               ],
             },
-            { id: b, name: "Page 2", boards: [] },
+            {
+              id: b,
+              name: "Page 2",
+              boards: [
+                {
+                  id: tall,
+                  name: tallName,
+                  device: "desktop",
+                  size: { width: 450, height: 1300 },
+                  elements: [],
+                },
+              ],
+            },
           ],
         },
         { field: designElementField(group), revision: null, value: "Content" },
+        {
+          field: designElementField(secondary),
+          revision: null,
+          value: "Secondary section",
+        },
+        ...repeated.map((id) => ({
+          field: designElementField(id),
+          revision: null,
+          value: "Repeated heading",
+        })),
         {
           field: designElementField(label),
           revision: null,
@@ -173,10 +203,29 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await expect(pan).toHaveAttribute("aria-pressed", "false");
 
   const search = workspace.getByRole("textbox", { name: "Search layers" });
+  await search.fill("Repeated heading");
+  const initialCamera = await transform();
+  for (const [index, parent] of ["Content", "Secondary section"].entries()) {
+    const context = `Page 1 / Release desktop / ${parent}`;
+    await workspace
+      .getByRole("button", { name: `Repeated heading ${context}`, exact: true })
+      .click();
+    await expect(
+      canvas.locator(`[data-design-element="${repeated[index]}"]`),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      workspace.getByRole("button", {
+        name: `Locate Repeated heading in ${context}`,
+        exact: true,
+      }),
+    ).toBeVisible();
+    expect(await transform()).toBe(initialCamera);
+  }
+  await shot("same-board-search");
   await search.fill("Release summary");
   const before = await transform();
   const match = workspace.getByRole("button", {
-    name: "Release summary Page 1 / Release desktop",
+    name: "Release summary Page 1 / Release desktop / Content",
   });
   await match.click();
   expect(await transform()).toBe(before);
@@ -222,8 +271,12 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await expect(draft).toHaveValue("Unsaved release summary");
   await page.getByRole("button", { name: "Close panel" }).click();
   await expect(draft).toHaveValue("Unsaved release summary");
-  await workspace.getByRole("button", { name: "Cancel", exact: true }).click();
+  await draft.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+  await expect(draft).toHaveValue("Unsaved release summary");
+  await draft.press("Escape");
   await expect(draft).toHaveValue("Release summary");
+  await expect(draft).toBeFocused();
+  await shot("property-escape");
   await inspectTab.click();
 
   await search.fill("");
@@ -242,6 +295,9 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   ).toHaveCount(0);
   await shot("desktop-artboard-design");
   await inspectTab.click();
+  await expect(
+    workspace.getByRole("tabpanel", { name: "Inspect" }),
+  ).toContainText("390px × 540px");
   await shot("desktop-artboard-inspect");
   await search.fill("Release summary");
   await match.click();
@@ -250,6 +306,57 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await expect(sidebar).toHaveAttribute("aria-expanded", "false");
   await sidebar.click();
   await match.click();
+  await expect(sidebar).toHaveAttribute("aria-expanded", "true");
+  await page.locator("[data-versions-chip]").click();
+  await expect(sidebar).toHaveAttribute("aria-expanded", "false");
+  const tools = workspace.getByRole("group", { name: "Canvas tools" });
+  for (const name of [
+    "Select",
+    "Artboard and container",
+    "Text",
+    "Shapes and controls",
+    "Pan Canvas",
+  ]) {
+    const tool = tools.getByRole("button", { name, exact: true });
+    await expect(tool).toBeInViewport({ ratio: 1 });
+    expect(
+      await tool.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          ),
+        );
+      }),
+    ).toBe(true);
+  }
+  await shot("1024-versions-dock");
+  await sidebar.click();
+  const narrowLayers = page.getByRole("dialog", { name: "Pages and layers" });
+  const drawerSearch = narrowLayers.getByRole("textbox", {
+    name: "Search layers",
+  });
+  await expect(drawerSearch).toHaveValue("Release summary");
+  await expect(
+    narrowLayers.getByRole("button", {
+      name: "Release summary Page 1 / Release desktop / Content",
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await drawerSearch.fill("Repeated heading");
+  await expect(
+    narrowLayers.getByRole("button", {
+      name: "Repeated heading Page 1 / Release desktop / Secondary section",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await shot("1024-versions-layers-drawer");
+  await drawerSearch.press("Escape");
+  await expect(narrowLayers).toBeHidden();
+  await expect(sidebar).toBeFocused();
+  await page.getByRole("button", { name: "Close panel" }).click();
+  await expect(search).toHaveValue("Repeated heading");
+  await expect(sidebar).toHaveAttribute("aria-expanded", "true");
   await sidebar.click();
   await expect(inspectTab).toBeVisible();
   await shot("narrow-inspect");
@@ -258,6 +365,45 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(inspectTab).toBeVisible();
   await expect(workspace).toHaveCSS("background-color", "rgb(19, 21, 24)");
+  await sidebar.click();
+  await search.fill("");
+  await pages.getByRole("button", { name: "Page 2" }).click();
+  await workspace
+    .getByRole("button", { name: `Locate ${tallName}`, exact: true })
+    .click();
+  await sidebar.click();
+  await zoom.click();
+  await page.getByRole("button", { name: "Fit all Artboards" }).click();
+  const tallTitle = canvas.getByRole("button", { name: tallName, exact: true });
+  const zoomBounds = await zoom.boundingBox();
+  const titleBounds = await tallTitle.boundingBox();
+  if (!zoomBounds || !titleBounds)
+    throw new Error("Missing workspace geometry");
+  expect(titleBounds.y).toBeGreaterThanOrEqual(
+    zoomBounds.y + zoomBounds.height,
+  );
+  await shot("768-dark-fit-all");
+  await page.mouse.move(
+    titleBounds.x + 10,
+    titleBounds.y + titleBounds.height + 30,
+  );
+  await page.mouse.wheel(0, 260);
+  await expect
+    .poll(() =>
+      tallTitle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return !button.contains(
+          document.elementFromPoint(box.left + 10, box.top + box.height / 2),
+        );
+      }),
+    )
+    .toBe(true);
+  await shot("768-dark-pan-under-chrome");
+  await sidebar.click();
+  await pages.getByRole("button", { name: "Page 1" }).click();
+  await search.fill("Release summary");
+  await match.click();
+  await sidebar.click();
   await shot("narrow-dark-768");
   await page.emulateMedia({ colorScheme: "light" });
 
@@ -450,6 +596,22 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await expect(surface).toHaveCSS("width", "96px");
     saved.push({ id: layerId, version: snapshot.version, color });
   }
+  const inspectTab = page.getByRole("tab", { name: "Inspect" });
+  await inspectTab.click();
+  const handoff = page.getByRole("tabpanel", { name: "Inspect" });
+  await expect(handoff).toContainText("Size 96px × 64px");
+  await page
+    .getByRole("complementary", { name: "Pages and layers" })
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Remove Ellipse?" })
+    .getByRole("button", { name: "Remove layers" })
+    .click();
+  await expect(
+    canvas.getByRole("button", { name: "Ellipse", exact: true }),
+  ).toHaveCount(0);
+  await expect(handoff).toContainText("Size 768px × 432px");
   for (const shape of saved) {
     await page.goto(viewerPath(id, shape.version));
     const pinned = canvas.locator(`[data-design-element="${shape.id}"]`);

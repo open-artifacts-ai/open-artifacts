@@ -66,6 +66,7 @@ import {
   type Camera,
   type CanvasDrag,
   clampPosition,
+  DESIGN_CANVAS_TOP,
   dragPoint,
   dragSize,
   fitArtboards,
@@ -222,9 +223,30 @@ export function DesignCanvas({
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const leftOpen = left ?? !narrow;
+  const workspace = useRef<HTMLElement>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth);
+  useLayoutEffect(() => {
+    const node = workspace.current;
+    if (!node) return;
+    const measure = () => setWorkspaceWidth(node.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const hasProperties = !!(element || selection.artboard);
+  const canExpandLayers =
+    workspaceWidth >= 230 + 224 + (hasProperties ? 304 : 0);
+  const leftOpen = (left ?? !narrow) && canExpandLayers;
   const [drawer, setDrawer] = useState<"layers" | "properties">();
   const drawerTrigger = useRef<HTMLElement>(null);
+  const toggleLayers = (trigger: HTMLElement, expand: boolean) => {
+    if (canExpandLayers) setLeft(expand);
+    else {
+      drawerTrigger.current = trigger;
+      setDrawer("layers");
+    }
+  };
   const [tab, setTab] = useState<"design" | "inspect">("design");
   const [search, setSearch] = useState("");
   const cameraKey = page?.id ?? "";
@@ -238,8 +260,9 @@ export function DesignCanvas({
         typeof next === "function" ? next(previous[cameraKey]) : next,
     }));
   useEffect(() => {
-    if (commentsOpen) setDrawer(undefined);
-  }, [commentsOpen]);
+    if ((compact && commentsOpen) || (!compact && canExpandLayers))
+      setDrawer(undefined);
+  }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point>();
   const [clippedSelection, setClippedSelection] = useState<string>();
@@ -375,17 +398,22 @@ export function DesignCanvas({
       artboard: selectedArtboard,
     });
   };
-  const selectionPath = [];
   const selectedLayers = artboards.find(
     ({ id }) => id === selectedArtboard,
   )?.elements;
-  for (let layer = element; layer; ) {
-    selectionPath.unshift(native.elements[layer.id]?.value ?? layer.kind);
-    const parentId = layer.parentId;
-    layer = parentId
-      ? selectedLayers?.find(({ id }) => id === parentId)
-      : undefined;
-  }
+  const layerPath = (layers: Artboard["elements"], id?: string) => {
+    const path: string[] = [];
+    let layer = layers.find((item) => item.id === id);
+    while (layer) {
+      const { parentId } = layer;
+      path.unshift(native.elements[layer.id]?.value ?? layer.kind);
+      layer = parentId
+        ? layers.find((item) => item.id === parentId)
+        : undefined;
+    }
+    return path;
+  };
+  const selectionPath = layerPath(selectedLayers ?? [], element?.id);
   if (selectedBoardName && element) selectionPath.unshift(selectedBoardName);
 
   // Keep an automatic overview centered as the viewport or visible layout changes.
@@ -1133,6 +1161,7 @@ export function DesignCanvas({
     );
   }, [comments.threads, onPositions, native.elements]);
   const style = {
+    "--design-canvas-top": `${DESIGN_CANVAS_TOP}px`,
     "--oa-board-gap": `${source.fields["token.spacing"].value}px`,
     "--oa-board-corner": `${source.fields["component.button.corner"].value}px`,
   } as CSSProperties;
@@ -1251,6 +1280,14 @@ export function DesignCanvas({
                           element: item.id,
                           selectedIds: [item.id],
                         };
+                    const ancestors = item.board
+                      ? []
+                      : layerPath(board.elements, item.id).slice(0, -1);
+                    const context = [
+                      resultPage.name,
+                      board.name,
+                      ...ancestors,
+                    ].join(" / ");
                     return (
                       <li key={item.id} className="flex items-center gap-1">
                         <Button
@@ -1270,20 +1307,23 @@ export function DesignCanvas({
                           <span className="max-w-full truncate">
                             {item.name}
                           </span>
-                          <span className="max-w-full truncate text-xs text-muted-foreground">
-                            {resultPage.name} / {board.name}
+                          <span
+                            title={context}
+                            className="max-w-full whitespace-normal break-words text-left text-xs text-muted-foreground"
+                          >
+                            {context}
                           </span>
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
                           className="size-10"
-                          aria-label={`Locate ${item.name} in ${resultPage.name} / ${board.name}`}
+                          aria-label={`Locate ${item.name} in ${context}`}
                           title={`Locate ${item.name}`}
                           onClick={() => {
                             setHand(false);
                             onSelect({ ...target, focus: true });
-                            if (compact) setDrawer(undefined);
+                            if (drawer === "layers") setDrawer(undefined);
                           }}
                         >
                           <Crosshair />
@@ -1317,7 +1357,7 @@ export function DesignCanvas({
                   title={`Locate ${board.name}`}
                   onClick={() => {
                     chooseBoard(board.id, true);
-                    if (compact) setDrawer(undefined);
+                    if (drawer === "layers") setDrawer(undefined);
                   }}
                 >
                   <Crosshair />
@@ -1448,6 +1488,7 @@ export function DesignCanvas({
   );
   return (
     <section
+      ref={workspace}
       aria-label="Design workspace"
       className="absolute inset-0 isolate flex bg-background"
       style={style}
@@ -1466,7 +1507,8 @@ export function DesignCanvas({
               aria-label="Pages and layers"
               className="size-10"
               title="Pages and layers"
-              onClick={() => setLeft(!leftOpen)}
+              aria-haspopup={!canExpandLayers ? "dialog" : undefined}
+              onClick={(event) => toggleLayers(event.currentTarget, !leftOpen)}
             >
               {leftOpen ? (
                 <PanelLeftClose {...designIcon} />
@@ -1484,7 +1526,8 @@ export function DesignCanvas({
               className="mx-auto size-10"
               aria-label="Show layers"
               title="Show layers"
-              onClick={() => setLeft(true)}
+              aria-haspopup={!canExpandLayers ? "dialog" : undefined}
+              onClick={(event) => toggleLayers(event.currentTarget, true)}
             >
               <Layers />
             </Button>
@@ -1534,6 +1577,7 @@ export function DesignCanvas({
               <Button
                 size="icon"
                 variant="ghost"
+                className="size-10"
                 aria-label="Edit selected layers"
                 title="Edit selected layers"
                 onClick={() => {
@@ -1726,7 +1770,7 @@ export function DesignCanvas({
           ref={canvas}
           aria-label="Canvas"
           tabIndex={-1}
-          className={`absolute inset-0 touch-none overflow-clip ${hand ? "cursor-grab" : ""}`}
+          className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {
             if (
               event.target instanceof Element &&
@@ -1756,7 +1800,7 @@ export function DesignCanvas({
             if (
               item.right <= bounds.left ||
               item.left >= bounds.right ||
-              item.bottom <= bounds.top ||
+              item.bottom <= bounds.top + DESIGN_CANVAS_TOP ||
               item.top >= bounds.bottom
             ) {
               setCamera(fitArtboards(event.currentTarget, [rects[index]]));
@@ -1910,9 +1954,11 @@ export function DesignCanvas({
           </div>
         </section>
       </div>
-      {!compact && selectionBoard && (search.trim() || !leftOpen) && (
-        <div hidden>{renderLayers(selectionBoard)}</div>
-      )}
+      {!compact &&
+        selectionBoard &&
+        (search.trim() || (!leftOpen && drawer !== "layers")) && (
+          <div hidden>{renderLayers(selectionBoard)}</div>
+        )}
       {!compact && selected && (
         <aside
           aria-label="Properties"
@@ -1926,22 +1972,31 @@ export function DesignCanvas({
             )
               propertyFocus.current = false;
           }}
-          className="flex w-[304px] shrink-0 flex-col border-l border-border bg-card"
+          style={{
+            width: Math.max(0, Math.min(304, workspaceWidth - 56 - 224)),
+          }}
+          className="flex shrink-0 flex-col border-l border-border bg-card"
         >
           {rightPanel}
         </aside>
       )}
-      {compact && (
+      {(compact || (!canExpandLayers && drawer === "layers")) && (
         <Dialog
           open={
-            !!drawer && !commentsOpen && (drawer !== "properties" || selected)
+            !!drawer &&
+            !(compact && commentsOpen) &&
+            (drawer !== "properties" || selected)
           }
           onOpenChange={(open) => {
             if (!open) setDrawer(undefined);
           }}
         >
           <DialogContent
-            className="inset-x-0 top-auto bottom-0 flex max-h-[75dvh] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-t-2xl rounded-b-none p-0 pb-[env(safe-area-inset-bottom)] sm:max-w-none"
+            className={
+              compact
+                ? "inset-x-0 top-auto bottom-0 flex max-h-[75dvh] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-t-2xl rounded-b-none p-0 pb-[env(safe-area-inset-bottom)] sm:max-w-none"
+                : "top-0 bottom-0 left-0 flex w-[min(360px,100vw)] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-l-none p-0 sm:max-w-none"
+            }
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               drawerTrigger.current?.focus();

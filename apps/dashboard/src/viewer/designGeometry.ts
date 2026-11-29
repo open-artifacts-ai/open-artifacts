@@ -12,6 +12,7 @@ export type Point = { x: number; y: number };
 export type ArtboardSize = { width: number; height: number };
 export type ArtboardRect = Point & ArtboardSize;
 export type Camera = Point & { scale: number };
+export const DESIGN_CANVAS_TOP = 56;
 
 export function orderLayers(
   layers: Artboard["elements"],
@@ -39,7 +40,7 @@ export function fitArtboards(
   viewport: HTMLElement,
   rects: ArtboardRect[],
 ): Camera {
-  if (!rects.length) return { x: 32, y: 48, scale: 1 };
+  if (!rects.length) return { x: 32, y: DESIGN_CANVAS_TOP + 24, scale: 1 };
   const left = Math.min(...rects.map(({ x }) => x));
   const right = Math.max(...rects.map(({ x, width }) => x + width));
   const top = Math.min(...rects.map(({ y }) => y - 44));
@@ -47,11 +48,12 @@ export function fitArtboards(
   const scale = Math.min(
     1,
     Math.max(1, viewport.clientWidth - 48) / (right - left),
-    Math.max(1, viewport.clientHeight - 48) / (bottom - top),
+    Math.max(1, viewport.clientHeight - DESIGN_CANVAS_TOP - 48) /
+      (bottom - top),
   );
   return {
     x: (viewport.clientWidth - (right + left) * scale) / 2,
-    y: (viewport.clientHeight - (bottom + top) * scale) / 2,
+    y: (viewport.clientHeight + DESIGN_CANVAS_TOP - (bottom + top) * scale) / 2,
     scale,
   };
 }
