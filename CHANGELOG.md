@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.10](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.9...v0.286.10) (2026-11-29)
+
+
+### Bug Fixes
+
+* **skill:** allow staging test-install test-account sign-ins without an ask ([#3419](https://github.com/open-artifacts-ai/open-artifacts/issues/3419)) ([#3420](https://github.com/open-artifacts-ai/open-artifacts/issues/3420)) ([96be741](https://github.com/open-artifacts-ai/open-artifacts/commit/96be741b6242a5bce098b12b800aaa0c9919911d))
+
 ## [0.286.9](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.8...v0.286.9) (2026-11-29)
 
 
