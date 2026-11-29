@@ -4,6 +4,7 @@ import {
   AGENT_CAP_MESSAGES,
   AGY_CHECK_HEADER,
   type AgentKind,
+  AgentRefSchema,
   type AgentUpFrame,
   BUS_CAPS,
   BusNameSchema,
@@ -5431,6 +5432,80 @@ export class BusHub extends DurableObject<Env> {
         hash,
       );
     return found ?? asGuest;
+  }
+
+  /**
+   * #3393: direct lookup of a live session by harness-set native_ref
+   * (Antigravity, Codex, OpenCode) in this member's own hub. Fails closed
+   * unless exactly one live eligible row on an unrevoked machine matches.
+   * Mints `identity_id` on first link if not yet set. Worker only.
+   */
+  async agentByNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+  }> {
+    if (
+      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
+      !AgentRefSchema.safeParse(nativeRef).success
+    )
+      return { identity: null, why: "other" };
+    const sql = this.ctx.storage.sql;
+    const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
+      sql,
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind
+         from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (rows.length > 1) return { identity: null, why: "ambiguous" };
+    const hit = rows[0];
+    if (hit) {
+      let identityId = hit.identityId;
+      if (identityId === null) {
+        const minted = randomHex(32);
+        sql.exec(
+          "update agents set identity_id = ? where id = ? and identity_id is null",
+          minted,
+          hit.id,
+        );
+        identityId =
+          one<{ identityId: string | null }>(
+            sql,
+            "select identity_id as identityId from agents where id = ?",
+            hit.id,
+          )?.identityId ?? minted;
+      }
+      return {
+        identity: {
+          identityId,
+          namespace: hit.namespace,
+          name: hit.name,
+          kind: hit.kind,
+        },
+      };
+    }
+    const any = all<{ live: number; revoked: number | null }>(
+      sql,
+      `select a.live, m.revoked_at as revoked
+         from agents a
+         left join machines m on m.id = a.machine_id
+        where a.org_id = ? and a.kind = ? and a.native_ref = ?
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (any.length === 0) return { identity: null, why: "unbound" };
+    if (any.every((r) => r.revoked !== null))
+      return { identity: null, why: "revoked" };
+    return { identity: null, why: "closed" };
   }
 
   /**
