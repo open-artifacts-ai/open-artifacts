@@ -1264,6 +1264,22 @@ function maskShell(text: string): string {
         out.push("$((");
         i += 3;
         scanArithmetic();
+        out.push("x");
+        continue;
+      }
+      if (ch === "$" && text[i + 1] === "(") {
+        out.push("$(");
+        i += 2;
+        scanNormal(")");
+        // Command substitution is part of a word, so a `#` right after `)` is not a comment.
+        out.push("x");
+        continue;
+      }
+      if (!stopChar && ch === "`") {
+        out.push("`");
+        i++;
+        scanNormal("`");
+        out.push("x");
         continue;
       }
       if (ch === "(" && text[i + 1] === "(") {
