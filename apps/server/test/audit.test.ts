@@ -141,11 +141,12 @@ describe("shares", () => {
       actor_id: owner.userId,
       space_id: owner.userId,
     });
-    // Never the grantee's address: stores ids only (granteeUserId or shareRowId).
+    // Never the grantee's address: stores ids only (granteeUserId or shareRowId+shareId).
     expect(r?.detail).not.toContain("@");
     expect(JSON.parse(r?.detail ?? "")).toEqual({
       role: "viewer",
       shareRowId: expect.any(Number),
+      shareId: expect.any(String),
     });
   });
 
@@ -166,6 +167,7 @@ describe("shares", () => {
     expect(JSON.parse(rows[1]?.detail ?? "")).toEqual({
       role: "commenter",
       shareRowId: expect.any(Number),
+      shareId: expect.any(String),
     });
   });
 

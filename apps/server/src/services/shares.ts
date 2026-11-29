@@ -1,6 +1,7 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type Member,
+  newId,
   type Role,
   type Share,
   type ShareRecipient,
@@ -260,14 +261,26 @@ export async function putShare(
       email,
     ),
     env.DB.prepare(
-      `INSERT INTO shares (artifact_id, email, role, can_comment, created_by, created_at)
-       SELECT ?1, ?2, ?3, ?7, ?4, ?5
+      `INSERT INTO shares (artifact_id, email, role, can_comment, created_by, created_at, share_id)
+       SELECT ?1, ?2, ?3, ?7, ?4, ?5, ?8
        WHERE (SELECT count(*) FROM shares WHERE artifact_id = ?1) < ?6
           OR EXISTS (SELECT 1 FROM shares WHERE artifact_id = ?1 AND email = ?2)
-       ON CONFLICT (artifact_id, email) DO UPDATE SET role = excluded.role, can_comment = excluded.can_comment
+       ON CONFLICT (artifact_id, email) DO UPDATE SET
+         role = excluded.role,
+         can_comment = excluded.can_comment,
+         share_id = coalesce(shares.share_id, excluded.share_id)
          WHERE shares.role <> excluded.role OR shares.can_comment <> excluded.can_comment
        RETURNING email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt`,
-    ).bind(id, email, stored.role, user.id, now, MAX_SHARES, stored.canComment),
+    ).bind(
+      id,
+      email,
+      stored.role,
+      user.id,
+      now,
+      MAX_SHARES,
+      stored.canComment,
+      newId(),
+    ),
     shareAudit(
       env,
       "artifact.share",
@@ -278,9 +291,12 @@ export async function putShare(
         sql: `case
           when exists (select 1 from users where email = ?)
             then json_object('granteeUserId', (select id from users where email = ?))
-          else json_object('shareRowId', (select rowid from shares where artifact_id = ? and email = ?))
+          else json_object(
+            'shareRowId', (select rowid from shares where artifact_id = ? and email = ?),
+            'shareId', (select share_id from shares where artifact_id = ? and email = ?)
+          )
         end`,
-        args: [email, email, id, email],
+        args: [email, email, id, email, id, email],
       },
     ),
     env.DB.prepare(

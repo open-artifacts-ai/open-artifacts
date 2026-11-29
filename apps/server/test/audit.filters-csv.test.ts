@@ -461,6 +461,130 @@ describe("GET /api/v1/audit/export?format=csv", () => {
     }
   });
 
+  it("does not rewrite an older share's recipient when a deleted outside share's rowid is reused (read, CSV, person filter)", async () => {
+    const proofArt = await publish(owner.cookie, `Proof page ${tag}`);
+    const firstEmail = `first-${tag}@example.test`;
+    const secondEmail = `second-${tag}@example.test`;
+
+    // 1. Grant viewer share to first@example.test (no user row); verify read + CSV show first.
+    expect(
+      (
+        await api(app, R.shares(proofArt), owner.cookie, {
+          method: "PUT",
+          body: { email: firstEmail, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    const firstRow = await env.DB.prepare(
+      "select rowid, share_id as shareId from shares where artifact_id = ? and email = ?",
+    )
+      .bind(proofArt, firstEmail)
+      .first<{ rowid: number; shareId: string }>();
+    expect(firstRow?.shareId).toBeTruthy();
+
+    const beforeList = (await (
+      await api(
+        app,
+        `${R.audit}?target=artifact:${proofArt}&limit=10`,
+        owner.cookie,
+      )
+    ).json()) as { items: AuditEvent[] };
+    expect(beforeList.items).toHaveLength(1);
+    expect(beforeList.items[0]?.display?.refs?.grantee).toBe(firstEmail);
+    const beforeCsv = await (
+      await api(
+        app,
+        `${R.auditExport}?format=csv&target=artifact:${proofArt}`,
+        owner.cookie,
+      )
+    ).text();
+    expect(beforeCsv).toContain(
+      `Shared Proof page ${tag} with ${firstEmail} as a viewer`,
+    );
+
+    // 2. Remove first share and grant viewer share to second@example.test (reusing SQLite rowid).
+    expect(
+      (
+        await api(app, R.share(proofArt, firstEmail), owner.cookie, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await api(app, R.shares(proofArt), owner.cookie, {
+          method: "PUT",
+          body: { email: secondEmail, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    const secondRow = await env.DB.prepare(
+      "select rowid, share_id as shareId from shares where artifact_id = ? and email = ?",
+    )
+      .bind(proofArt, secondEmail)
+      .first<{ rowid: number; shareId: string }>();
+    // Confirm the exact SQLite rowid reuse condition occurred, with a distinct share_id.
+    expect(secondRow?.rowid).toBe(firstRow?.rowid);
+    expect(secondRow?.shareId).toBeTruthy();
+    expect(secondRow?.shareId).not.toBe(firstRow?.shareId);
+
+    // 3. Read: only the second share names second@example.test; the older share falls back to generic wording.
+    const afterList = (await (
+      await api(
+        app,
+        `${R.audit}?target=artifact:${proofArt}&limit=10`,
+        owner.cookie,
+      )
+    ).json()) as { items: AuditEvent[] };
+    const shares = afterList.items.filter((x) => x.action === "artifact.share");
+    expect(shares).toHaveLength(2);
+    const [newer, older] = shares;
+    expect(newer?.display?.refs?.grantee).toBe(secondEmail);
+    expect(newer ? formatAuditSentence(newer) : "").toBe(
+      `Shared Proof page ${tag} with ${secondEmail} as a viewer`,
+    );
+    expect(older?.display?.refs?.grantee).toBeUndefined();
+    expect(older ? formatAuditSentence(older) : "").toBe(
+      `Shared Proof page ${tag} as a viewer`,
+    );
+
+    // 4. CSV export matches screen word-for-word: exactly one row names second@example.test.
+    const afterCsv = await (
+      await api(
+        app,
+        `${R.auditExport}?format=csv&target=artifact:${proofArt}`,
+        owner.cookie,
+      )
+    ).text();
+    const secondMatches = afterCsv.match(
+      new RegExp(
+        `Shared Proof page ${tag} with ${secondEmail} as a viewer`,
+        "g",
+      ),
+    );
+    expect(secondMatches).toHaveLength(1);
+    expect(afterCsv).toContain(`,Shared Proof page ${tag} as a viewer,`);
+
+    // 5. Person filter after second@example.test signs in as a guest matches ONLY the replacement share.
+    const secondGuest = await login(secondEmail, "guest");
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Second Guest", secondGuest.userId)
+      .run();
+    const personList = (await (
+      await api(
+        app,
+        `${R.audit}?target=user:${secondGuest.userId}&category=sharing&limit=20`,
+        owner.cookie,
+      )
+    ).json()) as { items: AuditEvent[] };
+    const matchedShares = personList.items.filter(
+      (x) => x.action === "artifact.share" && x.target.id === proofArt,
+    );
+    expect(matchedShares).toHaveLength(1);
+    expect(matchedShares[0]?.id).toBe(newer?.id);
+    expect(matchedShares[0]?.display?.refs?.grantee).toBe("Second Guest");
+  });
+
   it("never leaks group emails or email local parts for nameless invites, and resolves user.status groupId", async () => {
     const grpNamed = `grp-named-${tag}`;
     const grpEmailOnly = `grp-email-${tag}`;

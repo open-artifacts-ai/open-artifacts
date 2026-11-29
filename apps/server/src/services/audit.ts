@@ -558,7 +558,7 @@ function buildFilterWhere(
       args.push(query.target.id, query.target.id, query.target.id);
     } else {
       parts.push(
-        "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and json_extract(e.detail, '$.shareRowId') in (select s.rowid from shares s join users u on u.email = s.email where u.id = ?)))",
+        "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and exists (select 1 from shares s join users u on u.email = s.email where u.id = ? and s.rowid = json_extract(e.detail, '$.shareRowId') and s.artifact_id = e.target_id and s.share_id is not null and s.share_id = json_extract(e.detail, '$.shareId'))))",
       );
       args.push(
         query.target.id,
@@ -662,6 +662,8 @@ type UserLookup = {
 };
 
 type ShareLookup = {
+  artifactId: string;
+  shareId: string | null;
   email: string;
   user: UserLookup | null;
 };
@@ -846,6 +848,7 @@ async function enrichEvents(
       } else if (
         typeof d?.shareRowId === "number" &&
         Number.isInteger(d.shareRowId) &&
+        detailStr(d, "shareId") !== null &&
         !cache.shares.has(d.shareRowId)
       ) {
         shareRowIds.add(d.shareRowId);
@@ -959,7 +962,7 @@ async function enrichEvents(
     stmts.push(
       stmt(
         env.DB,
-        `select s.rowid as id, s.email, u.id as userId, u.display_name as displayName, u.name, u.invited_at as invitedAt, u.last_seen_at as lastSeenAt, u.status, u.erased_at as erasedAt from shares s left join users u on u.email = s.email where s.rowid in (${placeholders(ids.length)})`,
+        `select s.rowid as id, s.artifact_id as artifactId, s.share_id as shareId, s.email, u.id as userId, u.display_name as displayName, u.name, u.invited_at as invitedAt, u.last_seen_at as lastSeenAt, u.status, u.erased_at as erasedAt from shares s left join users u on u.email = s.email where s.rowid in (${placeholders(ids.length)})`,
       ).bind(...ids),
     );
     tags.push({ kind: "shares", ids });
@@ -1033,8 +1036,11 @@ async function enrichEvents(
         for (const id of tag.ids) cache.shares.set(id, null);
         for (const r of rows) {
           const id = Number(r.id);
+          const artifactId =
+            typeof r.artifactId === "string" ? r.artifactId : "";
+          const shareId = typeof r.shareId === "string" ? r.shareId : null;
           const email = typeof r.email === "string" ? r.email : "";
-          if (!email) continue;
+          if (!email || !artifactId) continue;
           const user =
             typeof r.userId === "string"
               ? formatUserLookup({
@@ -1051,7 +1057,7 @@ async function enrichEvents(
                   erasedAt: typeof r.erasedAt === "number" ? r.erasedAt : null,
                 })
               : null;
-          cache.shares.set(id, { email, user });
+          cache.shares.set(id, { artifactId, shareId, email, user });
         }
       } else if (tag.kind === "busOwners") {
         for (const r of rows) connectedBusOwners.add(String(r.id));
@@ -1227,8 +1233,14 @@ async function enrichEvents(
         typeof d?.shareRowId === "number" &&
         Number.isInteger(d.shareRowId)
       ) {
-        const sh = cache.shares.get(d.shareRowId);
-        if (sh) {
+        const expectedShareId = detailStr(d, "shareId");
+        const sh = expectedShareId ? cache.shares.get(d.shareRowId) : null;
+        if (
+          sh &&
+          sh.artifactId === e.target.id &&
+          sh.shareId !== null &&
+          sh.shareId === expectedShareId
+        ) {
           const lbl = sh.user
             ? granteeLabelFromUser(sh.user)
             : !isReleasedAddress(sh.email)

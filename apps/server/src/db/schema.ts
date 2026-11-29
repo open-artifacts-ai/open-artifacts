@@ -532,6 +532,8 @@ export const shares = sqliteTable(
       .notNull()
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
+    /** Opaque per-share id (#2458) so deleted-share rowid reuse never misattributes audit rows. */
+    shareId: text("share_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.email] }),
