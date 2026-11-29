@@ -393,38 +393,18 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
     ).toEqual({ serverUrl: "https://a.example.com/mcp" });
     expect(ctx.all().join("\n")).not.toContain(PAT);
   });
-  it("creates a named pages proxy when add finds no agy config", async () => {
+  it("creates a direct native HTTP entry when add finds no agy config, even with a PAT file (#3393)", async () => {
     const config = JSON.parse(await run(true, ""));
-    const args = config.mcpServers["open-artifacts-work"].args;
-    expect(args.slice(args.indexOf("mcp-proxy"))).toEqual([
-      "mcp-proxy",
-      "--instance",
-      "https://a.example.com",
-      "--for",
-      "antigravity",
-      "--name",
-      "work",
-      "--token-file",
-      expect.stringContaining("/pats/https%3A%2F%2Fa.example.com"),
-    ]);
+    expect(config.mcpServers["open-artifacts-work"]).toEqual({
+      serverUrl: "https://a.example.com/mcp",
+    });
   });
-  it("gives the new instance's entry the proxy with --name <instance>", async () => {
+  it("leaves an existing direct HTTP PAT entry intact without swapping to a proxy (#3393)", async () => {
     const e = JSON.parse(await run(true)).mcpServers["oa-work"];
-    const args = e.args as string[];
-    const i = args.indexOf("mcp-proxy");
-    expect(args.slice(i)).toEqual([
-      "mcp-proxy",
-      "--instance",
-      "https://a.example.com",
-      "--for",
-      "antigravity",
-      "--name",
-      "work",
-      "--token-env",
-      "OA_PAGES_TOKEN",
-    ]);
-    expect(e.env.OA_PAGES_TOKEN).toBe(PAT);
-    expect(JSON.stringify(args)).not.toContain(PAT);
+    expect(e).toEqual({
+      serverUrl: "https://a.example.com/mcp",
+      headers: { Authorization: `Bearer ${PAT}` },
+    });
   });
 
   it("leaves the entry alone when agy is absent", async () => {
