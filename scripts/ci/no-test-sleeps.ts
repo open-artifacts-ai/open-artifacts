@@ -1778,18 +1778,20 @@ export function scanText(text: string, file = ""): Hit[] {
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
-      // `setTimeout[util.promisify.custom]` / `setTimeout[custom]`
+      // `setTimeout[util.promisify.custom]` / `setTimeout[custom]` (unless fake setTimeout is active)
       ts.isElementAccessExpression(n) &&
       isTimerCallee(n.expression, "setTimeout", bindings) &&
-      isPromisifyCustomExpr(n.argumentExpression, bindings)
+      isPromisifyCustomExpr(n.argumentExpression, bindings) &&
+      !isMockedTimerExpr(n.expression, n)
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
-      // `const { [promisify.custom]: pause } = setTimeout`
+      // `const { [promisify.custom]: pause } = setTimeout` (unless fake setTimeout is active)
       ts.isVariableDeclaration(n) &&
       ts.isObjectBindingPattern(n.name) &&
       n.initializer &&
       isTimerCallee(n.initializer, "setTimeout", bindings) &&
+      !isMockedTimerExpr(n.initializer, n) &&
       n.name.elements.some(
         (el) =>
           el.propertyName &&
