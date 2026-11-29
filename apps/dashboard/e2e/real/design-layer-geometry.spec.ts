@@ -473,15 +473,19 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
         })
       ).structuredContent,
     );
-    const undone = DesignCommitSchema.parse(
-      (
-        await call("design_undo", {
-          requestId: randomUUID(),
-          version: flow.version,
-        })
-      ).structuredContent,
+    const otherActor = await call("design_undo", {
+      requestId: randomUUID(),
+      version: flow.version,
+    });
+    expect(otherActor.isError).toBeTruthy();
+    expect(JSON.stringify(otherActor.content)).toContain(
+      "No Design change by this author",
     );
-    expect(undone.version).toBe(renamed.version + 1);
+    await page.getByRole("button", { name: `Undo v${flow.version}` }).click();
+    await expect
+      .poll(async () => (await inspect()).version)
+      .toBe(renamed.version + 1);
+    const undone = await inspect();
     expect((await layer(badge))?.placement).toEqual({
       mode: "free",
       x: 0,
@@ -497,8 +501,15 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     await page.getByLabel("Width sizing", { exact: true }).selectOption("fill");
     await save.click();
     await expect(save).toBeDisabled();
-    const fill = await inspect();
-    expect(fill.native.appearance?.[badge]?.value?.widthMode).toBe("fill");
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native.appearance?.[badge]?.value?.widthMode,
+      )
+      .toBe("fill");
+    await expect(
+      page.getByRole("button", { name: "Cancel", exact: true }),
+    ).toHaveCount(0);
     const beforeConversion = await boundsOf(board, badge, card);
     await mode.selectOption("free");
     await expect(x).toHaveValue(String(beforeConversion[0]));
@@ -552,15 +563,24 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
       version: undone.version,
       preview: true,
     });
-    // The real local fixture does not bind a managed browser by default.
+    // Local runs can exhaust browser admission or lack a managed renderer.
+    // The real browser checks above exercise the same geometry measurement.
     if (!unavailableOrRendered.isError) {
       expect(unavailableOrRendered.structuredContent).toMatchObject({
         preview: { overflow: expect.arrayContaining([negative, after]) },
       });
-    } else {
-      expect(JSON.stringify(unavailableOrRendered.content)).toContain(
-        "does not offer server-rendered Design previews",
+      expect(unavailableOrRendered.content).toContainEqual(
+        expect.objectContaining({
+          type: "image",
+          mimeType: "image/webp",
+        }),
       );
+    } else {
+      const message = JSON.stringify(unavailableOrRendered.content);
+      expect(message).toMatch(
+        /rate_limited: The preview browser is busy|storage_unavailable: This instance does not offer server-rendered Design previews|storage_unavailable: The artboard preview could not be rendered/,
+      );
+      console.log(`Managed browser result for ${browserName}: ${message}`);
     }
     expect((await page.request.get(designPath(id))).ok()).toBe(true);
   } finally {

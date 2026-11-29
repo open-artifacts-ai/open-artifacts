@@ -290,7 +290,7 @@ export function DesignProperties({
         conflict,
         ...(!retryableDesignError(e) && { request: undefined }),
         error: conflict
-          ? `${undo ? "This change can no longer be undone" : "Another edit changed a field in your draft"}.${current}`
+          ? `${undo && e instanceof ApiClientError ? e.message : "Another edit changed a field in your draft."}${current}`
           : e instanceof Error
             ? e.message
             : "Couldn't save Design changes.",
@@ -388,7 +388,7 @@ export function DesignProperties({
       String(fieldOf(base, field)?.value ?? "")
     );
   };
-  const switchPosition = (mode: string) => {
+  const switchPosition = (mode: string, workspace: Element | null) => {
     if (!selectedLayer || awaitingBase) return;
     const { id, parentId } = selectedLayer;
     setPositionError(undefined);
@@ -406,7 +406,7 @@ export function DesignProperties({
       });
       return;
     }
-    const shell = document.querySelector(
+    const shell = workspace?.querySelector(
       `[data-design-element="${CSS.escape(id)}"]`,
     );
     const host = shell?.closest("[data-artboard-content]");
@@ -808,7 +808,12 @@ export function DesignProperties({
               className="h-10 rounded-md border border-input bg-background px-2"
               aria-label="Mode"
               value={readPosition("mode")}
-              onChange={(event) => switchPosition(event.currentTarget.value)}
+              onChange={(event) =>
+                switchPosition(
+                  event.currentTarget.value,
+                  event.currentTarget.closest("[data-design-workspace]"),
+                )
+              }
             >
               <option value="flow">Flow</option>
               <option value="free">Free</option>
