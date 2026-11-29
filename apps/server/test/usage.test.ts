@@ -440,15 +440,17 @@ describe("MCP CPU-limit nudge", () => {
     expect(r.content).toHaveLength(1);
   });
 
-  it("3 hits today -> one extra text item with N; structured content unchanged", async () => {
+  it("3 hits today -> one extra text item with N and structuredContent.notices includes N (#3473)", async () => {
     const r = await listWith(3, "acct-nudge-3");
+    const expectedNudge =
+      "Your instance hit Cloudflare's free-plan CPU limit 3 times today. See Settings → Usage for the fix (Workers Paid).";
     expect(r.content).toHaveLength(2);
     expect(r.content[1]).toEqual({
       type: "text",
-      text: "Your instance hit Cloudflare's free-plan CPU limit 3 times today. See Settings → Usage for the fix (Workers Paid).",
+      text: expectedNudge,
     });
     expect(r.structuredContent).not.toHaveProperty("cpu_limit_hits");
-    expect(JSON.stringify(r.structuredContent)).not.toMatch(NUDGE);
+    expect(r.structuredContent?.notices).toEqual([expectedNudge]);
   });
 
   it("Workers Paid, 5 hits today -> no nudge (no 10 ms cap to point at)", async () => {
