@@ -36,7 +36,7 @@ It returns the artifact's `id`, the new `version` (the current one for a setting
 
 ### Publishing Slides
 
-Slides are a bundle published by an agent through MCP or REST. The dashboard lists them under **Slides** and provides playback controls and a text reader; it does not import a deck or build the bundle. For the first release, use the HTML and asset files from an [Open Slide](https://github.com/open-slide/open-slide) toolbar export. Its page and step markup is what the viewer controls recognize. A Vite application build is not a supported Slides bundle.
+Slides are a bundle published by an agent through MCP or REST. The dashboard lists them under **Slides** and provides a **Present** mode, playback controls, and a text reader; it does not import a deck or build the bundle. Present opens a distraction-free stage. Use arrows, Space, or Page Up/Down to step through the deck, Home/End to jump to its ends, and Escape to return to the viewer. For the first release, use the HTML and asset files from an [Open Slide](https://github.com/open-slide/open-slide) toolbar export. Its page and step markup is what the viewer controls recognize. A Vite application build is not a supported Slides bundle.
 
 Extract the export and publish its HTML entry and relative assets as individual files. Add `slides.json` at the bundle root. Write one item per page in presentation order, with the visible title, reading text, and meaningful image alt text. Use stable, unique IDs if the deck has them. For example:
 
