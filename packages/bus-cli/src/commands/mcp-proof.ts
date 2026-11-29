@@ -22,6 +22,8 @@ import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 
 /** The most the helper waits for its log line. */
 const LOG_WAIT_MS = 300;
+/** #3289: synchronous attempts to read the Claude ancestor's start time before IPC. */
+const PROC_START_ATTEMPTS = 3;
 
 /** What the helper reads from the process table and the daemon; tests bring their own. */
 export type ProofDeps = {
@@ -41,6 +43,8 @@ export type ProofDeps = {
   random: () => Buffer;
   /** The helper's own parent: the shell, or Claude itself. */
   ppid: number;
+  /** Live parent PID reader for ancestor re-verification (default: `() => process.ppid`). */
+  currentPpid?: () => number;
 };
 
 /** Claude's process: its name is `claude` (the native build's file is named by version). */
@@ -130,6 +134,7 @@ export async function mcpProof(
       }),
     random: () => randomBytes(32),
     ppid: process.ppid,
+    currentPpid: () => process.ppid,
   },
 ): Promise<number> {
   const headers: Record<string, string> = {};
@@ -168,10 +173,28 @@ export async function mcpProof(
         return null;
       }
     };
+    const sameClaudeAncestor = (): boolean => {
+      try {
+        const ppid = deps.currentPpid ? deps.currentPpid() : deps.ppid;
+        return findClaude(ppid, deps.proc) === claude;
+      } catch {
+        return false;
+      }
+    };
     // #3289: capture original process start time BEFORE the asynchronous link
-    // call, so a PID reused while waiting on the daemon can never supply a
-    // replacement process's start time to the retry spool.
-    const origProcStart = installed ? readStart() : null;
+    // call, retrying a transient null read only while `claude` is still our
+    // live Claude ancestor (an exited ancestor cannot re-enter our parent
+    // chain, so confirming parentage after readStart prevents capturing a
+    // reused PID's start time).
+    const captureOrigProcStart = (): string | null => {
+      for (let attempt = 0; attempt < PROC_START_ATTEMPTS; attempt += 1) {
+        if (attempt > 0 && !sameClaudeAncestor()) return null;
+        const start = readStart();
+        if (start !== null) return sameClaudeAncestor() ? start : null;
+      }
+      return null;
+    };
+    const origProcStart = installed ? captureOrigProcStart() : null;
     let transientReason:
       | "daemon_unreachable"
       | "process_not_matched"
@@ -212,7 +235,10 @@ export async function mcpProof(
     // the session links with zero user action.
     if (transientReason !== undefined && installed && origProcStart) {
       const afterStart = readStart();
-      if (afterStart === null || afterStart === origProcStart) {
+      if (
+        afterStart === origProcStart ||
+        (afterStart === null && sameClaudeAncestor())
+      ) {
         try {
           writePendingProof(claudePendingDir(ctx.home), {
             v: 1,

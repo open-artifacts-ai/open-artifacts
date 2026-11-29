@@ -206,6 +206,165 @@ describe("oa-bus mcp-proof transient retry spool (#3289)", () => {
     expect(pendingC[0]?.entry.procStart).toBe("t0");
   });
 
+  it("retries a transient first procStart null read before IPC while original Claude ancestor holds, and still rejects PID reuse", async () => {
+    // 1. First procStart read returns null, second read recovers "t0" before IPC,
+    //    and daemon times out -> spools hash with "t0" and emits proof header.
+    let linkStarted = false;
+    let callsBeforeLink = 0;
+    let reads = 0;
+    const ctxOk = installedCtx();
+    const codeOk = await mcpProof(
+      {},
+      ctxOk,
+      proofDeps({
+        procStart: () => {
+          reads += 1;
+          if (!linkStarted) callsBeforeLink += 1;
+          return reads === 1 ? null : "t0";
+        },
+        link: async () => {
+          linkStarted = true;
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeOk).toBe(0);
+    expect(callsBeforeLink).toBe(2);
+    expect(JSON.parse(ctxOk.raw())).toEqual({
+      "X-OA-Agent-Proof-Token": PROOF,
+    });
+    const pendingOk = readPendingProofs(claudePendingDir(ctxOk.home));
+    expect(pendingOk).toHaveLength(1);
+    expect(pendingOk[0]?.entry).toMatchObject({
+      v: 1,
+      pid: 40,
+      hash: HASH,
+      procStart: "t0",
+      reason: "daemon_unreachable",
+    });
+    const evOk = readFileSync(join(ctxOk.home, "logs", "events.log"), "utf8");
+    expect(evOk).toContain("reason=daemon_unreachable");
+    expect(evOk).toContain("state=retrying");
+
+    // 2. First read misses AND ancestor exits (reparented to pid 1) before retry ->
+    //    must NOT retry into a reused PID's start time.
+    const reparentedTree: Record<number, { ppid: number; name: string }> = {
+      50: { ppid: 40, name: "sh" },
+      40: { ppid: 30, name: "claude" },
+      30: { ppid: 1, name: "zsh" },
+    };
+    let reads2 = 0;
+    const ctxDead = installedCtx();
+    const codeDead = await mcpProof(
+      {},
+      ctxDead,
+      proofDeps({
+        proc: (pid) => reparentedTree[pid] ?? null,
+        procStart: () => {
+          reads2 += 1;
+          if (reads2 === 1) {
+            // Original Claude (40) exited: sh (50) is reparented to init (1),
+            // even if another process later reuses pid 40.
+            reparentedTree[50] = { ppid: 1, name: "sh" };
+            return null;
+          }
+          return "t-reused";
+        },
+        link: async () => {
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeDead).toBe(0);
+    expect(reads2).toBe(1);
+    expect(JSON.parse(ctxDead.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxDead.home))).toHaveLength(0);
+
+    // 3. Direct-parent Claude (ppid === claude) exits and currentPpid reparents
+    //    to 1 during the retry read -> post-read ancestor check rejects "t-reused".
+    let livePpid = 40;
+    let reads3 = 0;
+    const ctxDirect = installedCtx();
+    const codeDirect = await mcpProof(
+      {},
+      ctxDirect,
+      proofDeps({
+        ppid: 40,
+        currentPpid: () => livePpid,
+        proc: (pid) =>
+          pid === 40 ? { ppid: 1, name: "claude" } : (tree[pid] ?? null),
+        procStart: () => {
+          reads3 += 1;
+          if (reads3 === 1) return null;
+          // Ancestor died right before/during the second read: OS reparents helper to 1.
+          livePpid = 1;
+          return "t-reused";
+        },
+        link: async () => {
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeDirect).toBe(0);
+    expect(JSON.parse(ctxDirect.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxDirect.home))).toHaveLength(0);
+
+    // 4. First read misses, second recovers "t0" before IPC, then PID is reused
+    //    ("t-reused") while link() is in flight -> still rejected.
+    let reads4 = 0;
+    let duringLink = false;
+    const ctxReuse = installedCtx();
+    const codeReuse = await mcpProof(
+      {},
+      ctxReuse,
+      proofDeps({
+        procStart: () => {
+          reads4 += 1;
+          if (duringLink) return "t-reused";
+          return reads4 === 1 ? null : "t0";
+        },
+        link: async () => {
+          duringLink = true;
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeReuse).toBe(0);
+    expect(JSON.parse(ctxReuse.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxReuse.home))).toHaveLength(0);
+
+    // 5. First read recovers "t0", then Claude exits during link() (afterStart=null
+    //    and ancestor reparented to 1) -> does NOT spool a dead session.
+    const dyingTree: Record<number, { ppid: number; name: string }> = {
+      50: { ppid: 40, name: "sh" },
+      40: { ppid: 30, name: "claude" },
+      30: { ppid: 1, name: "zsh" },
+    };
+    let reads5 = 0;
+    let died = false;
+    const ctxDied = installedCtx();
+    const codeDied = await mcpProof(
+      {},
+      ctxDied,
+      proofDeps({
+        proc: (pid) => dyingTree[pid] ?? null,
+        procStart: () => {
+          reads5 += 1;
+          if (died) return null;
+          return reads5 === 1 ? null : "t0";
+        },
+        link: async () => {
+          died = true;
+          dyingTree[50] = { ppid: 1, name: "sh" };
+          throw new Error("daemon did not answer link_proof");
+        },
+      }),
+    );
+    expect(codeDied).toBe(0);
+    expect(JSON.parse(ctxDied.raw())).toEqual({});
+    expect(readPendingProofs(claudePendingDir(ctxDied.home))).toHaveLength(0);
+  });
+
   it("does NOT spool or emit proof header on permanent wrong_instance refusal", async () => {
     const ctx = installedCtx();
     const code = await mcpProof(
