@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.3...v0.286.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** update server_version on run_version pushes and prevent staged update deadlock ([#3418](https://github.com/open-artifacts-ai/open-artifacts/issues/3418)) ([9ce918f](https://github.com/open-artifacts-ai/open-artifacts/commit/9ce918fda3c4d431f79865d93c0e86ee23dec62d))
+
 ## [0.286.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.2...v0.286.3) (2026-11-29)
 
 
