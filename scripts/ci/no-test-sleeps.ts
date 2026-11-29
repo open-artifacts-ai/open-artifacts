@@ -992,11 +992,41 @@ function stripRedirections(args: string[]): string[] {
   return out;
 }
 
+/** Parses POSIX shell options (`-c`, `-s`, `-o <opt>`) stopping at `--`, `-`, or the first operand. */
+function parseShellInvocation(nonRedir: string[]): {
+  hasC: boolean;
+  hasS: boolean;
+  operands: string[];
+} {
+  let hasC = false;
+  let hasS = false;
+  let i = 0;
+  while (i < nonRedir.length) {
+    const a = nonRedir[i] ?? "";
+    if (a === "--" || a === "-") {
+      i++;
+      break;
+    }
+    if (!a.startsWith("-") && !a.startsWith("+")) break;
+    if (a === "-o" || a === "+o") {
+      i += 2;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      if (isShellCFlag(a)) hasC = true;
+      if (isShellSFlag(a)) hasS = true;
+    }
+    i++;
+  }
+  return { hasC, hasS, operands: nonRedir.slice(i) };
+}
+
 /** True when a shell invocation reads commands from stdin (neither `-c` nor a script file operand). */
 function shellReadsStdinAsCode(nonRedir: string[]): boolean {
-  if (nonRedir.some(isShellCFlag)) return false;
-  if (nonRedir.some(isShellSFlag)) return true;
-  return nonRedir.every((a) => /^-/.test(a));
+  const { hasC, hasS, operands } = parseShellInvocation(nonRedir);
+  if (hasC) return false;
+  if (hasS) return true;
+  return operands.length === 0;
 }
 
 /** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` or a script file is given). */
@@ -1020,10 +1050,9 @@ function isShellInlineCodePrefix(linePrefix: string): boolean {
   const nonRedir = stripRedirections(args);
   // `sh <<< 'sleep 0.01'` feeds stdin to the shell only when stdin is executed as code.
   if (/<<<\s*$/.test(last)) return shellReadsStdinAsCode(nonRedir);
-  // For `sh -c <script> [arg0 arg1 ...]`, only the first non-flag, non-redirection arg after `-c` is code.
-  const cIdx = nonRedir.findIndex(isShellCFlag);
-  if (cIdx === -1) return false;
-  return nonRedir.slice(cIdx + 1).every((a) => /^-/.test(a));
+  // For `sh -c <script> [arg0 arg1 ...]`, only the first operand after options is code.
+  const { hasC, operands } = parseShellInvocation(nonRedir);
+  return hasC && operands.length === 0;
 }
 
 /**
