@@ -365,16 +365,27 @@ export async function indexVersionOrThrow(
         ? await env.FILES.get(entry.key)
         : null;
     if (!obj) throw new Error("Design source missing from index input");
-    const { fields } = DesignSourceSchema.parse(await obj.json());
-    body = await extractText(
-      "code",
-      [
-        fields["welcome.heading.title"].value,
-        fields["welcome.action.label"].value,
-        fields["review.heading.title"].value,
-        fields["review.action.label"].value,
-      ].join("\n"),
-    );
+    const { fields, native } = DesignSourceSchema.parse(await obj.json());
+    const labels = native
+      ? native.layout.value.flatMap(({ boards }) =>
+          boards.flatMap(({ elements }) =>
+            elements
+              .filter(
+                ({ kind }) =>
+                  kind !== "container" &&
+                  kind !== "rectangle" &&
+                  kind !== "ellipse",
+              )
+              .map(({ id }) => native.elements[id]?.value ?? ""),
+          ),
+        )
+      : [
+          fields["welcome.heading.title"].value,
+          fields["welcome.action.label"].value,
+          fields["review.heading.title"].value,
+          fields["review.action.label"].value,
+        ];
+    body = await extractText("code", labels.join("\n"));
   } else if (pdf) {
     if (row.text_indexed === 1) {
       const old = await env.DB.prepare(
