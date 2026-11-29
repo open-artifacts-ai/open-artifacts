@@ -873,5 +873,13 @@ describe("legacy agy-call PreToolUse upgrade path (#3393)", () => {
     expect(existsSync(join(dir, "hooks.json"))).toBe(true);
     expect(uninstallAgyPlugin(h, defaultBus)).toBe(true);
     expect(existsSync(dir)).toBe(false);
+
+    // Malformed hooks.json (null route) is never deleted when ownerBusHome is checked.
+    await installAdapters(deps);
+    writeFileSync(join(dir, "hooks.json"), "{not-json");
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
   });
 });

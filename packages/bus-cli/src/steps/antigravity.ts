@@ -234,7 +234,7 @@ export function uninstallAgyPlugin(
   if (ownerBusHome !== undefined) {
     const raw = readOr(join(dir, "hooks.json"));
     const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
-    if (route && route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
+    if (!route || route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
       return false;
     }
   }
