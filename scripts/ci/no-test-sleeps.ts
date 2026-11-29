@@ -35,6 +35,9 @@ export const LINE_RULES: [name: string, re: RegExp][] = [
 const TIMERS_PROMISES_RE =
   /\bfrom\s+["'](?:node:)?timers\/promises["']|\b(?:import|require)\s*\(\s*["'](?:node:)?timers\/promises["']\s*\)/g;
 
+const SIGNAL_WAIT_RE =
+  /(?:\.\s*(?:on|once|addEventListener|addListener|subscribe|then|catch|finally|observe|watch|listen|close|connect|send|write|end|destroy|abort|readyState)\b|\b(?:fetch|watch|waitFor|AbortController|AbortSignal)\b)/;
+
 const PROMISE_EXEC_START_RE =
   /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:(?:\(\s*[^)]*\)|\w+)\s*=>|function\s*(?:\w+\s*)?\([^)]*\))\s*/g;
 
@@ -231,7 +234,8 @@ export function scanText(text: string, file = ""): Hit[] {
             timerVar !== undefined &&
             new RegExp(`\\bclearTimeout\\s*\\(\\s*${timerVar}\\s*\\)`).test(
               outside,
-            );
+            ) &&
+            SIGNAL_WAIT_RE.test(outside);
           if (!cancelled) {
             isSleep = true;
             break;

@@ -45,6 +45,7 @@ describe("no-test-sleeps", () => {
           "await new Promise(function (r) { setTimeout(r, 5); });",
           "await new Promise((resolve) => { clearTimeout(prior); setTimeout(resolve, 5); });",
           "await new Promise((resolve) => { const timer = setTimeout(() => { clearTimeout(timer); resolve(); }, 5); });",
+          "await new Promise((resolve) => { function finish() { clearTimeout(timer); resolve(); } const timer = setTimeout(finish, 5); });",
           'import { setTimeout } from "node:timers/promises";',
           'import { setTimeout as pause } from "timers/promises";',
           'const { setTimeout: t } = await import("node:timers/promises");',
@@ -54,6 +55,7 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual([
+      "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
