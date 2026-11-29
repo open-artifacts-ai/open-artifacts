@@ -45,6 +45,7 @@ Extract the export and publish its HTML entry and relative assets as individual 
   "title": "Project update",
   "format": "slides",
   "entry": "index.html",
+  "presenterNotes": { "overview": "Pause here and explain the revenue chart." },
   "files": {
     "index.html": "<!doctype html><html>…Open Slide toolbar export…</html>",
     "assets/chart.png": { "uploadId": "<chart uploadId>" },
@@ -57,7 +58,7 @@ The example shows the publishing shape; use the actual exported HTML, files, and
 
 `slides.json` must be valid UTF-8 JSON with exactly `schemaVersion`, `assets`, and `slides`. Each slide has exactly `id`, `title`, `text`, and `alt`. IDs use letters, digits, `_`, or `-`, start with a letter or digit, and are at most 128 characters. Asset paths are unique normalized relative paths and every listed asset must be in `files`. The deck allows 1–250 slides, a 64 KiB manifest, and at most 48,000 characters across titles, text, and alt text. The manifest supplies the text reader and search; include all pages, not only the cover.
 
-Anyone who can view the deck can download its bundle files. Check the export and manifest for speaker notes, hidden content, credentials, and other private data before publishing. Comments on Slides are whole-deck notes. Publishing a new version requires the complete HTML, manifest, and asset bundle again; pass `id` and `expectedVersion` to avoid overwriting another edit.
+Anyone who can view the deck can download its bundle files. Keep speaker notes out of the HTML, assets, and `slides.json`; check the export for hidden content, credentials, and other private data before publishing. To add private speaker notes, pass optional top-level `presenterNotes` as a map from `slides.json` slide IDs to text, as shown above. Note IDs must match slides in the same publish. Notes are stored with that version, can be read only by editors through the presenter-notes API, and are excluded from the audience bundle and search. Each note is limited to 8,000 characters, and all notes together to 64 KiB of JSON. Comments on Slides are whole-deck notes. Publishing a new version requires the complete HTML, manifest, and asset bundle again; pass `id` and `expectedVersion` to avoid overwriting another edit.
 
 ## Large files
 
