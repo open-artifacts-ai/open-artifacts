@@ -148,13 +148,34 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
       }
     });
 
-    // Open reply box on the last thread
+    // Open reply box on the last thread and wait for the sheet to expand to full height
     const lastThread = sheet.locator("[data-thread]").last();
     await lastThread.scrollIntoViewIfNeeded();
     await lastThread.getByRole("button", { name: "Reply" }).click();
     const replyBox = lastThread.getByRole("textbox");
     await replyBox.waitFor({ state: "visible" });
     await replyBox.click();
+    await expect(sheet).toHaveAttribute("data-sheet-height", "full");
+    // Wait for the sheet's height transition (50dvh -> 90dvh) to finish before
+    // scrolling to the bottom so the composer sits deterministically inside the viewport.
+    await expect
+      .poll(() =>
+        sheet.evaluate(
+          (s) =>
+            s.getBoundingClientRect().height >= window.innerHeight * 0.85 &&
+            s.getAnimations().length === 0,
+        ),
+      )
+      .toBe(true);
+    await sheet.evaluate((s) => {
+      for (const el of s.querySelectorAll<HTMLElement>("*")) {
+        const o = getComputedStyle(el).overflowY;
+        if (o === "auto" || o === "scroll") {
+          el.scrollTop = el.scrollHeight;
+          break;
+        }
+      }
+    });
     await replyBox.fill("@");
 
     const menu = page.getByRole("listbox", { name: "Agents on this page" });
@@ -208,16 +229,41 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
     const gapAbove = Math.abs(c.top - m.bottom);
     expect(Math.min(gapBelow, gapAbove)).toBeLessThanOrEqual(16);
 
-    // Scrolling the sheet slightly while the menu is open keeps it glued to the composer
+    // Scrolling the sheet while the menu is open (keeping the composer in view)
+    // keeps the menu glued to the composer (#3435).
+    const beforeTop = c.top;
     await sheet.evaluate((s) => {
       for (const el of s.querySelectorAll<HTMLElement>("*")) {
         const o = getComputedStyle(el).overflowY;
         if (o === "auto" || o === "scroll") {
-          el.scrollTop = Math.max(0, el.scrollTop - 80);
+          el.scrollTop = Math.max(0, el.scrollTop - 40);
           break;
         }
       }
     });
+    await expect
+      .poll(async () =>
+        page.evaluate((prevTop) => {
+          const mEl = document.querySelector<HTMLElement>('[role="listbox"]');
+          const ta = document.activeElement as HTMLElement | null;
+          if (!mEl || !ta) return null;
+          const mr = mEl.getBoundingClientRect();
+          const tr = ta.getBoundingClientRect();
+          return {
+            moved: Math.abs(tr.top - prevTop) >= 20,
+            inView: tr.top >= 0 && tr.bottom <= window.innerHeight,
+            gap: Math.min(
+              Math.abs(mr.top - tr.bottom),
+              Math.abs(tr.top - mr.bottom),
+            ),
+          };
+        }, beforeTop),
+      )
+      .toEqual({
+        moved: true,
+        inView: true,
+        gap: expect.any(Number),
+      });
     await expect
       .poll(async () =>
         page.evaluate(() => {
