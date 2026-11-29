@@ -1,0 +1,381 @@
+import {
+  DesignAppearanceSchema,
+  type DesignComponentOp,
+  type DesignDefinitionNode,
+  DesignDefinitionNodeSchema,
+  type DesignLayout,
+  type DesignSource,
+  designAppearanceField,
+  designElementField,
+} from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import { useEffect, useRef, useState } from "react";
+import type { CommentsApi } from "./comments/useComments";
+import { DesignCanvas } from "./DesignCanvas";
+import type { Camera } from "./designGeometry";
+import type { DesignSelection } from "./designSelection";
+import { DesignProperties } from "./panels/DesignProperties";
+import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
+import {
+  type DesignCommitController,
+  type DesignIntent,
+  designIntent,
+} from "./useDesignCommit";
+
+type Native = NonNullable<DesignSource["native"]>;
+
+export function DesignMainWorkspace({
+  artifactId,
+  definitionId,
+  source,
+  native,
+  version,
+  imageBase,
+  commit,
+  comments,
+  onClose,
+}: {
+  artifactId: string;
+  definitionId: string;
+  source: DesignSource;
+  native: Native;
+  version: number;
+  imageBase?: string;
+  commit: DesignCommitController;
+  comments: CommentsApi;
+  onClose: (version?: number, survivingNodes?: ReadonlySet<string>) => void;
+}) {
+  const definition = native.components?.value?.definitions[definitionId];
+  const [base, setBase] = useState(() => ({ version, native }));
+  const [original] = useState(() => definition);
+  const [nodes, setNodes] = useState<DesignDefinitionNode[]>(() =>
+    original ? structuredClone(original.nodes) : [],
+  );
+  const [name, setName] = useState(original?.name ?? "");
+  const [keys] = useState(() => ({
+    page: crypto.randomUUID(),
+    board: crypto.randomUUID(),
+  }));
+  const [draftVersion, setDraftVersion] = useState(1);
+  const [selection, setSelection] = useState<DesignSelection>(() => ({
+    page: keys.page,
+    artboard: keys.board,
+    element: original?.nodes[0].id,
+  }));
+  const [editor, setEditor] = useState<DesignEditorState>({ draft: {} });
+  const [uploads, setUploads] = useState<Record<string, string>>({});
+  const [imageFiles, setImageFiles] = useState<Readonly<Record<string, File>>>(
+    {},
+  );
+  const [imagePreviews, setImagePreviews] = useState<Record<string, string>>(
+    {},
+  );
+  useEffect(() => {
+    const urls = Object.fromEntries(
+      Object.entries(imageFiles).map(([path, file]) => [
+        path,
+        URL.createObjectURL(file),
+      ]),
+    );
+    setImagePreviews(urls);
+    return () => {
+      for (const url of Object.values(urls)) URL.revokeObjectURL(url);
+    };
+  }, [imageFiles]);
+  const [localSaved, setLocalSaved] =
+    useState<DesignCommitController["saved"]>();
+  const cameras = useState<Record<string, Camera | undefined>>({});
+  const retry = useRef<DesignIntent>(undefined);
+  const root = nodes[0];
+  const propertyDraft = Object.keys(editor.draft).length > 0;
+  const unsaved =
+    name.trim() !== original?.name ||
+    JSON.stringify(nodes) !== JSON.stringify(original?.nodes);
+  const uploading = Object.values(editor.imageSelections ?? {}).some(
+    (selection) => selection?.busy,
+  );
+  const pending = commit.status === "saving";
+  if (!root || !original)
+    return (
+      <section className="p-4">
+        <p>The component is unavailable.</p>
+        <Button variant="outline" onClick={() => onClose()}>
+          Back to design
+        </Button>
+      </section>
+    );
+  // The definition draft uses an isolated local canvas. All property edits
+  // stay in this tree until the single updateDefinition request.
+  const revision = base.native.components?.revision ?? native.layout.revision;
+  const state = <T,>(value: T) => ({ value, revision });
+  const layout: DesignLayout = [
+    {
+      id: keys.page,
+      name: "Main component",
+      boards: [
+        {
+          id: keys.board,
+          name: name || original.name,
+          device: "desktop",
+          mode: "authoring",
+          background: "#ffffff",
+          elements: nodes.map(
+            ({ label: _label, appearance: _appearance, ...layer }) => layer,
+          ),
+        },
+      ],
+    },
+  ];
+  const draftNative: Native = {
+    layout: state(layout),
+    styles: base.native.styles,
+    elements: Object.fromEntries(
+      nodes.map(({ id, label }) => [id, state(label)]),
+    ),
+    appearance: Object.fromEntries(
+      nodes.flatMap(({ id, appearance }) =>
+        appearance ? [[id, state(appearance)]] : [],
+      ),
+    ),
+  };
+  const localSource: Snapshot = {
+    ...source,
+    native: draftNative,
+    version: draftVersion,
+  };
+  const localCommit: DesignCommitController = {
+    status: propertyDraft ? "dirty" : "idle",
+    mode: pending ? "read-only" : "current",
+    canSubmit: !pending,
+    saved: localSaved,
+    undoDisabledReason: "Cancel Main to discard the draft.",
+    clearError: () => undefined,
+    undo: () => undefined,
+    submit: async (intent) => {
+      if (!("changes" in intent.command))
+        throw new Error("Only ordinary layer changes belong to Main.");
+      const byField = new Map(
+        intent.command.changes.map((change) => [change.field, change]),
+      );
+      const nextLayout = (byField.get("layout")?.value ??
+        layout) as DesignLayout;
+      const board = nextLayout[0]?.boards[0];
+      if (board?.id !== keys.board || board.elements[0]?.id !== root.id)
+        throw new Error("The Main root cannot be moved or removed.");
+      const next = board.elements.map((layer) => {
+        const prior = nodes.find(({ id }) => id === layer.id);
+        const label =
+          byField.get(designElementField(layer.id))?.value ?? prior?.label;
+        const change = byField.get(designAppearanceField(layer.id));
+        const look = change
+          ? change.merge
+            ? {
+                ...prior?.appearance,
+                ...DesignAppearanceSchema.parse(change.value),
+              }
+            : DesignAppearanceSchema.nullable().parse(change.value)
+          : prior?.appearance;
+        return DesignDefinitionNodeSchema.parse({
+          ...layer,
+          label,
+          ...(look && { appearance: look }),
+        });
+      });
+      setNodes(next);
+      if (editor.imageFiles)
+        setImageFiles((previous) => ({ ...previous, ...editor.imageFiles }));
+      setUploads((prior) => ({
+        ...prior,
+        ...("uploads" in intent.command ? intent.command.uploads : undefined),
+      }));
+      retry.current = undefined;
+      const nextVersion = draftVersion + 1;
+      setDraftVersion(nextVersion);
+      const result = {
+        id: artifactId,
+        version: nextVersion,
+        format: "design" as const,
+        url: "",
+      };
+      setLocalSaved({ ...result, undoable: false, target: intent.target });
+      return result;
+    },
+  };
+  const save = async () => {
+    if (!name.trim() || propertyDraft || uploading || pending || !unsaved)
+      return;
+    const previous = base.native.components?.value?.definitions[definitionId];
+    if (!previous) return;
+    const existingIds = new Set(previous.nodes.map(({ id }) => id));
+    const additions = nodes.filter(({ id }) => !existingIds.has(id));
+    const addedLayerIdsByInstance = additions.length
+      ? Object.fromEntries(
+          Object.entries(base.native.components?.value?.instances ?? {})
+            .filter(([, instance]) => instance.definitionId === definitionId)
+            .map(([id]) => [
+              id,
+              Object.fromEntries(
+                additions.map(({ id: nodeId }) => [
+                  nodeId,
+                  crypto.randomUUID(),
+                ]),
+              ),
+            ]),
+        )
+      : {};
+    const operation: DesignComponentOp = {
+      kind: "updateDefinition",
+      componentsRevision: base.native.components?.revision ?? null,
+      definitionId,
+      name: name.trim(),
+      nodes,
+      addedLayerIdsByInstance,
+    };
+    const needed = new Set(nodes.map(({ appearance }) => appearance?.image));
+    const linkedUploads = Object.fromEntries(
+      Object.entries(uploads).filter(([path]) => needed.has(path)),
+    );
+    const request =
+      retry.current ??
+      designIntent(
+        {
+          baseVersion: base.version,
+          componentOp: operation,
+          ...(Object.keys(linkedUploads).length && { uploads: linkedUploads }),
+        },
+        "properties",
+        {},
+      );
+    retry.current = request;
+    try {
+      const result = await commit.submit(request);
+      onClose(result.version, new Set(nodes.map(({ id }) => id)));
+    } catch {
+      // Keep the same request and layer mappings available for a retry.
+    }
+  };
+  return (
+    <section
+      aria-label="Edit Main"
+      className="absolute inset-0 flex min-h-0 flex-col bg-background"
+    >
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <h2 className="text-sm font-semibold">Edit Main</h2>
+        <label className="sr-only" htmlFor={`main-${keys.page}`}>
+          Component name
+        </label>
+        <input
+          id={`main-${keys.page}`}
+          className="h-9 min-w-0 rounded-md border border-input bg-background px-2 text-sm"
+          value={name}
+          onChange={(event) => {
+            setName(event.currentTarget.value);
+            retry.current = undefined;
+          }}
+          maxLength={160}
+          disabled={pending}
+        />
+        <div className="ml-auto flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={pending || uploading}
+            onClick={() => {
+              commit.clearError("properties");
+              onClose();
+            }}
+          >
+            {unsaved || propertyDraft ? "Cancel" : "Back to design"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={
+              !definition ||
+              !unsaved ||
+              !name.trim() ||
+              propertyDraft ||
+              pending ||
+              uploading ||
+              commit.status === "conflict"
+            }
+            onClick={() => void save()}
+          >
+            Save Main
+          </Button>
+        </div>
+        {propertyDraft && (
+          <p className="basis-full text-xs text-muted-foreground">
+            Save or cancel the selected layer’s properties before saving Main.
+          </p>
+        )}
+        {!definition && (
+          <p role="alert" className="basis-full text-sm text-destructive">
+            Main was removed. Copy your draft values before leaving.
+          </p>
+        )}
+        {commit.error && (
+          <div className="flex basis-full flex-wrap items-center gap-2">
+            <p role="alert" className="text-sm text-destructive">
+              {commit.error}
+            </p>
+            {commit.status === "conflict" && definition && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setBase({ native, version });
+                  retry.current = undefined;
+                  commit.clearError("properties");
+                }}
+              >
+                Use current version as base
+              </Button>
+            )}
+          </div>
+        )}
+      </header>
+      <div className="relative min-h-0 flex-1">
+        <DesignCanvas
+          artifactId={artifactId}
+          workbenchRoot={root.id}
+          source={localSource}
+          native={draftNative}
+          version={draftVersion}
+          imageBase={imageBase}
+          imagePreviews={imagePreviews}
+          commit={localCommit}
+          propertyState={editor}
+          selection={selection}
+          onSelect={setSelection}
+          cameras={cameras}
+          shown
+          compact={false}
+          commentsOpen={false}
+          comments={comments}
+          properties={(creatingLayer) =>
+            selection.element ? (
+              <DesignProperties
+                id={artifactId}
+                version={draftVersion}
+                editable={!pending}
+                fixedVersion={false}
+                state={editor}
+                setState={setEditor}
+                commit={localCommit}
+                selection={selection}
+                replaceImage={selection.replaceImage}
+                creatingLayer={creatingLayer}
+                localSnapshot={localSource}
+                workbenchRoot={root.id}
+                prototypePages={native.layout.value}
+              />
+            ) : undefined
+          }
+        />
+      </div>
+    </section>
+  );
+}

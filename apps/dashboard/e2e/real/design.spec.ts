@@ -380,7 +380,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         exact: true,
       })
       .click();
-    const command = DesignApplyChangesSchema.parse((await request).postDataJSON());
+    const command = DesignApplyChangesSchema.parse(
+      (await request).postDataJSON(),
+    );
     const newField = command.changes.find(({ field }) =>
       field.startsWith("element."),
     );
@@ -3065,7 +3067,9 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       afterDelete.native?.layout.value
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
-        .some(({ targetBoardId }) => targetBoardId === details),
+        .some(
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
+        ),
     ).toBe(false);
     await page
       .getByRole("button", { name: `Undo v${afterDelete.version}` })
@@ -3085,7 +3089,9 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       afterUndo.native?.layout.value
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
-        .some(({ targetBoardId }) => targetBoardId === details),
+        .some(
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
+        ),
     ).toBe(true);
     const reviewNote = "手機版請把 AdGuard 改成 AdGuard DNS。";
     await board("手機目錄")
@@ -3578,7 +3584,7 @@ test("duplicating a container preserves descendants and appearance after reopeni
     const child = layers.find((layer) => layer.parentId === copy?.id);
     assert(child);
     expect(child.id).not.toBe(button);
-    expect(child?.targetBoardId).toBe(board);
+    expect(child).toMatchObject({ kind: "button", targetBoardId: board });
     expect(snapshot.native.elements[child.id].value).toBe("Open service");
     expect(snapshot.native.appearance?.[copy.id].value).toMatchObject({
       fill: "#123456",

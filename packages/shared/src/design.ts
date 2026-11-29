@@ -565,7 +565,10 @@ export const DesignApplyChangesSchema = DesignApplyBaseSchema.extend({
 export const DesignApplyComponentSchema = DesignApplyBaseSchema.extend({
   componentOp: DesignComponentOpSchema,
 });
-export const DesignApplySchema = z.union([DesignApplyChangesSchema, DesignApplyComponentSchema]);
+export const DesignApplySchema = z.union([
+  DesignApplyChangesSchema,
+  DesignApplyComponentSchema,
+]);
 export const DesignApplyToolSchema = DesignApplyBaseSchema.extend({
   id: DesignInspectSchema.shape.id,
   changes: DesignApplyChangesSchema.shape.changes.optional(),

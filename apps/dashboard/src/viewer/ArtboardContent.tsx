@@ -1,8 +1,8 @@
 import {
   type DesignSource,
-  type projectDesignComponents,
   designElementStyles,
   designMark,
+  type projectDesignComponents,
   resolveDesignAppearance,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -24,6 +24,7 @@ export function ArtboardContent({
   appearance,
   styles,
   imageBase,
+  imagePreviews,
   version,
   selectedElement,
   selectedIds,
@@ -42,6 +43,7 @@ export function ArtboardContent({
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
   styles?: NonNullable<DesignSource["native"]>["styles"];
   imageBase?: string;
+  imagePreviews?: Readonly<Record<string, string>>;
   version: number;
   selectedElement?: string;
   onClippedSelection?: (element: string | undefined) => void;
@@ -145,13 +147,17 @@ export function ArtboardContent({
           selectedIds?.includes(item.id) ?? selectedElement === item.id;
         const linked = projection?.layer(item.id);
         const label = linked?.label ?? elements[item.id]?.value ?? item.kind;
-        const look = linked?.lineage && appearance?.[item.id]?.value == null ? linked.appearance : resolveDesignAppearance(
-          appearance?.[item.id]?.value,
-          styles?.value,
-        );
+        const look =
+          linked?.lineage && appearance?.[item.id]?.value == null
+            ? linked.appearance
+            : resolveDesignAppearance(
+                appearance?.[item.id]?.value,
+                styles?.value,
+              );
         const image = look?.image;
         const imageSrc = image?.startsWith("design/assets/")
-          ? imageBase && new URL(image, imageBase).href
+          ? (imagePreviews?.[image] ??
+            (imageBase && new URL(image, imageBase).href))
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
         const style = designElementStyles(
@@ -237,7 +243,7 @@ export function ArtboardContent({
                 item.kind === "ellipse" ? null : (
                 <span aria-hidden="true">{label}</span>
               )}
-              {failed && onReplaceImage && (
+              {failed && !linked?.lineage && onReplaceImage && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -351,7 +357,7 @@ export function ArtboardContent({
             ) : (
               control
             )}
-            {failed && onReplaceImage && (
+            {failed && !linked?.lineage && onReplaceImage && (
               <Button
                 size="sm"
                 variant="outline"

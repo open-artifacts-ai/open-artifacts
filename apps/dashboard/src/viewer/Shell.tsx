@@ -1159,6 +1159,7 @@ function Viewer({
           {!isDoc && native && snapshot.data ? (
             <div className="oa-vmain relative">
               <DesignCanvas
+                artifactId={artifact.id}
                 commit={designCommit}
                 propertyState={designState[0]}
                 source={snapshot.data}
@@ -1191,10 +1192,7 @@ function Viewer({
                           replaceImage={selection.replaceImage}
                           selectedArtboard={selection.artboard}
                           commit={designCommit}
-                          selection={liveDesignSelection(
-                            selection,
-                            native,
-                          )}
+                          selection={liveDesignSelection(selection, native)}
                         />
                       )
                     : undefined

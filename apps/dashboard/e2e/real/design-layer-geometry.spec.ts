@@ -632,9 +632,12 @@ test("legacy renderer keeps Free origins and distinguishes Flow overflow from Fr
       ],
     },
   ];
-  source.native.elements = {
-    [flow]: { revision: randomUUID(), value: "Service label" },
-  };
+  source.native.elements = Object.fromEntries(
+    source.native.layout.value[0].boards[0].elements.map(({ id, kind }) => [
+      id,
+      { revision: randomUUID(), value: id === flow ? "Service label" : kind },
+    ]),
+  );
   source.native.appearance = {
     [card]: {
       revision: randomUUID(),

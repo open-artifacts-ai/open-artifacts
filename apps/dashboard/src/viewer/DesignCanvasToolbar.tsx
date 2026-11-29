@@ -36,6 +36,7 @@ export function DesignCanvasToolbar({
   addDisabled,
   duplicateArtboard,
   duplicateDisabled,
+  duplicateDisabledReason,
   deleteArtboard,
   addElement,
   addElementDisabled,
@@ -47,6 +48,7 @@ export function DesignCanvasToolbar({
   addDisabled: boolean;
   duplicateArtboard?: () => Promise<void>;
   duplicateDisabled: boolean;
+  duplicateDisabledReason?: string;
   deleteArtboard?: {
     name: string;
     remove: () => Promise<boolean>;
@@ -266,6 +268,11 @@ export function DesignCanvasToolbar({
                     }}
                   >
                     <Copy /> Duplicate Artboard
+                    {duplicateDisabledReason && (
+                      <span className="text-xs text-muted-foreground">
+                        {duplicateDisabledReason}
+                      </span>
+                    )}
                   </DropdownMenuItem>
                 )}
                 {deleteArtboard && (

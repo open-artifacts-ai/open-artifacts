@@ -160,6 +160,7 @@ export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
   uploads?: Record<string, string>;
+  imageFiles?: Readonly<Record<string, File>>;
   imageSelections?: Partial<Record<EditableField, ImageSelection>>;
   imageError?: { field: EditableField; message: string; retryable?: boolean };
   request?: { key: string; intent: DesignIntent };
@@ -204,7 +205,7 @@ export const fieldOf = (snapshot: Snapshot, field: EditableField) => {
       .find(
         ({ id, kind }) => id === prototypeLayerId(field) && kind === "button",
       );
-    return button && layout
+    return button?.kind === "button" && layout
       ? { value: button.targetBoardId ?? "", revision: layout.revision }
       : undefined;
   }

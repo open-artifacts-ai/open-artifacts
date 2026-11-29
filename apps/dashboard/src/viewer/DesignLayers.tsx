@@ -14,6 +14,7 @@ export function DesignLayers({
   board,
   labelOf,
   validParentIds,
+  requireParent,
   structureBlocked,
   selected,
   selectedIds,
@@ -30,6 +31,7 @@ export function DesignLayers({
   board: Artboard;
   labelOf: (id: string) => string | null | undefined;
   validParentIds?: ReadonlySet<string>;
+  requireParent?: boolean;
   structureBlocked?: string;
   selected?: Layer;
   selectedIds: readonly string[];
@@ -96,7 +98,9 @@ export function DesignLayers({
       <section className="pl-3" aria-label={`${board.name} layers`}>
         {drawList()}
       </section>
-      {selected && structureBlocked && <p className="mt-2 text-xs text-muted-foreground">{structureBlocked}</p>}
+      {selected && structureBlocked && (
+        <p className="mt-2 text-xs text-muted-foreground">{structureBlocked}</p>
+      )}
       {selected && changeParent && (
         <div className="mt-2 grid gap-2 border-t border-border pt-2">
           <label className="grid gap-1 text-sm">
@@ -110,11 +114,13 @@ export function DesignLayers({
                 changeParent(event.currentTarget.value || undefined)
               }
             >
-              <option value="">Artboard</option>
+              {!requireParent && <option value="">Artboard</option>}
               {board.elements
                 .filter(
                   ({ id, kind }) =>
-                    kind === "container" && !excludedParents.has(id) && (!validParentIds || validParentIds.has(id)),
+                    kind === "container" &&
+                    !excludedParents.has(id) &&
+                    (!validParentIds || validParentIds.has(id)),
                 )
                 .map(({ id }) => (
                   <option key={id} value={id}>

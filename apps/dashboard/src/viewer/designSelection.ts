@@ -19,8 +19,10 @@ export function liveDesignSelection(
     selection.selectedIds ?? (selection.element ? [selection.element] : []);
   if (!ids.some((id) => native.elements[id]?.value === null)) return selection;
   const projection = projectDesignComponents(native);
-  const selectedIds = ids.filter((id) =>
-    native.elements[id]?.value !== null || projection.layer(id) !== undefined);
+  const selectedIds = ids.filter(
+    (id) =>
+      native.elements[id]?.value !== null || projection.layer(id) !== undefined,
+  );
   if (selectedIds.length === ids.length) return selection;
   const element =
     selection.element && selectedIds.includes(selection.element)

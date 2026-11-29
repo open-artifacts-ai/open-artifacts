@@ -63,6 +63,7 @@ import {
   prototypeField,
   prototypeLayerId,
   readBatchAppearance,
+  type Snapshot,
   styleField,
   styleKeys,
   styleParts,
@@ -125,6 +126,9 @@ export function DesignProperties({
   replaceImage,
   selectedArtboard,
   creatingLayer = false,
+  localSnapshot,
+  workbenchRoot,
+  prototypePages,
 }: {
   id: string;
   version: number;
@@ -137,12 +141,15 @@ export function DesignProperties({
   replaceImage?: string;
   selectedArtboard?: string;
   creatingLayer?: boolean;
+  localSnapshot?: Snapshot;
+  workbenchRoot?: string;
+  prototypePages?: NonNullable<Snapshot["native"]>["layout"]["value"];
 }) {
   const path = designPath(id);
   const inspected = editable
     ? Math.max(version, commit.saved?.version ?? 0)
     : version;
-  const query = useDesignSnapshot(id, inspected, true, editable);
+  const query = useDesignSnapshot(id, inspected, !localSnapshot, editable);
   const inputId = useId();
   const [positionError, setPositionError] = useState<{
     id: string;
@@ -181,11 +188,8 @@ export function DesignProperties({
   const uploading = Object.values(state.imageSelections ?? {}).some(
     (selection) => selection?.busy,
   );
-  const snapshot = query.data;
-  const activeSelection = liveDesignSelection(
-    selection,
-    snapshot?.native,
-  );
+  const snapshot = localSnapshot ?? query.data;
+  const activeSelection = liveDesignSelection(selection, snapshot?.native);
   const selectedElement = activeSelection.element;
   const creation =
     commit.saved?.target.operation === "add-layer" &&
@@ -198,7 +202,7 @@ export function DesignProperties({
       : snapshot;
   if (
     creatingLayer ||
-    query.isPending ||
+    (!localSnapshot && query.isPending) ||
     (snapshot?.native &&
       activeSelection.element &&
       !snapshot.native.elements[activeSelection.element])
@@ -219,11 +223,15 @@ export function DesignProperties({
       </p>
     );
   const canvasDraft = commit.intent?.source === "canvas" && !!commit.error;
-  const blocked = !commit.canSubmit || canvasDraft || query.isPlaceholderData;
+  const blocked =
+    !commit.canSubmit ||
+    canvasDraft ||
+    (!localSnapshot && query.isPlaceholderData);
   const dirty = Object.keys(state.draft).length > 0;
   const targetUnavailable =
     !!selectedElement && base.native?.elements[selectedElement]?.value == null;
-  const awaitingBase = query.isPlaceholderData || targetUnavailable;
+  const awaitingBase =
+    (!localSnapshot && query.isPlaceholderData) || targetUnavailable;
   const withCurrentBase = (previous: DesignEditorState) => {
     const draftBase = propertyDraftBase(snapshot, previous, creation);
     return previous.base && previous.base !== draftBase
@@ -639,14 +647,16 @@ export function DesignProperties({
         ]);
     }
   }
-  const designGroups = snapshot.native
-    ? [
-        [
-          "Design properties",
-          fieldGroups[2][1].filter(([field]) => field !== "asset.mark"),
-        ] as const,
-      ]
-    : fieldGroups;
+  const designGroups = workbenchRoot
+    ? []
+    : snapshot.native
+      ? [
+          [
+            "Design properties",
+            fieldGroups[2][1].filter(([field]) => field !== "asset.mark"),
+          ] as const,
+        ]
+      : fieldGroups;
   const groups: ReadonlyArray<readonly [string, readonly Field[]]> = [
     ...(selected.length
       ? [[selectedField ? "Element" : "Artboard", selected] as const]
@@ -724,7 +734,7 @@ export function DesignProperties({
             Select an Artboard or element on the Canvas.
           </p>
         )}
-      {snapshot.native && (
+      {snapshot.native && !workbenchRoot && (
         <details className="rounded-md border border-border p-3">
           <summary className="cursor-pointer text-sm font-medium">
             Shared styles
@@ -871,7 +881,7 @@ export function DesignProperties({
           {base.native?.elements[target]?.value ?? "removed layer"}
         </p>
       ))}
-      {selectedLayer && !batch && (
+      {selectedLayer && selectedLayer.id !== workbenchRoot && !batch && (
         <fieldset
           disabled={!editable || state.busy || awaitingBase}
           className="grid grid-cols-2 gap-2"
@@ -1017,6 +1027,13 @@ export function DesignProperties({
                             : previous;
                         return {
                           ...next,
+                          ...(workbenchRoot &&
+                            "path" in result && {
+                              imageFiles: {
+                                ...next.imageFiles,
+                                [result.path]: result.file,
+                              },
+                            }),
                           imageSelections: {
                             ...next.imageSelections,
                             [field]:
@@ -1077,15 +1094,17 @@ export function DesignProperties({
                     onChange={(event) => update(field, event.target.value)}
                   >
                     <option value="">No link</option>
-                    {base.native?.layout.value.map((page) => (
-                      <optgroup key={page.id} label={page.name}>
-                        {page.boards.map((board) => (
-                          <option key={board.id} value={board.id}>
-                            {board.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
+                    {(prototypePages ?? base.native?.layout.value)?.map(
+                      (page) => (
+                        <optgroup key={page.id} label={page.name}>
+                          {page.boards.map((board) => (
+                            <option key={board.id} value={board.id}>
+                              {board.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ),
+                    )}
                   </select>
                 ) : isAppearance(field) &&
                   appearanceParts(field).key === "style" ? (
