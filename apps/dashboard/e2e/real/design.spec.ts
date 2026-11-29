@@ -1039,8 +1039,27 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     }));
     expect((await inspect()).version).toBe(original.version);
     await page.unroute(`**${designPath(id)}`);
+    await page.getByRole("button", { name: "Add page", exact: true }).click();
+    const recoveryPage = page.getByRole("dialog", {
+      name: "Add page",
+      exact: true,
+    });
+    await recoveryPage
+      .getByLabel("Page name", { exact: true })
+      .fill("Recovery detour");
+    await recoveryPage.getByLabel("Page name", { exact: true }).press("Enter");
+    await expect(recoveryPage).toBeHidden();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Design pages" })
+        .getByRole("button", { name: "Recovery detour", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
     await retryGeometry.click();
     await expect(retryGeometry).toHaveCount(0);
+    await page
+      .getByRole("navigation", { name: "Design pages" })
+      .getByRole("button", { name: layoutPage.name, exact: true })
+      .click();
     await expect(desktop).toHaveCSS("left", retainedPosition.left);
     await expect(desktop).toHaveCSS("top", retainedPosition.top);
     await ready();
@@ -1077,27 +1096,31 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     const afterResize = await inspect();
     const latest = afterResize.native?.layout;
     if (!latest) throw new Error("Missing updated Canvas source");
-    const newLayout = latest.value.map((entry) => ({
-      ...entry,
-      boards: [
-        ...entry.boards.map((artboard) =>
-          artboard.id === second.id
-            ? {
-                ...artboard,
-                position: { x: 880, y: 130 },
-                size: { width: 530, height: 550 },
-              }
-            : artboard,
-        ),
-        {
-          id: third,
-          name: "Release alternative",
-          device: "desktop",
-          position: { x: 0, y: 580 },
-          elements: [{ id: heading, kind: "heading" }],
-        },
-      ],
-    }));
+    const newLayout = latest.value.map((entry) =>
+      entry.id !== layoutPage.id
+        ? entry
+        : {
+            ...entry,
+            boards: [
+              ...entry.boards.map((artboard) =>
+                artboard.id === second.id
+                  ? {
+                      ...artboard,
+                      position: { x: 880, y: 130 },
+                      size: { width: 530, height: 550 },
+                    }
+                  : artboard,
+              ),
+              {
+                id: third,
+                name: "Release alternative",
+                device: "desktop",
+                position: { x: 0, y: 580 },
+                elements: [{ id: heading, kind: "heading" }],
+              },
+            ],
+          },
+    );
     const published = DesignCommitSchema.parse(
       (
         await call("design_apply", {

@@ -249,17 +249,19 @@ export function DesignCanvas({
     id: string,
     change: Pick<Artboard, "position" | "size">,
   ) => {
+    if (!pages.some(({ boards }) => boards.some((board) => board.id === id))) {
+      setError(
+        "This Artboard was removed. Discard the retained position or size.",
+      );
+      return;
+    }
     const saved = await saveLayout(
-      pages.map((entry) =>
-        entry.id === page?.id
-          ? {
-              ...entry,
-              boards: entry.boards.map((artboard) =>
-                artboard.id === id ? { ...artboard, ...change } : artboard,
-              ),
-            }
-          : entry,
-      ),
+      pages.map((entry) => ({
+        ...entry,
+        boards: entry.boards.map((artboard) =>
+          artboard.id === id ? { ...artboard, ...change } : artboard,
+        ),
+      })),
     );
     if (saved) {
       setGeometryDraft(undefined);
