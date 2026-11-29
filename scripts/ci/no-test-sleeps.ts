@@ -534,13 +534,18 @@ function statementFakeTimerState(
       else if (ts.isIdentifier(n.expression)) {
         const helper = resolveFunction(n.expression);
         if (helper?.body && !seenFns.has(helper.body)) {
+          const isAsync = !!helper.modifiers?.some(
+            (m) => m.kind === ts.SyntaxKind.AsyncKeyword,
+          );
+          const awaited = !!(n.parent && ts.isAwaitExpression(n.parent));
+          const helperCond = conditional || (isAsync && !awaited);
           seenFns.add(helper.body);
           if (ts.isBlock(helper.body)) {
             for (const s of helper.body.statements) {
-              walkNode(s, conditional);
+              walkNode(s, helperCond);
             }
           } else {
-            walkNode(helper.body, conditional);
+            walkNode(helper.body, helperCond);
           }
           seenFns.delete(helper.body);
         }
@@ -801,12 +806,32 @@ export function scanText(text: string, file = ""): Hit[] {
     }
   };
 
+  const hasPromisesBinding = (pat: ts.ObjectBindingPattern): boolean =>
+    pat.elements.some((el) => {
+      if (!ts.isIdentifier(el.name)) return false;
+      const prop = el.propertyName
+        ? ts.isIdentifier(el.propertyName) ||
+          ts.isStringLiteral(el.propertyName)
+          ? el.propertyName.text
+          : undefined
+        : el.name.text;
+      return prop === "promises";
+    });
+
   visit(sf, (n) => {
-    // `import ... from "node:timers/promises"`
+    // `import ... from "node:timers/promises"` or `import { promises } from "node:timers"`
     if (
       ts.isImportDeclaration(n) &&
       ts.isStringLiteral(n.moduleSpecifier) &&
-      isTimersPromises(n.moduleSpecifier.text)
+      (isTimersPromises(n.moduleSpecifier.text) ||
+        (isTimersModule(n.moduleSpecifier.text) &&
+          n.importClause?.namedBindings &&
+          ts.isNamedImports(n.importClause.namedBindings) &&
+          n.importClause.namedBindings.elements.some(
+            (el) =>
+              (el.propertyName ? el.propertyName.text : el.name.text) ===
+              "promises",
+          )))
     ) {
       add(n, "timers/promises");
     } else if (
@@ -817,6 +842,27 @@ export function scanText(text: string, file = ""): Hit[] {
       n.arguments[0] &&
       ts.isStringLiteral(n.arguments[0]) &&
       isTimersPromises(n.arguments[0].text)
+    ) {
+      add(n, "timers/promises");
+    } else if (
+      // `const { promises } = require("node:timers")` / `await import("node:timers")` / `timers`
+      ts.isVariableDeclaration(n) &&
+      ts.isObjectBindingPattern(n.name) &&
+      n.initializer &&
+      hasPromisesBinding(n.name) &&
+      (isTimersImportExpr(n.initializer) ||
+        (ts.isIdentifier(n.initializer) &&
+          bindings.namespaces.has(resolveBinding(n.initializer) as ts.Node)))
+    ) {
+      add(n, "timers/promises");
+    } else if (
+      // `timers.promises` / `timers["promises"]` where `timers` is a `node:timers` namespace
+      ((ts.isPropertyAccessExpression(n) && n.name.text === "promises") ||
+        (ts.isElementAccessExpression(n) &&
+          ts.isStringLiteral(n.argumentExpression) &&
+          n.argumentExpression.text === "promises")) &&
+      ts.isIdentifier(n.expression) &&
+      bindings.namespaces.has(resolveBinding(n.expression) as ts.Node)
     ) {
       add(n, "timers/promises");
     } else if (

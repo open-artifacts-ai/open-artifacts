@@ -57,6 +57,7 @@ describe("no-test-sleeps", () => {
           "await new Promise((resolve) => schedule(resolve, 5));",
           'import { setTimeout } from "node:timers/promises";',
           'import { setTimeout as pause } from "timers/promises";',
+          'import { promises } from "node:timers";',
           'const { setTimeout: t } = await import("node:timers/promises");',
           "const { setTimeout: delay } = await import(",
           '  "node:timers/promises"',
@@ -79,6 +80,7 @@ describe("no-test-sleeps", () => {
       "setTimeout promise",
       "setTimeout promise",
       "setTimeout promise",
+      "timers/promises",
       "timers/promises",
       "timers/promises",
       "timers/promises",
@@ -195,6 +197,24 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual([]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          "const gate = Promise.withResolvers<void>();",
+          "async function setup() {",
+          "  await gate.promise;",
+          '  mock.timers.enable({ apis: ["setTimeout"] });',
+          "}",
+          "const pending = setup();",
+          "await new Promise((resolve) => setTimeout(resolve, 5));",
+          "gate.resolve();",
+          "await pending;",
+          "mock.timers.reset();",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
   });
 
   it("leaves a signal wait with a clearTimeout deadline, fake clocks, strings and comments alone", () => {
