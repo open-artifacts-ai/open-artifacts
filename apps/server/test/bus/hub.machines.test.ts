@@ -80,6 +80,8 @@ const RPC_ALLOWLIST = [
   "activeWaitingKeys",
   "agentByNativeRef",
   "agentByProof",
+  // #3425: read-only; returns live connected agent ids/roles/names and working start times.
+  "busyOf",
   "closeAll",
   "codexCallCheck",
   "codexCallDecision",
@@ -285,6 +287,82 @@ describe("hub machines", () => {
     expect((await mirror(h)).map((r) => r.label)).toEqual(["Keep"]);
     // freshHub has no name, so it keeps no index row to await; wait for the
     // close itself so the file does not end with it in flight.
+    const closed = closedOf(ws);
+    ws.close(1000, "done");
+    await closed;
+  });
+
+  it("busyOf (#3425): returns live connected agents with working since, never away or offline", async () => {
+    const h = freshHub();
+    const onlineId = newId();
+    const offlineId = newId();
+    const ws = await connect(h, onlineId, "Laptop");
+    const wsOff = await connect(h, offlineId, "AwayBox");
+    const offClosed = closedOf(wsOff);
+    wsOff.close(1000, "offline");
+    await offClosed;
+
+    const now = Date.now();
+    const busyAt = now - 25 * 60_000;
+    await inHub(h, (_, s) => {
+      const sql = s.storage.sql;
+      // 1. Live + connected + working (identity lookup)
+      sql.exec(
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
+         values ('a-work', ?, 'ns', 'OA Agy Link', 'codex', ?, 'r1', 0, 1, ?, 'id-work', 'working', ?)`,
+        OWNER_ORG_ID,
+        onlineId,
+        now,
+        busyAt,
+      );
+      // 2. Live + connected + idle (no busySince)
+      sql.exec(
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
+         values ('a-idle', ?, 'ns', 'Idle Codex', 'codex', ?, 'r2', 0, 1, ?, 'id-idle', 'idle', ?)`,
+        OWNER_ORG_ID,
+        onlineId,
+        now,
+        busyAt,
+      );
+      // 3. Closed / away (live = 0) on connected machine
+      sql.exec(
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
+         values ('a-away', ?, 'ns', 'Away Agent', 'codex', ?, 'r3', 0, 0, ?, 'id-away', 'working', ?)`,
+        OWNER_ORG_ID,
+        onlineId,
+        now,
+        busyAt,
+      );
+      // 4. Live row on disconnected machine (offline)
+      sql.exec(
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
+         values ('a-off', ?, 'ns', 'Offline Agent', 'codex', ?, 'r4', 0, 1, ?, 'id-off', 'working', ?)`,
+        OWNER_ORG_ID,
+        offlineId,
+        now,
+        busyAt,
+      );
+      // 5. Role held by the live working agent
+      sql.exec(
+        `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at)
+         values ('role-work', ?, 'ns', 'OA Agy Link', 'oa agy link', 'a-work', ?)`,
+        OWNER_ORG_ID,
+        now,
+      );
+    });
+
+    const res = await h.busyOf({
+      identities: ["id-work", "id-idle", "id-away", "id-off"],
+      roles: ["role-work"],
+      names: ["OA Agy Link", "Away Agent", "Offline Agent"],
+    });
+    expect(res.identities).toEqual([
+      { id: "id-work", since: busyAt },
+      { id: "id-idle" },
+    ]);
+    expect(res.roles).toEqual([{ id: "role-work", since: busyAt }]);
+    expect(res.names).toEqual([{ name: "oa agy link", since: busyAt }]);
+
     const closed = closedOf(ws);
     ws.close(1000, "done");
     await closed;

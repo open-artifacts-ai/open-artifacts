@@ -208,6 +208,16 @@ export type BusHubRpc = {
   waitingOf(
     identityIds: string[],
   ): Promise<{ identityId: string; since: number }[]>;
+  /** #3425: which of this member's agents are live on a connected machine (and since when working, if known). */
+  busyOf(query: {
+    identities?: string[];
+    roles?: string[];
+    names?: string[];
+  }): Promise<{
+    identities: { id: string; since?: number }[];
+    roles: { id: string; since?: number }[];
+    names: { name: string; since?: number }[];
+  }>;
   /** The machines with a live socket now, and the open agents, in one read. */
   snapshot(opts?: {
     away?: boolean;
@@ -793,6 +803,56 @@ export async function agentsWaitingOn(
     for (const r of rows ?? []) out.set(r.identityId, r.since);
   } catch (e) {
     logError("bus_waiting_lookup_failed", e);
+  }
+  return out;
+}
+
+export type BusyLookupResult = {
+  identities: Map<string, number | undefined>;
+  roles: Map<string, number | undefined>;
+  names: Map<string, number | undefined>;
+};
+
+/**
+ * #3425: which of `userId`'s agents are currently live on a connected machine
+ * (so an unacked notice is waiting for their current step, not an away/offline
+ * session), with the `status_at` timestamp (ms) when `status === 'working'`.
+ * Fails soft to empty maps; never throws.
+ */
+export async function agentsBusyOn(
+  env: Env,
+  userId: string,
+  query: { identities?: string[]; roles?: string[]; names?: string[] },
+): Promise<BusyLookupResult> {
+  const out: BusyLookupResult = {
+    identities: new Map(),
+    roles: new Map(),
+    names: new Map(),
+  };
+  try {
+    const identities = query.identities ?? [];
+    const roles = query.roles ?? [];
+    const names = query.names ?? [];
+    if (
+      !busOn(env) ||
+      (identities.length === 0 && roles.length === 0 && names.length === 0)
+    )
+      return out;
+    const res = await within(
+      (async () => {
+        if (!(await hasConnectedMachine(env, userId))) return null;
+        const hub = busHub(env, userId);
+        if (!hub) return null;
+        return hub.busyOf({ identities, roles, names });
+      })(),
+      LINK_LOOKUP_MS,
+    );
+    if (!res) return out;
+    for (const r of res.identities) out.identities.set(r.id, r.since);
+    for (const r of res.roles) out.roles.set(r.id, r.since);
+    for (const r of res.names) out.names.set(r.name, r.since);
+  } catch (e) {
+    logError("bus_busy_lookup_failed", e);
   }
   return out;
 }

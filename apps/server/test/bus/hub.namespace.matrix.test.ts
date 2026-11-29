@@ -636,6 +636,7 @@ describe("RPC surface", () => {
       "activeWaitingKeys",
       "agentByNativeRef",
       "agentByProof",
+      "busyOf",
       "closeAll",
       "codexCallCheck",
       "codexCallDecision",
