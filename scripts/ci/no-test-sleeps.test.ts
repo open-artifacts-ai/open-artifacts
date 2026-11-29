@@ -212,6 +212,23 @@ describe("no-test-sleeps", () => {
       found(
         [
           'import { mock } from "node:test";',
+          'import { promisify } from "node:util";',
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "try {",
+          "  const done = promisify(setTimeout)(60_000);",
+          "  mock.timers.tick(60_000);",
+          "  await done;",
+          "} finally {",
+          "  mock.timers.reset();",
+          "}",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
           "const gate = Promise.withResolvers<void>();",
           "async function setup() {",
           "  await gate.promise;",

@@ -750,11 +750,38 @@ function rootCapturedBinding(binding: ts.Node): ts.Node {
 }
 
 /**
- * True when `call` invokes a `setTimeout` that is actually patched by active
- * fake timers at the point `call` runs (not a reference captured before fake
- * timers were enabled, not a copied pre-mock alias, not a hoisted `node:timers`
- * ESM import, and not after an in-executor `reset()` / `useRealTimers()`).
+ * True when `expr` evaluates to a `setTimeout` that is currently patched by
+ * active fake timers at `siteNode` (not a reference captured before fake timers
+ * were enabled or a hoisted `node:timers` ESM import).
  */
+function isMockedTimerExpr(expr: ts.Expression, siteNode: ts.Node): boolean {
+  if (!hasFakeSetTimeoutActive(siteNode)) return false;
+  const e = unwrapExpr(expr);
+  if (ts.isIdentifier(e)) {
+    const binding = resolveBinding(e);
+    if (!binding) return true;
+    const root = rootCapturedBinding(binding);
+    if (root.parent && ts.isVariableDeclaration(root.parent)) {
+      return hasFakeSetTimeoutActive(root);
+    }
+    return false;
+  }
+  if (
+    (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) &&
+    ts.isIdentifier(e.expression)
+  ) {
+    const receiverBinding = resolveBinding(e.expression);
+    if (!receiverBinding && GLOBAL_RECEIVERS.has(e.expression.text))
+      return true;
+    if (receiverBinding) {
+      const root = rootCapturedBinding(receiverBinding);
+      if (root.parent && ts.isVariableDeclaration(root.parent)) {
+        return hasFakeSetTimeoutActive(root);
+      }
+    }
+  }
+  return false;
+}
 function isMockedTimerCall(
   call: ts.CallExpression,
   body: ts.Node,
@@ -1742,11 +1769,12 @@ export function scanText(text: string, file = ""): Hit[] {
     ) {
       add(n, "timers/promises");
     } else if (
-      // `promisify(setTimeout)` / `util.promisify(setTimeout)`
+      // `promisify(setTimeout)` / `util.promisify(setTimeout)` (unless fake setTimeout is active)
       ts.isCallExpression(n) &&
       isPromisifyCallee(n.expression, bindings) &&
       n.arguments[0] &&
-      isTimerCallee(n.arguments[0], "setTimeout", bindings)
+      isTimerCallee(n.arguments[0], "setTimeout", bindings) &&
+      !isMockedTimerExpr(n.arguments[0], n)
     ) {
       add(n, "promisify(setTimeout)");
     } else if (
