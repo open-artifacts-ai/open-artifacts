@@ -4671,12 +4671,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const CODEX_PENDING_MAX = 32;
   const CODEX_SEEN_LOCKS_MAX = 4096;
   const codexPending = new Map<string, number>();
-  const codexSeenLocks = new Set<string>();
-  const rememberCodexLock = (name: string): void => {
-    codexSeenLocks.add(name);
-    if (codexSeenLocks.size > CODEX_SEEN_LOCKS_MAX) {
-      const oldest = codexSeenLocks.values().next().value;
-      if (oldest !== undefined) codexSeenLocks.delete(oldest);
+  /** Exact snapshot of `.lock` filenames present on the last full directory read. */
+  let codexDirLocks = new Set<string>();
+  /** Bounded set for lock names reported by watch/hook events before the next directory read. */
+  const codexEventLocks = new Set<string>();
+  const isCodexLockSeen = (name: string): boolean =>
+    codexDirLocks.has(name) || codexEventLocks.has(name);
+  const rememberCodexEventLock = (name: string): void => {
+    if (codexDirLocks.has(name)) return;
+    codexEventLocks.add(name);
+    if (codexEventLocks.size > CODEX_SEEN_LOCKS_MAX) {
+      const oldest = codexEventLocks.values().next().value;
+      if (oldest !== undefined) codexEventLocks.delete(oldest);
     }
   };
   let codexDiscoverStarted = false;
@@ -4704,7 +4710,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (retryMissing && !prev) codexControlQueued.set(thread, true);
       return;
     }
-    if (codexControlQueued.size >= CODEX_SEEN_LOCKS_MAX) {
+    const maxQueued = Math.max(CODEX_SEEN_LOCKS_MAX, codexDirLocks.size);
+    if (codexControlQueued.size >= maxQueued) {
       const oldest = codexControlQueued.keys().next().value;
       if (oldest !== undefined) codexControlQueued.delete(oldest);
     }
@@ -5051,11 +5058,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   discoverCodexNow = discoverCodex;
 
-  const readCodexLockNames = (): string[] => {
+  const readCodexLockNames = (): string[] | undefined => {
     try {
       return readdirSync(join(cxHome, "thread-writer-locks"));
-    } catch {
-      return [];
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? [] : undefined;
     }
   };
 
@@ -5070,18 +5077,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
     }
     codexControlNewLocks.clear();
-    for (const name of readCodexLockNames()) {
-      if (!name.endsWith(".lock") || codexSeenLocks.has(name)) continue;
-      rememberCodexLock(name);
-      const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
-      if (
-        parsed.success &&
-        !agents.byRef(parsed.data)?.live &&
-        !seen.has(parsed.data)
-      ) {
-        seen.add(parsed.data);
-        fresh.push(parsed.data);
+    const names = readCodexLockNames();
+    if (names !== undefined) {
+      const nextDirLocks = new Set<string>();
+      for (const name of names) {
+        if (!name.endsWith(".lock")) continue;
+        nextDirLocks.add(name);
+        const alreadySeen = isCodexLockSeen(name);
+        codexEventLocks.delete(name);
+        if (alreadySeen) continue;
+        const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+        if (
+          parsed.success &&
+          !agents.byRef(parsed.data)?.live &&
+          !seen.has(parsed.data)
+        ) {
+          seen.add(parsed.data);
+          fresh.push(parsed.data);
+        }
       }
+      codexDirLocks = nextDirLocks;
     }
     if (fresh.length === 0) return;
     const found = codexCheck.discover(codexKnownRefs(), fresh);
@@ -5168,8 +5183,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (typeof filename === "string" && filename.endsWith(".lock")) {
           const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
           if (parsed.success) {
-            const isNew = !codexSeenLocks.has(filename);
-            rememberCodexLock(filename);
+            const isNew = !isCodexLockSeen(filename);
+            rememberCodexEventLock(filename);
             if (isNew && !agents.byRef(parsed.data)?.live) {
               codexControlRetries.delete(parsed.data);
               codexControlNewLocks.add(parsed.data);
@@ -5218,7 +5233,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   onCodexHookThread = (thread) => {
     const parsed = CodexThreadIdSchema.safeParse(thread);
     if (!parsed.success || !codexRoutedHere()) return;
-    rememberCodexLock(`${parsed.data}.lock`);
+    rememberCodexEventLock(`${parsed.data}.lock`);
     const prev = agents.byRef(parsed.data);
     let sweptDead = false;
     if (
@@ -5251,16 +5266,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ensureCodexLockWatch();
     if (!codexDiscoverStarted) {
       const names = readCodexLockNames();
-      if (!discoverCodex()) return;
+      if (names === undefined || !discoverCodex()) return;
       codexDiscoverStarted = true;
+      const nextDirLocks = new Set<string>();
       const unadmitted: string[] = [];
       for (const name of names) {
-        rememberCodexLock(name);
         if (!name.endsWith(".lock")) continue;
+        nextDirLocks.add(name);
+        codexEventLocks.delete(name);
         const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
         if (parsed.success && !agents.byRef(parsed.data)?.live)
           unadmitted.push(parsed.data);
       }
+      codexDirLocks = nextDirLocks;
       if (unadmitted.length > 0) {
         unadmitted.sort();
         probeCodexControl(unadmitted, false);

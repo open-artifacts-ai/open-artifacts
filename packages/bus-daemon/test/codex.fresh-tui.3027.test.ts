@@ -1076,4 +1076,80 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       vi.useRealTimers();
     }
   });
+
+  it("stays quiet across 4,097 unchanged locks past the seen-set boundary and still discovers one genuinely new lock", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-4097-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    // Populate 4,097 (> CODEX_SEEN_LOCKS_MAX = 4096) unchanged valid lock files.
+    const UNCHANGED = 4097;
+    const locksDir = join(w.codexDir, "thread-writer-locks");
+    for (let i = 1; i <= UNCHANGED; i++) {
+      const id = `01a22800-0000-7000-8000-${String(i).padStart(12, "0")}`;
+      writeFileSync(join(locksDir, `${id}.lock`), "");
+    }
+
+    const calls: (readonly string[] | undefined)[] = [];
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          calls.push(opts?.only ? [...opts.only] : undefined);
+          return w.controlThreads(home, opts);
+        },
+        controlRetryMs: 25,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    const expectedStartupBatches = Math.ceil(UNCHANGED / MAX_CONTROL_READS);
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(expectedStartupBatches);
+    });
+    expect(calls.every((b) => (b?.length ?? 0) <= MAX_CONTROL_READS)).toBe(
+      true,
+    );
+
+    // Consecutive quiet scans and relock cycles over the exact same 4,097 locks:
+    // zero re-probing and zero additional control requests.
+    for (let i = 0; i < 6; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(calls).toHaveLength(expectedStartupBatches);
+
+    // One genuinely new lock arrives -> ONLY that single new lock is probed & admitted.
+    w.state.locks.set(THREAD_FRESH, [APP_PID]);
+    w.state.control.set(THREAD_FRESH, {
+      id: THREAD_FRESH,
+      cwd: CWD,
+      source: "vscode",
+      threadSource: "user",
+      parentThreadId: null,
+      attachedToThreadId: null,
+      ephemeral: false,
+      status: "idle",
+    });
+    writeLock(w.codexDir, THREAD_FRESH);
+
+    h.daemon.syncNow();
+    await vi.waitFor(() => {
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    });
+    expect(calls).toHaveLength(expectedStartupBatches + 1);
+    expect(calls.at(-1)).toEqual([THREAD_FRESH]);
+
+    // Subsequent quiet scans over all 4,098 unchanged locks send zero more requests.
+    for (let i = 0; i < 6; i++) h.daemon.syncNow();
+    await h.barrier();
+    expect(calls).toHaveLength(expectedStartupBatches + 1);
+  });
 });
