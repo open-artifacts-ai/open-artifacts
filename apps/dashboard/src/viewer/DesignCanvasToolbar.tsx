@@ -2,7 +2,9 @@ import { type DesignElementKind, DesignElementKindSchema } from "@oa/shared";
 import {
   Button,
   Dialog,
+  DialogClose,
   DialogContent,
+  DialogDescription,
   DialogTitle,
   DialogTrigger,
   Popover,
@@ -17,6 +19,7 @@ import {
   Minus,
   MousePointer2,
   Plus,
+  Trash2,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Artboard } from "./designGeometry";
@@ -29,6 +32,7 @@ export function DesignCanvasToolbar({
   addDisabled,
   duplicateArtboard,
   duplicateDisabled,
+  deleteArtboard,
   artboardPreview,
   addElement,
   addElementDisabled,
@@ -46,6 +50,11 @@ export function DesignCanvasToolbar({
   addDisabled: boolean;
   duplicateArtboard?: () => Promise<void>;
   duplicateDisabled: boolean;
+  deleteArtboard?: {
+    name: string;
+    remove: () => Promise<boolean>;
+    disabled: boolean;
+  };
   artboardPreview?: { title: string; url: string; sandbox: string };
   addElement?: (kind: DesignElementKind) => Promise<void>;
   addElementDisabled: boolean;
@@ -57,6 +66,9 @@ export function DesignCanvasToolbar({
   onFit: () => void;
 }) {
   const [listOpen, setListOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState(false);
   return (
     <fieldset
       className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-0 p-0"
@@ -158,6 +170,60 @@ export function DesignCanvasToolbar({
               sandbox={artboardPreview.sandbox}
               src={artboardPreview.url}
             />
+          </DialogContent>
+        </Dialog>
+      )}
+      {deleteArtboard && (
+        <Dialog
+          open={deleteOpen}
+          onOpenChange={(open) => {
+            if (deleting) return;
+            setDeleteOpen(open);
+            setDeleteError(false);
+          }}
+        >
+          <DialogTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={deleteArtboard.disabled}
+              aria-label="Delete Artboard"
+              title="Delete Artboard"
+            >
+              <Trash2 />
+            </Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogTitle>Delete {deleteArtboard.name}?</DialogTitle>
+            <DialogDescription>
+              This removes its layers and incoming prototype links. You can undo
+              this in Properties.
+            </DialogDescription>
+            {deleteError && (
+              <p role="alert" className="text-sm text-destructive">
+                Couldn't delete the Artboard. Try again.
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <DialogClose asChild>
+                <Button variant="outline" disabled={deleting}>
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button
+                variant="destructive"
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  const saved = await deleteArtboard.remove();
+                  setDeleting(false);
+                  if (saved) setDeleteOpen(false);
+                  else setDeleteError(true);
+                }}
+              >
+                {deleting ? "Deleting…" : "Delete Artboard"}
+              </Button>
+            </div>
           </DialogContent>
         </Dialog>
       )}

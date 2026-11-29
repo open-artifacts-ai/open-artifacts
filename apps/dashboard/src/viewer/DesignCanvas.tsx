@@ -357,6 +357,57 @@ export function DesignCanvas({
       onSelect({ page: page.id, artboard: copy.id, focus: true });
     }
   };
+  const deleteArtboard = async () => {
+    if (!page || !selectionBoard) return false;
+    const target = selectionBoard.id;
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    for (const { id } of selectionBoard.elements) {
+      const label = native.elements[id];
+      const appearance = native.appearance?.[id];
+      if (label)
+        changes.push({
+          field: designElementField(id),
+          revision: label.revision,
+          value: null,
+        });
+      if (appearance?.value)
+        changes.push({
+          field: designAppearanceField(id),
+          revision: appearance.revision,
+          value: null,
+        });
+    }
+    const saved = await saveLayout(
+      pages.map((entry) => ({
+        ...entry,
+        boards: entry.boards
+          .filter(({ id }) => id !== target)
+          .map((board) => {
+            if (
+              !board.elements.some(
+                ({ targetBoardId }) => targetBoardId === target,
+              )
+            )
+              return board;
+            return {
+              ...board,
+              elements: board.elements.map((layer) =>
+                layer.targetBoardId === target
+                  ? { ...layer, targetBoardId: undefined }
+                  : layer,
+              ),
+            };
+          }),
+      })),
+      changes,
+    );
+    if (saved) {
+      const index = artboards.findIndex(({ id }) => id === target);
+      const next = artboards[index + 1] ?? artboards[index - 1];
+      onSelect({ page: page.id, artboard: next?.id, focus: !!next });
+    }
+    return saved;
+  };
   const layersArtboard = activeArtboard ?? artboards[0];
   const saveElements = (
     board: Artboard,
@@ -695,6 +746,15 @@ export function DesignCanvas({
           addDisabled={saving || boardLimit}
           duplicateArtboard={
             editable && selectionBoard ? duplicateArtboard : undefined
+          }
+          deleteArtboard={
+            editable && selectionBoard
+              ? {
+                  name: selectionBoard.name,
+                  remove: deleteArtboard,
+                  disabled: saving,
+                }
+              : undefined
           }
           duplicateDisabled={
             saving ||

@@ -6,7 +6,7 @@ Save properties together as one version. A field conflict shows the current valu
 
 Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.
 
-Select an Artboard and choose **Duplicate Artboard** to copy its layers, layout, and appearance next to the existing boards. The copy is selected after saving. Its layers have new IDs, so existing comments stay attached to the original. Choose **Preview Artboard** to open the selected board at its saved dimensions. Closing the preview returns focus to the toolbar and keeps the selection.
+Select an Artboard and choose **Duplicate Artboard** to copy its layers, layout, and appearance next to the existing boards. The copy is selected after saving. Its layers have new IDs, so existing comments stay attached to the original. Choose **Preview Artboard** to open the selected board at its saved dimensions. Closing the preview returns focus to the toolbar and keeps the selection. **Delete Artboard** asks for confirmation, removes its layers and clears incoming prototype links. **Undo** in Properties restores the Artboard and its links when those fields still match the deletion.
 
 Open **Shared styles** in Properties to create or edit a named style. Select a layer and choose its **Shared style** to apply it. An empty property uses the inherited value when the style defines one. Enter a local value to override the style on that layer. Containers also expose **Wrap layers** so you can choose whether children stay in one line. Save properties to publish the shared changes and local overrides together.
 

@@ -2534,6 +2534,126 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       R.versionFile(id, head.version, designBoardPath(copied.id)),
     );
     expect(await savedBoard.text()).toContain("width:100%");
+    await board("服務詳情").locator("[data-artboard-select]").press("Enter");
+    const remove = page.getByRole("button", {
+      name: "Delete Artboard",
+      exact: true,
+    });
+    const confirmDelete = page.getByRole("dialog", {
+      name: "Delete 服務詳情?",
+    });
+    await remove.click();
+    await confirmDelete.getByRole("button", { name: "Cancel" }).click();
+    await expect(board("服務詳情")).toBeVisible();
+    await remove.click();
+    await confirmDelete
+      .getByRole("button", { name: "Delete Artboard" })
+      .click();
+    await expect(board("服務詳情")).toHaveCount(0);
+    const afterDelete = DesignSnapshotSchema.parse(
+      (
+        await client.callTool({
+          name: "design_inspect",
+          arguments: { id },
+        })
+      ).structuredContent,
+    );
+    expect(
+      afterDelete.native?.layout.value
+        .flatMap(({ boards }) => boards)
+        .flatMap(({ elements }) => elements)
+        .some(({ targetBoardId }) => targetBoardId === details),
+    ).toBe(false);
+    await page
+      .getByRole("button", { name: `Undo v${afterDelete.version}` })
+      .click();
+    await expect(
+      board("服務詳情").getByRole("heading", { name: "Imgify 詳情" }),
+    ).toBeVisible();
+    const afterUndo = DesignSnapshotSchema.parse(
+      (
+        await client.callTool({
+          name: "design_inspect",
+          arguments: { id },
+        })
+      ).structuredContent,
+    );
+    expect(
+      afterUndo.native?.layout.value
+        .flatMap(({ boards }) => boards)
+        .flatMap(({ elements }) => elements)
+        .some(({ targetBoardId }) => targetBoardId === details),
+    ).toBe(true);
+    const reviewNote = "手機版請把 AdGuard 改成 AdGuard DNS。";
+    await board("手機目錄")
+      .getByRole("button", { name: "AdGuard", exact: true })
+      .press("Enter");
+    await page.getByRole("button", { name: "Comment on element" }).click();
+    await page.getByRole("textbox", { name: "Add a comment" }).fill(reviewNote);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(page.getByText(reviewNote, { exact: true })).toBeVisible();
+    const handoff = (
+      await client.callTool({
+        name: "design_inspect",
+        arguments: { id, boardId: mobile, includeComments: true },
+      })
+    ).structuredContent as {
+      version: number;
+      elements: Record<string, { revision: string; value: string }>;
+      comments: { anchor: { elementId?: string } }[];
+    };
+    expect(handoff.comments).toHaveLength(1);
+    const reviewedElement = handoff.comments[0]?.anchor.elementId;
+    assert(reviewedElement);
+    expect(handoff.elements[reviewedElement]?.value).toBe("AdGuard");
+    const revised = DesignCommitSchema.parse(
+      (
+        await client.callTool({
+          name: "design_apply",
+          arguments: {
+            id,
+            requestId: randomUUID(),
+            baseVersion: handoff.version,
+            changes: [
+              {
+                field: designElementField(reviewedElement),
+                revision: handoff.elements[reviewedElement]?.revision,
+                value: "AdGuard DNS",
+              },
+            ],
+          },
+        })
+      ).structuredContent,
+    );
+    await expect(
+      board("手機目錄").getByRole("button", {
+        name: "AdGuard DNS",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      board("桌面目錄").getByRole("button", { name: "AdGuard", exact: true }),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(diffPath(id, handoff.version, revised.version));
+    await page
+      .getByRole("combobox", { name: "Board", exact: true })
+      .selectOption(mobile);
+    const before = page.frameLocator(
+      `iframe[title="Preview of v${handoff.version}"]`,
+    );
+    const after = page.frameLocator(
+      `iframe[title="Preview of v${revised.version}"]`,
+    );
+    await expect(
+      before.getByRole("button", { name: "AdGuard", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: `B · v${revised.version}` })
+      .press("Enter");
+    await expect(
+      after.getByRole("button", { name: "AdGuard DNS", exact: true }),
+    ).toBeVisible();
   } finally {
     await client.close();
   }
