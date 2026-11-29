@@ -16,7 +16,7 @@ Re-export from the original source with Open Slide 2.6.0's **Download → Export
 as HTML**. The exported HTML SHA-256 is
 `2bfb3c8d4904f1f78d8736f5fc61f094481b0dad457847ca4aebeba8795510d3`.
 The browser test publishes each bundle file with the staged upload API and
-then opens the native Slides viewer. `cover.webp` is a cropped first-slide
-image supplied through the editor-only thumbnail endpoint after publishing;
+then opens the native Slides viewer. `cover.webp` is a resized first-slide
+capture supplied through the editor-only thumbnail endpoint after publishing;
 it is not part of the deck bundle or an automatic Browser Run capture. Keep
 the exported HTML, manifest, and cover in sync when changing the deck.
