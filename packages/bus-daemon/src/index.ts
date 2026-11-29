@@ -3804,21 +3804,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : agyStart !== undefined && !prev
               ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
               : undefined;
-        // #3386: a resumed Antigravity conversation with its own person-chosen
-        // /rename keeps that name rather than inheriting a starting `agy-N`.
+        // #3386 / #3424: Antigravity cannot distinguish a /clear from switching
+        // to another conversation in the same process. Keep the old name and
+        // send `replaces` only for a starting placeholder (`agy-starting-*`) or
+        // between two unnamed conversations; if either side has a person-chosen
+        // name, treat the new conversation as distinct so the prior holder and
+        // #3132 handover consent are preserved.
+        const agyNamedBoundary =
+          hello.kind === "antigravity" &&
+          old !== undefined &&
+          !old.starting &&
+          (old.nameChosen === true || adapterChoseName);
         const keepOldName =
           old !== undefined &&
-          !(hello.kind === "antigravity" && adapterChoseName);
-        // #3424: only replace the prior conversation on a genuine continuation
-        // (same-process /clear, starting placeholder -> joined conversation, or
-        // same name). Switching to a differently-named agy conversation leaves
-        // the prior conversation's role intact.
+          !(
+            hello.kind === "antigravity" &&
+            (adapterChoseName || agyNamedBoundary)
+          );
         const replaceOld =
-          old &&
-          old.instance === instance &&
-          (old.starting === true ||
-            keepOldName ||
-            proposedName.toLowerCase() === old.busName.toLowerCase())
+          old && old.instance === instance && !agyNamedBoundary
             ? old
             : undefined;
         seenAt.set(hello.agent_ref, ++seenSeq);

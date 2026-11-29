@@ -7,12 +7,13 @@ import { runInDurableObject } from "cloudflare:test";
 import {
   BUS_CAPS,
   type ClientFrame,
+  LIMITS,
   MAILBOX_RETAIN_MS,
   type ServerFrame,
 } from "@oa/bus-protocol";
 import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { BusHub } from "../../src/bus/hub.js";
+import { BusHub, OWNER_ORG_ID } from "../../src/bus/hub.js";
 import {
   type Daemon,
   daemon,
@@ -507,5 +508,240 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     ]);
 
     d2.close();
+  });
+
+  it("antigravity replaces never transfers a role or pending mail and preserves #3132 consent", async () => {
+    await setClock(base());
+    const n = ns("clr");
+    const m = await machine("Laptop");
+    const d = await connect(m.token);
+    const sm = await machine("Peer");
+    const peerSock = await connect(sm.token);
+    const peer = uniq("peer");
+    expect(await reg(peerSock, peer, uniq("Peer"), n)).toBeTruthy();
+
+    // Case 1: Antigravity conversation with a person-chosen name-role.
+    const leadName = uniq("AgyLead");
+    const leadRef = uniq("agy-a");
+    expect(await reg(d, leadRef, leadName, n, { kind: "antigravity" })).toBe(
+      leadName,
+    );
+    const leadId = await agentIdOf(leadRef);
+
+    // Queue mail while away so we also verify pending mail stays on the holder.
+    await close(d, leadRef);
+    const mailBody = `for-agy-lead-${id("m")}`;
+    await sendMail(peerSock, peer, leadName, mailBody);
+
+    // Subcase 1a: another Antigravity conversation with the SAME chosen name sends replaces.
+    const sameNameRef = uniq("agy-same");
+    d.send({
+      ...up(id("u"), sameNameRef, leadName, n),
+      kind: "antigravity",
+      replaces: leadRef,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(`${leadName}-2`);
+    expect(await agentIdOf(leadRef)).toBe(leadId);
+    expect(await roleOf(n, leadName)).toEqual([{ ref: leadRef }]);
+    expect(await asks(sameNameRef)).toEqual([
+      { name: leadName, action: "repoint", credential: null },
+    ]);
+    await fenceCaps(d);
+    expect(
+      framesSeen(d).some(
+        (f) =>
+          f.type === "deliver" &&
+          f.to_ref === sameNameRef &&
+          f.body === mailBody,
+      ),
+    ).toBe(false);
+
+    // Subcase 1b: an unnamed Antigravity conversation sends replaces for the holder.
+    const unnamedRef = uniq("agy-unnamed");
+    d.send({
+      ...plainUp(id("u"), unnamedRef, "agy", n),
+      kind: "antigravity",
+      replaces: leadRef,
+    } as ClientFrame);
+    const unnamedOk = await waitFor(d, "agent_ok");
+    expect(unnamedOk.bus_name).not.toBe(leadName);
+    expect(await agentIdOf(leadRef)).toBe(leadId);
+    expect(await roleOf(n, leadName)).toEqual([{ ref: leadRef }]);
+    await fenceCaps(d);
+    expect(
+      framesSeen(d).some(
+        (f) =>
+          f.type === "deliver" &&
+          f.to_ref === unnamedRef &&
+          f.body === mailBody,
+      ),
+    ).toBe(false);
+
+    // Reopening the original Antigravity holder still flushes its preserved mail.
+    expect(await reg(d, leadRef, leadName, n, { kind: "antigravity" })).toBe(
+      leadName,
+    );
+    await eventually(() => {
+      expect(deliversTo(d, leadRef).some((f) => f.body === mailBody)).toBe(
+        true,
+      );
+    });
+
+    // Case 2: Antigravity conversation with a manually assigned role (`putRole`).
+    const opsRef = uniq("agy-ops");
+    d.send({
+      ...plainUp(id("u"), opsRef, "agy", n),
+      kind: "antigravity",
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    const opsId = await agentIdOf(opsRef);
+    const opsRole = uniq("AgyOps");
+    const hub = await hubOf();
+    expect((await hub.putRole(n, opsRole, opsId)).ok).toBe(true);
+
+    const switchRef = uniq("agy-switch");
+    d.send({
+      ...plainUp(id("u"), switchRef, "agy", n),
+      kind: "antigravity",
+      replaces: opsRef,
+    } as ClientFrame);
+    const switchOk = await waitFor(d, "agent_ok");
+    expect(switchOk.bus_name).not.toBe(opsRole);
+    expect(await agentIdOf(opsRef)).toBe(opsId);
+    expect(await roleOf(n, opsRole)).toEqual([{ ref: opsRef }]);
+
+    peerSock.close();
+    d.close();
+  });
+
+  it("verified live-to-live Claude /clear succeeds at full machine capacity (200 live), while new sessions, away-to-live, and unverified replaces get rate_limited", async () => {
+    await setClock(base());
+    const n = ns("clr-cap");
+    const m = await machine("FullLaptop");
+    const d = await connect(m.token);
+    const roleName = uniq("CapLead");
+    const holderRef = uniq("cap-h");
+    expect(await reg(d, holderRef, roleName, n, { kind: "claude-code" })).toBe(
+      roleName,
+    );
+    const holderId = await agentIdOf(holderRef);
+
+    // Seed remaining slots so this machine has exactly LIMITS.maxAgentsPerMachine (200) live agents.
+    const fillerCount = LIMITS.maxAgentsPerMachine - 1;
+    const fillerPrefix = uniq("seed");
+    await inHub((_, s) => {
+      for (let i = 0; i < fillerCount; i++) {
+        s.storage.sql.exec(
+          `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at)
+           values (?, ?, ?, ?, 'claude-code', ?, ?, 0, 1, 0)`,
+          newId(),
+          OWNER_ORG_ID,
+          n,
+          `${fillerPrefix}-${i}`,
+          m.id,
+          `${fillerPrefix}_ref_${i}`,
+        );
+      }
+    });
+
+    const liveOnMachine = async () =>
+      (
+        await sqlOf<{ c: number }>(
+          "select count(*) as c from agents where machine_id = ? and live = 1 and org_id = ?",
+          m.id,
+          OWNER_ORG_ID,
+        )
+      )[0]?.c ?? 0;
+
+    try {
+      expect(await liveOnMachine()).toBe(LIMITS.maxAgentsPerMachine);
+
+      // 1. A brand-new session (no replaces) at 200 live is refused.
+      const extraId = id("u");
+      d.send(up(extraId, uniq("extra"), uniq("Extra"), n));
+      const extraErr = await waitFor(d, "error");
+      expect(extraErr.id).toBe(extraId);
+      expect(extraErr.code).toBe("rate_limited");
+
+      // 2. An unverified replaces (wrong kind) at 200 live is also refused.
+      const badKindId = id("u");
+      d.send({
+        ...up(badKindId, uniq("bad-kind"), roleName, n),
+        kind: "codex",
+        replaces: holderRef,
+      } as ClientFrame);
+      const badKindErr = await waitFor(d, "error");
+      expect(badKindErr.id).toBe(badKindId);
+      expect(badKindErr.code).toBe("rate_limited");
+
+      // 3. Verified live-to-live Claude /clear succeeds with zero additional slots.
+      const clearedRef = uniq("cap-clear");
+      d.send({
+        ...plainUp(id("u"), clearedRef, roleName, n),
+        kind: "claude-code",
+        replaces: holderRef,
+      } as ClientFrame);
+      const ok = await waitFor(d, "agent_ok");
+      expect(ok.bus_name).toBe(roleName);
+      expect(await agentIdOf(clearedRef)).toBe(holderId);
+      expect(await agentIdOf(holderRef)).toBe("");
+      expect(await roleOf(n, roleName)).toEqual([{ ref: clearedRef }]);
+      expect(await liveOnMachine()).toBe(LIMITS.maxAgentsPerMachine);
+
+      // 4. Away-to-live replacement STILL needs capacity: close ONLY the holder
+      // (via agent_down so the 199 seeded live agents stay live), fill the
+      // freed slot back to 200 live, and verify replaces is refused without mutating the away row.
+      d.send({
+        v: 1,
+        id: id("dn"),
+        type: "agent_down",
+        agent_ref: clearedRef,
+      } as ClientFrame);
+      await eventually(async () => {
+        const r = await sqlOf<{ live: number }>(
+          "select live from agents where native_ref = ? order by rowid desc limit 1",
+          clearedRef,
+        );
+        expect(r[0]?.live).toBe(0);
+      });
+      const fillerRef = `${fillerPrefix}_ref_extra`;
+      await inHub((_, s) => {
+        s.storage.sql.exec(
+          `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at)
+           values (?, ?, ?, ?, 'claude-code', ?, ?, 0, 1, 0)`,
+          newId(),
+          OWNER_ORG_ID,
+          n,
+          `${fillerPrefix}-extra`,
+          m.id,
+          fillerRef,
+        );
+      });
+      expect(await liveOnMachine()).toBe(LIMITS.maxAgentsPerMachine);
+
+      const awayClearId = id("u");
+      const awayClearRef = uniq("cap-away-clear");
+      d.send({
+        ...plainUp(awayClearId, awayClearRef, roleName, n),
+        kind: "claude-code",
+        replaces: clearedRef,
+      } as ClientFrame);
+      const awayErr = await waitFor(d, "error");
+      expect(awayErr.id).toBe(awayClearId);
+      expect(awayErr.code).toBe("rate_limited");
+      // Away row must remain intact and unmutated on refusal.
+      expect(await agentIdOf(clearedRef)).toBe(holderId);
+      expect(await agentIdOf(awayClearRef)).toBe("");
+      expect(await roleOf(n, roleName)).toEqual([{ ref: clearedRef }]);
+    } finally {
+      await inHub((_, s) => {
+        s.storage.sql.exec(
+          "delete from agents where machine_id = ? and native_ref like ?",
+          m.id,
+          `${fillerPrefix}_ref_%`,
+        );
+      });
+      d.close();
+    }
   });
 });

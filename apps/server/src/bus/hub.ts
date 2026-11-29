@@ -2503,38 +2503,37 @@ function agentUp(
 }
 
 /**
- * #1295 / #3424: the daemon says `f.agent_ref` is the old `replaces` session of
- * the same live process (a /clear). The old ref's agent row is re-keyed to the
- * new ref, so the agent_up that follows reopens it: same id, name, former
- * names, roles, and pending mail (kept or flushed) instead of `<name>-2` or a
- * handover card.
- *
- * Security boundary (#3132):
- * - Same authenticated machine (`machine_id = ?`) and org (`org_id = ?`) only.
- * - Never overwrites a ref already known on this machine (`oldRef === newRef`
- *   or `newRef` already in `agents`).
- * - Same harness `kind` (a live process never changes harness across /clear).
- * - If the old row holds any role:
- *   - Must be live or hold an unexpired `away` reservation (never a `gone` or
- *     expired closed row).
- *   - Must keep the same scope (`global` matches, and non-global `namespace`
- *     matches).
- *   - If `f.name_chosen === true` (and not default), `f.proposed_name` must
- *     match the old row's name, `superseded_name`, or one of its held roles
- *     (so switching to a differently-named session never renames or hijacks a
- *     role).
- * Otherwise nothing changes and the new ref registers normally (going through
- * #3132 consent/handover if it asks for a held name).
+ * Harnesses whose daemon shares one predecessor lookup for `/clear` and
+ * switching to a distinct conversation in the same process (notably
+ * Antigravity's `agySwitchedFrom`). They must not carry a role or its pending
+ * mail via `replaces`, so the existing holder and `#3132` consent flow stay
+ * intact (even against older daemons).
  */
-function takeOver(
+const AMBIGUOUS_SWITCH_KINDS = new Set<string>(["antigravity"]);
+
+/**
+ * Read-only verification for #1295 / #3424 `agent_up.replaces`. Returns the
+ * existing row (`{ id, live }`) when `oldRef` may be re-keyed to `f.agent_ref`:
+ *   - same machine, same org, `oldRef !== f.agent_ref`, `f.agent_ref` not in `agents`,
+ *   - same harness `kind`,
+ *   - and if `old` holds any role(s):
+ *     - `old.kind` is not in `AMBIGUOUS_SWITCH_KINDS`,
+ *     - same scope (`global` and, when non-global, `namespace`),
+ *     - `old` is still live or holds an unexpired `away` reservation (not `gone`/expired),
+ *     - if the new frame carries a person-chosen name (`name_chosen: true`, not
+ *       `default`), it matches `old.name`, `old.superseded_name`, or a held role.
+ * Otherwise returns null so the caller enforces full capacity and falls through
+ * to #3132 consent/handover.
+ */
+function takeOverCandidate(
   sql: SqlStorage,
   machineId: string,
   oldRef: string,
   f: AgentUpFrame,
   now: number,
-): boolean {
+): { id: string; live: number } | null {
   const newRef = f.agent_ref;
-  if (oldRef === newRef) return false;
+  if (oldRef === newRef) return null;
   if (
     one(
       sql,
@@ -2543,7 +2542,7 @@ function takeOver(
       newRef,
     ) !== null
   )
-    return false;
+    return null;
   const old = one<{
     id: string;
     name: string;
@@ -2559,7 +2558,7 @@ function takeOver(
     oldRef,
     OWNER_ORG_ID,
   );
-  if (!old || old.kind !== f.kind) return false;
+  if (!old || old.kind !== f.kind) return null;
   const roles = all<{ lname: string }>(
     sql,
     "select lname from roles where org_id = ? and agent_id = ?",
@@ -2567,10 +2566,11 @@ function takeOver(
     old.id,
   );
   if (roles.length > 0) {
+    if (AMBIGUOUS_SWITCH_KINDS.has(old.kind)) return null;
     const sameScope =
       old.global === (f.global ? 1 : 0) &&
       (f.global || old.namespace === f.namespace);
-    if (!sameScope) return false;
+    if (!sameScope) return null;
     const stillActive =
       old.live === 1 ||
       one(
@@ -2579,21 +2579,38 @@ function takeOver(
         old.id,
         now,
       ) !== null;
-    if (!stillActive) return false;
+    if (!stillActive) return null;
     if (f.name_chosen === true && f.name_kind !== "default") {
       const asked = candidateName(f.proposed_name).toLowerCase();
       const matchesOld =
         asked === old.name.toLowerCase() ||
         (old.supersededName !== null && asked === old.supersededName) ||
         roles.some((r) => r.lname === asked);
-      if (!matchesOld) return false;
+      if (!matchesOld) return null;
     }
   }
+  return { id: old.id, live: old.live };
+}
+
+/**
+ * Applies a verified `takeOverCandidate`: re-keys `oldId` from `oldRef` to
+ * `newRef`, drops the old session's link proofs, and closes a live row into an
+ * unexpired `away` state so the immediately following `agentUp` reopens the
+ * exact same row with its roles and pending mail intact.
+ */
+function applyTakeOver(
+  sql: SqlStorage,
+  machineId: string,
+  oldRef: string,
+  newRef: string,
+  oldId: string,
+  now: number,
+): boolean {
   const taken = one<{ id: string; live: number }>(
     sql,
     "update agents set native_ref = ? where id = ? and machine_id = ? and native_ref = ? and org_id = ? returning id, live",
     newRef,
-    old.id,
+    oldId,
     machineId,
     oldRef,
     OWNER_ORG_ID,
@@ -7829,24 +7846,42 @@ export class BusHub extends DurableObject<Env> {
           sendError(ws, f.id, "bad_frame", "Reserved namespace");
           return;
         }
-        const cap = capRefusal(sql, machineId, f.agent_ref);
-        if (cap !== null) {
-          logEvent("cap_refused", { kind: cap, machineId });
-          sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES[cap]);
-          return;
+        const now = this.#now();
+        // #1295 / #3424: verify `replaces` read-only before checking capacity.
+        // A verified live-to-live replacement reuses the same live row (zero
+        // additional live or closed slots); away-to-live still needs a live
+        // slot (and adds zero closed rows); unverified `replaces` adds a new
+        // row and requires full capacity before falling through to #3132.
+        const replacedRef = f.replaces;
+        const replacement =
+          replacedRef !== undefined && mailboxGated(ws)
+            ? takeOverCandidate(sql, machineId, replacedRef, f, now)
+            : null;
+        if (replacement?.live !== 1) {
+          const cap = capRefusal(sql, machineId, f.agent_ref);
+          if (cap !== null) {
+            logEvent("cap_refused", { kind: cap, machineId });
+            sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES[cap]);
+            return;
+          }
         }
-        if (!this.#roomForClosed(machineId, f.agent_ref)) {
+        if (
+          replacement === null &&
+          !this.#roomForClosed(machineId, f.agent_ref)
+        ) {
           logEvent("cap_refused", { kind: "closed", machineId });
           sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES.machine);
           return;
         }
-        // #1295 / #3424: same-machine /clear (`replaces`) re-keys the live
-        // process's existing row (roles and pending mail included). Cross-machine,
-        // cross-session, mismatched-harness/scope/name, and gone/expired claims
-        // are ignored here and fall through to #3132's handover consent flow.
-        const replacedRef = f.replaces;
-        if (replacedRef !== undefined && mailboxGated(ws)) {
-          takeOver(sql, machineId, replacedRef, f, this.#now());
+        if (replacement !== null && replacedRef !== undefined) {
+          applyTakeOver(
+            sql,
+            machineId,
+            replacedRef,
+            f.agent_ref,
+            replacement.id,
+            now,
+          );
         }
         // #1766: where this session's follows are, read before agentUp (a
         // reclaim deletes the away row). Only an address still this session's:
