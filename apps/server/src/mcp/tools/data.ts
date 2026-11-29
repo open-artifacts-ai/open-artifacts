@@ -105,15 +105,22 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
         const page = await runtimeCall(() =>
           i.limit !== undefined
             ? s.list(i.collection, i.cursor, i.limit)
-            : s.list(
+            : s.listBudgeted(
                 i.collection,
                 i.cursor,
                 MCP_DEFAULT_DATA_LIST_LIMIT,
                 MCP_DEFAULT_JSON_BUDGET_BYTES,
               ),
         );
+        const hasOversized = page.items.some(
+          (d) => "truncated" in d && d.truncated === true,
+        );
         return ok(
-          `${page.items.length} documents in ${where(i.id, i.collection)}${page.nextCursor ? " (more: pass cursor)" : ""}`,
+          `${page.items.length} documents in ${where(i.id, i.collection)}${
+            hasOversized
+              ? " (oversized item summarized: call artifact_data_get for full doc)"
+              : ""
+          }${page.nextCursor ? " (more: pass cursor)" : ""}`,
           page,
         );
       }),

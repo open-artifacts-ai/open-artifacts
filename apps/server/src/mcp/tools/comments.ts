@@ -24,6 +24,7 @@ import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
+  clipUtf8,
   fitItemsToBudget,
   MCP_DEFAULT_JSON_BUDGET_BYTES,
   utf8Bytes,
@@ -66,20 +67,74 @@ function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
   return { ...list, threads: list.threads.map(threadForTool) };
 }
 
-/** #3473 P3: trim default thread lists to fit under 10 KiB unless `verbose` is set. */
-function budgetThreads<
-  T extends { threads: ReturnType<typeof threadForTool>[]; truncated: boolean },
->(list: T, verbose: boolean | undefined): T {
-  if (verbose || list.threads.length <= 1) return list;
+type ToolThread = ReturnType<typeof threadForTool>;
+type ToolComment = ReturnType<typeof commentForTool>;
+
+/** Bounded (< 2 KiB) summary/reference for a single oversized thread on default `list_comments`. */
+function summarizeOversizedThread(thread: ToolThread) {
+  const first = thread.comments[0];
+  const last =
+    thread.comments.length > 1
+      ? thread.comments[thread.comments.length - 1]
+      : undefined;
+  const preview = (c: ToolComment) => ({
+    id: c.id,
+    author: {
+      id: c.author.id,
+      name: clipUtf8(c.author.name, 80),
+      ...(c.author.me ? { me: true } : {}),
+    },
+    createdAt: c.createdAt,
+    body: clipUtf8(c.body, 300),
+    ...(c.typed ? { typed: true } : {}),
+    ...(c.ask
+      ? {
+          ask: {
+            question: clipUtf8(c.ask.question, 200),
+            answered: c.ask.answer !== undefined,
+            closed: c.ask.closed,
+          },
+        }
+      : {}),
+  });
+  const anchor =
+    utf8Bytes(JSON.stringify(thread.anchor)) <= 512
+      ? thread.anchor
+      : { kind: thread.anchor.kind };
+  return {
+    id: thread.id,
+    status: thread.status,
+    anchor,
+    createdAt: thread.createdAt,
+    commentCount: thread.comments.length,
+    truncated: true as const,
+    comments: [
+      ...(first ? [preview(first)] : []),
+      ...(last ? [preview(last)] : []),
+    ],
+  };
+}
+
+/** #3473 P3: trim default thread lists (including a lone oversized thread) to <= 10 KiB unless `verbose` is set. */
+function budgetThreads<T extends { threads: ToolThread[]; truncated: boolean }>(
+  list: T,
+  verbose: boolean | undefined,
+) {
+  if (verbose || list.threads.length === 0) return list;
   const wrapperBytes = utf8Bytes(
     JSON.stringify({ ...list, threads: [], truncated: true }),
   );
-  const { items: threads, trimmed } = fitItemsToBudget(
+  const {
+    items: threads,
+    trimmed,
+    oversized,
+  } = fitItemsToBudget(
     list.threads,
     wrapperBytes,
     MCP_DEFAULT_JSON_BUDGET_BYTES,
+    summarizeOversizedThread,
   );
-  return trimmed ? { ...list, threads, truncated: true } : list;
+  return trimmed || oversized ? { ...list, threads, truncated: true } : list;
 }
 
 /**
@@ -215,12 +270,11 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           withCursor: true,
         });
         if ("threads" in found) {
-          const capped = budgetThreads(threadsForTool(found), i.verbose);
           return ok(
-            `${plural(capped.threads.length, "thread")} on ${i.id} since your time (${capped.open} open)${
-              capped.truncated ? ", more exist than are shown" : ""
+            `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
+              found.truncated ? ", more exist than are shown" : ""
             }.`,
-            capped,
+            threadsForTool(found),
           );
         }
         return ok(

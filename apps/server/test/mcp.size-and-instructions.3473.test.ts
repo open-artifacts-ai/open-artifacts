@@ -392,7 +392,68 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     expect(explicitPayload.nextCursor).toBeNull();
   });
 
-  it("P3 artifact_data_list: single oversized (> 10 KiB) document still returns 1 item so pagination never stalls", async () => {
+  it("P3 artifact_data_list: lone oversized (> 10 KiB) doc and oversized-plus-next stay <= 10 KiB, summarize with ref, paginate cleanly, and allow full fetch", async () => {
+    // 1. Lone oversized document
+    const loneRes = await tool(client, "artifact_data_set", {
+      id: dataArtifactId,
+      collection: "big-lone",
+      docId: "giant-only",
+      data: { blob: "z".repeat(12_000), tag: "lone" },
+    });
+    expect(loneRes.isError, textOf(loneRes)).toBeFalsy();
+
+    const loneCall = parseAgyText<{
+      items: {
+        id: string;
+        truncated?: boolean;
+        bytes?: number;
+        keys?: string[];
+      }[];
+      nextCursor: string | null;
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: dataArtifactId,
+        collection: "big-lone",
+      }),
+    );
+    expect(utf8Bytes(loneCall.rawText)).toBeLessThanOrEqual(
+      OFFLOAD_CLIFF_BYTES,
+    );
+    expect(loneCall.payload.items).toHaveLength(1);
+    expect(loneCall.payload.items[0]).toMatchObject({
+      id: "giant-only",
+      truncated: true,
+    });
+    expect(loneCall.payload.items[0]?.bytes).toBeGreaterThanOrEqual(12_000);
+    expect(loneCall.payload.items[0]?.keys).toEqual(
+      expect.arrayContaining(["blob", "tag"]),
+    );
+    expect(loneCall.payload.nextCursor).toBeNull();
+
+    // Explicit fetch via artifact_data_get and explicit limit return the full 12,000-char doc.
+    const fullGet = parseAgyText<{
+      doc: { id: string; data: { blob: string } };
+    }>(
+      await rawToolCall(token, "artifact_data_get", {
+        id: dataArtifactId,
+        collection: "big-lone",
+        docId: "giant-only",
+      }),
+    );
+    expect(fullGet.payload.doc.data.blob).toHaveLength(12_000);
+
+    const fullList = parseAgyText<{
+      items: { id: string; data: { blob: string } }[];
+    }>(
+      await rawToolCall(token, "artifact_data_list", {
+        id: dataArtifactId,
+        collection: "big-lone",
+        limit: 10,
+      }),
+    );
+    expect(fullList.payload.items[0]?.data.blob).toHaveLength(12_000);
+
+    // 2. Oversized document followed by another document
     const setRes = await tool(client, "artifact_data_set", {
       id: dataArtifactId,
       collection: "big",
@@ -409,29 +470,279 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     expect(setRes2.isError, textOf(setRes2)).toBeFalsy();
 
     const p1 = parseAgyText<{
-      items: { id: string }[];
+      items: { id: string; truncated?: boolean }[];
       nextCursor: string | null;
     }>(
       await rawToolCall(token, "artifact_data_list", {
         id: dataArtifactId,
         collection: "big",
       }),
-    ).payload;
-    expect(p1.items.map((d) => d.id)).toEqual(["giant-1"]);
-    expect(p1.nextCursor).toBeTruthy();
+    );
+    expect(utf8Bytes(p1.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(p1.payload.items).toHaveLength(1);
+    expect(p1.payload.items[0]).toMatchObject({
+      id: "giant-1",
+      truncated: true,
+    });
+    expect(p1.payload.nextCursor).toBeTruthy();
 
+    // Next page delivers the following item exactly once, in full.
     const p2 = parseAgyText<{
-      items: { id: string }[];
+      items: { id: string; data: { ok: boolean } }[];
       nextCursor: string | null;
     }>(
       await rawToolCall(token, "artifact_data_list", {
         id: dataArtifactId,
         collection: "big",
-        cursor: p1.nextCursor,
+        cursor: p1.payload.nextCursor,
       }),
-    ).payload;
-    expect(p2.items.map((d) => d.id)).toEqual(["small-2"]);
-    expect(p2.nextCursor).toBeNull();
+    );
+    expect(utf8Bytes(p2.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(p2.payload.items).toHaveLength(1);
+    expect(p2.payload.items[0]?.id).toBe("small-2");
+    expect(p2.payload.items[0]?.data).toEqual({ ok: true });
+    expect(p2.payload.nextCursor).toBeNull();
+  });
+
+  it("P3 list_comments: lone oversized (> 10 KiB) thread and oversized-plus-next stay <= 10 KiB while threadId and verbose fetch full thread", async () => {
+    const pubRes = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Huge Thread ${tag}`,
+        format: "markdown",
+        content: "# Huge Thread\n\nBody.",
+      }),
+    );
+    const artId = pubRes.payload.id;
+    const start = await tool(client, "add_comment", {
+      id: artId,
+      body: `Root comment: ${"a".repeat(1_800)}`,
+    });
+    expect(start.isError, textOf(start)).toBeFalsy();
+    const bigThreadId = (start.structuredContent as { threadId: string })
+      .threadId;
+    for (let i = 1; i <= 7; i++) {
+      const rep = await tool(client, "add_comment", {
+        id: artId,
+        threadId: bigThreadId,
+        body: `Reply ${i}: ${"b".repeat(1_800)}`,
+      });
+      expect(rep.isError, textOf(rep)).toBeFalsy();
+    }
+
+    // 1. Lone oversized thread (~15 KiB raw) stays <= 10 KiB with id + truncated: true.
+    const lone = parseAgyText<{
+      threads: {
+        id: string;
+        truncated?: boolean;
+        commentCount?: number;
+        comments: { body: string }[];
+      }[];
+      open: number;
+      truncated: boolean;
+      cursor: string;
+    }>(await rawToolCall(token, "list_comments", { id: artId }));
+    expect(utf8Bytes(lone.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(lone.payload.threads).toHaveLength(1);
+    expect(lone.payload.threads[0]).toMatchObject({
+      id: bigThreadId,
+      truncated: true,
+      commentCount: 8,
+    });
+    expect(lone.payload.truncated).toBe(true);
+    expect(lone.payload.open).toBe(1);
+    expect(lone.payload.cursor).toBeTruthy();
+
+    // Explicit threadId and verbose: true both deliver all 8 full comments.
+    const byId = parseAgyText<{
+      threads: { id: string; comments: { body: string }[] }[];
+    }>(
+      await rawToolCall(token, "list_comments", {
+        id: artId,
+        threadId: bigThreadId,
+      }),
+    );
+    expect(byId.payload.threads[0]?.comments).toHaveLength(8);
+    const byVerbose = parseAgyText<{
+      threads: { id: string; comments: { body: string }[] }[];
+      truncated: boolean;
+    }>(
+      await rawToolCall(token, "list_comments", {
+        id: artId,
+        verbose: true,
+      }),
+    );
+    expect(byVerbose.payload.threads[0]?.comments).toHaveLength(8);
+    expect(byVerbose.payload.truncated).toBe(false);
+
+    // 2. Oversized thread followed by a second thread (keep bigThread newest via one more reply).
+    const other = await tool(client, "add_comment", {
+      id: artId,
+      body: "Second normal thread",
+    });
+    expect(other.isError, textOf(other)).toBeFalsy();
+    const otherThreadId = (other.structuredContent as { threadId: string })
+      .threadId;
+    const bump = await tool(client, "add_comment", {
+      id: artId,
+      threadId: bigThreadId,
+      body: `Reply 8: ${"c".repeat(1_800)}`,
+    });
+    expect(bump.isError, textOf(bump)).toBeFalsy();
+
+    const pair = parseAgyText<{
+      threads: { id: string; truncated?: boolean; commentCount?: number }[];
+      open: number;
+      truncated: boolean;
+    }>(await rawToolCall(token, "list_comments", { id: artId }));
+    expect(utf8Bytes(pair.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(pair.payload.threads).toHaveLength(1);
+    expect(pair.payload.threads[0]).toMatchObject({
+      id: bigThreadId,
+      truncated: true,
+      commentCount: 9,
+    });
+    expect(pair.payload.truncated).toBe(true);
+    expect(pair.payload.open).toBe(2);
+
+    // Explicit verbose: true returns both threads intact, and threadId reaches the second thread.
+    const pairFull = parseAgyText<{
+      threads: { id: string }[];
+      truncated: boolean;
+    }>(
+      await rawToolCall(token, "list_comments", {
+        id: artId,
+        verbose: true,
+      }),
+    );
+    expect(pairFull.payload.threads.map((t) => t.id)).toEqual([
+      bigThreadId,
+      otherThreadId,
+    ]);
+    expect(pairFull.payload.truncated).toBe(false);
+  });
+
+  it("P3 list_comments: explicit answeredSince catch-up reads deliver every matching thread even past 10 KiB without losing matches past cursor", async () => {
+    const pubRes = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Filtered Comments ${tag}`,
+        format: "markdown",
+        content: "# Filtered Comments\n\nBody.",
+      }),
+    );
+    const artId = pubRes.payload.id;
+    const beforeIso = new Date(Date.now() - 60_000).toISOString();
+    const pad =
+      "Detailed decision context for catch-up delivery check. ".repeat(20);
+    const matchIds: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const r = await tool(client, "add_comment", {
+        id: artId,
+        body: `Decision ${i}: ${pad}`,
+        ask: {
+          question: `Approve slice ${i}?`,
+          options: [
+            { id: "go", label: "Proceed" },
+            { id: "hold", label: "Hold" },
+          ],
+          to: [{ key: "me" }],
+        },
+      });
+      expect(r.isError, textOf(r)).toBeFalsy();
+      const sc = r.structuredContent as {
+        threadId?: string;
+        commentId?: string;
+      };
+      expect(sc.threadId && sc.commentId).toBeTruthy();
+      const ans = await api(
+        app,
+        R.commentAnswer(artId, sc.threadId!, sc.commentId!),
+        cookie,
+        { method: "POST", body: { optionId: "go" } },
+      );
+      expect(ans.status).toBe(200);
+      matchIds.push(sc.threadId!);
+    }
+    expect(matchIds).toHaveLength(12);
+
+    const res = parseAgyText<{
+      threads: { id: string }[];
+      truncated: boolean;
+      cursor: string;
+    }>(
+      await rawToolCall(token, "list_comments", {
+        id: artId,
+        answeredSince: beforeIso,
+      }),
+    );
+    expect(utf8Bytes(res.rawText)).toBeGreaterThan(OFFLOAD_CLIFF_BYTES);
+    expect(res.payload.threads).toHaveLength(12);
+    expect(new Set(res.payload.threads.map((t) => t.id))).toEqual(
+      new Set(matchIds),
+    );
+    expect(res.payload.truncated).toBe(false);
+  });
+
+  it("P3 list_versions: oversized single version (> 10 KiB manifest) stays <= 10 KiB, paginates to older version once, and explicit limit fetches full manifest", async () => {
+    const v1 = parseAgyText<{ id: string }>(
+      await rawToolCall(token, "publish_artifact", {
+        title: `P3 Huge Manifest ${tag}`,
+        format: "html",
+        content: "<p>v1</p>",
+        message: "v1 small",
+      }),
+    );
+    const bigVerId = v1.payload.id;
+    const manyFiles: Record<string, string> = { "index.html": "<p>v2</p>" };
+    for (let i = 0; i < 110; i++) {
+      manyFiles[
+        `chunks/long-bundle-module-path-${String(i).padStart(3, "0")}-${tag}.js`
+      ] = `export const m${i}=${i};`;
+    }
+    const v2 = await tool(client, "publish_artifact", {
+      id: bigVerId,
+      entry: "index.html",
+      files: manyFiles,
+      message: "v2 huge manifest",
+    });
+    expect(v2.isError, textOf(v2)).toBeFalsy();
+
+    const p1 = parseAgyText<{
+      items: { version: number; truncated?: boolean; fileCount?: number }[];
+      nextCursor: string | null;
+    }>(await rawToolCall(token, "list_versions", { id: bigVerId }));
+    expect(utf8Bytes(p1.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(p1.payload.items).toHaveLength(1);
+    expect(p1.payload.items[0]).toMatchObject({
+      version: 2,
+      truncated: true,
+      fileCount: 111,
+    });
+    expect(p1.payload.nextCursor).toBe("2");
+
+    // Next page delivers v1 exactly once.
+    const p2 = parseAgyText<{
+      items: { version: number }[];
+      nextCursor: string | null;
+    }>(
+      await rawToolCall(token, "list_versions", {
+        id: bigVerId,
+        cursor: p1.payload.nextCursor,
+      }),
+    );
+    expect(utf8Bytes(p2.rawText)).toBeLessThanOrEqual(OFFLOAD_CLIFF_BYTES);
+    expect(p2.payload.items.map((v) => v.version)).toEqual([1]);
+    expect(p2.payload.nextCursor).toBeNull();
+
+    // Explicit limit fetches the full 111-file manifest for v2.
+    const full = parseAgyText<{
+      items: { version: number; files: unknown[] }[];
+    }>(
+      await rawToolCall(token, "list_versions", {
+        id: bigVerId,
+        limit: 2,
+      }),
+    );
+    expect(full.payload.items[0]?.files).toHaveLength(111);
   });
 
   it("P3 list_versions: default response stays <= 10 KiB for multi-file versions, paginates to v1, and honors explicit limit", async () => {
