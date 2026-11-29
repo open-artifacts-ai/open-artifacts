@@ -2682,7 +2682,7 @@ export async function purgeDeleted(
     .all<{ id: string; rid: number; attempts: number }>();
   const budget: PurgeBudget = {
     // A scheduled turn bounds per-artifact D1 work: two selection reads,
-    // three protocol/fence statements, five for legacy slots, up to 18
+    // four protocol/fence statements, five for legacy slots, up to 18
     // for staged leases, four storage guards, and nine terminal writes.
     // A fenced artifact with more pages resumes on its next purge turn.
     deletes: scheduled ? 4 : PURGE_R2_DELETES,
@@ -2720,11 +2720,16 @@ async function purgeOne(
 ): Promise<boolean> {
   await stagingActive(env);
   if (!(await fencePurge(env, id, cutoff))) return false;
+  // Before activation no durable prefix can exist. Read after acquiring the
+  // fence so activation cannot admit a staged upload for this artifact after
+  // observing the legacy mode.
+  const staged = await stagingActive(env);
   if (!(await journalLegacy(env, cutoff, id))) return false;
   if (!(await preparePurgeStages(env, id))) return false;
   // Deleted keys vanish from the listing, so each page re-lists from the start.
   // 999 per page leaves room for the thumbnail in R2's 1000-key delete.
-  const prefixes = [`files/${id}/`, stagedUploadPrefix(id)];
+  const prefixes = [`files/${id}/`];
+  if (staged) prefixes.push(stagedUploadPrefix(id));
   for (const prefix of prefixes) {
     for (;;) {
       if (!canPurge(budget)) return false;
