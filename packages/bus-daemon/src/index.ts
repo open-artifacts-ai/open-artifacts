@@ -5532,13 +5532,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         },
         serverVersion: () => main.version,
         refreshServerVersion:
-          upd.refreshServerVersion ??
-          (async () => {
-            const before = main.version;
-            const v = await fetchHealthzVersion(main.cfg.hub);
-            if (v !== undefined && main.version === before) main.version = v;
-            return v;
-          }),
+          upd.refreshServerVersion ?? (() => fetchHealthzVersion(main.cfg.hub)),
         exit: upd.exit,
         log,
         ...(upd.enabled !== undefined ? { enabled: upd.enabled } : {}),

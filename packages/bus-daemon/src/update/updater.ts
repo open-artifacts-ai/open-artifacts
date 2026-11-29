@@ -115,12 +115,13 @@ export async function fetchHealthzVersion(
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<string | undefined> {
   try {
-    const target = `${hub.replace(/\/+$/, "")}/healthz`;
+    const origin = hub.replace(/^ws/, "http").replace(/\/+$/, "");
+    const target = `${origin}/healthz`;
     const res = await fetchImpl(target, {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return undefined;
-    if (new URL(res.url || target).origin !== new URL(hub).origin)
+    if (new URL(res.url || target).origin !== new URL(origin).origin)
       return undefined;
     const body = (await res.json()) as { version?: unknown };
     return typeof body?.version === "string" && body.version.length > 0

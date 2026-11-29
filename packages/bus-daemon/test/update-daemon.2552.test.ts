@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type WebSocket, WebSocketServer } from "ws";
 import {
   currentVersion,
   installVersion,
@@ -9,6 +11,7 @@ import {
   markFailed,
   readPolicy,
   readReports,
+  runDaemon,
   setOff,
   setPending,
   Updater,
@@ -386,6 +389,135 @@ describe("the loop on, end to end (#2552)", () => {
     w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
     await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
     expect(currentVersion(w.home)).toBe("1.1.0");
+  });
+
+  it("default runDaemon /healthz refresh stages and switches on the very first run_version push", async () => {
+    const home = mkdtempSync(join(tmpdir(), "oa-def-"));
+    process.env.OA_BUS_HOME = home;
+    installVersion(home, "1.0.0", fill("1.0.0"));
+    writeState(home, { armed: true, current: "1.0.0" });
+    let healthzVersion = "1.0.0";
+    let healthzHits = 0;
+    const srv = createServer((req, res) => {
+      if (req.url === "/healthz") {
+        healthzHits += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, version: healthzVersion }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const wss = new WebSocketServer({ server: srv });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+    const hubUrl = `http://127.0.0.1:${port}`;
+    const frames: Record<string, unknown>[] = [];
+    let sock: WebSocket | undefined;
+    wss.on("connection", (ws) => {
+      sock = ws;
+      ws.on("message", (d) => {
+        const text = String(d);
+        if (text === "ping") ws.send("pong");
+        else frames.push(JSON.parse(text) as Record<string, unknown>);
+      });
+    });
+    const exit = vi.fn();
+    const daemon = await runDaemon({
+      config: {
+        hub: hubUrl,
+        machine_id: "m1",
+        label: "laptop",
+        machine_token: "oa_machine_SECRETSECRETSECRET",
+      },
+      socketPath: join(mkdtempSync(join(tmpdir(), "ob-def-")), "d.sock"),
+      attest: () => ({ ok: true }),
+      resolveNamespace: () => ({
+        namespace: "ns",
+        global: false,
+        source: "cwd",
+      }),
+      sentFile: join(mkdtempSync(join(tmpdir(), "ob-sf-")), "sent.json"),
+      announcedFile: join(mkdtempSync(join(tmpdir(), "ob-an-")), "ann.json"),
+      deliveredWaitMs: 0,
+      hub: { backoffMs: () => 0, pace: { burst: 10_000, rate: 10_000 } },
+      claude: {
+        sessionsDir: mkdtempSync(join(tmpdir(), "ob-cs-")),
+        discover: false,
+        homeOf: () => undefined,
+        socketsDir: join(mkdtempSync(join(tmpdir(), "ob-cr-")), "r"),
+        heldFile: join(mkdtempSync(join(tmpdir(), "ob-ch-")), "held.json"),
+        linksFile: join(mkdtempSync(join(tmpdir(), "ob-cl-")), "links.json"),
+        guestsFile: join(mkdtempSync(join(tmpdir(), "ob-cg-")), "guests.json"),
+        stashFile: join(mkdtempSync(join(tmpdir(), "ob-cs2-")), "stash.json"),
+        projectsDir: mkdtempSync(join(tmpdir(), "ob-cp-")),
+        mcpConfigFile: join(
+          mkdtempSync(join(tmpdir(), "ob-cm-")),
+          ".claude.json",
+        ),
+      },
+      opencode: {
+        presenceDir: mkdtempSync(join(tmpdir(), "ob-ot-")),
+        spawn: async () => {
+          throw new Error("no opencode");
+        },
+        version: async () => "2.0.32",
+        uncertainFile: join(mkdtempSync(join(tmpdir(), "ob-ou-")), "u.json"),
+      },
+      codex: {
+        home: mkdtempSync(join(tmpdir(), "ob-cx-")),
+        discover: false,
+        resolveBin: () => undefined,
+      },
+      antigravity: {
+        agentsFile: join(mkdtempSync(join(tmpdir(), "ob-ag-")), "agents.json"),
+        discover: false,
+        pids: () => [],
+        pluginHome: () => null,
+      },
+      update: {
+        defaultHome: true,
+        entryFile: join(home, "bin/dist/index.js"),
+        exit,
+        every: () => () => {},
+        deadlineMs: 5000,
+        now: () => T0,
+        fetch: async (v) => release(v).rel,
+        verify: (r) => release(r.version).ver,
+        // Intentionally omit refreshServerVersion to exercise production wiring!
+      },
+    });
+    const toDaemon = (f: object) =>
+      (sock as WebSocket).send(JSON.stringify({ v: 1, ...f }));
+    const switchFrames = () =>
+      frames.filter(
+        (f) => f.type === "update_report" && f.event === "switching",
+      );
+    try {
+      await vi.waitFor(() =>
+        expect(frames.some((f) => f.type === "hello")).toBe(true),
+      );
+      toDaemon({ ...hello(null), server_version: "1.0.0" });
+      await new Promise<void>((r) => {
+        (sock as WebSocket).once("pong", () => r());
+        (sock as WebSocket).ping();
+      });
+      // Server deploys 1.1.0; push ONCE over the same persistent socket (no reconnect).
+      healthzVersion = "1.1.0";
+      toDaemon({ id: "p1", type: "run_version", run_version: "1.1.0" });
+      await vi.waitFor(() => expect(switchFrames()).toHaveLength(1));
+      expect(healthzHits).toBe(1);
+      expect(readPolicy(home).staged?.version).toBe("1.1.0");
+      const sw = switchFrames()[0] as { id: string; to: string };
+      expect(sw.to).toBe("1.1.0");
+      toDaemon({ type: "update_ack", id: sw.id, ok: true });
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
+      expect(currentVersion(home)).toBe("1.1.0");
+    } finally {
+      await daemon.stop();
+      await new Promise<void>((r) => wss.close(() => r()));
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
   });
 
   it("a refused ahead_of_server push does not clobber the already-staged named version", async () => {
