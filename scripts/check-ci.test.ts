@@ -763,6 +763,9 @@ describe("ci.yml", () => {
       expect(pack.run).toContain('cd "$clean"');
       expect(pack.run).toContain("npm init -y");
       expect(pack.run).toContain('npm install --ignore-scripts "$tgz"');
+      expect(pack.run).toContain(
+        "node --experimental-import-meta-resolve --experimental-strip-types",
+      );
       expect(pack.run).toContain("scripts/ci/check-bus-bundle.ts");
       expect(pack.run).toContain(
         '--installed "$clean/node_modules/@open-artifacts/bus"',

@@ -1,8 +1,15 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkBusBundle, extractBundleSpecifiers } from "./check-bus-bundle.ts";
+
+const SCRIPT_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "check-bus-bundle.ts",
+);
 
 const temps: string[] = [];
 const makeTemp = () => {
@@ -138,5 +145,92 @@ describe("check-bus-bundle (#2999)", () => {
     const res = checkBusBundle(dir);
     expect(res.ok).toBe(false);
     expect(res.errors[0]).toMatch(/no JS files/);
+  });
+
+  it("CLI with CI flags resolves from the installed dir, rejects checkout-only deps, and rejects missing export targets", () => {
+    const root = makeTemp();
+    const dist = join(root, "dist");
+    const clean = join(root, "clean");
+    const installed = join(clean, "node_modules", "@open-artifacts", "bus");
+    const esmOnlyDir = join(clean, "node_modules", "installed-esm-only");
+    const brokenExportDir = join(clean, "node_modules", "broken-export-pkg");
+    const cjsDir = join(clean, "node_modules", "installed-cjs-pkg");
+    mkdirSync(dist, { recursive: true });
+    mkdirSync(installed, { recursive: true });
+    mkdirSync(esmOnlyDir, { recursive: true });
+    mkdirSync(brokenExportDir, { recursive: true });
+    mkdirSync(cjsDir, { recursive: true });
+
+    writeFileSync(
+      join(installed, "package.json"),
+      JSON.stringify({ name: "@open-artifacts/bus", type: "module" }),
+    );
+    writeFileSync(
+      join(esmOnlyDir, "package.json"),
+      JSON.stringify({
+        name: "installed-esm-only",
+        type: "module",
+        exports: { ".": { import: "./index.js" } },
+      }),
+    );
+    writeFileSync(join(esmOnlyDir, "index.js"), "export const ok = true;\n");
+
+    writeFileSync(
+      join(brokenExportDir, "package.json"),
+      JSON.stringify({
+        name: "broken-export-pkg",
+        type: "module",
+        exports: { ".": { import: "./missing.js" } },
+      }),
+    );
+
+    writeFileSync(
+      join(cjsDir, "package.json"),
+      JSON.stringify({ name: "installed-cjs-pkg", main: "./index.cjs" }),
+    );
+    writeFileSync(
+      join(cjsDir, "index.cjs"),
+      "module.exports = { ok: true };\n",
+    );
+
+    const runCli = () =>
+      spawnSync(
+        process.execPath,
+        [
+          "--experimental-import-meta-resolve",
+          "--experimental-strip-types",
+          SCRIPT_PATH,
+          dist,
+          "--installed",
+          installed,
+        ],
+        { cwd: clean, encoding: "utf8" },
+      );
+
+    // 1. Installed-only ESM package + valid CJS require pass.
+    writeFileSync(
+      join(dist, "index.js"),
+      'const a = await import("installed-esm-only");\nconst b = require("installed-cjs-pkg");\nconsole.log(a, b);\n',
+    );
+    const okRes = runCli();
+    expect(okRes.status, okRes.stderr).toBe(0);
+
+    // 2. Checkout-only dependency (typescript) fails because resolution uses the installed dir, not the checkout.
+    writeFileSync(
+      join(dist, "index.js"),
+      'const ts = await import("typescript");\nconsole.log(ts);\n',
+    );
+    const checkoutOnly = runCli();
+    expect(checkoutOnly.status).toBe(1);
+    expect(checkoutOnly.stderr).toMatch(/typescript/);
+
+    // 3. Export pointing to a missing file fails.
+    writeFileSync(
+      join(dist, "index.js"),
+      'const broken = await import("broken-export-pkg");\nconsole.log(broken);\n',
+    );
+    const missingTarget = runCli();
+    expect(missingTarget.status).toBe(1);
+    expect(missingTarget.stderr).toMatch(/resolved target not found/);
   });
 });

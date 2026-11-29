@@ -317,7 +317,7 @@ jobs:
           # #2994 / #2999: verify every static and dynamic import in the built
           # bundle (no @oa/* workspace imports left, and every external resolves
           # inside the installed tarball).
-          node --experimental-strip-types "$GITHUB_WORKSPACE/scripts/ci/check-bus-bundle.ts" \
+          node --experimental-import-meta-resolve --experimental-strip-types "$GITHUB_WORKSPACE/scripts/ci/check-bus-bundle.ts" \
             "$GITHUB_WORKSPACE/packages/bus-cli/dist" \
             --installed "$clean/node_modules/@open-artifacts/bus"
           got=$(./node_modules/.bin/oa-bus --version)

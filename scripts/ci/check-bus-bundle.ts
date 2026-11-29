@@ -3,7 +3,7 @@
 // installed tarball directory, that every external specifier resolves there
 // using Node's exact ESM (import.meta.resolve) or CJS (createRequire) resolver.
 // Uses TypeScript's AST parser so comments and string literals are ignored.
-// Usage: node --experimental-strip-types scripts/ci/check-bus-bundle.ts <bundle-dir> [--installed <pkg-dir>]
+// Usage: node --experimental-import-meta-resolve --experimental-strip-types scripts/ci/check-bus-bundle.ts <bundle-dir> [--installed <pkg-dir>]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { join, relative, resolve } from "node:path";
@@ -124,7 +124,13 @@ export function checkBusBundle(
       }
       try {
         if (kind === "esm") {
-          import.meta.resolve(spec, parentUrl);
+          const resolved = import.meta.resolve(spec, parentUrl);
+          if (resolved.startsWith("file:")) {
+            const target = fileURLToPath(resolved);
+            if (!existsSync(target)) {
+              throw new Error(`resolved target not found: ${target}`);
+            }
+          }
         } else {
           req.resolve(spec);
         }
