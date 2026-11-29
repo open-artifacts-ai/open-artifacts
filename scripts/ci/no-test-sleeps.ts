@@ -1349,8 +1349,18 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === "#") {
-        const prevOut = out[out.length - 1]?.slice(-1) ?? "";
-        if (prevOut === "" || /[\s;&|(){}`]/.test(prevOut)) {
+        // Walk back past `\\\n` line continuations (`"\u0000\n"`) to find the real preceding char.
+        let prevOut = "";
+        for (let k = out.length - 1; k >= 0; k--) {
+          if (out[k] === "\u0000\n") continue;
+          const chunk = out[k] ?? "";
+          if (chunk.length > 0) {
+            prevOut = chunk.slice(-1);
+            break;
+          }
+        }
+        // Only start a comment at a real word boundary (not after `${x}`, `foo\`, or `foo\\\n`).
+        if (prevOut === "" || /[\s;&|()`]/.test(prevOut)) {
           while (i < text.length && text[i] !== "\n") {
             out.push(" ");
             i++;
