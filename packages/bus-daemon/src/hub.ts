@@ -60,6 +60,7 @@ export const HUB_HELLO_CAPS = [
   BUS_CAPS.noticeAck,
   BUS_CAPS.ackConfirm,
   BUS_CAPS.runVersion,
+  BUS_CAPS.runVersionServer,
   BUS_CAPS.noticeMeta,
   BUS_CAPS.ownerAway,
   BUS_CAPS.guest,

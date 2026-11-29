@@ -204,12 +204,12 @@ export class Updater {
    */
   async instructFromInstance(version: string): Promise<UpdateOutcome> {
     if (parseVersion(version) === undefined) return this.instruct({ version });
-    clearTimeout(this.retry);
-    this.named = version;
     const { running } = this.d;
     if (running === undefined) return { kind: "disabled" };
     const s = readPolicy(this.d.home);
     if (version === running) {
+      clearTimeout(this.retry);
+      this.named = version;
       // Named is what runs: a newer staged version is a rollout to stop (#2719).
       const old = s.staged?.version;
       if (old !== undefined && old !== version) {
@@ -220,7 +220,22 @@ export class Updater {
     }
     const stepBack =
       s.previous === version && compareVersions(version, running) === -1;
-    return this.instruct({ version, ...(stepBack ? { stepBack: true } : {}) });
+    const prevNamed = this.named;
+    clearTimeout(this.retry);
+    this.named = version;
+    const out = await this.instruct({
+      version,
+      ...(stepBack ? { stepBack: true } : {}),
+    });
+    if (
+      out.kind === "refused" &&
+      (out.reason === "ahead_of_server" ||
+        out.reason === "bad_version" ||
+        out.reason === "not_forward")
+    ) {
+      this.named = prevNamed;
+    }
+    return out;
   }
 
   /**
@@ -434,9 +449,12 @@ export class Updater {
       );
       return { kind: "proof_refused", code: "bad_tar" };
     }
-    // At most one staged version: a newer one replaces the older.
-    const old = readPolicy(home).staged?.version;
-    setStaged(home, i.version, now, manifest);
+    // At most one staged version: a newer one replaces the older, keeping the
+    // earlier readySince so rapid releases never reset the idle deadline.
+    const prev = readPolicy(home).staged;
+    const old = prev?.version;
+    const readySince = prev ? Math.min(prev.readySince, now) : now;
+    setStaged(home, i.version, readySince, manifest);
     if (old !== undefined && old !== i.version) this.dropStaged(old);
     setNeedsYou(home, false);
     return { kind: "staged", version: i.version };

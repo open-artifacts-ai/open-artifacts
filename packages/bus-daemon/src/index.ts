@@ -2897,6 +2897,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           // #2552: only from a hub that listed the cap; anything else is ignored.
           case "run_version":
+            if (frame.server_version !== undefined)
+              lane.version = frame.server_version;
             if (lane.main && lane.runCap && takesInstance()) {
               if (frame.run_version === null) updaterRef?.clearNamed();
               else

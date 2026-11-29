@@ -32,7 +32,8 @@ const hello = {
 describe("run_version cap (#2552)", () => {
   it("is one token, within MAX_CAPS of the other caps", () => {
     expect(BUS_CAPS.runVersion).toBe("run_version");
-    expect(Object.values(BUS_CAPS)).toHaveLength(23);
+    expect(BUS_CAPS.runVersionServer).toBe("run_version_server");
+    expect(Object.values(BUS_CAPS)).toHaveLength(24);
     expect(Object.values(BUS_CAPS).length).toBeLessThanOrEqual(MAX_CAPS);
   });
   it("hello_ok.run_version is strict x.y.z, at most 32 chars", () => {

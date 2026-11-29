@@ -344,4 +344,84 @@ describe("the loop on, end to end (#2552)", () => {
     expect(switching(w.h)).toHaveLength(0);
     expect(currentVersion(w.home)).toBe("1.0.0");
   });
+
+  it("persistent socket: a run_version push carrying server_version updates the daemon's serverVersion and swaps", async () => {
+    const w = await rig();
+    await w.h.next("hello");
+    // Connected while server is on 1.0.0 (same as daemon).
+    w.h.toDaemon({
+      ...hello(null),
+      server_version: "1.0.0",
+      caps: ["run_version", "run_version_server"],
+    });
+    await w.h.quiet();
+    expect(w.fetched).toEqual([]);
+    // Server deploys 1.1.0 and pushes run_version over the same persistent socket.
+    w.h.toDaemon({
+      id: "p1",
+      type: "run_version",
+      run_version: "1.1.0",
+      server_version: "1.1.0",
+    });
+    await vi.waitFor(() => expect(switching(w.h)).toHaveLength(1));
+    const sw = switching(w.h)[0] as { id: string; to: string };
+    expect(sw.to).toBe("1.1.0");
+    w.h.toDaemon({ type: "update_ack", id: sw.id, ok: true });
+    await vi.waitFor(() => expect(w.exit).toHaveBeenCalledWith(1));
+    expect(currentVersion(w.home)).toBe("1.1.0");
+  });
+
+  it("a refused ahead_of_server push does not clobber the already-staged named version", async () => {
+    const w = await rig();
+    await w.h.next("hello");
+    // Hold swap by making hub not ack yet; stage 1.1.0 when server is 1.1.0.
+    w.h.toDaemon({
+      ...hello("1.1.0"),
+      server_version: "1.1.0",
+    });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    expect(w.named()).toBe("1.1.0");
+    // An older hub pushes 1.2.0 without server_version -> refused as ahead_of_server.
+    w.h.toDaemon({ id: "p2", type: "run_version", run_version: "1.2.0" });
+    await w.h.quiet();
+    // 1.1.0 must remain named so it is not deadlocked forever.
+    expect(w.named()).toBe("1.1.0");
+  });
+
+  it("replacing a staged release with a newer one keeps the earlier readySince deadline", async () => {
+    const w = await rig();
+    await w.h.next("hello");
+    w.h.toDaemon({
+      ...hello(null),
+      server_version: "1.0.0",
+      caps: ["run_version", "run_version_server"],
+    });
+    await w.h.quiet();
+    // Stage 1.1.0 at T0.
+    w.h.toDaemon({
+      id: "p1",
+      type: "run_version",
+      run_version: "1.1.0",
+      server_version: "1.1.0",
+    });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.1.0"),
+    );
+    const firstReady = readPolicy(w.home).staged?.readySince;
+    expect(firstReady).toBe(T0);
+    // 15 minutes later, 1.2.0 ships before 1.1.0 switched.
+    w.advance(15 * 60_000);
+    w.h.toDaemon({
+      id: "p2",
+      type: "run_version",
+      run_version: "1.2.0",
+      server_version: "1.2.0",
+    });
+    await vi.waitFor(() =>
+      expect(readPolicy(w.home).staged?.version).toBe("1.2.0"),
+    );
+    expect(readPolicy(w.home).staged?.readySince).toBe(firstReady);
+  });
 });
