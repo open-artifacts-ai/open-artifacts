@@ -75,6 +75,16 @@ test("editor presents from a second window with private notes and visual next pr
 
   await page.goto(`/a/${deck.id}`);
   await page.getByRole("button", { name: "Present", exact: true }).click();
+  const stageFrame = await page.locator(".oa-vframe").boundingBox();
+  const stageRail = await page.locator(".oa-slide-controls").boundingBox();
+  expect(
+    stageFrame && stageRail && stageFrame.y + stageFrame.height <= stageRail.y,
+  ).toBe(true);
+  if (process.env.OA_SLIDES_STAGE_SHOT)
+    await page.screenshot({
+      path: process.env.OA_SLIDES_STAGE_SHOT,
+      animations: "disabled",
+    });
   const newWindow = page.context().waitForEvent("page");
   await page.getByRole("button", { name: "Presenter view" }).click();
   const presenter = await newWindow;
