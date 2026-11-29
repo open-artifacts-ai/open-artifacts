@@ -12,7 +12,7 @@ export type DesignTarget = {
   page?: string;
   artboard?: string;
   ids?: readonly string[];
-  operation?: "add-page" | "rename-page" | "geometry";
+  operation?: "add-page" | "rename-page" | "geometry" | "add-layer";
 };
 type Command =
   | Omit<z.infer<typeof DesignApplySchema>, "requestId">

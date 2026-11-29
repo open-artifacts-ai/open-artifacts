@@ -165,7 +165,7 @@ export function DesignCanvas({
   imageBase?: string;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
-  properties?: ReactNode;
+  properties?: (creatingLayer: boolean) => ReactNode;
   cameras: ReturnType<typeof useDesignCameras>;
   shown: boolean;
   compact: boolean;
@@ -174,6 +174,7 @@ export function DesignCanvas({
   comments: CommentsApi;
   version: number;
 }) {
+  const [creatingLayer, setCreatingLayer] = useState(false);
   const editable = commit.mode === "current";
   const [pending, setPending] = useState<{
     layout: DesignLayout;
@@ -732,6 +733,11 @@ export function DesignCanvas({
     board: Artboard,
     elements: Artboard["elements"],
     extra?: z.infer<typeof DesignApplySchema>["changes"],
+    target: DesignTarget = {
+      page: page?.id,
+      artboard: board.id,
+      ids: selectedIds,
+    },
   ) =>
     saveLayout(
       pages.map((entry) => ({
@@ -741,7 +747,7 @@ export function DesignCanvas({
         ),
       })),
       extra,
-      { page: page?.id, artboard: board.id, ids: selectedIds },
+      target,
     );
   const changeParent = (parentId?: string) => {
     if (!activeArtboard || !element) return;
@@ -851,21 +857,32 @@ export function DesignCanvas({
       container: "Container",
       image: "Image",
     };
-    if (
-      await saveElements(
-        activeArtboard,
-        [...activeArtboard.elements, { id, kind, parentId }],
-        [
+    setCreatingLayer(true);
+    try {
+      if (
+        await saveElements(
+          activeArtboard,
+          [...activeArtboard.elements, { id, kind, parentId }],
+          [
+            {
+              field: designElementField(id),
+              revision: null,
+              value: labels[kind],
+            },
+            { field: designAppearanceField(id), revision: null, value: {} },
+          ],
           {
-            field: designElementField(id),
-            revision: null,
-            value: labels[kind],
+            page: page?.id,
+            artboard: activeArtboard.id,
+            ids: [id],
+            operation: "add-layer",
           },
-          { field: designAppearanceField(id), revision: null, value: {} },
-        ],
+        )
       )
-    )
-      onSelect({ page: page?.id, element: id, focus: true });
+        onSelect({ page: page?.id, element: id, focus: true });
+    } finally {
+      setCreatingLayer(false);
+    }
   };
   const removeLayerDisabled =
     disabledReason ??
@@ -1470,7 +1487,7 @@ export function DesignCanvas({
                   : (label ?? selectedBoardName)}
               </h3>
             </div>
-            {properties}
+            {properties?.(creatingLayer)}
           </div>
         ) : (
           <DesignInspect

@@ -1177,23 +1177,26 @@ function Viewer({
                   commentsOn ? () => openSurface.current() : undefined
                 }
                 properties={
-                  !chromeless && authed ? (
-                    <DesignProperties
-                      id={artifact.id}
-                      version={version}
-                      editable={designMode === "current"}
-                      fixedVersion={explicitVersion}
-                      state={designState[0]}
-                      setState={designState[1]}
-                      replaceImage={selection.replaceImage}
-                      selectedArtboard={selection.artboard}
-                      commit={designCommit}
-                      selection={liveDesignSelection(
-                        selection,
-                        native?.elements,
-                      )}
-                    />
-                  ) : undefined
+                  !chromeless && authed
+                    ? (creatingLayer) => (
+                        <DesignProperties
+                          creatingLayer={creatingLayer}
+                          id={artifact.id}
+                          version={version}
+                          editable={designMode === "current"}
+                          fixedVersion={explicitVersion}
+                          state={designState[0]}
+                          setState={designState[1]}
+                          replaceImage={selection.replaceImage}
+                          selectedArtboard={selection.artboard}
+                          commit={designCommit}
+                          selection={liveDesignSelection(
+                            selection,
+                            native?.elements,
+                          )}
+                        />
+                      )
+                    : undefined
                 }
                 comments={cmt}
                 version={snapshot.data.version}
