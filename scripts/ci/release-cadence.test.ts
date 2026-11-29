@@ -28,7 +28,10 @@ type Ctx = {
   name?: string;
   conclusion?: string;
   detailsUrl?: string;
-  checkSuite?: { app?: { databaseId?: number } | null } | null;
+  checkSuite?: {
+    app?: { databaseId?: number } | null;
+    workflowRun?: { workflow?: { id?: string } | null } | null;
+  } | null;
   context?: string;
   state?: string;
   targetUrl?: string;
@@ -1163,7 +1166,6 @@ describe("blocker", () => {
 
 describe("superseded cancelled check runs (#3391 replay)", () => {
   const SHA_3391 = "eb4bea3aa0d8a3d5021cb9a4feb31a73ef4a60d0";
-  const ACTIONS = { app: { databaseId: ACTIONS_APP_ID } };
   const rulesWithTitle = [
     {
       type: "required_status_checks",
@@ -1174,6 +1176,12 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
       },
     },
   ];
+  const WF_CI = "W_kwDOVOZbPs4XKCdu";
+  const WF_TITLE = "W_kwDOVOZbPs4Z3yC3";
+  const suiteFor = (workflowId: string | null) => ({
+    app: { databaseId: ACTIONS_APP_ID },
+    workflowRun: workflowId ? { workflow: { id: workflowId } } : null,
+  });
   const ctxRun = (
     name: string,
     o: Partial<Ctx> & { databaseId: number },
@@ -1185,7 +1193,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     startedAt: "2026-11-28T23:24:44Z",
     completedAt: "2026-11-28T23:25:12Z",
     detailsUrl: `https://github.com/${REPO}/actions/runs/46201445182/job/${o.databaseId}`,
-    checkSuite: ACTIONS,
+    checkSuite: suiteFor(WF_CI),
     ...o,
   });
   const greenRequiredContexts: Ctx[] = REQUIRED_CHECKS.map((name, k) =>
@@ -1197,6 +1205,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     startedAt: "2026-11-28T23:24:23Z",
     completedAt: "2026-11-28T23:24:24Z",
     detailsUrl: `https://github.com/${REPO}/actions/runs/46201445176/job/141154320137`,
+    checkSuite: suiteFor(WF_TITLE),
   });
   const passedTitle = ctxRun("pr-title", {
     databaseId: 141154324250,
@@ -1204,6 +1213,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     startedAt: "2026-11-28T23:24:26Z",
     completedAt: "2026-11-28T23:24:34Z",
     detailsUrl: `https://github.com/${REPO}/actions/runs/46201445694/job/141154324250`,
+    checkSuite: suiteFor(WF_TITLE),
   });
   const f3391: Fixture = {
     pr: {
@@ -1312,11 +1322,13 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
           ctxRun("pr-title", {
             databaseId: 141154320137,
             conclusion: "SUCCESS",
+            checkSuite: suiteFor(WF_TITLE),
           }),
           ctxRun("pr-title", {
             databaseId: 141154324250,
             conclusion: "CANCELLED",
             detailsUrl: "https://ci/pr-title-cancelled-newer",
+            checkSuite: suiteFor(WF_TITLE),
           }),
           ...greenRequiredContexts,
         ],
@@ -1351,6 +1363,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
           databaseId: 141154324250,
           status: "IN_PROGRESS",
           conclusion: undefined,
+          checkSuite: suiteFor(WF_TITLE),
         }),
         ...greenRequiredContexts,
       ],
@@ -1483,6 +1496,130 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
         log: logs().log,
       }),
     ).toEqual({ action: "opened" });
+  });
+
+  it("preserves GitHub's ERROR or FAILURE aggregate when no captured context shows a superseded negative result", async () => {
+    for (const state of ["ERROR", "FAILURE"] as const) {
+      const unexplained: Fixture = {
+        ...f3391,
+        pr: {
+          ...f3391.pr,
+          state,
+          contexts: [...greenRequiredContexts, passedTitle],
+        },
+        checks: [
+          ...allGreen(),
+          check("pr-title", { id: 141154324250, conclusion: "success" }),
+        ],
+      };
+      const g = fake(unexplained);
+      expect(await go(g)).toEqual({
+        action: "not-green",
+        pr: 3391,
+        state,
+      });
+      expect(enqueues(g)).toEqual([]);
+
+      const bg = fake(unexplained);
+      expect(
+        await blocker({
+          exec: bg.exec,
+          repo: REPO,
+          now: () => NOW,
+          log: logs().log,
+        }),
+      ).toEqual({ action: "opened" });
+    }
+
+    // A superseded CANCELLED CheckRun cannot explain an ERROR aggregate.
+    const errorWithCancelled: Fixture = {
+      ...f3391,
+      pr: { ...f3391.pr, state: "ERROR" },
+    };
+    expect(await go(fake(errorWithCancelled))).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "ERROR",
+    });
+  });
+
+  it("requires same Actions workflow identity so a green job in workflow B never supersedes a failure in workflow A, and fails closed when workflow identity is unavailable", async () => {
+    const twoWorkflows: Fixture = {
+      ...f3391,
+      pr: {
+        ...f3391.pr,
+        contexts: [
+          ...greenRequiredContexts.filter((c) => c.name !== "lint"),
+          ctxRun("lint", {
+            databaseId: 141154398385,
+            conclusion: "FAILURE",
+            detailsUrl: "https://ci/workflow-a-lint-fail",
+            checkSuite: suiteFor(WF_CI),
+          }),
+          ctxRun("lint", {
+            databaseId: 141154399999,
+            conclusion: "SUCCESS",
+            detailsUrl: "https://ci/workflow-b-lint-pass",
+            checkSuite: suiteFor("W_other_workflow"),
+          }),
+          passedTitle,
+        ],
+      },
+    };
+    const g = fake(twoWorkflows);
+    expect(await go(g)).toEqual({
+      action: "not-green",
+      pr: 3391,
+      state: "FAILURE",
+    });
+    expect(enqueues(g)).toEqual([]);
+
+    const bg = fake(twoWorkflows);
+    expect(
+      await blocker({
+        exec: bg.exec,
+        repo: REPO,
+        now: () => NOW,
+        log: logs().log,
+      }),
+    ).toEqual({ action: "opened" });
+    const create = bg.wrote("issue create")[0] as string[];
+    expect(create[create.indexOf("--body") + 1]).toContain(
+      "[lint](https://ci/workflow-a-lint-fail)",
+    );
+
+    // Missing workflow identity on an Actions run fails closed (never supersedes).
+    for (const contexts of [
+      [
+        { ...cancelledTitle, checkSuite: suiteFor(null) },
+        passedTitle,
+        ...greenRequiredContexts,
+      ],
+      [
+        cancelledTitle,
+        { ...passedTitle, checkSuite: suiteFor(null) },
+        ...greenRequiredContexts,
+      ],
+    ]) {
+      const missingWf: Fixture = {
+        ...f3391,
+        pr: { ...f3391.pr, contexts },
+      };
+      expect(await go(fake(missingWf))).toEqual({
+        action: "not-green",
+        pr: 3391,
+        state: "FAILURE",
+      });
+      const bwf = fake(missingWf);
+      expect(
+        await blocker({
+          exec: bwf.exec,
+          repo: REPO,
+          now: () => NOW,
+          log: logs().log,
+        }),
+      ).toEqual({ action: "opened" });
+    }
   });
 
   it("keeps the independent 24h blocker alert firing when checks only had a superseded cancellation", async () => {

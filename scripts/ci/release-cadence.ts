@@ -45,7 +45,7 @@ const QUERY = `query($owner: String!, $name: String!, $head: String!, $branch: S
                   pageInfo { hasNextPage }
                   nodes {
                     __typename
-                    ... on CheckRun { databaseId name conclusion status detailsUrl startedAt completedAt checkSuite { app { databaseId } } }
+                    ... on CheckRun { databaseId name conclusion status detailsUrl startedAt completedAt checkSuite { app { databaseId } workflowRun { workflow { id } } } }
                     ... on StatusContext { context state targetUrl createdAt }
                   }
                 }
@@ -73,7 +73,10 @@ type Context = {
   detailsUrl?: string;
   startedAt?: string | null;
   completedAt?: string | null;
-  checkSuite?: { app?: { databaseId?: number } | null } | null;
+  checkSuite?: {
+    app?: { databaseId?: number } | null;
+    workflowRun?: { workflow?: { id?: string } | null } | null;
+  } | null;
   context?: string;
   state?: string;
   targetUrl?: string;
@@ -626,30 +629,56 @@ function newerContext(prev: Context, next: Context): Context {
 }
 
 /**
- * Latest run per check identity: `(app, name)` for CheckRun (another app or
- * unknown app never supersedes GitHub Actions), and `context` for StatusContext.
+ * Latest run per check identity: `(app, workflow, name)` for GitHub Actions
+ * CheckRun (another workflow or unavailable workflow identity never supersedes),
+ * `(app, name)` for non-Actions CheckRun (unknown app never supersedes), and
+ * `context` for StatusContext.
  */
 function latestContexts(contexts: Context[]): Context[] {
   const byKey = new Map<string, Context>();
   for (const [idx, c] of contexts.entries()) {
     const appId = c.checkSuite?.app?.databaseId;
-    const key =
-      c.__typename === "StatusContext"
-        ? `status:${String(c.context ?? "")}`
-        : typeof appId === "number" && Number.isFinite(appId)
-          ? `check:${appId}:${String(c.name ?? "")}`
-          : `check:unknown:${idx}:${String(c.name ?? "")}`;
+    let key: string;
+    if (c.__typename === "StatusContext") {
+      key = `status:${String(c.context ?? "")}`;
+    } else if (typeof appId !== "number" || !Number.isFinite(appId)) {
+      key = `check:unknown:${idx}:${String(c.name ?? "")}`;
+    } else if (appId === ACTIONS_APP_ID) {
+      const wfId = c.checkSuite?.workflowRun?.workflow?.id;
+      key =
+        typeof wfId === "string" && wfId.length > 0
+          ? `check:${appId}:${wfId}:${String(c.name ?? "")}`
+          : `check:${appId}:unknown:${idx}:${String(c.name ?? "")}`;
+    } else {
+      key = `check:${appId}:${String(c.name ?? "")}`;
+    }
     const prev = byKey.get(key);
     byKey.set(key, prev ? newerContext(prev, c) : c);
   }
   return [...byKey.values()];
 }
 
+const ERROR_CONCLUSIONS = new Set([
+  "STARTUP_FAILURE",
+  "TIMED_OUT",
+  "ACTION_REQUIRED",
+]);
+
 const isContextFailed = (c: Context): boolean =>
   c.__typename === "StatusContext"
     ? c.state === "FAILURE" || c.state === "ERROR"
     : isCompletedCheckRun(c) &&
       Boolean(c.conclusion && FAILED.has(c.conclusion));
+
+const explainsRollup = (c: Context, rollup: string): boolean => {
+  if (rollup === "ERROR") {
+    return c.__typename === "StatusContext"
+      ? c.state === "ERROR"
+      : isCompletedCheckRun(c) &&
+          Boolean(c.conclusion && ERROR_CONCLUSIONS.has(c.conclusion));
+  }
+  return isContextFailed(c);
+};
 
 const isContextPassing = (c: Context): boolean =>
   c.__typename === "StatusContext"
@@ -661,14 +690,17 @@ const isContextPassing = (c: Context): boolean =>
  * Effective rollup state for a PR head: GitHub's aggregate statusCheckRollup
  * stays FAILURE when an older check suite was cancelled or failed on the same
  * SHA (e.g. release-please editing a PR right after opening, #3391). When the
- * full context list is present, judge each check by its latest run per
- * app/name; truncated or empty contexts fail closed to the raw rollup.
+ * full context list is present and actually contains a negative run matching
+ * the aggregate, judge each check by its latest run per app/(workflow)/name;
+ * unexplained negative rollups, truncated contexts, or empty contexts fail
+ * closed to the raw rollup.
  */
 export function effectiveRollup(
   pr: Pick<ReleasePr, "rollup" | "contexts" | "contextsTruncated">,
 ): string {
   if (pr.rollup !== "FAILURE" && pr.rollup !== "ERROR") return pr.rollup;
   if (pr.contextsTruncated || pr.contexts.length === 0) return pr.rollup;
+  if (!pr.contexts.some((c) => explainsRollup(c, pr.rollup))) return pr.rollup;
   const latest = latestContexts(pr.contexts);
   if (latest.some(isContextFailed)) return pr.rollup;
   if (latest.every(isContextPassing)) return "SUCCESS";
