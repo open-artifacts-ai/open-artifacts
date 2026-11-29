@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
+import { busHome } from "@oa/bus-adapter-claude-code";
 import { type Hello, SPAWNED_SOURCES, systemTool } from "@oa/bus-ipc";
 import {
   CodexDirectCallIdSchema,
@@ -243,6 +244,25 @@ export type CodexAttestor = {
     check: unknown,
     o: { pid: number; namespaces: readonly string[] },
   ) => Promise<{ ns: string } | false>;
+  /**
+   * #3393: discovers live user Codex threads holding writer locks in
+   * `$CODEX_HOME/thread-writer-locks/` that are not in `known` (or only those
+   * in `only`), pinning each live `codex` holder and recording its proof so
+   * `sweep()`, `attest()`, and `remote()` recognize it before any `oa_bus`
+   * tool call. Returns undefined when lock or process inspection fails.
+   */
+  discover: (
+    known: ReadonlySet<string>,
+    only?: readonly string[],
+  ) => DiscoveredCodex[] | undefined;
+};
+
+/** #3393: one live non-subagent Codex thread discovered from its writer lock and rollout. */
+export type DiscoveredCodex = {
+  thread: string;
+  pid: number;
+  start: string;
+  cwd: string;
 };
 
 /**
@@ -783,9 +803,96 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return r ? admit(r) : false;
   };
 
+  const discover: CodexAttestor["discover"] = (known, only) => {
+    const home = deps.home ?? codexHome();
+    const locksDir = join(home, "thread-writer-locks");
+    let candidates: string[];
+    if (only !== undefined) {
+      const seen = new Set<string>();
+      candidates = [];
+      for (const raw of only) {
+        const parsed = CodexThreadIdSchema.safeParse(raw);
+        if (!parsed.success || known.has(parsed.data) || seen.has(parsed.data))
+          continue;
+        if (!plainFile(lockOf(home, parsed.data))) continue;
+        seen.add(parsed.data);
+        candidates.push(parsed.data);
+      }
+    } else {
+      let entries: string[];
+      try {
+        entries = readdirSync(locksDir);
+      } catch {
+        return [];
+      }
+      candidates = [];
+      for (const name of entries) {
+        if (!name.endsWith(".lock")) continue;
+        const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+        if (!parsed.success || known.has(parsed.data)) continue;
+        if (!plainFile(lockOf(home, parsed.data))) continue;
+        candidates.push(parsed.data);
+      }
+    }
+    if (candidates.length === 0) return [];
+    const files = candidates.map((t) => lockOf(home, t));
+    const held = deps.holdersOf
+      ? deps.holdersOf(files)
+      : (deps.platform ?? process.platform) === "linux"
+        ? lockHoldersLinux(files, deps.procRoot)
+        : only !== undefined
+          ? lsofHolders(files)
+          : lsofDirHolders(locksDir, files);
+    if (!held) return undefined;
+    const pids = new Set<number>();
+    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    if (pids.size === 0) return [];
+    const rows = procs([...pids]);
+    if (!rows) return undefined;
+    const out: DiscoveredCodex[] = [];
+    for (const t of candidates) {
+      const lock = lockOf(home, t);
+      if (!plainFile(lock)) continue;
+      let hit: { pid: number; proc: Proc } | undefined;
+      for (const pid of held.get(lock) ?? []) {
+        const proc = rows.get(pid);
+        if (!proc || basename(proc.comm) !== "codex") continue;
+        const was = pinned.get(pid);
+        if (was !== undefined && was !== proc.start) forget(pid);
+        hit = { pid, proc };
+        break;
+      }
+      if (!hit) continue;
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (!rollout || !plainFile(rollout)) continue;
+      const meta = metaOf(rollout, t);
+      if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
+        continue;
+      if (
+        isSubagent(row ? row.source : meta.source) ||
+        isSubagent(meta.source) ||
+        SPAWNED_SOURCES.has(String(meta.thread_source))
+      )
+        continue;
+      const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
+      pinned.set(hit.pid, hit.proc.start);
+      proofs.set(key, { cwd: meta.cwd, rollout });
+      lapsed.delete(key);
+      out.push({
+        thread: t,
+        pid: hit.pid,
+        start: hit.proc.start,
+        cwd: meta.cwd,
+      });
+    }
+    return out;
+  };
+
   return {
     remote,
     holders,
+    discover,
     attest: (hello) => check(hello, true),
     attestNow: (hello) => check(hello, false) as CodexAttest,
     sweep,
@@ -1305,9 +1412,28 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
 export function lsofHolders(
   files: string[],
 ): Map<string, number[]> | undefined {
+  return parseLsofHolders(["-F", "pn", ...files], files);
+}
+
+/**
+ * #3393: every pid `lsof` lists for open files directly inside `dir`, mapped
+ * back to `files` by real path. Avoids passing unbounded historical `.lock`
+ * paths on argv while matching `lsofHolders` semantics.
+ */
+export function lsofDirHolders(
+  dir: string,
+  files: string[],
+): Map<string, number[]> | undefined {
+  return parseLsofHolders(["-F", "pn", "+d", dir], files);
+}
+
+function parseLsofHolders(
+  args: string[],
+  files: string[],
+): Map<string, number[]> | undefined {
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), ["-F", "pn", ...files], {
+    out = execFileSync(systemTool("lsof"), args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2000,
@@ -1333,6 +1459,210 @@ export function lsofHolders(
     } catch {}
   }
   return res;
+}
+
+function parseTomlHeaderKeys(header: string): string[] | null {
+  const out: string[] = [];
+  const re = /\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*(\.|$)/y;
+  while (re.lastIndex < header.length) {
+    const m = re.exec(header);
+    if (!m) return null;
+    if (m[1] !== undefined) {
+      try {
+        out.push(JSON.parse(`"${m[1]}"`) as string);
+      } catch {
+        return null;
+      }
+    } else {
+      out.push(m[2] ?? m[3] ?? "");
+    }
+    if (!m[4]) break;
+  }
+  return out;
+}
+
+function parseTomlStringValue(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"')) {
+    const m = /^"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+    if (!m) return undefined;
+    try {
+      return JSON.parse(`"${m[1]}"`) as string;
+    } catch {
+      return undefined;
+    }
+  }
+  if (trimmed.startsWith("'")) {
+    const m = /^'([^']*)'/.exec(trimmed);
+    return m ? m[1] : undefined;
+  }
+  return undefined;
+}
+
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i] as string;
+    if (quote) {
+      if (quote === '"' && ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === "#") return line.slice(0, i);
+    if (ch === '"' || ch === "'") quote = ch;
+  }
+  return line;
+}
+
+function parseInlineEnvBusHome(inner: string): string | undefined {
+  let i = 0;
+  const n = inner.length;
+  const skipWs = () => {
+    while (i < n && (inner[i] === " " || inner[i] === "\t")) i++;
+  };
+  const readString = (): string | undefined => {
+    const q = inner[i];
+    if (q !== '"' && q !== "'") return undefined;
+    const start = i;
+    i++;
+    while (i < n && inner[i] !== q) {
+      if (q === '"' && inner[i] === "\\") i += 2;
+      else i++;
+    }
+    if (i >= n) return undefined;
+    i++;
+    return parseTomlStringValue(inner.slice(start, i));
+  };
+  const readKey = (): string | undefined => {
+    skipWs();
+    if (i >= n) return undefined;
+    if (inner[i] === '"' || inner[i] === "'") return readString();
+    const m = /^[A-Za-z0-9_-]+/.exec(inner.slice(i));
+    if (!m) return undefined;
+    i += m[0].length;
+    return m[0];
+  };
+  const skipValue = () => {
+    skipWs();
+    if (i >= n) return;
+    if (inner[i] === '"' || inner[i] === "'") {
+      readString();
+      return;
+    }
+    let depth = 0;
+    while (i < n) {
+      const ch = inner[i] as string;
+      if (ch === '"' || ch === "'") {
+        readString();
+        continue;
+      }
+      if (ch === "[" || ch === "{") depth++;
+      else if (ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth--;
+      } else if (ch === "," && depth === 0) break;
+      i++;
+    }
+  };
+  while (i < n) {
+    skipWs();
+    if (i >= n) break;
+    const key = readKey();
+    if (key === undefined) break;
+    skipWs();
+    if (inner[i] !== "=") break;
+    i++;
+    skipWs();
+    if (key === "OA_BUS_HOME") {
+      const val = readString();
+      if (val !== undefined) return val;
+      skipValue();
+    } else {
+      skipValue();
+    }
+    skipWs();
+    if (inner[i] === ",") i++;
+  }
+  return undefined;
+}
+
+/**
+ * #3393: resolves the `OA_BUS_HOME` that `$CODEX_HOME/config.toml` routes
+ * `[mcp_servers.oa_bus]` to, or `null` when Codex has no `oa_bus` entry.
+ * Mirrors `parseAgyPluginHome` so two daemons on one machine never both
+ * passively discover the same `$CODEX_HOME`.
+ */
+export function parseCodexConfigHome(text: string): string | null {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  let foundOaBus = false;
+  let section: "other" | "oa_bus" | "oa_bus_env" = "other";
+  let oaBusHome: string | undefined;
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+    const hdr = /^\[\[?([^\]]+)\]\]?$/.exec(line);
+    if (hdr) {
+      const keys = parseTomlHeaderKeys(hdr[1] as string);
+      if (keys && keys[0] === "mcp_servers" && keys[1] === "oa_bus") {
+        if (keys.length === 2) {
+          foundOaBus = true;
+          section = "oa_bus";
+        } else if (keys.length === 3 && keys[2] === "env") {
+          foundOaBus = true;
+          section = "oa_bus_env";
+        } else {
+          section = "other";
+        }
+      } else {
+        section = "other";
+      }
+      continue;
+    }
+    if (section === "oa_bus") {
+      const dotted =
+        /^env\s*\.\s*(?:OA_BUS_HOME|"OA_BUS_HOME"|'OA_BUS_HOME')\s*=\s*(.+)$/.exec(
+          line,
+        );
+      if (dotted) {
+        const val = parseTomlStringValue(dotted[1] as string);
+        if (val !== undefined) oaBusHome = val;
+        continue;
+      }
+      const inline = /^env\s*=\s*\{(.*)\}$/.exec(line);
+      if (inline) {
+        const val = parseInlineEnvBusHome(inline[1] as string);
+        if (val !== undefined) oaBusHome = val;
+      }
+    } else if (section === "oa_bus_env") {
+      const m = /^(?:OA_BUS_HOME|"OA_BUS_HOME"|'OA_BUS_HOME')\s*=\s*(.+)$/.exec(
+        line,
+      );
+      if (m) {
+        const val = parseTomlStringValue(m[1] as string);
+        if (val !== undefined) oaBusHome = val;
+      }
+    }
+  }
+  if (!foundOaBus) return null;
+  return busHome(oaBusHome ? { OA_BUS_HOME: oaBusHome } : {});
+}
+
+/**
+ * #3393: reads `$CODEX_HOME/config.toml` (refusing symlinks) and returns the
+ * `OA_BUS_HOME` its `[mcp_servers.oa_bus]` entry points to, or `null`.
+ */
+export function codexConfigHome(dir: string = codexHome()): string | null {
+  const path = join(dir, "config.toml");
+  if (!plainFile(path)) return null;
+  try {
+    return parseCodexConfigHome(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 /** A Linux st_dev split as /proc/locks prints it (glibc's major/minor). */

@@ -11,7 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexHookOutput } from "../src/commands/rules.ts";
+import {
+  codexHookOutput,
+  parseCodexHookThread,
+  rules,
+} from "../src/commands/rules.ts";
 import { parse } from "../src/index.ts";
 import {
   codexHookCommand,
@@ -70,6 +74,85 @@ describe("oa-bus rules codex-hook (#3043)", () => {
         throw new Error("daemon down");
       }),
     ).toBe("");
+  });
+
+  it("extracts session_id (or thread_id) from Codex SessionStart stdin JSON (#3393)", () => {
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    expect(
+      parseCodexHookThread(
+        JSON.stringify({
+          hook_event_name: "SessionStart",
+          session_id: id,
+          cwd: "/work/project",
+          source: "startup",
+          transcript_path: null,
+          model: "gpt-5",
+          permission_mode: "default",
+        }),
+      ),
+    ).toBe(id);
+    expect(parseCodexHookThread(JSON.stringify({ thread_id: id }))).toBe(id);
+    expect(parseCodexHookThread("")).toBeUndefined();
+    expect(parseCodexHookThread("{bad json")).toBeUndefined();
+    expect(parseCodexHookThread("[]")).toBeUndefined();
+    expect(
+      parseCodexHookThread(JSON.stringify({ session_id: "not-a-uuid" })),
+    ).toBeUndefined();
+  });
+
+  it("forwards the SessionStart session_id to daemonHabits and prints rules (#3393)", async () => {
+    const dir = makeDir();
+    const id = "01a224c5-5dca-7683-b529-1b005a61a2a8";
+    const seen: (string | undefined)[] = [];
+    const chunks: string[] = [];
+    const stdout = {
+      write(s: string) {
+        chunks.push(s);
+        return true;
+      },
+    } as NodeJS.WritableStream;
+
+    const code = await rules(
+      { sub: "codex-hook" },
+      { home: dir, stdout },
+      {
+        stdin: async () =>
+          JSON.stringify({
+            hook_event_name: "SessionStart",
+            session_id: id,
+            cwd: "/work/project",
+            source: "startup",
+            transcript_path: null,
+          }),
+        habits: async ({ codexThread }) => {
+          seen.push(codexThread);
+          return "RULES v3";
+        },
+      },
+    );
+    expect(code).toBe(0);
+    expect(seen).toEqual([id]);
+    expect(JSON.parse(chunks.join(""))).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: "RULES v3",
+      },
+    });
+
+    // Empty / invalid stdin still fetches rules without a codexThread.
+    const code2 = await rules(
+      { sub: "codex-hook" },
+      { home: dir, stdout },
+      {
+        stdin: async () => "",
+        habits: async ({ codexThread }) => {
+          seen.push(codexThread);
+          return null;
+        },
+      },
+    );
+    expect(code2).toBe(0);
+    expect(seen).toEqual([id, undefined]);
   });
 });
 
