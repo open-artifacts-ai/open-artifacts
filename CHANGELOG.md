@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.280.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.4...v0.280.0) (2026-11-29)
+
+
+### Features
+
+* **bus-cli:** add Claude Code permission-wait hooks ([#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363) slice 3) ([#3387](https://github.com/open-artifacts-ai/open-artifacts/issues/3387)) ([e6d66ac](https://github.com/open-artifacts-ai/open-artifacts/commit/e6d66ac11a6c831643ab0e5272955ba463d2e580))
+
+
+### Bug Fixes
+
+* **test:** wait for Share rows and expect 140px role width in share-layout e2e ([#3406](https://github.com/open-artifacts-ai/open-artifacts/issues/3406)) ([#3407](https://github.com/open-artifacts-ai/open-artifacts/issues/3407)) ([1c047b6](https://github.com/open-artifacts-ai/open-artifacts/commit/1c047b63ad83a29653bf20c3ead8e1a4a0fcc348))
+
 ## [0.279.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.3...v0.279.4) (2026-11-29)
 
 
