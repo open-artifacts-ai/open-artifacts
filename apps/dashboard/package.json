@@ -9,7 +9,6 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:real": "playwright test -c playwright.real.config.ts",
-    "test:e2e:design:local-chrome": "OA_E2E_LOCAL_CHROME=1 playwright test -c playwright.real.config.ts e2e/real/design.spec.ts --project chromium",
     "test:e2e:staging": "playwright test -c playwright.staging.config.ts",
     "test:e2e:happy-path": "playwright test -c playwright.happy-path.config.ts",
     "test:e2e:spaces": "OA_E2E_FEATURES=spaces OA_E2E_PORT=8797 playwright test -c playwright.spaces.config.ts",

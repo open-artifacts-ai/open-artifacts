@@ -97,18 +97,6 @@ Local verification passed on Chromium and WebKit, with 357 server regression tes
 
 [Desktop Properties](design-collaboration-assets/desktop.png) · [Mobile A/B comparison](design-collaboration-assets/mobile.png)
 
-### macOS with the Playwright browser cache on an external volume
-
-Run the same Design spec and real-server setup with installed Google Chrome:
-
-```sh
-pnpm --dir apps/dashboard test:e2e:design:local-chrome
-```
-
-The command uses the Chromium project with headless Chrome from `/Applications/Google Chrome.app` for this invocation. The config checks the executable's path, internal volume and Google signature before starting the server. A missing or invalid install fails at config load. The default real suite still discovers Chromium and WebKit with their Playwright-managed browsers.
-
-This avoids launching Chrome from the removable browser cache. macOS can still require Removable Volumes authorization for access to external files, including project or temporary files. A successful run in an unlocked session cannot establish what happens while the desktop is locked.
-
 ### Commit recovery
 
 A publish whose D1 reply is lost checks the primary for the exact manifest written by that attempt. A matching version is usable immediately. If the primary cannot confirm the outcome, the error remains retryable and the attempt's R2 files are retained. Files from a confirmed rollback are cleaned up. An unresolved attempt that never committed can leave unreferenced R2 files until the artifact is purged. An abandoned creation may require storage maintenance.
