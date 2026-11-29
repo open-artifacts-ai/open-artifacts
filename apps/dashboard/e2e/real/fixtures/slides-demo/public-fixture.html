@@ -76,19 +76,19 @@ html[data-translucent] { background-color: transparent; }
 [data-sonner-toast][data-swipe-out="true"][data-swipe-direction="right"] { animation-name: swipe-out-right; }
 [data-sonner-toast][data-swipe-out="true"][data-swipe-direction="up"] { animation-name: swipe-out-up; }
 [data-sonner-toast][data-swipe-out="true"][data-swipe-direction="down"] { animation-name: swipe-out-down; }
-@keyframes swipe-out-left { 
+@keyframes swipe-out-left {
   0% { transform: var(--y) translateX(var(--swipe-amount-x)); opacity: 1; }
   100% { transform: var(--y) translateX(calc(var(--swipe-amount-x) - 100%)); opacity: 0; }
 }
-@keyframes swipe-out-right { 
+@keyframes swipe-out-right {
   0% { transform: var(--y) translateX(var(--swipe-amount-x)); opacity: 1; }
   100% { transform: var(--y) translateX(calc(var(--swipe-amount-x) + 100%)); opacity: 0; }
 }
-@keyframes swipe-out-up { 
+@keyframes swipe-out-up {
   0% { transform: var(--y) translateY(var(--swipe-amount-y)); opacity: 1; }
   100% { transform: var(--y) translateY(calc(var(--swipe-amount-y) - 100%)); opacity: 0; }
 }
-@keyframes swipe-out-down { 
+@keyframes swipe-out-down {
   0% { transform: var(--y) translateY(var(--swipe-amount-y)); opacity: 1; }
   100% { transform: var(--y) translateY(calc(var(--swipe-amount-y) + 100%)); opacity: 0; }
 }
@@ -131,15 +131,15 @@ html[data-translucent] { background-color: transparent; }
 .sonner-loading-bar:nth-child(10) { animation-delay: -0.3s; transform: rotate(270deg) translate(146%); }
 .sonner-loading-bar:nth-child(11) { animation-delay: -0.2s; transform: rotate(300deg) translate(146%); }
 .sonner-loading-bar:nth-child(12) { animation-delay: -0.1s; transform: rotate(330deg) translate(146%); }
-@keyframes sonner-fade-in { 
+@keyframes sonner-fade-in {
   0% { opacity: 0; transform: scale(0.8); }
   100% { opacity: 1; transform: scale(1); }
 }
-@keyframes sonner-fade-out { 
+@keyframes sonner-fade-out {
   0% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(0.8); }
 }
-@keyframes sonner-spin { 
+@keyframes sonner-spin {
   0% { opacity: 1; }
   100% { opacity: 0.15; }
 }
@@ -148,7 +148,7 @@ html[data-translucent] { background-color: transparent; }
 }
 .sonner-loader { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); transform-origin: center center; transition: opacity 0.2s, transform 0.2s; }
 .sonner-loader[data-visible="false"] { opacity: 0; transform: scale(0.8) translate(-50%, -50%); }
-@keyframes marching-ants { 
+@keyframes marching-ants {
   0% { background-position: 0px 0px, 0px 100%, 0px 0px, 100% 0px; }
   100% { background-position: 20px 0px, -20px 100%, 0px -20px, 100% 20px; }
 }
@@ -2404,10 +2404,10 @@ html[data-translucent] { background-color: transparent; }
 }
 @property --fade-top { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --fade-bottom { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes osd-fade-top { 
+@keyframes osd-fade-top {
   100% { --fade-top: var(--fade-size); }
 }
-@keyframes osd-fade-bottom { 
+@keyframes osd-fade-bottom {
   0% { --fade-bottom: var(--fade-size); }
 }
 @supports (animation-timeline: scroll()) {
@@ -2415,7 +2415,7 @@ html[data-translucent] { background-color: transparent; }
 }
 html[data-translucent] { --sidebar: transparent; }
 html[data-translucent] body { background-color: transparent; }
-@keyframes osd-rise-in { 
+@keyframes osd-rise-in {
   0% { opacity: 0; transform: translateY(4px); }
   100% { opacity: 1; transform: none; }
 }
@@ -2423,22 +2423,22 @@ html[data-translucent] body { background-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .rise-in { animation: auto ease 0s 1 normal none running none; }
 }
-@keyframes island-enter { 
+@keyframes island-enter {
   0% { opacity: 0; filter: blur(6px); transform: translateY(6px) scale(0.9); }
 }
-@keyframes island-arrive { 
+@keyframes island-arrive {
   0% { opacity: 0; filter: blur(6px); transform: scale(0.94); }
 }
-@keyframes island-leave { 
+@keyframes island-leave {
   100% { opacity: 0; filter: blur(6px); transform: scale(0.94); }
 }
 .island-enter { animation: 420ms cubic-bezier(0.32, 0.72, 0, 1) 0s 1 normal both running island-enter; }
 .island-arrive { animation: 320ms cubic-bezier(0.32, 0.72, 0, 1) 0s 1 normal both running island-arrive; }
 .island-leave { pointer-events: none; animation: 320ms cubic-bezier(0.32, 0.72, 0, 1) 0s 1 normal both running island-leave; }
-@keyframes roll-arrive { 
+@keyframes roll-arrive {
   0% { opacity: 0; transform: translateY(calc(var(--roll, 1) * 100%)); }
 }
-@keyframes roll-leave { 
+@keyframes roll-leave {
   100% { opacity: 0; transform: translateY(calc(var(--roll, 1) * -100%)); }
 }
 .roll-arrive { animation: 320ms cubic-bezier(0.32, 0.72, 0, 1) 0s 1 normal both running roll-arrive; }
@@ -2448,7 +2448,7 @@ html[data-translucent] body { background-color: transparent; }
   .island-leave, .roll-leave { animation: auto ease 0s 1 normal none running none; opacity: 0; }
   .roll-arrive { animation: 160ms ease-out 0s 1 normal both running island-arrive; transform: none; }
 }
-@keyframes osd-line-loader { 
+@keyframes osd-line-loader {
   0% { transform: translateX(0%); }
   50% { transform: translateX(300%); }
   100% { transform: translateX(0%); }
@@ -2470,10 +2470,10 @@ html[data-translucent] body { background-color: transparent; }
 @property --agent-angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 [data-agent-provider] { --agent-a: oklch(0.68 0.14 42); --agent-b: oklch(0.82 0.12 75); }
 [data-agent-provider="codex"] { --agent-a: oklch(0.64 0.13 170); --agent-b: oklch(0.7 0.14 240); }
-@keyframes agent-spin { 
+@keyframes agent-spin {
   100% { --agent-angle: 360deg; }
 }
-@keyframes agent-fade-in { 
+@keyframes agent-fade-in {
   0% { opacity: 0; }
 }
 .agent-ring { pointer-events: none; position: absolute; inset: 0px; border-radius: inherit; padding: 1.5px; background: conic-gradient( from var(--agent-angle), transparent 0deg, var(--agent-a) 70deg, var(--agent-b) 140deg, transparent 210deg, transparent 360deg ); mask: linear-gradient(rgb(0, 0, 0) 0px, rgb(0, 0, 0) 0px) content-box exclude, linear-gradient(rgb(0, 0, 0) 0px, rgb(0, 0, 0) 0px); animation: agent-spin 3.6s linear infinite, agent-fade-in 400ms var(--ease-swift) both; }
@@ -2484,7 +2484,7 @@ html[data-translucent] body { background-color: transparent; }
 }
   animation: agent-fade-in 400ms var(--ease-swift) both;
 }
-@keyframes agent-sweep { 
+@keyframes agent-sweep {
   0% { background-position: 120% 0px; opacity: 1; }
   100% { background-position: -20% 0px; opacity: 0; }
 }
@@ -2495,12 +2495,12 @@ html[data-translucent] body { background-color: transparent; }
 }
   background-size: 250% 100%; animation: agent-sweep 900ms var(--ease-swift) both;
 }
-@keyframes agent-shimmer { 
+@keyframes agent-shimmer {
   0% { background-position: 100% 0px; }
   100% { background-position: 0% 0px; }
 }
 .agent-shimmer { background-image: ; background-position-x: ; background-position-y: ; background-repeat: ; background-attachment: ; background-origin: ; background-color: ; background-size: 300% 100%; background-clip: text; color: transparent; animation: 1.8s linear 0s infinite normal none running agent-shimmer; }
-@keyframes agent-progress { 
+@keyframes agent-progress {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(250%); }
 }
@@ -2567,7 +2567,7 @@ html[data-translucent] body { background-color: transparent; }
 .effort-slider[data-dragging] .effort-slider-thumb, .effort-slider[data-dragging] .effort-slider-fill, .effort-slider[data-dragging] .effort-slider-shade::before { transition-duration: 0ms, 160ms, 200ms; }
 .effort-slider-knob { position: absolute; inset: 0px; border-radius: 999px; background: linear-gradient(oklch(1 0 0), oklch(0.95 0 0)); box-shadow: oklch(0 0 0 / 0.14) 0px 0px 0px 0.5px, oklch(0 0 0 / 0.16) 0px 1px 1px, oklch(0 0 0 / 0.16) 0px 3px 7px, oklch(1 0 0) 0px 1px 0px inset, oklch(0 0 0 / 0.06) 0px -1px 0px inset; }
 .effort-slider-knob[data-step] { animation: effort-knob-step 420ms var(--ease-snap) both; }
-@keyframes effort-knob-step { 
+@keyframes effort-knob-step {
   0% { transform: scale(1.28, 0.82); }
 }
 @media (hover: hover) and (pointer: fine) {
@@ -2600,26 +2600,26 @@ html[data-translucent] body { background-color: transparent; }
 }
   background-clip: text; color: transparent; animation: 3.2s ease-in-out 0s infinite normal none running effort-sheen-text;
 }
-@keyframes effort-sheen-text { 
+@keyframes effort-sheen-text {
   0% { background-position: 100% 0px; }
   55%, 100% { background-position: 0px 0px; }
 }
 .effort-slider[data-peak] .effort-slider-fill::after { content: ""; position: absolute; inset-block: 0px; left: 0px; width: 40%; background: linear-gradient(100deg, transparent, oklch(1 0 0 / 0.38), transparent); animation: 3.2s ease-in-out 0s infinite normal none running effort-sheen; }
-@keyframes effort-sheen { 
+@keyframes effort-sheen {
   0% { transform: translateX(-100%); }
   55%, 100% { transform: translateX(260%); }
 }
 .effort-slider-burst { position: absolute; inset: 0px; border-radius: 999px; box-shadow: 0 0 0 1.5px var(--agent-a); animation: effort-burst 600ms var(--ease-swift) both; }
-@keyframes effort-burst { 
+@keyframes effort-burst {
   0% { opacity: 0.8; transform: scale(1); }
   100% { opacity: 0; transform: scale(2.1); }
 }
 .effort-slider-label[data-direction="up"] { animation: effort-label-up 240ms var(--ease-swift) both; }
 .effort-slider-label[data-direction="down"] { animation: effort-label-down 240ms var(--ease-swift) both; }
-@keyframes effort-label-up { 
+@keyframes effort-label-up {
   0% { opacity: 0; transform: translateY(6px); filter: blur(2px); }
 }
-@keyframes effort-label-down { 
+@keyframes effort-label-down {
   0% { opacity: 0; transform: translateY(-6px); filter: blur(2px); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2702,16 +2702,16 @@ html[data-translucent] body { background-color: transparent; }
 @property --tw-duration { syntax: "*"; inherits: false; }
 @property --tw-ease { syntax: "*"; inherits: false; }
 @property --tw-content { syntax: "*"; inherits: false; initial-value: ""; }
-@keyframes spin { 
+@keyframes spin {
   100% { transform: rotate(360deg); }
 }
-@keyframes ping { 
+@keyframes ping {
   75%, 100% { transform: scale(2); opacity: 0; }
 }
-@keyframes pulse { 
+@keyframes pulse {
   50% { opacity: 0.5; }
 }
-@keyframes enter { 
+@keyframes enter {
   0% { opacity: var(--tw-enter-opacity,1); transform: translate3d(var(--tw-enter-translate-x,0),var(--tw-enter-translate-y,0),0)scale3d(var(--tw-enter-scale,1),var(--tw-enter-scale,1),var(--tw-enter-scale,1))rotate(var(--tw-enter-rotate,0)); filter: blur(var(--tw-enter-blur,0)); }
 }
 @layer properties {
