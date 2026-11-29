@@ -10,7 +10,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { artifactPermissions, useHosted } from "../auth/permissions";
 import { ArtifactCard } from "./ArtifactCard";
-import { ArtifactRow } from "./ArtifactRow";
+import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import { GRID, LIST } from "./ui";
 
@@ -106,6 +106,9 @@ export function LibraryItems({
           (selected ? " max-[600px]:pb-20" : "")
         }
       >
+        {view === "list" && (
+          <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
+        )}
         {items.map((a) => {
           const can = artifactPermissions(a, hosted);
           const controls = selected ? (
@@ -167,9 +170,9 @@ export function LibraryItems({
               </DropdownMenu>
             )
           );
-          const props = { artifact: a, showSpace, controls };
+          const props = { artifact: a, showSpace, controls, meId };
           return view === "grid" ? (
-            <ArtifactCard key={a.id} {...props} meId={meId} />
+            <ArtifactCard key={a.id} {...props} />
           ) : (
             <ArtifactRow key={a.id} {...props} />
           );

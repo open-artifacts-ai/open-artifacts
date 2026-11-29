@@ -1,4 +1,9 @@
-import { AgentViaSchema, FormatSchema, type Role } from "@oa/shared";
+import {
+  AgentViaSchema,
+  AudienceFilterSchema,
+  FormatSchema,
+  type Role,
+} from "@oa/shared";
 import {
   createRootRoute,
   createRoute,
@@ -77,11 +82,13 @@ const library = (path: string, scope: Scope) =>
       const format = FormatSchema.safeParse(s.format);
       const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
       const via = AgentViaSchema.safeParse(s.agentVia);
+      const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
         ...(format.success && { format: format.data }),
         ...(str(s.agent) && { agent: str(s.agent) }),
         ...(via.success && { agentVia: via.data }),
         ...(str(s.space) && { space: str(s.space) }),
+        ...(audience.success && { audience: audience.data }),
         ...(s.filter === "needs_answer" && { filter: s.filter }),
         ...(view && { view }),
       };

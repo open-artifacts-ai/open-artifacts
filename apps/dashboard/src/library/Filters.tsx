@@ -45,6 +45,8 @@ export type FilterProps = {
   /** #1535: the waiting-on filter. */
   waiting?: "needs_answer";
   onWaiting: (f: "needs_answer" | undefined) => void;
+  /** #3292 S4: whether a "Who can see" audience chip is active (shows Clear filters). */
+  hasAudience?: boolean;
   /** The agentVia filter (#589) and its connection's name, shown in the Agent select. */
   via?: { label: string };
   view: "grid" | "list";
@@ -189,7 +191,7 @@ export function Filters(p: FilterProps) {
           </AppLink>
         </div>
       )}
-      {(p.format || p.agent || p.via || p.waiting) && (
+      {(p.format || p.agent || p.via || p.waiting || p.hasAudience) && (
         <Button variant="ghost" size="sm" className={TEXT} onClick={p.onClear}>
           Clear filters
         </Button>

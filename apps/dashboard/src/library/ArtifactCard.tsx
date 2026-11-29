@@ -3,10 +3,11 @@ import { FormatIcon } from "@oa/ui";
 import type { ReactNode } from "react";
 import { LibraryAsks } from "../foryou/waiting";
 import { UserAvatar } from "../layout/UserAvatar";
-import { SpaceMarker, VisibilityWithHint } from "../spaces/SpaceMarker";
+import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
 import { relativeTime } from "./time";
 import { META, STRETCH, TITLE_LINK } from "./ui";
+import { WhoCanSeeBadge } from "./whoCanSee";
 
 export type CardProps = {
   artifact: ArtifactSummary;
@@ -22,7 +23,7 @@ function Meta({ artifact: a, meId, showSpace }: CardProps) {
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
       <FormatIcon format={a.format} size={14} />
-      <VisibilityWithHint visibility={a.visibility} space={a.space} />
+      <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />
       {a.lastAgent && <span>{a.lastAgent.name}</span>}
