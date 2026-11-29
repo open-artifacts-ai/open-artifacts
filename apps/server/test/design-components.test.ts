@@ -789,7 +789,19 @@ it("guards measured sibling labels and groups linked and ordinary roots in one r
   expect(grouped.native.appearance?.[f.root]).toEqual(
     current.native.appearance?.[f.root],
   );
-  await rename(grouped, "Later independent label");
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: grouped.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.group),
+          revision: grouped.native.elements[f.group].revision,
+          value: "Later independent label",
+        },
+      ],
+    }),
+  );
   await f.saved(
     await f.post(`${f.path}/undo`, {
       version: result.version,
@@ -798,9 +810,166 @@ it("guards measured sibling labels and groups linked and ordinary roots in one r
   );
   const undone = await f.inspect();
   expect(undone.native.layout.value).toEqual(current.native.layout.value);
-  expect(undone.native.elements[label].value).toBe("Later independent label");
+  expect(undone.native.elements[f.group].value).toBe("Later independent label");
   expect(undone.native.elements[wrapper].value).toBeNull();
   expect(undone.native.components?.value).toEqual(
     current.native.components?.value,
   );
+});
+
+it("protects a changed intrinsic label needed by measured Undo", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  const grouped = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [f.copy],
+          wrapper: {
+            id: uuid(),
+            label: "Group",
+            placement: { mode: "free", x: 0, y: 0 },
+            appearance: {},
+          },
+          patches: {
+            [f.copy]: { placement: { mode: "free", x: 0, y: 0 }, width: 160 },
+          },
+        },
+      }),
+    ),
+  );
+  const head = await f.inspect();
+  const changed = await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.copy),
+          revision: head.native.elements[f.copy].revision,
+          value: "A substantially longer intrinsic title",
+        },
+      ],
+    }),
+  );
+  expect(
+    (
+      await f.post(`${f.path}/undo`, {
+        version: grouped.version,
+        requestId: uuid(),
+      })
+    ).status,
+  ).toBe(409);
+  expect((await f.inspect()).version).toBe(changed.version);
+});
+
+it("guards measured size without advancing the unchanged layout", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "align",
+          axis: "x",
+          edge: "start",
+          rootIds: [f.copy],
+          patches: { [f.copy]: { width: 180 } },
+        },
+      }),
+    ),
+  );
+  expect((await f.inspect()).native.layout).toEqual(base.native.layout);
+});
+
+it("accepts exactly 96 active layers and reports active and history limits", async () => {
+  const f = await portal();
+  const replace = async (count: number) => {
+    const head = await f.inspect();
+    const layout = structuredClone(head.native.layout.value);
+    const board = layout[0].boards[0];
+    const oldIds = board.elements.map(({ id }) => id);
+    board.elements = Array.from({ length: count }, () => ({
+      id: uuid(),
+      kind: "text",
+    }));
+    await f.saved(
+      await f.post(f.path, {
+        baseVersion: head.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: "layout",
+            revision: head.native.layout.revision,
+            value: layout,
+          },
+          ...oldIds.flatMap((id) => [
+            {
+              field: designElementField(id),
+              revision: head.native.elements[id].revision,
+              value: null,
+            },
+            ...(head.native.appearance?.[id]?.value
+              ? [
+                  {
+                    field: `appearance.${id}`,
+                    revision: head.native.appearance[id].revision,
+                    value: null,
+                  },
+                ]
+              : []),
+          ]),
+          ...board.elements.map(({ id }) => ({
+            field: designElementField(id),
+            revision: null,
+            value: "Layer",
+          })),
+        ],
+      }),
+    );
+  };
+  const group = async () => {
+    const base = await f.inspect();
+    const root = base.native.layout.value[0].boards[0].elements.find(
+      ({ kind }) => kind === "text",
+    )?.id;
+    if (!root) throw new Error("Missing group member");
+    return f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [root],
+          wrapper: { id: uuid(), label: "Group", appearance: {} },
+          patches: { [root]: {} },
+        },
+      }),
+    );
+  };
+  await replace(95);
+  await f.saved(await group());
+  const active = await group();
+  expect(active.status).toBe(400);
+  expect(await errOf(active)).toMatchObject({
+    details: { active: 97, limit: 96, target: f.desktop },
+  });
+  await replace(0);
+  await replace(96);
+  await replace(60); // Initial 4 + 95 + wrapper + 96 + 60 = 256 historical IDs.
+  const before = await f.inspect();
+  const exhausted = await group();
+  expect(exhausted.status).toBe(400);
+  expect((await f.inspect()).version).toBe(before.version);
 });
