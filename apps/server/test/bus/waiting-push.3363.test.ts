@@ -10,6 +10,7 @@ import {
 } from "../../src/bus/status.js";
 import type { Env } from "../../src/env.js";
 import {
+  DEFAULT_PERMISSION_BODY,
   dropPermissionPush,
   PERMISSION_PUSH_PREFIX,
   permissionPushBody,
@@ -155,29 +156,31 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
       permissionPushBody("Builder", "MacBook Pro", "rm -rf /secret/path"),
     ).toBe("Builder is waiting for your OK on MacBook Pro");
 
-    const payload = pushPayload(
-      [
-        {
-          kind: "ask",
-          key: `${PERMISSION_PUSH_PREFIX}agent-1:1000`,
-          artifact_id: "",
-          thread_id: "",
-          asker_name: "Builder",
-          excerpt: permissionPushBody(
-            "Builder",
-            "MacBook Pro",
-            "run a command",
-          ),
-        },
-      ],
-      false,
-      "Open Artifacts",
-    );
-    expect(payload.body).toBe(
+    const item = {
+      kind: "ask" as const,
+      key: `${PERMISSION_PUSH_PREFIX}agent-1:1000`,
+      artifact_id: "",
+      thread_id: "",
+      asker_name: "Builder",
+      excerpt: permissionPushBody("Builder", "MacBook Pro", "run a command"),
+    };
+
+    // Hide details (lockScreenDetail = false): generic line, no agent/machine/action.
+    const hidden = pushPayload([item], false, "Open Artifacts");
+    expect(hidden.body).toBe(DEFAULT_PERMISSION_BODY);
+    expect(hidden.body).not.toContain("Builder");
+    expect(hidden.body).not.toContain("MacBook Pro");
+    expect(hidden.body).not.toContain("run a command");
+    expect(hidden.href).toBe("/agents");
+    expect(hidden.tag).toBe("needs-you");
+
+    // Show details (lockScreenDetail = true): full wording.
+    const shown = pushPayload([item], true, "Open Artifacts");
+    expect(shown.body).toBe(
       "Builder is waiting for your OK on MacBook Pro (run a command)",
     );
-    expect(payload.href).toBe("/agents");
-    expect(payload.tag).toBe("needs-you");
+    expect(shown.href).toBe("/agents");
+    expect(shown.tag).toBe("needs-you");
   });
 
   it("respects Needs-you switch, quiet hours, and drops pending push when wait clears", async () => {

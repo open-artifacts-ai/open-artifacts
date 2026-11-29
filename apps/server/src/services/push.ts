@@ -395,6 +395,7 @@ const isHeldPush = (r: { key: string }): boolean =>
 
 /** #3363: an agent waiting on a permission prompt for 5+ min: key is "permission:<agent id>:<since>". */
 export const PERMISSION_PUSH_PREFIX = "permission:";
+export const DEFAULT_PERMISSION_BODY = "An agent is waiting for your OK";
 export const isPermissionPush = (r: { key: string }): boolean =>
   r.key.startsWith(PERMISSION_PUSH_PREFIX);
 
@@ -472,7 +473,9 @@ export function pushPayload(
       : "";
     // One item (several are the counts above).
     body = isPermissionPush(lead)
-      ? lead.excerpt
+      ? detail
+        ? lead.excerpt
+        : DEFAULT_PERMISSION_BODY
       : isHeldPush(lead)
         ? DEFAULT_HELD_BODY
         : detail
