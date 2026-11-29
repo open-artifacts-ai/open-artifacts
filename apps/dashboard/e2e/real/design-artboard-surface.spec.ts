@@ -301,9 +301,9 @@ test("Artboard surfaces persist through Properties, HTTP MCP, and version previe
       "rgb(255, 255, 255)",
     );
     await html.close();
-    await page
-      .getByRole("button", { name: `Undo v${white.version}` })
-      .press("Enter");
+    const undo = page.getByRole("button", { name: `Undo v${white.version}` });
+    await expect(undo).toBeEnabled();
+    await undo.press("Enter");
     await expect(frame).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await page.goto(viewerPath(id, dark));
     await expect(frame).toHaveCSS("background-color", "rgb(16, 24, 39)");

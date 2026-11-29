@@ -28,7 +28,7 @@ export type ImageSelection = {
 
 export type ImageSelectionResult =
   | { error: string; retry?: File }
-  | { path: string; uploadId: string; filename: string };
+  | { path: string; uploadId: string; filename: string; file: File };
 
 export function DesignImageInput({
   artifactId,
@@ -168,6 +168,7 @@ export function DesignImageInput({
         path,
         uploadId: slot.uploadId,
         filename: file.name,
+        file,
       });
     } catch {
       fail("Couldn’t upload this image. Retry or choose another file.", file);

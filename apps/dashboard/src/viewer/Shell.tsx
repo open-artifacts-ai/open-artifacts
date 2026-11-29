@@ -3,6 +3,7 @@ import {
   type Capabilities,
   isExpiredMessage,
   type Me,
+  projectDesignComponents,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -321,9 +322,11 @@ function Viewer({
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const design = fmt === "design";
+  const minimumDesignVersion =
+    designCommitState.state[0].minimumSourceVersion ?? 0;
   const snapshot = useDesignSnapshot(
     artifact.id,
-    version,
+    explicitVersion ? version : Math.max(version, minimumDesignVersion),
     design,
     !explicitVersion,
   );
@@ -332,8 +335,10 @@ function Viewer({
     search.panel === "open" && !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
-    const page = native?.layout.value.find(({ boards }) =>
-      boards.some(({ elements }) => elements.some(({ id }) => id === element)),
+    if (!native) return;
+    const boardId = projectDesignComponents(native).layer(element)?.boardId;
+    const page = native.layout.value.find(({ boards }) =>
+      boards.some(({ id }) => id === boardId),
     );
     if (page) setSelection({ page: page.id, element, focus: true });
   };
@@ -578,6 +583,7 @@ function Viewer({
     Object.values(designState[0].imageSelections ?? {}).some(
       (selection) => selection?.busy,
     ),
+    native ? snapshot.data?.version : undefined,
     () => onAccessLost?.(),
   );
 
@@ -1159,8 +1165,10 @@ function Viewer({
           {!isDoc && native && snapshot.data ? (
             <div className="oa-vmain relative">
               <DesignCanvas
+                artifactId={artifact.id}
                 commit={designCommit}
                 propertyState={designState[0]}
+                setPropertyState={designState[1]}
                 source={snapshot.data}
                 native={native}
                 imageBase={
@@ -1168,7 +1176,7 @@ function Viewer({
                     ? (safeContentUrl(content.current) ?? undefined)
                     : undefined
                 }
-                selection={liveDesignSelection(selection, native?.elements)}
+                selection={liveDesignSelection(selection, native)}
                 onSelect={setSelection}
                 cameras={designCameras}
                 shown={shown}
@@ -1191,10 +1199,7 @@ function Viewer({
                           replaceImage={selection.replaceImage}
                           selectedArtboard={selection.artboard}
                           commit={designCommit}
-                          selection={liveDesignSelection(
-                            selection,
-                            native?.elements,
-                          )}
+                          selection={liveDesignSelection(selection, native)}
                         />
                       )
                     : undefined

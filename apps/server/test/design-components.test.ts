@@ -413,18 +413,34 @@ it("guards linked sizing, preserves detach identity and verifies the restore led
   expect(await reset.json()).toMatchObject({
     error: { details: { reason: "design_free_fill" } },
   });
-  const unchanged = await f.saved(
-    await f.post(
-      f.path,
-      f.payload(sized, {
-        kind: "setInstanceGeometry",
-        ...f.revisions(sized),
-        instanceId: f.root,
-        rootSize: { height: { mode: "fixed", px: 145 } },
-      }),
-    ),
+  const noChange = f.payload(sized, {
+    kind: "setInstanceGeometry",
+    ...f.revisions(sized),
+    instanceId: f.root,
+    rootSize: { height: { mode: "fixed", px: 145 } },
+  });
+  const rejected = await f.post(f.path, noChange);
+  expect(rejected.status).toBe(400);
+  const rejection = await errOf(rejected);
+  expect(rejection).toMatchObject({ details: { reason: "design_no_changes" } });
+  expect((await f.inspect()).version).toBe(resize.version);
+  const unrelated = await f.saved(
+    await f.post(f.path, {
+      requestId: uuid(),
+      baseVersion: sized.version,
+      changes: [
+        {
+          field: "token.spacing",
+          revision: sized.fields["token.spacing"].revision,
+          value: 24,
+        },
+      ],
+    }),
   );
-  expect(unchanged.version).toBe(resize.version);
+  const retried = await f.post(f.path, noChange);
+  expect(retried.status).toBe(400);
+  expect(await errOf(retried)).toEqual(rejection);
+  expect((await f.inspect()).version).toBe(unrelated.version);
 
   const detach = await f.saved(
     await f.post(
@@ -643,4 +659,436 @@ it("commits and undoes a near-capacity promotion receipt in D1", async () => {
     projectDesignComponents(restored.native).board(f.desktop),
   ).toHaveLength(96);
   expect(Object.keys(restored.native.elements)).toHaveLength(192);
+});
+
+it("restores an old board whose ID is retained as a later component tombstone", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  const removeMobile = async (snapshot: typeof base) => {
+    const layout = structuredClone(snapshot.native.layout.value);
+    layout[1].boards = [];
+    const button = layout[0].boards[0].elements.find(({ id }) => id === f.cta);
+    if (button?.kind !== "button") throw new Error("Missing desktop button");
+    delete button.targetBoardId;
+    await f.saved(
+      await f.post(f.path, {
+        requestId: uuid(),
+        baseVersion: snapshot.version,
+        changes: [
+          {
+            field: "layout",
+            revision: snapshot.native.layout.revision,
+            value: layout,
+          },
+        ],
+      }),
+    );
+  };
+  await removeMobile(base);
+  const ordinary = await f.inspect();
+  const promote = f.promote(ordinary);
+  promote.componentOp.nodeIdsByLayerId[f.copy] = f.mobile;
+  await f.saved(await f.post(f.path, promote));
+  const restored = await f.post(R.restoreVersion(f.id, 1), {});
+  expect(restored.status, await restored.clone().text()).toBe(201);
+  const after = await f.inspect();
+  expect(after.native.layout.value[1].boards[0].id).toBe(f.mobile);
+  expect(after.native.elements[f.mobile]?.value).toBeNull();
+  expect(after.native.components).toBeUndefined();
+  await removeMobile(after);
+  const retired = await f.inspect();
+  const reuse = f.promote(retired);
+  reuse.componentOp.definitionId = uuid();
+  reuse.componentOp.nodeIdsByLayerId = {
+    [f.root]: uuid(),
+    [f.copy]: f.mobile,
+    [f.cta]: uuid(),
+  };
+  const refused = await f.post(f.path, reuse);
+  expect(refused.status).toBe(400);
+  expect(await errOf(refused)).toMatchObject({ details: { target: f.mobile } });
+  expect((await f.inspect()).version).toBe(retired.version);
+});
+
+it("guards measured sibling labels and groups linked and ordinary roots in one receipt", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const head = await f.inspect();
+  const label = uuid();
+  const value = structuredClone(head.native.layout.value);
+  value[0].boards[0].elements.push({
+    id: label,
+    kind: "text",
+    parentId: f.group,
+  });
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        { field: "layout", revision: head.native.layout.revision, value },
+        {
+          field: designElementField(label),
+          revision: null,
+          value: "Neighbour",
+        },
+      ],
+    }),
+  );
+  const preview = await f.inspect();
+  const wrapper = uuid();
+  const command = (base: typeof preview) =>
+    f.payload(base, {
+      kind: "editMeasuredGeometry",
+      ...f.revisions(base),
+      boardId: f.desktop,
+      edit: {
+        kind: "group",
+        rootIds: [f.root, label],
+        wrapper: {
+          id: wrapper,
+          label: "Editable group",
+          appearance: { padding: 0 },
+        },
+        patches: { [f.root]: { width: 110 }, [label]: {} },
+      },
+    });
+  const rename = async (base: typeof preview, value: string) =>
+    f.saved(
+      await f.post(f.path, {
+        baseVersion: base.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: designElementField(label),
+            revision: base.native.elements[label].revision,
+            value,
+          },
+        ],
+      }),
+    );
+  const stale = command(preview);
+  await rename(preview, "Measured changed");
+  const current = await f.inspect();
+  expect((await f.post(f.path, stale)).status).toBe(409);
+  expect((await f.inspect()).version).toBe(current.version);
+  const request = command(current);
+  const result = await f.saved(await f.post(f.path, request));
+  expect(await f.saved(await f.post(f.path, request))).toEqual(result);
+  const grouped = await f.inspect();
+  expect(grouped.native.layout.value[0].boards[0].elements).toEqual([
+    { id: f.group, kind: "container" },
+    { id: wrapper, kind: "container", parentId: f.group },
+    { id: f.root, kind: "instance", parentId: wrapper },
+    { id: label, kind: "text", parentId: wrapper },
+  ]);
+  expect(grouped.native.components?.value?.instances[f.root]).toMatchObject({
+    ...current.native.components?.value?.instances[f.root],
+    rootSize: { width: { mode: "fixed", px: 110 } },
+  });
+  expect(grouped.native.appearance?.[f.root]).toEqual(
+    current.native.appearance?.[f.root],
+  );
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: grouped.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.group),
+          revision: grouped.native.elements[f.group].revision,
+          value: "Later independent label",
+        },
+      ],
+    }),
+  );
+  await f.saved(
+    await f.post(`${f.path}/undo`, {
+      version: result.version,
+      requestId: uuid(),
+    }),
+  );
+  const undone = await f.inspect();
+  expect(undone.native.layout.value).toEqual(current.native.layout.value);
+  expect(undone.native.elements[f.group].value).toBe("Later independent label");
+  expect(undone.native.elements[wrapper].value).toBeNull();
+  expect(undone.native.components?.value).toEqual(
+    current.native.components?.value,
+  );
+});
+
+it("protects a changed intrinsic label needed by measured Undo", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  const grouped = await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [f.copy],
+          wrapper: {
+            id: uuid(),
+            label: "Group",
+            placement: { mode: "free", x: 0, y: 0 },
+            appearance: {},
+          },
+          patches: {
+            [f.copy]: { placement: { mode: "free", x: 0, y: 0 }, width: 160 },
+          },
+        },
+      }),
+    ),
+  );
+  const head = await f.inspect();
+  const changed = await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        {
+          field: designElementField(f.copy),
+          revision: head.native.elements[f.copy].revision,
+          value: "A substantially longer intrinsic title",
+        },
+      ],
+    }),
+  );
+  expect(
+    (
+      await f.post(`${f.path}/undo`, {
+        version: grouped.version,
+        requestId: uuid(),
+      })
+    ).status,
+  ).toBe(409);
+  expect((await f.inspect()).version).toBe(changed.version);
+});
+
+it("guards measured size without advancing the unchanged layout", async () => {
+  const f = await portal();
+  const base = await f.inspect();
+  await f.saved(
+    await f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "align",
+          axis: "x",
+          edge: "start",
+          rootIds: [f.copy],
+          patches: { [f.copy]: { width: 180 } },
+        },
+      }),
+    ),
+  );
+  expect((await f.inspect()).native.layout).toEqual(base.native.layout);
+});
+
+it("accepts exactly 96 active layers and reports active and history limits", async () => {
+  const f = await portal();
+  const replace = async (count: number) => {
+    const head = await f.inspect();
+    const layout = structuredClone(head.native.layout.value);
+    const board = layout[0].boards[0];
+    const oldIds = board.elements.map(({ id }) => id);
+    board.elements = Array.from({ length: count }, () => ({
+      id: uuid(),
+      kind: "text",
+    }));
+    await f.saved(
+      await f.post(f.path, {
+        baseVersion: head.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: "layout",
+            revision: head.native.layout.revision,
+            value: layout,
+          },
+          ...oldIds.flatMap((id) => [
+            {
+              field: designElementField(id),
+              revision: head.native.elements[id].revision,
+              value: null,
+            },
+            ...(head.native.appearance?.[id]?.value
+              ? [
+                  {
+                    field: `appearance.${id}`,
+                    revision: head.native.appearance[id].revision,
+                    value: null,
+                  },
+                ]
+              : []),
+          ]),
+          ...board.elements.map(({ id }) => ({
+            field: designElementField(id),
+            revision: null,
+            value: "Layer",
+          })),
+        ],
+      }),
+    );
+  };
+  const group = async () => {
+    const base = await f.inspect();
+    const root = base.native.layout.value[0].boards[0].elements.find(
+      ({ kind }) => kind === "text",
+    )?.id;
+    if (!root) throw new Error("Missing group member");
+    return f.post(
+      f.path,
+      f.payload(base, {
+        kind: "editMeasuredGeometry",
+        ...f.revisions(base),
+        boardId: f.desktop,
+        edit: {
+          kind: "group",
+          rootIds: [root],
+          wrapper: { id: uuid(), label: "Group", appearance: {} },
+          patches: { [root]: {} },
+        },
+      }),
+    );
+  };
+  await replace(95);
+  await f.saved(await group());
+  const active = await group();
+  expect(active.status).toBe(400);
+  expect(await errOf(active)).toMatchObject({
+    details: { active: 97, limit: 96, target: f.desktop },
+  });
+  await replace(0);
+  await replace(96);
+  await replace(60); // Initial 4 + 95 + wrapper + 96 + 60 = 256 historical IDs.
+  const before = await f.inspect();
+  const exhausted = await group();
+  expect(exhausted.status).toBe(400);
+  expect((await f.inspect()).version).toBe(before.version);
+});
+
+it("resets content independently and checks duplicate, removal and detach dependencies", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const linked = await f.inspect();
+  const apply = async (base: typeof linked, op: DesignComponentOp) => {
+    const saved = await f.saved(await f.post(f.path, f.payload(base, op)));
+    return f.inspect(saved.version);
+  };
+  const sized = await apply(linked, {
+    kind: "setInstanceGeometry",
+    ...f.revisions(linked),
+    instanceId: f.root,
+    rootSize: { width: { mode: "fixed", px: 290 } },
+  });
+  const changed = await apply(sized, {
+    kind: "setOverride",
+    componentsRevision: sized.native.components?.revision ?? null,
+    instanceId: f.root,
+    nodeId: f.main,
+    values: { label: "Billing card", appearance: { radius: 0 } },
+  });
+  const adjusted = projectDesignComponents(changed.native).layer(f.root);
+  expect(adjusted).toMatchObject({
+    label: "Billing card",
+    appearance: { width: 290, radius: 0 },
+  });
+  const reset = await apply(changed, {
+    kind: "resetOverrides",
+    componentsRevision: changed.native.components?.revision ?? null,
+    instanceId: f.root,
+    scope: { kind: "member", nodeId: f.main, keys: ["radius"] },
+  });
+  expect(projectDesignComponents(reset.native).layer(f.root)).toMatchObject({
+    label: "Billing card",
+    appearance: { width: 290, radius: 12 },
+  });
+  const [copy, child, button] = Array.from({ length: 3 }, uuid);
+  const duplicate = await apply(reset, {
+    kind: "duplicateInstance",
+    ...f.revisions(reset),
+    instanceId: f.root,
+    boardId: f.desktop,
+    parentId: f.group,
+    layerIds: {
+      [f.main]: copy,
+      [f.text]: child,
+      [f.action]: button,
+    },
+  });
+  const expanded = projectDesignComponents(duplicate.native);
+  expect(expanded.layer(copy)).toMatchObject({
+    layer: { parentId: f.group },
+    label: "Billing card",
+    appearance: { width: 290 },
+  });
+  expect(expanded.layer(child)?.lineage?.instanceId).toBe(copy);
+  const inUse = await f.post(
+    f.path,
+    f.payload(duplicate, {
+      kind: "deleteDefinition",
+      definitionId: f.definitionId,
+      componentsRevision: duplicate.native.components?.revision ?? null,
+    }),
+  );
+  expect(inUse.status).toBe(400);
+  expect(await errOf(inUse)).toMatchObject({ details: { instanceCount: 2 } });
+
+  const detached = await apply(duplicate, {
+    kind: "detachInstances",
+    ...f.revisions(duplicate),
+    instanceIds: [copy],
+  });
+  const priorStyles = detached.native.styles;
+  if (!priorStyles?.value) throw new Error("Missing card style");
+  await f.saved(
+    await f.post(f.path, {
+      requestId: uuid(),
+      baseVersion: detached.version,
+      changes: [
+        {
+          field: "styles",
+          revision: priorStyles.revision,
+          value: {
+            ...priorStyles.value,
+            card: { ...priorStyles.value.card, radius: 18 },
+          },
+        },
+      ],
+    }),
+  );
+  const blockedUndo = await f.post(`${f.path}/undo`, {
+    requestId: uuid(),
+    version: detached.version,
+  });
+  expect(await errOf(blockedUndo)).toMatchObject({
+    code: "version_conflict",
+    details: { fields: [expect.objectContaining({ field: "styles" })] },
+  });
+  const head = await f.inspect();
+  const projected = projectDesignComponents(head.native);
+  expect(projected.layer(copy)?.appearance?.radius).toBe(12);
+  expect(projected.layer(f.root)?.appearance?.radius).toBe(18);
+  const removed = await apply(head, {
+    kind: "removeInstances",
+    ...f.revisions(head),
+    instanceIds: [f.root],
+    enclosure: { layerIds: [f.group] },
+  });
+  expect(projectDesignComponents(removed.native).board(f.desktop)).toEqual([]);
+  expect(removed.native.elements[child]?.value).toBeNull();
+  const deleted = await apply(removed, {
+    kind: "deleteDefinition",
+    definitionId: f.definitionId,
+    componentsRevision: removed.native.components?.revision ?? null,
+  });
+  expect(deleted.native.components?.value?.definitions).toEqual({});
+  expect(deleted.native.elements[f.main]?.value).toBeNull();
 });

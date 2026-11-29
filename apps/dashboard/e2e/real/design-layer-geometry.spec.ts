@@ -326,6 +326,8 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
       const mouse = { x: hit.x + hit.width / 2, y: hit.y + hit.height / 2 };
       const before = (await layer(badge))?.placement;
       if (!before) throw new Error("Missing saved placement");
+      // The raw coordinate path should give the same design delta at both zooms.
+      await page.keyboard.down("Alt");
       await page.mouse.move(mouse.x, mouse.y);
       await page.mouse.down();
       await page.mouse.move(
@@ -333,6 +335,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
         mouse.y + (10 * percent) / 100,
       );
       await page.mouse.up();
+      await page.keyboard.up("Alt");
       await expect
         .poll(async () => (await layer(badge))?.placement)
         .toEqual({

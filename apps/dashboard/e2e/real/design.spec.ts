@@ -12,6 +12,7 @@ import {
   DESIGN_ASSET,
   DESIGN_CREATE_PATH,
   DESIGN_PREVIEW,
+  type DesignApplyChangesSchema,
   DesignApplySchema,
   DesignCommitSchema,
   type DesignFieldApply,
@@ -778,7 +779,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     });
     await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     const invalidPath = `design/assets/${createHash("sha256").update(pendingRecovery).digest("hex")}.png`;
-    const failedRequests: Array<z.infer<typeof DesignApplySchema>> = [];
+    const failedRequests: Array<z.infer<typeof DesignApplyChangesSchema>> = [];
     await page.route(
       saveRoute,
       (route) => {
@@ -855,7 +856,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     );
     await save.click();
     const newRequest = (await replacementRequest).postDataJSON() as z.infer<
-      typeof DesignApplySchema
+      typeof DesignApplyChangesSchema
     >;
     expect(newRequest.requestId).not.toBe(failedRequests[0].requestId);
     expect(newRequest.uploads?.[replacementPath]).toBeTruthy();
@@ -1501,15 +1502,22 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     const widthAtZoom = (await desktop.boundingBox())?.width;
     if (!input || !widthAtZoom) throw new Error("Missing resize bounds");
     const scale = widthAtZoom / 768;
-    const resizeX = input.x + input.width / 2;
-    const resizeY = input.y + input.height / 2;
+    const resizeX = Math.round(input.x + input.width / 2);
+    const resizeY = Math.round(input.y + input.height / 2);
+    const dx = Math.round(-280 * scale);
+    const dy = Math.round(48 * scale);
+    const resizedWidth = Math.round(768 + dx / scale);
+    const resizedHeight = Math.round(432 + dy / scale);
     await page.mouse.move(resizeX, resizeY);
     await page.mouse.down();
-    await page.mouse.move(resizeX - 280 * scale, resizeY + 48 * scale, {
+    await page.mouse.move(resizeX + dx, resizeY + dy, {
       steps: 6,
     });
     await page.mouse.up();
-    await expect(desktop).toHaveAttribute("data-artboard-size", "488,480");
+    await expect(desktop).toHaveAttribute(
+      "data-artboard-size",
+      `${resizedWidth},${resizedHeight}`,
+    );
     await ready();
     await expect(desktop.getByRole("heading")).toHaveCSS("font-size", "36px");
 
@@ -1753,7 +1761,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       exact: true,
     });
     await expect(properties.getByLabel("Width", { exact: true })).toHaveValue(
-      "488",
+      String(resizedWidth),
     );
     await properties
       .getByLabel("Name", { exact: true })
@@ -1818,7 +1826,10 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       name: "Release desktop",
       exact: true,
     });
-    await expect(renamed).toHaveAttribute("data-artboard-size", "512,480");
+    await expect(renamed).toHaveAttribute(
+      "data-artboard-size",
+      `512,${resizedHeight}`,
+    );
     await expect(mobile).toHaveAttribute("data-artboard-position", "920,192");
     if (shot) await page.screenshot({ path: `${shot}/properties.png` });
 
@@ -3084,8 +3095,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
         .some(
-          (layer) =>
-            layer.kind !== "instance" && layer.targetBoardId === details,
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
         ),
     ).toBe(false);
     const undoneCommit = page.waitForResponse(
@@ -3117,8 +3127,7 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
         .flatMap(({ boards }) => boards)
         .flatMap(({ elements }) => elements)
         .some(
-          (layer) =>
-            layer.kind !== "instance" && layer.targetBoardId === details,
+          (layer) => layer.kind === "button" && layer.targetBoardId === details,
         ),
     ).toBe(true);
     const reviewNote = "手機版請把 AdGuard 改成 AdGuard DNS。";
@@ -3613,8 +3622,7 @@ test("duplicating a container preserves descendants and appearance after reopeni
     const child = layers.find((layer) => layer.parentId === copy?.id);
     assert(child);
     expect(child.id).not.toBe(button);
-    assert(child.kind === "button");
-    expect(child.targetBoardId).toBe(board);
+    expect(child).toMatchObject({ kind: "button", targetBoardId: board });
     expect(snapshot.native.elements[child.id].value).toBe("Open service");
     expect(snapshot.native.appearance?.[copy.id].value).toMatchObject({
       fill: "#123456",

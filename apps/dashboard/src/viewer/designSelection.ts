@@ -1,4 +1,4 @@
-import type { DesignSource } from "@oa/shared";
+import { type DesignSource, projectDesignComponents } from "@oa/shared";
 
 export type DesignSelection = {
   page?: string;
@@ -12,13 +12,18 @@ export type DesignSelection = {
 
 export function liveDesignSelection(
   selection: DesignSelection,
-  elements?: NonNullable<DesignSource["native"]>["elements"],
+  native?: DesignSource["native"],
 ): DesignSelection {
-  if (!elements) return selection;
+  if (!native) return selection;
   const ids =
     selection.selectedIds ?? (selection.element ? [selection.element] : []);
-  if (!ids.some((id) => elements[id]?.value === null)) return selection;
-  const selectedIds = ids.filter((id) => elements[id]?.value !== null);
+  if (!ids.some((id) => native.elements[id]?.value === null)) return selection;
+  const projection = projectDesignComponents(native);
+  const selectedIds = ids.filter(
+    (id) =>
+      native.elements[id]?.value !== null || projection.layer(id) !== undefined,
+  );
+  if (selectedIds.length === ids.length) return selection;
   const element =
     selection.element && selectedIds.includes(selection.element)
       ? selection.element

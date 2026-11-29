@@ -1,4 +1,3 @@
-import type { DesignSource } from "@oa/shared";
 import {
   Button,
   Dialog,
@@ -6,34 +5,47 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@oa/ui/shadcn";
-import { type ReactNode, useRef, useState } from "react";
+import { GripVertical } from "lucide-react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { type Artboard, orderLayers } from "./designGeometry";
 
 type Layer = Artboard["elements"][number];
 
 export function DesignLayers({
   board,
-  labels,
+  labelOf,
+  validParentIds,
+  requireParent,
+  structureBlocked,
   selected,
   selectedIds,
   select,
   changeParent,
+  parentDisabled,
   move,
+  reorderHandle,
   remove,
   duplicate,
+  duplicateReason,
   confirm,
   restoreKeyboardFocus,
   setConfirm,
 }: {
   board: Artboard;
-  labels: NonNullable<DesignSource["native"]>["elements"];
+  labelOf: (id: string) => string | null | undefined;
+  validParentIds?: ReadonlySet<string>;
+  requireParent?: boolean;
+  structureBlocked?: string;
   selected?: Layer;
   selectedIds: readonly string[];
   select: (id: string, extend?: boolean) => void;
   changeParent?: (parentId?: string) => void;
+  parentDisabled?: boolean;
+  reorderHandle?: (id: string) => ComponentProps<"button"> | undefined;
   move?: (direction: -1 | 1) => void;
   remove?: () => Promise<boolean>;
   duplicate?: () => void;
+  duplicateReason?: string;
   confirm: boolean;
   restoreKeyboardFocus: () => boolean;
   setConfirm: (open: boolean) => void;
@@ -50,27 +62,46 @@ export function DesignLayers({
       <ul
         className={`m-0 list-none ${parentId ? "ml-2 border-l border-border pl-2" : "p-0"}`}
       >
-        {children.map((layer) => (
-          <li key={layer.id}>
-            <Button
-              type="button"
-              size="sm"
-              variant={selectedIds.includes(layer.id) ? "secondary" : "ghost"}
-              data-design-layer-row={layer.id}
-              aria-pressed={selectedIds.includes(layer.id)}
-              className="w-full min-w-0 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
-              onClick={(event) => select(layer.id, event.shiftKey)}
-            >
-              <span className="truncate">
-                {labels[layer.id]?.value ?? layer.kind}
-              </span>
-              <span className="shrink-0 capitalize text-muted-foreground">
-                {layer.placement ? "Free" : layer.kind}
-              </span>
-            </Button>
-            {drawList(layer.id)}
-          </li>
-        ))}
+        {children.map((layer) => {
+          const handle = reorderHandle?.(layer.id);
+          return (
+            <li key={layer.id}>
+              <div className="flex items-center">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={
+                    selectedIds.includes(layer.id) ? "secondary" : "ghost"
+                  }
+                  data-design-layer-row={layer.id}
+                  aria-pressed={selectedIds.includes(layer.id)}
+                  className="w-full min-w-0 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+                  onClick={(event) => select(layer.id, event.shiftKey)}
+                >
+                  <span className="truncate">
+                    {labelOf(layer.id) ?? layer.kind}
+                  </span>
+                  <span className="shrink-0 capitalize text-muted-foreground">
+                    {layer.placement ? "Free" : layer.kind}
+                  </span>
+                </Button>
+                {handle && (
+                  <Button
+                    {...handle}
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-10 shrink-0 touch-none cursor-grab"
+                    aria-label={`Reorder ${labelOf(layer.id) ?? layer.kind}`}
+                  >
+                    <GripVertical size={22} strokeWidth={1.75} aria-hidden />
+                  </Button>
+                )}
+              </div>
+              {drawList(layer.id)}
+            </li>
+          );
+        })}
       </ul>
     );
   };
@@ -83,7 +114,7 @@ export function DesignLayers({
   const siblings = board.elements.filter(
     (layer) =>
       layer.parentId === selected?.parentId &&
-      (!selected?.placement || !!layer.placement),
+      !!selected?.placement === !!layer.placement,
   );
   const order = siblings.findIndex((layer) => layer.id === selected?.id);
   return (
@@ -91,6 +122,9 @@ export function DesignLayers({
       <section className="pl-3" aria-label={`${board.name} layers`}>
         {drawList()}
       </section>
+      {selected && structureBlocked && (
+        <p className="mt-2 text-xs text-muted-foreground">{structureBlocked}</p>
+      )}
       {selected && changeParent && (
         <div className="mt-2 grid gap-2 border-t border-border pt-2">
           <label className="grid gap-1 text-sm">
@@ -98,21 +132,24 @@ export function DesignLayers({
             <select
               name="parent-layer"
               aria-label="Parent layer"
+              disabled={parentDisabled}
               className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
               value={selected.parentId ?? ""}
               onChange={(event) =>
                 changeParent(event.currentTarget.value || undefined)
               }
             >
-              <option value="">Artboard</option>
+              {!requireParent && <option value="">Artboard</option>}
               {board.elements
                 .filter(
                   ({ id, kind }) =>
-                    kind === "container" && !excludedParents.has(id),
+                    kind === "container" &&
+                    !excludedParents.has(id) &&
+                    (!validParentIds || validParentIds.has(id)),
                 )
                 .map(({ id }) => (
                   <option key={id} value={id}>
-                    {labels[id]?.value ?? "Container"}
+                    {labelOf(id) ?? "Container"}
                   </option>
                 ))}
             </select>
@@ -123,6 +160,7 @@ export function DesignLayers({
               variant="outline"
               size="sm"
               disabled={!duplicate}
+              title={duplicateReason}
               onClick={duplicate}
             >
               Duplicate layer
@@ -187,7 +225,7 @@ export function DesignLayers({
             }}
           >
             <DialogTitle ref={confirmationTitle} tabIndex={-1}>
-              Remove {labels[selected.id]?.value ?? selected.kind}?
+              Remove {labelOf(selected.id) ?? selected.kind}?
             </DialogTitle>
             <DialogDescription>
               This removes the selected layer and{" "}

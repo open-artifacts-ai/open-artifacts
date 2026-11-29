@@ -1,6 +1,8 @@
 import {
+  type DesignOrdinaryLayer,
   type DesignSource,
   designElementStyles,
+  type projectDesignComponents,
   resolveDesignAppearance,
 } from "@oa/shared";
 import {
@@ -306,11 +308,13 @@ export function DesignInspect({
   layer,
   count,
   native,
+  projection,
   canvas,
 }: {
   board: Artboard;
   rect: ArtboardRect;
-  layer?: Artboard["elements"][number];
+  layer?: DesignOrdinaryLayer;
+  projection?: ReturnType<typeof projectDesignComponents>;
   count: number;
   native: NonNullable<DesignSource["native"]>;
   canvas: RefObject<HTMLElement | null>;
@@ -356,13 +360,15 @@ export function DesignInspect({
       </p>
     );
   const appearance = (id: string) =>
+    projection?.layer(id)?.appearance ??
     resolveDesignAppearance(
       native.appearance?.[id]?.value,
       native.styles?.value,
     );
+  const lineage = layer && projection?.layer(layer.id)?.lineage;
   const styles = layer
     ? designElementStyles(
-        layer.kind === "instance" ? "container" : layer.kind,
+        layer.kind,
         appearance(layer.id),
         layer.parentId
           ? (appearance(layer.parentId)?.direction ?? "column")
@@ -382,6 +388,20 @@ export function DesignInspect({
     .join("\n");
   return (
     <div className="divide-y divide-border text-sm">
+      {lineage && (
+        <dl className="space-y-1 p-4">
+          <dt className="font-medium">Linked component</dt>
+          <dd>
+            {native.components?.value?.definitions[lineage.definitionId]?.name}
+          </dd>
+          <dt>Realized layer ID</dt>
+          <dd className="break-all font-mono text-xs">{layer?.id}</dd>
+          <dt>Main node ID</dt>
+          <dd className="break-all font-mono text-xs">
+            {lineage.definitionNodeId}
+          </dd>
+        </dl>
+      )}
       <div className="p-4">
         <p className="text-xs uppercase text-muted-foreground">
           {layer?.kind ?? "Artboard"}

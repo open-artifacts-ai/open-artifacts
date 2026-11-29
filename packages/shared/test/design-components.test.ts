@@ -509,8 +509,8 @@ describe("linked Design projection", () => {
       "already in use",
     ],
     [
-      "page ledger collision",
-      (s) => (s.elements[desktopPage] = field(null)),
+      "page ledger collision with an active label",
+      (s) => (s.elements[desktopPage] = field("Active label")),
       "conflicts with the element ledger",
     ],
     [

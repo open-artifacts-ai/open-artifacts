@@ -36,6 +36,7 @@ export function DesignCanvasToolbar({
   addDisabled,
   duplicateArtboard,
   duplicateDisabled,
+  duplicateDisabledReason,
   deleteArtboard,
   addElement,
   addElementDisabled,
@@ -47,6 +48,7 @@ export function DesignCanvasToolbar({
   addDisabled: boolean;
   duplicateArtboard?: () => Promise<void>;
   duplicateDisabled: boolean;
+  duplicateDisabledReason?: string;
   deleteArtboard?: {
     name: string;
     remove: () => Promise<boolean>;
@@ -64,6 +66,9 @@ export function DesignCanvasToolbar({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [restoreInsertFocus, setRestoreInsertFocus] = useState(false);
+  const frameTools = addArtboard
+    ? "Artboard and container"
+    : "Insert container";
   useEffect(() => {
     // Deleting the final board unmounts its dialog while saving still disables
     // Insert. Restore focus only after the persistent trigger is available.
@@ -93,7 +98,7 @@ export function DesignCanvasToolbar({
           <MousePointer2 {...designIcon} />
           <DesignToolHint>Select (V)</DesignToolHint>
         </Button>
-        {addArtboard && (
+        {(addArtboard || addElement) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -101,18 +106,18 @@ export function DesignCanvasToolbar({
                 size="icon"
                 ref={insertTrigger}
                 className="group/tool relative size-10"
-                aria-label="Artboard and container"
+                aria-label={frameTools}
                 title={
                   addDisabled && addElementDisabled
                     ? "Resolve the current change before inserting"
-                    : "Artboard and container"
+                    : frameTools
                 }
               >
                 <Frame {...designIcon} />
                 <DesignToolHint>
                   {addDisabled && addElementDisabled
                     ? "Resolve the current change before inserting"
-                    : "Artboard and container"}
+                    : frameTools}
                 </DesignToolHint>
               </Button>
             </DropdownMenuTrigger>
@@ -121,18 +126,19 @@ export function DesignCanvasToolbar({
               align="start"
               className="data-[state=open]:animate-none!"
             >
-              {(["desktop", "mobile"] as const).map((device) => (
-                <DropdownMenuItem
-                  key={device}
-                  disabled={addDisabled}
-                  onSelect={() => {
-                    setHand(false);
-                    void addArtboard(device);
-                  }}
-                >
-                  {device === "desktop" ? "Desktop" : "Mobile"} Artboard
-                </DropdownMenuItem>
-              ))}
+              {addArtboard &&
+                (["desktop", "mobile"] as const).map((device) => (
+                  <DropdownMenuItem
+                    key={device}
+                    disabled={addDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void addArtboard(device);
+                    }}
+                  >
+                    {device === "desktop" ? "Desktop" : "Mobile"} Artboard
+                  </DropdownMenuItem>
+                ))}
               <DropdownMenuItem
                 disabled={addElementDisabled}
                 onSelect={() => {
@@ -266,6 +272,11 @@ export function DesignCanvasToolbar({
                     }}
                   >
                     <Copy /> Duplicate Artboard
+                    {duplicateDisabledReason && (
+                      <span className="text-xs text-muted-foreground">
+                        {duplicateDisabledReason}
+                      </span>
+                    )}
                   </DropdownMenuItem>
                 )}
                 {deleteArtboard && (

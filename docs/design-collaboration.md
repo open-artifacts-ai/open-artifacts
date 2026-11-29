@@ -24,6 +24,16 @@ In Select mode, drag a selected Free layer or its **Move** handle. Use **Resize*
 
 Select a button and choose a **Prototype link** in Properties to jump to an Artboard when the button is activated in Preview. Choose **No link** to clear it. The selector lists Artboards by page. Save properties before opening Preview.
 
+## Linked components
+
+Select an ordinary container and choose **Create component** in Layers → Components. Name its Main and confirm. The selected container becomes its first linked instance. Existing layer IDs and comment targets stay in place. Select another Artboard and choose **Insert instance** under the Main to reuse it. Duplicate a selected instance from Layers to copy its local geometry and content overrides.
+
+Instance Properties show the inherited value and indicate which labels and appearance fields have local overrides. Edit one section at a time and use **Save** or **Cancel**. Reset an overridden field, a layer, or the whole instance from Content overrides. Change the root’s Width or Height sizing independently and select **Inherit** to use the Main’s size again. Switching a root to Free measures its position and freezes Fill axes at their current pixel dimensions. A Free root cannot inherit Fill. To return to inherited Fill, change Position to Flow before saving the reset. You can also move or resize a selected Free root with the Canvas handles.
+
+Choose **Edit Main** to work on the source tree. Use the ordinary layer tools and Properties to edit layout, text, images and button links. Save layer properties into the draft, then select **Save Main** to publish the complete definition in one version. Changes reach its instances while their local geometry and content overrides stay in place. **Cancel** discards the draft. The workspace returns to the board and selection you were editing.
+
+**Detach instance** transfers its effective content and geometry to ordinary layers while keeping their IDs. Remove an instance through Layers to delete its projected children. A Main with linked instances can be deleted after you detach or remove them. Duplicate individual instances when a group or Artboard contains linked instances. Pinned review shows the saved appearance and realized layer anchors.
+
 ## Artboard interaction requirements
 
 A person should be able to create, find, edit, and review an Artboard without knowing the canvas shortcuts. Keep the canvas, Layers, and Properties in sync so the current target is clear before any edit.
@@ -61,6 +71,14 @@ Use `design_apply` with either `changes` or `componentOp`. Take `baseVersion`, `
 Read a fresh snapshot before applying another intent. `setOverride` changes an instance member's label or supported appearance keys. `resetOverrides` clears content overrides. Root sizing and placement have their own controls through `setInstanceGeometry`. To retain realized IDs while unlinking an instance, submit `detachInstances`. A definition can be deleted after its linked instances have been detached or removed. For immutable images in a definition, upload the original image and reference the returned path in the node's appearance, with the upload ID in the same apply request. The file remains associated with the Design while a definition references it, even when that definition has no instances.
 
 The canonical source gains an optional versioned `components` field and a raw `instance` layer kind. Update the server, dashboard and MCP clients together when deploying component support. Older strict source parsers can still read versions created before these fields appear. Saved HTML uses the rendered version. A full layout write on current sources must preserve existing instance markers and their placement.
+
+### Reorder, edit text and measure geometry
+
+Drag a selected Flow layer on the Canvas or use its **Reorder** handle in Layers. The insertion line shows the Flow slot that will receive the layer on release. With the handle focused, press Space to grab, use arrows or Home and End, then press Enter or Space to drop. Escape cancels. Free siblings keep their positions. For heading, text and button layers, double-click, press F2 or choose **Edit text on Canvas**. The inspector and Canvas share the label draft. Save or press Enter after text composition completes. Escape cancels outside composition.
+
+Free Move and Resize show guides for nearby Artboard and sibling edges or centers. Hold Alt to move without snapping. Keyboard nudging and numeric fields use exact design pixels. Select multiple layers for **Group** or one container for **Ungroup**. **Align layers** offers six edge and center actions. With a mixed selection, **Keep Flow layers in place** uses the Flow members as references. Review the candidate and save it explicitly. The preview verifies the current Artboard viewport and can show changes to surrounding Flow. It preserves children and linked instance IDs. A comment on a removed wrapper keeps its original anchor and history.
+
+For REST and MCP, send one `componentOp` of kind `editMeasuredGeometry` with the inspected `baseVersion`, opaque layout and components revisions, `boardId`, and the typed `edit` for Group, Ungroup or Align. Omit raw `changes` when sending a named operation. Member patches use the authored IDs, destination-local integer placement and only the size axes that need explicit Fixed values. The server derives structural changes and checks how the preview depended on labels, styles, components and layout. On a stale dependency, inspect and measure again. Retry a lost response with the same request UUID and unchanged operation. Within **Edit Main**, the corresponding measured operation is carried by `updateDefinition`, including new realized-ID mappings for a group wrapper. Conditional Undo reverses the author’s transaction and preserves unrelated later edits.
 
 ### Agent authoring and preview
 

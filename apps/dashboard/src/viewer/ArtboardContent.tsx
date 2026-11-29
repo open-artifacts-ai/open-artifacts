@@ -2,6 +2,7 @@ import {
   type DesignSource,
   designElementStyles,
   designMark,
+  type projectDesignComponents,
   resolveDesignAppearance,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -19,9 +20,11 @@ export function ArtboardContent({
   artboard,
   height,
   elements,
+  projection,
   appearance,
   styles,
   imageBase,
+  imagePreviews,
   version,
   selectedElement,
   selectedIds,
@@ -30,22 +33,28 @@ export function ArtboardContent({
   onOpenArtboard,
   onReplaceImage,
   onLayerPointerDown,
+  onEditLabel,
+  labelPreview,
   onLayerKeyDown,
 }: {
   outline?: number;
   artboard: Artboard;
   height: number;
   elements: NonNullable<DesignSource["native"]>["elements"];
+  projection?: ReturnType<typeof projectDesignComponents>;
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
   styles?: NonNullable<DesignSource["native"]>["styles"];
   imageBase?: string;
+  imagePreviews?: Readonly<Record<string, string>>;
   version: number;
   selectedElement?: string;
   onClippedSelection?: (element: string | undefined) => void;
   selectedIds?: readonly string[];
   onSelect: (id: string, extend: boolean, keyboard: boolean) => void;
-  onOpenArtboard: (id: string) => void;
+  onOpenArtboard?: (id: string) => void;
   onReplaceImage?: (id: string) => void;
+  labelPreview?: { id: string; text: string };
+  onEditLabel?: (id: string) => void;
   onLayerPointerDown?: (
     event: React.PointerEvent<HTMLButtonElement>,
     id: string,
@@ -140,14 +149,22 @@ export function ArtboardContent({
         if (item.kind === "instance") return null;
         const selected =
           selectedIds?.includes(item.id) ?? selectedElement === item.id;
-        const label = elements[item.id]?.value ?? item.kind;
-        const look = resolveDesignAppearance(
-          appearance?.[item.id]?.value,
-          styles?.value,
-        );
+        const linked = projection?.layer(item.id);
+        const label =
+          labelPreview?.id === item.id
+            ? labelPreview.text
+            : (linked?.label ?? elements[item.id]?.value ?? item.kind);
+        const look =
+          linked?.lineage && appearance?.[item.id]?.value == null
+            ? linked.appearance
+            : resolveDesignAppearance(
+                appearance?.[item.id]?.value,
+                styles?.value,
+              );
         const image = look?.image;
         const imageSrc = image?.startsWith("design/assets/")
-          ? imageBase && new URL(image, imageBase).href
+          ? (imagePreviews?.[image] ??
+            (imageBase && new URL(image, imageBase).href))
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
         const style = designElementStyles(
@@ -215,8 +232,20 @@ export function ArtboardContent({
                 aria-pressed={selected}
                 className={`absolute inset-0 cursor-pointer rounded-[inherit] ${controlClass}`}
                 onClick={select}
+                onDoubleClick={() => onEditLabel?.(item.id)}
                 onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
-                onKeyDown={(event) => onLayerKeyDown?.(event, item.id)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "F2" &&
+                    onEditLabel &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onEditLabel(item.id);
+                  } else onLayerKeyDown?.(event, item.id);
+                }}
               />
               {item.kind === "container" ? (
                 renderChildren(item.id, look?.direction ?? "column")
@@ -233,7 +262,7 @@ export function ArtboardContent({
                 item.kind === "ellipse" ? null : (
                 <span aria-hidden="true">{label}</span>
               )}
-              {failed && onReplaceImage && (
+              {failed && !linked?.lineage && onReplaceImage && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -243,7 +272,7 @@ export function ArtboardContent({
                   Replace image
                 </Button>
               )}
-              {selected && item.targetBoardId && (
+              {selected && item.targetBoardId && onOpenArtboard && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -277,6 +306,20 @@ export function ArtboardContent({
                 aria-pressed={selected}
                 className="absolute inset-0 cursor-pointer rounded-[inherit] hover:outline hover:outline-blue-600 focus-visible:outline focus-visible:outline-blue-600"
                 onClick={select}
+                onDoubleClick={() => onEditLabel?.(item.id)}
+                onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "F2" &&
+                    onEditLabel &&
+                    !event.nativeEvent.isComposing &&
+                    event.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onEditLabel(item.id);
+                  } else onLayerKeyDown?.(event, item.id);
+                }}
               />
               {renderChildren(item.id, look?.direction ?? "column")}
             </div>
@@ -312,6 +355,20 @@ export function ArtboardContent({
             }
             className={`relative ${controlClass} ${item.kind === "input" ? "min-h-9 rounded-md border border-slate-300 bg-white px-3 text-slate-600" : item.kind === "button" ? "rounded-[var(--oa-board-corner)] bg-zinc-900 px-4 py-2 text-white" : "rounded-sm border-0 bg-transparent p-0"}`}
             onClick={select}
+            onDoubleClick={() => onEditLabel?.(item.id)}
+            onPointerDown={(event) => onLayerPointerDown?.(event, item.id)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "F2" &&
+                onEditLabel &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                onEditLabel(item.id);
+              } else onLayerKeyDown?.(event, item.id);
+            }}
           >
             {item.kind === "image"
               ? imageContent
@@ -347,7 +404,7 @@ export function ArtboardContent({
             ) : (
               control
             )}
-            {failed && onReplaceImage && (
+            {failed && !linked?.lineage && onReplaceImage && (
               <Button
                 size="sm"
                 variant="outline"
@@ -357,7 +414,7 @@ export function ArtboardContent({
                 Replace image
               </Button>
             )}
-            {selected && target && (
+            {selected && target && onOpenArtboard && (
               <Button
                 size="sm"
                 variant="outline"
