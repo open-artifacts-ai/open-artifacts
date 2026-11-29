@@ -5,6 +5,7 @@
 // rounds, each a p95 of RUNS requests after warm-up for the route and for
 // GET /api/v1/me back to back; the bar is the median per-round ratio.
 // Part of `pnpm test:cpu`.
+import { createHash } from "node:crypto";
 import { GOOGLE_JWKS_URL, GOOGLE_TOKEN_URL } from "@oa/auth-core";
 import { AUTH, LIMITS, newId } from "@oa/shared";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -15,6 +16,7 @@ import {
   type Ctx,
   call,
   htmlDoc,
+  makeEnv,
   ok,
   type Scenario,
   sample,
@@ -22,6 +24,7 @@ import {
   summarize,
 } from "../../scripts/bench.js";
 import { FakeSocket, meterDo } from "../../scripts/bench-env.js";
+import { createPat } from "../../src/auth/pat.js";
 import { getDb } from "../../src/db/client.js";
 import { users } from "../../src/db/schema.js";
 import type { ArtifactRuntime } from "../../src/runtime/do.js";
@@ -85,7 +88,10 @@ beforeAll(async () => {
     vi.spyOn(console, k).mockImplementation(() => {});
   c = await setup();
 }, 120_000);
-afterAll(() => vi.restoreAllMocks());
+afterAll(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 /** The bench env with direct sign-in (Google direct and codes) and a fake mailer. */
 function signInEnv(): { env: BenchEnv; codeFor: (to: string) => string } {
@@ -278,6 +284,96 @@ async function upload(env: BenchEnv, page: string, put = true) {
   return { ...up, putReq };
 }
 
+// The Worker-side code still uses its real stream pipeline. Node lacks
+// workerd's FixedLengthStream; the binary framing invariant is tested on R2.
+class BenchFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+  constructor(_length: number) {
+    super();
+  }
+}
+
+function stagedUploadPut(bytes: number, label: string): Scenario {
+  const name = `staged upload PUT with native SHA (${label})`;
+  let body: Uint8Array;
+  let sha256: string;
+  let scenario: Promise<{ env: BenchEnv; token: string }> | undefined;
+  let previous: string | undefined;
+  return {
+    name,
+    budgetMs: BAR_MS,
+    bucket: "worker",
+    prepare: async () => {
+      scenario ??= (async () => {
+        body = new Uint8Array(bytes).fill(0x61);
+        sha256 = createHash("sha256").update(body).digest("hex");
+        const env = makeEnv();
+        const id = newId();
+        await getDb(env).insert(users).values({
+          id,
+          email: "staging-cpu@example.com",
+          name: "Staging CPU",
+          role: "owner",
+          createdAt: Date.now(),
+        });
+        const { token } = await createPat(env, id, "staging-cpu");
+        env.DB.sqlite.exec(
+          "insert into settings(key, value) values ('upload_protocol', '2')",
+        );
+        vi.stubGlobal("FixedLengthStream", BenchFixedLengthStream);
+        return { env, token };
+      })();
+      const { env, token } = await scenario;
+      if (previous) {
+        env.DB.sqlite
+          .prepare(
+            "update uploads set stage_phase = 'released', stage_revision = stage_revision + 1 where id = ?",
+          )
+          .run(previous);
+        env.DB.sqlite.prepare("delete from uploads where id = ?").run(previous);
+        env.FILES.objects.clear();
+      }
+      const up = (await (
+        await ok(
+          await call(
+            env,
+            apiReq(
+              token,
+              "/api/v1/uploads",
+              "POST",
+              json({
+                path: "index.html",
+                size: body.length,
+                sha256,
+              }),
+            ),
+          ),
+          name,
+        )
+      ).json()) as { url: string; uploadId: string };
+      previous = up.uploadId;
+      const url = new URL(up.url);
+      return step(
+        env,
+        new Request(`${APP}${url.pathname}${url.search}`, {
+          method: "PUT",
+          // The native HTTP ingress hands the Worker a stream of bytes.
+          // Avoid charging the mock for deferred string-to-buffer encoding.
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let offset = 0; offset < body.length; offset += 64 * 1024)
+                controller.enqueue(body.subarray(offset, offset + 64 * 1024));
+              controller.close();
+            },
+          }),
+          duplex: "half",
+          headers: { "content-length": String(body.length) },
+        } as RequestInit),
+        name,
+      );
+    },
+  };
+}
+
 function routes(): Scenario[] {
   const { env } = c;
   const spacesOn = { ...env, FEATURES: "spaces" } as BenchEnv;
@@ -348,6 +444,8 @@ function routes(): Scenario[] {
         "upload create",
       ),
     ),
+    stagedUploadPut(250 * 1024, "250 KB"),
+    stagedUploadPut(LIMITS.fileBytes, "25 MiB"),
     w("upload PUT 250 KB", async () => {
       const up = await upload(env, page, false);
       return step(env, up.putReq(), "upload PUT");
@@ -534,6 +632,8 @@ describe(`code CPU ≤ ${BAR_MS} ms per route (p95, median of ${REPEATS})`, () =
     "search (spaces)",
     "inline publish 128 KB escape-heavy",
     "upload create",
+    "staged upload PUT with native SHA (250 KB)",
+    "staged upload PUT with native SHA (25 MiB)",
     "upload PUT 250 KB",
     "publish { uploadId } 250 KB html",
     "data doc write 256 KB (worker)",

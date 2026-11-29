@@ -100,6 +100,7 @@ type World = {
   /** Called with each MCP method the app host sees. */
   onMcp?: (method: string) => void;
   /** Any statement matching this fails (earlier statements keep their effects). */
+  uploadProtocol?: string;
   failOn?: RegExp;
   /** The first d1 command answers with one result fewer than statements. */
   shortResult?: boolean;
@@ -321,6 +322,14 @@ export function world(w: World = {}) {
       if (w.d1Fails && st.includes("INSERT INTO tokens"))
         throw new Error("D1 down");
       if (w.failOn?.test(st)) throw new Error("D1 statement failed");
+      if (st.includes("AS protocol") && st.includes("'upload_protocol'")) {
+        out.push({
+          results: [{ protocol: w.uploadProtocol ?? "1" }],
+          success: true,
+          meta: { changes: 0 },
+        });
+        continue;
+      }
       if (is(/^SELECT id FROM tokens WHERE id = '([^']*)'/)) {
         const id = m[1];
         results = db.tokens.filter((t) => t.id === id && !t.revoked_at);

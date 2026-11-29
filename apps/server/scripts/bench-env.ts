@@ -8,6 +8,7 @@
  * is metered separately and subtracted; Durable Object work is metered into
  * its own bucket (a DO invocation has its own CPU budget).
  */
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -193,48 +194,122 @@ const toStream = (b: Uint8Array) =>
   });
 
 export class R2Shim {
+  private readonly nativeBodies = new WeakMap<ReadableStream, Uint8Array>();
   readonly objects = new Map<
     string,
-    { bytes: Uint8Array; contentType?: string }
+    {
+      bytes: Uint8Array;
+      contentType?: string;
+      etag?: string;
+      customMetadata?: Record<string, string>;
+    }
   >();
   async put(
     key: string,
     value: Uint8Array | ArrayBuffer | string | ReadableStream,
-    opts?: { httpMetadata?: { contentType?: string } },
+    opts?: {
+      httpMetadata?: { contentType?: string };
+      customMetadata?: Record<string, string>;
+      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+      sha256?: string;
+    },
   ) {
     meter.r2Ops++;
-    // Upload PUTs stream (bench setup only).
-    if (value instanceof ReadableStream)
-      value = new Uint8Array(await new Response(value).arrayBuffer());
+    if (value instanceof ReadableStream) {
+      // Passing an untouched R2 response body back to its native binding
+      // does not iterate the bytes in Worker JS. The shim keeps that direct
+      // binding-to-binding path outside the Worker-side byte drain.
+      const native = this.nativeBodies.get(value);
+      if (native) value = native;
+    }
+    if (value instanceof ReadableStream) {
+      const reader = value.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunks.push(next.value);
+        total += next.value.length;
+      }
+      value = metered("external", () => {
+        const bytes = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return bytes;
+      });
+    }
     const bytes =
       typeof value === "string"
         ? new TextEncoder().encode(value)
         : value instanceof Uint8Array
           ? value
           : new Uint8Array(value);
-    this.objects.set(key, {
-      bytes,
-      contentType: opts?.httpMetadata?.contentType,
+    return metered("external", () => {
+      const current = this.objects.get(key);
+      if (
+        (opts?.onlyIf?.etagMatches &&
+          opts.onlyIf.etagMatches !== current?.etag) ||
+        (opts?.onlyIf?.etagDoesNotMatch === "*" && current)
+      )
+        return null;
+      if (
+        opts?.sha256 &&
+        createHash("sha256").update(bytes).digest("hex") !== opts.sha256
+      )
+        throw new Error("Checksum mismatch (10037)");
+      const etag =
+        opts?.onlyIf || opts?.customMetadata
+          ? createHash("md5").update(bytes).digest("hex")
+          : "";
+      this.objects.set(key, {
+        bytes,
+        etag,
+        contentType: opts?.httpMetadata?.contentType,
+        customMetadata: opts?.customMetadata,
+      });
+      return {
+        key,
+        size: bytes.length,
+        etag,
+        customMetadata: opts?.customMetadata,
+      };
     });
-    return { key, size: bytes.length };
   }
   async get(
     key: string,
-    opts?: { range?: { offset: number; length: number } },
+    opts?: {
+      range?: { offset: number; length: number };
+      onlyIf?: { etagMatches?: string };
+    },
   ) {
     meter.r2Ops++;
     const o = this.objects.get(key);
     if (!o) return null;
+    if (opts?.onlyIf?.etagMatches && opts.onlyIf.etagMatches !== o.etag)
+      return {
+        key,
+        size: o.bytes.length,
+        etag: o.etag,
+        customMetadata: o.customMetadata,
+      };
     const b = opts?.range
       ? o.bytes.subarray(
           opts.range.offset,
           opts.range.offset + opts.range.length,
         )
       : o.bytes;
+    const body = metered("external", () => toStream(b));
+    this.nativeBodies.set(body, b);
     return {
       key,
       size: o.bytes.length,
-      body: toStream(b),
+      etag: o.etag,
+      customMetadata: o.customMetadata,
+      body,
       httpMetadata: { contentType: o.contentType },
       text: async () => new TextDecoder().decode(b),
       arrayBuffer: async () => b.slice().buffer,
@@ -243,7 +318,14 @@ export class R2Shim {
   async head(key: string) {
     meter.r2Ops++;
     const o = this.objects.get(key);
-    return o ? { key, size: o.bytes.length } : null;
+    return o
+      ? {
+          key,
+          size: o.bytes.length,
+          etag: o.etag,
+          customMetadata: o.customMetadata,
+        }
+      : null;
   }
   async delete(keys: string | string[]) {
     meter.r2Ops++;
