@@ -236,6 +236,51 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     expect(clock.active()).toHaveLength(0);
   });
 
+  it("still links a still-running original session when the daemon starts 11 minutes after spooling (acceptance clock starts when daemon answers)", async () => {
+    const pendingDir = mkdtempSync(join(tmpdir(), "ob-retry-11m-"));
+    const spooledAt = Date.now();
+    writePendingProof(pendingDir, {
+      v: 1,
+      pid: 4242,
+      hash: HASH,
+      at: spooledAt,
+      procStart: "t0",
+      reason: "daemon_unreachable",
+    });
+
+    // Daemon does not start until 11 minutes later; original PID + procStart still live!
+    later(11 * 60_000);
+    const { h, clock } = await startScene({
+      pendingDir,
+      procStart: () => "t0",
+    });
+    const bind = await h.next("link_bind");
+    expect(bind).toMatchObject({ agent_ref: "s-design", hash: HASH });
+    expect(readPendingProofs(pendingDir)).toHaveLength(0);
+    expect(clock.active()).toHaveLength(0);
+
+    // Same 11-minute delay when the PID was reused: still rejected, never bound!
+    await stopAll();
+    vi.useRealTimers();
+    const reusedDir = mkdtempSync(join(tmpdir(), "ob-retry-11m-reuse-"));
+    writePendingProof(reusedDir, {
+      v: 1,
+      pid: 4242,
+      hash: HASH,
+      at: Date.now(),
+      procStart: "t-old",
+      reason: "daemon_unreachable",
+    });
+    later(11 * 60_000);
+    const r = await startScene({
+      pendingDir: reusedDir,
+      procStart: () => "t0",
+    });
+    await r.h.quiet();
+    expect(r.h.of("link_bind")).toHaveLength(0);
+    expect(readPendingProofs(reusedDir)).toHaveLength(0);
+  });
+
   it("adopts and binds a spooled proof even in a non-default bus home (discover: false)", async () => {
     const pendingDir = mkdtempSync(join(tmpdir(), "ob-retry-nondisc-"));
     writePendingProof(pendingDir, {

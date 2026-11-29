@@ -2677,6 +2677,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let pendingWatcher: FSWatcher | undefined;
   let pendingParentWatcher: FSWatcher | undefined;
   let pendingStopped = false;
+  /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
+  const pendingFirstSeen = new Map<string, number>();
   const closePendingParentWatch = (): void => {
     if (!pendingParentWatcher) return;
     try {
@@ -2771,6 +2773,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       pendingStop = undefined;
       cl.onPendingDrain?.();
       const items = readPendingProofs(pendingDir, undefined, log);
+      const activeFiles = new Set(items.map((i) => i.file));
+      for (const f of [...pendingFirstSeen.keys()])
+        if (!activeFiles.has(f)) pendingFirstSeen.delete(f);
       const remaining = new Set<number>();
       if (items.length === 0) {
         pendingSpoolPids = remaining;
@@ -2783,19 +2788,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           .all()
           .find((a) => a.kind === "claude-code" && a.live && a.pid === pid);
       for (const { file, entry } of items) {
-        if (now - entry.at > PENDING_PROOF_MS) {
-          removePendingProof(file);
-          noteUnbound("no_live_record", entry.pid);
-          continue;
-        }
         if (!running(entry.pid)) {
           removePendingProof(file);
+          pendingFirstSeen.delete(file);
           continue;
         }
+        const firstSeen = pendingFirstSeen.get(file) ?? now;
+        pendingFirstSeen.set(file, firstSeen);
         const start = startOfPid(entry.pid);
         if (start === null || start === undefined) {
-          if (now - entry.at >= PENDING_RETRY_MS) {
+          if (now - firstSeen >= PENDING_RETRY_MS) {
             removePendingProof(file);
+            pendingFirstSeen.delete(file);
             noteUnbound("no_process_start", entry.pid);
           } else {
             remaining.add(entry.pid);
@@ -2805,6 +2809,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // Original process identity check: entry.procStart is required.
         if (entry.procStart !== start) {
           removePendingProof(file);
+          pendingFirstSeen.delete(file);
           noteUnbound("process_mismatch", entry.pid);
           continue;
         }
@@ -2816,12 +2821,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           rec = findLive(entry.pid);
         }
         if (!rec || rec.procStart === undefined) {
-          remaining.add(entry.pid);
+          if (now - firstSeen > PENDING_PROOF_MS) {
+            removePendingProof(file);
+            pendingFirstSeen.delete(file);
+            noteUnbound("no_live_record", entry.pid);
+          } else {
+            remaining.add(entry.pid);
+          }
           continue;
         }
         if (rec.procStart !== start) {
-          if (now - entry.at >= PENDING_RETRY_MS) {
+          if (now - firstSeen >= PENDING_RETRY_MS) {
             removePendingProof(file);
+            pendingFirstSeen.delete(file);
             noteUnbound("process_mismatch", entry.pid);
           } else {
             remaining.add(entry.pid);
@@ -2832,11 +2844,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (homedOf(rec) === undefined) {
           holdProof(want, rec, entry.hash);
           removePendingProof(file);
+          pendingFirstSeen.delete(file);
           continue;
         }
         if (want !== homedOf(rec)) {
           dropProof(want, rec, entry.hash);
           removePendingProof(file);
+          pendingFirstSeen.delete(file);
           continue;
         }
         proofIssues.delete(entry.pid);
@@ -2844,6 +2858,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         persistLinks();
         sendLink(rec, entry.hash);
         removePendingProof(file);
+        pendingFirstSeen.delete(file);
         ev("claude_proof_retried", {
           pid: entry.pid,
           ref: rec.ref,
