@@ -759,9 +759,14 @@ describe("ci.yml", () => {
       expect(pack).toBeDefined();
       expect(pack.run).toContain('npm pkg set "version=0.0.0-pr"');
       expect(pack.run).toContain("npm pack --pack-destination");
+      expect(pack.run).toContain('mkdir -p "$out" "$clean"');
+      expect(pack.run).toContain('cd "$clean"');
       expect(pack.run).toContain("npm init -y");
       expect(pack.run).toContain('npm install --ignore-scripts "$tgz"');
       expect(pack.run).toContain("scripts/ci/check-bus-bundle.ts");
+      expect(pack.run).toContain(
+        '--installed "$clean/node_modules/@open-artifacts/bus"',
+      );
       expect(pack.run).toContain("./node_modules/.bin/oa-bus --version");
       expect(pack.run).toContain("oa-bus 0.0.0-pr");
       expect(pack.run).toContain("./node_modules/.bin/oa-bus doctor");
