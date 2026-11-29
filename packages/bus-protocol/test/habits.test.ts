@@ -33,11 +33,11 @@ describe("the brief rules (#3043)", () => {
     expect(BRIEF_RULES).toContain("the bus skill");
     // No letters in option labels: the card adds them (#3040).
     expect(BRIEF_RULES).toContain("no letters or numbers");
-    // Check earlier answers and read-only state first; record outside steps with "Done?" (#3079).
+    // Check earlier answers and read-only state first; record steps the user does with "Done?" (#3079).
     expect(BRIEF_RULES).toContain("look for an earlier answer");
-    expect(BRIEF_RULES).toContain("check real state read-only first");
+    expect(BRIEF_RULES).toContain("check the real state read-only");
     expect(BRIEF_RULES).toContain(
-      'step outside Open Artifacts with a "Done?" ask as the record',
+      'End each step they do outside Open Artifacts with a "Done?" ask.',
     );
   });
 });

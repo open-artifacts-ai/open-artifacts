@@ -106,7 +106,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
 
   it('carries the check-first and "Done?" ask rules in both BRIEF_RULES and the agents skill (#3079)', () => {
     expect(BRIEF_RULES).toContain(
-      '- Before asking your user, look for an earlier answer and check real state read-only first. End any step outside Open Artifacts with a "Done?" ask as the record.',
+      '- Before asking your user, look for an earlier answer and check the real state read-only. End each step they do outside Open Artifacts with a "Done?" ask.',
     );
     const agents = renderSkillPartTemplate("agents");
     expect(agents).toContain("look for an earlier answer");
