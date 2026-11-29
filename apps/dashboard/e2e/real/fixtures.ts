@@ -250,16 +250,23 @@ export async function startServer(): Promise<() => Promise<void>> {
         `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
     return async () => {
-      const gone = new Promise<boolean>((r) =>
-        exited ? r(true) : proc.once("exit", () => r(true)),
-      );
+      const gone = exited
+        ? Promise.resolve(true)
+        : new Promise<boolean>((resolve) => {
+            const onDone = () => {
+              clearTimeout(timer);
+              resolve(true);
+            };
+            const timer = setTimeout(() => {
+              proc.removeListener("exit", onDone);
+              resolve(false);
+            }, 10_000).unref();
+            proc.once("exit", onDone);
+          });
       kill();
-      const timeout = new Promise<boolean>((r) =>
-        setTimeout(() => r(false), 10_000).unref(),
-      );
       // Still up after SIGTERM: kill the whole group (workerd too) while the
       // group is certainly still ours.
-      if (!(await Promise.race([gone, timeout]))) kill("SIGKILL");
+      if (!(await gone)) kill("SIGKILL");
       process.removeListener("exit", onExit);
       rmSync(dir, { recursive: true, force: true });
     };
