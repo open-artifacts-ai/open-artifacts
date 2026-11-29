@@ -633,6 +633,10 @@ function componentTargets(op: DesignComponentOp) {
     ...("definitionId" in op && { definitionId: op.definitionId }),
     ...("instanceIds" in op && { instanceIds: op.instanceIds }),
     ...("rootLayerId" in op && { rootLayerId: op.rootLayerId }),
+    ...(op.kind === "editMeasuredGeometry" && {
+      boardId: op.boardId,
+      rootIds: op.edit.rootIds,
+    }),
   };
 }
 
@@ -713,8 +717,14 @@ export async function commitDesign(
         ];
         if ("layoutRevision" in op)
           expected.push({ field: "layout", revision: op.layoutRevision });
+        if (op.kind === "updateDefinition" && op.measured)
+          expected.push({
+            field: "layout",
+            revision: op.measured.layoutRevision,
+          });
         for (const field of componentDependencies(base.native, op))
-          expected.push({ field, revision: readField(base, field).revision });
+          if (!expected.some((guard) => guard.field === field))
+            expected.push({ field, revision: readField(base, field).revision });
         const stale = expected.filter(
           ({ field, revision }) =>
             readField(base, field).revision !== revision ||

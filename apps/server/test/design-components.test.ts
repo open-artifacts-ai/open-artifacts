@@ -709,3 +709,98 @@ it("restores an old board whose ID is retained as a later component tombstone", 
   expect(await errOf(refused)).toMatchObject({ details: { target: f.mobile } });
   expect((await f.inspect()).version).toBe(retired.version);
 });
+
+it("guards measured sibling labels and groups linked and ordinary roots in one receipt", async () => {
+  const f = await portal();
+  await f.saved(await f.post(f.path, f.promote(await f.inspect())));
+  const head = await f.inspect();
+  const label = uuid();
+  const value = structuredClone(head.native.layout.value);
+  value[0].boards[0].elements.push({
+    id: label,
+    kind: "text",
+    parentId: f.group,
+  });
+  await f.saved(
+    await f.post(f.path, {
+      baseVersion: head.version,
+      requestId: uuid(),
+      changes: [
+        { field: "layout", revision: head.native.layout.revision, value },
+        {
+          field: designElementField(label),
+          revision: null,
+          value: "Neighbour",
+        },
+      ],
+    }),
+  );
+  const preview = await f.inspect();
+  const wrapper = uuid();
+  const command = (base: typeof preview) =>
+    f.payload(base, {
+      kind: "editMeasuredGeometry",
+      ...f.revisions(base),
+      boardId: f.desktop,
+      edit: {
+        kind: "group",
+        rootIds: [f.root, label],
+        wrapper: {
+          id: wrapper,
+          label: "Editable group",
+          appearance: { padding: 0 },
+        },
+        patches: { [f.root]: { width: 110 }, [label]: {} },
+      },
+    });
+  const rename = async (base: typeof preview, value: string) =>
+    f.saved(
+      await f.post(f.path, {
+        baseVersion: base.version,
+        requestId: uuid(),
+        changes: [
+          {
+            field: designElementField(label),
+            revision: base.native.elements[label].revision,
+            value,
+          },
+        ],
+      }),
+    );
+  const stale = command(preview);
+  await rename(preview, "Measured changed");
+  const current = await f.inspect();
+  expect((await f.post(f.path, stale)).status).toBe(409);
+  expect((await f.inspect()).version).toBe(current.version);
+  const request = command(current);
+  const result = await f.saved(await f.post(f.path, request));
+  expect(await f.saved(await f.post(f.path, request))).toEqual(result);
+  const grouped = await f.inspect();
+  expect(grouped.native.layout.value[0].boards[0].elements).toEqual([
+    { id: f.group, kind: "container" },
+    { id: wrapper, kind: "container", parentId: f.group },
+    { id: f.root, kind: "instance", parentId: wrapper },
+    { id: label, kind: "text", parentId: wrapper },
+  ]);
+  expect(grouped.native.components?.value?.instances[f.root]).toMatchObject({
+    ...current.native.components?.value?.instances[f.root],
+    rootSize: { width: { mode: "fixed", px: 110 } },
+  });
+  expect(grouped.native.appearance?.[f.root]).toEqual(
+    current.native.appearance?.[f.root],
+  );
+  await rename(grouped, "Later independent label");
+  await f.saved(
+    await f.post(`${f.path}/undo`, {
+      version: result.version,
+      requestId: uuid(),
+    }),
+  );
+  const undone = await f.inspect();
+  expect(undone.native.layout.value).toEqual(current.native.layout.value);
+  expect(undone.native.elements[label].value).toBe("Later independent label");
+  expect(undone.native.elements[wrapper].value).toBeNull();
+  expect(undone.native.components?.value).toEqual(
+    current.native.components?.value,
+  );
+});

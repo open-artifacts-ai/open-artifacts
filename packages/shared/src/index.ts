@@ -8,6 +8,7 @@ export * from "./comments.js";
 export * from "./design.js";
 export * from "./design-components.js";
 export * from "./design-image.js";
+export * from "./design-measured.js";
 export * from "./design-surface.js";
 export * from "./doc-frames.js";
 export * from "./errors.js";

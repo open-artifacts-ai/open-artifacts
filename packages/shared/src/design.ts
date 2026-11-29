@@ -464,7 +464,54 @@ const destination = structure.extend({
   layerIds: IdMap,
 });
 const InstanceIds = z.array(DesignElementIdSchema).min(1).max(96);
+const MeasuredPatch = z.strictObject({
+  placement: DesignLayerPlacementSchema.nullable().optional(),
+  width: pixels(1, 4096).optional(),
+  height: pixels(1, 4096).optional(),
+});
+const MeasuredAction = z.strictObject({
+  rootIds: InstanceIds,
+  patches: boundedIdMap(MeasuredPatch),
+});
+export const DesignMeasuredEditSchema = z.discriminatedUnion("kind", [
+  MeasuredAction.extend({
+    kind: z.literal("group"),
+    wrapper: z.strictObject({
+      id: DesignElementIdSchema,
+      label: Label,
+      placement: DesignLayerPlacementSchema.optional(),
+      appearance: DesignAppearanceSchema.pick({
+        width: true,
+        height: true,
+        widthMode: true,
+        heightMode: true,
+        padding: true,
+        gap: true,
+        direction: true,
+        wrap: true,
+        align: true,
+        justify: true,
+      }),
+    }),
+  }),
+  MeasuredAction.extend({
+    kind: z.literal("ungroup"),
+    wrapperId: DesignElementIdSchema,
+  }),
+  MeasuredAction.extend({
+    kind: z.literal("align"),
+    axis: z.enum(["x", "y"]),
+    edge: z.enum(["start", "center", "end"]),
+  }),
+]);
+export type DesignMeasuredEdit = z.infer<typeof DesignMeasuredEditSchema>;
+export type DesignMeasuredPatch = z.infer<typeof MeasuredPatch>;
 export const DesignComponentOpSchema = z.discriminatedUnion("kind", [
+  structure.extend({
+    kind: z.literal("editMeasuredGeometry"),
+    boardId: Revision,
+    edit: DesignMeasuredEditSchema,
+  }),
   structure.extend({
     kind: z.literal("createFromSelection"),
     boardId: Revision,
@@ -484,6 +531,12 @@ export const DesignComponentOpSchema = z.discriminatedUnion("kind", [
     definitionId: DesignElementIdSchema,
     ...Definition.shape,
     addedLayerIdsByInstance: boundedIdMap(IdMap),
+    measured: z
+      .strictObject({
+        layoutRevision: Revision,
+        edit: DesignMeasuredEditSchema,
+      })
+      .optional(),
   }),
   operation.extend({
     kind: z.literal("duplicateDefinition"),
@@ -565,7 +618,10 @@ export const DesignApplyChangesSchema = DesignApplyBaseSchema.extend({
 export const DesignApplyComponentSchema = DesignApplyBaseSchema.extend({
   componentOp: DesignComponentOpSchema,
 });
-export const DesignApplySchema = z.union([DesignApplyChangesSchema, DesignApplyComponentSchema]);
+export const DesignApplySchema = z.union([
+  DesignApplyChangesSchema,
+  DesignApplyComponentSchema,
+]);
 export const DesignApplyToolSchema = DesignApplyBaseSchema.extend({
   id: DesignInspectSchema.shape.id,
   changes: DesignApplyChangesSchema.shape.changes.optional(),
