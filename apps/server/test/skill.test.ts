@@ -1052,6 +1052,28 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
         expect(md).not.toContain("{{");
       }
     }
+    // Realistic staging hostname (38 chars, repeated in URLs) with bus+spaces
+    // also stays under 10 KB for every harness including Pi (#3167, #3169).
+    const stagingHost = "t-3167-live.open-artifacts-staging.app";
+    for (const h of harnesses) {
+      const url = h
+        ? `https://${stagingHost}/skill.md?harness=${h}`
+        : `https://${stagingHost}/skill.md`;
+      const r = await get(
+        url,
+        {},
+        E({
+          APP_HOST: stagingHost,
+          PLAN: "paid",
+          HOSTED: "1",
+          FEATURES: "bus,spaces",
+        }),
+      );
+      expect(r.status, `staging:${h ?? "plain"}`).toBe(200);
+      expect(bytes(await r.text()), `staging:${h ?? "plain"}`).toBeLessThan(
+        10 * 1024,
+      );
+    }
   });
 
   it("INSTRUCTIONS is under 2 KB for every plan and spaces variant", () => {
@@ -1195,7 +1217,7 @@ describe("import skill part and MCP resource (#1627)", () => {
     const fm = frontmatter(md);
     // Lazy-skill harnesses see only frontmatter description on turn 1.
     expect(fm.description).toContain("create_upload");
-    expect(fm.description).toMatch(/never read/i);
+    expect(fm.description).toMatch(/without reading/i);
     // Core ## Publishing must carry the 3-step upload rule, not tell agents to inline disk files under 128 KB.
     const pub = md.split("\n## Publishing\n")[1]?.split("\n## ")[0] ?? "";
     expect(pub).toContain("create_upload");
