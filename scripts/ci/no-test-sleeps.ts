@@ -535,7 +535,11 @@ function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
 }
 
 /** True when `node` executes under unconditionally active fake `setTimeout` timers in its enclosing scopes. */
-function hasFakeSetTimeoutActive(node: ts.Node): boolean {
+function hasFakeSetTimeoutActive(
+  node: ts.Node,
+  initialActive = false,
+  stopAt?: ts.Node,
+): boolean {
   // Collect enclosing statement lists from outermost to innermost, pairing each
   // with the direct child statement containing `node`.
   const layers: Array<{
@@ -552,12 +556,13 @@ function hasFakeSetTimeoutActive(node: ts.Node): boolean {
       if (stmt)
         layers.push({ statements: parent.statements, targetStmt: stmt });
     }
+    if (parent === stopAt) break;
     child = parent;
     parent = parent.parent;
   }
   layers.reverse();
 
-  let active = false;
+  let active = initialActive;
   for (const { statements, targetStmt } of layers) {
     for (const stmt of statements) {
       if (stmt === targetStmt) break;
@@ -567,24 +572,59 @@ function hasFakeSetTimeoutActive(node: ts.Node): boolean {
   return active;
 }
 
+/** Follows simple `const b = a` alias chains to the root binding that originally captured the timer. */
+function rootCapturedBinding(binding: ts.Node): ts.Node {
+  let cur = binding;
+  const seen = new Set<ts.Node>([cur]);
+  while (
+    cur.parent &&
+    ts.isVariableDeclaration(cur.parent) &&
+    cur.parent.initializer &&
+    ts.isIdentifier(cur.parent.initializer)
+  ) {
+    const next = resolveBinding(cur.parent.initializer);
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cur = next;
+  }
+  return cur;
+}
+
+/** True if `node` is lexically nested inside `ancestor`. */
+function isDescendantOf(node: ts.Node, ancestor: ts.Node): boolean {
+  let cur: ts.Node | undefined = node;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
 /**
  * True when `call` invokes a `setTimeout` that is actually patched by active
- * fake timers at `promiseNode` (not a reference captured before fake timers
- * were enabled or a hoisted `node:timers` ESM import).
+ * fake timers at the point `call` runs (not a reference captured before fake
+ * timers were enabled, not a copied pre-mock alias, not a hoisted `node:timers`
+ * ESM import, and not after an in-executor `reset()` / `useRealTimers()`).
  */
 function isMockedTimerCall(
   call: ts.CallExpression,
   promiseNode: ts.NewExpression,
+  body: ts.Node,
 ): boolean {
-  if (!hasFakeSetTimeoutActive(promiseNode)) return false;
+  const clockActive = isDescendantOf(call, promiseNode)
+    ? hasFakeSetTimeoutActive(call)
+    : hasFakeSetTimeoutActive(call, hasFakeSetTimeoutActive(promiseNode), body);
+  if (!clockActive) return false;
+
   const expr = call.expression;
   if (ts.isIdentifier(expr)) {
     const binding = resolveBinding(expr);
     // Unshadowed global `setTimeout` is looked up dynamically at call time.
     if (!binding) return true;
-    // A local variable alias is only mocked if captured while fake timers were already active.
-    if (binding.parent && ts.isVariableDeclaration(binding.parent)) {
-      return hasFakeSetTimeoutActive(binding);
+    const root = rootCapturedBinding(binding);
+    // A local variable alias is only mocked if its original capture happened under active fake timers.
+    if (root.parent && ts.isVariableDeclaration(root.parent)) {
+      return hasFakeSetTimeoutActive(root);
     }
     return false;
   }
@@ -596,11 +636,11 @@ function isMockedTimerCall(
     const receiverBinding = resolveBinding(expr.expression);
     if (!receiverBinding && GLOBAL_RECEIVERS.has(expr.expression.text))
       return true;
-    if (
-      receiverBinding?.parent &&
-      ts.isVariableDeclaration(receiverBinding.parent)
-    ) {
-      return hasFakeSetTimeoutActive(receiverBinding);
+    if (receiverBinding) {
+      const root = rootCapturedBinding(receiverBinding);
+      if (root.parent && ts.isVariableDeclaration(root.parent)) {
+        return hasFakeSetTimeoutActive(root);
+      }
     }
   }
   return false;
@@ -672,7 +712,7 @@ function isBareTimeoutPromise(
       if (bad) return false;
       if (ts.isCallExpression(n)) {
         if (isTimerCallee(n.expression, "setTimeout", bindings)) {
-          if (isMockedTimerCall(n, node)) return undefined;
+          if (isMockedTimerCall(n, node, body)) return undefined;
           const timerBinding = timerAssignedBinding(n);
           if (
             !timerBinding ||

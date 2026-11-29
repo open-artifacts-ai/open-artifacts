@@ -144,6 +144,32 @@ describe("no-test-sleeps", () => {
         ].join("\n"),
       ),
     ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          "const native = setTimeout;",
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "const schedule = native;",
+          "await new Promise((resolve) => schedule(resolve, 5));",
+          "mock.timers.reset();",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
+
+    expect(
+      found(
+        [
+          'import { mock } from "node:test";',
+          'mock.timers.enable({ apis: ["setTimeout"] });',
+          "await new Promise((resolve) => {",
+          "  mock.timers.reset();",
+          "  setTimeout(resolve, 5);",
+          "});",
+        ].join("\n"),
+      ),
+    ).toEqual(["setTimeout promise"]);
   });
 
   it("leaves a signal wait with a clearTimeout deadline, fake clocks, strings and comments alone", () => {
