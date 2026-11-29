@@ -24,6 +24,7 @@ import {
   uniq,
 } from "./auth-helpers.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
+import { fetchAndWait } from "./helpers.js";
 
 // P2 Task 11, install side: Google through the hosted broker. The real broker
 // module runs behind the BROKER service binding; the install verifies Google's
@@ -91,10 +92,10 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 const get = (e: Env, path: string, cookie?: string) =>
-  app.fetch(
+  fetchAndWait(
+    app,
     new Request(`${APP}${path}`, cookie ? { headers: { cookie } } : {}),
     e,
-    ctx,
   );
 const loc = (r: Response) => r.headers.get("location") ?? "";
 
