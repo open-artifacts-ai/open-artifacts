@@ -463,4 +463,93 @@ describe("pi session proof on /mcp (#1856)", () => {
     await vi.waitFor(() => expect(d.frames).toHaveLength(1));
     for (const h of handlers.get("session_shutdown") ?? []) await h({}, ctx());
   });
+
+  it("sets direct toolExposure for create_upload and publish_artifact while preserving user overrides (#3167)", async () => {
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+      },
+    });
+    const p1 = pi();
+    await p1.emit("session_start");
+    expect(p1.regs.at(-1)?.config.toolExposure).toEqual({
+      create_upload: "direct",
+      publish_artifact: "direct",
+    });
+    await p1.emit("session_shutdown");
+
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        toolExposure: {
+          create_upload: "codemode",
+          delete_artifact: "hidden",
+        },
+      },
+    });
+    const p2 = pi();
+    await p2.emit("session_start");
+    expect(p2.regs.at(-1)?.config.toolExposure).toEqual({
+      create_upload: "codemode",
+      publish_artifact: "direct",
+      delete_artifact: "hidden",
+    });
+    await p2.emit("session_shutdown");
+
+    // Explicit server-level exposure ("hidden", "deferred", "codemode") is left untouched.
+    for (const exposure of ["hidden", "deferred", "codemode"]) {
+      writeEntry({
+        ...ENTRY,
+        config: {
+          type: "http",
+          url: ENTRY.config.url,
+          headers: ENTRY.config.headers,
+          exposure,
+        },
+      });
+      const px = pi();
+      await px.emit("session_start");
+      expect(px.regs.at(-1)?.config.toolExposure, exposure).toBeUndefined();
+      await px.emit("session_shutdown");
+    }
+
+    // Wildcard toolExposure rule (publish_* = hidden) must not be overridden by an exact default.
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        toolExposure: { "publish_*": "hidden" },
+      },
+    });
+    const p4 = pi();
+    await p4.emit("session_start");
+    expect(p4.regs.at(-1)?.config.toolExposure).toEqual({
+      "publish_*": "hidden",
+      create_upload: "direct",
+    });
+    await p4.emit("session_shutdown");
+
+    // Catch-all wildcard ("*") covers both tools and leaves toolExposure untouched.
+    writeEntry({
+      ...ENTRY,
+      config: {
+        type: "http",
+        url: ENTRY.config.url,
+        headers: ENTRY.config.headers,
+        toolExposure: { "*": "codemode" },
+      },
+    });
+    const p5 = pi();
+    await p5.emit("session_start");
+    expect(p5.regs.at(-1)?.config.toolExposure).toEqual({ "*": "codemode" });
+    await p5.emit("session_shutdown");
+  });
 });

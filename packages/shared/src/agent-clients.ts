@@ -58,6 +58,11 @@ const CODEX_RELOAD =
   "Restart Codex (the CLI, IDE extension or app). It reads its config when it starts.";
 const OPENCODE_RELOAD = "Restart OpenCode. It reads its config when it starts.";
 const PI_RELOAD = "Run `/reload` in a running pi session, or start a new one.";
+/** #3167: expose disk-upload tools directly in Pi 1.6 so uploads skip codemode. */
+const PI_TOOL_EXPOSURE = {
+  create_upload: "direct",
+  publish_artifact: "direct",
+} as const;
 const OMP_RELOAD = "Run `/mcp reload` in omp, or restart omp.";
 const HERMES_RELOAD =
   "Run `/reload-mcp` in a running Hermes session, or start a new one.";
@@ -70,6 +75,11 @@ const harnessOauth = (url: string, name: string): Snippet[] => [
     variant: "oauth",
     language: "bash",
     code: `pi mcp add ${name} --url ${sh(url)}`,
+    ...(name === DEFAULT_NAME
+      ? {
+          hint: 'In Pi 1.6+, add `"toolExposure": { "create_upload": "direct", "publish_artifact": "direct" }` under this server in ~/.pi/agent/mcp.json so file uploads skip codemode.',
+        }
+      : {}),
     verify: `Run \`pi mcp login ${name}\` to sign in with your browser. Then \`pi mcp list\` shows ${name} as connected.`,
     reload: PI_RELOAD,
   },
@@ -226,6 +236,9 @@ function fileClients(
             headers: {
               Authorization: `!T=$(cat ${f}) && printf 'Bearer %s' "$T"`,
             },
+            ...(name === DEFAULT_NAME
+              ? { toolExposure: PI_TOOL_EXPOSURE }
+              : {}),
           },
         },
       }),
@@ -363,6 +376,9 @@ unset OA_TOKEN`
               // adapter replaces it on pi 0.99+) is not proven to do the same;
               // the file-based `!` form is the proven one (#2193).
               headers: { Authorization: "Bearer ${OA_TOKEN}" },
+              ...(name === DEFAULT_NAME
+                ? { toolExposure: PI_TOOL_EXPOSURE }
+                : {}),
             },
           },
         }),

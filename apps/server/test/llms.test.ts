@@ -113,6 +113,13 @@ describe("GET /llms.txt", () => {
     expect(await guide(E({ OAUTH_STORE: "dual" }))).toBe(await guide());
   });
 
+  it("Pi connect snippets expose create_upload and publish_artifact directly (#3167)", async () => {
+    const text = await guide();
+    expect(text).toContain('"toolExposure"');
+    expect(text).toContain('"create_upload": "direct"');
+    expect(text).toContain('"publish_artifact": "direct"');
+  });
+
   it("OAUTH_STORE=dual after this install served in d1: the store's 503", async () => {
     resetOAuthStoreMarkers();
     await env.DB.prepare("insert into settings (key, value) values (?, ?)")
