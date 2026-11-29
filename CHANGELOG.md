@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.293.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.1...v0.293.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** discover fresh untouched Codex 0.172.0 TUIs at startup ([#3027](https://github.com/open-artifacts-ai/open-artifacts/issues/3027)) ([#3494](https://github.com/open-artifacts-ai/open-artifacts/issues/3494)) ([6e414a5](https://github.com/open-artifacts-ai/open-artifacts/commit/6e414a58a1ae4730f73f033e5aebdab1a585a682))
+
 ## [0.293.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.0...v0.293.1) (2026-11-29)
 
 
