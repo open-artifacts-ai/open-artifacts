@@ -12,13 +12,18 @@ function requireImage(condition: unknown): asserts condition {
   if (!condition) throw new InvalidImage();
 }
 
-/** Retain only the current R2 chunk and a small header across stream reads. */
+type ImageStreamReader = Pick<
+  ReadableStreamDefaultReader<Uint8Array>,
+  "read" | "cancel" | "releaseLock"
+>;
+
+/** Retain only the current input chunk and a small header across stream reads. */
 class ImageReader {
   private chunk = new Uint8Array() as Uint8Array<ArrayBufferLike>;
   private offset = 0;
 
   constructor(
-    private readonly reader: ReadableStreamDefaultReader<Uint8Array>,
+    private readonly reader: ImageStreamReader,
     public remaining: number,
   ) {}
 
@@ -365,6 +370,61 @@ export async function validateDesignImage(
         })
       : source
   ).getReader();
+  await validateImageReader(reader, size, type, path);
+}
+
+export async function validateDesignR2Image(
+  object: R2ObjectBody,
+  type: string,
+  path: string,
+) {
+  const { body, size } = object;
+  const bufferSize = 64 * 1024;
+  if (size <= bufferSize) return validateDesignImage(body, size, type, path);
+  checkDesignImageSize(size, path);
+
+  // R2 serves a byte stream. Read into a bounded reusable buffer so a large
+  // object does not require a JS continuation for every small runtime chunk.
+  const reader = body.getReader({
+    mode: "byob",
+  }) as ReadableStreamBYOBReader & {
+    // Workers extension missing from the DOM reader type.
+    readAtLeast?(
+      minBytes: number,
+      view: Uint8Array<ArrayBuffer>,
+    ): Promise<ReadableStreamReadResult<Uint8Array<ArrayBuffer>>>;
+  };
+  if (!reader.readAtLeast) {
+    reader.releaseLock();
+    return validateDesignImage(body, size, type, path);
+  }
+  const readAtLeast = reader.readAtLeast.bind(reader);
+  let buffer = new Uint8Array(bufferSize);
+  await validateImageReader(
+    {
+      async read() {
+        const result = await readAtLeast(bufferSize, buffer);
+        // readAtLeast transfers ownership. Only the returned buffer remains
+        // usable, and ImageReader consumes its previous view before reading.
+        if (result.done) return { done: true, value: undefined };
+        buffer = new Uint8Array(result.value.buffer);
+        return result;
+      },
+      cancel: () => reader.cancel(),
+      releaseLock: () => reader.releaseLock(),
+    },
+    size,
+    type,
+    path,
+  );
+}
+
+async function validateImageReader(
+  reader: ImageStreamReader,
+  size: number,
+  type: string,
+  path: string,
+) {
   const input = new ImageReader(reader, size);
   try {
     const parser =

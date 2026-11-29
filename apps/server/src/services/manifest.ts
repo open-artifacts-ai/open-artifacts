@@ -24,7 +24,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
-import { checkDesignImageSize, validateDesignImage } from "./design-image.js";
+import { checkDesignImageSize, validateDesignR2Image } from "./design-image.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -645,12 +645,7 @@ export async function materialize(
         await object.body.cancel().catch(() => {});
         throw bad(path, "upload_incomplete");
       }
-      await validateDesignImage(
-        object.body,
-        object.size,
-        row.content_type,
-        path,
-      );
+      await validateDesignR2Image(object, row.content_type, path);
     }
   }
 

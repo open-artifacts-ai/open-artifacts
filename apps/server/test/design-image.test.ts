@@ -1,6 +1,10 @@
+import { env } from "cloudflare:workers";
 import { crc32 } from "node:zlib";
 import { expect, it } from "vitest";
-import { validateDesignImage } from "../src/services/design-image.js";
+import {
+  validateDesignImage,
+  validateDesignR2Image,
+} from "../src/services/design-image.js";
 
 const fixtures = {
   "image/png":
@@ -229,3 +233,47 @@ it.each([
     ).resolves.toBeUndefined();
   },
 );
+
+it("validates PNG chunks and a short tail across reusable R2 reader buffers", async () => {
+  const original = bytes(fixtures["image/png"]);
+  const payloadLength = 128 * 1024 - 43;
+  const png = new Uint8Array(original.length + payloadLength + 12);
+  const offset = 33; // After IHDR.
+  png.set(original.subarray(0, offset));
+  const view = new DataView(png.buffer);
+  view.setUint32(offset, payloadLength);
+  view.setUint32(offset + 4, 0x72614e64); // Private ancillary chunk.
+  const crcOffset = offset + 8 + payloadLength;
+  view.setUint32(crcOffset, crc32(png.subarray(offset + 4, crcOffset)));
+  png.set(original.subarray(offset), crcOffset + 4);
+
+  const key = `test/design-image/${crypto.randomUUID()}`;
+  async function store(data: Uint8Array) {
+    await env.FILES.put(key, data);
+    const object = await env.FILES.get(key);
+    if (!object) throw new Error("Missing test object");
+    return object;
+  }
+
+  try {
+    const valid = await store(png);
+    await expect(
+      validateDesignR2Image(valid, "image/png", "image"),
+    ).resolves.toBeUndefined();
+    expect(valid.body.locked).toBe(false);
+
+    const badCrc = png.slice();
+    badCrc[crcOffset] ^= 1;
+    for (const data of [badCrc, png.subarray(0, -1)]) {
+      const invalid = await store(data);
+      await expect(
+        validateDesignR2Image(invalid, "image/png", "image"),
+      ).rejects.toMatchObject({
+        details: { reason: "design_image_invalid" },
+      });
+      expect(invalid.body.locked).toBe(false);
+    }
+  } finally {
+    await env.FILES.delete(key);
+  }
+});
