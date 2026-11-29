@@ -81,7 +81,7 @@ async function authoredPlan(
   const versions =
     undoBase === undefined || undoBase === head ? [head] : [undoBase, head];
   const manifests = await env.DB.prepare(
-    "select manifest from versions where artifact_id = ? and version in (select value from json_each(?)) and format = 'design'",
+    "select manifest from versions where artifact_id = ? and version in (select value from json_each(?)) and native_design = 1 and format = 'html'",
   )
     .bind(id, JSON.stringify(versions))
     .all<{ manifest: string }>();
@@ -148,7 +148,7 @@ export async function createDesign(
       .first<Receipt>();
     if (!receipt) return null;
     const { artifact } = await authorize(env, callerOf(user), id, "view");
-    if (artifact.format !== "design" || receipt.fingerprint !== fingerprint)
+    if (artifact.nativeDesign !== 1 || receipt.fingerprint !== fingerprint)
       throw new ApiError(
         "conflict",
         "This requestId already belongs to a different Design command.",
@@ -251,18 +251,18 @@ export async function inspectDesign(
   version?: number,
 ) {
   const { artifact } = await authorize(env, caller, id, "version.file");
-  if (artifact.format !== "design")
+  if (artifact.nativeDesign !== 1)
     throw new ApiError(
       "bad_request",
       "This artifact has no Design properties.",
     );
   const v = version ?? artifact.currentVersion;
   const info = await env.DB.prepare(
-    "select format from versions where artifact_id = ? and version = ?",
+    "select 1 from versions where artifact_id = ? and version = ? and native_design = 1 and format = 'html'",
   )
     .bind(id, v)
-    .first<{ format: string | null }>();
-  if (info?.format !== "design") throw missing();
+    .first();
+  if (!info) throw missing();
   const { body } = await readVersionFile(env, caller, id, v, DESIGN_SOURCE);
   const source = DesignSourceSchema.parse(await body.json());
   return { ...source, version: v };

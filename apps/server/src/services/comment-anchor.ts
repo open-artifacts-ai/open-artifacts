@@ -6,6 +6,11 @@ import {
   planOf,
 } from "@oa/shared";
 import { decodeHTML } from "entities";
+import {
+  decodeVersionFormat,
+  VERSION_FORMAT_STORAGE,
+  type VersionFormatStorage,
+} from "../db/artifact-format.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { sha256Sink } from "../util/digest.js";
@@ -187,8 +192,6 @@ const notIn = () =>
 /** An entry over this is never parsed for verification (the quote is accepted with its context capped, not checked). */
 export const MAX_VERIFY_BYTES = 5 * 1024 * 1024;
 
-type VersionRow = { format: string | null; manifest: string };
-
 /**
  * Whether version `version` of the artifact exists; when its format is html,
  * its entry's static visible text is searched for the quote. Returns the
@@ -204,17 +207,18 @@ type VersionRow = { format: string | null; manifest: string };
 export async function verifyQuote(
   env: Pick<Env, "DB" | "FILES">,
   artifactId: string,
-  artifactFormat: string,
   version: number,
   q: Quote & { elementId?: string },
 ): Promise<{ prefix: string; suffix: string } | null> {
   const row = await env.DB.prepare(
-    "select format, manifest, entry from versions where artifact_id = ? and version = ?",
+    `select v.manifest, v.entry, ${VERSION_FORMAT_STORAGE}
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?`,
   )
     .bind(artifactId, version)
-    .first<VersionRow & { entry: string }>();
+    .first<VersionFormatStorage & { manifest: string; entry: string }>();
   if (!row) throw notIn();
-  const format = row.format ?? artifactFormat;
+  const format = decodeVersionFormat(row);
   if (q.elementId && format !== "design") throw notIn();
   if (format !== "html" && format !== "design") return null;
   const unchecked = capContext(q);
@@ -253,15 +257,16 @@ export async function verifyQuote(
 export async function versionFormat(
   env: Pick<Env, "DB">,
   artifactId: string,
-  artifactFormat: string,
   version: number,
 ): Promise<string | null> {
   const row = await env.DB.prepare(
-    "select format from versions where artifact_id = ? and version = ?",
+    `select ${VERSION_FORMAT_STORAGE}
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?`,
   )
     .bind(artifactId, version)
-    .first<{ format: string | null }>();
-  return row ? (row.format ?? artifactFormat) : null;
+    .first<VersionFormatStorage>();
+  return row ? decodeVersionFormat(row) : null;
 }
 
 /** The pin hash lookup's answer: the version's entry sha256, null (unknown), or missing version. */

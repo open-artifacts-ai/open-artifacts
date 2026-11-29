@@ -348,6 +348,47 @@ it("commits only valid Design image uploads and keeps bytes pinned through repla
       await (await file(replacement.asset, second.version)).arrayBuffer(),
     ),
   ).toEqual(replacementBytes);
+
+  // Materialize the losing upload, then let a same-field winner advance D1
+  // before the losing request runs its version batch.
+  const racing = await slot(replacementBytes);
+  expect((await put(racing.url, replacementBytes)).status).toBe(204);
+  const loser = command(undone, racing.asset, racing.uploadId);
+  let entered = false;
+  const competing = withBatch(async (stmts) => {
+    if (!entered) {
+      entered = true;
+      const winner = await post(path, {
+        requestId: reqId(),
+        baseVersion: undone.version,
+        changes: [
+          {
+            field: designAppearanceField(element),
+            revision: undone.native?.appearance?.[element]?.revision,
+            value: { image: image.asset, width: 80 },
+          },
+        ],
+      });
+      expect(winner.status, await winner.clone().text()).toBe(200);
+    }
+    return env.DB.batch(stmts);
+  });
+  const rejectedRace = await postWithEnv(path, owner.cookie, loser, competing);
+  expect(rejectedRace.status, await rejectedRace.clone().text()).toBe(409);
+  expect(entered).toBe(true);
+  expect((await inspect()).version).toBe(undone.version + 1);
+  expect(
+    await env.DB.prepare("select consumed from uploads where id = ?")
+      .bind(racing.uploadId)
+      .first("consumed"),
+  ).toBe(0);
+  expect(
+    await env.DB.prepare(
+      "select version from design_requests where artifact_id = ? and request_id = ?",
+    )
+      .bind(id, loser.requestId)
+      .first(),
+  ).toBeNull();
 });
 
 it("keeps authored layer appearance independently versioned and protects a legacy creation undo", async () => {

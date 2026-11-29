@@ -16,6 +16,11 @@ import {
   levelSql,
   listFilterSql,
 } from "../auth/authz.js";
+import {
+  decodeVersionFormat,
+  VERSION_FORMAT_STORAGE,
+  type VersionFormatStorage,
+} from "../db/artifact-format.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import { shareRoleSql } from "../db/share-role.js";
@@ -306,9 +311,8 @@ export async function extractText(
 
 // ----------------------------------------------------------------- indexing
 
-type IndexRow = {
+type IndexRow = VersionFormatStorage & {
   rid: number;
-  format: Format;
   cv: number;
   entry: string;
   manifest: string;
@@ -340,7 +344,7 @@ export async function indexVersionOrThrow(
   version: number,
 ): Promise<void> {
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, ${VERSION_FORMAT_STORAGE}, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -349,15 +353,16 @@ export async function indexVersionOrThrow(
     .first<IndexRow>();
   if (!row || row.cv !== version) return;
   let body = "";
-  const pdf = row.format === "pdf";
+  const format = decodeVersionFormat(row);
+  const pdf = format === "pdf";
   const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
     (e) => e.path === row.entry,
   );
-  if (row.format === "image") {
+  if (format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
-  } else if (row.format === "design") {
+  } else if (format === "design") {
     // Design entry is generated, bounded JSON. Search the text displayed on
     // the boards without indexing renderer markup, revisions or token names.
     const obj =
@@ -405,7 +410,7 @@ export async function indexVersionOrThrow(
             : undefined,
         )
       : null;
-    if (obj) body = await extractText(row.format, obj.body);
+    if (obj) body = await extractText(format, obj.body);
   }
   const guard = [artifactId, version] as const;
   await env.DB.batch([

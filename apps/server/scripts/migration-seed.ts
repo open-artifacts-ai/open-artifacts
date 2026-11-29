@@ -346,9 +346,11 @@ export const RULES: Record<string, Rule> = {
         owner_id: owner.id,
         title: `${words(c, 3)} ${i}`,
         description: c.rand() < 0.5 ? words(c, 8) : null,
+        native_design:
+          c.nativeDesign && i % DESIGN_ARTIFACT_INTERVAL === 0 ? 1 : 0,
         format:
           c.nativeDesign && i % DESIGN_ARTIFACT_INTERVAL === 0
-            ? "design"
+            ? "html"
             : c.weighted({
                 html: 6,
                 markdown: 2,
@@ -394,9 +396,13 @@ export const RULES: Record<string, Rule> = {
         created_by: a.owner,
         created_at: c.time(),
         text_indexed: 1,
+        native_design:
+          c.nativeDesign && Math.floor(i / 4) % DESIGN_ARTIFACT_INTERVAL === 0
+            ? 1
+            : 0,
         format:
           c.nativeDesign && Math.floor(i / 4) % DESIGN_ARTIFACT_INTERVAL === 0
-            ? "design"
+            ? "html"
             : c.pick(FORMATS),
         agent_via: c.rand() < 0.5 ? "mcp" : null,
         index_failed: 0,
