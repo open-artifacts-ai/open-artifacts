@@ -509,7 +509,7 @@ describe("one identity per session (#3389, #3132)", () => {
     s1.d.close();
   });
 
-  it("migrateHub is additive on a real pre-#3389 hub; reconnect lazily folds auto-role, rekeys follows, merges notices, and leaves 2 person roles & away state intact", async () => {
+  it("migrateHub is additive on a real pre-#3389 hub; reconnect lazily syncs single-role holders, rekeys follows, merges notices, and leaves multi-role & away state intact", async () => {
     const m = await member();
     const user = (await getUser(e, m.userId)) as Member;
     const mach = await machine("Laptop", m.userId);
@@ -527,7 +527,7 @@ describe("one identity per session (#3389, #3132)", () => {
     const space = ns("mig");
     const targetNs = ns("reach-target");
 
-    // 1. Live double-role session ("OA Manager L" auto + "Manager" assigned).
+    // 1. Live single-role pre-#3389 holder ("OA Manager L" holding role "Manager").
     d.send({
       ...up(id("u"), "refM", "OA Manager L", space),
       name_chosen: true,
@@ -586,7 +586,6 @@ describe("one identity per session (#3389, #3132)", () => {
     );
 
     const keepId = uniq("rk");
-    const dropId = uniq("rd");
     const feId = uniq("rfe");
     const beId = uniq("rbe");
     const awayRoleId = uniq("raway");
@@ -602,15 +601,10 @@ describe("one identity per session (#3389, #3132)", () => {
       sql.exec("alter table agents drop column superseded_name");
       sql.exec(
         `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since)
-         values (?, ?, ?, 'OA Manager L', 'oa manager l', ?, 1000, 1000),
-                (?, ?, ?, 'Manager', 'manager', ?, 2000, 2000),
+         values (?, ?, ?, 'Manager', 'manager', ?, 2000, 2000),
                 (?, ?, ?, 'Frontend', 'frontend', ?, 1500, 1500),
                 (?, ?, ?, 'Backend', 'backend', ?, 2500, 2500),
                 (?, ?, ?, 'AwayLead', 'awaylead', ?, 1200, 1200)`,
-        dropId,
-        OWNER_ORG_ID,
-        space,
-        agentM.id,
         keepId,
         OWNER_ORG_ID,
         space,
@@ -636,23 +630,16 @@ describe("one identity per session (#3389, #3132)", () => {
         space,
         targetNs,
       );
-      sql.exec(
-        "insert into role_follows (role_id, artifact_id) values (?, ?)",
-        dropId,
-        doc.id,
-      );
-      // Clashing held notices (not yet due, so they stay in `notices` across reconnect)
-      // on dropId (newer, with fold_n=1 & fold_acks) and keepId (older, with ack).
+      // Clashing unbound waiting notices (not yet due, so they stay in `notices`
+      // across reconnect) on the pre-#3389 session name and the role name.
       sql.exec(
         `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks)
-         values (?, ?, 'k1', 'n-old', 'older', ?, ?, 0, 'ack-old', 0, null, null),
-                (?, ?, 'k1', 'n-new', 'newer', ?, ?, 0, 'ack-new', 1, ?, ?)`,
+         values (?, 'manager', 'k1', 'n-old', 'older', ?, ?, 0, 'ack-old', 0, null, null),
+                (?, 'oa manager l', 'k1', 'n-new', 'newer', ?, ?, 0, 'ack-new', 1, ?, ?)`,
         space,
-        `:${keepId}`,
         now + 20_000,
         now + 30_000,
         space,
-        `:${dropId}`,
         now + 25_000,
         now + 60_000,
         doc.id,
@@ -662,7 +649,7 @@ describe("one identity per session (#3389, #3132)", () => {
     });
 
     // 1. Migration is 100% additive: NO roles deleted, NO agents renamed, away hold intact,
-    //    only the unambiguous auto name-role marked auto_name = 1.
+    //    and all pre-#3389 roles remain auto_name = 0.
     const afterMig = await runInDurableObject(hub, (_, state) => {
       const sql = state.storage.sql;
       return {
@@ -693,11 +680,10 @@ describe("one identity per session (#3389, #3132)", () => {
       { id: beId, name: "Backend", auto_name: 0 },
       { id: feId, name: "Frontend", auto_name: 0 },
       { id: keepId, name: "Manager", auto_name: 0 },
-      { id: dropId, name: "OA Manager L", auto_name: 1 },
     ]);
 
-    // 2. Reconnecting refM lazily folds ONLY the auto name-role into Manager,
-    //    renames refM -> Manager, rekeys D1 follows, and merges the clashing notices!
+    // 2. Reconnecting refM lazily renames refM -> Manager, rekeys D1 follows,
+    //    and merges clashing unbound waiting notices!
     d.send({
       ...up(id("reupM"), "refM", "OA Manager L", space),
       name_chosen: true,
@@ -713,31 +699,21 @@ describe("one identity per session (#3389, #3132)", () => {
     expect(followedAfter.follows.map((f) => f.artifact_id)).toEqual([doc.id]);
 
     // Clashing notices merged (newer kept, fold_n = 1 + 0 + 1 = 2, both acks preserved!).
-    const postFold = await runInDurableObject(hub, (_, state) => {
-      const sql = state.storage.sql;
-      return {
-        roleFollows: sql
-          .exec<{ role_id: string }>(
-            "select role_id from role_follows where artifact_id = ?",
-            doc.id,
-          )
-          .toArray(),
-        notices: sql
-          .exec<{
-            to_lname: string;
-            id: string;
-            fold_n: number;
-            fold_acks: string | null;
-          }>(
-            "select to_lname, id, fold_n, fold_acks from notices where ckey = 'k1'",
-          )
-          .toArray(),
-      };
-    });
-    expect(postFold.roleFollows).toEqual([{ role_id: keepId }]);
-    expect(postFold.notices).toEqual([
+    const postSync = await runInDurableObject(hub, (_, state) =>
+      state.storage.sql
+        .exec<{
+          to_lname: string;
+          id: string;
+          fold_n: number;
+          fold_acks: string | null;
+        }>(
+          "select to_lname, id, fold_n, fold_acks from notices where ckey = 'k1'",
+        )
+        .toArray(),
+    );
+    expect(postSync).toEqual([
       {
-        to_lname: `:${keepId}`,
+        to_lname: "manager",
         id: "n-new",
         fold_n: 2,
         fold_acks: JSON.stringify(["ack-old", "ack-prev"]),
@@ -777,6 +753,99 @@ describe("one identity per session (#3389, #3132)", () => {
     });
     expect(conflictTwo.status).toBe(409);
     expect((await errOf(conflictTwo)).details).toMatchObject({
+      reason: "holds_role",
+    });
+
+    d.close();
+  });
+
+  it("migrateHub never misclassifies or deletes a pre-#3389 manually created role matching the session name", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(id("h")),
+      caps: [BUS_CAPS.roles, BUS_CAPS.rename, BUS_CAPS.mailbox],
+    } as never);
+    await waitFor(d, "hello_ok");
+    const space = ns("ambig");
+
+    // Pre-#3389 chosen session name "OA Manager L" holding TWO manually created
+    // roles: "OA Manager L" (matching the session name, created directly in
+    // Roles with no moves, proposals, or reach) AND "Manager".
+    d.send({
+      ...up(id("u"), "refAmbig", "OA Manager L", space),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("OA Manager L");
+
+    const hub = await hubOf(m.userId);
+    const agent = (await hub.snapshot()).agents.find(
+      (a) => a.name === "OA Manager L",
+    );
+    if (!agent) throw new Error("missing agent");
+    const sameNameRoleId = uniq("rsame");
+    const otherRoleId = uniq("rother");
+    const now = Date.now();
+
+    await runInDurableObject(hub, (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("drop index if exists roles_agent");
+      sql.exec("delete from roles where org_id = ?", OWNER_ORG_ID);
+      sql.exec("alter table roles drop column auto_name");
+      sql.exec("alter table agents drop column superseded_name");
+      sql.exec(
+        `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since)
+         values (?, ?, ?, 'OA Manager L', 'oa manager l', ?, 1000, 1000),
+                (?, ?, ?, 'Manager', 'manager', ?, 2000, 2000)`,
+        sameNameRoleId,
+        OWNER_ORG_ID,
+        space,
+        agent.id,
+        otherRoleId,
+        OWNER_ORG_ID,
+        space,
+        agent.id,
+      );
+      migrateHub(sql, now);
+    });
+
+    // Both roles have ambiguous pre-#3389 provenance: neither may be marked auto_name = 1.
+    const afterMig = await runInDurableObject(hub, (_, state) =>
+      state.storage.sql
+        .exec<{ id: string; name: string; auto_name: number }>(
+          "select id, name, auto_name from roles where org_id = ? order by name",
+          OWNER_ORG_ID,
+        )
+        .toArray(),
+    );
+    expect(afterMig).toEqual([
+      { id: otherRoleId, name: "Manager", auto_name: 0 },
+      { id: sameNameRoleId, name: "OA Manager L", auto_name: 0 },
+    ]);
+
+    // Reconnect must NOT fold or delete the same-name role.
+    d.send({
+      ...up(id("reup"), "refAmbig", "OA Manager L", space),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("OA Manager L");
+
+    const rolesAfterReconnect = (await hub.listRoles()).filter(
+      (r) => r.agentId === agent.id,
+    );
+    expect(rolesAfterReconnect.map((r) => r.name).sort()).toEqual([
+      "Manager",
+      "OA Manager L",
+    ]);
+
+    // Assigning another role still asks (409 holds_role) rather than silently deleting.
+    const conflict = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "Director", agentId: agent.id },
+    });
+    expect(conflict.status).toBe(409);
+    expect((await errOf(conflict)).details).toMatchObject({
       reason: "holds_role",
     });
 
@@ -985,6 +1054,78 @@ describe("one identity per session (#3389, #3132)", () => {
     expect(
       (await hub.snapshot()).agents.some((a) => a.name === "KeepMyName"),
     ).toBe(true);
+
+    // 4. Folding a post-#3389 auto name-role into an existing role merges clashing `:roleId` notices and role_follows (#3389 review #12).
+    d.send({
+      ...up(id("u4"), "ref4", "AutoFoldSrc", space),
+      name_chosen: true,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    const id4 = (await hub.snapshot()).agents.find(
+      (a) => a.name === "AutoFoldSrc",
+    )?.id;
+    if (!id4) throw new Error("missing AutoFoldSrc");
+    const srcAutoRole = (await hub.listRoles()).find(
+      (r) => r.name === "AutoFoldSrc",
+    );
+    const dstExistingRole = (await hub.listRoles()).find(
+      (r) => r.name === "AutoReach",
+    );
+    if (!srcAutoRole || !dstExistingRole) throw new Error("missing fold roles");
+    const foldNow = Date.now();
+    await runInDurableObject(hub, (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "insert into role_follows (role_id, artifact_id) values (?, 'art-fold')",
+        srcAutoRole.id,
+      );
+      sql.exec(
+        `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks)
+         values (?, ?, 'kf', 'nf-old', 'older', ?, ?, 0, 'ack-f1', 0, null, null),
+                (?, ?, 'kf', 'nf-new', 'newer', ?, ?, 0, 'ack-f2', 1, 'art-fold', ?)`,
+        space,
+        `:${dstExistingRole.id}`,
+        foldNow + 20_000,
+        foldNow + 30_000,
+        space,
+        `:${srcAutoRole.id}`,
+        foldNow + 25_000,
+        foldNow + 60_000,
+        JSON.stringify(["ack-f0"]),
+      );
+    });
+    const foldPut = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "AutoReach", agentId: id4 },
+    });
+    expect(foldPut.status).toBe(200);
+    expect((await waitFor(d, "renamed")).bus_name).toBe("AutoReach");
+    const folded = await runInDurableObject(hub, (_, state) => ({
+      follows: state.storage.sql
+        .exec<{ role_id: string }>(
+          "select role_id from role_follows where artifact_id = 'art-fold'",
+        )
+        .toArray(),
+      notices: state.storage.sql
+        .exec<{
+          to_lname: string;
+          id: string;
+          fold_n: number;
+          fold_acks: string | null;
+        }>(
+          "select to_lname, id, fold_n, fold_acks from notices where ckey = 'kf'",
+        )
+        .toArray(),
+    }));
+    expect(folded.follows).toEqual([{ role_id: dstExistingRole.id }]);
+    expect(folded.notices).toEqual([
+      {
+        to_lname: `:${dstExistingRole.id}`,
+        id: "nf-new",
+        fold_n: 2,
+        fold_acks: JSON.stringify(["ack-f1", "ack-f0"]),
+      },
+    ]);
     d.close();
   });
 });

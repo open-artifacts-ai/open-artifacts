@@ -2198,11 +2198,12 @@ function agentUp(
   if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
   // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both
-  // non-global and global holders). Unambiguous pre-#3389 (auto_name + single
-  // assigned role, same namespace, no reach on the auto role) folds cleanly
-  // here; sessions holding 2+ separately created roles are left untouched until
-  // a member picks. Renames run through assignName + #rekeyFollows so D1
-  // follows, former-name grace, away state and full collision checks all apply.
+  // non-global and global holders). Only a provably auto-created role
+  // (auto_name = 1, no reach) alongside a single assigned role in the same
+  // namespace folds here; pre-#3389 or multi-role sessions whose roles all have
+  // auto_name = 0 stay untouched until a member picks. Renames run through
+  // assignName + #rekeyFollows so D1 follows, former-name grace, away state and
+  // full collision checks all apply.
   let roleSynced = false;
   if (existing) {
     let heldRoles = all<{

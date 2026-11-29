@@ -811,28 +811,13 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   // #3389: one identity per session (additive-only migration). Track
   // auto-claimed name-roles (#3252) and index role holders; existing hubs keep
   // their rows, follows, reach and away state intact, and sync lazily on the
-  // next assign or reconnect.
-  const addedAutoName = !roleCols.has("auto_name");
-  if (addedAutoName) {
+  // next assign or reconnect. Pre-#3389 roles stay auto_name = 0 because a
+  // role matching its holder's name has ambiguous provenance (it may have been
+  // created directly in Roles with no moves, proposals, or reach) and must
+  // never be silently folded or deleted.
+  if (!roleCols.has("auto_name")) {
     sql.exec(
       "alter table roles add column auto_name integer not null default 0",
-    );
-    // Conservative backfill: only mark a role auto_name = 1 on clear evidence
-    // that it came from claimNameRole (#3252): exact match on a person-chosen
-    // non-global holder in the same namespace, with no moves, applied proposals,
-    // or explicit reach grants. When in doubt, keep auto_name = 0 (ask first).
-    sql.exec(
-      `update roles set auto_name = 1
-        where agent_id is not null
-          and exists (
-            select 1 from agents a
-             where a.id = roles.agent_id and a.org_id = roles.org_id
-               and a.global = 0 and a.namespace = roles.namespace
-               and a.name_chosen = 1 and lower(a.name) = roles.lname
-          )
-          and not exists (select 1 from role_moves m where m.role_id = roles.id)
-          and not exists (select 1 from role_proposals p where p.role_id = roles.id and p.status = 'applied')
-          and not exists (select 1 from reach_grants g where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)`,
     );
   }
   sql.exec(
