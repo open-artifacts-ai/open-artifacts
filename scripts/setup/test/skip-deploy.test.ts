@@ -80,6 +80,18 @@ describe("#25: an identical deploy is skipped", () => {
     expect(deploys(w)).toBe(1);
   });
 
+  it("blocks automatic rollback when a staged upload protocol is active", async () => {
+    const { w } = await installed({ uploadProtocol: "2" });
+    w.files.set(
+      PKG,
+      JSON.stringify({ name: "open-artifacts", version: "0.1.1" }),
+    );
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    w.ops.length = 0;
+    expect(await run([...HOSTS, "--rollback"], w.deps, ROOT)).toBe(2);
+    expect(w.ops.some((op) => op.startsWith("rollback"))).toBe(false);
+  });
+
   it("#25: a varying source map and README beside a stable index.js do not stop the skip; a code change still does", async () => {
     const { w, opts } = await installed({ noisyDryRun: true });
     expect(w.state().deployHash).toMatch(/^[0-9a-f]{64}$/);

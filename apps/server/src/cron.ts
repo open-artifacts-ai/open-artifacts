@@ -35,6 +35,7 @@ import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
+import { sweepStaging } from "./services/upload-staging.js";
 import { sweepUploads } from "./services/uploads.js";
 
 /**
@@ -143,10 +144,16 @@ async function run(
   await planNow(env);
   if (event.cron?.startsWith(SYSTEM_JOB_PREFIX)) {
     if (event.cron === DIRECTORY_SYNC_CRON) {
+      const at = Date.now();
       ctx.waitUntil(
-        sweepLostIndexJobs(env, Date.now(), "tick").catch((e) =>
-          logError("cron_task_failed", e),
-        ),
+        Promise.all([
+          sweepLostIndexJobs(env, at, "tick").catch((e) =>
+            logError("cron_task_failed", e),
+          ),
+          sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+            (e) => logError("cron_task_failed", e),
+          ),
+        ]),
       );
       // Hosted billing: read the tier through this tick's BILLING gate, then
       // the monthly creator report. Both never throw; nothing on a self-hosted
@@ -235,12 +242,16 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // Every tick: the bounded, windowed lost index and thumbnail sweep (two
-    // indexed reads when there is nothing to recover).
+    // The upload protocol check costs one indexed settings read when idle.
     ctx.waitUntil(
-      sweepLostIndexJobs(env, at, "tick").catch((e) =>
-        logError("cron_task_failed", e),
-      ),
+      Promise.all([
+        sweepLostIndexJobs(env, at, "tick").catch((e) =>
+          logError("cron_task_failed", e),
+        ),
+        sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+          (e) => logError("cron_task_failed", e),
+        ),
+      ]),
     );
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).

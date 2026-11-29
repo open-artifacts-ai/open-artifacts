@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { type Deps, makeApi, makeWrangler, realFs } from "./cf.ts";
 import { readState, writeState } from "./state.ts";
 import { NeedInput } from "./step.ts";
+import { jsonArray } from "./steps/secrets.ts";
 import { withTokenFiles } from "./token-files.ts";
 import { currentVersion } from "./worker.ts";
 
@@ -107,6 +108,39 @@ export async function rollbackCommand(
       "action_required",
       "rollback",
       `the live Worker (${live ?? "unreadable"}${why}) isn't the one setup last deployed; ${dashboard}`,
+    );
+    return 2;
+  }
+  // A saved version ID carries no evidence that it implements the active
+  // upload protocol. Require a forward-compatible install in that case.
+  try {
+    const response = await wrangler([
+      "d1",
+      "execute",
+      name,
+      "--remote",
+      "--json",
+      "--command",
+      "SELECT coalesce((SELECT value FROM settings WHERE key = 'upload_protocol'), '1') AS protocol",
+    ]);
+    const [probe] = jsonArray<{
+      success: boolean;
+      results?: { protocol: string }[];
+    }>(response, "upload protocol rollback check");
+    const protocol = probe?.success && probe.results?.[0]?.protocol;
+    if (protocol !== "1") {
+      report(
+        "action_required",
+        "rollback",
+        "Cannot prove the rollback target is compatible with the active upload protocol. Install a compatible release.",
+      );
+      return 2;
+    }
+  } catch (e) {
+    report(
+      "action_required",
+      "rollback",
+      `Cannot verify the persisted upload protocol: ${(e as Error).message}`,
     );
     return 2;
   }

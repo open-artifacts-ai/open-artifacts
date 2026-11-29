@@ -7,6 +7,8 @@ import type { UserPresence } from "./runtime/presence.js";
 export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
+  /** Rollback floor: preserve reads and refuse staged upload mutations. */
+  UPLOAD_STAGE_COMPAT_ONLY?: string;
   /**
    * The OAuth provider's KV namespace. Required while OAUTH_STORE is kv
    * (the default) or dual; unbound is fine with d1 (mcp/oauth-store.ts).

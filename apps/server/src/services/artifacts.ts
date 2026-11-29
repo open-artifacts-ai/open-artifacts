@@ -114,6 +114,14 @@ import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
+import {
+  fencePurge,
+  journalLegacy,
+  preparePurgeStages,
+  retirePublishedStages,
+  stagedUploadPrefix,
+  stagingActive,
+} from "./upload-staging.js";
 import { effectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
@@ -241,6 +249,7 @@ export async function publish(
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
   opts: { noCreator?: boolean; design?: DesignWrite } = {},
 ): Promise<PublishResult> {
+  const staged = await stagingActive(env);
   const { design } = opts;
   if (input.format === "design" && !design)
     throw new ApiError(
@@ -494,15 +503,20 @@ export async function publish(
   const ids = JSON.stringify(uploadIds);
   const writeGuard = design && !create ? designWriteGuard(env, user, id) : null;
   const uploadsGuard = n
-    ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
+    ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0 and (durable_key is null or stage_phase = 'ready')) = ?"
     : "";
-  const guard = uploadsGuard + (writeGuard?.sql ?? "");
-  const guardArgs = [...(n ? [ids, n] : []), ...(writeGuard?.params ?? [])];
+  const purgeGuard =
+    " and not exists (select 1 from upload_purge_fences where artifact_id = ?)";
+  const guard = uploadsGuard + (writeGuard?.sql ?? "") + purgeGuard;
+  const guardArgs = [...(n ? [ids, n] : []), ...(writeGuard?.params ?? []), id];
 
   const stmts: D1PreparedStatement[] = [];
   if (create) {
     // A public create into a shared space re-checks the space's public-links
     // toggle in the insert itself, so a racing toggle-off writes nothing.
+    const reservationGuard = reserved
+      ? " and exists (select 1 from reserved_artifacts where id = ? and user_id = ?)"
+      : "";
     const links =
       spaceId !== user.id && visibility === "public"
         ? " and not exists (select 1 from spaces where id = ? and kind = 'shared' and public_links = 0)"
@@ -520,7 +534,7 @@ export async function publish(
              current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
            select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
-           }${guard}`,
+           }${guard}${reservationGuard}`,
         )
         .bind(
           id,
@@ -545,6 +559,7 @@ export async function publish(
           ...(links ? [spaceId] : []),
           ...role.params,
           ...guardArgs,
+          ...(reservationGuard ? [id, user.id] : []),
         ),
     );
     if (reserved)
@@ -644,15 +659,18 @@ export async function publish(
     stmts.push(
       db
         .prepare(
-          `update uploads set consumed = 1
+          `update uploads set consumed = 1, stage_revision = stage_revision + 1
            where id in (select value from json_each(?)) and consumed = 0
              and exists (select 1 from artifacts where id = ? and deleted_at is null${cas ? cas.after[0] : ""})${guard}`,
         )
         .bind(ids, id, ...(cas ? cas.after[1] : []), ...guardArgs),
     );
 
-  const cleanup = () =>
-    written.length ? later(ctx, env.FILES.delete(written)) : undefined;
+  const cleanup = async () => {
+    if (!written.length) return;
+    await stagingActive(env);
+    return later(ctx, env.FILES.delete(written));
+  };
   let version: number | undefined;
   try {
     const res = await db.batch<{ current_version: number }>(stmts);
@@ -731,6 +749,13 @@ export async function publish(
           );
     throw notFound();
   }
+  if (staged && n)
+    later(
+      ctx,
+      retirePublishedStages(env, uploadIds).catch((e) =>
+        logWarn("upload_stage_postcommit", e),
+      ),
+    );
   agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that
   // may have lost access never sees this version; reconnects get hello.
@@ -2385,6 +2410,7 @@ export async function undelete(
   id: string,
   ctx?: Ctx,
 ): Promise<ArtifactSummary> {
+  await stagingActive(env);
   const { artifact: a } = await authorize(env, asUser(user), id, "undelete", {
     allowDeleted: true,
   });
@@ -2407,7 +2433,8 @@ export async function undelete(
     // lost enqueue below is the sweeps' (tick and daily) to recover.
     const [r] = await env.DB.batch([
       env.DB.prepare(
-        "update artifacts set deleted_at = null, updated_at = ? where id = ? and deleted_at >= ?",
+        `update artifacts set deleted_at = null, updated_at = ?1 where id = ?2 and deleted_at >= ?3
+          and not exists (select 1 from upload_purge_fences where artifact_id = ?2)`,
       ).bind(Date.now(), id, cutoff),
       // Only when this call restored it (#824).
       audit(
@@ -2540,16 +2567,18 @@ const canPurge = (b: PurgeBudget) => b.deletes > 0 && b.listed > 0;
  * Returns the number purged.
  */
 export async function purgeDeleted(env: Env, now: number): Promise<number> {
+  const staged = await stagingActive(env);
   const cutoff = now - LIMITS.softDeleteDays * DAY;
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
     `select id, rowid as rid, purge_attempts as attempts from artifacts
-     where deleted_at is not null and deleted_at < ?
+     where deleted_at is not null and (deleted_at < ?
+       or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id))
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
   )
-    .bind(cutoff, now, PURGE_BATCH)
+    .bind(cutoff, now, staged ? 12 : PURGE_BATCH)
     .all<{ id: string; rid: number; attempts: number }>();
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
@@ -2585,24 +2614,39 @@ async function purgeOne(
   cutoff: number,
   budget: PurgeBudget,
 ): Promise<boolean> {
+  await stagingActive(env);
+  if (!(await fencePurge(env, id, cutoff))) return false;
+  if (!(await journalLegacy(env, cutoff, id))) return false;
+  if (!(await preparePurgeStages(env, id))) return false;
   // Deleted keys vanish from the listing, so each page re-lists from the start.
   // 999 per page leaves room for the thumbnail in R2's 1000-key delete.
-  for (;;) {
-    if (!canPurge(budget)) return false;
-    const page = await env.FILES.list({
-      prefix: `files/${id}/`,
-      limit: Math.min(999, budget.listed),
-    });
-    budget.listed -= page.objects.length;
-    budget.deletes -= 1;
-    const keys = page.objects.map((o) => o.key);
-    if (!page.truncated) keys.push(`thumbs/${id}.webp`);
-    await env.FILES.delete(keys);
-    if (!page.truncated) break;
+  const prefixes = [`files/${id}/`, stagedUploadPrefix(id)];
+  for (const prefix of prefixes) {
+    for (;;) {
+      if (!canPurge(budget)) return false;
+      const page = await env.FILES.list({
+        prefix,
+        limit: Math.min(999, budget.listed),
+      });
+      budget.listed -= page.objects.length;
+      budget.deletes -= 1;
+      const keys = page.objects.map((o) => o.key);
+      if (!page.truncated && prefix === prefixes[0])
+        keys.push(`thumbs/${id}.webp`);
+      if (keys.length) {
+        await stagingActive(env); // rollback floor, before storage changes
+        await env.FILES.delete(keys);
+      }
+      if (!page.truncated) break;
+    }
   }
   await destroyRuntime(env, id);
   await env.DB.batch([
     env.DB.prepare("delete from artifact_search where rowid = ?").bind(rid),
+    env.DB.prepare(
+      `update uploads set stage_phase = 'released', stage_revision = stage_revision + 1
+       where artifact_id = ? and durable_key is not null and stage_cell is null`,
+    ).bind(id),
     env.DB.prepare("delete from uploads where artifact_id = ?").bind(id),
     // #2508: the comment pictures' rows; their bytes sit under files/<id>/ and
     // went with the listing above, so the purge costs no extra call per artifact.
@@ -2614,8 +2658,9 @@ async function purgeOne(
       "delete from artifact_ask_slots where artifact_id = ? or home_artifact_id = ?",
     ).bind(id, id),
     env.DB.prepare(
-      "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
-    ).bind(id, cutoff),
+      `delete from artifacts where id = ? and deleted_at is not null
+         and exists (select 1 from upload_purge_fences where artifact_id = artifacts.id)`,
+    ).bind(id),
     // The trash sweep's own row, only when this run removed it (#824).
     audit(
       env,
@@ -2624,6 +2669,12 @@ async function purgeOne(
       { kind: "system", id: null },
       { when: { sql: "changes() > 0", args: [] } },
     ),
+    env.DB.prepare(
+      "delete from reserved_artifacts where id = ? and not exists (select 1 from artifacts where id = ?)",
+    ).bind(id, id),
+    env.DB.prepare(
+      "delete from upload_purge_fences where artifact_id = ? and not exists (select 1 from artifacts where id = ?)",
+    ).bind(id, id),
   ]);
   return true;
 }
@@ -2633,6 +2684,7 @@ async function purgeOne(
  * takes their seeded Welcome with them). True when it is gone.
  */
 export async function purgeNow(env: Env, id: string): Promise<boolean> {
+  await stagingActive(env);
   const row = await env.DB.prepare(
     "select rowid as rid from artifacts where id = ?",
   )
@@ -2640,11 +2692,15 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
     .first<{ rid: number }>();
   if (!row) return true;
   const now = Date.now();
-  await env.DB.prepare(
+  const mark = env.DB.prepare(
     "update artifacts set deleted_at = coalesce(deleted_at, ?1) where id = ?2",
-  )
-    .bind(now, id)
-    .run();
+  ).bind(now, id);
+  await env.DB.batch([
+    mark,
+    env.DB.prepare(
+      "insert or ignore into upload_purge_fences (artifact_id) select id from artifacts where id = ?",
+    ).bind(id),
+  ]);
   return purgeOne(env, id, row.rid, now + 1, {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
