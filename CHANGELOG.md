@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.7](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.6...v0.286.7) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mentions:** suggest people on bare @ without typing ([#3433](https://github.com/open-artifacts-ai/open-artifacts/issues/3433)) ([52f9909](https://github.com/open-artifacts-ai/open-artifacts/commit/52f99094902cb4b1eab7b6bee44634c230db6a40))
+
 ## [0.286.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.5...v0.286.6) (2026-11-29)
 
 
