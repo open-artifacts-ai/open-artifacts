@@ -406,6 +406,7 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
       });
       try {
         const review = await context.newPage();
+        review.setDefaultTimeout(12_000);
         await review.goto(viewerPath(created.id));
         await review
           .getByRole("button", {
@@ -414,8 +415,9 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
           })
           .tap();
         await review
-          .getByRole("list", { name: "Versions", exact: true })
-          .getByRole("button", { name: new RegExp(`^v${overridden.version},`) })
+          .locator(
+            `[aria-label="Versions"] button[data-version="${overridden.version}"]`,
+          )
           .tap();
         const phoneWorkspace = review.getByRole("region", {
           name: "Design workspace",
