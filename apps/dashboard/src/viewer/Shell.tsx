@@ -17,6 +17,7 @@ import {
   type SyntheticEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -93,7 +94,7 @@ import {
 } from "./navigate";
 import { OlderBanner } from "./OlderBanner";
 import { DesignProperties } from "./panels/DesignProperties";
-import type { DesignEditorState } from "./panels/designPropertyDraft";
+import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
@@ -275,17 +276,6 @@ function Viewer({
   /** The signed-in viewer's id ("your agent"); never sent to the frame. */
   meId?: string | null;
 }) {
-  const content = useContentUrl(artifact.id, version, gone !== null);
-  const url = safeContentUrl(content.url);
-  if (url) artifactNav.contentOrigin = new URL(url).origin;
-  const signedOut =
-    content.error instanceof ApiClientError && content.error.status === 401;
-  useLoginRedirect(
-    signedOut,
-    chromeless
-      ? fullPath(artifact.id)
-      : viewerPath(artifact.id, explicitVersion ? version : undefined),
-  );
   const theme = useTheme();
   const [el, setEl] = useState<HTMLIFrameElement | null>(null);
   const navigate = useNavigate();
@@ -330,7 +320,44 @@ function Viewer({
     design,
     !explicitVersion,
   );
-  const native = snapshot.data?.native;
+  const source = snapshot.data;
+  // The native source can advance on a commit receipt before the viewer's
+  // frame version catches up. Mint the immutable URL for that exact source.
+  const content = useContentUrl(
+    artifact.id,
+    source?.native ? source.version : version,
+    gone !== null,
+  );
+  const exactBase =
+    source?.native && content.currentVersion === source.version
+      ? safeContentUrl(content.current)
+      : null;
+  const lastDesignView = useRef<{ source: Snapshot; imageBase: string }>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    if (!explicitVersion && source && exactBase)
+      lastDesignView.current = { source, imageBase: exactBase };
+  }, [source, exactBase, explicitVersion]);
+  // Keep the displayed Canvas intact while its successor's URL is minted.
+  // Each source travels with its own authorized URL, including during refresh.
+  const retainedDesignView =
+    source?.native && !exactBase && !explicitVersion
+      ? lastDesignView.current
+      : undefined;
+  const canvasSource = retainedDesignView?.source ?? source;
+  const native = canvasSource?.native;
+  const imageBase = retainedDesignView?.imageBase ?? exactBase ?? undefined;
+  const url = safeContentUrl(content.url);
+  if (url) artifactNav.contentOrigin = new URL(url).origin;
+  const signedOut =
+    content.error instanceof ApiClientError && content.error.status === 401;
+  useLoginRedirect(
+    signedOut,
+    chromeless
+      ? fullPath(artifact.id)
+      : viewerPath(artifact.id, explicitVersion ? version : undefined),
+  );
   const panelOpen =
     search.panel === "open" && !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
@@ -583,7 +610,7 @@ function Viewer({
     Object.values(designState[0].imageSelections ?? {}).some(
       (selection) => selection?.busy,
     ),
-    native ? snapshot.data?.version : undefined,
+    native && !exactBase ? undefined : canvasSource?.version,
     () => onAccessLost?.(),
   );
 
@@ -1162,20 +1189,16 @@ function Viewer({
               />
             </div>
           )}
-          {!isDoc && native && snapshot.data ? (
+          {!isDoc && native && canvasSource ? (
             <div className="oa-vmain relative">
               <DesignCanvas
                 artifactId={artifact.id}
                 commit={designCommit}
                 propertyState={designState[0]}
                 setPropertyState={designState[1]}
-                source={snapshot.data}
+                source={canvasSource}
                 native={native}
-                imageBase={
-                  content.currentVersion === snapshot.data.version
-                    ? (safeContentUrl(content.current) ?? undefined)
-                    : undefined
-                }
+                imageBase={imageBase}
                 selection={liveDesignSelection(selection, native)}
                 onSelect={setSelection}
                 cameras={designCameras}
@@ -1205,7 +1228,7 @@ function Viewer({
                     : undefined
                 }
                 comments={cmt}
-                version={snapshot.data.version}
+                version={canvasSource.version}
               />
             </div>
           ) : !isDoc && design && snapshot.isPending ? (
