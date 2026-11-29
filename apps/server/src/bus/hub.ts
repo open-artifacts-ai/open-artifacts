@@ -4003,6 +4003,7 @@ function senderRef(f: ClientFrame): string | null {
     f.type === "list" ||
     f.type === "fetch" ||
     f.type === "status" ||
+    f.type === "agent_waiting" ||
     f.type === "follow" ||
     f.type === "unfollow" ||
     f.type === "following"
@@ -7034,6 +7035,12 @@ export class BusHub extends DurableObject<Env> {
 
     // #2079: as unknown as it is to an older hub without the cap.
     if (f.type === "waiting_query" && !waitingQueryGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
+    // #3363: as unknown as it is to an older hub without the cap.
+    if (f.type === "agent_waiting" && !waitingPermissionGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
       return;
     }

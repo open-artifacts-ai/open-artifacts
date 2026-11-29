@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { WAITING_PERMISSION_HEADER } from "@oa/bus-protocol";
 import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { OWNER_ORG_ID } from "../../src/bus/hub.js";
@@ -18,7 +19,7 @@ import {
   queuePush,
 } from "../../src/services/push.js";
 import { login } from "../helpers.js";
-import { inOwnerHub } from "./helpers.js";
+import { daemon, hubOf, inOwnerHub, machine, ns, up } from "./helpers.js";
 
 const E = env as unknown as Env;
 
@@ -267,5 +268,125 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
       .bind(member.userId, `${PERMISSION_PUSH_PREFIX}${agentId}:${since}`)
       .first<{ key: string }>();
     expect(afterDrop).toBeNull();
+  });
+
+  it("handles real WebSocket agent_waiting set/clear, enforces cap, and arms 5m timer", async () => {
+    const namespace = ns();
+    const { token } = await machine("Laptop");
+
+    // 1. Without negotiated capability, agent_waiting is refused with bad_frame.
+    const legacy = await daemon(token);
+    legacy.send({
+      v: 1,
+      id: "h1",
+      type: "hello",
+      machine_label: "Laptop",
+      client_version: "0.1.0",
+    });
+    await legacy.next();
+    legacy.send(up("u1", "legacy-ref", "Legacy", namespace));
+    await legacy.next();
+    legacy.send({
+      v: 1,
+      id: "w-legacy",
+      type: "agent_waiting",
+      from_ref: "legacy-ref",
+      waiting: { kind: "permission", label: "run a command" },
+    });
+    expect(await legacy.next()).toMatchObject({
+      id: "w-legacy",
+      type: "error",
+      code: "bad_frame",
+    });
+    legacy.close();
+    await legacy.closed;
+
+    // 2. With WAITING_PERMISSION_HEADER, agent_waiting sets waiting on roster + snapshot,
+    //    preserves label on follow-up Notification(permission_prompt), arms the 5m timer,
+    //    and clears cleanly on waiting: null.
+    const d = await daemon(token, { [WAITING_PERMISSION_HEADER]: "1" });
+    d.send({
+      v: 1,
+      id: "h2",
+      type: "hello",
+      machine_label: "Laptop",
+      client_version: "0.1.0",
+    });
+    const helloOk = await d.next();
+    expect(helloOk).toMatchObject({ type: "hello_ok" });
+
+    const ref = `claude-${newId().slice(0, 8)}`;
+    d.send(up("u2", ref, "LiveBuilder", namespace));
+    await d.next();
+
+    // PermissionRequest (Bash -> "run a command")
+    d.send({
+      v: 1,
+      id: "w1",
+      type: "agent_waiting",
+      from_ref: ref,
+      waiting: { kind: "permission", label: "run a command" },
+    });
+    d.send({ v: 1, id: "l1", type: "list", from_ref: ref });
+    const roster1 = await d.next();
+    expect(roster1.type).toBe("roster");
+    if (roster1.type === "roster") {
+      const me = roster1.agents.find((a) => a.bus_name === "LiveBuilder");
+      expect(me?.waiting_permission).toMatchObject({
+        kind: "permission",
+        label: "run a command",
+      });
+    }
+
+    // Follow-up Notification(permission_prompt) with no label keeps "run a command".
+    d.send({
+      v: 1,
+      id: "w2",
+      type: "agent_waiting",
+      from_ref: ref,
+      waiting: { kind: "permission" },
+    });
+    d.send({ v: 1, id: "l2", type: "list", from_ref: ref });
+    const roster2 = await d.next();
+    expect(roster2.type).toBe("roster");
+    if (roster2.type === "roster") {
+      const me = roster2.agents.find((a) => a.bus_name === "LiveBuilder");
+      expect(me?.waiting_permission).toMatchObject({
+        kind: "permission",
+        label: "run a command",
+      });
+    }
+
+    // REST snapshot (Agents page) shows waiting, and 5-minute timer is armed.
+    const snap = await (await hubOf()).snapshot();
+    const agent = snap.agents.find((a) => a.name === "LiveBuilder");
+    expect(agent?.waiting).toMatchObject({
+      kind: "permission",
+      label: "run a command",
+    });
+    const armed = await inOwnerHub((s) => nextWaitingNotifyDue(s.storage.sql));
+    expect(armed).not.toBeNull();
+
+    // Clear on PostToolUse / answer (waiting: null) removes waiting everywhere.
+    d.send({
+      v: 1,
+      id: "w3",
+      type: "agent_waiting",
+      from_ref: ref,
+      waiting: null,
+    });
+    d.send({ v: 1, id: "l3", type: "list", from_ref: ref });
+    const roster3 = await d.next();
+    expect(roster3.type).toBe("roster");
+    if (roster3.type === "roster") {
+      const me = roster3.agents.find((a) => a.bus_name === "LiveBuilder");
+      expect(me?.waiting_permission).toBeUndefined();
+    }
+    const snapAfter = await (await hubOf()).snapshot();
+    expect(
+      snapAfter.agents.find((a) => a.name === "LiveBuilder")?.waiting,
+    ).toBeUndefined();
+    d.close();
+    await d.closed;
   });
 });

@@ -243,10 +243,10 @@ export function applyWaiting(
     );
     return true;
   }
-  const label = waiting.label ?? null;
+  const isSameWait = row.kind === waiting.kind && row.since !== null;
+  const label = waiting.label ?? (isSameWait ? row.label : null);
   if (row.kind === waiting.kind && row.label === label && row.since !== null)
     return false;
-  const isSameWait = row.kind === waiting.kind && row.since !== null;
   const since = isSameWait ? (row.since as number) : now;
   sql.exec(
     isSameWait
