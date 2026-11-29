@@ -112,7 +112,7 @@ export function AuthorFace({
       </span>
     );
   }
-  return <AgentTile animal={linkedFace(a)} />;
+  return <AgentTile animal={linkedFace(a)} small={small} />;
 }
 
 /**

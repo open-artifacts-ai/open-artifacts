@@ -183,14 +183,44 @@ describe("the default page-agent chip (#2610)", () => {
     expect(p.list[0]?.body).not.toHaveProperty("notifyPageAgent");
   });
 
-  it("draws a plain agent tile: no face comes from the server", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
+  it("shows the linked agent's animal tile at chip size (including role-keyed publishers, #3452)", async () => {
+    server.use(
+      withPageAgent({
+        key: "role:EfjbhAUGRURazbuj:0123456789abcdef0123456789abcdef",
+        name: "OA Manager L",
+        for: "Ada Lovelace",
+        me: true,
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "fox", color: 1 },
+      }),
+    );
     mount(viewerPath(OWNED));
     await col();
     await waitFor(() => expect(chip()).not.toBeNull());
-    const tile = (chip() as HTMLElement).querySelector('[data-avatar="agent"]');
+    const tile = (chip() as HTMLElement).querySelector<HTMLElement>(
+      '[data-avatar="agent"]',
+    );
+    expect(tile).not.toBeNull();
+    expect(tile).toHaveAttribute("data-linked", "true");
+    expect(tile).toHaveAttribute("data-animal", "fox");
+    expect(tile?.className).toMatch(/\bsize-4\b/);
+    expect(tile?.className).not.toMatch(/\bborder-dashed\b/);
+  });
+
+  it("falls back to the unlinked bot tile when the page agent is unlinked or has no face", async () => {
+    server.use(
+      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true, linked: false }),
+    );
+    mount(viewerPath(OWNED));
+    await col();
+    await waitFor(() => expect(chip()).not.toBeNull());
+    const tile = (chip() as HTMLElement).querySelector<HTMLElement>(
+      '[data-avatar="agent"]',
+    );
     expect(tile).not.toBeNull();
     expect(tile).toHaveAttribute("data-linked", "false");
+    expect(tile?.className).toMatch(/\bsize-4\b/);
   });
 
   it("✕ removes it and the thread opts out", async () => {

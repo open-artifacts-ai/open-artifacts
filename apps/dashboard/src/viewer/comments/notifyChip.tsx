@@ -70,7 +70,15 @@ export function NotifyChip({
       <span className={`${CHIP} min-w-0 pr-0.5`}>
         <AuthorFace
           small
-          a={{ kind: "agent", name: agent.name, linked: false, me: false }}
+          a={{
+            kind: "agent",
+            name: agent.name,
+            linked: agent.linked ?? false,
+            product: agent.product,
+            appKind: agent.appKind,
+            animal: agent.animal,
+            me: agent.me,
+          }}
         />
         <span className="truncate">{label}</span>
         <Tip text={stop}>

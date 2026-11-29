@@ -1923,12 +1923,15 @@ export function MentionMenu({
         {isPersonKey(a.key) ? (
           <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
         ) : (
-          !isUnknown(a) && (
-            <span
-              aria-hidden="true"
-              className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
-            />
-          )
+          <>
+            {!isUnknown(a) && (
+              <span
+                aria-hidden="true"
+                className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
+              />
+            )}
+            <PartyFace p={a} />
+          </>
         )}
         <span className="flex min-w-0 flex-1 flex-col">
           <b

@@ -609,10 +609,16 @@ export const ArtifactAgentSchema = z.object({
   lastActiveAt: z.string().nullable().optional(),
   /** The machine's short name, for the viewer's own agents only; null otherwise. */
   machine: z.string().nullable().optional(),
+  /** #3452: true when the session (or role's live holder) has a verified bus identity. */
+  linked: z.boolean().optional(),
   /** #3143: the app the agent runs ("Claude Code", "Codex", "pi"...); absent when unknown. */
   product: z.string().optional(),
   /** #3143: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
   appKind: z.string().optional(),
+  /** #3452: the linked session's (or role's live holder's) animal tile, from its bus identity. */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
   /** #3143: short project folder/repo name, for the viewer's own agents only; null otherwise. */
   folder: z.string().nullable().optional(),
   /** #3143: when the current session started (ISO), for the viewer's own agents only; null otherwise. */

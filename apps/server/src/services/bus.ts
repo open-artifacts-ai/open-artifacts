@@ -727,7 +727,7 @@ export async function roleFacesOf(
       (async () => {
         if (!(await hasConnectedMachine(env, userId))) return null;
         const hub = busHub(env, userId);
-        if (!hub || typeof hub.rolesOf !== "function") return null;
+        if (!hub || typeof hub.rolesOf === "undefined") return null;
         const chunks: string[][] = [];
         for (let i = 0; i < roleIds.length; i += NAMES_OF_MAX)
           chunks.push(roleIds.slice(i, i + NAMES_OF_MAX));

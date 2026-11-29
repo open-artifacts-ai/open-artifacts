@@ -1,6 +1,6 @@
 import { type BusAgent, BusAgentSchema } from "@oa/shared";
 import { logWarn } from "../log.js";
-import { productOf } from "../services/agent-display.js";
+import { faceOf, productOf } from "../services/agent-display.js";
 import type { AgentRow } from "./rows.js";
 import { statusFields, waitingFields } from "./status.js";
 
@@ -20,6 +20,8 @@ export function iso(ms: number | null): string | null {
 /** An open agent row joined with its (unrevoked) machine's label. */
 export type AgentWithMachine = Omit<AgentRow, "sessionStartRowid"> & {
   machineLabel: string;
+  /** agents.identity_id (#1822, #3452): verified bus session identity (never returned raw; hashed into `animal`). */
+  identityId?: string | null;
   /** agents.session_started_at (#3143): when the current session started (ms); 0 on older rows. */
   sessionStartedAt?: number | null;
   /** agents.away_since (#1295): when a closed agent went away. */
@@ -52,6 +54,8 @@ export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
     kind: a.kind,
     // The app the kind runs, for the Agents page; absent for a kind the server doesn't know.
     ...(product ? { product } : {}),
+    // #3452: verified session face (never leaks identityId).
+    ...(a.identityId ? { linked: true, animal: faceOf(a.identityId) } : {}),
     machineId: a.machineId,
     machineLabel: a.machineLabel,
     global: a.global === 1,

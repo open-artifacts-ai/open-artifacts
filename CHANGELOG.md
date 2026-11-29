@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.12](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.11...v0.286.12) (2026-11-29)
+
+
+### Bug Fixes
+
+* **roles:** carry live holder face on role-keyed agent entries ([#3452](https://github.com/open-artifacts-ai/open-artifacts/issues/3452)) ([#3455](https://github.com/open-artifacts-ai/open-artifacts/issues/3455)) ([d778520](https://github.com/open-artifacts-ai/open-artifacts/commit/d778520efdf2e83945686e8827f1546f56dead63))
+
 ## [0.286.11](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.10...v0.286.11) (2026-11-29)
 
 

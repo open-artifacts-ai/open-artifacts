@@ -1126,7 +1126,7 @@ async function enrichEvents(
               ids: string[],
             ) => Promise<{ roleId: string; name: string; holder?: string }[]>;
           };
-          if (typeof hub.rolesOf !== "function") return;
+          if (typeof hub.rolesOf === "undefined") return;
           for (const ids of chunked([...rids])) {
             const list = await hub.rolesOf(ids);
             for (const f of list ?? []) {

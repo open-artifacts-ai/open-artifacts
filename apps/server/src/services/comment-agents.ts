@@ -118,8 +118,10 @@ type Session = Pick<
   | "online"
   | "lastActiveAt"
   | "machine"
+  | "linked"
   | "product"
   | "appKind"
+  | "animal"
   | "folder"
   | "startedAt"
 >;
@@ -166,8 +168,10 @@ function sessionOf(a: BusAgent, own: boolean): Session {
     online,
     lastActiveAt: own ? (a.since ?? a.updatedAt) : null,
     machine: own ? shortMachine(a.machineLabel) : null,
+    ...(a.linked ? { linked: true } : {}),
     ...(product ? { product } : {}),
     ...(appKind ? { appKind } : {}),
+    ...(a.linked && a.animal ? { animal: a.animal } : {}),
     folder: own ? shortFolder(a.namespace) : null,
     startedAt: own ? (a.startedAt ?? a.updatedAt) : null,
   };
