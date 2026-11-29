@@ -23,7 +23,36 @@ import {
   type Proc,
 } from "../src/codex-attest.ts";
 import { MAX_CONTROL_READS } from "../src/codex-control.ts";
-import { daemonHarness, deliverFrame, hello, stopAll } from "./helpers.ts";
+import {
+  daemonHarness,
+  deliverFrame,
+  eventCounter,
+  hello,
+  stopAll,
+} from "./helpers.ts";
+
+type Harness = Awaited<ReturnType<typeof daemonHarness>>;
+
+/** Event-driven waiter for a hub frame matching `pred` (no interval polling). */
+function waitForFrame(
+  h: Harness,
+  pred: (f: Harness["frames"][number]) => boolean,
+): Promise<void> {
+  if (h.frames.some(pred)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const off = h.onFrame((f) => {
+      if (!pred(f)) return;
+      off();
+      resolve();
+    });
+  });
+}
+
+/** Event-driven waiter for an agent becoming live (or its `agent_up` frame). */
+function waitForAgentUp(h: Harness, ref: string): Promise<void> {
+  if (h.daemon.agents.byRef(ref)?.live) return Promise.resolve();
+  return waitForFrame(h, (f) => f.type === "agent_up" && f.agent_ref === ref);
+}
 
 const dirs: string[] = [];
 const tmp = (p: string) => {
@@ -331,10 +360,10 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       },
     });
 
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-      expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
-    });
+    await Promise.all([
+      waitForAgentUp(h, THREAD_FRESH),
+      waitForAgentUp(h, THREAD_RESUMED),
+    ]);
     await h.barrier();
 
     expect(h.daemon.agents.byRef(THREAD_FRESH)).toMatchObject({
@@ -375,10 +404,8 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
         retryMs: 0,
       },
     });
-    const ups: string[] = [];
-    h.onFrame((f) => {
-      if (f.type === "agent_up") ups.push(f.agent_ref);
-    });
+    const up1 = waitForAgentUp(h, THREAD_FRESH);
+    const up2 = waitForAgentUp(h, THREAD_FRESH_2);
 
     // TUI 1 opens fresh (lock + control metadata, no rollout).
     w.state.locks.set(THREAD_FRESH, [APP_PID]);
@@ -408,10 +435,9 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     });
     writeLock(w.codexDir, THREAD_FRESH_2);
 
-    await vi.waitFor(() => {
-      expect(ups).toContain(THREAD_FRESH);
-      expect(ups).toContain(THREAD_FRESH_2);
-    });
+    await Promise.all([up1, up2]);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD_FRESH_2)?.live).toBe(true);
 
     // Releasing only TUI 2's lock drops only TUI 2; TUI 1 stays live on APP_PID.
     w.state.locks.delete(THREAD_FRESH_2);
@@ -456,6 +482,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     });
 
     const queuedCalls: string[][] = [];
+    const queued = eventCounter();
     const h = await daemonHarness({
       attest: undefined,
       claude: { syncMs: 60_000 },
@@ -483,30 +510,31 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
             metaOf(THREAD_FRESH) +
               line("event_msg", { type: "user_message", message: text }),
           );
+          queued.hook();
           return { code: 0, stderr: "" };
         },
       },
     });
 
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-    });
+    await waitForAgentUp(h, THREAD_FRESH);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
 
     // Hub delivers mail while the TUI has never had a prompt or rollout yet.
+    const queueDone = queued.reach(1);
     h.toDaemon(deliverFrame("mmmmmmmmmmmmmmm1", THREAD_FRESH));
 
-    await vi.waitFor(() => {
-      expect(queuedCalls).toHaveLength(1);
-    });
+    await queueDone;
+    expect(queuedCalls).toHaveLength(1);
     expect(queuedCalls[0]).toContain(`--thread=${THREAD_FRESH}`);
 
     // Next sync scans the newly materialized rollout and sends the late ack.
+    const acked = waitForFrame(
+      h,
+      (f) => f.type === "ack" && f.msg_id === "mmmmmmmmmmmmmmm1",
+    );
     h.daemon.syncNow();
-    await vi.waitFor(() => {
-      expect(h.of("ack").some((f) => f.msg_id === "mmmmmmmmmmmmmmm1")).toBe(
-        true,
-      );
-    });
+    await acked;
+    expect(h.of("ack").some((f) => f.msg_id === "mmmmmmmmmmmmmmm1")).toBe(true);
   });
 
   it("handles SessionStart hook on an unmaterialized fresh TUI and respects multi-home isolation", async () => {
@@ -562,11 +590,11 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     });
     writeLock(w.codexDir, THREAD_FRESH);
 
+    const up = waitForAgentUp(h, THREAD_FRESH);
     await daemonHabits({ path: h.socketPath, codexThread: THREAD_FRESH });
 
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-    });
+    await up;
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
     expect(controlCallsOnOther).toBe(0);
     expect(other.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
   });
@@ -646,6 +674,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     w.state.locks.set(THREAD_RESUMED, [APP_PID]);
 
     const calls: (readonly string[] | undefined)[] = [];
+    const probes = eventCounter();
     const h = await daemonHarness({
       attest: undefined,
       claude: { syncMs: 60_000 },
@@ -658,7 +687,9 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
         holdersOf: w.holdersOf,
         controlThreads: async (home, opts) => {
           calls.push(opts?.only);
-          return w.controlThreads(home, opts);
+          const res = await w.controlThreads(home, opts);
+          probes.hook();
+          return res;
         },
         watchLocks: false,
         relockEvery: 2,
@@ -666,10 +697,13 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       },
     });
 
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-      expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
-    });
+    await Promise.all([
+      waitForAgentUp(h, THREAD_FRESH),
+      waitForAgentUp(h, THREAD_RESUMED),
+    ]);
+    await probes.reach(1);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD_RESUMED)?.live).toBe(true);
     // Initial discovery only queried the unmaterialized thread, never the resumed one.
     expect(calls).toEqual([[THREAD_FRESH]]);
 
@@ -694,8 +728,11 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       ephemeral: false,
       status: "idle",
     });
+    const subProbe = probes.reach(2);
     h.daemon.syncNow();
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    await subProbe;
+    await h.barrier();
+    expect(calls).toHaveLength(2);
     expect(calls[1]).toEqual([THREAD_SUB]);
 
     for (let i = 0; i < 12; i++) h.daemon.syncNow();
@@ -883,9 +920,8 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       },
     });
 
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-    });
+    await waitForAgentUp(h, THREAD_FRESH);
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
     expect(batches).toHaveLength(2);
     expect(batches[0]).toHaveLength(MAX_CONTROL_READS);
     expect(batches[1]).toEqual([THREAD_FRESH]);
@@ -988,14 +1024,14 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
       });
 
       // New lock arrives before Codex finishes exposing it on thread/read.
+      const up = waitForAgentUp(h, THREAD_FRESH);
       w.state.locks.set(THREAD_FRESH, [APP_PID]);
       writeLock(w.codexDir, THREAD_FRESH);
       h.daemon.syncNow();
 
       // Recovers on bounded retry without any new lock, hook, or prompt.
-      await vi.waitFor(() => {
-        expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-      });
+      await up;
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
       expect(readsForFresh).toBe(2);
 
       // Quiet relock cycles send zero more thread/read requests.
@@ -1091,6 +1127,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     }
 
     const calls: (readonly string[] | undefined)[] = [];
+    const probes = eventCounter();
     const h = await daemonHarness({
       attest: undefined,
       claude: { syncMs: 60_000 },
@@ -1103,7 +1140,9 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
         holdersOf: w.holdersOf,
         controlThreads: async (home, opts) => {
           calls.push(opts?.only ? [...opts.only] : undefined);
-          return w.controlThreads(home, opts);
+          const res = await w.controlThreads(home, opts);
+          probes.hook();
+          return res;
         },
         controlRetryMs: 25,
         watchLocks: false,
@@ -1113,9 +1152,9 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     });
 
     const expectedStartupBatches = Math.ceil(UNCHANGED / MAX_CONTROL_READS);
-    await vi.waitFor(() => {
-      expect(calls).toHaveLength(expectedStartupBatches);
-    });
+    await probes.reach(expectedStartupBatches);
+    await h.barrier();
+    expect(calls).toHaveLength(expectedStartupBatches);
     expect(calls.every((b) => (b?.length ?? 0) <= MAX_CONTROL_READS)).toBe(
       true,
     );
@@ -1127,6 +1166,7 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     expect(calls).toHaveLength(expectedStartupBatches);
 
     // One genuinely new lock arrives -> ONLY that single new lock is probed & admitted.
+    const up = waitForAgentUp(h, THREAD_FRESH);
     w.state.locks.set(THREAD_FRESH, [APP_PID]);
     w.state.control.set(THREAD_FRESH, {
       id: THREAD_FRESH,
@@ -1141,9 +1181,8 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     writeLock(w.codexDir, THREAD_FRESH);
 
     h.daemon.syncNow();
-    await vi.waitFor(() => {
-      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
-    });
+    await up;
+    expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
     expect(calls).toHaveLength(expectedStartupBatches + 1);
     expect(calls.at(-1)).toEqual([THREAD_FRESH]);
 
@@ -1151,5 +1190,125 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     for (let i = 0; i < 6; i++) h.daemon.syncNow();
     await h.barrier();
     expect(calls).toHaveLength(expectedStartupBatches + 1);
+  });
+
+  it("discovers late lock creation after a hook-before-lock exhausts retries and an empty scan reconciles", async () => {
+    const w = makeWorld();
+    const busDir = tmp("ob-bus3027-late-lock-");
+    writeCodexConfig(w.codexDir, busDir);
+
+    const calls: (readonly string[] | undefined)[] = [];
+    const probes = eventCounter();
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home: w.codexDir,
+        busHome: busDir,
+        discover: true,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        controlThreads: async (home, opts) => {
+          calls.push(opts?.only ? [...opts.only] : undefined);
+          const res = await w.controlThreads(home, opts);
+          probes.hook();
+          return res;
+        },
+        controlRetryMs: 150,
+        watchLocks: false,
+        relockEvery: 2,
+        retryMs: 0,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Sub-case A: SessionStart hook fires BEFORE lock exists, empty scan runs,
+      // hook's 3 bounded retries exhaust, then lock is created later.
+      const p1 = probes.reach(1);
+      await daemonHabits({ path: h.socketPath, codexThread: THREAD_FRESH });
+      await p1;
+      // Successful empty scan runs while the lock is still absent.
+      h.daemon.syncNow();
+
+      const p2 = probes.reach(2);
+      await vi.advanceTimersByTimeAsync(150);
+      await p2;
+      const p3 = probes.reach(3);
+      await vi.advanceTimersByTimeAsync(300);
+      await p3;
+      const p4 = probes.reach(4);
+      await vi.advanceTimersByTimeAsync(600);
+      await p4;
+      await vi.advanceTimersByTimeAsync(60_000);
+      h.daemon.syncNow();
+      expect(calls).toHaveLength(4);
+      expect(h.daemon.agents.byRef(THREAD_FRESH)).toBeUndefined();
+
+      // Now the lock is finally created on disk -> scan must treat it as new and admit it.
+      const up1 = waitForAgentUp(h, THREAD_FRESH);
+      w.state.locks.set(THREAD_FRESH, [APP_PID]);
+      w.state.control.set(THREAD_FRESH, {
+        id: THREAD_FRESH,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+      writeLock(w.codexDir, THREAD_FRESH);
+      h.daemon.syncNow();
+      await up1;
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      expect(calls).toHaveLength(5);
+      expect(calls[4]).toEqual([THREAD_FRESH]);
+
+      // Sub-case B: lock briefly exists when hook records it in codexEventLocks,
+      // vanishes before a successful scan reconciles (clearing codexEventLocks),
+      // retries exhaust, and a later creation of the same lock is still discovered.
+      writeLock(w.codexDir, THREAD_FRESH_2);
+      const q1 = probes.reach(6);
+      await daemonHabits({ path: h.socketPath, codexThread: THREAD_FRESH_2 });
+      await q1;
+      rmSync(join(w.codexDir, "thread-writer-locks", `${THREAD_FRESH_2}.lock`));
+      h.daemon.syncNow();
+
+      const q2 = probes.reach(7);
+      await vi.advanceTimersByTimeAsync(150);
+      await q2;
+      const q3 = probes.reach(8);
+      await vi.advanceTimersByTimeAsync(300);
+      await q3;
+      const q4 = probes.reach(9);
+      await vi.advanceTimersByTimeAsync(600);
+      await q4;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(calls).toHaveLength(9);
+      expect(h.daemon.agents.byRef(THREAD_FRESH_2)).toBeUndefined();
+
+      const up2 = waitForAgentUp(h, THREAD_FRESH_2);
+      w.state.locks.set(THREAD_FRESH_2, [APP_PID]);
+      w.state.control.set(THREAD_FRESH_2, {
+        id: THREAD_FRESH_2,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+      writeLock(w.codexDir, THREAD_FRESH_2);
+      h.daemon.syncNow();
+      await up2;
+      expect(h.daemon.agents.byRef(THREAD_FRESH_2)?.live).toBe(true);
+      expect(calls).toHaveLength(10);
+      expect(calls[9]).toEqual([THREAD_FRESH_2]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

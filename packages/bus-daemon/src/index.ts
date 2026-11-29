@@ -5083,9 +5083,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       for (const name of names) {
         if (!name.endsWith(".lock")) continue;
         nextDirLocks.add(name);
-        const alreadySeen = isCodexLockSeen(name);
-        codexEventLocks.delete(name);
-        if (alreadySeen) continue;
+        if (isCodexLockSeen(name)) continue;
         const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
         if (
           parsed.success &&
@@ -5097,6 +5095,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
       }
       codexDirLocks = nextDirLocks;
+      codexEventLocks.clear();
     }
     if (fresh.length === 0) return;
     const found = codexCheck.discover(codexKnownRefs(), fresh);
@@ -5233,7 +5232,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   onCodexHookThread = (thread) => {
     const parsed = CodexThreadIdSchema.safeParse(thread);
     if (!parsed.success || !codexRoutedHere()) return;
-    rememberCodexEventLock(`${parsed.data}.lock`);
+    const lockName = `${parsed.data}.lock`;
+    if (existsSync(join(cxHome, "thread-writer-locks", lockName)))
+      rememberCodexEventLock(lockName);
     const prev = agents.byRef(parsed.data);
     let sweptDead = false;
     if (
@@ -5273,12 +5274,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       for (const name of names) {
         if (!name.endsWith(".lock")) continue;
         nextDirLocks.add(name);
-        codexEventLocks.delete(name);
         const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
         if (parsed.success && !agents.byRef(parsed.data)?.live)
           unadmitted.push(parsed.data);
       }
       codexDirLocks = nextDirLocks;
+      codexEventLocks.clear();
       if (unadmitted.length > 0) {
         unadmitted.sort();
         probeCodexControl(unadmitted, false);
