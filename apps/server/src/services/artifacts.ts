@@ -10,6 +10,7 @@ import {
   type DataWriters,
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_SOURCE,
+  DesignComponentError,
   DesignSourceSchema,
   type DocSave,
   dataWritersWarning,
@@ -22,6 +23,7 @@ import {
   type Page,
   type PublishInput,
   type PublishResult,
+  projectDesignComponents,
   R,
   resolveDataWriters,
   type ShareRole,
@@ -2050,16 +2052,32 @@ export async function restoreVersion(
               limit: DESIGN_ELEMENT_HISTORY_LIMIT,
             },
           );
-        const plan = planDesignFiles(DESIGN_SOURCE, {
-          [DESIGN_SOURCE]: JSON.stringify(
-            {
-              ...target,
-              native: { ...target.native, elements },
-            },
-            null,
-            2,
-          ),
-        });
+        const native = { ...target.native, elements };
+        try {
+          projectDesignComponents(native);
+        } catch (error) {
+          if (!(error instanceof DesignComponentError)) throw error;
+          throw new ApiError("bad_request", error.message, {
+            reason: error.reason,
+            target: error.target,
+            ...error.counts,
+          });
+        }
+        const retainedRenderBytes = files.reduce(
+          (bytes, file) =>
+            file.path === DESIGN_SOURCE ||
+            file.path.startsWith("design/assets/")
+              ? bytes
+              : bytes + file.size,
+          0,
+        );
+        const plan = planDesignFiles(
+          DESIGN_SOURCE,
+          {
+            [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
+          },
+          retainedRenderBytes,
+        );
         for (const file of files) {
           if (file.path !== DESIGN_SOURCE)
             plan.files.push({ path: file.path, source: { keep: file } });

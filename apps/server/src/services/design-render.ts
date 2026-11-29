@@ -5,14 +5,14 @@ import {
   DESIGN_PREVIEW,
   DESIGN_SOURCE,
   DESIGN_SURFACE_CSS,
-  type DesignLayout,
   type DesignSource,
   DesignSourceSchema,
   designArtboardPreset,
   designBoardPath,
   designElementStyles,
   designMark,
-  resolveDesignAppearance,
+  type EffectiveDesignNode,
+  projectDesignComponents,
 } from "@oa/shared";
 
 export function initialDesign(template?: "sample" | "blank"): DesignSource {
@@ -124,11 +124,8 @@ export function renderDesign(source: DesignSource) {
   return files;
 }
 
-type BoardElement = DesignLayout[number]["boards"][number]["elements"][number];
-
 function renderElements(
-  elements: BoardElement[],
-  native: NonNullable<DesignSource["native"]>,
+  elements: readonly EffectiveDesignNode[],
   standalone: boolean,
   surface: boolean,
   hybrid: boolean,
@@ -136,13 +133,9 @@ function renderElements(
   parentDirection?: "row" | "column",
 ): string {
   return elements
-    .filter((element) => element.parentId === parentId)
-    .map((element) => {
-      const label = escapeHtml(native.elements[element.id]?.value ?? "");
-      const appearance = resolveDesignAppearance(
-        native.appearance?.[element.id]?.value,
-        native.styles?.value,
-      );
+    .filter(({ layer }) => layer.parentId === parentId)
+    .map(({ layer: element, label: text, appearance }) => {
+      const label = escapeHtml(text);
       const style = Object.entries(
         designElementStyles(
           element.kind,
@@ -163,7 +156,7 @@ function renderElements(
         case "text":
           return `<p ${attrs}>${label}</p>`;
         case "container":
-          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, surface, hybrid, element.id, appearance?.direction ?? "column")}</div>`;
+          return `<div ${attrs} data-container>${renderElements(elements, standalone, surface, hybrid, element.id, appearance?.direction ?? "column")}</div>`;
         case "rectangle":
         case "ellipse":
           return `<div ${attrs} aria-hidden="true"></div>`;
@@ -192,17 +185,21 @@ function renderNative(
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
     [DESIGN_ASSET]: designMark(source.fields["asset.mark"].value),
   };
+  const projection = projectDesignComponents(native);
+  const boardList = native.layout.value.flatMap(({ boards }) => boards);
+  const hasFreeLayers = (boardId: string) =>
+    projection.board(boardId).some(({ layer }) => layer.placement);
   for (const asset of ["sun", "moon"] as const) {
     if (
-      native.layout.value.some(({ boards }) =>
-        boards.some(({ elements }) =>
-          elements.some(
-            ({ id, kind }) =>
-              kind === "image" &&
-              !native.appearance?.[id]?.value?.image &&
-              (native.appearance?.[id]?.value?.asset ?? "sun") === asset,
+      boardList.some(({ id }) =>
+        projection
+          .board(id)
+          .some(
+            ({ layer, appearance }) =>
+              layer.kind === "image" &&
+              !appearance?.image &&
+              (appearance?.asset ?? "sun") === asset,
           ),
-        ),
       )
     )
       files[`design/mark-${asset}.svg`] = designMark(asset);
@@ -222,7 +219,6 @@ function renderNative(
     article [data-action] { font: inherit; background: #15181c; color: white; border: 0;
       border-radius: ${source.fields["component.button.corner"].value}px; padding: .65em 1em; }
   `;
-  const boardList = native.layout.value.flatMap(({ boards }) => boards);
   const modernCss = `${DESIGN_SURFACE_CSS}
     [data-design-surface] {
       --oa-board-gap: ${source.fields["token.spacing"].value}px;
@@ -233,7 +229,8 @@ function renderNative(
   `;
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
-      const hybrid = board.elements.some(({ placement }) => placement);
+      const elements = projection.board(board.id);
+      const hybrid = hasFreeLayers(board.id);
       const size = board.size;
       const surface = board.background !== undefined;
       const { width, height } = size ?? designArtboardPreset(board.device);
@@ -246,7 +243,7 @@ function renderNative(
             ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
             : "";
       const renderBoard = (standalone: boolean) =>
-        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${board.mode && !surface ? " data-authoring" : ""}${hybrid ? " data-design-hybrid" : ""}${viewport}>${renderElements(board.elements, native, standalone, surface, hybrid)}</article>`;
+        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${board.mode && !surface ? " data-authoring" : ""}${hybrid ? " data-design-hybrid" : ""}${viewport}>${renderElements(elements, standalone, surface, hybrid)}</article>`;
       const name = escapeHtml(board.name);
       files[designBoardPath(board.id)] = page(
         name,
@@ -262,11 +259,7 @@ function renderNative(
   );
   const indexCss =
     css +
-    (boardList.some(({ elements }) =>
-      elements.some(({ placement }) => placement),
-    )
-      ? DESIGN_HYBRID_CSS
-      : "");
+    (boardList.some(({ id }) => hasFreeLayers(id)) ? DESIGN_HYBRID_CSS : "");
   files[DESIGN_PREVIEW] = page(
     "Design canvas",
     boardList.some(({ background }) => background !== undefined)

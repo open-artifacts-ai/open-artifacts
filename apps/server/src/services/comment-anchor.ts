@@ -4,6 +4,7 @@ import {
   DESIGN_SOURCE,
   DesignSourceSchema,
   planOf,
+  projectDesignComponents,
 } from "@oa/shared";
 import { decodeHTML } from "entities";
 import {
@@ -242,7 +243,9 @@ export async function verifyQuote(
   if (!body) throw notIn();
   if (q.elementId) {
     const source = DesignSourceSchema.parse(await body.json());
-    const value = source.native?.elements[q.elementId]?.value;
+    const value =
+      source.native &&
+      projectDesignComponents(source.native).layer(q.elementId)?.label;
     if (value && normalizeText(value) === normalizeText(q.exact))
       return { prefix: "", suffix: "" };
     throw notIn();

@@ -4,6 +4,7 @@ import {
   type Format,
   LIMITS,
   type Page,
+  projectDesignComponents,
   type SearchHit,
   SNIPPET_MARK,
 } from "@oa/shared";
@@ -371,25 +372,28 @@ export async function indexVersionOrThrow(
         : null;
     if (!obj) throw new Error("Design source missing from index input");
     const { fields, native } = DesignSourceSchema.parse(await obj.json());
-    const labels = native
-      ? native.layout.value.flatMap(({ boards }) =>
-          boards.flatMap(({ elements }) =>
-            elements
-              .filter(
-                ({ kind }) =>
-                  kind !== "container" &&
-                  kind !== "rectangle" &&
-                  kind !== "ellipse",
-              )
-              .map(({ id }) => native.elements[id]?.value ?? ""),
-          ),
-        )
-      : [
-          fields["welcome.heading.title"].value,
-          fields["welcome.action.label"].value,
-          fields["review.heading.title"].value,
-          fields["review.action.label"].value,
-        ];
+    const projection = native && projectDesignComponents(native);
+    const labels =
+      native && projection
+        ? native.layout.value.flatMap(({ boards }) =>
+            boards.flatMap(({ id }) =>
+              projection
+                .board(id)
+                .filter(
+                  ({ layer: { kind } }) =>
+                    kind !== "container" &&
+                    kind !== "rectangle" &&
+                    kind !== "ellipse",
+                )
+                .map(({ label }) => label),
+            ),
+          )
+        : [
+            fields["welcome.heading.title"].value,
+            fields["welcome.action.label"].value,
+            fields["review.heading.title"].value,
+            fields["review.action.label"].value,
+          ];
     body = await extractText("code", labels.join("\n"));
   } else if (pdf) {
     if (row.text_indexed === 1) {

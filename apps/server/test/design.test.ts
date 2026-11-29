@@ -1394,6 +1394,7 @@ it("renders legacy Free layer shells in the standalone and index viewports", () 
       ],
     },
   ];
+  source.native.elements[card] = { revision: reqId(), value: "Service card" };
   source.native.elements[badge] = {
     revision: reqId(),
     value: "Find a service",
