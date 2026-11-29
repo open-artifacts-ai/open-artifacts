@@ -111,11 +111,18 @@ describe("no-test-sleeps", () => {
     ]);
 
     const explicitAbortAndFetchDeadline = [
-      "const controller = new AbortController();",
-      'const wait = once(controller.signal, "abort");',
-      "controller.abort();",
-      "await wait;",
-      "await fetch(url, { signal: AbortSignal.timeout(15_000) });",
+      "it('a', async () => {",
+      "  const signal = AbortSignal.timeout(15_000);",
+      "  await fetch(url, { signal });",
+      "});",
+      "it('b', async () => {",
+      "  const controller = new AbortController();",
+      "  const { signal } = controller;",
+      '  const wait = once(signal, "abort");',
+      "  controller.abort();",
+      "  await wait;",
+      "  Atomics.wait(shared, 0, 0);",
+      "});",
     ].join("\n");
     expect(scanText(explicitAbortAndFetchDeadline)).toEqual([]);
   });

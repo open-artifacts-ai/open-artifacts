@@ -128,7 +128,6 @@ const isAbortSignalTimeout = (expr: ts.Expression): boolean => {
 function collectAliases(sf: ts.SourceFile) {
   const timers = new Map<string, string>();
   const timerDecls = new Map<string, ts.Node>();
-  const timeoutSignals = new Set<string>();
   const fns: FnMap = new Map();
   visit(sf, (n) => {
     if (ts.isFunctionDeclaration(n) && n.name) fns.set(n.name.text, n);
@@ -139,7 +138,6 @@ function collectAliases(sf: ts.SourceFile) {
     ) {
       const init = unwrap(n.initializer);
       if (isFn(init)) fns.set(n.name.text, init);
-      else if (isAbortSignalTimeout(init)) timeoutSignals.add(n.name.text);
       else if (isModImport(init, isTimersMod)) timers.set(n.name.text, "*");
       else {
         const t = timerCalleeName(init, timers);
@@ -175,7 +173,7 @@ function collectAliases(sf: ts.SourceFile) {
     }
     return undefined;
   });
-  return { timers, timerDecls, timeoutSignals, fns };
+  return { timers, timerDecls, fns };
 }
 
 function findDeclInScope(ident: ts.Identifier): ts.Node | undefined {
@@ -622,12 +620,19 @@ export function scanText(text: string, file = ""): Hit[] {
     true,
     scriptKindFor(file),
   );
-  const { timers, timerDecls, timeoutSignals, fns } = collectAliases(sf);
+  const { timers, timerDecls, fns } = collectAliases(sf);
   const isTimeoutSignalRef = (expr: ts.Expression | undefined): boolean => {
     if (!expr) return false;
     const u = unwrap(expr);
     if (isAbortSignalTimeout(u)) return true;
-    return ts.isIdentifier(u) && timeoutSignals.has(u.text);
+    if (!ts.isIdentifier(u)) return false;
+    const decl = findDeclInScope(u);
+    return !!(
+      decl &&
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer &&
+      isAbortSignalTimeout(decl.initializer)
+    );
   };
   const byLine = new Map<number, Hit>();
   const add = (node: ts.Node, why: string) => {
@@ -694,7 +699,12 @@ export function scanText(text: string, file = ""): Hit[] {
       ts.isIdentifier(n.expression.expression) &&
       n.expression.expression.text === "Atomics" &&
       (n.expression.name.text === "wait" ||
-        n.expression.name.text === "waitAsync")
+        n.expression.name.text === "waitAsync") &&
+      n.arguments.length >= 4 &&
+      !(
+        ts.isIdentifier(unwrap(n.arguments[3])) &&
+        (unwrap(n.arguments[3]) as ts.Identifier).text === "Infinity"
+      )
     ) {
       add(n, "Atomics.wait");
     } else if (
@@ -702,9 +712,9 @@ export function scanText(text: string, file = ""): Hit[] {
       ((ts.isIdentifier(n.expression) && n.expression.text === "once") ||
         (ts.isPropertyAccessExpression(n.expression) &&
           n.expression.name.text === "once")) &&
-        isTimeoutSignalRef(n.arguments[0]) &&
-        n.arguments[1] &&
-        ts.isStringLiteral(n.arguments[1]) &&
+      isTimeoutSignalRef(n.arguments[0]) &&
+      n.arguments[1] &&
+      ts.isStringLiteral(n.arguments[1]) &&
       n.arguments[1].text === "abort"
     ) {
       add(n, "AbortSignal.timeout wait");
