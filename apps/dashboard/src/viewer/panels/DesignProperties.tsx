@@ -452,7 +452,7 @@ export function DesignProperties({
         delete draft[positionInput(id, "y")];
         return updatePropertyDraft(
           base,
-          { ...previous, draft },
+          { ...withCurrentBase(previous), draft },
           positionInput(id, "mode"),
           mode,
         );
@@ -526,7 +526,7 @@ export function DesignProperties({
     setState((previous) =>
       fields.reduce(
         (next, [field, value]) => updatePropertyDraft(base, next, field, value),
-        previous,
+        withCurrentBase(previous),
       ),
     );
   };
