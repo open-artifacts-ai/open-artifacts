@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.9](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.8...v0.286.9) (2026-11-29)
+
+
+### Bug Fixes
+
+* **test:** gate post-PUT GET in login-settings pending test ([#3422](https://github.com/open-artifacts-ai/open-artifacts/issues/3422)) ([#3423](https://github.com/open-artifacts-ai/open-artifacts/issues/3423)) ([838e062](https://github.com/open-artifacts-ai/open-artifacts/commit/838e06264fcae27229ca49cd94418b7fa596a906))
+
 ## [0.286.8](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.286.7...v0.286.8) (2026-11-29)
 
 
