@@ -1714,29 +1714,130 @@ function isInvocableUse(
   return false;
 }
 
-/** Resolves an inline array literal or an unmutated `const` identifier initialized with one. */
-function resolveStaticArrayLiteral(
+/** Resolves the elements of an inline array literal or a local array variable populated via `.push`/`.unshift`/index assignment before `beforePos`. */
+function resolveArrayElementsBefore(
   expr: ts.Expression,
+  beforePos: number,
+  scope: ts.Node,
   seen = new Set<ts.Node>(),
-): ts.ArrayLiteralExpression | undefined {
+): ts.Expression[] | undefined {
+  const expand = (
+    list: readonly ts.Expression[],
+  ): ts.Expression[] | undefined => {
+    const out: ts.Expression[] = [];
+    for (const el of list) {
+      if (ts.isSpreadElement(el)) {
+        const inner = resolveArrayElementsBefore(
+          el.expression,
+          beforePos,
+          scope,
+          seen,
+        );
+        if (!inner) return undefined;
+        out.push(...inner);
+      } else {
+        out.push(el);
+      }
+    }
+    return out;
+  };
   const e = unwrapExpr(expr);
-  if (ts.isArrayLiteralExpression(e)) return e;
+  if (ts.isArrayLiteralExpression(e)) return expand(e.elements);
   if (ts.isIdentifier(e)) {
     const binding = resolveBinding(e);
     if (
-      binding &&
-      !seen.has(binding) &&
-      binding.parent &&
-      ts.isVariableDeclaration(binding.parent) &&
-      binding.parent.parent &&
-      ts.isVariableDeclarationList(binding.parent.parent) &&
-      binding.parent.parent.flags & ts.NodeFlags.Const &&
-      binding.parent.initializer &&
-      isUnmutatedConstBinding(binding)
+      !binding ||
+      seen.has(binding) ||
+      !binding.parent ||
+      !ts.isVariableDeclaration(binding.parent) ||
+      !binding.parent.initializer
     ) {
-      seen.add(binding);
-      return resolveStaticArrayLiteral(binding.parent.initializer, seen);
+      return undefined;
     }
+    seen.add(binding);
+    const base = resolveArrayElementsBefore(
+      binding.parent.initializer,
+      beforePos,
+      scope,
+      seen,
+    );
+    if (!base) return undefined;
+    const out = [...base];
+    let unknownMutation = false;
+    visit(scope, (n) => {
+      if (unknownMutation) return false;
+      if (n !== scope && isFunctionLike(n)) return false;
+      if (n.getStart() >= beforePos) return false;
+      if (
+        ts.isIdentifier(n) &&
+        n !== binding &&
+        resolveBinding(n) === binding
+      ) {
+        const p = n.parent;
+        if (!p) return undefined;
+        if (
+          ts.isPropertyAccessExpression(p) &&
+          p.expression === n &&
+          p.parent &&
+          ts.isCallExpression(p.parent) &&
+          p.parent.expression === p
+        ) {
+          const method = p.name.text;
+          if (method === "push" || method === "unshift") {
+            const added = expand(p.parent.arguments);
+            if (!added) {
+              unknownMutation = true;
+              return false;
+            }
+            out.push(...added);
+            return undefined;
+          }
+          if (PURE_READ_METHODS.has(method)) return undefined;
+          unknownMutation = true;
+          return false;
+        }
+        if (
+          ts.isElementAccessExpression(p) &&
+          p.expression === n &&
+          p.parent &&
+          ts.isBinaryExpression(p.parent) &&
+          p.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          p.parent.left === p
+        ) {
+          out.push(p.parent.right);
+          return undefined;
+        }
+        if (
+          ts.isCallExpression(p) &&
+          p.arguments.includes(n) &&
+          isReadOnlyCall(p)
+        ) {
+          return undefined;
+        }
+        if (
+          ts.isBinaryExpression(p) &&
+          p.left === n &&
+          p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        ) {
+          unknownMutation = true;
+          return false;
+        }
+        if (
+          ts.isPropertyAccessExpression(p) &&
+          p.expression === n &&
+          p.name.text === "length"
+        ) {
+          return undefined;
+        }
+        if (ts.isCallExpression(p) && p.arguments.includes(n)) {
+          unknownMutation = true;
+          return false;
+        }
+      }
+      return undefined;
+    });
+    return unknownMutation ? undefined : out;
   }
   return undefined;
 }
@@ -1759,7 +1860,10 @@ function firstPromiseAwaitEnd(
       deferred.has(resolveBinding(u.expression) as ts.Node)
     );
   };
-  const awaitsPromiseDirectly = (expr: ts.Expression): boolean => {
+  const awaitsPromiseDirectly = (
+    expr: ts.Expression,
+    atPos: number,
+  ): boolean => {
     const u = unwrapExpr(expr);
     if (isDeferredPromiseAccess(u)) return true;
     if (ts.isIdentifier(u)) {
@@ -1769,25 +1873,23 @@ function firstPromiseAwaitEnd(
     if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression)) {
       const method = u.expression.name.text;
       if (method === "then" || method === "catch" || method === "finally") {
-        return awaitsPromiseDirectly(u.expression.expression);
+        return awaitsPromiseDirectly(u.expression.expression, atPos);
       }
       if (
         method === "resolve" &&
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
       ) {
-        return awaitsPromiseDirectly(u.arguments[0]);
+        return awaitsPromiseDirectly(u.arguments[0], atPos);
       }
       if (
         (method === "all" || method === "allSettled") &&
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
       ) {
-        const arg = resolveStaticArrayLiteral(u.arguments[0]);
-        if (arg) {
-          return arg.elements.some((el) =>
-            ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
-          );
+        const elems = resolveArrayElementsBefore(u.arguments[0], atPos, scope);
+        if (elems) {
+          return elems.some((el) => awaitsPromiseDirectly(el, atPos));
         }
       }
       if (
@@ -1795,11 +1897,9 @@ function firstPromiseAwaitEnd(
         isPromiseCtor(u.expression.expression) &&
         u.arguments[0]
       ) {
-        const arg = resolveStaticArrayLiteral(u.arguments[0]);
-        if (arg && arg.elements.length > 0) {
-          return arg.elements.every((el) =>
-            ts.isSpreadElement(el) ? false : awaitsPromiseDirectly(el),
-          );
+        const elems = resolveArrayElementsBefore(u.arguments[0], atPos, scope);
+        if (elems && elems.length > 0) {
+          return elems.every((el) => awaitsPromiseDirectly(el, atPos));
         }
       }
     }
@@ -1812,7 +1912,7 @@ function firstPromiseAwaitEnd(
       ts.isVariableDeclaration(n) &&
       n.initializer &&
       ts.isIdentifier(n.name) &&
-      awaitsPromiseDirectly(n.initializer)
+      awaitsPromiseDirectly(n.initializer, n.getStart())
     ) {
       promises.add(n.name);
     }
@@ -1824,7 +1924,7 @@ function firstPromiseAwaitEnd(
     if (n !== scope && isFunctionLike(n)) return false;
     if (
       ts.isAwaitExpression(n) &&
-      awaitsPromiseDirectly(n.expression) &&
+      awaitsPromiseDirectly(n.expression, n.getStart()) &&
       (minEnd === undefined || n.end < minEnd)
     ) {
       minEnd = n.end;

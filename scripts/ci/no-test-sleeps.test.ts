@@ -842,6 +842,37 @@ describe("no-test-sleeps", () => {
       "Promise.withResolvers timer",
     ]);
 
+    const postAwaitPushedSoleParticipantRace = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const participants: Promise<void>[] = [];",
+      "participants.push(promise);",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await Promise.race(participants);",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(
+      scanText(postAwaitPushedSoleParticipantRace).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const pushedIndependentParticipantAllowed = [
+      "const { promise, resolve, reject } = Promise.withResolvers<string>();",
+      'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
+      "const participants: Promise<string>[] = [promise];",
+      'participants.push(Promise.resolve("pending"));',
+      'expect(await Promise.race(participants)).toBe("pending");',
+      'emitter.once("done", (v: string) => {',
+      "  clearTimeout(timer);",
+      "  resolve(v);",
+      "});",
+      "await promise;",
+    ].join("\n");
+    expect(scanText(pushedIndependentParticipantAllowed)).toEqual([]);
+
     const promiseRacePendingAssertionAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
