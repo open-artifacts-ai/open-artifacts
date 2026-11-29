@@ -311,14 +311,14 @@ describe("no-test-sleeps", () => {
     });
     writeFileSync(
       join(dir, "packages", "bus-adapter-hermes", "tests", "plant.py"),
-      "import time\ntime.sleep(0.01)\n",
+      "import time as clock\nclock.sleep(.005)\n",
     );
     mkdirSync(join(dir, "packages", "bus-daemon", "test", "docker"), {
       recursive: true,
     });
     writeFileSync(
       join(dir, "packages", "bus-daemon", "test", "docker", "plant.sh"),
-      '#!/usr/bin/env bash\necho "sleep 5"\nsleep 0.1\n',
+      '#!/usr/bin/env bash\necho "sleep 5"\nif true; then\n  sleep 0.01\nfi\n',
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
     writeFileSync(

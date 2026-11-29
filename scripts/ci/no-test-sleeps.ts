@@ -840,23 +840,49 @@ function maskPython(text: string): string {
   return out.join("");
 }
 
-/** Scans Python test files for `time.sleep`, `asyncio.sleep`, `trio.sleep`, `anyio.sleep`, or imported `sleep`. */
+/** Scans Python test files for `time.sleep`, `asyncio.sleep`, `trio.sleep`, `anyio.sleep`, module aliases, or imported `sleep`. */
 function scanPython(text: string, file: string): Hit[] {
   const rawLines = text.split("\n");
   const maskedLines = maskPython(text).split("\n");
   const hits: Hit[] = [];
-  let importedSleep = false;
+  const modAliases = new Set(["time", "asyncio", "trio", "anyio"]);
+  const sleepAliases = new Set<string>();
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
+    // Track `import time as clock` / `import a, asyncio as aio`
+    for (const m of line.matchAll(
+      /\b(?:time|asyncio|trio|anyio)\s+as\s+([A-Za-z_]\w*)/g,
+    )) {
+      if (/\bimport\b/.test(line) && m[1]) modAliases.add(m[1]);
+    }
     const fromSleep =
       /\bfrom\s+(?:time|asyncio|trio|anyio)\s+import\b[^#\n]*\bsleep\b/.test(
         line,
       );
-    if (fromSleep) importedSleep = true;
+    if (fromSleep) {
+      const asMatch = line.match(/\bsleep\s+as\s+([A-Za-z_]\w*)/);
+      sleepAliases.add(asMatch?.[1] ?? "sleep");
+    }
+    const modAlt = [...modAliases].map(escapeRe).join("|");
+    // Track `pause = clock.sleep`
+    const assignMatch = line.match(
+      new RegExp(`^\\s*([A-Za-z_]\\w*)\\s*=\\s*(?:${modAlt})\\.sleep\\b`),
+    );
+    if (assignMatch?.[1]) sleepAliases.add(assignMatch[1]);
+
+    const modCallRe = new RegExp(`\\b(?:${modAlt})\\.sleep\\s*\\(`);
+    const aliasCallRe =
+      sleepAliases.size > 0
+        ? new RegExp(
+            `(?:^|[^.\\w])(?:${[...sleepAliases].map(escapeRe).join("|")})\\s*\\(`,
+          )
+        : undefined;
     const directSleep =
-      /\b(?:time|asyncio|trio|anyio)\.sleep\s*\(/.test(line) ||
+      modCallRe.test(line) ||
       /\bawait\s+sleep\s*\(/.test(line) ||
-      (importedSleep && /(?:^|[^.\w])sleep\s*\(/.test(line));
+      (aliasCallRe ? aliasCallRe.test(line) : false);
     if (fromSleep || directSleep) {
       hits.push({
         file,
@@ -914,7 +940,7 @@ function scanShell(text: string, file: string): Hit[] {
   const maskedLines = maskShell(text).split("\n");
   const hits: Hit[] = [];
   const SHELL_SLEEP_RE =
-    /(?:^|[;&|{(]\s*|\b(?:then|do|else|exec)\s+)sleep\s+\S/;
+    /(?:^\s*|[;&|{(]\s*|\b(?:then|do|else|exec)\s+)(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
     if (SHELL_SLEEP_RE.test(line)) {
