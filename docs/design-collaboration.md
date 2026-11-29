@@ -184,6 +184,14 @@ The Playwright flows use the real dashboard, Worker, local D1 and R2, and a PAT-
 
 Use the same integrated source for both browser projects, Workerd API and upload checks, and the released migration guard. The browser selection includes the [workspace journey](../apps/dashboard/e2e/real/design-workspace.spec.ts), [linked editing](../apps/dashboard/e2e/real/design-linked-components.spec.ts), [measured editing](../apps/dashboard/e2e/real/design-remaining-editing.spec.ts), and [legacy Flow](../apps/dashboard/e2e/real/design-legacy-flow.spec.ts).
 
+## Screenshots
+
+[Desktop editing](design-collaboration-assets/desktop.png) ·
+[Edit Main](design-collaboration-assets/components.png) ·
+[Phone review](design-collaboration-assets/mobile.png)
+
+See the [capture notes](design-collaboration-assets/README.md) for the source revision.
+
 ## Scope
 
 The versioned source is typed Design JSON, with generated standalone and index HTML. Deferred features include HTML-native authoring, Design/Code editing, Present and slide navigation, coordinate-based comment pins, general image-viewer zoom and pan, and phone editing. Line and arrow tools, vector paths and export, Grid authoring, rotation, opacity, stroke, shadow, blur and single-shape export are also deferred. Flow and Free cover the current placement model. Full layout constraints and MCP preflight and receipt discovery remain outside this release.
