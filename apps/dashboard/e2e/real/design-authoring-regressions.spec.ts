@@ -202,7 +202,7 @@ test("Free resize waits for the accepted snapshot before immediate reparent", as
     await versionControl.click();
     await page
       .getByRole("list", { name: "Versions", exact: true })
-      .getByRole("button", { name: new RegExp(`^v${f.created.version},`) })
+      .locator(`button[data-version="${f.created.version}"]`)
       .click();
     await expect(parentInput).toHaveCount(0);
     await page
@@ -358,7 +358,7 @@ test("Ungroup preserves overlap, geometry and identities in pinned Canvas and HT
               element.closest<HTMLElement>("[data-design-element]")?.dataset
                 .designElement,
           )
-          .find((id) => id && ids.includes(id));
+          .find((id) => id && ids.some((member) => member === id));
       },
       [free, flow],
     );
