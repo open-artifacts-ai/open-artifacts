@@ -418,7 +418,7 @@ export function PresenterConsole({
     return <NotFound />;
   return (
     <PresenterContent
-      key={me.me.user.id}
+      key={`${me.me.user.id}:${id}:${version}:${session}`}
       artifact={artifact.data}
       version={version}
       session={session}
