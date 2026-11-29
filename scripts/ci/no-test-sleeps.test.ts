@@ -313,12 +313,26 @@ describe("no-test-sleeps", () => {
       join(dir, "packages", "bus-adapter-hermes", "tests", "plant.py"),
       "import time as clock\nclock.sleep(.005)\n",
     );
+    writeFileSync(
+      join(
+        dir,
+        "packages",
+        "bus-adapter-hermes",
+        "tests",
+        "plant-multiline.py",
+      ),
+      "from time import (\n    sleep as pause,\n)\npause(.005)\n",
+    );
     mkdirSync(join(dir, "packages", "bus-daemon", "test", "docker"), {
       recursive: true,
     });
     writeFileSync(
       join(dir, "packages", "bus-daemon", "test", "docker", "plant.sh"),
       '#!/usr/bin/env bash\necho "sleep 5"\nif true; then\n  sleep 0.01\nfi\n',
+    );
+    writeFileSync(
+      join(dir, "packages", "bus-daemon", "test", "docker", "plant-sub.sh"),
+      '#!/usr/bin/env bash\nresult="$(sleep 0.01; echo ready)"\ntest "$result" = ready\n',
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
     writeFileSync(
@@ -330,7 +344,10 @@ describe("no-test-sleeps", () => {
       hits.map((h) => [h.file, h.why]).sort(([a], [b]) => a.localeCompare(b)),
     ).toEqual([
       ["cjs-plant.test.cjs", "timers/promises"],
+      ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
+      ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant-sub.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant.sh", "shell sleep"],
       ["root-plant.test.ts", "setTimeout promise"],
       ["scripts/ci/no-test-sleeps.test.ts", "setTimeout promise"],

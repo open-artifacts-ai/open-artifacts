@@ -843,27 +843,50 @@ function maskPython(text: string): string {
 /** Scans Python test files for `time.sleep`, `asyncio.sleep`, `trio.sleep`, `anyio.sleep`, module aliases, or imported `sleep`. */
 function scanPython(text: string, file: string): Hit[] {
   const rawLines = text.split("\n");
-  const maskedLines = maskPython(text).split("\n");
-  const hits: Hit[] = [];
+  const maskedText = maskPython(text);
+  const maskedLines = maskedText.split("\n");
+  const byLine = new Map<number, Hit>();
+  const addLine = (lineNum: number) => {
+    if (!byLine.has(lineNum)) {
+      byLine.set(lineNum, {
+        file,
+        line: lineNum,
+        why: "python sleep",
+        text: (rawLines[lineNum - 1] ?? "").trim(),
+      });
+    }
+  };
+  const lineOfOffset = (offset: number) =>
+    maskedText.slice(0, offset).split("\n").length;
+
   const modAliases = new Set(["time", "asyncio", "trio", "anyio"]);
   const sleepAliases = new Set<string>();
   const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+  // Multi-line or single-line `from (time|asyncio|trio|anyio) import ... sleep ...`
+  for (const m of maskedText.matchAll(
+    /\bfrom\s+(?:time|asyncio|trio|anyio)\s+import\s+(?:\(([\s\S]*?)\)|([^\n]+))/g,
+  )) {
+    const names = m[1] ?? m[2] ?? "";
+    if (/\bsleep\b/.test(names)) {
+      addLine(lineOfOffset(m.index ?? 0));
+      const asMatch = names.match(/\bsleep\s+as\s+([A-Za-z_]\w*)/);
+      sleepAliases.add(asMatch?.[1] ?? "sleep");
+    }
+  }
+  // `import time as clock` (single-line or backslash-continued)
+  for (const m of maskedText.matchAll(
+    /\bimport\s+[^\n]*(?:\\\n[^\n]*)*\b(?:time|asyncio|trio|anyio)\s+as\s+([A-Za-z_]\w*)/g,
+  )) {
+    if (m[1]) modAliases.add(m[1]);
+  }
+
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
-    // Track `import time as clock` / `import a, asyncio as aio`
     for (const m of line.matchAll(
       /\b(?:time|asyncio|trio|anyio)\s+as\s+([A-Za-z_]\w*)/g,
     )) {
       if (/\bimport\b/.test(line) && m[1]) modAliases.add(m[1]);
-    }
-    const fromSleep =
-      /\bfrom\s+(?:time|asyncio|trio|anyio)\s+import\b[^#\n]*\bsleep\b/.test(
-        line,
-      );
-    if (fromSleep) {
-      const asMatch = line.match(/\bsleep\s+as\s+([A-Za-z_]\w*)/);
-      sleepAliases.add(asMatch?.[1] ?? "sleep");
     }
     const modAlt = [...modAliases].map(escapeRe).join("|");
     // Track `pause = clock.sleep`
@@ -879,58 +902,111 @@ function scanPython(text: string, file: string): Hit[] {
             `(?:^|[^.\\w])(?:${[...sleepAliases].map(escapeRe).join("|")})\\s*\\(`,
           )
         : undefined;
-    const directSleep =
+    if (
       modCallRe.test(line) ||
       /\bawait\s+sleep\s*\(/.test(line) ||
-      (aliasCallRe ? aliasCallRe.test(line) : false);
-    if (fromSleep || directSleep) {
-      hits.push({
-        file,
-        line: i + 1,
-        why: "python sleep",
-        text: (rawLines[i] ?? "").trim(),
-      });
+      (aliasCallRe ? aliasCallRe.test(line) : false)
+    ) {
+      addLine(i + 1);
     }
   }
-  return hits;
+  return [...byLine.entries()].sort(([a], [b]) => a - b).map(([, hit]) => hit);
 }
 
-/** Masks shell `#` comments with spaces and quoted strings with `x` (keeping `\n`) so args like `sleep "$s"` stay visible. */
+/**
+ * Masks shell `#` comments with spaces and quoted string literals with `x`
+ * (keeping `\n` so line numbers stay exact and args like `sleep "$s"` stay
+ * visible), while preserving executable command substitutions (`$(...)` and
+ * `` `...` ``) inside double quotes.
+ */
 function maskShell(text: string): string {
   const out: string[] = [];
   let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "#") {
-      while (i < text.length && text[i] !== "\n") {
-        out.push(" ");
+
+  const scanNormal = (stopChar?: ")" | "`"): void => {
+    let parenDepth = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (stopChar === ")" && ch === "(") {
+        parenDepth++;
+        out.push(ch);
         i++;
+        continue;
       }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      const quote = ch;
-      out.push("x");
-      i++;
-      while (i < text.length) {
-        if (quote === '"' && text[i] === "\\" && i + 1 < text.length) {
-          out.push(text[i + 1] === "\n" ? "x\n" : "xx");
-          i += 2;
-          continue;
-        }
-        if (text[i] === quote) {
-          out.push("x");
+      if (stopChar === ")" && ch === ")") {
+        out.push(ch);
+        i++;
+        if (parenDepth === 0) return;
+        parenDepth--;
+        continue;
+      }
+      if (stopChar === "`" && ch === "`") {
+        out.push(ch);
+        i++;
+        return;
+      }
+      if (ch === "#") {
+        while (i < text.length && text[i] !== "\n") {
+          out.push(" ");
           i++;
-          break;
         }
-        out.push(text[i] === "\n" ? "\n" : "x");
-        i++;
+        continue;
       }
-      continue;
+      if (ch === "'") {
+        out.push("x");
+        i++;
+        while (i < text.length) {
+          if (text[i] === "'") {
+            out.push("x");
+            i++;
+            break;
+          }
+          out.push(text[i] === "\n" ? "\n" : "x");
+          i++;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        scanDoubleQuoted();
+        continue;
+      }
+      out.push(ch);
+      i++;
     }
-    out.push(ch);
+  };
+
+  const scanDoubleQuoted = (): void => {
+    out.push("x");
     i++;
-  }
+    while (i < text.length) {
+      if (text[i] === "\\" && i + 1 < text.length) {
+        out.push(text[i + 1] === "\n" ? "x\n" : "xx");
+        i += 2;
+        continue;
+      }
+      if (text[i] === '"') {
+        out.push("x");
+        i++;
+        return;
+      }
+      if (text[i] === "$" && text[i + 1] === "(") {
+        out.push("$(");
+        i += 2;
+        scanNormal(")");
+        continue;
+      }
+      if (text[i] === "`") {
+        out.push("`");
+        i++;
+        scanNormal("`");
+        continue;
+      }
+      out.push(text[i] === "\n" ? "\n" : "x");
+      i++;
+    }
+  };
+
+  scanNormal();
   return out.join("");
 }
 
@@ -940,7 +1016,7 @@ function scanShell(text: string, file: string): Hit[] {
   const maskedLines = maskShell(text).split("\n");
   const hits: Hit[] = [];
   const SHELL_SLEEP_RE =
-    /(?:^\s*|[;&|{(]\s*|\b(?:then|do|else|exec)\s+)(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
+    /(?:^\s*|[;&|{(`]\s*|\b(?:then|do|else|exec)\s+)(?:(?:command|exec|env)\s+|(?:\/usr)?\/bin\/)?sleep\s+\S/;
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
     if (SHELL_SLEEP_RE.test(line)) {
