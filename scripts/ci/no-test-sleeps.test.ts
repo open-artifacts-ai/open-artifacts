@@ -892,6 +892,19 @@ describe("no-test-sleeps", () => {
       ["Promise.withResolvers timer"],
     );
 
+    const finallyCleanupAroundSignalAllowed = [
+      "const { promise, resolve, reject } = Promise.withResolvers<string>();",
+      'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
+      "try {",
+      "  await readySignal;",
+      "} finally {",
+      "  clearTimeout(timer);",
+      "}",
+      'resolve("ok");',
+      "await promise;",
+    ].join("\n");
+    expect(scanText(finallyCleanupAroundSignalAllowed)).toEqual([]);
+
     const clearThenResolveAfterSignalAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',

@@ -1955,15 +1955,41 @@ function firstPromiseAwaitEnd(
 
 /**
  * Finds the earliest start position of a `finally`-block `clearTimeout`/`clearInterval`
- * of `timerBinding` directly in `scope` (outside nested callbacks). Any `resolve()` statement
- * inside or after that `finally` block runs after the `try` block already exited.
+ * of `timerBinding` directly in `scope` whose `try` block awaits this deferred's promise
+ * (and is not followed by a later direct `await promise`).
  */
 function finallyClearCutoff(
   scope: ts.Node,
   timerCall: ts.CallExpression,
   timerBinding: ts.Node,
   bindings: TimerBindings,
+  promiseBindings: Set<ts.Node>,
+  deferred: Set<ts.Node>,
+  awaitCutoff: number | undefined,
 ): number | undefined {
+  const tryBlockAwaitsDeferred = (tryBlock: ts.Block): boolean => {
+    let hit = false;
+    visit(tryBlock, (node) => {
+      if (hit) return false;
+      if (isFunctionLike(node)) return false;
+      if (ts.isAwaitExpression(node)) {
+        visit(node.expression, (sub) => {
+          if (hit) return false;
+          if (ts.isIdentifier(sub)) {
+            const b = resolveBinding(sub);
+            if (b && (promiseBindings.has(b) || deferred.has(b))) {
+              hit = true;
+              return false;
+            }
+          }
+          return undefined;
+        });
+      }
+      return undefined;
+    });
+    return hit;
+  };
+
   let minStart: number | undefined;
   visit(scope, (n) => {
     if (n === timerCall) return false;
@@ -1984,8 +2010,13 @@ function finallyClearCutoff(
           n.pos >= cur.finallyBlock.pos &&
           n.end <= cur.finallyBlock.end
         ) {
-          const cutoff = cur.finallyBlock.getStart();
-          if (minStart === undefined || cutoff < minStart) minStart = cutoff;
+          if (
+            tryBlockAwaitsDeferred(cur.tryBlock) &&
+            (awaitCutoff === undefined || awaitCutoff <= cur.finallyBlock.end)
+          ) {
+            const cutoff = cur.finallyBlock.getStart();
+            if (minStart === undefined || cutoff < minStart) minStart = cutoff;
+          }
           break;
         }
         cur = cur.parent;
@@ -2240,7 +2271,15 @@ function isBareWithResolversPromise(
             hasIndependentClear(body, n, timerBinding, bindings);
           const clearCutoff =
             isRootScope && timerBinding
-              ? finallyClearCutoff(body, n, timerBinding, bindings)
+              ? finallyClearCutoff(
+                  body,
+                  n,
+                  timerBinding,
+                  bindings,
+                  initialPromises,
+                  deferred,
+                  awaitCutoff,
+                )
               : undefined;
           const effectiveCutoff =
             awaitCutoff !== undefined && clearCutoff !== undefined
