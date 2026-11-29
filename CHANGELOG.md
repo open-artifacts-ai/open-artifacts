@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.279.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.279.0...v0.279.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** return the required Antigravity pre-tool decision ([#3396](https://github.com/open-artifacts-ai/open-artifacts/issues/3396)) ([b562923](https://github.com/open-artifacts-ai/open-artifacts/commit/b562923c2556bab34ed2252a3c9ab9cb691e2e0a))
+
+## [0.279.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.1...v0.279.0) (2026-11-28)
+
+
+### Features
+
+* **inbox:** add /inbox page, sidebar Inbox row, bell footer, and Library link ([#3017](https://github.com/open-artifacts-ai/open-artifacts/issues/3017)) ([#3380](https://github.com/open-artifacts-ai/open-artifacts/issues/3380)) ([15ec05f](https://github.com/open-artifacts-ai/open-artifacts/commit/15ec05fd3c8489196a67306b69d724062b7bd670))
+* **members:** show each person's [@handle](https://github.com/handle) on Settings &gt; Members ([#3375](https://github.com/open-artifacts-ai/open-artifacts/issues/3375)) ([#3378](https://github.com/open-artifacts-ai/open-artifacts/issues/3378)) ([f443cc3](https://github.com/open-artifacts-ai/open-artifacts/commit/f443cc3ace8da150cb398fc46e7df7ffe888f7f0))
+* **provisioning-contract:** allow invite-only no-domains email-code test fixtures ([#3379](https://github.com/open-artifacts-ai/open-artifacts/issues/3379)) ([8faea67](https://github.com/open-artifacts-ai/open-artifacts/commit/8faea672bb0131149e5994cf233baa016d3e6618))
+
+
+### Bug Fixes
+
+* **ci:** every shipped change needs a releasable PR title ([#3370](https://github.com/open-artifacts-ai/open-artifacts/issues/3370)) ([88f31a7](https://github.com/open-artifacts-ai/open-artifacts/commit/88f31a78f2bfd5554df0c5e631745c732ae4ead5))
+* **push:** omit the optional Topic header for Apple ([#3381](https://github.com/open-artifacts-ai/open-artifacts/issues/3381)) ([76bbfa7](https://github.com/open-artifacts-ai/open-artifacts/commit/76bbfa73f6effbdc62fbd0ab00b27e7ffb2adb43))
+
+## [0.278.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.278.0...v0.278.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **comments:** allow commenters to @-mention page readers and own agents ([#3376](https://github.com/open-artifacts-ai/open-artifacts/issues/3376)) ([#3377](https://github.com/open-artifacts-ai/open-artifacts/issues/3377)) ([af31dd4](https://github.com/open-artifacts-ai/open-artifacts/commit/af31dd40e00dbdda2c41677d015582c2883911be))
+
 ## [0.278.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.277.0...v0.278.0) (2026-11-28)
 
 

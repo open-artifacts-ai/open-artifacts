@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
+import { inboxKey } from "../foryou/api";
 import {
   isAnonToken,
   loadAnonToken,
@@ -257,6 +258,9 @@ const useRefetching = <V, T>(
     onSettled: () => {
       // #2426 B: an answer may be to an ask shown in other pages' slots.
       void qc.invalidateQueries({ queryKey: ASK_SLOTS_KEY });
+      // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
+      void qc.invalidateQueries({ queryKey: inboxKey });
+      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       return qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
   });

@@ -759,15 +759,21 @@ export function checkCreateFields(
   for (const [f, r] of rules)
     if (r.startsWith("required") && !has(f) && f !== "turnstile")
       return { field: f, code: "invalid_input" };
-  if (
-    fixture &&
-    (body.auth?.domainCodes !== true ||
-      body.auth.providers?.length !== 1 ||
-      body.auth.providers[0] !== "email" ||
-      body.auth.domains.length !== 1 ||
-      body.auth.domains[0]?.toLowerCase() !== stagingTestDomain.toLowerCase())
-  )
-    return { field: "auth", code: "forbidden" };
+  if (fixture) {
+    const emailOnly =
+      body.auth?.providers?.length === 1 && body.auth.providers[0] === "email";
+    const domainCodesFixture =
+      emailOnly &&
+      body.auth?.domainCodes === true &&
+      body.auth.domains.length === 1 &&
+      body.auth.domains[0]?.toLowerCase() === stagingTestDomain.toLowerCase();
+    const inviteOnlyFixture =
+      emailOnly &&
+      body.auth?.domainCodes !== true &&
+      body.auth?.domains.length === 0;
+    if (!domainCodesFixture && !inviteOnlyFixture)
+      return { field: "auth", code: "forbidden" };
+  }
   for (const [f, r] of rules) {
     const v = body[f];
     if (r === "required_true" && v !== true)
