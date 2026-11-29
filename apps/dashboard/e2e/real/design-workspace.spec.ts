@@ -277,6 +277,17 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await expect(draft).toHaveValue("Release summary");
   await expect(draft).toBeFocused();
   await shot("property-escape");
+  await draft.fill("Cancel with Shared styles closed");
+  const form = workspace.getByRole("form", { name: "Design properties" });
+  await expect(
+    form.locator("details").filter({ hasText: "Shared styles" }),
+  ).not.toHaveAttribute("open", "");
+  const cancel = form.getByRole("button", { name: "Cancel", exact: true });
+  await cancel.focus();
+  await cancel.press("Escape");
+  await expect(draft).toHaveValue("Release summary");
+  await expect(form).toBeFocused();
+  await shot("property-escape-cancel-focus");
   await inspectTab.click();
 
   await search.fill("");

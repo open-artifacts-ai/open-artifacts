@@ -48,6 +48,7 @@ import {
   isElement,
   isPrototypeField,
   isStyleField,
+  propertyDraftBase,
   prototypeField,
   prototypeLayerId,
   readBatchAppearance,
@@ -112,6 +113,7 @@ export function DesignProperties({
   selection,
   replaceImage,
   selectedArtboard,
+  creatingLayer = false,
 }: {
   id: string;
   version: number;
@@ -123,6 +125,7 @@ export function DesignProperties({
   selection: DesignSelection;
   replaceImage?: string;
   selectedArtboard?: string;
+  creatingLayer?: boolean;
 }) {
   const path = designPath(id);
   const inspected = editable
@@ -142,8 +145,22 @@ export function DesignProperties({
     snapshot?.native?.elements,
   );
   const selectedElement = activeSelection.element;
-  const base = editable ? (state.base ?? snapshot) : snapshot;
-  if (query.isPending)
+  const creation =
+    commit.saved?.target.operation === "add-layer" &&
+    commit.saved.target.ids?.includes(selectedElement ?? "")
+      ? commit.saved.version
+      : undefined;
+  const base =
+    editable && snapshot
+      ? propertyDraftBase(snapshot, state, creation)
+      : snapshot;
+  if (
+    creatingLayer ||
+    query.isPending ||
+    (snapshot?.native &&
+      activeSelection.element &&
+      !snapshot.native.elements[activeSelection.element])
+  )
     return (
       <div aria-busy="true">
         <span className="sr-only">Loading properties…</span>
@@ -160,11 +177,21 @@ export function DesignProperties({
       </p>
     );
   const canvasDraft = commit.intent?.source === "canvas" && !!commit.error;
-  const blocked = !commit.canSubmit || canvasDraft;
+  const blocked = !commit.canSubmit || canvasDraft || query.isPlaceholderData;
   const dirty = Object.keys(state.draft).length > 0;
-  const awaitingBase = query.isPlaceholderData && !state.base;
+  const targetUnavailable =
+    !!selectedElement && base.native?.elements[selectedElement]?.value == null;
+  const awaitingBase = query.isPlaceholderData || targetUnavailable;
+  const withCurrentBase = (previous: DesignEditorState) => {
+    const draftBase = propertyDraftBase(snapshot, previous, creation);
+    return previous.base && previous.base !== draftBase
+      ? { ...previous, base: draftBase }
+      : previous;
+  };
   const update = (field: EditableField, value: string) =>
-    setState((previous) => updatePropertyDraft(base, previous, field, value));
+    setState((previous) =>
+      updatePropertyDraft(base, withCurrentBase(previous), field, value),
+    );
   const run = async (undo: boolean) => {
     if (
       lock.current ||
@@ -351,7 +378,13 @@ export function DesignProperties({
   const batch = selectedIds.length > 1;
   const updateBatch = (key: BatchAppearanceKey, value: string) =>
     setState((previous) =>
-      updateBatchAppearance(base, previous, selectedIds, key, value),
+      updateBatchAppearance(
+        base,
+        withCurrentBase(previous),
+        selectedIds,
+        key,
+        value,
+      ),
     );
   const selected: readonly Field[] = batch
     ? []
@@ -471,6 +504,9 @@ export function DesignProperties({
   return (
     <form
       className="flex flex-col gap-4 py-2"
+      tabIndex={-1}
+      aria-label="Design properties"
+      data-design-properties-target={selectedElement ?? selectedArtboard}
       data-oa-composing={editable && (dirty || state.busy) ? "" : undefined}
       onKeyDown={(event) => {
         if (
@@ -490,11 +526,7 @@ export function DesignProperties({
         event.stopPropagation();
         cancelDraft();
         if (event.target instanceof HTMLButtonElement) {
-          event.currentTarget
-            .querySelector<HTMLElement>(
-              "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)",
-            )
-            ?.focus();
+          event.currentTarget.focus({ preventScroll: true });
         }
       }}
       onSubmit={(event) => {
@@ -504,11 +536,19 @@ export function DesignProperties({
         );
       }}
     >
-      {snapshot.native && selected.length === 0 && !batch && (
-        <p className="text-sm text-muted-foreground">
-          Select an Artboard or element on the Canvas.
+      {targetUnavailable && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Save or cancel the existing draft to edit this layer.
         </p>
       )}
+      {snapshot.native &&
+        !targetUnavailable &&
+        selected.length === 0 &&
+        !batch && (
+          <p className="text-sm text-muted-foreground">
+            Select an Artboard or element on the Canvas.
+          </p>
+        )}
       {snapshot.native && (
         <details className="rounded-md border border-border p-3">
           <summary className="cursor-pointer text-sm font-medium">
@@ -737,7 +777,7 @@ export function DesignProperties({
                           "path" in result
                             ? updatePropertyDraft(
                                 base,
-                                previous,
+                                withCurrentBase(previous),
                                 field,
                                 result.path,
                                 result.uploadId,
@@ -761,7 +801,12 @@ export function DesignProperties({
                     }
                     onClear={() =>
                       setState((previous) => ({
-                        ...updatePropertyDraft(base, previous, field, ""),
+                        ...updatePropertyDraft(
+                          base,
+                          withCurrentBase(previous),
+                          field,
+                          "",
+                        ),
                         imageSelections: {
                           ...previous.imageSelections,
                           [field]: undefined,
