@@ -316,21 +316,38 @@ export function DesignInspect({
   canvas: RefObject<HTMLElement | null>;
 }) {
   const [copied, setCopied] = useState("");
-  const [measured, setMeasured] = useState<{ width: number; height: number }>();
+  const [measured, setMeasured] = useState<{
+    id: string;
+    width: number;
+    height: number;
+  }>();
   const layerId = layer?.id;
+  const boardId = board.id;
   useLayoutEffect(() => {
     if (!layerId) return;
     const control = canvas.current?.querySelector<HTMLElement>(
-      `[data-design-element="${CSS.escape(layerId)}"]`,
+      `#board-${CSS.escape(boardId)} [data-design-element="${CSS.escape(layerId)}"]`,
     );
-    if (!control) return;
-    const measure = () =>
-      setMeasured({ width: control.offsetWidth, height: control.offsetHeight });
+    if (!control) {
+      setMeasured(undefined);
+      return;
+    }
+    const measure = () => {
+      setMeasured(
+        control.isConnected
+          ? {
+              id: layerId,
+              width: control.offsetWidth,
+              height: control.offsetHeight,
+            }
+          : undefined,
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(control);
     return () => observer.disconnect();
-  }, [canvas, layerId]);
+  }, [boardId, canvas, layerId]);
   if (count > 1)
     return (
       <p className="p-4 text-sm text-muted-foreground">
@@ -381,7 +398,7 @@ export function DesignInspect({
         )}
         <p>
           Size{" "}
-          {measured
+          {layerId && measured?.id === layerId
             ? `${measured.width}px × ${measured.height}px`
             : `${styles.width ?? "Auto"} × ${styles.height ?? "Auto"}`}
         </p>

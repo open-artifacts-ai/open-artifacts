@@ -295,6 +295,9 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   ).toHaveCount(0);
   await shot("desktop-artboard-design");
   await inspectTab.click();
+  await expect(
+    workspace.getByRole("tabpanel", { name: "Inspect" }),
+  ).toContainText("390px × 540px");
   await shot("desktop-artboard-inspect");
   await search.fill("Release summary");
   await match.click();
@@ -329,7 +332,30 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     ).toBe(true);
   }
   await shot("1024-versions-dock");
+  await sidebar.click();
+  const narrowLayers = page.getByRole("dialog", { name: "Pages and layers" });
+  const drawerSearch = narrowLayers.getByRole("textbox", {
+    name: "Search layers",
+  });
+  await expect(drawerSearch).toHaveValue("Release summary");
+  await expect(
+    narrowLayers.getByRole("button", {
+      name: "Release summary Page 1 / Release desktop / Content",
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await drawerSearch.fill("Repeated heading");
+  await expect(
+    narrowLayers.getByRole("button", {
+      name: "Repeated heading Page 1 / Release desktop / Secondary section",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await shot("1024-versions-layers-drawer");
+  await drawerSearch.press("Escape");
+  await expect(narrowLayers).toBeHidden();
+  await expect(sidebar).toBeFocused();
   await page.getByRole("button", { name: "Close panel" }).click();
+  await expect(search).toHaveValue("Repeated heading");
   await expect(sidebar).toHaveAttribute("aria-expanded", "true");
   await sidebar.click();
   await expect(inspectTab).toBeVisible();
@@ -570,6 +596,22 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await expect(surface).toHaveCSS("width", "96px");
     saved.push({ id: layerId, version: snapshot.version, color });
   }
+  const inspectTab = page.getByRole("tab", { name: "Inspect" });
+  await inspectTab.click();
+  const handoff = page.getByRole("tabpanel", { name: "Inspect" });
+  await expect(handoff).toContainText("Size 96px × 64px");
+  await page
+    .getByRole("complementary", { name: "Pages and layers" })
+    .getByRole("button", { name: "Remove", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Remove Ellipse?" })
+    .getByRole("button", { name: "Remove layers" })
+    .click();
+  await expect(
+    canvas.getByRole("button", { name: "Ellipse", exact: true }),
+  ).toHaveCount(0);
+  await expect(handoff).toContainText("Size 768px × 432px");
   for (const shape of saved) {
     await page.goto(viewerPath(id, shape.version));
     const pinned = canvas.locator(`[data-design-element="${shape.id}"]`);

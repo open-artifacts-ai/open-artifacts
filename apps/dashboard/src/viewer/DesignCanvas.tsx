@@ -240,6 +240,13 @@ export function DesignCanvas({
   const leftOpen = (left ?? !narrow) && canExpandLayers;
   const [drawer, setDrawer] = useState<"layers" | "properties">();
   const drawerTrigger = useRef<HTMLElement>(null);
+  const toggleLayers = (trigger: HTMLElement, expand: boolean) => {
+    if (canExpandLayers) setLeft(expand);
+    else {
+      drawerTrigger.current = trigger;
+      setDrawer("layers");
+    }
+  };
   const [tab, setTab] = useState<"design" | "inspect">("design");
   const [search, setSearch] = useState("");
   const cameraKey = page?.id ?? "";
@@ -253,8 +260,9 @@ export function DesignCanvas({
         typeof next === "function" ? next(previous[cameraKey]) : next,
     }));
   useEffect(() => {
-    if (commentsOpen) setDrawer(undefined);
-  }, [commentsOpen]);
+    if ((compact && commentsOpen) || (!compact && canExpandLayers))
+      setDrawer(undefined);
+  }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point>();
   const [clippedSelection, setClippedSelection] = useState<string>();
@@ -1301,7 +1309,7 @@ export function DesignCanvas({
                           </span>
                           <span
                             title={context}
-                            className="max-w-full truncate text-xs text-muted-foreground"
+                            className="max-w-full whitespace-normal break-words text-left text-xs text-muted-foreground"
                           >
                             {context}
                           </span>
@@ -1315,7 +1323,7 @@ export function DesignCanvas({
                           onClick={() => {
                             setHand(false);
                             onSelect({ ...target, focus: true });
-                            if (compact) setDrawer(undefined);
+                            if (drawer === "layers") setDrawer(undefined);
                           }}
                         >
                           <Crosshair />
@@ -1349,7 +1357,7 @@ export function DesignCanvas({
                   title={`Locate ${board.name}`}
                   onClick={() => {
                     chooseBoard(board.id, true);
-                    if (compact) setDrawer(undefined);
+                    if (drawer === "layers") setDrawer(undefined);
                   }}
                 >
                   <Crosshair />
@@ -1498,15 +1506,9 @@ export function DesignCanvas({
               aria-expanded={leftOpen}
               aria-label="Pages and layers"
               className="size-10"
-              title={
-                canExpandLayers
-                  ? "Pages and layers"
-                  : "Close the adjacent panel to expand Layers"
-              }
-              aria-disabled={!canExpandLayers}
-              onClick={() => {
-                if (canExpandLayers) setLeft(!leftOpen);
-              }}
+              title="Pages and layers"
+              aria-haspopup={!canExpandLayers ? "dialog" : undefined}
+              onClick={(event) => toggleLayers(event.currentTarget, !leftOpen)}
             >
               {leftOpen ? (
                 <PanelLeftClose {...designIcon} />
@@ -1523,15 +1525,9 @@ export function DesignCanvas({
               size="icon"
               className="mx-auto size-10"
               aria-label="Show layers"
-              title={
-                canExpandLayers
-                  ? "Show layers"
-                  : "Close the adjacent panel to expand Layers"
-              }
-              aria-disabled={!canExpandLayers}
-              onClick={() => {
-                if (canExpandLayers) setLeft(true);
-              }}
+              title="Show layers"
+              aria-haspopup={!canExpandLayers ? "dialog" : undefined}
+              onClick={(event) => toggleLayers(event.currentTarget, true)}
             >
               <Layers />
             </Button>
@@ -1958,9 +1954,11 @@ export function DesignCanvas({
           </div>
         </section>
       </div>
-      {!compact && selectionBoard && (search.trim() || !leftOpen) && (
-        <div hidden>{renderLayers(selectionBoard)}</div>
-      )}
+      {!compact &&
+        selectionBoard &&
+        (search.trim() || (!leftOpen && drawer !== "layers")) && (
+          <div hidden>{renderLayers(selectionBoard)}</div>
+        )}
       {!compact && selected && (
         <aside
           aria-label="Properties"
@@ -1982,17 +1980,23 @@ export function DesignCanvas({
           {rightPanel}
         </aside>
       )}
-      {compact && (
+      {(compact || (!canExpandLayers && drawer === "layers")) && (
         <Dialog
           open={
-            !!drawer && !commentsOpen && (drawer !== "properties" || selected)
+            !!drawer &&
+            !(compact && commentsOpen) &&
+            (drawer !== "properties" || selected)
           }
           onOpenChange={(open) => {
             if (!open) setDrawer(undefined);
           }}
         >
           <DialogContent
-            className="inset-x-0 top-auto bottom-0 flex max-h-[75dvh] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-t-2xl rounded-b-none p-0 pb-[env(safe-area-inset-bottom)] sm:max-w-none"
+            className={
+              compact
+                ? "inset-x-0 top-auto bottom-0 flex max-h-[75dvh] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-t-2xl rounded-b-none p-0 pb-[env(safe-area-inset-bottom)] sm:max-w-none"
+                : "top-0 bottom-0 left-0 flex w-[min(360px,100vw)] max-w-none translate-x-0 translate-y-0 flex-col gap-1 overflow-auto rounded-l-none p-0 sm:max-w-none"
+            }
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               drawerTrigger.current?.focus();

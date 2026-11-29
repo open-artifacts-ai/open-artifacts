@@ -58,14 +58,13 @@ for (const scenario of [
       exact: true,
     });
     await expect(image).toBeVisible();
-    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await page
+      .getByRole("group", { name: "Canvas tools" })
+      .getByRole("button", { name: "Text", exact: true })
+      .click();
     await page.getByRole("menuitem", { name: "Text", exact: true }).click();
-    await expect(insert).toBeEnabled();
-    const textId = await canvas
-      .locator('[data-design-element][aria-pressed="true"]')
-      .getAttribute("data-design-element");
-    expect(textId).toBeTruthy();
-    const text = canvas.locator(`[data-design-element="${textId}"]`);
+    const text = canvas.getByRole("button", { name: "Text", exact: true });
+    await expect(text).toHaveAttribute("aria-pressed", "true");
 
     const firstStarted = signal();
     const secondStarted = signal();
@@ -103,6 +102,7 @@ for (const scenario of [
     };
     try {
       await image.click();
+      await expect(image).toHaveAttribute("aria-pressed", "true");
       await upload.setInputFiles({
         name: "first.jpg",
         mimeType: "image/jpeg",
