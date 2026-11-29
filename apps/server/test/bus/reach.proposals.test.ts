@@ -253,7 +253,7 @@ describe("reach proposals (#1346)", () => {
     const html = await page.text();
     expect(html).toContain("lead");
     expect(html).toContain(home);
-    expect(html).toContain(agent.name);
+    expect(html).toContain('<b>Held by</b><small class="wrap">lead</small>');
     expect(html).toContain(x);
     expect(html).toContain(y);
     expect(html).toMatch(/can message agents in[\s\S]*They can reply/);
@@ -399,12 +399,15 @@ describe("reach proposals (#1346)", () => {
     expect(await refused(agent.ref, other.token)).toEqual({
       reason: "no_role",
     });
-    // A role pointing at a moved agent is vacant: no reach to ask for.
+    // #3389: a session holds at most one role, so a second role never stacks.
     const hub = await hubOf(b.userId);
     const two = await open(b.userId, b.d, home);
     expect((await hub.putRole(home, "second", two.id)).ok).toBe(true);
-    expect((await hub.putRole(home, "third", two.id)).ok).toBe(true);
-    expect(await refused(two.ref)).toEqual({ reason: "ambiguous" });
+    expect(await hub.putRole(home, "third", two.id)).toEqual({
+      ok: false,
+      reason: "holds_role",
+      currentRole: "second",
+    });
     expect(await grants(b.userId)).toEqual([]);
     b.d.close();
     od.close();

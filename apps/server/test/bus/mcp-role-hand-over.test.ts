@@ -144,7 +144,7 @@ describe("the holder hands its role over (#3132)", () => {
     expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
     expect(r.structuredContent).toMatchObject({
       handedOver: true,
-      role: { name: s.role, holderName: next!.name, vacant: false },
+      role: { name: s.role, holderName: s.role, vacant: false },
     });
     expect(await audits(s.m.userId)).toEqual(["bus.role.moved"]);
     // The row says the holder moved it, through its own MCP credential.
@@ -200,7 +200,7 @@ describe("the holder hands its role over (#3132)", () => {
       expect(r.structuredContent).not.toHaveProperty("handedOver");
     }
     const [role] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(role?.holderName).toBe(old!.name);
+    expect(role?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual([
       "bus.role.proposed",
       "bus.role.proposed",
@@ -209,12 +209,11 @@ describe("the holder hands its role over (#3132)", () => {
 
   it("the holder naming itself, or no open agent, changes nothing", async () => {
     const s = await setup(clients);
-    const [old] = s.agents;
     const self = await tool(s.old, "bus_role_propose", {
       action: "set",
       namespace: s.space,
       name: s.role,
-      agent: old!.name,
+      agent: s.role,
     });
     // Falls through to the proposal path, which refuses it as unchanged.
     expect(self.isError).toBe(true);
@@ -226,7 +225,7 @@ describe("the holder hands its role over (#3132)", () => {
     });
     expect(none.isError).toBe(true);
     const [role] = (await s.hub.listRoles()).filter((x) => x.name === s.role);
-    expect(role?.holderName).toBe(old!.name);
+    expect(role?.holderName).toBe(s.role);
     expect(await audits(s.m.userId)).toEqual([]);
   });
 });

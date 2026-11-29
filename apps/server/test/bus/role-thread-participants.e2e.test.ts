@@ -205,10 +205,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(created.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(created.agents?.[0]?.session).toBeUndefined();
     expect(created.agents?.[0]?.animal).toBeDefined();
     expect(created.comments[0]?.mentions?.[0]).toMatchObject({
       key: s.rKey,
@@ -234,14 +234,14 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterReply.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(afterReply.agents?.[0]?.session).toBeUndefined();
     expect(afterReply.comments[1]?.author).toMatchObject({
       kind: "agent",
       name: s.role,
-      session: s.nameL,
+      session: s.role,
       role: { name: s.role, machine: "Laptop" },
     });
 
@@ -269,10 +269,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterMove.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameW,
       machine: "Workstation",
       linked: true,
     });
+    expect(afterMove.agents?.[0]?.session).toBeUndefined();
 
     // Reply now notifies the new holder (refW) and NOT the old holder (refL).
     const afterMoveReply = await api(
@@ -302,9 +302,9 @@ describe("a role is one thread participant (#3335)", () => {
     expect(afterReplyW.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameW,
       machine: "Workstation",
     });
+    expect(afterReplyW.agents?.[0]?.session).toBeUndefined();
 
     // Removing the role removes the one participant and stops replies to the holder.
     const rm = await api(
@@ -360,10 +360,10 @@ describe("a role is one thread participant (#3335)", () => {
     expect(t0.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
       linked: true,
     });
+    expect(t0.agents?.[0]?.session).toBeUndefined();
 
     // Mentioning @Manager in the same thread must NOT create a second participant.
     expect(
@@ -456,7 +456,7 @@ describe("a role is one thread participant (#3335)", () => {
 
     // Simulate pre-fix state: a legacy agent:<hash> row for the holding session
     // sitting alongside role:<roleId>:<hash> in comment_participants.
-    const identityL = await s.hub.identityOf(s.space, s.nameL);
+    const identityL = await s.hub.identityOf(s.space, s.role);
     expect(identityL?.identityId).toBeTruthy();
     const legacyKey = await agentKey(s.id, s.m.userId, {
       namespace: s.space,
@@ -479,24 +479,24 @@ describe("a role is one thread participant (#3335)", () => {
       },
     );
 
-    // Owner sees ONE participant (the role) with session and machine.
+    // Owner sees ONE participant (the role) with machine (session omitted when equal to role name).
     const ownerView = await s.readThread(thread.id, s.m.cookie);
     expect(ownerView.agents).toHaveLength(1);
     expect(ownerView.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
       machine: "Laptop",
     });
+    expect(ownerView.agents?.[0]?.session).toBeUndefined();
 
-    // Another member sees ONE participant with session and NO machine.
+    // Another member sees ONE participant with NO machine.
     const editorView = await s.readThread(thread.id, editor.cookie);
     expect(editorView.agents).toHaveLength(1);
     expect(editorView.agents?.[0]).toMatchObject({
       key: s.rKey,
       name: s.role,
-      session: s.nameL,
     });
+    expect(editorView.agents?.[0]?.session).toBeUndefined();
     expect(editorView.agents?.[0]?.machine).toBeUndefined();
 
     // Replying notifies the holder ONCE (never twice for role + legacy session).
@@ -596,9 +596,9 @@ describe("a role is one thread participant (#3335)", () => {
     // replies with requestCommentId -> askedBy still verified via sessionKey + identityId.
     const legacyKey = await agentKey(s.id, s.m.userId, {
       namespace: s.space,
-      name: s.nameL,
+      name: s.role,
     });
-    const identityL = await s.hub.identityOf(s.space, s.nameL);
+    const identityL = await s.hub.identityOf(s.space, s.role);
     expect(identityL?.identityId).toBeTruthy();
 
     const plainThreadRes = await api(app, R.comments(s.id), s.m.cookie, {

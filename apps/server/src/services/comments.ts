@@ -875,7 +875,7 @@ const threadAgentView = (
         : iv.machine
       : undefined;
   const session =
-    holder && !masked
+    holder && !masked && holder.toLowerCase() !== rawName.toLowerCase()
       ? plainAgentName(holder, holderKind ? productOf(holderKind) : undefined)
       : undefined;
   const machine =

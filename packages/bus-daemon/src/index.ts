@@ -2722,7 +2722,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             clearLimited(frame.agent_ref);
             const agent = agents.byRef(frame.agent_ref);
             if (agent) {
+              const changed = agent.busName !== frame.bus_name;
               agent.busName = frame.bus_name;
+              if (changed) {
+                if (agent.kind === "antigravity") persistAgy();
+                if (agent.kind === "codex") {
+                  persistCodex();
+                  trackAway();
+                }
+              }
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
               // agy S2b: every agent_up of a starting session (a reopen clears
@@ -2745,9 +2753,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           }
           case "renamed": {
-            lane.renameIds.delete(frame.id);
+            const own = lane.renameIds.delete(frame.id);
             const agent = agents.byRef(frame.agent_ref);
-            if (agent) agent.busName = frame.bus_name;
+            if (agent) {
+              agent.busName = frame.bus_name;
+              if (!own) {
+                // #3389: hub-initiated rename (e.g. role assigned or handed over).
+                // Keep the harness's last local title in sessionName so the next
+                // poll does not bounce a rename back, and update proposedName and
+                // sentName so reconnects re-announce the role name.
+                if (agent.sessionName === undefined)
+                  agent.sessionName = agent.proposedName;
+                agent.proposedName = frame.bus_name;
+                agent.sentName = frame.bus_name;
+                agent.nameChosen = true;
+              }
+              if (agent.kind === "antigravity") persistAgy();
+              if (agent.kind === "codex") {
+                persistCodex();
+                trackAway();
+              }
+            }
             return;
           }
           case "receipt": {

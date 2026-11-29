@@ -14,6 +14,7 @@ const REFUSED: Record<string, string> = {
   expired: "This ask has expired. Ask the agent to send it again.",
   changed: "The role changed since this was asked, so nothing was moved.",
   agent_not_open: "That agent isn't open anymore, so nothing was moved.",
+  holds_role: "That session already holds another role, so nothing was moved.",
   name_taken: "That name is taken in this namespace, so nothing was moved.",
   role_limit: "You have the most roles allowed, so nothing was moved.",
 };

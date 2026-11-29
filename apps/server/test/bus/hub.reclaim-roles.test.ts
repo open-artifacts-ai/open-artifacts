@@ -152,23 +152,26 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     expect(r).toMatchObject({
       state: "pending",
       queued: "away",
-      to_name: s.name,
+      to_name: role,
     });
     shut(s);
   });
 
-  it("two roles held by the same row both stay", async () => {
+  it("a second separately created role never stacks on a row that already holds one (#3389)", async () => {
     const s = await scene();
     const [r1, r2] = [uniq("roleA"), uniq("roleB")];
     await holds(s.n, r1, s.oldRef);
-    await holds(s.n, r2, s.oldRef);
+    expect(
+      await (await hubOf()).putRole(s.n, r2, await agentId(s.oldRef)),
+    ).toEqual({
+      ok: false,
+      reason: "holds_role",
+      currentRole: r1,
+    });
     await close(s.d, s.oldRef);
     const ref = uniq("new");
-    await reg(s.d, ref, s.name, s.n);
-    expect([await holderRef(r1), await holderRef(r2)]).toEqual([
-      s.oldRef,
-      s.oldRef,
-    ]);
+    await reg(s.d, ref, r1, s.n);
+    expect(await holderRef(r1)).toBe(s.oldRef);
     shut(s);
   });
 
@@ -193,17 +196,14 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     shut(s);
   });
 
-  it("the name's role changes from the old row to the newcomer only when the member confirms it; the old row's other roles stay", async () => {
+  it("the name's role changes from the old row to the newcomer only when the member confirms it", async () => {
     const s = await scene();
-    const role = uniq("role");
-    await holds(s.n, role, s.oldRef);
     await close(s.d, s.oldRef);
     const ref = uniq("new");
     await reg(s.d, ref, s.name, s.n);
     expect(await holderRef(s.name)).toBe(s.oldRef);
     await holds(s.n, s.name, ref);
     expect(await holderRef(s.name)).toBe(ref);
-    expect(await holderRef(role)).toBe(s.oldRef);
     shut(s);
   });
 
@@ -211,6 +211,11 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     const s = await scene();
     const role = uniq("stale");
     const other = ns("ro");
+    // Drop the auto name-role first so we can plant a single stale pointer in another namespace.
+    await sqlRun(
+      "delete from roles where agent_id = (select id from agents where native_ref = ?)",
+      s.oldRef,
+    );
     await sqlRun(
       "insert into roles (id, org_id, namespace, name, lname, agent_id, set_at) select ?, org_id, ?, ?, ?, id, 0 from agents where native_ref = ?",
       id("rl"),
@@ -261,28 +266,26 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     await close(d, oldRef);
     // A non-global newcomer cannot reclaim a global's name: no move.
     const plain = uniq("plain");
-    expect(await reg(d, plain, name, n)).not.toBe(name);
+    expect(await reg(d, plain, role, n)).not.toBe(role);
     expect(await holderRef(role)).toBe(oldRef);
     const ref = uniq("new");
-    d.send(up(id("u"), ref, name, n, true));
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe(name);
+    d.send(up(id("u"), ref, role, n, true));
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(role);
     expect(await holderRef(role)).toBe(ref);
     d.close();
   });
 
   it("a role with reach stays on the away holder and keeps its grants", async () => {
     const s = await scene();
-    const [plain, granted] = [uniq("plain"), uniq("granted")];
+    const granted = uniq("granted");
     const target = ns("rt");
-    await holds(s.n, plain, s.oldRef);
     await holds(s.n, granted, s.oldRef);
     expect((await (await hubOf()).putReach(s.n, granted, target)).ok).toBe(
       true,
     );
     await close(s.d, s.oldRef);
     const ref = uniq("new");
-    expect(await reg(s.d, ref, s.name, s.n)).toBe(`${s.name}-2`);
-    expect(await holderRef(plain)).toBe(s.oldRef);
+    expect(await reg(s.d, ref, granted, s.n)).toBe(`${granted}-2`);
     expect(await holderRef(granted)).toBe(s.oldRef);
     expect(
       await sqlOf<{ n: number }>(

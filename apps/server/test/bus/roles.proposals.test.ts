@@ -345,11 +345,11 @@ describe("role proposals over MCP (#1372)", () => {
       agentId: bob.id,
       agentName: bob.name,
       priorAgentId: alice.id,
-      priorHolderName: alice.name,
+      priorHolderName: "lead",
     });
     const page = await (await get(re.secret, { cookie: who.cookie })).text();
     expect(page).toContain("Re-point this role?");
-    expect(page.indexOf(alice.name)).toBeLessThan(page.indexOf(bob.name));
+    expect(page.indexOf("lead")).toBeLessThan(page.indexOf(bob.name));
     expect((await roles(who.userId))[0]?.agentId).toBe(alice.id);
     expect((await confirmInBrowser(who.cookie, re.secret)).status).toBe(200);
     expect(await roles(who.userId)).toMatchObject([
@@ -363,13 +363,13 @@ describe("role proposals over MCP (#1372)", () => {
       action: "clear",
       roleId: role.id,
       agentId: null,
-      priorHolderName: bob.name,
+      priorHolderName: "lead",
     });
     const cpage = await (
       await get(clear.secret, { cookie: who.cookie })
     ).text();
     expect(cpage).toContain("Remove this role?");
-    expect(cpage).toContain(bob.name);
+    expect(cpage).toContain('<b>Now</b><small class="wrap">lead</small>');
     expect(await roles(who.userId)).toHaveLength(1);
     expect((await confirmInBrowser(who.cookie, clear.secret)).status).toBe(200);
     expect(await roles(who.userId)).toEqual([]);
@@ -841,18 +841,20 @@ describe("role proposals over MCP (#1372)", () => {
     const { who, d, pat } = await withBus();
     const n = ns("rp");
     const alice = await open(who.userId, d, n);
-    const mk = async (name: string) =>
+    const bob = await open(who.userId, d, n);
+    const carol = await open(who.userId, d, n);
+    const mk = async (name: string, agent: string) =>
       proposed(
         await propose(pat, {
           action: "set",
           namespace: n,
           name,
-          agent: alice.name,
+          agent,
         }),
       );
-    const a = await mk("lead-a");
-    const b = await mk("lead-b");
-    const c = await mk("lead-c");
+    const a = await mk("lead-a", alice.name);
+    const b = await mk("lead-b", bob.name);
+    const c = await mk("lead-c", carol.name);
     expect((await confirmInBrowser(who.cookie, a.secret)).status).toBe(200);
     expect(
       (await confirmInBrowser(who.cookie, b.secret, "reject")).status,
@@ -1349,22 +1351,26 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
           agent: bob.name,
         }),
       );
-      expect(re.proposal.priorHolderName).toBe(alice.name);
+      expect(re.proposal.priorHolderName).toBe("boss");
+      const moved = uniq("moved");
       d.send({
         v: 1,
         id: "rn-b",
         type: "rename",
         agent_ref: alice.ref,
-        proposed_name: uniq("moved"),
+        proposed_name: moved,
       });
-      await waitFor(d, "renamed");
+      for (;;) {
+        const f = await d.next();
+        if (f.type === "renamed" && f.id === "rn-b") break;
+      }
       const r = await post(re.secret, { cookie: who.cookie }, [
         ["csrf", await forgedCsrf(who.userId, re.secret)],
         ["decision", "confirm"],
       ]);
       expect(r.status).toBe(409);
       expect(
-        (await roles(who.userId)).find((x) => x.name === "boss")?.agentId,
+        (await roles(who.userId)).find((x) => x.name === moved)?.agentId,
       ).toBe(alice.id);
       d.close();
     }

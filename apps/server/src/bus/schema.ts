@@ -1,3 +1,5 @@
+import { LIMITS } from "@oa/bus-protocol";
+
 /**
  * The BusHub's whole database (#1291), ported from OpenBus 0.63.0. One DO per
  * member; every row still carries org_id, always OWNER_ORG_ID (bus/hub.ts),
@@ -714,6 +716,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec(
       "alter table agents add column name_chosen integer not null default 0",
     );
+  // #3389: lowercase pre-role harness title superseded when a role was
+  // assigned to the session, so reconnects carrying the old title keep the role.
+  if (!agentCols.has("superseded_name"))
+    sql.exec("alter table agents add column superseded_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");
@@ -802,6 +808,245 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       `update former_names set
          namespace = coalesce((select a.namespace from agents a where a.id = former_names.agent_id), ''),
          global = coalesce((select a.global from agents a where a.id = former_names.agent_id), 0)`,
+    );
+  }
+  // #3389: one identity per session. Track auto-claimed name-roles (#3252),
+  // fold any pre-fix double-role sessions into the assigned role, sync
+  // non-global role holders' session names to their role, and enforce at most
+  // one role per session at the database level.
+  const addedAutoName = !roleCols.has("auto_name");
+  if (addedAutoName) {
+    sql.exec(
+      "alter table roles add column auto_name integer not null default 0",
+    );
+    // Before #3389, putRole refused live agent names as name_taken, so a role
+    // matching its holder's own name with no moves or applied proposals came
+    // from claimNameRole (#3252).
+    sql.exec(
+      `update roles set auto_name = 1
+        where agent_id is not null
+          and exists (
+            select 1 from agents a
+             where a.id = roles.agent_id and a.org_id = roles.org_id
+               and a.global = 0 and a.namespace = roles.namespace
+               and lower(a.name) = roles.lname
+          )
+          and not exists (select 1 from role_moves m where m.role_id = roles.id)
+          and not exists (select 1 from role_proposals p where p.role_id = roles.id and p.status = 'applied')`,
+    );
+  }
+  foldDuplicateRoles(sql, now);
+  if (addedAutoName) syncRoleHolderNames(sql, now);
+  sql.exec(
+    "create unique index if not exists roles_one_per_agent on roles(org_id, agent_id) where agent_id is not null",
+  );
+}
+
+type MigAgent = {
+  id: string;
+  namespace: string;
+  name: string;
+  global: number;
+  live: number;
+};
+
+type MigRole = {
+  id: string;
+  namespace: string;
+  name: string;
+  lname: string;
+  autoName: number;
+  setAt: number;
+};
+
+/** Syncs a non-global holder's session name to its role, leaving grace for its old name. */
+function syncAgentToRoleName(
+  sql: SqlStorage,
+  orgId: string,
+  agent: MigAgent,
+  role: Pick<MigRole, "namespace" | "name" | "lname">,
+  now: number,
+): void {
+  if (
+    agent.global !== 0 ||
+    agent.namespace !== role.namespace ||
+    agent.name === role.name
+  )
+    return;
+  const taken = sql
+    .exec<{ x: number }>(
+      "select 1 as x from agents where org_id = ? and namespace = ? and lower(name) = ? and live = 1 and id <> ? limit 1",
+      orgId,
+      agent.namespace,
+      role.lname,
+      agent.id,
+    )
+    .toArray()[0];
+  if (taken) return;
+  const oldLname = agent.name.toLowerCase();
+  sql.exec(
+    "delete from former_names where agent_id = ? and namespace = ? and global = 0 and lname = ?",
+    agent.id,
+    agent.namespace,
+    role.lname,
+  );
+  if (oldLname !== role.lname) {
+    sql.exec(
+      "delete from former_names where agent_id = ? and namespace = ? and global = 0 and lname = ?",
+      agent.id,
+      agent.namespace,
+      oldLname,
+    );
+    sql.exec(
+      `insert into former_names (agent_id, org_id, name, lname, kind, expires_at, namespace, global)
+       values (?, ?, ?, ?, 'chosen', ?, ?, 0)`,
+      agent.id,
+      orgId,
+      agent.name,
+      oldLname,
+      now + LIMITS.formerNameGraceMs,
+      agent.namespace,
+    );
+  }
+  sql.exec(
+    `update agents set name = ?, name_chosen = 1, superseded_name = ?,
+       takeover_role_id = null, takeover_route = null where id = ?`,
+    role.name,
+    oldLname !== role.lname ? oldLname : null,
+    agent.id,
+  );
+  if (oldLname !== role.lname) {
+    sql.exec(
+      "update or ignore notices set to_lname = ? where to_ns = ? and to_lname = ?",
+      role.lname,
+      agent.namespace,
+      oldLname,
+    );
+    sql.exec(
+      "delete from notices where to_ns = ? and to_lname = ?",
+      agent.namespace,
+      oldLname,
+    );
+  }
+}
+
+/** #3389: folds any session holding >1 role into its assigned role. */
+function foldDuplicateRoles(sql: SqlStorage, now: number): void {
+  const dups = sql
+    .exec<{ orgId: string; agentId: string }>(
+      `select org_id as orgId, agent_id as agentId from roles
+        where agent_id is not null
+        group by org_id, agent_id having count(*) > 1`,
+    )
+    .toArray();
+  for (const { orgId, agentId } of dups) {
+    const agent =
+      sql
+        .exec<MigAgent>(
+          "select id, namespace, name, global, live from agents where org_id = ? and id = ?",
+          orgId,
+          agentId,
+        )
+        .toArray()[0] ?? null;
+    const agentLname = agent ? agent.name.toLowerCase() : null;
+    const held = sql
+      .exec<MigRole>(
+        `select id, namespace, name, lname, auto_name as autoName, set_at as setAt
+           from roles
+          where org_id = ? and agent_id = ?
+          order by auto_name asc,
+                   case when ? is not null and lname = ? then 1 else 0 end asc,
+                   set_at desc,
+                   rowid desc`,
+        orgId,
+        agentId,
+        agentLname,
+        agentLname,
+      )
+      .toArray();
+    const keep = held[0];
+    if (!keep) continue;
+    for (const drop of held.slice(1)) {
+      sql.exec(
+        "update or ignore notices set to_lname = ? where to_ns = ? and to_lname = ?",
+        `:${keep.id}`,
+        drop.namespace,
+        `:${drop.id}`,
+      );
+      sql.exec(
+        "delete from notices where to_ns = ? and to_lname = ?",
+        drop.namespace,
+        `:${drop.id}`,
+      );
+      sql.exec(
+        "insert or ignore into role_follows (role_id, artifact_id) select ?, artifact_id from role_follows where role_id = ?",
+        keep.id,
+        drop.id,
+      );
+      sql.exec("delete from role_follows where role_id = ?", drop.id);
+      if (drop.namespace === keep.namespace) {
+        sql.exec(
+          "update or ignore reach_grants set role_name = ?, lname = ? where org_id = ? and role_ns = ? and lname = ?",
+          keep.name,
+          keep.lname,
+          orgId,
+          drop.namespace,
+          drop.lname,
+        );
+      }
+      sql.exec(
+        "delete from reach_grants where org_id = ? and role_ns = ? and lname = ?",
+        orgId,
+        drop.namespace,
+        drop.lname,
+      );
+      sql.exec(
+        "update role_proposals set status = 'refused', reason = 'no_role', decided_at = ? where org_id = ? and role_id = ? and status = 'pending'",
+        now,
+        orgId,
+        drop.id,
+      );
+      sql.exec(
+        "update role_moves set role_id = ? where org_id = ? and role_id = ?",
+        keep.id,
+        orgId,
+        drop.id,
+      );
+      sql.exec("delete from roles where org_id = ? and id = ?", orgId, drop.id);
+    }
+    sql.exec(
+      "update roles set auto_name = 0 where org_id = ? and id = ?",
+      orgId,
+      keep.id,
+    );
+    if (agent) syncAgentToRoleName(sql, orgId, agent, keep, now);
+  }
+}
+
+/** #3389: one-time sync for pre-fix single-role holders whose session name differed from their role. */
+function syncRoleHolderNames(sql: SqlStorage, now: number): void {
+  const rows = sql
+    .exec<
+      MigAgent & {
+        orgId: string;
+        roleNs: string;
+        roleName: string;
+        roleLname: string;
+      }
+    >(
+      `select r.org_id as orgId, a.id, a.namespace, a.name, a.global, a.live,
+              r.namespace as roleNs, r.name as roleName, r.lname as roleLname
+         from roles r join agents a on a.id = r.agent_id and a.org_id = r.org_id
+        where a.global = 0 and a.namespace = r.namespace and a.name <> r.name`,
+    )
+    .toArray();
+  for (const r of rows) {
+    syncAgentToRoleName(
+      sql,
+      r.orgId,
+      r,
+      { namespace: r.roleNs, name: r.roleName, lname: r.roleLname },
+      now,
     );
   }
 }
