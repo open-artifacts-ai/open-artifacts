@@ -24,6 +24,7 @@ import {
   BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
+  fitName,
   Hello,
   HelloRefused,
   systemTool,
@@ -132,6 +133,8 @@ export type AgyConversation = {
   conversationId: string;
   cwd: string;
   name?: string;
+  /** #3386: true when `name` came from a person's `/rename`, never an auto summary. */
+  nameChosen?: true;
 };
 
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
@@ -210,6 +213,7 @@ export function readAgyConversation(
       conversationId: ref.data,
       cwd: doc.cwd,
       ...(typeof doc.name === "string" ? { name: doc.name } : {}),
+      ...(doc.nameChosen === true ? { nameChosen: true as const } : {}),
     };
   } catch {
     return undefined;
@@ -589,6 +593,8 @@ export function agyHello(
     ADAPTER_CAPS.reach,
   ],
 ): Hello | undefined {
+  const trimmed = c.name?.trim();
+  const fitted = trimmed ? fitName(trimmed, 64) : undefined;
   const hello = Hello.safeParse({
     v: 1,
     id: "hello",
@@ -598,7 +604,8 @@ export function agyHello(
     agent_ref: c.conversationId,
     pid: c.pid,
     cwd: c.cwd,
-    proposed_name: c.name ?? AGY_DEFAULT_NAME,
+    proposed_name: fitted || AGY_DEFAULT_NAME,
+    ...(c.nameChosen === true && fitted ? { name_chosen: true as const } : {}),
     caps,
     attest: { proc_start: c.procStart },
   });

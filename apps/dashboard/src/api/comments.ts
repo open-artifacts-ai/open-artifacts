@@ -89,6 +89,22 @@ type Pending = {
 const NO_PENDING: readonly Pending[] = [];
 const pendingByArtifact = new Map<string, readonly Pending[]>();
 const pendingListeners = new Set<() => void>();
+/** #3376 part 2: transient server notices keyed by comment id so they survive the post-submit refetch. */
+const noticesByComment = new Map<string, string>();
+const noticeListeners = new Set<() => void>();
+const recordNotice = (id: string, notice: string) => {
+  noticesByComment.set(id, notice);
+  for (const l of noticeListeners) l();
+};
+export const useCommentNotice = (id: string): string | undefined =>
+  useSyncExternalStore(
+    (l) => {
+      noticeListeners.add(l);
+      return () => void noticeListeners.delete(l);
+    },
+    () => noticesByComment.get(id),
+    () => undefined,
+  );
 const setPending = (
   id: string,
   f: (cur: readonly Pending[]) => readonly Pending[],
@@ -336,6 +352,8 @@ function landed(
   p: Pending,
   server: Comment | CommentThread,
 ) {
+  const first = "comments" in server ? server.comments[0] : server;
+  if (first?.notice) recordNotice(first.id, first.notice);
   qc.setQueryData<CommentList>(commentsKey(id), (list) => {
     if (!list) return list;
     if (p.thread === null) {
@@ -375,7 +393,9 @@ type NewThreadVars = NewThreadBody & {
  * Posting shows the comment at once (a pending post, see above) and takes it
  * back on any error. The caller restores the typed text.
  */
-function usePost<V extends { body: string; guestName?: string }>(
+function usePost<
+  V extends { body: string; guestName?: string; sharePeople?: string },
+>(
   id: string,
   guest: boolean,
   mentionsOf: (v: V) => { key: string }[] | undefined,
@@ -402,7 +422,13 @@ function usePost<V extends { body: string; guestName?: string }>(
       setPending(id, (cur) => [...cur, p]);
       return p;
     },
-    onSuccess: (server, _v, p) => landed(qc, id, p, server),
+    onSuccess: (server, v, p) => {
+      landed(qc, id, p, server);
+      if (v.sharePeople) {
+        void qc.invalidateQueries({ queryKey: qk.shares(id) });
+        void qc.invalidateQueries({ queryKey: ["mention-candidates", id] });
+      }
+    },
     onError: (_e, _v, p) =>
       p && setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp)),
     onSettled: () => qc.invalidateQueries({ queryKey: commentsKey(id) }),
@@ -461,6 +487,7 @@ export const useReply = (id: string, guest = false) =>
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),
           ...(v.people?.length ? { people: v.people } : {}),
+          ...(v.sharePeople ? { sharePeople: v.sharePeople } : {}),
           ...(v.pictures?.length ? { pictures: v.pictures } : {}),
         },
         CommentSchema,

@@ -60,6 +60,7 @@ create table if not exists agents (
   waiting_kind text,
   waiting_label text,
   waiting_since integer,
+  waiting_notified_at integer,
   unique(machine_id, native_ref)
 );
 create unique index if not exists agents_live_name
@@ -509,6 +510,7 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["waiting_kind", "text"],
     ["waiting_label", "text"],
     ["waiting_since", "integer"],
+    ["waiting_notified_at", "integer"],
   ] as const)
     if (!agentCols.has(col))
       sql.exec(`alter table agents add column ${col} ${type}`);

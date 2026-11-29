@@ -212,10 +212,25 @@ export async function recordCommentItems(
     const seen = new Set<string>();
     const items: NewItem[] = [];
     const at = Date.parse(c.createdAt);
-    // #2770: a person @mentioned is a Needs-you item, and the one item they get from this comment.
-    if (c.author.kind !== "guest")
+    // #2770, #3376 part 2: a person @mentioned gets a Needs-you item only when
+    // they can read the artifact (so mentioning without sharing never leaks).
+    if (c.author.kind !== "guest" && (c.people?.length ?? 0) > 0) {
+      const mentionedUsers = await getUsers(env, c.people ?? []);
+      const ordered = (c.people ?? [])
+        .map((id) => mentionedUsers.get(id))
+        .filter((u): u is Member => !!u);
+      const levels = ordered.length
+        ? await accessLevels(
+            env,
+            ordered.map((u) => callerOf(u)),
+            j.artifactId,
+          )
+        : [];
+      const readable = new Set(
+        ordered.filter((_, i) => levels[i]?.artifact).map((u) => u.id),
+      );
       for (const userId of c.people ?? []) {
-        if (seen.has(userId)) continue;
+        if (seen.has(userId) || !readable.has(userId)) continue;
         // A sender's daily cap on these items: over it the comment stands, no more items are written.
         if (
           c.author.kind === "user" &&
@@ -245,6 +260,7 @@ export async function recordCommentItems(
           at: Number.isNaN(at) ? Date.now() : at,
         });
       }
+    }
     for (const kind of ORDER)
       for (const userId of by.get(kind) ?? []) {
         if (seen.has(userId)) continue;

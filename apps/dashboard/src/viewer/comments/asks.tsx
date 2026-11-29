@@ -53,6 +53,8 @@ export type Extras = {
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
+  /** #3376 part 2: share the artifact with mentioned non-readers before posting. */
+  sharePeople?: "commenter" | "viewer";
   /** #2508: the pictures attached in the box. */
   pictures?: PictureRef[];
 };
@@ -60,6 +62,7 @@ export type Extras = {
 export const extrasBody = (x: Extras) => ({
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
+  ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),
   ...(x.pictures?.length ? { pictures: x.pictures } : {}),
 });
 
@@ -1506,13 +1509,15 @@ function mentioned(
   return out;
 }
 
-/** Who gets notified: the mentioned agents. */
+/** Who gets notified: the mentioned agents and readable people. */
 export function notifyNames(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly (ArtifactAgent & { canRead?: boolean })[],
 ): string[] {
   const keys = new Set(mentionedKeys(text, agents));
-  return agents.filter((a) => keys.has(a.key)).map((a) => a.name);
+  return agents
+    .filter((a) => keys.has(a.key) && a.canRead !== false)
+    .map((a) => a.name);
 }
 
 /** The picked mentions as removable chips, and the "Will notify" line. */
@@ -1522,7 +1527,7 @@ export function MentionChips({
   onRemove,
 }: {
   text: string;
-  agents: readonly ArtifactAgent[];
+  agents: readonly (ArtifactAgent & { canRead?: boolean })[];
   onRemove: (a: ArtifactAgent) => void;
 }) {
   const keys = mentionedKeys(text, agents);
@@ -1530,7 +1535,7 @@ export function MentionChips({
   const names = notifyNames(text, agents);
   return (
     <div aria-live="polite" className={`flex flex-col gap-1 ${TXT}`}>
-      {names.length > 0 && chips.length > 0 && (
+      {chips.length > 0 && (
         <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
           {chips.map((a) => (
             <li
@@ -1778,52 +1783,59 @@ export function MentionMenu({
   }, [anchorRef]);
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
   const grouped = matches.some((a) => a.owner && a.askState);
-  const row = (a: ArtifactAgent, i: number) => (
-    <div
-      key={a.key}
-      id={`${id}-${i}`}
-      role="option"
-      tabIndex={-1}
-      aria-selected={i === active}
-      aria-disabled={a.askState === "off" ? true : undefined}
-      className={`flex w-full cursor-pointer items-start gap-2 border-l-[3px] border-transparent px-2 py-1.5 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
-      // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
-      onMouseDown={(e) => {
-        e.preventDefault();
-        // Asking is off for this agent's person: it can't be picked.
-        if (a.askState !== "off") onPick(a);
-      }}
-    >
-      {isPersonKey(a.key) ? (
-        <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
-      ) : (
-        !isUnknown(a) && (
-          <span
-            aria-hidden="true"
-            className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
-          />
-        )
-      )}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <b
-          className={`min-w-0 truncate font-semibold ${a.state === "away" ? MUTED : ""}`}
-        >
-          {rowName(a)}
-        </b>
+  const row = (a: ArtifactAgent & { canRead?: boolean }, i: number) => {
+    const noAccess = isPersonKey(a.key) && a.canRead === false;
+    return (
+      <div
+        key={a.key}
+        id={`${id}-${i}`}
+        role="option"
+        tabIndex={-1}
+        aria-selected={i === active}
+        aria-disabled={a.askState === "off" ? true : undefined}
+        className={`flex w-full cursor-pointer items-start gap-2 border-l-[3px] border-transparent px-2 py-1.5 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
+        // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
+        onMouseDown={(e) => {
+          e.preventDefault();
+          // Asking is off for this agent's person: it can't be picked.
+          if (a.askState !== "off") onPick(a);
+        }}
+      >
         {isPersonKey(a.key) ? (
-          <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-            Person
-          </span>
-        ) : a.owner ? (
-          <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-            {ownerStateText(a)}
-          </span>
+          <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
         ) : (
-          <OwnAgentSubtitle a={a} grouped={grouped} />
+          !isUnknown(a) && (
+            <span
+              aria-hidden="true"
+              className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
+            />
+          )
         )}
-      </span>
-    </div>
-  );
+        <span className="flex min-w-0 flex-1 flex-col">
+          <b
+            className={`min-w-0 truncate font-semibold ${a.state === "away" ? MUTED : ""}`}
+          >
+            {rowName(a)}
+          </b>
+          {noAccess ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Can't see this page
+            </span>
+          ) : isPersonKey(a.key) ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Person
+            </span>
+          ) : a.owner ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              {ownerStateText(a)}
+            </span>
+          ) : (
+            <OwnAgentSubtitle a={a} grouped={grouped} />
+          )}
+        </span>
+      </div>
+    );
+  };
   const group = (label: string, from: number, to: number) => (
     <fieldset key={label} className="m-0 min-w-0 border-0 p-0">
       <legend className="sr-only">{label}</legend>

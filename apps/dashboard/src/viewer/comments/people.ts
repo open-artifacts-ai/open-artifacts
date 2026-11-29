@@ -4,6 +4,7 @@ import {
   type CommentAuthor,
   type CommentMention,
   MENTION_CANDIDATES_Q_MAX,
+  type MentionCandidate,
   MentionCandidatesSchema,
   R,
 } from "@oa/shared";
@@ -34,11 +35,12 @@ export const personId = (k: string) => k.slice(PERSON_KEY.length);
 
 /** A picked person as the entry the @-text matching works on (by name). */
 export const personAsAgent = (
-  p: CommentAuthor,
-): ArtifactAgent & { personName?: string } => ({
+  p: MentionCandidate,
+): ArtifactAgent & { personName?: string; canRead?: boolean } => ({
   key: `${PERSON_KEY}${p.id ?? p.name}`,
   name: p.handle ?? p.name,
   ...(p.handle ? { personName: p.name } : {}),
+  ...(p.canRead === false ? { canRead: false } : {}),
   online: false,
 });
 
@@ -65,7 +67,7 @@ export function useMentionCandidates(
   id: string,
   q: string | null,
   enabled: boolean,
-): { items: CommentAuthor[]; settled: boolean } {
+): { items: MentionCandidate[]; settled: boolean } {
   const typed = q?.trim() ?? "";
   const settled = useDebounced(typed, 150);
   const ask =
