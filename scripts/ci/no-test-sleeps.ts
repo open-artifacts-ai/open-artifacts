@@ -480,13 +480,37 @@ function fakeTimerToggle(
   return undefined;
 }
 
-/** Scans a single statement (not entering nested functions or `finally` blocks) for fake-timer toggles. */
+/** True if `n` introduces conditional or optional control flow that may not execute. */
+function isConditionalNode(n: ts.Node): boolean {
+  return (
+    ts.isIfStatement(n) ||
+    ts.isConditionalExpression(n) ||
+    ts.isSwitchStatement(n) ||
+    ts.isForStatement(n) ||
+    ts.isForInStatement(n) ||
+    ts.isForOfStatement(n) ||
+    ts.isWhileStatement(n) ||
+    ts.isDoStatement(n) ||
+    ts.isCatchClause(n) ||
+    (ts.isBinaryExpression(n) &&
+      (n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        n.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken))
+  );
+}
+
+/**
+ * Scans a single statement for fake-timer toggles.
+ * Only unconditional paths can enable fake timers; any reset/useRealTimers
+ * (even inside a conditional branch) conservatively disables them.
+ */
 function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
   let active = cur;
-  visit(stmt, (n) => {
+  const walkStmt = (n: ts.Node, conditional: boolean): void => {
     if (isFunctionLike(n)) {
       // Allow `beforeEach(() => { ... })` / `beforeAll(() => { ... })` at describe scope.
       if (
+        !conditional &&
         n.parent &&
         ts.isCallExpression(n.parent) &&
         ts.isIdentifier(n.parent.expression) &&
@@ -494,21 +518,23 @@ function statementFakeTimerState(stmt: ts.Statement, cur: boolean): boolean {
           n.parent.expression.text === "beforeAll") &&
         n.parent.arguments[0] === n
       ) {
-        return undefined;
+        ts.forEachChild(n, (child) => walkStmt(child, false));
       }
-      return false;
+      return;
     }
     if (ts.isCallExpression(n)) {
       const toggle = fakeTimerToggle(n);
-      if (toggle === "enable") active = true;
+      if (toggle === "enable" && !conditional) active = true;
       else if (toggle === "disable") active = false;
     }
-    return undefined;
-  });
+    const nextCond = conditional || isConditionalNode(n);
+    ts.forEachChild(n, (child) => walkStmt(child, nextCond));
+  };
+  walkStmt(stmt, false);
   return active;
 }
 
-/** True when `node` executes under active fake `setTimeout` timers in its enclosing scopes. */
+/** True when `node` executes under unconditionally active fake `setTimeout` timers in its enclosing scopes. */
 function hasFakeSetTimeoutActive(node: ts.Node): boolean {
   // Collect enclosing statement lists from outermost to innermost, pairing each
   // with the direct child statement containing `node`.
@@ -539,6 +565,45 @@ function hasFakeSetTimeoutActive(node: ts.Node): boolean {
     }
   }
   return active;
+}
+
+/**
+ * True when `call` invokes a `setTimeout` that is actually patched by active
+ * fake timers at `promiseNode` (not a reference captured before fake timers
+ * were enabled or a hoisted `node:timers` ESM import).
+ */
+function isMockedTimerCall(
+  call: ts.CallExpression,
+  promiseNode: ts.NewExpression,
+): boolean {
+  if (!hasFakeSetTimeoutActive(promiseNode)) return false;
+  const expr = call.expression;
+  if (ts.isIdentifier(expr)) {
+    const binding = resolveBinding(expr);
+    // Unshadowed global `setTimeout` is looked up dynamically at call time.
+    if (!binding) return true;
+    // A local variable alias is only mocked if captured while fake timers were already active.
+    if (binding.parent && ts.isVariableDeclaration(binding.parent)) {
+      return hasFakeSetTimeoutActive(binding);
+    }
+    return false;
+  }
+  if (
+    (ts.isPropertyAccessExpression(expr) ||
+      ts.isElementAccessExpression(expr)) &&
+    ts.isIdentifier(expr.expression)
+  ) {
+    const receiverBinding = resolveBinding(expr.expression);
+    if (!receiverBinding && GLOBAL_RECEIVERS.has(expr.expression.text))
+      return true;
+    if (
+      receiverBinding?.parent &&
+      ts.isVariableDeclaration(receiverBinding.parent)
+    ) {
+      return hasFakeSetTimeoutActive(receiverBinding);
+    }
+  }
+  return false;
 }
 
 /** Resolves a function-like node from an expression (inline or same-file identifier binding). */
@@ -587,7 +652,6 @@ function isBareTimeoutPromise(
   node: ts.NewExpression,
   bindings: TimerBindings,
 ): boolean {
-  if (hasFakeSetTimeoutActive(node)) return false;
   const exec = resolveFunction(node.arguments?.[0]);
   if (!exec?.body) return false;
   const initialSettle = new Set<ts.Node>();
@@ -608,6 +672,7 @@ function isBareTimeoutPromise(
       if (bad) return false;
       if (ts.isCallExpression(n)) {
         if (isTimerCallee(n.expression, "setTimeout", bindings)) {
+          if (isMockedTimerCall(n, node)) return undefined;
           const timerBinding = timerAssignedBinding(n);
           if (
             !timerBinding ||
