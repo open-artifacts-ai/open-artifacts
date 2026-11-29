@@ -559,27 +559,136 @@ function hasIndependentClear(
   return cleared;
 }
 
-/** True if every reference to `binding` in its source file is read-only (only spread or passed directly to a fake-timer enable call). */
-function isUnmutatedConstBinding(binding: ts.Node): boolean {
+const MUTATING_ARRAY_METHODS = new Set([
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+]);
+
+/** True if a call expression is a known read-only assertion/inspection (`expect(...)`, `assert.*(...)`, `console.*(...)`, `JSON.stringify(...)`, `Array.isArray(...)`). */
+function isReadOnlyCall(call: ts.CallExpression): boolean {
+  const e = call.expression;
+  if (ts.isIdentifier(e)) return e.text === "expect" || e.text === "assert";
+  if (ts.isPropertyAccessExpression(e)) {
+    const obj = ts.isIdentifier(e.expression) ? e.expression.text : "";
+    if (obj === "assert" || obj === "console") return true;
+    if (obj === "JSON" && e.name.text === "stringify") return true;
+    if (obj === "Array" && e.name.text === "isArray") return true;
+    if (e.name.text === "enable" || e.name.text === "useFakeTimers")
+      return true;
+  }
+  return false;
+}
+
+/** True if every reference to `binding` (and any shallow copies/aliases of it) is strictly read-only. */
+function isUnmutatedConstBinding(
+  binding: ts.Node,
+  seen = new Set<ts.Node>(),
+): boolean {
+  if (seen.has(binding)) return true;
+  seen.add(binding);
   const sf = binding.getSourceFile();
   let mutated = false;
   visit(sf, (n) => {
     if (mutated) return false;
     if (ts.isIdentifier(n) && n !== binding && resolveBinding(n) === binding) {
-      const p = n.parent;
-      // Safe if only used as `{ ...opts }` or directly as `enable(opts)` / `useFakeTimers(opts)`.
-      const safeSpread = !!p && ts.isSpreadAssignment(p) && p.expression === n;
-      const safeEnableArg =
-        !!p &&
-        ts.isCallExpression(p) &&
-        p.arguments[0] === n &&
-        ts.isPropertyAccessExpression(p.expression) &&
-        (p.expression.name.text === "enable" ||
-          p.expression.name.text === "useFakeTimers");
-      if (!safeSpread && !safeEnableArg) {
+      // Walk up property/element access chains (e.g. `opts.apis[0]`).
+      let cur: ts.Node = n;
+      while (
+        cur.parent &&
+        ((ts.isPropertyAccessExpression(cur.parent) &&
+          cur.parent.expression === cur) ||
+          (ts.isElementAccessExpression(cur.parent) &&
+            cur.parent.expression === cur) ||
+          ts.isParenthesizedExpression(cur.parent) ||
+          ts.isAsExpression(cur.parent) ||
+          ts.isNonNullExpression(cur.parent))
+      ) {
+        cur = cur.parent;
+      }
+      const p = cur.parent;
+      if (!p) return undefined;
+      // Direct assignment or delete on `binding` or any nested property/element.
+      if (
+        (ts.isBinaryExpression(p) &&
+          p.left === cur &&
+          p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          p.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+        ts.isDeleteExpression(p) ||
+        ts.isPrefixUnaryExpression(p) ||
+        ts.isPostfixUnaryExpression(p)
+      ) {
         mutated = true;
         return false;
       }
+      // Calling a method on `opts` or `opts.apis` (e.g., `opts.apis.pop()`).
+      if (ts.isCallExpression(p) && p.expression === cur) {
+        if (
+          ts.isPropertyAccessExpression(cur) &&
+          MUTATING_ARRAY_METHODS.has(cur.name.text)
+        ) {
+          mutated = true;
+          return false;
+        }
+        return undefined;
+      }
+      // Spread `{ ...opts }`: safe only if the enclosing object literal is not assigned to a mutated binding.
+      if (ts.isSpreadAssignment(p) && p.expression === cur) {
+        const objLit = p.parent;
+        const objParent = objLit?.parent;
+        if (
+          objParent &&
+          ts.isVariableDeclaration(objParent) &&
+          ts.isIdentifier(objParent.name)
+        ) {
+          if (!isUnmutatedConstBinding(objParent.name, seen)) {
+            mutated = true;
+            return false;
+          }
+          return undefined;
+        }
+        if (
+          objParent &&
+          ts.isCallExpression(objParent) &&
+          isReadOnlyCall(objParent)
+        ) {
+          return undefined;
+        }
+        mutated = true;
+        return false;
+      }
+      // Aliasing `const a = opts.apis` — safe only if `a` is also unmutated.
+      if (ts.isVariableDeclaration(p) && p.initializer === cur) {
+        if (
+          !ts.isIdentifier(p.name) ||
+          !isUnmutatedConstBinding(p.name, seen)
+        ) {
+          mutated = true;
+          return false;
+        }
+        return undefined;
+      }
+      // Passing as a call argument — safe only for known read-only calls (`expect`, `assert.*`, `enable`, etc.).
+      if (
+        ts.isCallExpression(p) &&
+        p.arguments.includes(cur as ts.Expression)
+      ) {
+        if (!isReadOnlyCall(p)) {
+          mutated = true;
+          return false;
+        }
+        return undefined;
+      }
+      // Pure read comparisons (e.g., `opts.apis[0] === "setTimeout"`).
+      if (ts.isBinaryExpression(p)) return undefined;
+      mutated = true;
+      return false;
     }
     return undefined;
   });
