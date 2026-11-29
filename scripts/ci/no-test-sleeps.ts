@@ -1762,6 +1762,14 @@ function resolveArrayElementsBefore(
       seen,
     );
     if (!base) return undefined;
+    const isInsideConditional = (node: ts.Node): boolean => {
+      let cur: ts.Node | undefined = node.parent;
+      while (cur && cur !== scope) {
+        if (isConditionalNode(cur)) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
     const out = [...base];
     let unknownMutation = false;
     visit(scope, (n) => {
@@ -1784,12 +1792,14 @@ function resolveArrayElementsBefore(
         ) {
           const method = p.name.text;
           if (method === "push" || method === "unshift") {
+            if (isInsideConditional(p.parent)) return undefined;
             const added = expand(p.parent.arguments);
             if (!added) {
               unknownMutation = true;
               return false;
             }
-            out.push(...added);
+            if (method === "unshift") out.unshift(...added);
+            else out.push(...added);
             return undefined;
           }
           if (PURE_READ_METHODS.has(method)) return undefined;
@@ -1804,6 +1814,15 @@ function resolveArrayElementsBefore(
           p.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
           p.parent.left === p
         ) {
+          if (isInsideConditional(p.parent)) return undefined;
+          const idxExpr = unwrapExpr(p.argumentExpression);
+          if (ts.isNumericLiteral(idxExpr)) {
+            const idx = Number(idxExpr.text);
+            if (Number.isInteger(idx) && idx >= 0 && idx <= out.length) {
+              out[idx] = p.parent.right;
+              return undefined;
+            }
+          }
           out.push(p.parent.right);
           return undefined;
         }
@@ -1932,6 +1951,50 @@ function firstPromiseAwaitEnd(
     return undefined;
   });
   return minEnd;
+}
+
+/**
+ * Finds the earliest start position of a top-level (or `finally`-block) `clearTimeout`/`clearInterval`
+ * of `timerBinding` directly in `scope` (outside nested callbacks). Any `resolve()` statement at or
+ * after this position runs after the timer was already cleared and cannot have cancelled it.
+ */
+function topLevelClearCutoff(
+  scope: ts.Node,
+  timerCall: ts.CallExpression,
+  timerBinding: ts.Node,
+  bindings: TimerBindings,
+): number | undefined {
+  let minStart: number | undefined;
+  visit(scope, (n) => {
+    if (n === timerCall) return false;
+    if (n !== scope && isFunctionLike(n)) return false;
+    if (
+      ts.isCallExpression(n) &&
+      (isTimerCallee(n.expression, "clearTimeout", bindings) ||
+        isTimerCallee(n.expression, "clearInterval", bindings)) &&
+      n.arguments[0] &&
+      ts.isIdentifier(n.arguments[0]) &&
+      resolveBinding(n.arguments[0]) === timerBinding
+    ) {
+      let cutoff = n.getStart();
+      let cur: ts.Node | undefined = n.parent;
+      while (cur && cur !== scope) {
+        if (
+          ts.isTryStatement(cur) &&
+          cur.finallyBlock &&
+          n.pos >= cur.finallyBlock.pos &&
+          n.end <= cur.finallyBlock.end
+        ) {
+          cutoff = cur.finallyBlock.getStart();
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (minStart === undefined || cutoff < minStart) minStart = cutoff;
+    }
+    return undefined;
+  });
+  return minStart;
 }
 
 /** True if `scope` reaches an invocable `resolve`/`reject` use before `awaitCutoff` from a path outside `timerCall`. */
@@ -2176,6 +2239,14 @@ function isBareWithResolversPromise(
           const independentClear =
             !!timerBinding &&
             hasIndependentClear(body, n, timerBinding, bindings);
+          const clearCutoff =
+            isRootScope && timerBinding
+              ? topLevelClearCutoff(body, n, timerBinding, bindings)
+              : undefined;
+          const effectiveCutoff =
+            awaitCutoff !== undefined && clearCutoff !== undefined
+              ? Math.min(awaitCutoff, clearCutoff)
+              : (awaitCutoff ?? clearCutoff);
           const nonTimerSettle =
             !isRootScope ||
             hasNonTimerSettle(
@@ -2184,7 +2255,7 @@ function isBareWithResolversPromise(
               localSkips,
               settle,
               deferred,
-              awaitCutoff,
+              effectiveCutoff,
             );
           if (!independentClear || !nonTimerSettle) {
             bad = true;

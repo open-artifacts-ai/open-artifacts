@@ -859,6 +859,39 @@ describe("no-test-sleeps", () => {
       scanText(postAwaitPushedSoleParticipantRace).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const slotZeroReplacedAndConditionalPushRace = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      'const participants: Promise<unknown>[] = [Promise.resolve("pending")];',
+      "participants[0] = promise;",
+      'if (false) participants.push(Promise.resolve("other"));',
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await Promise.race(participants);",
+      "  box.resolve();",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+    ].join("\n");
+    expect(
+      scanText(slotZeroReplacedAndConditionalPushRace).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const postFinallyBoxResolveOpaqueRace = [
+      "const { promise, resolve } = Promise.withResolvers<void>();",
+      "const box = { resolve };",
+      "const id = setTimeout(() => resolve(), 10);",
+      "try {",
+      "  await Promise.race(getParticipants(promise));",
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      "box.resolve();",
+    ].join("\n");
+    expect(scanText(postFinallyBoxResolveOpaqueRace).map((h) => h.why)).toEqual(
+      ["Promise.withResolvers timer"],
+    );
+
     const pushedIndependentParticipantAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
