@@ -141,12 +141,19 @@ const appearanceValue = (key: AppearanceKey, text: string) =>
     : "range" in appearanceControls[key]
       ? Number(text)
       : text;
+type PrototypeField = `prototype.${string}`;
+const prototypeField = (id: string): PrototypeField => `prototype.${id}`;
+const isPrototypeField = (field: string): field is PrototypeField =>
+  field.startsWith("prototype.");
+const prototypeLayerId = (field: PrototypeField) =>
+  field.slice("prototype.".length);
 type EditableField =
   | DesignField
   | ReturnType<typeof designElementField>
   | ArtboardField
   | AppearanceInput
-  | StyleField;
+  | StyleField
+  | PrototypeField;
 type Draft = Partial<Record<EditableField, string>>;
 export type DesignEditorState = {
   base?: Snapshot;
@@ -192,6 +199,18 @@ const isElement = (
 ): field is ReturnType<typeof designElementField> =>
   field.startsWith(elementPrefix);
 const fieldOf = (snapshot: Snapshot, field: EditableField) => {
+  if (isPrototypeField(field)) {
+    const layout = snapshot.native?.layout;
+    const button = layout?.value
+      .flatMap(({ boards }) => boards)
+      .flatMap(({ elements }) => elements)
+      .find(
+        ({ id, kind }) => id === prototypeLayerId(field) && kind === "button",
+      );
+    return button && layout
+      ? { value: button.targetBoardId ?? "", revision: layout.revision }
+      : undefined;
+  }
   if (isStyleField(field)) {
     const { name, key } = styleParts(field);
     const styles = snapshot.native?.styles;
@@ -320,6 +339,7 @@ export function DesignProperties({
     const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
     if (!undo) {
       const artboardChanges: [ArtboardField, string][] = [];
+      const prototypeChanges = new Map<string, string>();
       const appearances = new Map<string, Partial<DesignAppearance>>();
       const styles = { ...base.native?.styles?.value };
       let stylesChanged = false;
@@ -329,6 +349,10 @@ export function DesignProperties({
         const original = fieldOf(base, field);
         if (original?.value == null)
           throw new Error("The selected item is missing");
+        if (isPrototypeField(field)) {
+          prototypeChanges.set(prototypeLayerId(field), text);
+          continue;
+        }
         if (isArtboardField(field)) {
           artboardChanges.push([field, text]);
           continue;
@@ -383,14 +407,27 @@ export function DesignProperties({
           value: DesignAppearanceSchema.parse(value),
         });
       }
-      if (artboardChanges.length && base.native) {
+      if ((artboardChanges.length || prototypeChanges.size) && base.native) {
         const layout = base.native.layout;
+        const boards = applyArtboardDraft(layout.value, artboardChanges);
+        const next = prototypeChanges.size
+          ? boards.map((page) => ({
+              ...page,
+              boards: page.boards.map((board) => ({
+                ...board,
+                elements: board.elements.map((element) => {
+                  const target = prototypeChanges.get(element.id);
+                  return target === undefined
+                    ? element
+                    : { ...element, targetBoardId: target || undefined };
+                }),
+              })),
+            }))
+          : boards;
         changes.push({
           field: "layout",
           revision: layout.revision,
-          value: DesignLayoutSchema.parse(
-            applyArtboardDraft(layout.value, artboardChanges),
-          ),
+          value: DesignLayoutSchema.parse(next),
         });
       }
     }
@@ -584,6 +621,9 @@ export function DesignProperties({
                 ? "Layer name"
                 : "Element text",
           ],
+          ...(selectedElement && kind === "button"
+            ? [[prototypeField(selectedElement), "Prototype link"] as const]
+            : []),
           ...(selectedElement
             ? keys.map(
                 (key) =>
@@ -630,6 +670,14 @@ export function DesignProperties({
       if (name == null) continue;
       const group = otherDrafts.get(id) ?? [`Draft for ${name}`, []];
       group[1].push([field, ARTBOARD_FIELDS[property]]);
+      otherDrafts.set(id, group);
+    } else if (isPrototypeField(field)) {
+      const id = prototypeLayerId(field);
+      const group = otherDrafts.get(id) ?? [
+        `Draft for ${base.native?.elements[id]?.value ?? "removed element"}`,
+        [],
+      ];
+      group[1].push([field, "Prototype link"]);
       otherDrafts.set(id, group);
     } else if (isAppearance(field)) {
       const { id, key } = appearanceParts(field);
@@ -925,8 +973,27 @@ export function DesignProperties({
                 className={`flex min-w-0 flex-col gap-1 text-sm ${(group === "Artboard" && artboardProperty !== "name" && artboardProperty !== "background") || (config && "range" in config) ? "" : "col-span-2"}`}
               >
                 {label}
-                {isAppearance(field) &&
-                appearanceParts(field).key === "style" ? (
+                {isPrototypeField(field) ? (
+                  <select
+                    id={`${inputId}-${field}`}
+                    aria-label={label}
+                    className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
+                    value={value}
+                    onChange={(event) => update(field, event.target.value)}
+                  >
+                    <option value="">No link</option>
+                    {base.native?.layout.value.map((page) => (
+                      <optgroup key={page.id} label={page.name}>
+                        {page.boards.map((board) => (
+                          <option key={board.id} value={board.id}>
+                            {board.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                ) : isAppearance(field) &&
+                  appearanceParts(field).key === "style" ? (
                   <select
                     id={`${inputId}-${field}`}
                     className="h-9 rounded-md border border-input bg-background px-2"

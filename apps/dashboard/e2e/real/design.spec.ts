@@ -2444,6 +2444,31 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
       "width",
       "390px",
     );
+    const copiedEntry = duplicate.getByRole("button", {
+      name: "Imgify · 詳情",
+      exact: true,
+    });
+    await copiedEntry.press("Enter");
+    const prototypeLink = page.getByRole("combobox", {
+      name: "Prototype link",
+      exact: true,
+    });
+    await expect(prototypeLink).toHaveValue(details);
+    const saveLink = page.getByRole("button", {
+      name: "Save properties",
+      exact: true,
+    });
+    await prototypeLink.selectOption("");
+    await saveLink.click();
+    await expect(
+      page.getByRole("button", { name: "Open linked artboard", exact: true }),
+    ).toHaveCount(0);
+    await prototypeLink.selectOption({ label: "服務詳情" });
+    await saveLink.click();
+    await expect(
+      page.getByRole("button", { name: "Open linked artboard", exact: true }),
+    ).toBeVisible();
+    await duplicate.locator("[data-artboard-select]").press("Enter");
     const previewButton = page.getByRole("button", {
       name: "Preview Artboard",
       exact: true,

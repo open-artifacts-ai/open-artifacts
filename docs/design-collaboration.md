@@ -12,6 +12,8 @@ Open **Shared styles** in Properties to create or edit a named style. Select a l
 
 Use **Width sizing** and **Height sizing** in Properties to choose **Fixed**, **Fill available space**, or **Hug contents**. Fixed uses the pixel value. Fill uses the parent’s available space and divides it between siblings set to fill in the same row or column. Hug follows the contents. Fill and Hug keep the stored pixel value so it returns if you switch back to Fixed. These controls also work in shared styles. For MCP, set `widthMode` or `heightMode` on the appearance. Existing designs without a sizing mode retain their original sizing.
 
+Select a button and choose a **Prototype link** in Properties to jump to an Artboard when the button is activated in Preview. Choose **No link** to clear it. The selector lists Artboards by page. Save properties before opening Preview.
+
 ## Artboard interaction requirements
 
 A person should be able to create, find, edit, and review an Artboard without knowing the canvas shortcuts. Keep the canvas, Layers, and Properties in sync so the current target is clear before any edit.

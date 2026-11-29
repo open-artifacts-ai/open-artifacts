@@ -745,18 +745,19 @@ export function DesignCanvas({
           addArtboard={editable ? addArtboard : undefined}
           addDisabled={saving || boardLimit}
           duplicateArtboard={
-            editable && selectionBoard ? duplicateArtboard : undefined
+            editable && artboards.length ? duplicateArtboard : undefined
           }
           deleteArtboard={
-            editable && selectionBoard
+            editable && artboards.length
               ? {
-                  name: selectionBoard.name,
+                  name: selectionBoard?.name ?? "Artboard",
                   remove: deleteArtboard,
-                  disabled: saving,
+                  disabled: saving || !selectionBoard,
                 }
               : undefined
           }
           duplicateDisabled={
+            !selectionBoard ||
             saving ||
             boardLimit ||
             elementCount + (selectionBoard?.elements.length ?? 0) > 96
