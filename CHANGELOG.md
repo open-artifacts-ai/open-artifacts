@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.286.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.285.1...v0.286.0) (2026-11-29)
+
+
+### Features
+
+* **audit:** Settings &gt; Audit log screens, filters, CSV export, Team window ([#2458](https://github.com/open-artifacts-ai/open-artifacts/issues/2458)) ([#3374](https://github.com/open-artifacts-ai/open-artifacts/issues/3374)) ([234826d](https://github.com/open-artifacts-ai/open-artifacts/commit/234826d946882322b819e8f770c42575fdae7b4d))
+
 ## [0.285.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.285.0...v0.285.1) (2026-11-29)
 
 
