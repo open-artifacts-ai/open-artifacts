@@ -168,7 +168,7 @@ function renderElements(
         case "ellipse":
           return `<div ${attrs} aria-hidden="true"></div>`;
         case "input":
-          if (surface || hybrid)
+          if (surface || element.placement)
             return `<div ${attrs}><input type="text" aria-label="${label}" placeholder="${label}"></div>`;
           return `<input ${attrs} type="text" aria-label="${label}" placeholder="${label}" >`;
         case "image":

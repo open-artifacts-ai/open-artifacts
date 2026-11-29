@@ -249,6 +249,9 @@ export async function startServer(): Promise<() => Promise<void>> {
       throw new Error(
         `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
+    // Playwright workers can seed archived fixtures directly in this run's
+    // local store. The running app has no fixture-seeding endpoint.
+    process.env.OA_E2E_LOCAL_STORE_DIR = dir;
     return async () => {
       const gone = new Promise<boolean>((r) =>
         exited ? r(true) : proc.once("exit", () => r(true)),

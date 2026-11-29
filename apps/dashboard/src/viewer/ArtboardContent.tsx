@@ -186,7 +186,7 @@ export function ArtboardContent({
               }}
             />
           ));
-        if (surface || hybrid) {
+        if (surface || item.placement) {
           const Layer =
             item.kind === "heading" ? "h3" : item.kind === "text" ? "p" : "div";
           return (
@@ -263,6 +263,7 @@ export function ArtboardContent({
               key={item.id}
               style={style}
               data-design-element={item.id}
+              data-container=""
               className={`relative min-h-7 max-w-full flex-wrap rounded-sm ${selected ? "outline outline-2 outline-blue-600" : ""}`}
             >
               <button
