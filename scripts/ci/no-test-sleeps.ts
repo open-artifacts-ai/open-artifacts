@@ -1861,13 +1861,42 @@ function resolveArrayElementsBefore(
   return undefined;
 }
 
+/** Unwraps `expect(inner).resolves.<matcher>(...)` / `expect(inner).rejects.<matcher>(...)` to `inner`. */
+function unwrapExpectPromise(expr: ts.Expression): ts.Expression {
+  const u = unwrapExpr(expr);
+  if (!ts.isCallExpression(u)) return u;
+  let cur: ts.Expression = u.expression;
+  let sawResolvesOrRejects = false;
+  while (ts.isPropertyAccessExpression(cur)) {
+    if (cur.name.text === "resolves" || cur.name.text === "rejects") {
+      sawResolvesOrRejects = true;
+    }
+    cur = unwrapExpr(cur.expression);
+  }
+  if (
+    sawResolvesOrRejects &&
+    ts.isCallExpression(cur) &&
+    ((ts.isIdentifier(cur.expression) && cur.expression.text === "expect") ||
+      (ts.isPropertyAccessExpression(cur.expression) &&
+        ts.isIdentifier(cur.expression.expression) &&
+        cur.expression.expression.text === "expect")) &&
+    cur.arguments[0]
+  ) {
+    return unwrapExpr(cur.arguments[0]);
+  }
+  return u;
+}
+
 /**
  * True if `expr` is a statically non-settling (or, when `ignoreReject` is true for `Promise.any`,
- * non-fulfilling) promise such as `new Promise(() => {})`, `Promise.reject(...)`, or a const alias of one.
+ * non-fulfilling) promise before `atPos` in `scope`: e.g. `new Promise(() => {})`,
+ * `Promise.reject(...)`, or a `Promise.withResolvers()` whose resolver is not invoked before `atPos`.
  */
 function isNeverFulfillingExpr(
   expr: ts.Expression,
   ignoreReject: boolean,
+  atPos: number,
+  scope: ts.Node,
   seen = new Set<ts.Node>(),
 ): boolean {
   const u = unwrapExpr(expr);
@@ -1883,25 +1912,45 @@ function isNeverFulfillingExpr(
   if (ts.isNewExpression(u) && isPromiseCtor(u.expression)) {
     const exec = resolveFunction(u.arguments?.[0]);
     if (exec?.body) {
-      const checkedParams = ignoreReject
-        ? exec.parameters.slice(0, 1)
-        : exec.parameters.slice(0, 2);
-      const paramBindings = new Set<ts.Node>();
-      for (const param of checkedParams) {
-        if (ts.isIdentifier(param.name)) paramBindings.add(param.name);
+      let throwsInExec = false;
+      if (!ignoreReject) {
+        visit(exec.body, (n) => {
+          if (throwsInExec) return false;
+          if (n !== exec.body && isFunctionLike(n)) return false;
+          if (ts.isThrowStatement(n)) {
+            throwsInExec = true;
+            return false;
+          }
+          return undefined;
+        });
       }
-      if (
-        paramBindings.size === 0 ||
-        !referencesAnyBinding(exec.body, paramBindings)
-      ) {
-        return true;
+      if (!throwsInExec) {
+        const checkedParams = ignoreReject
+          ? exec.parameters.slice(0, 1)
+          : exec.parameters.slice(0, 2);
+        const paramBindings = new Set<ts.Node>();
+        for (const param of checkedParams) {
+          if (ts.isIdentifier(param.name)) paramBindings.add(param.name);
+        }
+        if (
+          paramBindings.size === 0 ||
+          !referencesAnyBinding(exec.body, paramBindings)
+        ) {
+          return true;
+        }
       }
     }
   }
   if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression)) {
     const method = u.expression.name.text;
     if (method === "then" || method === "catch" || method === "finally") {
-      return isNeverFulfillingExpr(u.expression.expression, false, seen);
+      return isNeverFulfillingExpr(
+        u.expression.expression,
+        false,
+        atPos,
+        scope,
+        seen,
+      );
     }
   }
   if (ts.isIdentifier(u)) {
@@ -1909,7 +1958,13 @@ function isNeverFulfillingExpr(
     if (b && !seen.has(b) && b.parent) {
       if (ts.isVariableDeclaration(b.parent) && b.parent.initializer) {
         seen.add(b);
-        return isNeverFulfillingExpr(b.parent.initializer, ignoreReject, seen);
+        return isNeverFulfillingExpr(
+          b.parent.initializer,
+          ignoreReject,
+          atPos,
+          scope,
+          seen,
+        );
       }
       if (
         ts.isBindingElement(b.parent) &&
@@ -1923,20 +1978,40 @@ function isNeverFulfillingExpr(
           unwrapExpr(b.parent.parent.parent.initializer) as ts.CallExpression,
         )
       ) {
-        const hasSettle = b.parent.parent.elements.some((el) => {
+        const otherSettle = new Set<ts.Node>();
+        for (const el of b.parent.parent.elements) {
+          if (!ts.isIdentifier(el.name)) continue;
           const prop = el.propertyName
             ? ts.isIdentifier(el.propertyName) ||
               ts.isStringLiteral(el.propertyName)
               ? el.propertyName.text
               : undefined
-            : ts.isIdentifier(el.name)
-              ? el.name.text
-              : undefined;
-          return ignoreReject
-            ? prop === "resolve"
-            : prop === "resolve" || prop === "reject";
-        });
-        if (!hasSettle) return true;
+            : el.name.text;
+          if (
+            ignoreReject
+              ? prop === "resolve"
+              : prop === "resolve" || prop === "reject"
+          ) {
+            otherSettle.add(el.name);
+          }
+        }
+        if (otherSettle.size === 0) return true;
+        const decl = b.parent.parent.parent;
+        const init = decl.initializer;
+        const skip = new Set<ts.Node>([decl]);
+        if (
+          init &&
+          !hasNonTimerSettle(
+            scope,
+            unwrapExpr(init) as ts.CallExpression,
+            skip,
+            otherSettle,
+            new Set(),
+            atPos,
+          )
+        ) {
+          return true;
+        }
       }
     }
   }
@@ -1965,7 +2040,7 @@ function firstPromiseAwaitEnd(
     expr: ts.Expression,
     atPos: number,
   ): boolean => {
-    const u = unwrapExpr(expr);
+    const u = unwrapExpectPromise(expr);
     if (isDeferredPromiseAccess(u)) return true;
     if (ts.isIdentifier(u)) {
       const b = resolveBinding(u);
@@ -2000,7 +2075,7 @@ function firstPromiseAwaitEnd(
       ) {
         const elems = resolveArrayElementsBefore(u.arguments[0], atPos, scope);
         const contenders = elems?.filter(
-          (el) => !isNeverFulfillingExpr(el, method === "any"),
+          (el) => !isNeverFulfillingExpr(el, method === "any", atPos, scope),
         );
         if (contenders && contenders.length > 0) {
           return contenders.every((el) => awaitsPromiseDirectly(el, atPos));
@@ -2076,7 +2151,7 @@ function finallyClearCutoff(
       if (hit) return false;
       if (isFunctionLike(node)) return false;
       if (ts.isAwaitExpression(node)) {
-        const u = unwrapExpr(node.expression);
+        const u = unwrapExpectPromise(node.expression);
         // Skip multi-branch `Promise.race`/`Promise.any` pending-state checks that include an independent participant.
         if (
           ts.isCallExpression(u) &&
@@ -2093,7 +2168,7 @@ function finallyClearCutoff(
             scope,
           );
           const contenders = elems?.filter(
-            (el) => !isNeverFulfillingExpr(el, isAny),
+            (el) => !isNeverFulfillingExpr(el, isAny, node.getStart(), scope),
           );
           if (contenders?.some((el) => !isDeferredRef(el))) {
             return undefined;

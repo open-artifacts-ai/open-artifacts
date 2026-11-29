@@ -939,6 +939,48 @@ describe("no-test-sleeps", () => {
       scanText(promiseAnyWithUnsettledWithResolvers).map((h) => h.why),
     ).toEqual(["Promise.withResolvers timer"]);
 
+    const otherResolverCalledOnlyAfterAwait = [
+      "const { promise, resolve } = Promise.withResolvers<string>();",
+      'const id = setTimeout(() => resolve("timer"), 50);',
+      "const { promise: other, resolve: done } = Promise.withResolvers<string>();",
+      "try {",
+      '  expect(await Promise.any([promise, other])).toBe("timer");',
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      'resolve("ready");',
+      'done("finished");',
+    ].join("\n");
+    expect(
+      scanText(otherResolverCalledOnlyAfterAwait).map((h) => h.why),
+    ).toEqual(["Promise.withResolvers timer"]);
+
+    const expectRejectsRaceWithRejectedPromiseAllowed = [
+      "const { promise, resolve } = Promise.withResolvers<string>();",
+      'const id = setTimeout(() => resolve("timer"), 50);',
+      'const other = Promise.reject(Error("offline"));',
+      "try {",
+      '  await expect(Promise.race([promise, other])).rejects.toThrow("offline");',
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      'resolve("ready");',
+    ].join("\n");
+    expect(scanText(expectRejectsRaceWithRejectedPromiseAllowed)).toEqual([]);
+
+    const expectRejectsRaceWithThrowingExecutorAllowed = [
+      "const { promise, resolve } = Promise.withResolvers<string>();",
+      'const id = setTimeout(() => resolve("timer"), 50);',
+      'const other = new Promise(() => { throw Error("offline"); });',
+      "try {",
+      '  await expect(Promise.race([promise, other])).rejects.toThrow("offline");',
+      "} finally {",
+      "  clearTimeout(id);",
+      "}",
+      'resolve("ready");',
+    ].join("\n");
+    expect(scanText(expectRejectsRaceWithThrowingExecutorAllowed)).toEqual([]);
+
     const pendingRaceAndReturnThenAllowed = [
       "const { promise, resolve, reject } = Promise.withResolvers<string>();",
       'const timer = setTimeout(() => reject(new Error("timeout")), 60_000);',
