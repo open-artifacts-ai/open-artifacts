@@ -220,23 +220,26 @@ export async function startServer(): Promise<() => Promise<void>> {
     await new Promise<void>((resolve, reject) => {
       const logged = () => readFileSync(logPath, "utf8");
       const watcher = watch(logPath);
-      const done = (err?: Error) => {
+      const cleanup = () => {
         clearTimeout(deadline);
         watcher.close();
         proc.off("exit", check);
-        if (err) reject(err);
-        else resolve();
       };
       const check = () => {
-        if (exited)
-          done(new Error(`fixtures: wrangler dev did not start\n${logged()}`));
-        else if (logged().includes(marker)) done();
+        if (exited) {
+          cleanup();
+          reject(
+            new Error(`fixtures: wrangler dev did not start\n${logged()}`),
+          );
+        } else if (logged().includes(marker)) {
+          cleanup();
+          resolve();
+        }
       };
-      const deadline = setTimeout(
-        () =>
-          done(new Error(`fixtures: wrangler dev did not start\n${logged()}`)),
-        120_000,
-      );
+      const deadline = setTimeout(() => {
+        cleanup();
+        reject(new Error(`fixtures: wrangler dev did not start\n${logged()}`));
+      }, 120_000);
       watcher.on("change", check);
       proc.once("exit", check);
       // The line may already be there before the watch began.
@@ -252,17 +255,20 @@ export async function startServer(): Promise<() => Promise<void>> {
     return async () => {
       const gone = exited
         ? Promise.resolve(true)
-        : new Promise<boolean>((resolve) => {
+        : new Promise<void>((resolve, reject) => {
             const onDone = () => {
               clearTimeout(timer);
-              resolve(true);
+              resolve();
             };
             const timer = setTimeout(() => {
               proc.removeListener("exit", onDone);
-              resolve(false);
+              reject(new Error("wrangler exit timeout"));
             }, 10_000).unref();
             proc.once("exit", onDone);
-          });
+          }).then(
+            () => true,
+            () => false,
+          );
       kill();
       // Still up after SIGTERM: kill the whole group (workerd too) while the
       // group is certainly still ours.
