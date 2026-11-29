@@ -14,6 +14,7 @@ export function DesignLayers({
   changeParent,
   move,
   remove,
+  duplicate,
 }: {
   board: Artboard;
   labels: NonNullable<DesignSource["native"]>["elements"];
@@ -22,6 +23,7 @@ export function DesignLayers({
   changeParent?: (parentId?: string) => void;
   move?: (direction: -1 | 1) => void;
   remove?: () => void;
+  duplicate?: () => void;
 }) {
   const drawList = (parentId?: string): ReactNode => {
     const children = board.elements.filter(
@@ -120,6 +122,15 @@ export function DesignLayers({
               </select>
             </label>
             <div className="flex flex-wrap gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!duplicate}
+                onClick={duplicate}
+              >
+                Duplicate layer
+              </Button>
               <Button
                 type="button"
                 variant="outline"

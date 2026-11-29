@@ -445,6 +445,47 @@ export function DesignCanvas({
     [next[from], next[to]] = [next[to], next[from]];
     void saveElements(activeArtboard, orderLayers(next));
   };
+  const copiedLayers =
+    element && activeArtboard
+      ? [element, ...orderLayers(activeArtboard.elements, element.id)]
+      : [];
+  const duplicateLayer = async () => {
+    if (!activeArtboard || !element || elementCount + copiedLayers.length > 96)
+      return;
+    const ids = new Map(
+      copiedLayers.map(({ id }) => [id, crypto.randomUUID()]),
+    );
+    const copies = copiedLayers.map((layer) => ({
+      ...layer,
+      id: ids.get(layer.id) ?? layer.id,
+      parentId: ids.get(layer.parentId ?? "") ?? layer.parentId,
+    }));
+    const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
+    for (const layer of copiedLayers) {
+      const cloned = ids.get(layer.id) ?? layer.id;
+      changes.push({
+        field: designElementField(cloned),
+        revision: null,
+        value: native.elements[layer.id]?.value ?? "Layer",
+      });
+      const appearance = native.appearance?.[layer.id]?.value;
+      if (appearance)
+        changes.push({
+          field: designAppearanceField(cloned),
+          revision: null,
+          value: appearance,
+        });
+    }
+    const layers = [...activeArtboard.elements];
+    const last = copiedLayers[copiedLayers.length - 1];
+    layers.splice(
+      layers.findIndex(({ id }) => id === last.id) + 1,
+      0,
+      ...copies,
+    );
+    if (await saveElements(activeArtboard, orderLayers(layers), changes))
+      onSelect({ page: page?.id, element: copies[0].id, focus: true });
+  };
   const removeLayer = async () => {
     if (
       !activeArtboard ||
@@ -791,6 +832,11 @@ export function DesignCanvas({
                   onSelect({ page: page?.id, element: id, focus: true });
                 }}
                 changeParent={editable && !saving ? changeParent : undefined}
+                duplicate={
+                  elementCount + copiedLayers.length <= 96
+                    ? () => void duplicateLayer()
+                    : undefined
+                }
                 move={moveLayer}
                 remove={() => void removeLayer()}
               />

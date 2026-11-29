@@ -2823,3 +2823,106 @@ test("keyboard users create, resize, and preview a Design at phone width", async
     390,
   );
 });
+
+test("duplicating a container preserves descendants and appearance after reopening", async ({
+  page,
+  member,
+}) => {
+  const client = new Client({ name: "Layer duplication", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("/mcp", APP), {
+      requestInit: { headers: { authorization: `Bearer ${member.pat}` } },
+    }),
+  );
+  const container = randomUUID();
+  const button = randomUUID();
+  const board = randomUUID();
+  try {
+    const created = DesignCommitSchema.parse(
+      (
+        await client.callTool({
+          name: "design_create",
+          arguments: {
+            requestId: randomUUID(),
+            title: "Reusable service card",
+            pages: [
+              {
+                id: randomUUID(),
+                name: "Catalog",
+                boards: [
+                  {
+                    id: board,
+                    name: "Services",
+                    device: "desktop",
+                    elements: [
+                      {
+                        id: container,
+                        kind: "container",
+                        label: "Service card",
+                        appearance: { fill: "#123456", radius: 12 },
+                      },
+                      {
+                        id: button,
+                        kind: "button",
+                        parentId: container,
+                        label: "Open service",
+                        targetBoardId: board,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        })
+      ).structuredContent,
+    );
+    await page.goto(viewerPath(created.id));
+    await page.getByRole("button", { name: "Layers", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Service card container", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Duplicate layer", exact: true })
+      .click();
+    const inspect = async () =>
+      DesignSnapshotSchema.parse(
+        (
+          await client.callTool({
+            name: "design_inspect",
+            arguments: { id: created.id },
+          })
+        ).structuredContent,
+      );
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).native?.layout.value[0].boards[0].elements.length,
+      )
+      .toBe(4);
+    const snapshot = await inspect();
+    assert(snapshot.native);
+    const layers = snapshot.native.layout.value[0].boards[0].elements;
+    const copy = layers.find(
+      (layer) => layer.kind === "container" && layer.id !== container,
+    );
+    assert(copy);
+    const child = layers.find((layer) => layer.parentId === copy?.id);
+    assert(child);
+    expect(child.id).not.toBe(button);
+    expect(child?.targetBoardId).toBe(board);
+    expect(snapshot.native.elements[child.id].value).toBe("Open service");
+    expect(snapshot.native.appearance?.[copy.id].value).toMatchObject({
+      fill: "#123456",
+      radius: 12,
+    });
+    await page.reload();
+    await expect(
+      page
+        .getByRole("region", { name: "Services", exact: true })
+        .getByRole("button", { name: "Open service", exact: true }),
+    ).toHaveCount(2);
+  } finally {
+    await client.close();
+  }
+});
