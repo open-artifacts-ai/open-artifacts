@@ -1,5 +1,6 @@
 import {
   DESIGN_BOARDS,
+  designArtboardPreset,
   designBoardPath,
   diffPath,
   type FileEntry,
@@ -20,7 +21,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { diffLines } from "diff";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { useArtifact, useVersionInfo } from "../api/queries";
 import { useLoginRedirect } from "../auth/redirect";
@@ -275,6 +276,7 @@ function Preview({
   board,
   edgeToEdge,
   inactive,
+  boardSize,
 }: {
   id: string;
   v: number;
@@ -282,7 +284,31 @@ function Preview({
   board?: string;
   edgeToEdge?: boolean;
   inactive?: boolean;
+  boardSize?: { width: number; height: number };
 }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(true);
+  const [scale, setScale] = useState(1);
+  const boardWidth = boardSize?.width;
+  const boardHeight = boardSize?.height;
+  useEffect(() => {
+    const node = host.current;
+    if (!node || !boardWidth || !boardHeight) return;
+    const update = () => {
+      if (!node.clientWidth || !node.clientHeight) return;
+      setScale(
+        Math.min(
+          1,
+          node.clientWidth / boardWidth,
+          node.clientHeight / boardHeight,
+        ),
+      );
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    update();
+    return () => observer.disconnect();
+  }, [boardWidth, boardHeight]);
   const c = useContentUrl(id, v);
   const entry = safeContentUrl(c.url);
   const url =
@@ -292,20 +318,49 @@ function Preview({
   useEffect(() => {
     if (el && url) loadArtifactFrame(el, url);
   }, [el, url]);
+  const frame = url && (
+    <iframe
+      ref={setEl}
+      data-design-surface-preview={edgeToEdge || undefined}
+      title={`Preview of v${v}`}
+      sandbox={SANDBOX}
+      referrerPolicy="no-referrer"
+      onLoad={c.onLoad}
+      style={
+        boardSize
+          ? {
+              width: boardSize.width,
+              height: boardSize.height,
+              flex: "none",
+              maxWidth: "none",
+              transform: fit ? `scale(${scale})` : undefined,
+              transformOrigin: "top left",
+            }
+          : undefined
+      }
+    />
+  );
   return (
-    <figure data-mobile-inactive={inactive || undefined}>
-      <figcaption>
-        {label} (v{v})
+    <figure data-mobile-inactive={inactive || undefined} className="min-w-0">
+      <figcaption className="flex items-center justify-between gap-2">
+        <span>
+          {label} (v{v})
+        </span>
+        {boardSize && (
+          <Button size="sm" variant="outline" onClick={() => setFit(!fit)}>
+            {fit ? "Actual size" : "Fit artboard"}
+          </Button>
+        )}
       </figcaption>
-      {url && (
-        <iframe
-          ref={setEl}
-          data-design-surface-preview={edgeToEdge || undefined}
-          title={`Preview of v${v}`}
-          sandbox={SANDBOX}
-          referrerPolicy="no-referrer"
-          onLoad={c.onLoad}
-        />
+      {boardSize ? (
+        <div
+          ref={host}
+          className={`min-h-0 min-w-0 flex-1 ${fit ? "overflow-hidden" : "overflow-auto"}`}
+        >
+          {frame}
+        </div>
+      ) : (
+        frame
       )}
     </figure>
   );
@@ -500,6 +555,14 @@ function Compare({
                 v={item.v}
                 label={item.label}
                 board={design ? board : undefined}
+                boardSize={(() => {
+                  const entry = item.snapshot?.native?.layout.value
+                    .flatMap(({ boards }) => boards)
+                    .find(({ id }) => id === board);
+                  return entry
+                    ? (entry.size ?? designArtboardPreset(entry.device))
+                    : undefined;
+                })()}
                 edgeToEdge={item.snapshot?.native?.layout.value.some(
                   ({ boards }) =>
                     boards.some(

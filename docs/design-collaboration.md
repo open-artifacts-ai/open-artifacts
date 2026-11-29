@@ -6,7 +6,7 @@ Use **Add page** beside the page tabs to organize a Design into separate pages. 
 
 Save properties together as one version. A field conflict shows the current value and keeps your draft. **Use current version as base** renews the draft's preconditions. Saving again applies the draft to that base. **Undo** in the open Properties panel reverses your saved change if its fields still match the saved revisions. Changes to other fields survive the undo.
 
-Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.
+Open **Versions** to view a fixed version or compare it with the current version. The comparison link contains both version numbers. Native Artboard previews fit the available comparison area. Choose Actual size to inspect at full resolution and Fit artboard to restore the overview. Select a board and switch between **A** and **B** at phone width. The version picker can compare any two numbers in the history.
 
 Select an Artboard and choose **Duplicate Artboard** to copy its layers, layout, and appearance next to the existing boards. The copy is selected after saving. Its layers have new IDs, so existing comments stay attached to the original. Choose **Preview Artboard** to open the selected board at its saved dimensions. Closing the preview returns focus to the toolbar and keeps the selection. **Delete Artboard** asks for confirmation, removes its layers and clears incoming prototype links. **Undo** in Properties restores the Artboard and its links when those fields still match the deletion.
 

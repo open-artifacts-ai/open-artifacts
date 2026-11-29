@@ -2728,6 +2728,37 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
     await expect(
       after.getByRole("button", { name: "AdGuard DNS", exact: true }),
     ).toBeVisible();
+    const comparisonFrame = page.locator(
+      `iframe[title="Preview of v${revised.version}"]`,
+    );
+    const figure = comparisonFrame.locator("xpath=ancestor::figure");
+    const fits = () =>
+      comparisonFrame.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const host = element.parentElement?.getBoundingClientRect();
+        return (
+          !!host &&
+          bounds.width <= host.width + 1 &&
+          bounds.height <= host.height + 1
+        );
+      });
+    await expect.poll(fits).toBe(true);
+    await figure
+      .getByRole("button", { name: "Actual size", exact: true })
+      .click();
+    await expect(comparisonFrame).toHaveCSS("transform", "none");
+    await figure
+      .getByRole("button", { name: "Fit artboard", exact: true })
+      .click();
+    await expect.poll(fits).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(390);
+    const screenshots = process.env.OA_DESIGN_SCREENSHOTS;
+    if (screenshots)
+      await page.screenshot({
+        path: `${screenshots}/portal-comparison-fit.png`,
+      });
   } finally {
     await client.close();
   }
