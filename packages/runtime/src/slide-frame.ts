@@ -67,11 +67,26 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
       report(true);
       return;
     }
-    if (!stage || (m.type !== "slides.next" && m.type !== "slides.previous"))
+    if (
+      !stage ||
+      ![
+        "slides.next",
+        "slides.previous",
+        "slides.first",
+        "slides.last",
+      ].includes(m.type)
+    )
       return;
     window.dispatchEvent(
       new KeyboardEvent("keydown", {
-        key: m.type === "slides.next" ? "ArrowRight" : "ArrowLeft",
+        key:
+          m.type === "slides.next"
+            ? "ArrowRight"
+            : m.type === "slides.previous"
+              ? "ArrowLeft"
+              : m.type === "slides.first"
+                ? "Home"
+                : "End",
         cancelable: true,
       }),
     );

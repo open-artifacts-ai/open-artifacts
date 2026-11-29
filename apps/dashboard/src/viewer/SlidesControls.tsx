@@ -1,6 +1,6 @@
 import type { SlidesManifest } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
 
@@ -16,6 +16,8 @@ export function SlidesControls({
   setReading,
   send,
   onInteract,
+  presenting,
+  onPresent,
 }: {
   id: string;
   version: number;
@@ -25,12 +27,21 @@ export function SlidesControls({
   setReading: (reading: boolean) => void;
   send: (command: SlideCommand) => void;
   onInteract: () => void;
+  presenting: boolean;
+  onPresent: () => void;
 }) {
   const [deck, setDeck] = useState<SlidesManifest | null>(null);
   const [manifestFailed, setManifestFailed] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const readingButton = useRef<HTMLButtonElement>(null);
+  const presentButton = useRef<HTMLButtonElement>(null);
+  const wasPresenting = useRef(false);
+
+  useEffect(() => {
+    if (!presenting && wasPresenting.current) presentButton.current?.focus();
+    wasPresenting.current = presenting;
+  }, [presenting]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -159,7 +170,7 @@ export function SlidesControls({
             )}
           </>
         )}
-        {deck && (
+        {deck && !presenting && (
           <Button
             ref={readingButton}
             variant="ghost"
@@ -173,6 +184,29 @@ export function SlidesControls({
           >
             {reading ? "Back to slides" : "Read slide text"}
           </Button>
+        )}
+        {!reading && current && (
+          <Button
+            ref={presentButton}
+            variant={presenting ? "secondary" : "default"}
+            className={CONTROL}
+            onClick={() => {
+              onInteract();
+              onPresent();
+            }}
+          >
+            {presenting ? (
+              <Minimize2 aria-hidden="true" />
+            ) : (
+              <Maximize2 aria-hidden="true" />
+            )}
+            {presenting ? "Exit presentation" : "Present"}
+          </Button>
+        )}
+        {presenting && current && !canNext && (
+          <span className="oa-slide-end" role="status">
+            End of presentation
+          </span>
         )}
       </nav>
     </>

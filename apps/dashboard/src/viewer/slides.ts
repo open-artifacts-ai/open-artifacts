@@ -12,7 +12,7 @@ export type SlideState = {
   step: number;
   steps: number;
 };
-export type SlideCommand = "state" | "next" | "previous";
+export type SlideCommand = "state" | "next" | "previous" | "first" | "last";
 
 /** Called only after the shell bridge checks the current frame's source and origin. */
 export function parseSlideState(

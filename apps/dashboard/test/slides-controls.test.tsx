@@ -35,6 +35,8 @@ it("reads version-specific text in manifest order and returns focus on Escape", 
         setReading={setReading}
         send={send}
         onInteract={() => {}}
+        presenting={false}
+        onPresent={() => {}}
       />
     );
   }
@@ -83,6 +85,8 @@ it("rejects an invalid manifest before exposing playback or reading controls", a
       setReading={() => {}}
       send={() => {}}
       onInteract={() => {}}
+      presenting={false}
+      onPresent={() => {}}
     />,
   );
   expect(
@@ -95,4 +99,69 @@ it("rejects an invalid manifest before exposing playback or reading controls", a
     "true",
   );
   expect(screen.queryByRole("button", { name: "Read slide text" })).toBeNull();
+});
+
+it("offers a presentation action, keeps progress visible, and announces the end", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        schemaVersion: 1,
+        assets: [],
+        slides: [{ id: "last", title: "Closing", text: "Thank you", alt: [] }],
+      }),
+    ),
+  );
+  const onPresent = vi.fn();
+  const { rerender } = render(
+    <SlidesControls
+      id="deck"
+      version={1}
+      loaded
+      state={{ index: 0, count: 1, step: 0, steps: 0 }}
+      reading={false}
+      setReading={() => {}}
+      send={() => {}}
+      onInteract={() => {}}
+      presenting={false}
+      onPresent={onPresent}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+  expect(onPresent).toHaveBeenCalledOnce();
+  rerender(
+    <SlidesControls
+      id="deck"
+      version={1}
+      loaded
+      state={{ index: 0, count: 1, step: 0, steps: 0 }}
+      reading={false}
+      setReading={() => {}}
+      send={() => {}}
+      onInteract={() => {}}
+      presenting
+      onPresent={onPresent}
+    />,
+  );
+  expect(
+    screen.getByRole("button", { name: "Exit presentation" }),
+  ).toBeVisible();
+  expect(screen.getByText("Slide 1 of 1")).toBeVisible();
+  expect(screen.getByText("End of presentation")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Read slide text" })).toBeNull();
+  rerender(
+    <SlidesControls
+      id="deck"
+      version={1}
+      loaded
+      state={{ index: 0, count: 1, step: 0, steps: 0 }}
+      reading={false}
+      setReading={() => {}}
+      send={() => {}}
+      onInteract={() => {}}
+      presenting={false}
+      onPresent={onPresent}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Present" })).toHaveFocus();
 });

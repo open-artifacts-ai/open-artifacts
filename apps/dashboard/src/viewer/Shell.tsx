@@ -306,6 +306,8 @@ function Viewer({
     (version === artifact.currentVersion ? artifact.format : undefined);
   const slides = fmt === "slides";
   const [readingSlides, setReadingSlides] = useState(false);
+  const [presentingSlides, setPresentingSlides] = useState(false);
+  const viewerElement = useRef<HTMLDivElement>(null);
   const [slideReport, setSlideReport] = useState<{
     frame: HTMLIFrameElement;
     state: SlideState;
@@ -313,6 +315,74 @@ function Viewer({
   const sendSlideCommand = useCallback((command: SlideCommand) => {
     bridge.current?.slide(command);
   }, []);
+  const stopPresentation = useCallback(() => {
+    setPresentingSlides(false);
+    if (document.fullscreenElement === viewerElement.current)
+      void document.exitFullscreen?.();
+  }, []);
+  const togglePresentation = useCallback(() => {
+    if (presentingSlides) {
+      stopPresentation();
+      return;
+    }
+    setReadingSlides(false);
+    setPresentingSlides(true);
+    viewerElement.current?.focus();
+    // The fixed-viewport layout remains usable when fullscreen is unavailable.
+    void viewerElement.current?.requestFullscreen?.().catch(() => {});
+  }, [presentingSlides, stopPresentation]);
+  useEffect(() => {
+    if (!presentingSlides) return;
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement !== viewerElement.current)
+        setPresentingSlides(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        stopPresentation();
+        return;
+      }
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) ||
+          (event.key === " " && /^(BUTTON|A)$/.test(event.target.tagName)))
+      )
+        return;
+      const command: SlideCommand | null =
+        event.key === "ArrowRight" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageDown" ||
+        event.key === " "
+          ? "next"
+          : event.key === "ArrowLeft" ||
+              event.key === "ArrowUp" ||
+              event.key === "PageUp"
+            ? "previous"
+            : event.key === "Home"
+              ? "first"
+              : event.key === "End"
+                ? "last"
+                : null;
+      if (!command) return;
+      event.preventDefault();
+      sendSlideCommand(command);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [presentingSlides, sendSlideCommand, stopPresentation]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -371,7 +441,7 @@ function Viewer({
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = viewerElement;
   useCommentsWidthVar(rootRef);
   const tab: PanelTab = !authed
     ? "comments"
@@ -940,7 +1010,12 @@ function Viewer({
       : undefined;
   return (
     <CommentsProvider value={cmt}>
-      <div ref={rootRef} className="oa-viewer">
+      <div
+        ref={viewerElement}
+        className="oa-viewer"
+        tabIndex={-1}
+        data-presenting={slides && presentingSlides ? "" : undefined}
+      >
         {!chromeless && (
           <>
             {role === "guest" && authed ? (
@@ -1177,6 +1252,8 @@ function Viewer({
                   setReading={setReadingSlides}
                   send={sendSlideCommand}
                   onInteract={touch}
+                  presenting={presentingSlides}
+                  onPresent={togglePresentation}
                 />
               )}
             </div>

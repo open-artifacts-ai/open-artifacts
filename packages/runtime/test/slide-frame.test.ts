@@ -30,6 +30,8 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
           step.setAttribute("data-osd-step", "revealed");
         } else index = Math.min(3, index + 1);
       } else if (event.key === "ArrowLeft") index = Math.max(0, index - 1);
+      else if (event.key === "Home") index = 0;
+      else if (event.key === "End") index = 3;
       paint();
     },
     { signal: abort.signal },
@@ -76,6 +78,10 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
       }),
       "*",
     );
+    send("slides.last");
+    expect(index).toBe(3);
+    send("slides.first");
+    expect(index).toBe(0);
     expect(
       document.querySelector("style[media*='prefers-reduced-motion']")
         ?.textContent,
