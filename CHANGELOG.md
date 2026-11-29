@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.293.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.0...v0.293.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mcp:** mirror unlinked note and CPU nudge into structuredContent.notices ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3501](https://github.com/open-artifacts-ai/open-artifacts/issues/3501)) ([9dfa75c](https://github.com/open-artifacts-ai/open-artifacts/commit/9dfa75cb2cdd4296e6f0191ed4f2285b6a35f4c4))
+
 ## [0.293.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.292.0...v0.293.0) (2026-11-29)
 
 
