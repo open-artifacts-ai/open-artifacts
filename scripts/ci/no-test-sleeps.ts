@@ -966,12 +966,36 @@ function segmentCommandWord(seg: string): {
   };
 }
 
+const isShellCFlag = (a: string) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a);
+
+/** Removes shell redirection tokens (e.g. `</dev/null`, `< /dev/null`, `2>&1`) from `args`. */
+function stripRedirections(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (/^\d*(?:<<<|<<-?|>>|<>|<&|>&|&>|&>>|<|>)$/.test(a)) {
+      // Standalone redirection operator: skip its target word too.
+      i++;
+      continue;
+    }
+    if (/^\d*(?:<<<|<<-?|>>|<>|<&|>&|&>|&>>|<|>)/.test(a)) {
+      // Attached redirection (e.g. `</dev/null`, `2>&1`): skip this token.
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+}
+
+/** True when `<<` on `linePrefix` feeds stdin directly as shell code (not when `-c` is set). */
 function isShellInterpreterCmd(linePrefix: string): boolean {
   const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
   const last = parts[parts.length - 1] ?? "";
-  const { cmd } = segmentCommandWord(last);
+  const { cmd, args } = segmentCommandWord(last);
   const base = cmd.split("/").pop() ?? "";
-  return SHELL_INTERPRETERS.has(base);
+  if (!SHELL_INTERPRETERS.has(base)) return false;
+  const nonRedir = stripRedirections(args);
+  return !nonRedir.some(isShellCFlag);
 }
 
 /** True when a quoted string immediately following `linePrefix` is shell code (e.g. `sh -xc '...'`, `sh <<< '...'`, `eval "..."`). */
@@ -982,12 +1006,13 @@ function isShellInlineCodePrefix(linePrefix: string): boolean {
   const base = cmd.split("/").pop() ?? "";
   if (base === "eval") return true;
   if (!SHELL_INTERPRETERS.has(base)) return false;
-  // `sh <<< 'sleep 0.01'` feeds the here-string directly to the shell.
-  if (/<<<\s*$/.test(last)) return true;
-  // For `sh -c <script> [arg0 arg1 ...]`, only the first non-flag arg after `-c` is code.
-  const cIdx = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  const nonRedir = stripRedirections(args);
+  const cIdx = nonRedir.findIndex(isShellCFlag);
+  // `sh <<< 'sleep 0.01'` feeds stdin to the shell only when `-c` is not given.
+  if (/<<<\s*$/.test(last)) return cIdx === -1;
+  // For `sh -c <script> [arg0 arg1 ...]`, only the first non-flag, non-redirection arg after `-c` is code.
   if (cIdx === -1) return false;
-  return args.slice(cIdx + 1).every((a) => /^-/.test(a));
+  return nonRedir.slice(cIdx + 1).every((a) => /^-/.test(a));
 }
 
 /**
