@@ -923,6 +923,61 @@ function maskShell(text: string): string {
   const out: string[] = [];
   let i = 0;
 
+  type Heredoc = { delim: string; stripTabs: boolean; quoted: boolean };
+  const heredocs: Heredoc[] = [];
+
+  const consumeHeredocs = (): void => {
+    while (heredocs.length > 0 && i < text.length) {
+      const hd = heredocs.shift() as Heredoc;
+      while (i < text.length) {
+        const lineEnd = text.indexOf("\n", i);
+        const end = lineEnd === -1 ? text.length : lineEnd;
+        const rawLine = text.slice(i, end);
+        const trimmed = hd.stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+        if (trimmed === hd.delim) {
+          out.push("x".repeat(rawLine.length));
+          i = end;
+          if (lineEnd !== -1) {
+            out.push("\n");
+            i++;
+          }
+          break;
+        }
+        if (hd.quoted) {
+          out.push("x".repeat(rawLine.length));
+          i = end;
+        } else {
+          // Unquoted heredoc: mask literal text, preserve `$(...)` and `` `...` ``.
+          while (i < end) {
+            if (text[i] === "\\" && i + 1 < end) {
+              out.push("xx");
+              i += 2;
+              continue;
+            }
+            if (text[i] === "$" && text[i + 1] === "(") {
+              out.push("$(");
+              i += 2;
+              scanNormal(")");
+              continue;
+            }
+            if (text[i] === "`") {
+              out.push("`");
+              i++;
+              scanNormal("`");
+              continue;
+            }
+            out.push("x");
+            i++;
+          }
+        }
+        if (lineEnd !== -1) {
+          out.push("\n");
+          i = lineEnd + 1;
+        }
+      }
+    }
+  };
+
   const scanNormal = (stopChar?: ")" | "`"): void => {
     let parenDepth = 0;
     while (i < text.length) {
@@ -944,6 +999,60 @@ function maskShell(text: string): string {
         out.push(ch);
         i++;
         return;
+      }
+      if (ch === "\n") {
+        out.push("\n");
+        i++;
+        if (!stopChar && heredocs.length > 0) consumeHeredocs();
+        continue;
+      }
+      if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+        out.push("<<");
+        i += 2;
+        let stripTabs = false;
+        if (text[i] === "-") {
+          stripTabs = true;
+          out.push("-");
+          i++;
+        }
+        while (i < text.length && (text[i] === " " || text[i] === "\t")) {
+          out.push(text[i]);
+          i++;
+        }
+        let delim = "";
+        let quoted = false;
+        while (i < text.length && !/[\s;&|<>()]/.test(text[i] ?? "")) {
+          const c = text[i];
+          if (c === "'" || c === '"') {
+            quoted = true;
+            out.push("x");
+            i++;
+            while (i < text.length && text[i] !== c && text[i] !== "\n") {
+              delim += text[i];
+              out.push("x");
+              i++;
+            }
+            if (text[i] === c) {
+              out.push("x");
+              i++;
+            }
+          } else if (
+            c === "\\" &&
+            i + 1 < text.length &&
+            text[i + 1] !== "\n"
+          ) {
+            quoted = true;
+            delim += text[i + 1];
+            out.push("xx");
+            i += 2;
+          } else {
+            delim += c;
+            out.push(c);
+            i++;
+          }
+        }
+        if (delim) heredocs.push({ delim, stripTabs, quoted });
+        continue;
       }
       if (ch === "#") {
         while (i < text.length && text[i] !== "\n") {
@@ -1070,7 +1179,7 @@ function scanShell(text: string, file: string): Hit[] {
   const hits: Hit[] = [];
   for (let i = 0; i < maskedLines.length; i++) {
     const line = maskedLines[i] ?? "";
-    const segments = line.split(/&&|\|\||[;&|{(`]/);
+    const segments = line.split(/&&|\|\||[;&|{()`]/);
     if (segments.some(segmentInvokesSleep)) {
       hits.push({
         file,
