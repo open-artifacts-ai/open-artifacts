@@ -483,7 +483,7 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     { away: true, global: false },
     { away: false, global: true },
   ])(
-    "a /clear of a role holder (away: $away, global: $global) requires a decision",
+    "a same-machine /clear of a role holder (away: $away, global: $global) keeps its row and role without a decision (#3424)",
     async ({ away, global }) => {
       const s = await scene({ global });
       const hub = await hubOf();
@@ -503,22 +503,15 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
           replaces: s.holderRef,
         } as ClientFrame);
       replace();
-      await waitFor(s.d, "agent_ok");
-      const successor = await agentIdOf(ref);
-      expect(successor).not.toBe(prior);
-      expect(await agentIdOf(s.holderRef)).toBe(prior);
-      expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
-      const expectedNames = [role];
-      const proposals = await asks(ref);
-      expect(proposals.map((p) => p.name).sort()).toEqual(expectedNames.sort());
-      expect(
-        proposals.every((p) => p.action === "repoint" && p.credential === null),
-      ).toBe(true);
+      const ok = await waitFor(s.d, "agent_ok");
+      expect(ok.bus_name).toBe(role);
+      expect(await agentIdOf(ref)).toBe(prior);
+      expect(await agentIdOf(s.holderRef)).toBe("");
+      expect(await roleOf(s.n, role)).toEqual([{ ref }]);
+      expect(await asks(ref)).toEqual([]);
       replace();
       await waitFor(s.d, "agent_ok");
-      expect(await asks(ref)).toHaveLength(expectedNames.length);
-      expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
-      expect((await hub.putRole(s.n, role, successor)).ok).toBe(true);
+      expect(await asks(ref)).toEqual([]);
       expect(await roleOf(s.n, role)).toEqual([{ ref }]);
       s.d.close();
     },

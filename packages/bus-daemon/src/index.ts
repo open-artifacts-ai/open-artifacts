@@ -4068,17 +4068,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             : agyStart !== undefined && !prev
               ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
               : undefined;
-        // #3386: a resumed Antigravity conversation with its own person-chosen
-        // /rename keeps that name rather than inheriting a starting `agy-N`.
+        // #3386 / #3424: Antigravity cannot distinguish a /clear from switching
+        // to another conversation in the same process. Keep the old name and
+        // send `replaces` only for a starting placeholder (`agy-starting-*`) or
+        // between two unnamed conversations; if either side has a person-chosen
+        // name, treat the new conversation as distinct so the prior holder and
+        // #3132 handover consent are preserved.
+        const agyNamedBoundary =
+          hello.kind === "antigravity" &&
+          old !== undefined &&
+          !old.starting &&
+          (old.nameChosen === true || adapterChoseName);
         const keepOldName =
           old !== undefined &&
-          !(hello.kind === "antigravity" && adapterChoseName);
+          !(
+            hello.kind === "antigravity" &&
+            (adapterChoseName || agyNamedBoundary)
+          );
+        const replaceOld =
+          old && old.instance === instance && !agyNamedBoundary
+            ? old
+            : undefined;
         seenAt.set(hello.agent_ref, ++seenSeq);
-        if (old) takenOver.add(old.ref);
+        if (replaceOld) takenOver.add(replaceOld.ref);
         const rec = agents.up({
-          ...(old && old.instance === instance
-            ? { replaces: handoverOf(old) }
-            : {}),
+          ...(replaceOld ? { replaces: handoverOf(replaceOld) } : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
           proposedName: keepOldName ? old.busName : proposedName,
@@ -4099,8 +4113,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...(mine ? { sessionName: mine.name } : {}),
           ...(mine?.nameChosen || adapterChoseName ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
-          ...(carryLinks(instance, prev, old) !== undefined
-            ? { linkHashes: carryLinks(instance, prev, old) as string[] }
+          ...(carryLinks(instance, prev, replaceOld) !== undefined
+            ? { linkHashes: carryLinks(instance, prev, replaceOld) as string[] }
             : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
           ...(agyChosenName !== undefined
