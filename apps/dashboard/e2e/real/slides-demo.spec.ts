@@ -11,7 +11,9 @@ function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((item) => {
     const path = join(dir, item.name);
     if (item.isDirectory()) return files(path);
-    return item.name === "README.md" || item.name === "FONT-LICENSE"
+    return item.name === "README.md" ||
+      item.name === "FONT-LICENSE" ||
+      item.name === "cover.webp"
       ? []
       : [path];
   });
@@ -65,7 +67,21 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
     }),
   });
   expect(published.ok, published.ok ? "" : await published.text()).toBe(true);
+  // An agent may supply a cover while Browser Run is unavailable locally.
+  const cover = readFileSync(join(root, "cover.webp"));
+  const thumbnail = await fetch(APP + R.thumbnail(artifactId!) + "?v=1", {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${member.pat}`,
+      "content-type": "image/webp",
+    },
+    body: cover,
+  });
+  expect(thumbnail.status, thumbnail.ok ? "" : await thumbnail.text()).toBe(
+    204,
+  );
   await page.goto("/?format=slides");
+  await expect(page.locator('img[src*="/thumbnail"]')).toBeVisible();
   await expect(page.getByText("Ideas Into Action").first()).toBeVisible();
   if (process.env.OA_SLIDES_DEMO_LIBRARY_SHOT)
     await page.screenshot({
