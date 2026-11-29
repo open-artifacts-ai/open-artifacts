@@ -62,10 +62,10 @@ for (const scenario of [
     await page.getByRole("menuitem", { name: "Text", exact: true }).click();
     await expect(insert).toBeEnabled();
     const textId = await canvas
-      .locator('[data-design-element][aria-pressed="true"]')
-      .getAttribute("data-design-element");
+      .locator('[data-design-select][aria-pressed="true"]')
+      .getAttribute("data-design-select");
     expect(textId).toBeTruthy();
-    const text = canvas.locator(`[data-design-element="${textId}"]`);
+    const text = canvas.locator(`[data-design-select="${textId}"]`);
 
     const firstStarted = signal();
     const secondStarted = signal();

@@ -1160,6 +1160,7 @@ function Viewer({
             <div className="oa-vmain relative">
               <DesignCanvas
                 commit={designCommit}
+                propertyState={designState[0]}
                 source={snapshot.data}
                 native={native}
                 imageBase={

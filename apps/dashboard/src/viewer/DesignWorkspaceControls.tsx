@@ -350,6 +350,7 @@ export function DesignInspect({
         layer.parentId
           ? (appearance(layer.parentId)?.direction ?? "column")
           : undefined,
+        layer.placement,
       )
     : {
         width: `${rect.width}px`,
@@ -372,6 +373,17 @@ export function DesignInspect({
           {layer ? native.elements[layer.id]?.value : board.name}
         </h3>
       </div>
+      {layer && (
+        <section className="space-y-2 p-4">
+          <h4 className="font-semibold">Position</h4>
+          <p>{layer.placement ? "Free" : "Flow"}</p>
+          {layer.placement && (
+            <p>
+              X {layer.placement.x}px · Y {layer.placement.y}px
+            </p>
+          )}
+        </section>
+      )}
       <section className="space-y-2 p-4">
         <h4 className="font-semibold">Dimensions</h4>
         {!layer && (

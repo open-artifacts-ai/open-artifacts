@@ -2,10 +2,14 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_POSITION_LIMIT,
+  type DesignAppearance,
+  type DesignLayerPlacement,
   type DesignLayout,
+  type DesignSource,
   designArtboardPreset,
 } from "@oa/shared";
 import type { PointerEvent } from "react";
+import type { DesignTarget } from "./useDesignCommit";
 
 export type Artboard = DesignLayout[number]["boards"][number];
 export type Point = { x: number; y: number };
@@ -70,36 +74,39 @@ export const clampSize = (value: number) =>
     Math.min(DESIGN_ARTBOARD_MAX_SIZE, Math.round(value)),
   );
 
+type DragTarget =
+  | { kind: "pan" }
+  | { kind: "artboard"; artboard: string; resize?: ArtboardSize }
+  | { kind: "layer-move" | "layer-resize"; layer: LayerGeometry };
+
 export type CanvasDrag = {
   pointer: number;
+  captureTarget?: HTMLElement;
   start: Point;
   origin: Point;
   cameraScale: number;
-  artboard?: string;
-  resize?: ArtboardSize;
-};
+} & DragTarget;
 
 export function startDrag(
   event: PointerEvent<HTMLElement>,
   origin: Point,
   cameraScale: number,
-  artboard?: string,
-  resize?: ArtboardSize,
+  target: DragTarget,
   capture = true,
 ): CanvasDrag {
   if (capture) event.currentTarget.setPointerCapture(event.pointerId);
   return {
     pointer: event.pointerId,
+    captureTarget: capture ? event.currentTarget : undefined,
     start: { x: event.clientX, y: event.clientY },
     origin,
     cameraScale,
-    artboard,
-    resize,
+    ...target,
   };
 }
 
 export function dragPoint(event: PointerEvent<HTMLElement>, drag: CanvasDrag) {
-  const scale = drag.artboard ? drag.cameraScale : 1;
+  const scale = drag.kind === "pan" ? 1 : drag.cameraScale;
   return {
     x: drag.origin.x + (event.clientX - drag.start.x) / scale,
     y: drag.origin.y + (event.clientY - drag.start.y) / scale,
@@ -111,4 +118,149 @@ export function dragSize(delta: Point, original: ArtboardSize): ArtboardSize {
     width: clampSize(original.width + delta.x),
     height: clampSize(original.height + delta.y),
   };
+}
+
+export const clampLayerSize = (value: number, minimum = 1) =>
+  Math.max(1, Math.min(4096, Math.max(minimum, Math.round(value))));
+
+export function layerShell(host: ParentNode, id: string) {
+  return host.querySelector<HTMLElement>(
+    `[data-design-element="${CSS.escape(id)}"]`,
+  );
+}
+
+export function focusLayerRow(host: ParentNode, id: string) {
+  const row = Array.from(
+    host.querySelectorAll<HTMLElement>(
+      `[data-design-layer-row="${CSS.escape(id)}"]`,
+    ),
+  ).find((item) => item.getClientRects().length);
+  row?.focus({ preventScroll: true });
+  return !!row;
+}
+
+export function measureLayer(
+  host: ParentNode,
+  id: string,
+  parentId: string | undefined,
+  scale?: number,
+) {
+  const shell = layerShell(host, id);
+  const board = shell?.closest<HTMLElement>("[data-artboard-content]");
+  const parent = parentId ? layerShell(host, parentId) : board;
+  if (
+    !shell ||
+    !parent ||
+    !board?.contains(parent) ||
+    !shell.getClientRects().length
+  )
+    return;
+  const frame = board.getBoundingClientRect();
+  const zoom = scale ?? frame.width / board.offsetWidth;
+  if (!Number.isFinite(zoom) || zoom <= 0) return;
+  const box = shell.getBoundingClientRect();
+  const origin = parent.getBoundingClientRect();
+  const style = getComputedStyle(shell);
+  const minimum = (...values: string[]) =>
+    Math.ceil(
+      values.reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0),
+    );
+  return {
+    x: Math.round(
+      (box.left - origin.left) / zoom - parent.clientLeft + parent.scrollLeft,
+    ),
+    y: Math.round(
+      (box.top - origin.top) / zoom - parent.clientTop + parent.scrollTop,
+    ),
+    width: Math.round(box.width / zoom),
+    height: Math.round(box.height / zoom),
+    minWidth: minimum(
+      style.paddingLeft,
+      style.paddingRight,
+      style.borderLeftWidth,
+      style.borderRightWidth,
+    ),
+    minHeight: minimum(
+      style.paddingTop,
+      style.paddingBottom,
+      style.borderTopWidth,
+      style.borderBottomWidth,
+    ),
+  };
+}
+
+export type LayoutBase = {
+  version: number;
+  layout: NonNullable<DesignSource["native"]>["layout"];
+};
+
+export type LayerGeometry = {
+  id: string;
+  target: DesignTarget;
+  base: LayoutBase;
+  placement: DesignLayerPlacement;
+  appearance: NonNullable<DesignSource["native"]>["appearance"];
+  measured?: NonNullable<ReturnType<typeof measureLayer>>;
+};
+
+export type LayerPreview = {
+  id: string;
+  placement?: DesignLayerPlacement;
+  look?: DesignAppearance;
+};
+
+export function applyLayerPlacement(
+  layout: DesignLayout,
+  boardId: string | undefined,
+  id: string,
+  placement: DesignLayerPlacement,
+) {
+  return layout.map((page) => ({
+    ...page,
+    boards: page.boards.map((board) =>
+      board.id !== boardId
+        ? board
+        : {
+            ...board,
+            elements: board.elements.map((layer) =>
+              layer.id === id ? { ...layer, placement } : layer,
+            ),
+          },
+    ),
+  }));
+}
+
+export function layerDelta(
+  layer: LayerGeometry,
+  delta: Point,
+): LayerPreview | undefined {
+  const { id, placement, measured } = layer;
+  if (!measured) {
+    const x = clampPosition(placement.x + delta.x);
+    const y = clampPosition(placement.y + delta.y);
+    if (x !== placement.x || y !== placement.y)
+      return { id, placement: { mode: "free", x, y } };
+    return;
+  }
+  const look = { ...layer.appearance?.[id]?.value };
+  let changed = false;
+  for (const axis of ["width", "height"] as const) {
+    const amount = axis === "width" ? delta.x : delta.y;
+    if (!Math.round(amount)) continue;
+    const size = clampLayerSize(
+      measured[axis] + amount,
+      axis === "width" ? measured.minWidth : measured.minHeight,
+    );
+    if (size === measured[axis]) continue;
+    look[axis] = size;
+    look[`${axis}Mode`] = "fixed";
+    changed = true;
+  }
+  if (changed) return { id, look };
+}
+
+export function isLayerDrag(
+  drag?: CanvasDrag,
+): drag is CanvasDrag & { layer: LayerGeometry } {
+  return drag?.kind === "layer-move" || drag?.kind === "layer-resize";
 }
