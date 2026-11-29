@@ -5,13 +5,14 @@ import {
   type FSWatcher,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   watch,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { readOwnFile } from "./own-file.ts";
@@ -295,24 +296,33 @@ export function watchUsedToolOf(
   let cancel = () => {};
   const promise = (async () => {
     if (prefixes.length === 0) return false;
-    if (await usedToolOf(transcript, prefixes)) return true;
+    let real = transcript;
+    try {
+      real = realpathSync(transcript);
+    } catch {}
+    if (await usedToolOf(real, prefixes)) return true;
     if (!(waitMs > 0)) return false;
     return await new Promise<boolean>((resolve) => {
       let settled = false;
       let checking = false;
       let dirty = false;
-      let watcher: FSWatcher | undefined;
+      const watchers: FSWatcher[] = [];
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try {
-          watcher?.close();
-        } catch {}
+        for (const w of watchers)
+          try {
+            w.close();
+          } catch {}
         resolve(ok);
       };
       cancel = () => finish(false);
-      const timer = setTimeout(() => finish(false), waitMs);
+      // One final read on deadline covers OS watchers (e.g. macOS FSEvents)
+      // that coalesce or drop an append notification.
+      const timer = setTimeout(() => {
+        void usedToolOf(real, prefixes).then(finish, () => finish(false));
+      }, waitMs);
       timer.unref?.();
       const recheck = async () => {
         if (settled) return;
@@ -324,7 +334,7 @@ export function watchUsedToolOf(
         try {
           do {
             dirty = false;
-            if (await usedToolOf(transcript, prefixes)) {
+            if (await usedToolOf(real, prefixes)) {
               finish(true);
               return;
             }
@@ -333,12 +343,22 @@ export function watchUsedToolOf(
           checking = false;
         }
       };
+      const fileName = basename(real);
       try {
-        watcher = watch(transcript, () => {
+        const fw = watch(real, () => {
           void recheck();
         });
-        watcher.on("error", () => finish(false));
-      } catch {
+        fw.on("error", () => {});
+        watchers.push(fw);
+      } catch {}
+      try {
+        const dw = watch(dirname(real), (_ev, name) => {
+          if (name === null || name === fileName) void recheck();
+        });
+        dw.on("error", () => {});
+        watchers.push(dw);
+      } catch {}
+      if (watchers.length === 0) {
         finish(false);
         return;
       }
