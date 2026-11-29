@@ -4,7 +4,9 @@ import {
   DESIGN_POSITION_LIMIT,
   DesignSnapshotSchema,
   designElementField,
+  designFreeSizingIssue,
   designPath,
+  resolveDesignAppearance,
 } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
 import { Plus } from "lucide-react";
@@ -19,8 +21,13 @@ import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
 import { useDesignSnapshot } from "../DesignCanvas";
+import { clampLayerSize, measureLayer } from "../designGeometry";
 import { type DesignSelection, liveDesignSelection } from "../designSelection";
-import { type DesignCommitController, designIntent } from "../useDesignCommit";
+import {
+  type DesignCommitController,
+  designIntent,
+  retryableDesignError,
+} from "../useDesignCommit";
 import { DesignImageInput } from "./DesignImageInput";
 import {
   ARTBOARD_FIELDS,
@@ -46,8 +53,11 @@ import {
   fieldOf,
   isAppearance,
   isElement,
+  isPosition,
   isPrototypeField,
   isStyleField,
+  positionInput,
+  positionLayerId,
   prototypeField,
   prototypeLayerId,
   readBatchAppearance,
@@ -130,6 +140,10 @@ export function DesignProperties({
     : version;
   const query = useDesignSnapshot(id, inspected, true, editable);
   const inputId = useId();
+  const [positionError, setPositionError] = useState<{
+    id: string;
+    message: string;
+  }>();
   const [styleName, setStyleName] = useState("");
   const [newStyleName, setNewStyleName] = useState("");
   const lock = useRef(false);
@@ -162,7 +176,9 @@ export function DesignProperties({
   const canvasDraft = commit.intent?.source === "canvas" && !!commit.error;
   const blocked = !commit.canSubmit || canvasDraft;
   const dirty = Object.keys(state.draft).length > 0;
-  const awaitingBase = query.isPlaceholderData && !state.base;
+  const awaitingBase =
+    (query.isPlaceholderData && !state.base) ||
+    (!!selection.element && selectedElement !== selection.element);
   const update = (field: EditableField, value: string) =>
     setState((previous) => updatePropertyDraft(base, previous, field, value));
   const run = async (undo: boolean) => {
@@ -177,7 +193,11 @@ export function DesignProperties({
       return;
     if (undo ? !!commit.undoDisabledReason : !dirty) return;
     const command = undo ? undefined : buildPropertyCommand(base, state);
-    if (command?.changes.length === 0) return;
+    if (command?.changes.length === 0) {
+      commit.clearError("properties");
+      setState({ draft: {} });
+      return;
+    }
     const key = JSON.stringify(command);
     const request = !command
       ? undefined
@@ -202,8 +222,16 @@ export function DesignProperties({
     }));
     try {
       if (undo) await commit.undo();
-      else if (request) await commit.submit(request.intent);
-      setState({ draft: {} });
+      const result =
+        !undo && request ? await commit.submit(request.intent) : undefined;
+      setState({
+        draft: {},
+        ...(result &&
+          command &&
+          Object.keys(state.draft).some(isPosition) && {
+            acceptedGeometry: { version: result.version, command },
+          }),
+      });
     } catch (e) {
       const rejected =
         e instanceof ApiClientError
@@ -260,6 +288,7 @@ export function DesignProperties({
         ...s,
         busy: false,
         conflict,
+        ...(!retryableDesignError(e) && { request: undefined }),
         error: conflict
           ? `${undo ? "This change can no longer be undone" : "Another edit changed a field in your draft"}.${current}`
           : e instanceof Error
@@ -284,6 +313,7 @@ export function DesignProperties({
         setState((s) => ({
           ...s,
           busy: false,
+          removedTarget: true,
           error:
             "A drafted item was removed. Discard the draft to continue editing.",
         }));
@@ -322,10 +352,11 @@ export function DesignProperties({
   const boardName = (id: string) =>
     fieldOf(base, artboardField(id, "name"))?.value;
   const selectedBoard = selectedArtboard && boardName(selectedArtboard);
-  const kind = snapshot.native?.layout.value
+  const selectedLayer = snapshot.native?.layout.value
     .flatMap(({ boards }) => boards)
     .flatMap(({ elements }) => elements)
-    .find(({ id }) => id === selectedElement)?.kind;
+    .find(({ id }) => id === selectedElement);
+  const kind = selectedLayer?.kind;
   const keys: AppearanceKey[] = [
     "style",
     "widthMode",
@@ -349,6 +380,104 @@ export function DesignProperties({
     activeSelection.selectedIds ?? (selectedElement ? [selectedElement] : [])
   ).filter((id) => snapshot.native?.elements[id]?.value != null);
   const batch = selectedIds.length > 1;
+  const readPosition = (key: "mode" | "x" | "y") => {
+    if (!selectedLayer) return "";
+    const field = positionInput(selectedLayer.id, key);
+    return (
+      (editable ? state.draft[field] : undefined) ??
+      String(fieldOf(base, field)?.value ?? "")
+    );
+  };
+  const switchPosition = (mode: string) => {
+    if (!selectedLayer || awaitingBase) return;
+    const { id, parentId } = selectedLayer;
+    setPositionError(undefined);
+    if (mode === "flow") {
+      setState((previous) => {
+        const draft = { ...previous.draft };
+        delete draft[positionInput(id, "x")];
+        delete draft[positionInput(id, "y")];
+        return updatePropertyDraft(
+          base,
+          { ...previous, draft },
+          positionInput(id, "mode"),
+          mode,
+        );
+      });
+      return;
+    }
+    const shell = document.querySelector(
+      `[data-design-element="${CSS.escape(id)}"]`,
+    );
+    const host = shell?.closest("[data-artboard-content]");
+    const measured = host && measureLayer(host, id, parentId);
+    if (
+      !measured ||
+      Math.abs(measured.x) > DESIGN_POSITION_LIMIT ||
+      Math.abs(measured.y) > DESIGN_POSITION_LIMIT
+    ) {
+      setPositionError({
+        id,
+        message: "Locate this layer on the Canvas before switching to Free.",
+      });
+      return;
+    }
+    const fields: [EditableField, string][] = [
+      [positionInput(id, "mode"), mode],
+      [positionInput(id, "x"), String(measured.x)],
+      [positionInput(id, "y"), String(measured.y)],
+    ];
+    const local = { ...base.native?.appearance?.[id]?.value };
+    for (const axis of ["width", "height"] as const) {
+      const mode = `${axis}Mode` as const;
+      for (const key of [axis, mode, "style"] as const) {
+        const value = state.draft[appearanceInput(id, key)];
+        if (value === "") delete local[key];
+        else if (value !== undefined)
+          Object.assign(local, { [key]: key === axis ? Number(value) : value });
+      }
+    }
+    const styles = { ...base.native?.styles?.value };
+    if (local.style) {
+      const style = { ...styles[local.style] };
+      for (const key of [
+        "width",
+        "height",
+        "widthMode",
+        "heightMode",
+      ] as const) {
+        const value = state.draft[styleField(local.style, key)];
+        if (value === "") delete style[key];
+        else if (value !== undefined)
+          Object.assign(style, {
+            [key]: key.endsWith("Mode") ? value : Number(value),
+          });
+      }
+      styles[local.style] = style;
+    }
+    const effective = resolveDesignAppearance(local, styles);
+    for (const axis of ["width", "height"] as const) {
+      const mode = `${axis}Mode` as const;
+      if (
+        designFreeSizingIssue({
+          [mode]: effective?.[mode],
+          [axis]: effective?.[axis],
+        })
+      ) {
+        fields.push(
+          [appearanceInput(id, mode), "fixed"],
+          [appearanceInput(id, axis), String(clampLayerSize(measured[axis]))],
+        );
+      }
+    }
+    setState((previous) =>
+      fields.reduce(
+        (next, [field, value]) => updatePropertyDraft(base, next, field, value),
+        previous,
+      ),
+    );
+  };
+  const free = readPosition("mode") === "free";
   const updateBatch = (key: BatchAppearanceKey, value: string) =>
     setState((previous) =>
       updateBatchAppearance(base, previous, selectedIds, key, value),
@@ -391,6 +520,9 @@ export function DesignProperties({
   const draftFields = editable
     ? (Object.keys(state.draft) as EditableField[])
     : [];
+  const positionDraftTargets = [
+    ...new Set(draftFields.filter(isPosition).map(positionLayerId)),
+  ].filter((id) => id !== selectedElement || batch);
   const styleNames = Array.from(
     new Set([
       ...Object.keys(base.native?.styles?.value ?? {}),
@@ -409,6 +541,7 @@ export function DesignProperties({
     styleNames.length < 32;
   const otherDrafts = new Map<string, [string, Field[]]>();
   for (const field of draftFields) {
+    if (isPosition(field)) continue;
     if (selected.some(([current]) => current === field)) continue;
     if (
       batch &&
@@ -465,6 +598,7 @@ export function DesignProperties({
 
   const cancelDraft = () => {
     commit.clearError("properties");
+    setPositionError(undefined);
     setState({ draft: {} });
   };
 
@@ -499,8 +633,14 @@ export function DesignProperties({
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        void run(false).catch(() =>
-          setState((s) => ({ ...s, error: "Check the values in your draft." })),
+        void run(false).catch((error: unknown) =>
+          setState((s) => ({
+            ...s,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Check the values in your draft.",
+          })),
         );
       }}
     >
@@ -648,6 +788,58 @@ export function DesignProperties({
               </label>
             );
           })}
+        </fieldset>
+      )}
+      {positionDraftTargets.map((target) => (
+        <p key={target} className="text-sm text-muted-foreground">
+          Unsaved position for{" "}
+          {base.native?.elements[target]?.value ?? "removed layer"}
+        </p>
+      ))}
+      {selectedLayer && !batch && (
+        <fieldset
+          disabled={!editable || state.busy || awaitingBase}
+          className="grid grid-cols-2 gap-2"
+        >
+          <legend className="mb-2 text-sm font-semibold">Position</legend>
+          <label className="col-span-2 grid gap-1 text-sm">
+            Mode
+            <select
+              className="h-10 rounded-md border border-input bg-background px-2"
+              aria-label="Mode"
+              value={readPosition("mode")}
+              onChange={(event) => switchPosition(event.currentTarget.value)}
+            >
+              <option value="flow">Flow</option>
+              <option value="free">Free</option>
+            </select>
+          </label>
+          {free &&
+            (["x", "y"] as const).map((axis) => (
+              <label
+                key={axis}
+                htmlFor={`${inputId}-position-${axis}`}
+                className="grid gap-1 text-sm"
+              >
+                {axis.toUpperCase()} (px)
+                <Input
+                  id={`${inputId}-position-${axis}`}
+                  inputMode="text"
+                  value={readPosition(axis)}
+                  onChange={(event) =>
+                    update(
+                      positionInput(selectedLayer.id, axis),
+                      event.currentTarget.value,
+                    )
+                  }
+                />
+              </label>
+            ))}
+          {positionError?.id === selectedLayer.id && (
+            <p role="alert" className="col-span-2 text-sm text-destructive">
+              {positionError.message}
+            </p>
+          )}
         </fieldset>
       )}
       {groups.map(([group, fields]) => (
@@ -928,7 +1120,7 @@ export function DesignProperties({
               {state.error || commit.error}
             </p>
           )}
-          {state.conflict && dirty && (
+          {state.conflict && dirty && !state.removedTarget && (
             <Button
               variant="outline"
               type="button"

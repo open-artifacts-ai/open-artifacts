@@ -133,8 +133,8 @@ test("ordered layer selection saves one guarded appearance batch and supports ac
 
     await page.goto(viewerPath(id));
     const canvas = page.getByRole("region", { name: "Canvas", exact: true });
-    const one = canvas.locator(`[data-design-element="${first}"]`);
-    const two = canvas.locator(`[data-design-element="${second}"]`);
+    const one = canvas.locator(`[data-design-select="${first}"]`);
+    const two = canvas.locator(`[data-design-select="${second}"]`);
     await one.click();
     await two.click({ modifiers: ["Shift"] });
     await expect(one).toHaveAttribute("aria-pressed", "true");
@@ -353,8 +353,8 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     exact: true,
   });
   const field = (label: string) => page.getByLabel(label, { exact: true });
-  const layer = (id: string) => canvas.locator(`[data-design-element="${id}"]`);
-  const selected = canvas.locator('[data-design-element][aria-pressed="true"]');
+  const layer = (id: string) => canvas.locator(`[data-design-select="${id}"]`);
+  const selected = canvas.locator('[data-design-select][aria-pressed="true"]');
   const addLayer = async (
     kind: string,
     label?: string,
@@ -399,7 +399,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         properties.getByRole("button", { name: "Cancel", exact: true }),
       ).toHaveCount(0);
     }
-    const layerId = await selected.getAttribute("data-design-element");
+    const layerId = await selected.getAttribute("data-design-select");
     if (!layerId) throw new Error("No selected layer");
     return layerId;
   };
@@ -2311,7 +2311,7 @@ test("a maximally escaped native Design can be published over MCP and reopened p
         .getByRole("button"),
     ).toHaveCount(12);
     await expect(
-      page.locator(`[data-design-element="${elementIds[0]}"]`),
+      page.locator(`[data-design-select="${elementIds[0]}"]`),
     ).toHaveAccessibleName(label);
     const pinnedBoard = await page.request.get(
       R.versionFile(id, 2, designBoardPath(boardIds[0] ?? "")),
@@ -2320,7 +2320,7 @@ test("a maximally escaped native Design can be published over MCP and reopened p
     expect(await pinnedBoard.text()).toContain("&quot;".repeat(160));
     await page.reload();
     await expect(
-      page.locator(`[data-design-element="${elementIds[0]}"]`),
+      page.locator(`[data-design-select="${elementIds[0]}"]`),
     ).toHaveAccessibleName(label);
   } finally {
     await client.close();

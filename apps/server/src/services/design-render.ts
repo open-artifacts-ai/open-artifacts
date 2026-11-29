@@ -1,6 +1,7 @@
 import {
   DESIGN_ASSET,
   DESIGN_BOARDS,
+  DESIGN_HYBRID_CSS,
   DESIGN_PREVIEW,
   DESIGN_SOURCE,
   DESIGN_SURFACE_CSS,
@@ -130,6 +131,7 @@ function renderElements(
   native: NonNullable<DesignSource["native"]>,
   standalone: boolean,
   surface: boolean,
+  hybrid: boolean,
   parentId?: string,
   parentDirection?: "row" | "column",
 ): string {
@@ -142,26 +144,31 @@ function renderElements(
         native.styles?.value,
       );
       const style = Object.entries(
-        designElementStyles(element.kind, appearance, parentDirection),
+        designElementStyles(
+          element.kind,
+          appearance,
+          parentDirection,
+          element.placement,
+        ),
       )
         .map(
           ([key, value]) =>
             `${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}:${value}`,
         )
         .join(";");
-      const attrs = `id="element-${element.id}" data-design-element="${element.id}"${surface ? ` data-surface-layer="${element.kind}"` : ""}${style ? ` style="${style}"` : ""}`;
+      const attrs = `id="element-${element.id}" data-design-element="${element.id}"${hybrid ? ` data-design-kind="${element.kind}"` : ""}${element.placement ? " data-design-free" : ""}${surface ? ` data-surface-layer="${element.kind}"` : ""}${style ? ` style="${style}"` : ""}`;
       switch (element.kind) {
         case "heading":
           return `<h1 ${attrs}>${label}</h1>`;
         case "text":
           return `<p ${attrs}>${label}</p>`;
         case "container":
-          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, surface, element.id, appearance?.direction ?? "column")}</div>`;
+          return `<div ${attrs} data-container>${renderElements(elements, native, standalone, surface, hybrid, element.id, appearance?.direction ?? "column")}</div>`;
         case "rectangle":
         case "ellipse":
           return `<div ${attrs} aria-hidden="true"></div>`;
         case "input":
-          if (surface)
+          if (surface || hybrid)
             return `<div ${attrs}><input type="text" aria-label="${label}" placeholder="${label}"></div>`;
           return `<input ${attrs} type="text" aria-label="${label}" placeholder="${label}" >`;
         case "image":
@@ -226,21 +233,24 @@ function renderNative(
   `;
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
+      const hybrid = board.elements.some(({ placement }) => placement);
       const size = board.size;
       const surface = board.background !== undefined;
       const { width, height } = size ?? designArtboardPreset(board.device);
       // Versioned HTML is the scrollable Preview; the editor renders its own clipped Canvas.
       const viewport = surface
         ? ` data-design-surface tabindex="0" style="width:${width}px;height:${height}px;background-color:${board.background}"`
-        : size
-          ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
-          : "";
+        : hybrid
+          ? ` tabindex="0" style="width:${width}px;max-width:none;height:${height}px;min-height:0;overflow:auto;align-content:safe center"`
+          : size
+            ? ` style="max-width:${size.width}px; height:${size.height}px; min-height:0; overflow:auto; align-content:safe center"`
+            : "";
       const renderBoard = (standalone: boolean) =>
-        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${board.mode && !surface ? " data-authoring" : ""}${viewport}>${renderElements(board.elements, native, standalone, surface)}</article>`;
+        `<article id="board-${board.id}" aria-label="${escapeHtml(board.name)}" data-device="${board.device}"${board.mode && !surface ? " data-authoring" : ""}${hybrid ? " data-design-hybrid" : ""}${viewport}>${renderElements(board.elements, native, standalone, surface, hybrid)}</article>`;
       const name = escapeHtml(board.name);
       files[designBoardPath(board.id)] = page(
         name,
-        surface ? `${css}${modernCss}main{padding:0}` : css,
+        `${css}${hybrid ? DESIGN_HYBRID_CSS : ""}${surface ? `${modernCss}main{padding:0}` : ""}`,
         `<main>${renderBoard(true)}</main>`,
       );
       return `<section><h3>${name}</h3>${renderBoard(false)}</section>`;
@@ -250,11 +260,18 @@ function renderNative(
   const links = native.layout.value.map(
     ({ id, name }) => `<li><a href="#page-${id}">${escapeHtml(name)}</a></li>`,
   );
+  const indexCss =
+    css +
+    (boardList.some(({ elements }) =>
+      elements.some(({ placement }) => placement),
+    )
+      ? DESIGN_HYBRID_CSS
+      : "");
   files[DESIGN_PREVIEW] = page(
     "Design canvas",
     boardList.some(({ background }) => background !== undefined)
-      ? `${css}${modernCss}${boardList.every(({ background }) => background !== undefined) ? "main{padding:0}" : ""}`
-      : css,
+      ? `${indexCss}${modernCss}${boardList.every(({ background }) => background !== undefined) ? "main{padding:0}" : ""}`
+      : indexCss,
     `<nav aria-label="Pages"><ul>${links.join("")}</ul></nav><main>${sections.join("") || "<p>No pages yet.</p>"}</main>`,
   );
   return files;

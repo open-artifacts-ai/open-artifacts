@@ -211,7 +211,7 @@ test("Design workspace supports canvas navigation, inspection and phone review",
       .getByRole("button", { name: `Repeated heading ${context}`, exact: true })
       .click();
     await expect(
-      canvas.locator(`[data-design-element="${repeated[index]}"]`),
+      canvas.locator(`[data-design-select="${repeated[index]}"]`),
     ).toHaveAttribute("aria-pressed", "true");
     await expect(
       workspace.getByRole("button", {
@@ -450,7 +450,7 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     .getByRole("button", { name: "Show in page: Release summary" })
     .click();
   await expect(
-    canvas.locator(`[data-design-element="${label}"]`),
+    canvas.locator(`[data-design-select="${label}"]`),
   ).toHaveAttribute("aria-pressed", "true");
   const comments = page.getByRole("dialog", { name: "Comments", exact: true });
   await page.keyboard.press("Escape");
@@ -551,7 +551,7 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     const shape = canvas.getByRole("button", { name, exact: true });
     await expect(shape).toHaveAttribute("aria-pressed", "true");
     const surface = shape.locator("..");
-    const layerId = await shape.getAttribute("data-design-element");
+    const layerId = await shape.getAttribute("data-design-select");
     if (!layerId) throw new Error("Expected the selected shape's layer ID");
     const properties = page.getByRole("tabpanel", { name: "Design" });
     const width = properties.getByLabel("Width (px)", { exact: true });
@@ -614,7 +614,7 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
   await expect(handoff).toContainText("Size 768px × 432px");
   for (const shape of saved) {
     await page.goto(viewerPath(id, shape.version));
-    const pinned = canvas.locator(`[data-design-element="${shape.id}"]`);
+    const pinned = canvas.locator(`[data-design-select="${shape.id}"]`);
     await expect(pinned.locator("..")).toHaveCSS(
       "background-color",
       shape.color,

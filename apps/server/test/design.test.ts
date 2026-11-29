@@ -1324,3 +1324,227 @@ it("authors a native canvas through one MCP create and renders container wrappin
     await client.close();
   }
 });
+
+it("renders legacy Free layer shells in the standalone and index viewports", () => {
+  const source = initialDesign("blank");
+  if (!source.native) throw new Error("Missing native Design");
+  const board = reqId(),
+    card = reqId(),
+    badge = reqId();
+  source.native.layout.value = [
+    {
+      id: reqId(),
+      name: "Legacy page",
+      boards: [
+        {
+          id: board,
+          name: "Legacy board",
+          device: "mobile",
+          elements: [
+            { id: card, kind: "container" },
+            {
+              id: badge,
+              kind: "input",
+              parentId: card,
+              placement: { mode: "free", x: 0, y: -8 },
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  source.native.elements[badge] = {
+    revision: reqId(),
+    value: "Find a service",
+  };
+  source.native.appearance = {
+    [badge]: {
+      revision: reqId(),
+      value: {
+        width: 440,
+        widthMode: "fixed",
+        height: 20,
+        heightMode: "fixed",
+      },
+    },
+  };
+  const files = renderDesign(source);
+  for (const path of [designBoardPath(board), DESIGN_PREVIEW]) {
+    expect(files[path]).toContain(
+      'tabindex="0" style="width:390px;max-width:none;height:532px;min-height:0;overflow:auto;align-content:safe center"',
+    );
+    expect(files[path]).toContain("data-design-hybrid");
+    expect(files[path]).toContain(`data-design-element="${card}"`);
+    expect(files[path]).toContain(
+      `data-design-element="${badge}" data-design-kind="input" data-design-free style="position:absolute;left:0px;top:-8px;min-width:0px;min-height:0px;width:440px;height:20px"><input`,
+    );
+    expect(
+      files[path].match(new RegExp(`data-design-element="${badge}"`, "g")),
+    ).toHaveLength(1);
+  }
+});
+
+it("validates resolved Free sizing atomically and reports semantic Undo conflicts", async () => {
+  const { cookie } = await login(email("free-sizing"));
+  const post = (path: string, body: unknown) =>
+    api(app, path, cookie, { method: "POST", body });
+  const layer = reqId();
+  const placement = { mode: "free", x: 0, y: -12 } as const;
+  const create = (widthMode: "hug" | "fill" | "fixed") =>
+    post(DESIGN_CREATE_PATH, {
+      requestId: reqId(),
+      title: "Service card",
+      styles: { badge: { widthMode } },
+      pages: [
+        {
+          id: reqId(),
+          name: "Services",
+          boards: [
+            {
+              id: reqId(),
+              name: "Review",
+              device: "mobile",
+              elements: [
+                {
+                  id: layer,
+                  kind: "text",
+                  label: "Available",
+                  placement,
+                  appearance: { style: "badge" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  for (const [mode, reason] of [
+    ["fill", "design_free_fill"],
+    ["fixed", "design_free_fixed_size"],
+  ] as const) {
+    const rejected = await create(mode);
+    expect(rejected.status).toBe(400);
+    expect(await errOf(rejected)).toMatchObject({
+      details: { layerId: layer, axis: "width", reason },
+    });
+  }
+  const { id } = DesignCommitSchema.parse(await (await create("hug")).json());
+  const path = designPath(id);
+  const inspect = async (version?: number) => {
+    const result = DesignSnapshotSchema.parse(
+      await (
+        await api(app, version ? `${path}?version=${version}` : path, cookie)
+      ).json(),
+    );
+    if (!result.native) throw new Error("Missing native Design");
+    return { ...result, native: result.native };
+  };
+  const initial = await inspect();
+  const layout = structuredClone(initial.native.layout.value);
+  delete layout[0].boards[0].elements[0].placement;
+  const apply = (
+    baseVersion: number,
+    changes: unknown[],
+    requestId = reqId(),
+  ) => post(path, { requestId, baseVersion, changes });
+  const moved = await apply(initial.version, [
+    {
+      field: "layout",
+      revision: initial.native.layout.revision,
+      value: layout,
+    },
+  ]);
+  const flow = DesignCommitSchema.parse(await moved.json());
+  const styled = await apply(flow.version, [
+    {
+      field: "styles",
+      revision: initial.native.styles?.revision,
+      value: { badge: { widthMode: "fill" } },
+    },
+  ]);
+  const fill = DesignCommitSchema.parse(await styled.json());
+  const undoRequest = reqId();
+  const undone = await post(`${path}/undo`, {
+    requestId: undoRequest,
+    version: flow.version,
+  });
+  expect(undone.status).toBe(409);
+  expect(await errOf(undone)).toMatchObject({
+    code: "version_conflict",
+    details: {
+      reason: "design_free_fill",
+      currentVersion: fill.version,
+      fields: expect.arrayContaining([
+        expect.objectContaining({ field: "styles" }),
+      ]),
+    },
+  });
+  expect((await inspect()).version).toBe(fill.version);
+  const head = await inspect();
+  const repaired = await apply(head.version, [
+    {
+      field: designAppearanceField(layer),
+      revision: head.native.appearance?.[layer]?.revision,
+      value: { widthMode: "fixed", width: 72 },
+      merge: true,
+    },
+    {
+      field: designElementField(layer),
+      revision: head.native.elements[layer].revision,
+      value: "Booking open",
+    },
+  ]);
+  expect(repaired.ok, await repaired.clone().text()).toBeTruthy();
+  const retry = await post(`${path}/undo`, {
+    requestId: undoRequest,
+    version: flow.version,
+  });
+  expect(retry.ok, await retry.clone().text()).toBeTruthy();
+  const restored = await inspect();
+  expect(
+    restored.native.layout.value[0].boards[0].elements[0].placement,
+  ).toEqual(placement);
+  expect(restored.native.appearance?.[layer]?.value).toMatchObject({
+    style: "badge",
+    width: 72,
+    widthMode: "fixed",
+  });
+  expect(restored.native.elements[layer].value).toBe("Booking open");
+  expect(
+    (await inspect(fill.version)).native.layout.value[0].boards[0].elements[0]
+      .placement,
+  ).toBeUndefined();
+  const rejection = await apply(restored.version, [
+    {
+      field: designAppearanceField(layer),
+      revision: restored.native.appearance?.[layer]?.revision,
+      value: { style: "badge" },
+    },
+  ]);
+  expect(rejection.status).toBe(400);
+  const request = reqId();
+  const changes = [
+    {
+      field: "layout",
+      revision: restored.native.layout.revision,
+      value: restored.native.layout.value,
+    },
+    {
+      field: designAppearanceField(layer),
+      revision: restored.native.appearance?.[layer]?.revision,
+      value: { width: 96 },
+      merge: true,
+    },
+  ];
+  const resize = DesignCommitSchema.parse(
+    await (await apply(restored.version, changes, request)).json(),
+  );
+  expect(
+    DesignCommitSchema.parse(
+      await (await apply(restored.version, changes, request)).json(),
+    ),
+  ).toEqual(resize);
+  expect((await inspect()).native.layout.revision).not.toBe(
+    restored.native.layout.revision,
+  );
+});

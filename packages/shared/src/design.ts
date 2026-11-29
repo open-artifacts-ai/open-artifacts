@@ -110,11 +110,35 @@ export function designMark(asset: "sun" | "moon") {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="#2350d0">${shape}</svg>`;
 }
 
+export const DESIGN_POSITION_LIMIT = 100_000;
+const Coordinate = z
+  .number()
+  .int()
+  .min(-DESIGN_POSITION_LIMIT)
+  .max(DESIGN_POSITION_LIMIT);
+export const DesignLayerPlacementSchema = z.strictObject({
+  mode: z.literal("free"),
+  x: Coordinate,
+  y: Coordinate,
+});
+export type DesignLayerPlacement = z.infer<typeof DesignLayerPlacementSchema>;
+
+export function designFreeSizingIssue(appearance?: DesignAppearance | null) {
+  for (const axis of ["width", "height"] as const) {
+    const mode = appearance?.[`${axis}Mode`];
+    if (mode === "fill") return { axis, reason: "design_free_fill" } as const;
+    if (mode === "fixed" && appearance?.[axis] === undefined)
+      return { axis, reason: "design_free_fixed_size" } as const;
+  }
+}
+
 export function designElementStyles(
   kind: DesignElementKind,
   appearance?: DesignAppearance | null,
   parentDirection?: "row" | "column",
+  placement?: DesignLayerPlacement,
 ) {
+  if (placement) parentDirection = undefined;
   const shape = kind === "rectangle" || kind === "ellipse";
   const {
     width = shape ? 96 : kind === "image" ? 64 : undefined,
@@ -145,13 +169,22 @@ export function designElementStyles(
         ? "0px"
         : "100%"
       : mode === "hug"
-        ? "fit-content"
+        ? placement
+          ? "max-content"
+          : "fit-content"
         : pixels === undefined
           ? undefined
           : `${pixels}px`;
   const inlineSize = size(widthMode, width, parentDirection === "row");
   const blockSize = size(heightMode, height, parentDirection === "column");
   return {
+    ...(placement && {
+      position: "absolute" as const,
+      left: `${placement.x}px`,
+      top: `${placement.y}px`,
+      ...(widthMode === "fixed" && { minWidth: "0px" }),
+      ...(heightMode === "fixed" && { minHeight: "0px" }),
+    }),
     ...(inlineSize !== undefined && { width: inlineSize }),
     ...(blockSize !== undefined && { height: blockSize }),
     ...(grow && { flexGrow: 1, flexShrink: 1, flexBasis: "0%" }),
@@ -183,13 +216,8 @@ const Element = z.strictObject({
   kind: DesignElementKindSchema,
   parentId: DesignElementIdSchema.optional(),
   targetBoardId: Revision.optional(),
+  placement: DesignLayerPlacementSchema.optional(),
 });
-export const DESIGN_POSITION_LIMIT = 100_000;
-const Coordinate = z
-  .number()
-  .int()
-  .min(-DESIGN_POSITION_LIMIT)
-  .max(DESIGN_POSITION_LIMIT);
 export const DESIGN_ARTBOARD_MIN_SIZE = 160;
 export const DESIGN_ARTBOARD_MAX_SIZE = 4096;
 const Dimension = z
