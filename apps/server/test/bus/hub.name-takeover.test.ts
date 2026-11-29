@@ -408,21 +408,23 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     s.d.close();
   });
 
-  it("the member confirming moves the role and clears pendingRole; the newcomer keeps its session name", async () => {
+  it("the member confirming moves the role, clears pendingRole, and renames the newcomer to the role", async () => {
     const s = await scene({ holderAway: true });
     const ref = uniq("new");
     const got = await reg(s.d, ref, s.name, s.n);
+    expect(got).toBe(`${s.name}-2`);
     const hub = await hubOf();
     const put = await hub.putRole(s.n, s.name, await agentIdOf(ref));
     expect(put.ok).toBe(true);
     expect(await roleOf(s.n, s.name)).toEqual([{ ref }]);
-    const row = (await hub.snapshot()).agents.find((a) => a.name === got);
-    expect(row).toMatchObject({ role: s.name, privateSessionName: true });
-    expect(
-      (await hub.listRoles()).find(
-        (r) => r.namespace === s.n && r.name === s.name,
-      ),
-    ).toMatchObject({ holderName: got, privateSessionName: true });
+    const row = (await hub.snapshot()).agents.find((a) => a.name === s.name);
+    expect(row).toMatchObject({ role: s.name });
+    expect(row?.privateSessionName).toBeUndefined();
+    const roleRow = (await hub.listRoles()).find(
+      (r) => r.namespace === s.n && r.name === s.name,
+    );
+    expect(roleRow).toMatchObject({ holderName: s.name });
+    expect(roleRow?.privateSessionName).toBeUndefined();
     expect(row?.pendingRole).toBeUndefined();
     // The ask the move answered is settled: no card is left for it.
     expect(await asks(ref)).toEqual([]);
@@ -506,8 +508,7 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
       expect(successor).not.toBe(prior);
       expect(await agentIdOf(s.holderRef)).toBe(prior);
       expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
-      const expectedNames =
-        !global && role !== s.name ? [s.name, role] : [role];
+      const expectedNames = [role];
       const proposals = await asks(ref);
       expect(proposals.map((p) => p.name).sort()).toEqual(expectedNames.sort());
       expect(

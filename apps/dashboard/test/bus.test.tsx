@@ -1693,6 +1693,144 @@ describe("Agents › Roles and access", () => {
       "That name is taken in this namespace. Pick another.",
     );
   });
+
+  it("assigning a role to a session holding its auto name-role saves directly without asking", async () => {
+    withBus();
+    const sent = calls("PUT");
+    const target = agentNamed("oa-design");
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          roles: [
+            {
+              id: "r-auto",
+              namespace: OA,
+              name: target.name,
+              agentId: target.id,
+              holderName: target.name,
+              autoName: true,
+              vacant: false,
+              setAt: fixtures.busRoles[0]!.setAt,
+            },
+          ],
+          proposals: [],
+          live: true,
+        }),
+      ),
+    );
+    mount("/agents/roles");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
+    const d = await screen.findByRole("dialog", { name: "Add a role" });
+    fireEvent.change(within(d).getByLabelText("Name"), {
+      target: { value: "manager" },
+    });
+    fireEvent.click(within(d).getByRole("combobox", { name: "Namespace" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+    );
+    fireEvent.click(within(d).getByRole("button", { name: "Add role" }));
+    await waitFor(() =>
+      expect(sent.map((c) => c.body)).toEqual([
+        {
+          namespace: OA,
+          name: "manager",
+          agentId: target.id,
+        },
+      ]),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("assigning a role to a session holding a separately created role asks first and sends replace: true on confirm", async () => {
+    withBus();
+    const sent = calls("PUT");
+    const held = agentNamed("oa-manager");
+    mount("/agents/roles");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
+    const d = await screen.findByRole("dialog", { name: "Add a role" });
+    fireEvent.change(within(d).getByLabelText("Name"), {
+      target: { value: "backend" },
+    });
+    fireEvent.click(within(d).getByRole("combobox", { name: "Namespace" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "oa-manager on leo-work" }),
+    );
+    fireEvent.click(within(d).getByRole("button", { name: "Add role" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm).toHaveTextContent(
+      "Replace manager with backend on this session?",
+    );
+    expect(sent).toHaveLength(0);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
+    await waitFor(() =>
+      expect(sent.map((c) => c.body)).toEqual([
+        {
+          namespace: OA,
+          name: "backend",
+          agentId: held.id,
+          replace: true,
+        },
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("handles a 409 holds_role refusal by asking to replace and retrying with replace: true", async () => {
+    withBus();
+    const sent: unknown[] = [];
+    const target = agentNamed("oa-design");
+    server.use(
+      http.put(`*${R.busRoles}`, async ({ request }) => {
+        const body = (await request.json()) as { replace?: boolean };
+        sent.push(body);
+        if (!body.replace)
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message: "Session already holds another role",
+                details: { reason: "holds_role", currentRole: "reviewer" },
+              },
+            },
+            { status: 409 },
+          );
+        return HttpResponse.json({
+          role: { ...fixtures.busRoles[0], agentId: target.id },
+        });
+      }),
+    );
+    mount("/agents/roles");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change holder of manager" }),
+    );
+    const d = await screen.findByRole("dialog", {
+      name: "Change holder of manager",
+    });
+    fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+    );
+    fireEvent.click(within(d).getByRole("button", { name: "Save" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm).toHaveTextContent(
+      "Replace reviewer with manager on this session?",
+    );
+    fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { namespace: OA, name: "manager", agentId: target.id },
+        { namespace: OA, name: "manager", agentId: target.id, replace: true },
+      ]),
+    );
+  });
 });
 
 describe("Agents › Share notices", () => {

@@ -180,7 +180,9 @@ describe("an @-mention of a role (#3132)", () => {
           method: "PUT",
           body: { namespace: space, name: role, agentId },
         });
-      expect((await put(await idOf(names[0]!))).status).toBe(200);
+      const priorId = await idOf(names[0]!);
+      const targetId = await idOf(names[1]!);
+      expect((await put(priorId)).status).toBe(200);
 
       const id = (
         await publish(
@@ -206,8 +208,7 @@ describe("an @-mention of a role (#3132)", () => {
         return Array.isArray(agents) ? agents : agents.agents;
       };
       const entry = (await roster()).find((a) => a.name === role);
-      expect(entry?.session).toBe(names[0]);
-      const priorId = await idOf(names[0]!);
+      expect(entry?.session).toBe(role);
       d.send({ v: 1, id: "down", type: "agent_down", agent_ref: "ref0" });
       d.send({ v: 1, id: "barrier", type: "list", from_ref: "ref1" });
       await waitFor(d, "roster");
@@ -234,7 +235,6 @@ describe("an @-mention of a role (#3132)", () => {
         },
       });
       expect(posted.status, await posted.clone().text()).toBeLessThan(300);
-      const targetId = await idOf(names[1]!);
       if (transition === "vacated") {
         expect((await put(targetId)).status).toBe(200);
       } else {
@@ -249,10 +249,10 @@ describe("an @-mention of a role (#3132)", () => {
       expect(all.filter((a) => a.name === role)).toHaveLength(1);
       expect(all.find((a) => a.key === entry?.key)).toMatchObject({
         name: role,
-        session: names[1],
+        session: role,
       });
       expect(all.some((a) => a.name === names[1])).toBe(false);
-      // Explicitly vacating leaves the old session its own independent name.
+      // Explicitly vacating moves the old session onto a personal route, not its old name.
       if (transition !== "vacated")
         expect(all.some((a) => a.name === names[0])).toBe(false);
       for (;;) {
@@ -268,7 +268,7 @@ describe("an @-mention of a role (#3132)", () => {
       const current = (await hub.listRoles()).find((r) => r.name === role);
       expect(current).toBeDefined();
       await hub.deleteRole(current!.id);
-      expect((await put(await idOf(names[1]!))).status).toBe(200);
+      expect((await put(targetId)).status).toBe(200);
       const replacement = (await roster()).find((a) => a.name === role);
       expect(replacement?.key).toBeTruthy();
       expect(replacement?.key).not.toBe(entry?.key);

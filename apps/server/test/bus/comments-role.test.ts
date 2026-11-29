@@ -89,9 +89,9 @@ describe("a role on a page (#3132)", () => {
     ).id;
     const personal = await tool(c, "add_comment", { id, body: "Personal." });
     expect(personal.isError).toBeFalsy();
-    expect((await hub.putRole(space, role, await idOf(names[0]!))).ok).toBe(
-      true,
-    );
+    const id0 = await idOf(names[0]!);
+    const id1 = await idOf(names[1]!);
+    expect((await hub.putRole(space, role, id0)).ok).toBe(true);
 
     const made = await tool(c, "add_comment", { id, body: "Shipped." });
     expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
@@ -109,26 +109,23 @@ describe("a role on a page (#3132)", () => {
     expect(await author()).toMatchObject({
       kind: "agent",
       name: role,
-      session: names[0],
+      session: role,
       role: { name: role, machine: "Laptop" },
     });
     expect((await author())?.role).not.toHaveProperty("holder");
 
-    expect((await hub.putRole(space, role, await idOf(names[1]!))).ok).toBe(
-      true,
-    );
+    expect((await hub.putRole(space, role, id1)).ok).toBe(true);
     // Purge the old session row, as retention does after it goes away.
-    const oldId = await idOf(names[0]!);
     await runInDurableObject(hub, (_instance, state) => {
-      state.storage.sql.exec("delete from agents where id = ?", oldId);
+      state.storage.sql.exec("delete from agents where id = ?", id0);
     });
     expect((await author("Personal."))?.role).toBeUndefined();
     expect(await author()).toMatchObject({
       name: role,
-      session: names[0],
+      session: role,
       role: {
         name: role,
-        holder: names[1],
+        holder: role,
         machine: "Laptop",
         holderMachine: "Workstation",
       },

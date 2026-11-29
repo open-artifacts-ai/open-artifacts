@@ -399,7 +399,11 @@ export const usePutBusRole = () => {
   return useMutation({
     mutationFn: (v: BusRolePut) =>
       api.send("PUT", R.busRoles, v, z.object({ role: BusRoleSchema })),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.busRoles }),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.busRoles }),
+        qc.invalidateQueries({ queryKey: qk.busAgents }),
+      ]),
   });
 };
 export const useAwayRoleAction = () =>
