@@ -1224,8 +1224,9 @@ function Viewer({
                 }
                 properties={
                   !chromeless && authed
-                    ? (creatingLayer) => (
+                    ? (creatingLayer, shapeSize) => (
                         <DesignProperties
+                          shapeSize={shapeSize}
                           creatingLayer={creatingLayer}
                           id={artifact.id}
                           version={version}

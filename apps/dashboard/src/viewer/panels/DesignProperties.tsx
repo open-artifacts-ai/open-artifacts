@@ -4,6 +4,7 @@ import {
   DESIGN_POSITION_LIMIT,
   DesignSnapshotSchema,
   designElementField,
+  designElementStyles,
   designFreeSizingIssue,
   designPath,
   resolveDesignAppearance,
@@ -129,6 +130,7 @@ export function DesignProperties({
   localSnapshot,
   workbenchRoot,
   prototypePages,
+  shapeSize,
 }: {
   id: string;
   version: number;
@@ -141,6 +143,7 @@ export function DesignProperties({
   replaceImage?: string;
   selectedArtboard?: string;
   creatingLayer?: boolean;
+  shapeSize?: { id: string; width: number; height: number };
   localSnapshot?: Snapshot;
   workbenchRoot?: string;
   prototypePages?: NonNullable<Snapshot["native"]>["layout"]["value"];
@@ -1003,6 +1006,82 @@ export function DesignProperties({
                   inherited = String(shared);
               }
             }
+            const appearance = isAppearance(field)
+              ? appearanceParts(field)
+              : undefined;
+            const shapeField =
+              shape && appearance?.id === selectedElement
+                ? appearance
+                : undefined;
+            const axis =
+              shapeField?.key === "width" || shapeField?.key === "height"
+                ? shapeField.key
+                : undefined;
+            let automaticSize: string | undefined;
+            if (axis && selectedElement) {
+              const modeField = appearanceInput(selectedElement, `${axis}Mode`);
+              const style =
+                state.draft[appearanceInput(selectedElement, "style")] ??
+                base.native?.appearance?.[selectedElement]?.value?.style;
+              const mode =
+                (state.draft[modeField] ??
+                  String(fieldOf(base, modeField)?.value ?? "")) ||
+                (style
+                  ? (state.draft[styleField(style, `${axis}Mode`)] ??
+                    base.native?.styles?.value?.[style]?.[`${axis}Mode`])
+                  : undefined);
+              if (mode === "hug" || mode === "fill" || (!value && !inherited)) {
+                const measured =
+                  shapeSize?.id === selectedElement
+                    ? shapeSize[axis]
+                    : undefined;
+                const name =
+                  mode === "hug" ? "Hug" : mode === "fill" ? "Fill" : "Auto";
+                automaticSize =
+                  measured === undefined ? name : `${name} · ${measured} px`;
+              }
+            }
+            if (
+              shapeField?.key === "fill" &&
+              (kind === "rectangle" || kind === "ellipse")
+            ) {
+              const fieldId = `${inputId}-${field}`;
+              const saved = resolveDesignAppearance(
+                snapshot.native?.appearance?.[shapeField.id]?.value,
+                snapshot.native?.styles?.value,
+              );
+              const swatch = /^#[0-9a-f]{6}$/i.test(value)
+                ? value
+                : designElementStyles(kind, value ? saved : { fill: inherited })
+                    .backgroundColor;
+              return (
+                <div
+                  key={field}
+                  className="col-span-2 grid min-w-0 gap-1 text-sm"
+                >
+                  <label htmlFor={fieldId}>{label}</label>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Input
+                      id={`${fieldId}-picker`}
+                      aria-label="Pick fill color"
+                      type="color"
+                      className="w-10 shrink-0 cursor-pointer p-1"
+                      value={swatch}
+                      onChange={(event) => update(field, event.target.value)}
+                    />
+                    <Input
+                      id={fieldId}
+                      name={field}
+                      className="min-w-0"
+                      pattern="#[0-9a-fA-F]{6}"
+                      placeholder={inherited ?? swatch}
+                      value={value}
+                      onChange={(event) => update(field, event.target.value)}
+                    />
+                  </div>
+                </div>
+              );
+            }
             const bounds =
               config && "range" in config
                 ? config.range
@@ -1210,7 +1289,7 @@ export function DesignProperties({
                       artboardProperty === "background"
                         ? "Legacy surface"
                         : config
-                          ? (inherited ?? "Default")
+                          ? (automaticSize ?? inherited ?? "Default")
                           : undefined
                     }
                     maxLength={
@@ -1223,6 +1302,11 @@ export function DesignProperties({
                     value={value}
                     onChange={(e) => update(field, e.target.value)}
                   />
+                )}
+                {value && automaticSize && (
+                  <span className="text-xs text-muted-foreground">
+                    {automaticSize}
+                  </span>
                 )}
               </label>
             );

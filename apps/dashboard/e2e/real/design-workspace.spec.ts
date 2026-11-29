@@ -626,8 +626,10 @@ test("Design workspace supports canvas navigation, inspection and phone review",
 
 test("rectangle and ellipse use persisted shape properties and pinned HTML", async ({
   page,
+  browserName,
   member: _member,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
   const created = await page.request.post(DESIGN_CREATE_PATH, {
     headers: { "X-OA-Request": "1" },
     data: {
@@ -692,14 +694,31 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
       properties.getByRole("heading", { name, exact: true }),
     ).toBeVisible();
     await expect(width).toBeEnabled();
-    await width.fill("120");
-    await properties.getByLabel("Fill (hex)", { exact: true }).fill(fill);
+    const height = properties.getByLabel("Height (px)", { exact: true });
+    const picker = properties.getByLabel("Pick fill color", { exact: true });
+    const hex = properties.getByLabel("Fill (hex)", { exact: true });
+    await expect(height).toHaveAttribute("placeholder", "Auto · 64 px");
+    await expect(height).toHaveValue("");
+    await expect(picker).toHaveValue("#dbe5ff");
+    await height.fill("72");
+    await expect(height).toHaveValue("72");
+    await picker.fill(fill);
+    await expect(hex).toHaveValue(fill);
     await properties
       .getByRole("button", { name: "Cancel", exact: true })
       .click();
     await expect(surface).toHaveCSS("width", "96px");
+    await expect(surface).toHaveCSS("height", "64px");
+    await expect(height).toHaveAttribute("placeholder", "Auto · 64 px");
+    await expect(picker).toHaveValue("#dbe5ff");
+    await expect(hex).toHaveValue("");
     await width.fill("120");
-    await properties.getByLabel("Fill (hex)", { exact: true }).fill(fill);
+    if (name === "Rectangle") await picker.fill(fill);
+    else {
+      await hex.fill(fill);
+      await height.fill("72");
+    }
+    await expect(picker).toHaveValue(fill);
     if (name === "Rectangle")
       await properties
         .getByLabel("Corner radius (px)", { exact: true })
@@ -709,6 +728,47 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await expect(surface).toHaveCSS("background-color", color);
     await expect(saving).toBeHidden();
     if (name === "Rectangle") {
+      const locate = page.getByRole("button", {
+        name: "Locate selection",
+        exact: true,
+      });
+      const comment = page.getByRole("button", {
+        name: "Comment on element",
+        exact: true,
+      });
+      const zoom = page.getByRole("button", { name: /^Canvas zoom/ });
+      const checkToolbar = async () => {
+        await expect
+          .poll(async () => {
+            const [target, actions, viewport, zoomBox] = await Promise.all([
+              surface.boundingBox(),
+              locate.locator("..").boundingBox(),
+              canvas.boundingBox(),
+              zoom.boundingBox(),
+            ]);
+            if (!target || !actions || !viewport || !zoomBox) return false;
+            const gap = (
+              a: NonNullable<typeof target>,
+              b: NonNullable<typeof target>,
+            ) =>
+              Math.hypot(
+                Math.max(0, a.x - b.x - b.width, b.x - a.x - a.width),
+                Math.max(0, a.y - b.y - b.height, b.y - a.y - a.height),
+              );
+            return (
+              gap(target, actions) > 0 &&
+              gap(target, actions) <= 34 &&
+              gap(zoomBox, actions) > 0 &&
+              actions.x >= viewport.x &&
+              actions.x + actions.width <= viewport.x + viewport.width
+            );
+          })
+          .toBe(true);
+        await locate.click({ trial: true });
+        await comment.click({ trial: true });
+      };
+      await checkToolbar();
+      await expect(height).toHaveAttribute("placeholder", "Auto · 64 px");
       for (const label of [
         "Width (px)",
         "Height (px)",
@@ -721,9 +781,22 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
       }
       if (process.env.OA_DESIGN_SCREENSHOTS)
         await page.screenshot({
-          path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-rectangle-design.png`,
+          path: `${process.env.OA_DESIGN_SCREENSHOTS}/desktop-rectangle-design-${browserName}.png`,
           animations: "disabled",
         });
+      await page.setViewportSize({ width: 768, height: 820 });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await checkToolbar();
+      if (process.env.OA_DESIGN_SCREENSHOTS)
+        await page.screenshot({
+          path: `${process.env.OA_DESIGN_SCREENSHOTS}/narrow-dark-rectangle-${browserName}.png`,
+          animations: "disabled",
+        });
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.emulateMedia({ colorScheme: "light" });
+    } else {
+      await expect(height).toHaveValue("72");
+      await expect(surface).toHaveCSS("height", "72px");
     }
     const snapshot = await inspect();
     const board = snapshot.native?.layout.value[0].boards[0];

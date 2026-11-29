@@ -488,9 +488,10 @@ export function DesignMainWorkspace({
           compact={false}
           commentsOpen={false}
           comments={comments}
-          properties={(creatingLayer) =>
+          properties={(creatingLayer, shapeSize) =>
             selection.element ? (
               <DesignProperties
+                shapeSize={shapeSize}
                 id={artifactId}
                 version={draftVersion}
                 editable={!pending}

@@ -224,7 +224,10 @@ export function DesignCanvas({
   imagePreviews?: Readonly<Record<string, string>>;
   selection: DesignSelection;
   onSelect: (selection: DesignSelection) => void;
-  properties?: (creatingLayer: boolean) => ReactNode;
+  properties?: (
+    creatingLayer: boolean,
+    shapeSize?: { id: string; width: number; height: number },
+  ) => ReactNode;
   propertyState?: DesignEditorState;
   setPropertyState?: Dispatch<SetStateAction<DesignEditorState>>;
   definitionGeometry?: {
@@ -412,8 +415,13 @@ export function DesignCanvas({
       setDrawer(undefined);
   }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
-  const [actionAnchor, setActionAnchor] = useState<Point>();
+  const [actionAnchor, setActionAnchor] = useState<Point & { fitted?: true }>();
   const selectionActions = useRef<HTMLDivElement>(null);
+  const [shapeSize, setShapeSize] = useState<{
+    id: string;
+    width: number;
+    height: number;
+  }>();
   const [clippedSelection, setClippedSelection] = useState<string>();
   const [preview, setPreview] = useState<{
     id: string;
@@ -489,19 +497,21 @@ export function DesignCanvas({
   useLayoutEffect(() => {
     const host = canvas.current;
     const id = element?.id;
-    if (!host || !selectedArtboard || (!id && !selection.artboard) || hand) {
+    if (!host || !selectedArtboard || (!id && !selection.artboard)) {
       setActionAnchor(undefined);
       return;
     }
     const selectedBoard = host.querySelector<HTMLElement>(
       `#board-${CSS.escape(selectedArtboard)}`,
     );
+    const layer = id
+      ? selectedBoard?.querySelector<HTMLElement>(
+          `[data-design-element="${CSS.escape(id)}"]`,
+        )
+      : undefined;
     const target =
-      id && clippedSelection !== id
-        ? selectedBoard?.querySelector<HTMLElement>(
-            `[data-design-element="${CSS.escape(id)}"]`,
-          )
-        : selectedBoard?.querySelector<HTMLElement>("[data-artboard-content]");
+      (clippedSelection !== id && layer) ||
+      selectedBoard?.querySelector<HTMLElement>("[data-artboard-content]");
     if (!target) {
       setActionAnchor(undefined);
       return;
@@ -509,6 +519,23 @@ export function DesignCanvas({
     const update = () => {
       const frame = host.getBoundingClientRect();
       const box = target.getBoundingClientRect();
+      if (
+        id &&
+        layer &&
+        (element.kind === "rectangle" || element.kind === "ellipse")
+      ) {
+        const bounds = layer.getBoundingClientRect();
+        const width = Math.round((bounds.width / viewport.scale) * 10) / 10;
+        const height = Math.round((bounds.height / viewport.scale) * 10) / 10;
+        setShapeSize((previous) =>
+          previous?.id === id &&
+          previous.width === width &&
+          previous.height === height
+            ? previous
+            : { id, width, height },
+        );
+      }
+      if (hand) return;
       const board = target.closest("[data-artboard-position]");
       const outline = board
         ?.querySelector("[data-artboard-content]")
@@ -518,6 +545,56 @@ export function DesignCanvas({
         ?.getBoundingClientRect();
       const center = (box.left + box.right) / 2 - frame.left;
       const y = (box.top + box.bottom) / 2 - frame.top - 24;
+      if (layer === target && selectionActions.current) {
+        const { offsetWidth: width, offsetHeight: height } =
+          selectionActions.current;
+        const gap = 8;
+        const minTop = frame.top + 54;
+        const maxTop = frame.bottom - 112;
+        const minLeft = frame.left + gap;
+        const maxLeft = frame.right - width - gap;
+        const clipped = outline ?? frame;
+        const left = Math.max(box.left, clipped.left, frame.left);
+        const right = Math.min(box.right, clipped.right, frame.right);
+        const top = Math.max(box.top, clipped.top, frame.top);
+        const bottom = Math.min(box.bottom, clipped.bottom, frame.bottom);
+        if (
+          left < right &&
+          top < bottom &&
+          maxLeft >= minLeft &&
+          maxTop >= minTop
+        ) {
+          const overlaps = (x: number, y: number, rect: DOMRect) =>
+            x < rect.right &&
+            x + width > rect.left &&
+            y < rect.bottom &&
+            y + height > rect.top;
+          const handles = Array.from(
+            host.querySelectorAll("[data-layer-geometry-control]"),
+            (node) => node.getBoundingClientRect(),
+          );
+          const obstacles = [box, ...(title ? [title] : []), ...handles];
+          const midX = (left + right - width) / 2;
+          const midY = (top + bottom - height) / 2;
+          for (const [x, y] of [
+            [right + gap, midY],
+            [left - width - gap, midY],
+            [midX, bottom + gap],
+            [midX, top - height - gap],
+          ]) {
+            const fittedX = Math.max(minLeft, Math.min(maxLeft, x));
+            const fittedY = Math.max(minTop, Math.min(maxTop, y));
+            if (obstacles.some((rect) => overlaps(fittedX, fittedY, rect)))
+              continue;
+            setActionAnchor({
+              x: fittedX - frame.left + width / 2,
+              y: fittedY - frame.top,
+              fitted: true,
+            });
+            return;
+          }
+        }
+      }
       // Place artboard actions beside the title, above it, or just inside
       // the board's top edge when Fit leaves no room outside.
       if (!id && title && selectionActions.current) {
@@ -549,11 +626,14 @@ export function DesignCanvas({
     const observer = new ResizeObserver(update);
     observer.observe(host);
     observer.observe(target);
+    if (layer && layer !== target) observer.observe(layer);
+    if (selectionActions.current) observer.observe(selectionActions.current);
     const title = selectedBoard?.querySelector("[data-artboard-select]");
     if (title) observer.observe(title);
     return () => observer.disconnect();
   }, [
     element?.id,
+    element?.kind,
     selectedArtboard,
     selection.artboard,
     clippedSelection,
@@ -3083,7 +3163,10 @@ export function DesignCanvas({
                 }
               />
             ) : (
-              properties?.(creatingLayer)
+              properties?.(
+                creatingLayer,
+                shapeSize?.id === element?.id ? shapeSize : undefined,
+              )
             )}
           </div>
         ) : (
@@ -3387,7 +3470,9 @@ export function DesignCanvas({
             ref={selectionActions}
             className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
             style={{
-              left: `clamp(${element ? 84 : 33}px, ${actionAnchor?.x ?? viewport.x + (rects[boardIndex].x + rects[boardIndex].width / 2) * viewport.scale}px, calc(100% - ${element ? 84 : 33}px))`,
+              left: actionAnchor?.fitted
+                ? actionAnchor.x
+                : `clamp(${element ? 84 : 33}px, ${actionAnchor?.x ?? viewport.x + (rects[boardIndex].x + rects[boardIndex].width / 2) * viewport.scale}px, calc(100% - ${element ? 84 : 33}px))`,
               top: `clamp(54px, ${actionAnchor?.y ?? viewport.y + rects[boardIndex].y * viewport.scale - 80}px, calc(100% - 112px))`,
             }}
           >
