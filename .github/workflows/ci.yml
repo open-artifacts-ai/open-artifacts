@@ -280,7 +280,7 @@ jobs:
             # packages/shared is here too: the bus bundles its secrets and
             # harness-skills sources, so a shared change can break the tarball.
             if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
-              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$)' <<< "$files"; then
+              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
               run=true
             fi
           fi
@@ -311,15 +311,15 @@ jobs:
           npm pack --pack-destination "$out"
           tgz=$(ls "$out"/*.tgz)
           echo "packed $tgz"
-          # The exact class this job exists for: the bundle keeping an import of
-          # a workspace package that only resolves inside the monorepo.
-          if grep -nE "from *[\"']@oa/" dist/index.js; then
-            echo "::error::the bundle still imports a workspace package (@oa/*); add a bundle alias or import a subpath the bundle can resolve"
-            exit 1
-          fi
           cd "$clean"
           npm init -y > /dev/null
           npm install --ignore-scripts "$tgz"
+          # #2994 / #2999: verify every static and dynamic import in the built
+          # bundle (no @oa/* workspace imports left, and every external resolves
+          # inside the installed tarball).
+          node --experimental-import-meta-resolve --experimental-strip-types "$GITHUB_WORKSPACE/scripts/ci/check-bus-bundle.ts" \
+            "$GITHUB_WORKSPACE/packages/bus-cli/dist" \
+            --installed "$clean/node_modules/@open-artifacts/bus"
           got=$(./node_modules/.bin/oa-bus --version)
           echo "$got"
           [ "$got" = "oa-bus 0.0.0-pr" ] || { echo "::error::the packed bin reports '$got'"; exit 1; }
