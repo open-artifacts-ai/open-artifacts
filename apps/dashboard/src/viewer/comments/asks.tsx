@@ -27,6 +27,7 @@ import {
   useTakeBackAsk,
 } from "../../api/comments";
 import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
+import { endDate, firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
@@ -125,9 +126,55 @@ export function nextAskFor(
 }
 
 type DState = MentionDelivery;
+type RequestFact = NonNullable<CommentT["requestFacts"]>[number];
 /** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
 type Shown = DState | "sending" | "busy";
 const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
+
+const factMap = (facts?: readonly RequestFact[]) =>
+  new Map((facts ?? []).map((f) => [f.key, f]));
+
+const lapsedDate = (lapsesAt?: string): string => {
+  if (!lapsesAt) return "";
+  const ms = Date.parse(lapsesAt);
+  return Number.isFinite(ms) ? endDate(ms) : "";
+};
+
+/** #2577: tooltip/description copy when the server reports a per-target requestFact. */
+export const factMarkText = (
+  name: string,
+  fact: RequestFact,
+  owner?: string,
+): string => {
+  const who = owner ? firstName(owner) : "the owner";
+  if (fact.status === "waiting_owner") return `${name}: Waiting for ${who}`;
+  if (fact.status === "lapsed") {
+    const d = lapsedDate(fact.lapsesAt);
+    return d
+      ? `${name}: not allowed within 7 days (lapsed ${d})`
+      : `${name}: not allowed within 7 days`;
+  }
+  return `${name}: offline, held until it's back`;
+};
+
+/** #2577: comment problem line when the server reports a per-target requestFact. */
+export const factProblemLine = (
+  name: string,
+  fact: RequestFact,
+  owner?: string,
+): string => {
+  const who = owner ? firstName(owner) : undefined;
+  if (fact.status === "waiting_owner")
+    return `Waiting for ${who ?? "the owner"}`;
+  if (fact.status === "lapsed") {
+    const d = lapsedDate(fact.lapsesAt);
+    const why = who ? `${who} didn't allow it` : "not allowed";
+    return d
+      ? `${name} didn't get this: ${why} within 7 days (lapsed ${d}).`
+      : `${name} didn't get this: ${why} within 7 days.`;
+  }
+  return `${name} is offline. Held until it's back.`;
+};
 
 /** A queued notice is delivered within moments; it is "held" only after this long. */
 export const HELD_AFTER_MS = 30_000;
@@ -163,7 +210,7 @@ export const busyText = (
 /** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
 function useShown(
   createdAt: string | undefined,
-  items: readonly { delivery: DState; busy?: boolean }[],
+  items: readonly { delivery: DState; busy?: boolean; fact?: RequestFact }[],
 ) {
   const [, tick] = useState(0);
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
@@ -177,14 +224,22 @@ function useShown(
   const end = until.current;
   const sending = Date.now() < end;
   const pending =
-    sending && items.some((x) => x.delivery === "queued" && !x.busy);
+    sending && items.some((x) => x.delivery === "queued" && !x.busy && !x.fact);
   useEffect(() => {
     if (!pending) return;
     const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
     return () => clearTimeout(t);
   }, [pending, end]);
-  return (d: DState, busy?: boolean): Shown =>
-    d === "queued" ? (busy ? "busy" : sending ? "sending" : "queued") : d;
+  return (d: DState, busy?: boolean, fact?: RequestFact): Shown =>
+    fact
+      ? "queued"
+      : d === "queued"
+        ? busy
+          ? "busy"
+          : sending
+            ? "sending"
+            : "queued"
+        : d;
 }
 
 /** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
@@ -322,10 +377,12 @@ function MarkedChip({
   p,
   guest,
   createdAt,
+  fact,
 }: {
   text: string;
   face: Parameters<typeof PartyFace>[0]["p"] & {
     name: string;
+    for?: string;
     delivery: DState;
     busy?: boolean;
     busySince?: string;
@@ -333,12 +390,15 @@ function MarkedChip({
   p: Parameters<typeof PartyFace>[0]["p"];
   guest: boolean;
   createdAt?: string;
+  fact?: RequestFact;
 }) {
   const { open, props, float } = useDetail();
   const shown = useShown(createdAt, [
-    { delivery: face.delivery, busy: face.busy },
-  ])(face.delivery, face.busy);
-  const detail = markText(face.name, shown, true, face.busySince);
+    { delivery: face.delivery, busy: face.busy, fact },
+  ])(face.delivery, face.busy, fact);
+  const detail = fact
+    ? factMarkText(face.name, fact, face.for)
+    : markText(face.name, shown, true, face.busySince);
   const did = useId();
   return (
     <span className="relative inline-block align-middle">
@@ -350,7 +410,8 @@ function MarkedChip({
         type="button"
         data-mention-chip=""
         data-delivery={face.delivery}
-        data-delivery-busy={shown === "busy" ? "" : undefined}
+        data-delivery-busy={!fact && shown === "busy" ? "" : undefined}
+        data-request-fact={fact?.status}
         aria-describedby={did}
         aria-expanded={open}
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-accent-soft)] px-1 py-0.5 text-[var(--oa-accent-fg)] font-[inherit] text-[length:inherit]"
@@ -389,7 +450,12 @@ const problemLine = (
         ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
         : `${name} isn't on the bus anymore. Mention another agent.`;
 
-type Problem = { id: string; m: CommentNotified; notified: boolean };
+type Problem = {
+  id: string;
+  m: CommentNotified;
+  notified: boolean;
+  fact?: RequestFact;
+};
 
 /** Per comment, the problems that are new in it: an agent held or expired in an
     earlier comment of the thread is not told again, only marked. */
@@ -397,16 +463,23 @@ export function newProblems(comments: readonly CommentT[]) {
   const seen = new Set<string>();
   const out = new Map<string, Problem[]>();
   for (const c of comments) {
+    const facts = factMap(c.requestFacts);
     const list: Problem[] = [];
+    const addedKeys = new Set<string>();
     const add = (m: CommentMention, notified: boolean) => {
-      if (!m.delivery || !isWait(m.delivery)) return;
-      const id = `${m.key}:${m.delivery}`;
+      const fact = facts.get(m.key);
+      if (!fact && (!m.delivery || !isWait(m.delivery))) return;
+      const id = fact
+        ? `${m.key}:fact:${fact.status}`
+        : `${m.key}:${m.delivery}`;
       if (seen.has(id)) return;
       seen.add(id);
+      addedKeys.add(m.key);
       list.push({
         id: `${notified ? "n" : "m"}-${m.key}`,
-        m: m as CommentNotified,
+        m: { ...m, delivery: m.delivery ?? "queued" } as CommentNotified,
         notified,
+        fact,
       });
     };
     for (const m of c.mentions ?? []) add(m, false);
@@ -428,30 +501,35 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy).
+  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy or requestFact).
   const shownOf = useShown(
     c.createdAt,
-    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy })),
+    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy, fact: p.fact })),
   );
-  const list = all.filter((p) => shownOf(p.m.delivery, p.m.busy) !== "sending");
+  const list = all.filter(
+    (p) => shownOf(p.m.delivery, p.m.busy, p.fact) !== "sending",
+  );
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
-      {list.map(({ id, m, notified }) => (
+      {list.map(({ id, m, notified, fact }) => (
         <li
           key={id}
           {...(notified
             ? { "data-notified": m.key }
             : { "data-mention": m.key })}
+          data-request-fact={fact?.status}
           className="flex items-center gap-1"
         >
           <PartyFace p={m} guest={guest} />
-          {problemLine(
-            m.name,
-            shownOf(m.delivery, m.busy),
-            notified,
-            m.busySince,
-          )}
+          {fact
+            ? factProblemLine(m.name, fact, m.for)
+            : problemLine(
+                m.name,
+                shownOf(m.delivery, m.busy),
+                notified,
+                m.busySince,
+              )}
         </li>
       ))}
     </ul>
@@ -462,11 +540,14 @@ export function Delivery({
 export function DeliveryFaces({
   mentions = [],
   told = [],
+  requestFacts,
   createdAt,
   compact = false,
 }: {
   mentions?: readonly CommentNotified[];
   told?: readonly CommentNotified[];
+  /** #2577: per-target request facts on the sender's own comment. */
+  requestFacts?: readonly RequestFact[];
   /** The comment's createdAt: a queued notice reads "sending" until it is HELD_AFTER_MS old. */
   createdAt?: string;
   /** A tight header: the summary mark and its count, no faces. */
@@ -474,18 +555,22 @@ export function DeliveryFaces({
 }) {
   const { open, props, float } = useDetail();
   const did = useId();
+  const facts = factMap(requestFacts);
   const seen = new Set<string>();
   // A mention keeps its own wording for a gone agent ("not on the bus"), as its chip does.
   const merged = [
-    ...mentions.map((m) => ({ ...m, mention: true })),
-    ...told.map((m) => ({ ...m, mention: false })),
+    ...mentions.map((m) => ({ ...m, mention: true, fact: facts.get(m.key) })),
+    ...told.map((m) => ({ ...m, mention: false, fact: facts.get(m.key) })),
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
   const shownOf = useShown(
     createdAt,
-    merged.map((m) => ({ delivery: m.delivery, busy: m.busy })),
+    merged.map((m) => ({ delivery: m.delivery, busy: m.busy, fact: m.fact })),
   );
   if (!merged.length) return null;
-  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery, m.busy) }));
+  const all = merged.map((m) => ({
+    ...m,
+    shown: shownOf(m.delivery, m.busy, m.fact),
+  }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
   const rank = (d: Shown) => (isWait(d) ? 2 : d === "sending" ? 1 : 0);
@@ -494,6 +579,10 @@ export function DeliveryFaces({
   const held = told2.filter((m) => isWait(m.shown)).length;
   const sending = told2.length - ok - held;
   const rows = [...sorted, ...all.filter((m) => m.shown === "withdrawn")];
+  const rowText = (m: (typeof rows)[number]) =>
+    m.fact
+      ? factMarkText(m.name, m.fact, m.for)
+      : markText(m.name, m.shown, m.mention, m.busySince);
   const faces: Face[] = sorted.map((m) => ({
     key: m.key,
     round: false,
@@ -506,9 +595,7 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows
-          .map((m) => markText(m.name, m.shown, m.mention, m.busySince))
-          .join(". ")}
+        {rows.map(rowText).join(". ")}
       </span>
       <button
         type="button"
@@ -547,10 +634,11 @@ export function DeliveryFaces({
             <span
               key={m.key}
               data-told={m.key}
+              data-request-fact={m.fact?.status}
               className="flex items-center gap-1.5"
             >
               <PartyFace p={m} />
-              {markText(m.name, m.shown, m.mention, m.busySince)}
+              {rowText(m)}
             </span>
           ))}
         </span>
@@ -1499,12 +1587,15 @@ type MentionedProps = {
   mentions?: readonly (Parameters<typeof PartyFace>[0]["p"] & {
     key: string;
     name: string;
+    for?: string;
     delivery?: DState;
     busy?: boolean;
     busySince?: string;
     /** A mentioned person, shown with their initials. */
     person?: CommentAuthor;
   })[];
+  /** #2577: per-target request facts on the sender's own comment. */
+  requestFacts?: readonly RequestFact[];
   guest?: boolean;
   /** #2229: show each mention's delivery in its chip. */
   marks?: boolean;
@@ -1515,9 +1606,10 @@ type MentionedProps = {
 /** One run of plain text with its mention chips. Links were cut out by the parser. */
 function mentioned(
   body: string,
-  { mentions, guest = false, marks, createdAt }: MentionedProps,
+  { mentions, requestFacts, guest = false, marks, createdAt }: MentionedProps,
 ): React.ReactNode[] {
   if (!mentions?.length) return [body];
+  const facts = factMap(requestFacts);
   const names = [...new Set(mentions.map((m) => m.name))]
     .sort((x, y) => y.length - x.length)
     .map(esc);
@@ -1543,6 +1635,7 @@ function mentioned(
           p={face}
           guest={guest}
           createdAt={createdAt}
+          fact={facts.get(face.key)}
         />,
       );
       last = end;

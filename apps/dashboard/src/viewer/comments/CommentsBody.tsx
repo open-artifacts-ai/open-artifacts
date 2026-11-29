@@ -1281,11 +1281,13 @@ function Who({
   at,
   edited,
   hideTime = false,
+  askedBy,
 }: {
   a: CommentAuthor;
   at: string;
   edited: boolean;
   hideTime?: boolean;
+  askedBy?: string;
 }) {
   const isAgent = a.kind === "agent";
   return (
@@ -1318,7 +1320,7 @@ function Who({
           </span>
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
-        <AuthorSub a={a} />
+        <AuthorSub a={a} askedBy={askedBy} />
       </div>
     </div>
   );
@@ -1388,7 +1390,7 @@ function CommentRow({
             <div className="flex min-w-0 flex-col self-center">
               <AskFrom c={c} when className="m-0 min-w-0" />
               {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} />
+              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
             </div>
           </div>
         ) : (
@@ -1397,6 +1399,7 @@ function CommentRow({
             at={c.createdAt}
             edited={c.editedAt !== null}
             hideTime={tight.stage >= 1}
+            askedBy={c.askedBy?.name}
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
@@ -1404,6 +1407,7 @@ function CommentRow({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
+              requestFacts={c.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -1498,6 +1502,7 @@ function CommentRow({
                   <MentionedText
                     body={c.body}
                     mentions={mentionsWithPeople(c)}
+                    requestFacts={c.requestFacts}
                     guest={api.guest}
                     marks={marks}
                     createdAt={c.createdAt}
@@ -1513,6 +1518,7 @@ function CommentRow({
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
                   guest={api.guest}
                   marks={marks}
                   createdAt={c.createdAt}
