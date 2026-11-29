@@ -105,8 +105,43 @@ export function errorResult(e: unknown): CallToolResult {
 }
 
 /**
+ * Appends a server notice (CPU-limit nudge or unlinked-agent note) to a tool
+ * result: always appends a text content block, and when `r` is a successful
+ * structured result, mirrors the notice into `structuredContent.notices` so
+ * structuredContent-reading clients (Claude Code, Codex, OpenCode) don't drop
+ * it and non-structuredContent clients (Antigravity) get it in the serialized
+ * JSON payload too (#3473). Never adds `structuredContent` to errors or
+ * non-structured tools (e.g. `get_comment_picture`).
+ */
+function appendNotice(r: CallToolResult, notice: string): CallToolResult {
+  const content: CallToolResult["content"] = [
+    ...r.content,
+    { type: "text" as const, text: notice },
+  ];
+  if (
+    r.isError ||
+    !r.structuredContent ||
+    typeof r.structuredContent !== "object"
+  ) {
+    return { ...r, content };
+  }
+  const sc = r.structuredContent as Record<string, unknown>;
+  const prev = Array.isArray(sc.notices) ? sc.notices : [];
+  return {
+    ...r,
+    content,
+    structuredContent: {
+      ...sc,
+      notices: [...prev, notice],
+    },
+  };
+}
+
+/**
  * Runs a tool body, mapping thrown errors to an isError result. Appends the
- * CPU-limit nudge as its own text item (from the per-isolate usage memo; no fetch).
+ * CPU-limit nudge as its own text item and mirrors it into
+ * `structuredContent.notices` on structured results (from the per-isolate
+ * usage memo; no fetch).
  */
 export async function guard(
   fn: () => Promise<CallToolResult>,
@@ -118,9 +153,7 @@ export async function guard(
     r = errorResult(e);
   }
   const nudge = cpuNudge();
-  return nudge
-    ? { ...r, content: [...r.content, { type: "text", text: nudge }] }
-    : r;
+  return nudge ? appendNotice(r, nudge) : r;
 }
 
 export function createServer(ctx: McpContext): McpServer {
@@ -526,14 +559,17 @@ async function withUnlinkedNote(
       return r;
     const note = unlinkedNote(why);
     if (!note) return r;
+    const next = appendNotice(r, note);
     const line = unlinkedLine(why);
-    return {
-      ...r,
-      content: [...r.content, { type: "text" as const, text: note }],
-      ...(line && r.structuredContent && typeof r.structuredContent === "object"
-        ? { structuredContent: { ...r.structuredContent, notLinked: line } }
-        : {}),
-    };
+    return line &&
+      !next.isError &&
+      next.structuredContent &&
+      typeof next.structuredContent === "object"
+      ? {
+          ...next,
+          structuredContent: { ...next.structuredContent, notLinked: line },
+        }
+      : next;
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);
     return r;
