@@ -669,7 +669,11 @@ describe("removing an agent: its asks and one retry (#2240)", () => {
   });
 
   /** An env whose hub loses the reply of the first withdrawHeld (after it ran), via `lose`. */
-  const flaky = (lose: () => Promise<never> | never, failRetry = false) => {
+  const flaky = (
+    lose: () => Promise<never> | never,
+    failRetry = false,
+    onFirstCall?: () => void,
+  ) => {
     let calls = 0;
     const ns = E.BUS_HUB as unknown as DurableObjectNamespace;
     const wrapped = {
@@ -684,6 +688,7 @@ describe("removing an agent: its asks and one retry (#2240)", () => {
                   const run = (x: unknown) =>
                     (real.withdrawHeld as (x: unknown) => Promise<unknown>)(x);
                   if (calls === 1) {
+                    onFirstCall?.();
                     await run(a);
                     return lose();
                   }
@@ -783,7 +788,16 @@ describe("removing an agent: its asks and one retry (#2240)", () => {
       const root = t.comments[0] as Comment;
       await seedAsker(s, t, root.id);
       await hold("asker", s.claude, s.id, root.id);
-      const f = flaky(() => new Promise<never>(() => {}));
+      // Restore the normal timeout once the first call starts (its 50 ms timer
+      // is already armed in withdrawOnce), so the retry RPC never races 50 ms
+      // on a loaded runner (#2700).
+      const f = flaky(
+        () => new Promise<never>(() => {}),
+        false,
+        () => {
+          withdrawHeldTimeout.ms = 10_000;
+        },
+      );
       const done = removeVia(f.e2, s, t);
       await done;
       expect(f.calls()).toBe(2);
