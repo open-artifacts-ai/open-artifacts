@@ -10,6 +10,7 @@ export function ArtboardContent({
   elements,
   appearance,
   imageBase,
+  version,
   selectedElement,
   onSelect,
   onOpenArtboard,
@@ -21,6 +22,7 @@ export function ArtboardContent({
   elements: NonNullable<DesignSource["native"]>["elements"];
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
   imageBase?: string;
+  version: number;
   selectedElement?: string;
   onSelect: (id: string) => void;
   onOpenArtboard: (id: string) => void;
@@ -82,7 +84,8 @@ export function ArtboardContent({
                   role="status"
                   className="block rounded border border-red-300 bg-red-50 p-1 text-xs text-red-900"
                 >
-                  Image unavailable
+                  Image unavailable on {artboard.name}, layer {label}, version{" "}
+                  {version}.
                 </span>
               ) : (
                 <img

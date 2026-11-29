@@ -269,7 +269,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       buffer: Buffer.from("invalid"),
     });
     await expect(upload).toHaveAttribute("aria-invalid", "true");
-    await expect(page.getByRole("alert")).toContainText("8 MiB");
+    await expect(page.getByRole("alert")).toContainText("25 MiB");
     await page.route(
       "**/api/v1/uploads/*?**",
       async (route) => {
@@ -356,18 +356,32 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await expectImage(mark, photoPath, imageWidth);
     expect(await inspect()).toEqual(uploaded);
-    // Complete PNG chunks and CRCs, with a deliberately invalid zlib stream.
+    // Complete PNG chunks and CRCs, with a color format the browser rejects.
     const invalidPixels = {
       name: "invalid-pixels.png",
       mimeType: "image/png",
       buffer: Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAFElEQVRpbnZhbGlkIHpsaWIgcGF5bG9hZNnlkwYAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAwYAAABoxfWYAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
         "base64",
       ),
     };
     await upload.setInputFiles(invalidPixels);
-    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
-    const invalidPath = `design/assets/${createHash("sha256").update(invalidPixels.buffer).digest("hex")}.png`;
+    await expect(page.getByRole("alert")).toContainText(
+      "could not be decoded in your browser",
+    );
+    await expect(field("Image description")).toHaveValue("Keep this draft");
+    expect(await inspect()).toEqual(uploaded);
+    const pendingRecovery = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMo0okEAAILAPhvEyxMAAAAAElFTkSuQmCC",
+      "base64",
+    );
+    await upload.setInputFiles({
+      name: "pending-recovery.png",
+      mimeType: "image/png",
+      buffer: pendingRecovery,
+    });
+    await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
+    const invalidPath = `design/assets/${createHash("sha256").update(pendingRecovery).digest("hex")}.png`;
     const failedRequests: Array<z.infer<typeof DesignApplySchema>> = [];
     await page.route(
       saveRoute,
@@ -410,7 +424,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     // Chromium's file chooser interception models dismissal with an empty selection.
     await cancelled.setFiles([]);
     await expect(chooseAnother).toBeFocused();
-    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
+    await expect(page.getByText("pending-recovery.png selected")).toBeVisible();
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await page.keyboard.press("Shift+Tab");
     await expect(retrySave).toBeFocused();
@@ -468,8 +482,9 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const afterPickerUndo = await inspect();
     await field("Image description").fill("Keep this draft");
     await upload.setInputFiles(invalidPixels);
-    await expect(page.getByText("invalid-pixels.png selected")).toBeVisible();
-    await save.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "could not be decoded in your browser",
+    );
     await expect(upload).toHaveAttribute("aria-invalid", "true");
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await expectImage(mark, photoPath, imageWidth);
@@ -543,7 +558,12 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     const beforeHandoff = await inspect();
     const imageType = fixtures ? "image/jpeg" : "image/png";
     const extension = fixtures ? "jpg" : "png";
-    const uploadImage = async (bytes: Buffer, type: string, suffix: string) => {
+    const uploadImage = async (
+      bytes: Buffer,
+      type: string,
+      suffix: string,
+      snapshot = beforeHandoff,
+    ) => {
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       const path = `design/assets/${sha256}.${suffix}`;
       const slot = UploadCreatedSchema.parse(
@@ -569,12 +589,12 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
           })
         ).ok,
       ).toBe(true);
-      const look = beforeHandoff.native?.appearance?.[mark];
+      const look = snapshot.native?.appearance?.[mark];
       return {
         path,
         command: {
           requestId: randomUUID(),
-          baseVersion: beforeHandoff.version,
+          baseVersion: snapshot.version,
           changes: [
             {
               field: designAppearanceField(mark),
@@ -611,7 +631,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       const rejected = await call("design_apply", bad.command);
       expect(rejected.isError).toBe(true);
       expect(JSON.stringify(rejected.content)).toContain(
-        "could not be decoded",
+        "structure is incomplete or invalid",
       );
       expect(await inspect()).toEqual(beforeHandoff);
     }
@@ -706,30 +726,93 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
       mobile.getByRole("button", { name: "Save changes" }),
     ).toBeVisible();
 
-    // Simulate an already-saved asset whose bytes now fail to decode.
-    const damagedAsset = `**/${photoPath}`;
-    await page.route(damagedAsset, (route) =>
-      route.fulfill({ contentType: "image/png", body: truncated }),
-    );
-    await page.reload();
-    const repair = desktop.getByRole("button", {
-      name: "Replace image",
-      exact: true,
-    });
-    await expect(
-      desktop.getByText("Image unavailable", { exact: true }),
-    ).toBeVisible();
-    await selectBoard("Desktop Artboard 1");
-    await repair.click();
-    await expect(upload).toBeVisible();
-    if (screenshotDir)
-      await page.screenshot({ path: `${screenshotDir}/image-repair.png` });
-    await page.goto(viewerPath(id, uploaded.version));
-    await expect(
-      desktop.getByText("Image unavailable", { exact: true }),
-    ).toBeVisible();
-    await expect(repair).toHaveCount(0);
-    await page.unroute(damagedAsset);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const brokenImages = [
+      [
+        Buffer.from(
+          "ffd8ffc5000b080001000101011100ffda0008010100003f00ffd9",
+          "hex",
+        ),
+        "image/jpeg",
+        "jpg",
+      ],
+      [
+        Buffer.from(
+          "524946461a00000057454250565038200e0000000000009d012ad007d00700000000",
+          "hex",
+        ),
+        "image/webp",
+        "webp",
+      ],
+    ] as const;
+    for (const [bytes, mime, suffix] of brokenImages) {
+      await selectBoard("Desktop Artboard 1");
+      const before = await inspect();
+      const broken = await uploadImage(bytes, mime, suffix, before);
+      const accepted = await call("design_apply", broken.command);
+      expect(accepted.isError).toBeFalsy();
+      expect(JSON.stringify(accepted.content)).toContain(
+        "structure, not pixel decoding",
+      );
+      const committed = DesignCommitSchema.parse(accepted.structuredContent);
+      expect(committed.version).toBe(before.version + 1);
+      expect(
+        (await call("design_apply", broken.command)).structuredContent,
+      ).toEqual(accepted.structuredContent);
+      await page.goto(viewerPath(id, committed.version));
+      const diagnostic = desktop.getByText(
+        new RegExp(
+          `Image unavailable on Desktop Artboard 1, layer .+, version ${committed.version}`,
+        ),
+      );
+      await expect(diagnostic).toBeVisible();
+      const original = R.versionFile(id, committed.version, broken.path);
+      expect(await (await page.request.get(original)).body()).toEqual(bytes);
+      await expect(
+        desktop.getByRole("button", { name: "Replace image", exact: true }),
+      ).toHaveCount(0);
+      await page.goto(viewerPath(id));
+      await selectBoard("Desktop Artboard 1");
+      const repair = desktop.getByRole("button", {
+        name: "Replace image",
+        exact: true,
+      });
+      await repair.focus();
+      await page.keyboard.press("Enter");
+      await expect(upload).toBeFocused();
+      const fixtures = process.env.OA_DESIGN_COMPAT_IMAGES;
+      const good = fixtures
+        ? readFileSync(
+            join(
+              fixtures,
+              suffix === "jpg" ? "healthy-12mp.jpg" : "healthy-cmyk.jpg",
+            ),
+          )
+        : photo;
+      const repairedType = fixtures ? "image/jpeg" : "image/png";
+      const repairedPath = `design/assets/${createHash("sha256").update(good).digest("hex")}.${fixtures ? "jpg" : "png"}`;
+      await upload.setInputFiles({
+        name: "repair",
+        mimeType: repairedType,
+        buffer: good,
+      });
+      await expect(page.getByText("repair selected")).toBeVisible();
+      await save.click();
+      await expectImage(
+        mark,
+        repairedPath,
+        fixtures ? (suffix === "jpg" ? 4000 : 24) : imageWidth,
+      );
+      expect((await inspect()).version).toBe(committed.version + 1);
+      expect(await (await page.request.get(original)).body()).toEqual(bytes);
+      console.log(
+        `Design ${mime}: v${committed.version} pinned original ${bytes.length} bytes; keyboard repair v${committed.version + 1}, ${good.length} bytes`,
+      );
+      if (screenshotDir)
+        await page.screenshot({
+          path: `${screenshotDir}/image-repair-${suffix}.png`,
+        });
+    }
     await page.goto(viewerPath(id, initial.version));
     await expect(insert).toHaveCount(0);
     await expect(layer(title)).toHaveText("Workspace settings");

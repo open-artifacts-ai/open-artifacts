@@ -1,8 +1,9 @@
 import {
   checkEntry,
-  DESIGN_IMAGE_DECODE_MAX_BYTES,
-  DESIGN_IMAGE_DECODE_MAX_PIXELS,
+  DESIGN_IMAGE_MAX_PIXELS,
+  DESIGN_IMAGE_MAX_SIDE,
   hasCompleteDesignImage,
+  LIMITS,
   R,
   SNIFF_BYTES,
   UploadCreatedSchema,
@@ -23,6 +24,7 @@ export function DesignImageInput({
   name,
   value,
   editable,
+  focusRequest,
   onUpload,
   onBusy,
   onClear,
@@ -35,6 +37,7 @@ export function DesignImageInput({
   name: string;
   value: string;
   editable: boolean;
+  focusRequest?: string;
   onUpload: (path: string, uploadId: string) => void;
   onBusy: (busy: boolean) => void;
   onClear: () => void;
@@ -47,6 +50,9 @@ export function DesignImageInput({
   const retrySaveButton = useRef<HTMLButtonElement>(null);
   const chooseImageButton = useRef<HTMLButtonElement>(null);
   const restoreUploadFocus = useRef(false);
+  useEffect(() => {
+    if (focusRequest) fileInput.current?.focus();
+  }, [focusRequest]);
   useEffect(() => {
     if (retryableSave) retrySaveButton.current?.focus();
   }, [retryableSave]);
@@ -61,7 +67,7 @@ export function DesignImageInput({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState<File>();
   const [filename, setFilename] = useState("");
-  const limit = DESIGN_IMAGE_DECODE_MAX_BYTES / (1024 * 1024);
+  const limit = LIMITS.fileBytes / (1024 * 1024);
   const submit = async (file: File) => {
     if (lock.current) return;
     const extension = extensions[file.type];
@@ -70,7 +76,7 @@ export function DesignImageInput({
     if (
       !Object.hasOwn(extensions, file.type) ||
       !file.size ||
-      file.size > DESIGN_IMAGE_DECODE_MAX_BYTES
+      file.size > LIMITS.fileBytes
     ) {
       setError(`Choose a PNG, JPEG or WebP image up to ${limit} MiB.`);
       return;
@@ -105,6 +111,29 @@ export function DesignImageInput({
           "This image is incomplete or could not be decoded. Choose another file.",
         );
         return;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      try {
+        const image = new Image();
+        image.src = previewUrl;
+        await image.decode();
+        if (
+          image.naturalWidth > DESIGN_IMAGE_MAX_SIDE ||
+          image.naturalHeight > DESIGN_IMAGE_MAX_SIDE ||
+          image.naturalWidth * image.naturalHeight > DESIGN_IMAGE_MAX_PIXELS
+        ) {
+          setError(
+            "The image exceeds 8,192 px per side or 32 megapixels. Choose another file.",
+          );
+          return;
+        }
+      } catch {
+        setError(
+          "This image could not be decoded in your browser. Choose another file.",
+        );
+        return;
+      } finally {
+        URL.revokeObjectURL(previewUrl);
       }
       const sha256 = Array.from(
         new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -168,30 +197,33 @@ export function DesignImageInput({
           />
           <p id={`${id}-hint`} className="text-muted-foreground">
             Still PNG, JPEG or WebP. Up to {limit} MiB, 8,192 px per side and{" "}
-            {DESIGN_IMAGE_DECODE_MAX_PIXELS / 1_000_000} megapixels.
+            {DESIGN_IMAGE_MAX_PIXELS / 1_000_000} megapixels.
           </p>
           {message && (
             <p id={`${id}-error`} role="alert" className="text-destructive">
               {message}
             </p>
           )}
-          {retryableSave && !error && (
+          {(retryableSave || error || saveError) && (
             <div className="flex flex-wrap gap-2">
-              <Button
-                ref={retrySaveButton}
-                type="submit"
-                size="sm"
-                variant="outline"
-                aria-describedby={`${id}-error`}
-              >
-                Retry save
-              </Button>
+              {retryableSave && !error && (
+                <Button
+                  ref={retrySaveButton}
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  aria-describedby={`${id}-error`}
+                >
+                  Retry save
+                </Button>
+              )}
               <Button
                 ref={chooseImageButton}
                 type="button"
                 size="sm"
                 variant="outline"
                 aria-describedby={`${id}-error`}
+                disabled={busy}
                 onClick={() => fileInput.current?.click()}
               >
                 Choose another image

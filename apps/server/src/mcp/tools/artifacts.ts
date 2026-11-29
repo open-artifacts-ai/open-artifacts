@@ -26,17 +26,17 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
-import {
-  findInText,
-  htmlToText,
-  unifiedDiff,
-} from "../../services/page-text.js";
 import { listComments } from "../../services/comments.js";
 import {
   commitDesign,
   createDesign,
   inspectDesign,
 } from "../../services/design.js";
+import {
+  findInText,
+  htmlToText,
+  unifiedDiff,
+} from "../../services/page-text.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -139,7 +139,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     ({ id, ...input }) =>
       guard(async () =>
         ok(
-          "Updated Design",
+          "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.",
           await commitDesign(env, user, id, input, t.agentNow(), t.exec),
         ),
       ),

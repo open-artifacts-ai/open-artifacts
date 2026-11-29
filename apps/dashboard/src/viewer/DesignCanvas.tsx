@@ -71,6 +71,7 @@ export type DesignSelection = {
   element?: string;
   artboard?: string;
   focus?: boolean;
+  replaceImage?: string;
 };
 
 export function DesignCanvas({
@@ -866,6 +867,7 @@ export function DesignCanvas({
                     elements={native.elements}
                     appearance={native.appearance}
                     imageBase={imageBase}
+                    version={version}
                     selectedElement={element?.id}
                     onSelect={(element) =>
                       onSelect({ page: page?.id, element })
@@ -873,7 +875,11 @@ export function DesignCanvas({
                     onReplaceImage={
                       editable && properties
                         ? (element) => {
-                            onSelect({ page: page?.id, element });
+                            onSelect({
+                              page: page?.id,
+                              element,
+                              replaceImage: crypto.randomUUID(),
+                            });
                             if (!properties.open) properties.onClick();
                           }
                         : undefined

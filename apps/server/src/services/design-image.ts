@@ -1,163 +1,286 @@
-import { Buffer } from "node:buffer";
-import { crc32, inflateSync } from "node:zlib";
-import jpegFactory from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
-import jpegWasm from "@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm";
-import { initEmscriptenModule } from "@jsquash/jpeg/utils.js";
-import { decodeOnce as decodePng } from "@jsquash/png/codec/pkg/squoosh_png.js";
-import pngWasm from "@jsquash/png/codec/pkg/squoosh_png_bg.wasm";
-import webpFactory from "@jsquash/webp/codec/dec/webp_dec.js";
-import webpWasm from "@jsquash/webp/codec/dec/webp_dec.wasm";
+import { crc32 } from "node:zlib";
 import {
-  DESIGN_IMAGE_DECODE_MAX_BYTES,
-  DESIGN_IMAGE_DECODE_MAX_PIXELS,
+  DESIGN_IMAGE_MAX_PIXELS,
   DESIGN_IMAGE_MAX_SIDE,
-  hasCompleteDesignImage,
+  LIMITS,
 } from "@oa/shared";
 import { ApiError } from "../http/errors.js";
-import { readPicture } from "./picture-image.js";
+
+class InvalidImage extends Error {}
+
+function requireImage(condition: unknown): asserts condition {
+  if (!condition) throw new InvalidImage();
+}
+
+/** Retain only the current R2 chunk and a small header across stream reads. */
+class ImageReader {
+  private chunk = new Uint8Array() as Uint8Array<ArrayBufferLike>;
+  private offset = 0;
+
+  constructor(
+    private readonly reader: ReadableStreamDefaultReader<Uint8Array>,
+    public remaining: number,
+  ) {}
+
+  private async refill() {
+    while (this.offset === this.chunk.length) {
+      const item = await this.reader.read();
+      requireImage(!item.done);
+      this.chunk = item.value;
+      this.offset = 0;
+    }
+  }
+
+  async take(n: number) {
+    requireImage(n <= this.remaining);
+    const result = new Uint8Array(n);
+    for (let written = 0; written < n; ) {
+      await this.refill();
+      const size = Math.min(n - written, this.chunk.length - this.offset);
+      result.set(this.chunk.subarray(this.offset, this.offset + size), written);
+      this.offset += size;
+      this.remaining -= size;
+      written += size;
+    }
+    return new DataView(result.buffer);
+  }
+
+  async skip(n: number, checksum?: number) {
+    requireImage(n <= this.remaining);
+    while (n) {
+      await this.refill();
+      const size = Math.min(n, this.chunk.length - this.offset);
+      if (checksum !== undefined)
+        checksum = crc32(
+          this.chunk.subarray(this.offset, this.offset + size),
+          checksum,
+        );
+      this.offset += size;
+      this.remaining -= size;
+      n -= size;
+    }
+    return checksum;
+  }
+
+  async marker(scan: boolean) {
+    let prefix = false;
+    while (this.remaining) {
+      await this.refill();
+      const end = Math.min(this.chunk.length, this.offset + this.remaining);
+      const start = this.offset;
+      for (; this.offset < end; ) {
+        if (!prefix) {
+          const at = scan ? this.chunk.indexOf(0xff, this.offset) : this.offset;
+          if (at < 0 || at >= end) {
+            this.offset = end;
+            break;
+          }
+          requireImage(this.chunk[at] === 0xff);
+          this.offset = at + 1;
+          prefix = true;
+        }
+        if (this.offset === end) break;
+        const marker = this.chunk[this.offset++];
+        if (marker === 0xff) continue;
+        if (scan && (!marker || (marker >= 0xd0 && marker <= 0xd7))) {
+          prefix = false;
+          continue;
+        }
+        this.remaining -= this.offset - start;
+        return marker;
+      }
+      this.remaining -= this.offset - start;
+    }
+    throw new InvalidImage();
+  }
+}
+
+async function png(input: ImageReader) {
+  const signature = await input.take(8);
+  requireImage(
+    signature.getUint32(0) === 0x89504e47 &&
+      signature.getUint32(4) === 0x0d0a1a0a,
+  );
+  const first = await input.take(8);
+  requireImage(first.getUint32(0) === 13 && first.getUint32(4) === 0x49484452);
+  const header = await input.take(13);
+  const dimensions = [header.getUint32(0), header.getUint32(4)] as const;
+  const headerCrc = crc32(header, crc32(new Uint8Array(first.buffer, 4)));
+  requireImage((await input.take(4)).getUint32(0) === headerCrc);
+  let data = false;
+  for (let chunks = 1; chunks < 4096; chunks++) {
+    const chunk = await input.take(8);
+    const size = chunk.getUint32(0);
+    const kind = chunk.getUint32(4);
+    requireImage(kind !== 0x49484452 && kind !== 0x6163544c);
+    const actualCrc = await input.skip(
+      size,
+      crc32(new Uint8Array(chunk.buffer, 4)),
+    );
+    requireImage((await input.take(4)).getUint32(0) === actualCrc);
+    if (kind === 0x49444154 && size) data = true;
+    if (kind === 0x49454e44) {
+      requireImage(data && !size && !input.remaining);
+      return dimensions;
+    }
+  }
+  throw new InvalidImage();
+}
+
+// Scan for markers with native indexOf. Stuffed bytes and restart markers
+// remain part of the scan, while actual segment headers count against the cap.
+async function jpeg(input: ImageReader) {
+  requireImage((await input.take(2)).getUint16(0) === 0xffd8);
+  let scan = false;
+  let hasScan = false;
+  let dimensions: readonly [number, number] | undefined;
+  for (let segments = 0; segments < 4096; ) {
+    const marker = await input.marker(scan);
+    segments++;
+    if (marker === 0xd9) {
+      requireImage(hasScan && dimensions);
+      return dimensions;
+    }
+    if (marker === 1) continue;
+    requireImage(marker && marker !== 0xd8);
+    const len = (await input.take(2)).getUint16(0) - 2;
+    requireImage(len >= 0);
+    if (
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      ![0xc4, 0xc8, 0xcc].includes(marker)
+    ) {
+      requireImage(len >= 6 && !dimensions);
+      const frame = await input.take(5);
+      dimensions = [frame.getUint16(3), frame.getUint16(1)];
+      await input.skip(len - 5);
+    } else await input.skip(len);
+    scan = marker === 0xda;
+    hasScan ||= scan;
+  }
+  throw new InvalidImage();
+}
+
+async function webp(input: ImageReader) {
+  const header = await input.take(12);
+  requireImage(
+    header.getUint32(0) === 0x52494646 &&
+      header.getUint32(4, true) === input.remaining + 4 &&
+      header.getUint32(8) === 0x57454250,
+  );
+  let canvas: readonly [number, number] | undefined;
+  let frame: readonly [number, number] | undefined;
+  for (let chunks = 0; input.remaining && chunks < 4096; chunks++) {
+    const chunk = await input.take(8);
+    const kind = chunk.getUint32(0);
+    const size = chunk.getUint32(4, true);
+    let read = 0;
+    requireImage(kind !== 0x414e494d && kind !== 0x414e4d46);
+    if (kind === 0x56503858) {
+      requireImage(!canvas && !frame && chunks === 0 && size === 10);
+      const ext = await input.take(10);
+      requireImage(!(ext.getUint8(0) & 2));
+      canvas = [
+        1 + (ext.getUint32(4, true) & 0xffffff),
+        1 + (ext.getUint32(6, true) >>> 8),
+      ];
+      read = 10;
+    } else if (kind === 0x56503820 || kind === 0x5650384c) {
+      requireImage(!frame);
+      read = kind === 0x56503820 ? 10 : 5;
+      requireImage(size >= read);
+      const data = await input.take(read);
+      if (read === 10) {
+        requireImage(
+          !(data.getUint8(0) & 1) &&
+            data.getUint8(3) === 0x9d &&
+            data.getUint16(4) === 0x012a,
+        );
+        frame = [
+          data.getUint16(6, true) & 0x3fff,
+          data.getUint16(8, true) & 0x3fff,
+        ];
+      } else {
+        requireImage(data.getUint8(0) === 0x2f);
+        const bits = data.getUint32(1, true);
+        requireImage(!(bits >>> 29));
+        frame = [1 + (bits & 0x3fff), 1 + ((bits >>> 14) & 0x3fff)];
+      }
+    }
+    await input.skip(size - read + (size & 1));
+  }
+  requireImage(
+    !input.remaining &&
+      frame &&
+      (!canvas || (canvas[0] === frame[0] && canvas[1] === frame[1])),
+  );
+  return frame;
+}
 
 export function checkDesignImageSize(size: number, path: string) {
-  if (size > DESIGN_IMAGE_DECODE_MAX_BYTES)
-    throw new ApiError(
-      "too_large",
-      "The local image decoder can validate up to 8 MiB per image. Choose a smaller image.",
-      { path, reason: "design_image_dimensions" },
-    );
-}
-
-// The PNG codec ignores CRC and Adler-32. Framing is already checked here,
-// so collect zero-copy views of IDAT while verifying each original chunk CRC.
-function pngData(bytes: Uint8Array<ArrayBuffer>) {
-  const data: Uint8Array<ArrayBuffer>[] = [];
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let offset = 8; offset < bytes.length; ) {
-    const crcOffset = offset + 8 + view.getUint32(offset);
-    if (
-      crc32(bytes.subarray(offset + 4, crcOffset)) !== view.getUint32(crcOffset)
-    )
-      return null;
-    if (view.getUint32(offset + 4) === 0x49444154)
-      data.push(bytes.subarray(offset + 8, crcOffset));
-    offset = crcOffset + 4;
-  }
-  return data;
-}
-
-function hasValidPngStream(
-  data: Uint8Array<ArrayBuffer>[],
-  width: number,
-  height: number,
-) {
-  // One 16-bit RGBA pixel is at most eight bytes. Adam7 uses fewer than
-  // 2 * height + 8 filter bytes (one per nonempty row in each pass).
-  try {
-    inflateSync(Buffer.concat(data), {
-      maxOutputLength: (8 * width + 2) * height + 8,
+  if (size > LIMITS.fileBytes)
+    throw new ApiError("too_large", "Design images can be up to 25 MiB.", {
+      path,
+      reason: "design_image_dimensions",
     });
-    return true;
-  } catch (error) {
-    const { code } = error as { code?: string };
-    if (
-      code === "Z_DATA_ERROR" ||
-      code === "Z_BUF_ERROR" ||
-      code === "ERR_BUFFER_TOO_LARGE" ||
-      // Workerd's native zlib may report a plain Error with the zlib text.
-      (error instanceof Error &&
-        /^(incorrect (header|data) check|unknown compression method|invalid (window size|block type|stored block lengths|distance too far back|distance code|literal\/length code)|unexpected end of file|need dictionary)$/.test(
-          error.message,
-        ))
-    )
-      return false;
-    throw error;
-  }
 }
 
-const decoders = {
-  "image/png": (bytes: Uint8Array) => decodePng(pngWasm, bytes),
-  "image/jpeg": async (bytes: Uint8Array<ArrayBuffer>) => {
-    let incomplete = false;
-    const decoder = await initEmscriptenModule(jpegFactory, jpegWasm, {
-      printErr: (message: string) => {
-        // MozJPEG otherwise fills in missing entropy data and returns pixels.
-        incomplete ||=
-          message.startsWith("Corrupt JPEG data:") ||
-          message === "Premature end of JPEG file";
-      },
-    });
-    try {
-      const decoded = decoder.decode(bytes, false);
-      return incomplete ? null : decoded;
-    } catch (error) {
-      if (incomplete) return null;
-      throw error;
-    }
-  },
-  "image/webp": async (bytes: Uint8Array<ArrayBuffer>) => {
-    const decoder = await initEmscriptenModule(webpFactory, webpWasm);
-    return decoder.decode(bytes);
-  },
-};
-
-/** Decode for validation only. Original bytes are preserved in the manifest. */
 export async function validateDesignImage(
-  bytes: Uint8Array,
+  source: ReadableStream<Uint8Array> | Uint8Array,
+  size: number,
   type: string,
   path: string,
 ) {
-  const invalid = () =>
-    new ApiError(
-      "bad_request",
-      "This image is incomplete or could not be decoded. Choose a complete, still PNG, JPEG or WebP.",
-      { path, reason: "design_image_invalid" },
-    );
-  const unavailable = () =>
-    new ApiError(
-      "internal",
-      "Design image validation could not finish. Try saving again with the same upload. If it still fails, choose another image.",
-      { path, reason: "design_image_validation_unavailable" },
-    );
-  checkDesignImageSize(bytes.length, path);
-  if (!hasCompleteDesignImage(bytes, type)) throw invalid();
-  const picture = readPicture(bytes, { checkWebpFrame: true });
-  if (typeof picture === "string" || picture.type !== type) throw invalid();
-  const { w, h } = picture;
-  if (
-    w > DESIGN_IMAGE_MAX_SIDE ||
-    h > DESIGN_IMAGE_MAX_SIDE ||
-    w * h > DESIGN_IMAGE_DECODE_MAX_PIXELS
-  )
-    throw new ApiError(
-      "too_large",
-      "The image exceeds 8,192 px per side or 4 megapixels. Choose a smaller image.",
-      { path, reason: "design_image_dimensions" },
-    );
-  if (picture.type === "image/gif") throw invalid();
-
+  checkDesignImageSize(size, path);
+  const reader = (
+    source instanceof Uint8Array
+      ? new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(source);
+            controller.close();
+          },
+        })
+      : source
+  ).getReader();
+  const input = new ImageReader(reader, size);
   try {
-    if (picture.type === "image/png") {
-      const original =
-        bytes.buffer instanceof ArrayBuffer
-          ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-          : Uint8Array.from(bytes);
-      const data = pngData(original);
-      if (!data || !hasValidPngStream(data, w, h)) throw invalid();
-    }
-    const input = picture.bytes;
-    const decoded = await decoders[picture.type](
-      input.buffer instanceof ArrayBuffer
-        ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-        : Uint8Array.from(input),
-    );
-    if (!decoded || decoded.width !== w || decoded.height !== h)
-      throw invalid();
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
+    const parser =
+      type === "image/png"
+        ? png
+        : type === "image/jpeg"
+          ? jpeg
+          : type === "image/webp"
+            ? webp
+            : undefined;
+    requireImage(parser);
+    const [width, height] = await parser(input);
+    requireImage(width && height);
     if (
-      type === "image/png" &&
-      error instanceof Error &&
-      error.message === "`unwrap_throw` failed"
+      width > DESIGN_IMAGE_MAX_SIDE ||
+      height > DESIGN_IMAGE_MAX_SIDE ||
+      width * height > DESIGN_IMAGE_MAX_PIXELS
     )
-      throw invalid();
-    throw unavailable();
+      throw new ApiError(
+        "too_large",
+        "The image exceeds 8,192 px per side or 32 megapixels.",
+        {
+          path,
+          reason: "design_image_dimensions",
+        },
+      );
+  } catch (error) {
+    if (error instanceof InvalidImage)
+      throw new ApiError(
+        "bad_request",
+        "The image structure is incomplete or invalid. Choose a complete still PNG, JPEG or WebP.",
+        {
+          path,
+          reason: "design_image_invalid",
+        },
+      );
+    throw error;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }

@@ -1220,6 +1220,7 @@ function Viewer({
                     state={designState[0]}
                     setState={designState[1]}
                     selectedElement={selection.element}
+                    replaceImage={selection.replaceImage}
                     selectedArtboard={selection.artboard}
                     onCommit={() => onAccessLost?.()}
                   />

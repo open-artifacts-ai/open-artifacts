@@ -646,7 +646,8 @@ export async function materialize(
         throw bad(path, "upload_incomplete");
       }
       await validateDesignImage(
-        new Uint8Array(await object.arrayBuffer()),
+        object.body,
+        object.size,
         row.content_type,
         path,
       );

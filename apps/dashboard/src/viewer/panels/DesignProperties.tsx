@@ -191,6 +191,7 @@ export function DesignProperties({
   setState,
   onCommit,
   selectedElement,
+  replaceImage,
   selectedArtboard,
 }: {
   id: string;
@@ -201,6 +202,7 @@ export function DesignProperties({
   setState: Dispatch<SetStateAction<DesignEditorState>>;
   onCommit: () => void;
   selectedElement?: string;
+  replaceImage?: string;
   selectedArtboard?: string;
 }) {
   const path = designPath(id);
@@ -605,6 +607,7 @@ export function DesignProperties({
                     name={field}
                     value={value}
                     editable={editable}
+                    focusRequest={replaceImage}
                     onUpload={(path, uploadId) => update(field, path, uploadId)}
                     onBusy={(busy) => {
                       uploadingCount.current += busy ? 1 : -1;
