@@ -1554,12 +1554,13 @@ function collectDeferredAliases(
   return aliasDecls;
 }
 
-/** True if `node` is used in a position that can invoke or register it as a callback (not a read-only inspection like `expect(resolve)`, `expect({ resolve })`, or `typeof resolve`). */
+/** True if `node` (or property `propKey` of container `node`) is used in a position that can invoke or register it as a callback. */
 function isInvocableUse(
   node: ts.Node,
   scope: ts.Node,
   timerCall: ts.CallExpression,
-  seen = new Set<ts.Node>(),
+  seen = new Set<string>(),
+  propKey?: string,
 ): boolean {
   let cur = node;
   while (
@@ -1575,11 +1576,12 @@ function isInvocableUse(
   const p = cur.parent;
   if (!p) return false;
   if (ts.isCallExpression(p)) {
-    if (p.expression === cur) return true;
+    if (p.expression === cur) return propKey === undefined;
     if (p.arguments.includes(cur as ts.Expression)) return !isReadOnlyCall(p);
     return false;
   }
   if (
+    propKey === undefined &&
     ts.isPropertyAccessExpression(p) &&
     p.expression === cur &&
     (p.name.text === "call" || p.name.text === "apply") &&
@@ -1589,17 +1591,21 @@ function isInvocableUse(
   ) {
     return true;
   }
-  if (
-    ts.isPropertyAccessExpression(p) &&
-    p.expression === cur &&
-    !PURE_READ_METHODS.has(p.name.text) &&
-    p.name.text !== "bind" &&
-    p.name.text !== "valueOf"
-  ) {
-    return isInvocableUse(p, scope, timerCall, seen);
-  }
-  if (ts.isElementAccessExpression(p) && p.expression === cur) {
-    return isInvocableUse(p, scope, timerCall, seen);
+  if (propKey !== undefined) {
+    if (ts.isPropertyAccessExpression(p) && p.expression === cur) {
+      if (p.name.text !== propKey) return false;
+      return isInvocableUse(p, scope, timerCall, seen, undefined);
+    }
+    if (ts.isElementAccessExpression(p) && p.expression === cur) {
+      const arg = unwrapExpr(p.argumentExpression);
+      if (
+        (ts.isStringLiteral(arg) || ts.isNumericLiteral(arg)) &&
+        arg.text !== propKey
+      ) {
+        return false;
+      }
+      return isInvocableUse(p, scope, timerCall, seen, undefined);
+    }
   }
   if (
     ts.isBinaryExpression(p) &&
@@ -1609,38 +1615,75 @@ function isInvocableUse(
     return true;
   }
   if (ts.isReturnStatement(p)) return true;
-  if (
-    (ts.isPropertyAssignment(p) && p.initializer === cur) ||
-    ts.isShorthandPropertyAssignment(p) ||
-    ts.isSpreadAssignment(p)
-  ) {
-    return p.parent ? isInvocableUse(p.parent, scope, timerCall, seen) : false;
+  if (ts.isShorthandPropertyAssignment(p) && p.parent) {
+    return isInvocableUse(
+      p.parent,
+      scope,
+      timerCall,
+      seen,
+      propKey === undefined ? p.name.text : undefined,
+    );
   }
-  if (ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p)) {
-    return isInvocableUse(p, scope, timerCall, seen);
+  if (ts.isPropertyAssignment(p) && p.initializer === cur && p.parent) {
+    const key =
+      propKey === undefined &&
+      (ts.isIdentifier(p.name) ||
+        ts.isStringLiteral(p.name) ||
+        ts.isNumericLiteral(p.name))
+        ? p.name.text
+        : undefined;
+    return isInvocableUse(p.parent, scope, timerCall, seen, key);
   }
-  if (
-    ts.isVariableDeclaration(p) &&
-    p.initializer === cur &&
-    ts.isIdentifier(p.name) &&
-    !seen.has(p.name)
-  ) {
-    seen.add(p.name);
-    let invoked = false;
-    visit(scope, (ref) => {
-      if (invoked || ref === timerCall) return false;
-      if (
-        ts.isIdentifier(ref) &&
-        ref !== p.name &&
-        resolveBinding(ref) === p.name &&
-        isInvocableUse(ref, scope, timerCall, seen)
-      ) {
-        invoked = true;
-        return false;
+  if (ts.isSpreadAssignment(p) && p.parent) {
+    return isInvocableUse(p.parent, scope, timerCall, seen, propKey);
+  }
+  if (ts.isArrayLiteralExpression(p)) {
+    const idx = p.elements.indexOf(cur as ts.Expression);
+    const key = propKey === undefined && idx >= 0 ? String(idx) : undefined;
+    return isInvocableUse(p, scope, timerCall, seen, key);
+  }
+  if (ts.isSpreadElement(p) && p.parent) {
+    return isInvocableUse(p.parent, scope, timerCall, seen, undefined);
+  }
+  if (ts.isVariableDeclaration(p) && p.initializer === cur) {
+    const checkBindingRefs = (
+      binding: ts.Identifier,
+      nextKey: string | undefined,
+    ): boolean => {
+      const visitKey = `${binding.pos}:${nextKey ?? "*"}`;
+      if (seen.has(visitKey)) return false;
+      seen.add(visitKey);
+      let invoked = false;
+      visit(scope, (ref) => {
+        if (invoked || ref === timerCall) return false;
+        if (
+          ts.isIdentifier(ref) &&
+          ref !== binding &&
+          resolveBinding(ref) === binding &&
+          isInvocableUse(ref, scope, timerCall, seen, nextKey)
+        ) {
+          invoked = true;
+          return false;
+        }
+        return undefined;
+      });
+      return invoked;
+    };
+    if (ts.isIdentifier(p.name)) return checkBindingRefs(p.name, propKey);
+    if (ts.isObjectBindingPattern(p.name) && propKey !== undefined) {
+      for (const el of p.name.elements) {
+        if (!ts.isIdentifier(el.name)) continue;
+        const key = el.propertyName
+          ? ts.isIdentifier(el.propertyName) ||
+            ts.isStringLiteral(el.propertyName)
+            ? el.propertyName.text
+            : undefined
+          : el.name.text;
+        if (key === propKey && checkBindingRefs(el.name, undefined)) {
+          return true;
+        }
       }
-      return undefined;
-    });
-    return invoked;
+    }
   }
   return false;
 }
