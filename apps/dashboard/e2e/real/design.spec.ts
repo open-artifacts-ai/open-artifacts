@@ -1019,10 +1019,30 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     if (!handleBox) throw new Error("Missing Artboard handle");
     const x = handleBox.x + handleBox.width / 2;
     const y = handleBox.y + handleBox.height / 2;
+    await page.route(`**${designPath(id)}`, async (route) => {
+      if (route.request().method() === "POST") await route.abort("failed");
+      else await route.continue();
+    });
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 52, y + 68, { steps: 6 });
     await page.mouse.up();
+    const retryGeometry = page.getByRole("button", {
+      name: "Retry position or size",
+      exact: true,
+    });
+    await expect(retryGeometry).toBeVisible();
+    await expect(desktop).not.toHaveCSS("left", "0px");
+    const retainedPosition = await desktop.evaluate((element) => ({
+      left: (element as HTMLElement).style.left,
+      top: (element as HTMLElement).style.top,
+    }));
+    expect((await inspect()).version).toBe(original.version);
+    await page.unroute(`**${designPath(id)}`);
+    await retryGeometry.click();
+    await expect(retryGeometry).toHaveCount(0);
+    await expect(desktop).toHaveCSS("left", retainedPosition.left);
+    await expect(desktop).toHaveCSS("top", retainedPosition.top);
     await ready();
     const afterDrag = await inspect();
     const moved = afterDrag.native?.layout.value[0].boards[0];
@@ -2388,6 +2408,12 @@ test("an agent creates and revises the Portal catalog on desktop and mobile", as
     await expect(
       board("服務詳情").getByRole("heading", { name: "Imgify 詳情" }),
     ).toBeVisible();
+    const desktopBounds = await board("桌面目錄").boundingBox();
+    const mobileBounds = await board("手機目錄").boundingBox();
+    assert(desktopBounds && mobileBounds);
+    expect(mobileBounds.x).toBeGreaterThanOrEqual(
+      desktopBounds.x + desktopBounds.width,
+    );
     const scoped = (
       await client.callTool({
         name: "design_inspect",

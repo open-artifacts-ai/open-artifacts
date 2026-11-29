@@ -110,6 +110,10 @@ export function DesignCanvas({
     layout: DesignLayout;
     until?: number;
   }>();
+  const [geometryDraft, setGeometryDraft] = useState<{
+    id: string;
+    change: Pick<Artboard, "position" | "size">;
+  }>();
   const writeLock = useRef(false);
   const [error, setError] = useState("");
   const pages =
@@ -241,11 +245,11 @@ export function DesignCanvas({
   const saving =
     pending !== undefined &&
     (pending.until === undefined || pending.until > version);
-  const updateArtboard = (
+  const updateArtboard = async (
     id: string,
     change: Pick<Artboard, "position" | "size">,
   ) => {
-    void saveLayout(
+    const saved = await saveLayout(
       pages.map((entry) =>
         entry.id === page?.id
           ? {
@@ -257,6 +261,13 @@ export function DesignCanvas({
           : entry,
       ),
     );
+    if (saved) {
+      setGeometryDraft(undefined);
+      setPreview(undefined);
+    } else {
+      setGeometryDraft({ id, change });
+      setPreview({ id, ...change });
+    }
   };
   const addArtboard = async (device: Artboard["device"]) => {
     const current = page ?? {
@@ -958,13 +969,40 @@ export function DesignCanvas({
         </div>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
-        {error && (
-          <p
+        {(error || geometryDraft) && (
+          <div
             role="alert"
-            className="pointer-events-none absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm text-destructive"
+            className="absolute inset-x-2 top-2 z-30 rounded-md border border-border bg-background p-2 text-sm"
           >
-            {error}
-          </p>
+            <p className="text-destructive">
+              {error || "Unsaved Artboard position or size."}
+            </p>
+            {geometryDraft && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={saving}
+                  onClick={() =>
+                    void updateArtboard(geometryDraft.id, geometryDraft.change)
+                  }
+                >
+                  Retry position or size
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => {
+                    setGeometryDraft(undefined);
+                    setPreview(undefined);
+                    setError("");
+                  }}
+                >
+                  Discard change
+                </Button>
+              </div>
+            )}
+          </div>
         )}
         <section
           ref={canvas}

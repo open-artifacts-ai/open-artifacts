@@ -30,7 +30,7 @@ export function artboardRects(artboards: Artboard[]) {
       ...(artboard.position ?? { x: nextX, y: 0 }),
       ...(artboard.size ?? preset),
     };
-    nextX += preset.width + 64;
+    nextX = Math.max(nextX, rect.x + rect.width + 64);
     return rect;
   });
 }
