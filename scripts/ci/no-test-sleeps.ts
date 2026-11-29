@@ -919,29 +919,116 @@ function scanPython(text: string, file: string): Hit[] {
  * visible), while preserving executable command substitutions (`$(...)` and
  * `` `...` ``) inside double quotes.
  */
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
+
+/** Returns the command word of a shell segment (after control keywords, env assignments, and wrappers). */
+function segmentCommandWord(seg: string): { cmd: string; argCount: number } {
+  const words = seg.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
+  while (i < words.length) {
+    const w = words[i] ?? "";
+    if (/^[A-Za-z_]\w*=/.test(w)) {
+      i++;
+      continue;
+    }
+    if (w === "env") {
+      i++;
+      while (i < words.length && /^-/.test(words[i] ?? "")) {
+        const flag = words[i] ?? "";
+        i++;
+        if (flag === "-u" || flag === "-C" || flag === "-S") i++;
+      }
+      continue;
+    }
+    if (w === "command") {
+      const next = words[i + 1] ?? "";
+      if (next === "-v" || next === "-V") return { cmd: "", argCount: 0 };
+      i++;
+      if (words[i] === "-p" || words[i] === "--") i++;
+      continue;
+    }
+    if (w === "exec" || w === "nohup") {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return { cmd: words[i] ?? "", argCount: Math.max(0, words.length - i - 1) };
+}
+
+function isShellInterpreterCmd(linePrefix: string): boolean {
+  const parts = linePrefix.split(/&&|\|\||[;&|{()`]/);
+  const last = parts[parts.length - 1] ?? "";
+  const { cmd } = segmentCommandWord(last);
+  const base = cmd.split("/").pop() ?? "";
+  return SHELL_INTERPRETERS.has(base);
+}
+
+/**
+ * Masks shell `#` comments with spaces and quoted string literals with `x`
+ * (keeping `\n` so line numbers stay exact and args like `sleep "$s"` stay
+ * visible), while preserving executable command substitutions (`$(...)` and
+ * `` `...` ``) inside double quotes and shell code fed via `sh <<'END'`.
+ */
 function maskShell(text: string): string {
   const out: string[] = [];
   let i = 0;
 
-  type Heredoc = { delim: string; stripTabs: boolean; quoted: boolean };
+  type Heredoc = {
+    delim: string;
+    stripTabs: boolean;
+    quoted: boolean;
+    execShell: boolean;
+  };
   const heredocs: Heredoc[] = [];
+
+  const scanArithmetic = (): void => {
+    let depth = 0;
+    while (i < text.length) {
+      if (text[i] === "(") {
+        depth++;
+        out.push("(");
+        i++;
+        continue;
+      }
+      if (text[i] === ")") {
+        if (depth === 0 && text[i + 1] === ")") {
+          out.push("))");
+          i += 2;
+          return;
+        }
+        if (depth > 0) depth--;
+        out.push(")");
+        i++;
+        continue;
+      }
+      out.push(text[i]);
+      i++;
+    }
+  };
 
   const consumeHeredocs = (): void => {
     while (heredocs.length > 0 && i < text.length) {
       const hd = heredocs.shift() as Heredoc;
+      const bodyLines: string[] = [];
+      let closingRaw: string | undefined;
+      let hadTrailingNewline = false;
       while (i < text.length) {
         const lineEnd = text.indexOf("\n", i);
         const end = lineEnd === -1 ? text.length : lineEnd;
         const rawLine = text.slice(i, end);
         const trimmed = hd.stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
         if (trimmed === hd.delim) {
-          out.push("x".repeat(rawLine.length));
-          i = end;
-          if (lineEnd !== -1) {
-            out.push("\n");
-            i++;
-          }
+          closingRaw = rawLine;
+          hadTrailingNewline = lineEnd !== -1;
+          i = lineEnd === -1 ? end : lineEnd + 1;
           break;
+        }
+        if (hd.execShell) {
+          bodyLines.push(rawLine);
+          i = lineEnd === -1 ? end : lineEnd + 1;
+          continue;
         }
         if (hd.quoted) {
           out.push("x".repeat(rawLine.length));
@@ -955,6 +1042,12 @@ function maskShell(text: string): string {
               continue;
             }
             if (text[i] === "$" && text[i + 1] === "(") {
+              if (text[i + 2] === "(") {
+                out.push("$((");
+                i += 3;
+                scanArithmetic();
+                continue;
+              }
               out.push("$(");
               i += 2;
               scanNormal(")");
@@ -974,6 +1067,14 @@ function maskShell(text: string): string {
           out.push("\n");
           i = lineEnd + 1;
         }
+      }
+      if (hd.execShell && bodyLines.length > 0) {
+        out.push(maskShell(bodyLines.join("\n")));
+        out.push("\n");
+      }
+      if (closingRaw !== undefined) {
+        out.push("x".repeat(closingRaw.length));
+        if (hadTrailingNewline) out.push("\n");
       }
     }
   };
@@ -1000,6 +1101,18 @@ function maskShell(text: string): string {
         i++;
         return;
       }
+      if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(") {
+        out.push("$((");
+        i += 3;
+        scanArithmetic();
+        continue;
+      }
+      if (ch === "(" && text[i + 1] === "(") {
+        out.push("((");
+        i += 2;
+        scanArithmetic();
+        continue;
+      }
       if (ch === "\n") {
         out.push("\n");
         i++;
@@ -1007,6 +1120,8 @@ function maskShell(text: string): string {
         continue;
       }
       if (ch === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
+        const execShell = isShellInterpreterCmd(text.slice(lineStart, i));
         out.push("<<");
         i += 2;
         let stripTabs = false;
@@ -1051,7 +1166,7 @@ function maskShell(text: string): string {
             i++;
           }
         }
-        if (delim) heredocs.push({ delim, stripTabs, quoted });
+        if (delim) heredocs.push({ delim, stripTabs, quoted, execShell });
         continue;
       }
       if (ch === "#") {
@@ -1133,42 +1248,10 @@ const SHELL_CONTROL_KW = new Set([
 
 /** True if a single masked shell command segment invokes `sleep <duration>`. */
 function segmentInvokesSleep(seg: string): boolean {
-  const words = seg.trim().split(/\s+/).filter(Boolean);
-  let i = 0;
-  while (i < words.length && SHELL_CONTROL_KW.has(words[i] ?? "")) i++;
-  while (i < words.length) {
-    const w = words[i] ?? "";
-    if (/^[A-Za-z_]\w*=/.test(w)) {
-      i++;
-      continue;
-    }
-    if (w === "env") {
-      i++;
-      while (i < words.length && /^-/.test(words[i] ?? "")) {
-        const flag = words[i] ?? "";
-        i++;
-        if (flag === "-u" || flag === "-C" || flag === "-S") i++;
-      }
-      continue;
-    }
-    if (w === "command") {
-      // `command -v sleep` / `command -V sleep` only queries PATH, does not sleep.
-      const next = words[i + 1] ?? "";
-      if (next === "-v" || next === "-V") return false;
-      i++;
-      if (words[i] === "-p" || words[i] === "--") i++;
-      continue;
-    }
-    if (w === "exec" || w === "nohup") {
-      i++;
-      continue;
-    }
-    break;
-  }
-  const cmd = words[i] ?? "";
+  const { cmd, argCount } = segmentCommandWord(seg);
   return (
     (cmd === "sleep" || cmd === "/bin/sleep" || cmd === "/usr/bin/sleep") &&
-    i + 1 < words.length
+    argCount > 0
   );
 }
 

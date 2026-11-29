@@ -345,6 +345,12 @@ describe("no-test-sleeps", () => {
         "if sleep 0.01; then echo ready; fi",
         "env LC_ALL=C sleep 0.01",
         "case ready in ready) sleep 0.01;; esac",
+        "n=$((1 << 2))",
+        "sleep 0.01",
+        "sh <<'END'",
+        "sleep 0.01",
+        "echo ready",
+        "END",
       ].join("\n"),
     );
     mkdirSync(join(dir, "scripts", "ci"), { recursive: true });
@@ -360,6 +366,8 @@ describe("no-test-sleeps", () => {
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant-multiline.py", "python sleep"],
       ["packages/bus-adapter-hermes/tests/plant.py", "python sleep"],
+      ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
+      ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
       ["packages/bus-daemon/test/docker/plant-if.sh", "shell sleep"],
