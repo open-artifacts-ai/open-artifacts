@@ -9,7 +9,7 @@ import {
   UploadCreatedSchema,
 } from "@oa/shared";
 import { Button, Input } from "@oa/ui/shadcn";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { api } from "../../api/client";
 
 const extensions: Readonly<Record<string, string>> = {
@@ -18,6 +18,18 @@ const extensions: Readonly<Record<string, string>> = {
   "image/webp": "webp",
 };
 
+export type ImageSelection = {
+  generation: string;
+  busy?: boolean;
+  error?: string;
+  retry?: File;
+  filename?: string;
+};
+
+export type ImageSelectionResult =
+  | { error: string; retry?: File }
+  | { path: string; uploadId: string; filename: string };
+
 export function DesignImageInput({
   artifactId,
   id,
@@ -25,12 +37,12 @@ export function DesignImageInput({
   value,
   editable,
   focusRequest,
-  onUpload,
-  onBusy,
+  selection,
+  onStart,
+  onFinish,
   onClear,
   saveError,
   retryableSave,
-  onClearSaveError,
 }: {
   artifactId: string;
   id: string;
@@ -38,53 +50,47 @@ export function DesignImageInput({
   value: string;
   editable: boolean;
   focusRequest?: string;
-  onUpload: (path: string, uploadId: string) => void;
-  onBusy: (busy: boolean) => void;
+  selection?: ImageSelection;
+  onStart: (generation: string) => void;
+  onFinish: (generation: string, result: ImageSelectionResult) => void;
   onClear: () => void;
   saveError?: string;
   retryableSave?: boolean;
-  onClearSaveError: () => void;
 }) {
-  const lock = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const retrySaveButton = useRef<HTMLButtonElement>(null);
   const chooseImageButton = useRef<HTMLButtonElement>(null);
-  const restoreUploadFocus = useRef(false);
+  const restoreUploadFocus = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (focusRequest) fileInput.current?.focus();
   }, [focusRequest]);
   useEffect(() => {
     if (retryableSave) retrySaveButton.current?.focus();
   }, [retryableSave]);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, retry, filename, generation } = selection ?? {};
   useEffect(() => {
-    // A selection removes the recovery buttons. Return focus to the upload
-    // field once it is enabled, unless the user has already moved focus.
-    if (busy || retryableSave || !restoreUploadFocus.current) return;
-    restoreUploadFocus.current = false;
+    if (busy || !generation || restoreUploadFocus.current !== generation)
+      return;
+    restoreUploadFocus.current = undefined;
     if (document.activeElement === document.body) fileInput.current?.focus();
-  }, [busy, retryableSave]);
-  const [error, setError] = useState("");
-  const [retry, setRetry] = useState<File>();
-  const [filename, setFilename] = useState("");
+  }, [busy, generation]);
+
   const limit = LIMITS.fileBytes / (1024 * 1024);
-  const submit = async (file: File) => {
-    if (lock.current) return;
+  const submit = async (file: File, restoreFocus = false) => {
+    const generation = crypto.randomUUID();
+    restoreUploadFocus.current = restoreFocus ? generation : undefined;
+    onStart(generation);
+    const fail = (error: string, retry?: File) =>
+      onFinish(generation, { error, retry });
     const extension = extensions[file.type];
-    setRetry(undefined);
-    onClearSaveError();
     if (
       !Object.hasOwn(extensions, file.type) ||
       !file.size ||
       file.size > LIMITS.fileBytes
     ) {
-      setError(`Choose a PNG, JPEG or WebP image up to ${limit} MiB.`);
+      fail(`Choose a PNG, JPEG or WebP image up to ${limit} MiB.`);
       return;
     }
-    lock.current = true;
-    setBusy(true);
-    onBusy(true);
-    setError("");
     try {
       const bytes = await file.arrayBuffer();
       const head = new Uint8Array(
@@ -101,13 +107,13 @@ export function DesignImageInput({
           file.type,
         )
       ) {
-        setError(
+        fail(
           "The file’s bytes don’t match its image format. Choose another file.",
         );
         return;
       }
       if (!hasCompleteDesignImage(new Uint8Array(bytes), file.type)) {
-        setError(
+        fail(
           "This image is incomplete or could not be decoded. Choose another file.",
         );
         return;
@@ -122,13 +128,13 @@ export function DesignImageInput({
           image.naturalHeight > DESIGN_IMAGE_MAX_SIDE ||
           image.naturalWidth * image.naturalHeight > DESIGN_IMAGE_MAX_PIXELS
         ) {
-          setError(
+          fail(
             "The image exceeds 8,192 px per side or 32 megapixels. Choose another file.",
           );
           return;
         }
       } catch {
-        setError(
+        fail(
           "This image could not be decoded in your browser. Choose another file.",
         );
         return;
@@ -158,15 +164,13 @@ export function DesignImageInput({
         credentials: "omit",
       });
       if (!response.ok) throw new Error("Image upload failed");
-      onUpload(path, slot.uploadId);
-      setFilename(file.name);
+      onFinish(generation, {
+        path,
+        uploadId: slot.uploadId,
+        filename: file.name,
+      });
     } catch {
-      setError("Couldn’t upload this image. Retry or choose another file.");
-      setRetry(file);
-    } finally {
-      lock.current = false;
-      setBusy(false);
-      onBusy(false);
+      fail("Couldn’t upload this image. Retry or choose another file.", file);
     }
   };
 
@@ -184,15 +188,14 @@ export function DesignImageInput({
             accept="image/png,image/jpeg,image/webp"
             aria-describedby={`${id}-hint${message ? ` ${id}-error` : ""}`}
             aria-invalid={!!error || (!!saveError && !retryableSave)}
-            disabled={busy}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
-              if (file) {
-                restoreUploadFocus.current =
-                  document.activeElement === chooseImageButton.current;
-                void submit(file);
-              }
+              if (file)
+                void submit(
+                  file,
+                  document.activeElement === chooseImageButton.current,
+                );
             }}
           />
           <p id={`${id}-hint`} className="text-muted-foreground">
@@ -223,7 +226,6 @@ export function DesignImageInput({
                 size="sm"
                 variant="outline"
                 aria-describedby={`${id}-error`}
-                disabled={busy}
                 onClick={() => fileInput.current?.click()}
               >
                 Choose another image
@@ -253,19 +255,7 @@ export function DesignImageInput({
         <div className="flex items-center justify-between gap-2 text-muted-foreground">
           Custom image
           {editable && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                setFilename("");
-                setError("");
-                setRetry(undefined);
-                onClearSaveError();
-                onClear();
-              }}
-            >
+            <Button type="button" variant="ghost" size="sm" onClick={onClear}>
               Clear image
             </Button>
           )}

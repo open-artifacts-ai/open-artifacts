@@ -95,6 +95,14 @@ class ImageReader {
   }
 }
 
+const pngDepths: Record<number, readonly number[]> = {
+  0: [1, 2, 4, 8, 16],
+  2: [8, 16],
+  3: [1, 2, 4, 8],
+  4: [8, 16],
+  6: [8, 16],
+};
+
 async function png(input: ImageReader) {
   const signature = await input.take(8);
   requireImage(
@@ -105,6 +113,12 @@ async function png(input: ImageReader) {
   requireImage(first.getUint32(0) === 13 && first.getUint32(4) === 0x49484452);
   const header = await input.take(13);
   const dimensions = [header.getUint32(0), header.getUint32(4)] as const;
+  requireImage(
+    pngDepths[header.getUint8(9)]?.includes(header.getUint8(8)) &&
+      header.getUint8(10) === 0 &&
+      header.getUint8(11) === 0 &&
+      header.getUint8(12) <= 1,
+  );
   const headerCrc = crc32(header, crc32(new Uint8Array(first.buffer, 4)));
   requireImage((await input.take(4)).getUint32(0) === headerCrc);
   let data = false;
@@ -134,6 +148,8 @@ async function jpeg(input: ImageReader) {
   let scan = false;
   let hasScan = false;
   let dimensions: readonly [number, number] | undefined;
+  const components = new Map<number, number>();
+  let tableLimit = 0;
   for (let segments = 0; segments < 4096; ) {
     const marker = await input.marker(scan);
     segments++;
@@ -151,9 +167,45 @@ async function jpeg(input: ImageReader) {
       ![0xc4, 0xc8, 0xcc].includes(marker)
     ) {
       requireImage(len >= 6 && !dimensions);
-      const frame = await input.take(5);
+      const frame = await input.take(6);
+      const count = frame.getUint8(5);
+      requireImage(count > 0 && len === 6 + 3 * count);
       dimensions = [frame.getUint16(3), frame.getUint16(1)];
-      await input.skip(len - 5);
+      tableLimit = marker === 0xc0 ? 1 : marker >= 0xc9 ? 15 : 3;
+      const entries = await input.take(3 * count);
+      for (let i = 0; i < count; i++) {
+        const id = entries.getUint8(3 * i);
+        const sampling = entries.getUint8(3 * i + 1);
+        const horizontal = sampling >> 4;
+        const vertical = sampling & 15;
+        requireImage(
+          !components.has(id) &&
+            horizontal >= 1 &&
+            horizontal <= 4 &&
+            vertical >= 1 &&
+            vertical <= 4 &&
+            entries.getUint8(3 * i + 2) <= 3,
+        );
+        components.set(id, i);
+      }
+    } else if (marker === 0xda) {
+      requireImage(dimensions && len >= 6);
+      const count = (await input.take(1)).getUint8(0);
+      requireImage(count > 0 && count <= 4 && len === 4 + 2 * count);
+      const selectors = await input.take(2 * count);
+      let previous = -1;
+      for (let i = 0; i < count; i++) {
+        const index = components.get(selectors.getUint8(2 * i));
+        const tables = selectors.getUint8(2 * i + 1);
+        requireImage(
+          index !== undefined &&
+            index > previous &&
+            tables >> 4 <= tableLimit &&
+            (tables & 15) <= tableLimit,
+        );
+        previous = index;
+      }
+      await input.skip(3);
     } else await input.skip(len);
     scan = marker === 0xda;
     hasScan ||= scan;

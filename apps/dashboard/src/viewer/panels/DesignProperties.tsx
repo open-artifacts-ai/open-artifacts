@@ -16,18 +16,12 @@ import {
   designPath,
 } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
-import {
-  type Dispatch,
-  type SetStateAction,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type Dispatch, type SetStateAction, useId, useRef } from "react";
 import { z } from "zod";
 import { ApiClientError, api } from "../../api/client";
 import { AppLink } from "../../library/AppLink";
 import { useDesignSnapshot } from "../DesignCanvas";
-import { DesignImageInput } from "./DesignImageInput";
+import { DesignImageInput, type ImageSelection } from "./DesignImageInput";
 import {
   ARTBOARD_FIELDS,
   type ArtboardField,
@@ -103,6 +97,7 @@ export type DesignEditorState = {
   base?: Snapshot;
   draft: Draft;
   uploads?: Record<string, string>;
+  imageSelections?: Partial<Record<EditableField, ImageSelection>>;
   imageError?: { field: EditableField; message: string; retryable?: boolean };
   request?: { key: string; id: string };
   busy?: boolean;
@@ -212,8 +207,9 @@ export function DesignProperties({
   const query = useDesignSnapshot(id, inspected, true, editable);
   const inputId = useId();
   const lock = useRef(false);
-  const uploadingCount = useRef(0);
-  const [uploading, setUploading] = useState(false);
+  const uploading = Object.values(state.imageSelections ?? {}).some(
+    (selection) => selection?.busy,
+  );
   const snapshot = query.data;
   const base = editable ? (state.base ?? snapshot) : snapshot;
   if (query.isPending) return <Skeleton className="h-28 w-full" />;
@@ -228,27 +224,31 @@ export function DesignProperties({
     );
   const dirty = Object.keys(state.draft).length > 0;
   const awaitingBase = query.isPlaceholderData && !state.base;
-  const update = (field: EditableField, value: string, uploadId?: string) => {
-    setState((previous) => {
-      const draft: Draft = { ...previous.draft, [field]: value };
-      const draftBase = previous.base ?? base;
-      if (value === String(fieldOf(draftBase, field)?.value))
-        delete draft[field];
-      const hasDraft = Object.keys(draft).length > 0;
-      return {
-        ...previous,
-        ...(!hasDraft ? { error: undefined, conflict: false } : {}),
-        base: hasDraft ? draftBase : undefined,
-        uploads: uploadId
-          ? { ...previous.uploads, [value]: uploadId }
-          : previous.uploads,
-        draft,
-        request: undefined,
-      };
-    });
+  const updateDraft = (
+    previous: DesignEditorState,
+    field: EditableField,
+    value: string,
+    uploadId?: string,
+  ) => {
+    const draft: Draft = { ...previous.draft, [field]: value };
+    const draftBase = previous.base ?? base;
+    if (value === String(fieldOf(draftBase, field)?.value)) delete draft[field];
+    const hasDraft = Object.keys(draft).length > 0;
+    return {
+      ...previous,
+      ...(!hasDraft ? { error: undefined, conflict: false } : {}),
+      base: hasDraft ? draftBase : undefined,
+      uploads: uploadId
+        ? { ...previous.uploads, [value]: uploadId }
+        : previous.uploads,
+      draft,
+      request: undefined,
+    };
   };
+  const update = (field: EditableField, value: string) =>
+    setState((previous) => updateDraft(previous, field, value));
   const run = async (undo: boolean) => {
-    if (lock.current || uploadingCount.current || !editable) return;
+    if (lock.current || state.busy || uploading || !editable) return;
     const changes: z.infer<typeof DesignApplySchema>["changes"] = [];
     if (!undo) {
       const artboardChanges: [ArtboardField, string][] = [];
@@ -606,14 +606,70 @@ export function DesignProperties({
                     id={`${inputId}-${field}`}
                     name={field}
                     value={value}
-                    editable={editable}
-                    focusRequest={replaceImage}
-                    onUpload={(path, uploadId) => update(field, path, uploadId)}
-                    onBusy={(busy) => {
-                      uploadingCount.current += busy ? 1 : -1;
-                      setUploading(uploadingCount.current > 0);
-                    }}
-                    onClear={() => update(field, "")}
+                    editable={editable && !state.busy}
+                    focusRequest={
+                      isAppearance(field) &&
+                      appearanceParts(field).id === selectedElement
+                        ? replaceImage
+                        : undefined
+                    }
+                    selection={state.imageSelections?.[field]}
+                    onStart={(generation) =>
+                      setState((previous) => ({
+                        ...previous,
+                        imageSelections: {
+                          ...previous.imageSelections,
+                          [field]: { generation, busy: true },
+                        },
+                        imageError:
+                          previous.imageError?.field === field
+                            ? undefined
+                            : previous.imageError,
+                      }))
+                    }
+                    onFinish={(generation, result) =>
+                      setState((previous) => {
+                        const selection = previous.imageSelections?.[field];
+                        if (selection?.generation !== generation)
+                          return previous;
+                        const next =
+                          "path" in result
+                            ? updateDraft(
+                                previous,
+                                field,
+                                result.path,
+                                result.uploadId,
+                              )
+                            : previous;
+                        return {
+                          ...next,
+                          imageSelections: {
+                            ...next.imageSelections,
+                            [field]:
+                              "path" in result
+                                ? { generation, filename: result.filename }
+                                : {
+                                    generation,
+                                    error: result.error,
+                                    retry: result.retry,
+                                  },
+                          },
+                        };
+                      })
+                    }
+                    onClear={() =>
+                      setState((previous) => ({
+                        ...updateDraft(previous, field, ""),
+                        imageSelections: {
+                          ...previous.imageSelections,
+                          [field]: undefined,
+                        },
+                        imageError:
+                          previous.imageError?.field === field
+                            ? undefined
+                            : previous.imageError,
+                      }))
+                    }
                     retryableSave={
                       state.imageError?.field === field &&
                       state.imageError.retryable
@@ -622,13 +678,6 @@ export function DesignProperties({
                       state.imageError?.field === field
                         ? state.imageError.message
                         : undefined
-                    }
-                    onClearSaveError={() =>
-                      setState((s) =>
-                        s.imageError?.field === field
-                          ? { ...s, imageError: undefined }
-                          : s,
-                      )
                     }
                   />
                 </div>

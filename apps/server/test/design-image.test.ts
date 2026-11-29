@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { expect, it } from "vitest";
 import { validateDesignImage } from "../src/services/design-image.js";
 
@@ -81,4 +82,51 @@ it("treats a PNG payload with matching chunk CRC as opaque", async () => {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJC/RNXYQAAAABJRU5ErkJggg==",
   );
   await expect(validate(png, "image/png")).resolves.toBeUndefined();
+});
+
+it.each([
+  [24, 0],
+  [24, 4],
+  [25, 1],
+  [26, 1],
+  [27, 1],
+  [28, 2],
+])(
+  "rejects invalid PNG IHDR byte %s = %s even with valid CRC",
+  async (offset, value) => {
+    const png = bytes(fixtures["image/png"]);
+    png[offset] = value;
+    new DataView(png.buffer).setUint32(29, crc32(png.subarray(12, 29)));
+    await expect(validate(png, "image/png")).rejects.toMatchObject({
+      details: { reason: "design_image_invalid" },
+    });
+  },
+);
+
+it.each([
+  [
+    "SOF count mismatch",
+    [255, 192, 0, 11, 8, 0, 1, 0, 1, 2, 1, 17, 0],
+    [255, 218, 0, 8, 1, 1, 0, 0, 63, 0],
+  ],
+  [
+    "empty SOS",
+    [255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0],
+    [255, 218, 0, 2],
+  ],
+  [
+    "unknown SOS selector",
+    [255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0],
+    [255, 218, 0, 8, 1, 2, 0, 0, 63, 0],
+  ],
+  [
+    "invalid SOS table selector",
+    [255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0],
+    [255, 218, 0, 8, 1, 1, 4, 0, 63, 0],
+  ],
+] as const)("rejects a JPEG with %s", async (_name, frame, scan) => {
+  const jpeg = Uint8Array.of(255, 216, ...frame, ...scan, 255, 217);
+  await expect(validate(jpeg, "image/jpeg")).rejects.toMatchObject({
+    details: { reason: "design_image_invalid" },
+  });
 });

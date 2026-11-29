@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -356,13 +357,13 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await expect(field("Image description")).toHaveValue("Keep this draft");
     await expectImage(mark, photoPath, imageWidth);
     expect(await inspect()).toEqual(uploaded);
-    // Complete PNG chunks and CRCs, with a color format the browser rejects.
+    // Complete JPEG framing with image data that Chrome cannot render.
     const invalidPixels = {
-      name: "invalid-pixels.png",
-      mimeType: "image/png",
+      name: "invalid-pixels.jpg",
+      mimeType: "image/jpeg",
       buffer: Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAwYAAABoxfWYAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
-        "base64",
+        "ffd8ffc5000b080001000101011100ffda0008010100003f00ffd9",
+        "hex",
       ),
     };
     await upload.setInputFiles(invalidPixels);
@@ -606,8 +607,19 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
         },
       };
     };
+    const badDepth = Buffer.from(tiny);
+    badDepth[24] = 0;
+    badDepth.writeUInt32BE(crc32(badDepth.subarray(12, 29)), 29);
+    const emptyScan = Buffer.from(
+      "ffd8ffc0000b080001000101011100ffda0002ffd9",
+      "hex",
+    );
+    await layer(mark).click();
+    await field("Image description").fill("Draft survives MCP rejection");
     const corruptUploads = [
       [truncated, "image/png", "png"],
+      [badDepth, "image/png", "png"],
+      [emptyScan, "image/jpeg", "jpg"],
       [
         Buffer.from(
           "UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQolZVtf+BiOh/AAA=",
@@ -628,13 +640,27 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     ] as const;
     for (const [bytes, type, suffix] of corruptUploads) {
       const bad = await uploadImage(bytes, type, suffix);
-      const rejected = await call("design_apply", bad.command);
+      const rejected = await call("design_apply", {
+        ...bad.command,
+        changes: [
+          ...bad.command.changes,
+          {
+            field: designElementField(mark),
+            revision: beforeHandoff.native?.elements[mark]?.revision,
+            value: "Must not publish",
+          },
+        ],
+      });
       expect(rejected.isError).toBe(true);
       expect(JSON.stringify(rejected.content)).toContain(
         "structure is incomplete or invalid",
       );
       expect(await inspect()).toEqual(beforeHandoff);
+      await expect(field("Image description")).toHaveValue(
+        "Draft survives MCP rejection",
+      );
     }
+    await page.getByRole("button", { name: "Discard draft" }).click();
     const priorImage = await layer(mark).locator("img").getAttribute("src");
     if (!priorImage)
       throw new Error("Missing prior image URL after rejected uploads");
