@@ -15,6 +15,7 @@ import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
 import { loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
+import { noteForSlide } from "./presenterNotes";
 import {
   connectSlidesPresenterChannel,
   fetchSlides,
@@ -330,9 +331,7 @@ function PresenterContent({
           <section className="oa-presenter-notes" aria-label="Speaker notes">
             <h2>SPEAKER NOTES</h2>
             <div>
-              {now
-                ? notes[now.id] || "No notes for this slide."
-                : "Waiting for slide…"}
+              {now ? noteForSlide(notes, now.id) : "Waiting for slide…"}
             </div>
           </section>
           <form className="oa-presenter-jump" onSubmit={submitJump}>
@@ -409,14 +408,17 @@ export function PresenterConsole({
   version: number;
   session: string;
 }) {
+  const me = useMe();
   const artifact = useArtifact(id);
-  if (artifact.isLoading)
+  if (artifact.isLoading || me.status === "loading")
     return (
       <main className="oa-presenter-loading">Loading presenter view…</main>
     );
-  if (!artifact.data || artifact.error) return <NotFound />;
+  if (!artifact.data || artifact.error || me.status !== "authed")
+    return <NotFound />;
   return (
     <PresenterContent
+      key={me.me.user.id}
       artifact={artifact.data}
       version={version}
       session={session}
