@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.283.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.282.0...v0.283.0) (2026-11-29)
+
+
+### Features
+
+* **bus:** resolve agy, Codex and OpenCode sessions by harness metadata ([#3393](https://github.com/open-artifacts-ai/open-artifacts/issues/3393)) ([#3399](https://github.com/open-artifacts-ai/open-artifacts/issues/3399)) ([d428fea](https://github.com/open-artifacts-ai/open-artifacts/commit/d428fea3a706df52a9215e83d31097465b01357b))
+
 ## [0.282.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.281.0...v0.282.0) (2026-11-29)
 
 
