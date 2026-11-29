@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -37,14 +38,40 @@ describe("the per-run temp root", () => {
     expect(process.env.TMP).toBe(root);
     expect(process.env.TEMP).toBe(root);
     // What a test leaves behind, and what a child process leaves behind.
+    // Spawn a child that uses os.tmpdir() (macOS BSD `mktemp -d` without a
+    // template prefers _CS_DARWIN_USER_TEMP_DIR over TMPDIR).
     const left = mkdtempSync(join(tmpdir(), "ob-d-"));
     writeFileSync(join(left, "d.sock"), "");
-    const child = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
-    expect(child.startsWith(root)).toBe(true);
+    const child = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        'const fs=require("node:fs"),os=require("node:os"),p=require("node:path");console.log(fs.mkdtempSync(p.join(os.tmpdir(),"child-")))',
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    expect(realpathSync(child).startsWith(`${root}/`)).toBe(true);
     teardown();
     expect(existsSync(root)).toBe(false);
     expect(existsSync(left)).toBe(false);
+    expect(existsSync(child)).toBe(false);
     expect(process.env.TMPDIR).toBe(base);
+  });
+
+  it("resolves a symlinked TMPDIR base (as on macOS /var -> /private/var) to its real path", () => {
+    const outer = realpathSync(mkdtempSync(join(tmpdir(), "sym-")));
+    const realBase = join(outer, "real");
+    const linkBase = join(outer, "link");
+    mkdirSync(realBase);
+    symlinkSync(realBase, linkBase);
+    process.env.TMPDIR = linkBase;
+    const teardown = setup();
+    const root = process.env.TMPDIR as string;
+    expect(dirname(root)).toBe(realBase);
+    expect(root).toBe(realpathSync(root));
+    teardown();
+    expect(existsSync(root)).toBe(false);
+    expect(process.env.TMPDIR).toBe(linkBase);
   });
 
   it("sweeps only stale run roots: not a fresh one, not other folders", () => {
