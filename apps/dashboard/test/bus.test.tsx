@@ -904,7 +904,7 @@ describe("Agents › Agents (the roster)", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Waiting for your OK currently reports for Claude Code; Antigravity and Codex do not yet expose a permission-prompt signal.",
+        '"Waiting for your OK" shows for Claude Code only. Antigravity and Codex can\'t report it yet.',
       ),
     ).toBeInTheDocument();
   });
