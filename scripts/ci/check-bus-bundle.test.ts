@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("check-bus-bundle (#2999)", () => {
-  it("extracts static, dynamic, and CJS module specifiers", () => {
+  it("extracts static, dynamic, and CJS module specifiers with kind", () => {
     const code = `
       import x from "node:fs";
       export { y } from "@oa/shared";
@@ -28,13 +28,13 @@ describe("check-bus-bundle (#2999)", () => {
     `;
     expect(extractBundleSpecifiers(code)).toEqual(
       expect.arrayContaining([
-        "node:fs",
-        "@oa/shared",
-        "@oa/side-effect",
-        "@oa/bus-protocol",
-        "@oa/bus-ipc",
-        "@oa/shared/secrets",
-        "@oa/bus-daemon",
+        { specifier: "node:fs", kind: "esm" },
+        { specifier: "@oa/shared", kind: "esm" },
+        { specifier: "@oa/side-effect", kind: "esm" },
+        { specifier: "@oa/bus-protocol", kind: "esm" },
+        { specifier: "@oa/bus-ipc", kind: "esm" },
+        { specifier: "@oa/shared/secrets", kind: "esm" },
+        { specifier: "@oa/bus-daemon", kind: "cjs" },
       ]),
     );
   });
@@ -58,7 +58,7 @@ describe("check-bus-bundle (#2999)", () => {
     }
   });
 
-  it("verifies external imports resolve in the installed tarball directory", () => {
+  it("resolves external imports with Node ESM/CJS conditions (import-only passes, unexported subpath fails)", () => {
     const root = makeTemp();
     const dist = join(root, "dist");
     const installed = join(
@@ -68,24 +68,32 @@ describe("check-bus-bundle (#2999)", () => {
       "@open-artifacts",
       "bus",
     );
-    const depDir = join(root, "clean", "node_modules", "real-dep");
+    const esmOnlyDir = join(root, "clean", "node_modules", "esm-only-pkg");
     mkdirSync(dist, { recursive: true });
     mkdirSync(installed, { recursive: true });
-    mkdirSync(depDir, { recursive: true });
+    mkdirSync(esmOnlyDir, { recursive: true });
     writeFileSync(
       join(installed, "package.json"),
-      JSON.stringify({ name: "@open-artifacts/bus" }),
+      JSON.stringify({ name: "@open-artifacts/bus", type: "module" }),
     );
     writeFileSync(
-      join(depDir, "package.json"),
-      JSON.stringify({ name: "real-dep", main: "index.js" }),
+      join(esmOnlyDir, "package.json"),
+      JSON.stringify({
+        name: "esm-only-pkg",
+        type: "module",
+        exports: {
+          ".": { import: "./index.js" },
+          "./package.json": "./package.json",
+        },
+      }),
     );
-    writeFileSync(join(depDir, "index.js"), "module.exports = {};\n");
+    writeFileSync(join(esmOnlyDir, "index.js"), "export const ok = true;\n");
+    writeFileSync(join(esmOnlyDir, "secret.js"), "export const nope = true;\n");
 
-    // Passes when every non-builtin external resolves in the installed tarball.
+    // 1. Valid import-only entry passes ESM resolution.
     writeFileSync(
       join(dist, "index.js"),
-      'import fs from "node:fs";\nimport { ok } from "real-dep";\nconsole.log(fs, ok);\n',
+      'import fs from "node:fs";\nconst m = await import("esm-only-pkg");\nconsole.log(fs, m);\n',
     );
     expect(checkBusBundle(dist, { installedPkgDir: installed })).toEqual({
       ok: true,
@@ -93,7 +101,16 @@ describe("check-bus-bundle (#2999)", () => {
       errors: [],
     });
 
-    // Fails when a dynamic or static external import is missing from the tarball.
+    // 2. Unexported subpath fails with ERR_PACKAGE_PATH_NOT_EXPORTED even though package.json is exported.
+    writeFileSync(
+      join(dist, "index.js"),
+      'const bad = await import("esm-only-pkg/secret");\nconsole.log(bad);\n',
+    );
+    const unexported = checkBusBundle(dist, { installedPkgDir: installed });
+    expect(unexported.ok).toBe(false);
+    expect(unexported.errors[0]).toMatch(/ERR_PACKAGE_PATH_NOT_EXPORTED/);
+
+    // 3. Missing dependency fails.
     writeFileSync(
       join(dist, "index.js"),
       'const missing = await import("missing-dep-xyz");\nconsole.log(missing);\n',

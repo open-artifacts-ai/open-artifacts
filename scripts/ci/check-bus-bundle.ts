@@ -1,18 +1,23 @@
 // #2994 / #2999: verifies a built @open-artifacts/bus bundle leaves no
 // workspace imports (@oa/* — static or dynamic import()) and, when given the
-// installed tarball directory, that every external specifier resolves there.
-// Uses TypeScript's real AST parser so comments and string literals (e.g.
-// bundled JSDoc examples or ajv codegen strings) are never false positives.
+// installed tarball directory, that every external specifier resolves there
+// using Node's exact ESM (import.meta.resolve) or CJS (createRequire) resolver.
+// Uses TypeScript's AST parser so comments and string literals are ignored.
 // Usage: node --experimental-strip-types scripts/ci/check-bus-bundle.ts <bundle-dir> [--installed <pkg-dir>]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const NAME = "check-bus-bundle";
 
 const JS_EXT = /\.(?:[cm]?js)$/;
+
+export type ExtractedSpecifier = {
+  specifier: string;
+  kind: "esm" | "cjs";
+};
 
 function staticStringLiteral(node: ts.Expression | undefined): string | null {
   if (!node) return null;
@@ -23,7 +28,7 @@ function staticStringLiteral(node: ts.Expression | undefined): string | null {
 }
 
 /** Extracts all real static, dynamic import(), and require() specifiers via AST. */
-export function extractBundleSpecifiers(code: string): string[] {
+export function extractBundleSpecifiers(code: string): ExtractedSpecifier[] {
   const sf = ts.createSourceFile(
     "bundle.js",
     code,
@@ -31,28 +36,35 @@ export function extractBundleSpecifiers(code: string): string[] {
     false,
     ts.ScriptKind.JS,
   );
-  const found = new Set<string>();
+  const seen = new Set<string>();
+  const out: ExtractedSpecifier[] = [];
+  const add = (specifier: string, kind: "esm" | "cjs") => {
+    const key = `${kind}:${specifier}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ specifier, kind });
+  };
   const visit = (node: ts.Node) => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier
     ) {
       const spec = staticStringLiteral(node.moduleSpecifier);
-      if (spec) found.add(spec);
+      if (spec) add(spec, "esm");
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
-      if (
-        callee.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(callee) && callee.text === "require")
-      ) {
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
         const spec = staticStringLiteral(node.arguments[0]);
-        if (spec) found.add(spec);
+        if (spec) add(spec, "esm");
+      } else if (ts.isIdentifier(callee) && callee.text === "require") {
+        const spec = staticStringLiteral(node.arguments[0]);
+        if (spec) add(spec, "cjs");
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return [...found];
+  return out;
 }
 
 function listJsFiles(dir: string): string[] {
@@ -84,15 +96,17 @@ export function checkBusBundle(
     return { ok: false, files: 0, errors: [`no JS files found under ${root}`] };
   }
 
-  const req = opts.installedPkgDir
-    ? createRequire(join(resolve(opts.installedPkgDir), "package.json"))
+  const pkgJsonPath = opts.installedPkgDir
+    ? join(resolve(opts.installedPkgDir), "package.json")
     : null;
+  const req = pkgJsonPath ? createRequire(pkgJsonPath) : null;
+  const parentUrl = pkgJsonPath ? pathToFileURL(pkgJsonPath).href : null;
   const errors: string[] = [];
 
   for (const file of files) {
     const rel = relative(root, file);
     const code = readFileSync(file, "utf8");
-    for (const spec of extractBundleSpecifiers(code)) {
+    for (const { specifier: spec, kind } of extractBundleSpecifiers(code)) {
       if (spec.startsWith("@oa/")) {
         errors.push(
           `${rel}: unresolved workspace import "${spec}" (add a bundle alias or import a bundled subpath)`,
@@ -101,6 +115,7 @@ export function checkBusBundle(
       }
       if (
         !req ||
+        !parentUrl ||
         spec.startsWith(".") ||
         spec.startsWith("/") ||
         isBuiltin(spec)
@@ -108,22 +123,15 @@ export function checkBusBundle(
         continue;
       }
       try {
-        req.resolve(spec);
+        if (kind === "esm") {
+          import.meta.resolve(spec, parentUrl);
+        } else {
+          req.resolve(spec);
+        }
       } catch (e) {
         const codeErr = (e as NodeJS.ErrnoException).code;
-        if (codeErr === "ERR_PACKAGE_PATH_NOT_EXPORTED") {
-          const pkgName = spec.startsWith("@")
-            ? spec.split("/").slice(0, 2).join("/")
-            : spec.split("/")[0];
-          try {
-            req.resolve(`${pkgName}/package.json`);
-            continue;
-          } catch {
-            // fall through to error
-          }
-        }
         errors.push(
-          `${rel}: external import "${spec}" does not resolve in ${opts.installedPkgDir} (${codeErr ?? String(e)})`,
+          `${rel}: external ${kind} import "${spec}" does not resolve in ${opts.installedPkgDir} (${codeErr ?? String(e)})`,
         );
       }
     }
