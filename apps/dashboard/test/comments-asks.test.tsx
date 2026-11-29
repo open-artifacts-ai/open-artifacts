@@ -27,6 +27,7 @@ import {
   MentionMenu,
   matchAgents,
   mentionedKeys,
+  mentionMenuPos,
   mentionQuery,
   nextAskFor,
   removeMention,
@@ -3319,5 +3320,69 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     ]);
     const c = await open();
     expect(await something(c)).toBeInTheDocument();
+  });
+});
+
+describe("mentionMenuPos (#3426)", () => {
+  it("opens below on desktop when room below is ample", () => {
+    const pos = mentionMenuPos(
+      { top: 120, bottom: 186, right: 1260 },
+      { innerWidth: 1280, innerHeight: 820 },
+    );
+    expect(pos.top).toBe(190);
+    expect(pos.bottom).toBeUndefined();
+    expect(pos.width).toBe(400);
+    expect(pos.maxHeight).toBe(460);
+  });
+
+  it("anchors bottom to composer top when opening above on a scrolled phone sheet", () => {
+    const pos = mentionMenuPos(
+      { top: 597, bottom: 663, right: 360 },
+      { innerWidth: 390, innerHeight: 664 },
+    );
+    expect(pos.top).toBeUndefined();
+    // bottom = innerHeight - (anchor.top - 4) = 664 - 593 = 71
+    expect(pos.bottom).toBe(71);
+    expect(pos.left).toBe(12);
+    expect(pos.width).toBe(366);
+    expect(pos.maxHeight).toBe(460);
+  });
+
+  it("respects visualViewport height and offsetTop when the mobile keyboard is open", () => {
+    const pos = mentionMenuPos(
+      { top: 338, bottom: 404, right: 360 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 60,
+        vvLeft: 0,
+        vvWidth: 390,
+        vvHeight: 420,
+      },
+    );
+    // Below is 480 - 408 - 8 = 64 (< 220), above is 338 - 4 - 68 = 266 -> opens above
+    expect(pos.top).toBeUndefined();
+    expect(pos.bottom).toBe(664 - 334);
+    expect(pos.maxHeight).toBe(266);
+    // Menu top edge can never rise above vvTop + 8 = 68
+    expect(664 - (pos.bottom ?? 0) - pos.maxHeight).toBeGreaterThanOrEqual(68);
+  });
+
+  it("clamps maxHeight above the keyboard when opening below near the top", () => {
+    const pos = mentionMenuPos(
+      { top: 100, bottom: 166, right: 360 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 0,
+        vvLeft: 0,
+        vvWidth: 390,
+        vvHeight: 340,
+      },
+    );
+    // Below is 340 - 170 - 8 = 162 >= above (88) -> opens below, capped above keyboard
+    expect(pos.top).toBe(170);
+    expect(pos.bottom).toBeUndefined();
+    expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(332);
   });
 });

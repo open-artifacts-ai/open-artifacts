@@ -45,6 +45,7 @@ import {
   textOf,
 } from "./ownWords";
 import { isPersonKey } from "./people";
+import { onViewport } from "./viewport";
 
 const MUTED = "text-muted-foreground";
 
@@ -1715,6 +1716,68 @@ const rowName = (a: ArtifactAgent & { personName?: string }) =>
       ? a.name.slice(0, -` (${a.owner})`.length)
       : a.name;
 
+export type MentionMenuPos = {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+};
+
+/**
+ * Computes fixed-position coordinates for MentionMenu next to `anchor`, kept
+ * inside the visible area (`visualViewport` when present, so iOS keyboard
+ * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
+ * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
+ * composer instead of floating at the top of the viewport.
+ */
+export function mentionMenuPos(
+  anchor: { top: number; bottom: number; right: number },
+  vp: {
+    innerWidth: number;
+    innerHeight: number;
+    vvTop?: number;
+    vvLeft?: number;
+    vvWidth?: number;
+    vvHeight?: number;
+  },
+): MentionMenuPos {
+  const GAP = 4;
+  const PAD = 8;
+  const MAX_H = 460;
+  const MIN_H = 48;
+  const vvTop = Math.max(0, vp.vvTop ?? 0);
+  const vvLeft = Math.max(0, vp.vvLeft ?? 0);
+  const vvWidth = vp.vvWidth ?? vp.innerWidth;
+  const vvHeight = vp.vvHeight ?? vp.innerHeight;
+  const vvBottom = vvTop + vvHeight;
+  const vvRight = vvLeft + vvWidth;
+
+  const width = Math.min(400, vvWidth - 24);
+  const right = Math.min(anchor.right, vvRight - 12);
+  const left = Math.max(vvLeft + 12, right - width);
+
+  const below = vvBottom - (anchor.bottom + GAP) - PAD;
+  const above = anchor.top - GAP - (vvTop + PAD);
+
+  if (below >= 220 || below >= above) {
+    const top = Math.max(vvTop + PAD, anchor.bottom + GAP);
+    const maxHeight = Math.min(MAX_H, Math.max(MIN_H, vvBottom - top - PAD));
+    return { top, left, width, maxHeight };
+  }
+  const bottomEdge = Math.min(vvBottom - PAD, anchor.top - GAP);
+  const maxHeight = Math.min(
+    MAX_H,
+    Math.max(MIN_H, bottomEdge - (vvTop + PAD)),
+  );
+  return {
+    bottom: vp.innerHeight - bottomEdge,
+    left,
+    width,
+    maxHeight,
+  };
+}
+
 export function MentionMenu({
   id,
   matches,
@@ -1737,46 +1800,41 @@ export function MentionMenu({
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
 }) {
-  const [pos, setPos] = useState<{
-    top: number;
-    left: number;
-    width: number;
-    maxHeight: number;
-  } | null>(null);
+  const [pos, setPos] = useState<MentionMenuPos | null>(null);
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
     const place = () => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const width = Math.min(400, vw - 24);
-      const right = Math.min(r.right, vw - 12);
-      const left = Math.max(12, right - width);
-      const below = vh - r.bottom - 16;
-      const above = r.top - 16;
-      if (below >= 220 || below >= above) {
-        setPos({
-          top: r.bottom + 4,
-          left,
-          width,
-          maxHeight: Math.min(460, Math.max(160, below)),
-        });
-      } else {
-        const maxHeight = Math.min(460, Math.max(160, above));
-        setPos({
-          top: Math.max(12, r.top - maxHeight - 4),
-          left,
-          width,
-          maxHeight,
-        });
-      }
+      const vv = window.visualViewport;
+      setPos(
+        mentionMenuPos(r, {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          vvTop: vv?.offsetTop,
+          vvLeft: vv?.offsetLeft,
+          vvWidth: vv?.width,
+          vvHeight: vv?.height,
+        }),
+      );
     };
     place();
+    const offViewport = onViewport(place);
+    const sheet = el.closest("[data-sheet-height]");
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(place);
+      ro.observe(el);
+      if (sheet) ro.observe(sheet);
+    }
+    sheet?.addEventListener("transitionend", place);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      offViewport();
+      ro?.disconnect();
+      sheet?.removeEventListener("transitionend", place);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -1869,7 +1927,8 @@ export function MentionMenu({
       style={
         pos
           ? {
-              top: pos.top,
+              ...(pos.top !== undefined ? { top: pos.top } : {}),
+              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
               left: pos.left,
               width: pos.width,
               maxHeight: pos.maxHeight,
