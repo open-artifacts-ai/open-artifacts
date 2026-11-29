@@ -276,11 +276,14 @@ describe("install now and oa-bus update", () => {
     // may pass the 6 h limit
     expect(updateCommand(st({ staged, lastAt: T - 1000 }), tty)).toEqual(ok);
     expect(updateCommand(st({ staged }), { ...tty, stdinTTY: false })).toEqual(
-      no("not_a_terminal"),
+      ok,
     );
     expect(updateCommand(st({ staged }), { ...tty, stdoutTTY: false })).toEqual(
-      no("not_a_terminal"),
+      ok,
     );
+    expect(
+      updateCommand(st({ staged }), { stdinTTY: false, stdoutTTY: false }),
+    ).toEqual(ok);
     expect(updateCommand(st(), tty)).toEqual(no("nothing_staged"));
     expect(updateCommand(st({ staged, off: true }), tty)).toEqual(no("off"));
     expect(

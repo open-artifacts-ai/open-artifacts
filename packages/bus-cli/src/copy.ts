@@ -1236,8 +1236,6 @@ export function copy(
     autoUpdateOff: () => "Auto-update is off.",
     autoUpdateOn: () => "Auto-update is on.",
     autoUpdateStatusOff: () => "Auto-update: off",
-    updateNotATerminal: () =>
-      "Run this yourself in a terminal. It's not for an agent to run.",
     updateNothingStaged: (l: string) => `${l}. Nothing is waiting to install.`,
     updateOff: () =>
       `Auto-update is off. Turn it on with ${bus} auto-update on.`,
