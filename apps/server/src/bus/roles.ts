@@ -250,21 +250,154 @@ const roleRow = (
     lname,
   );
 
-/** #3389: the single role currently held by `agentId`, or null. */
-const roleHeldBy = (sql: SqlStorage, orgId: string, agentId: string) =>
-  one<{
-    id: string;
-    namespace: string;
-    name: string;
-    lname: string;
-    autoName: number;
-    heldSince: number | null;
-  }>(
+type HeldRoleRow = {
+  id: string;
+  namespace: string;
+  name: string;
+  lname: string;
+  autoName: number;
+  heldSince: number | null;
+};
+
+/** #3389: all roles currently held by `agentId` (non-auto first, most recent first). */
+const rolesHeldBy = (
+  sql: SqlStorage,
+  orgId: string,
+  agentId: string,
+): HeldRoleRow[] =>
+  all<HeldRoleRow>(
     sql,
-    "select id, namespace, name, lname, auto_name as autoName, held_since as heldSince from roles where org_id = ? and agent_id = ? limit 1",
+    `select id, namespace, name, lname, auto_name as autoName, held_since as heldSince
+       from roles where org_id = ? and agent_id = ?
+      order by auto_name asc, set_at desc, rowid desc`,
     orgId,
     agentId,
   );
+
+/** #3389/#1346: true when role (`namespace`, `lname`) currently has any reach grant. */
+export const roleHasReach = (
+  sql: SqlStorage,
+  orgId: string,
+  namespace: string,
+  lname: string,
+): boolean =>
+  one(
+    sql,
+    "select 1 from reach_grants where org_id = ? and role_ns = ? and lname = ? limit 1",
+    orgId,
+    namespace,
+    lname,
+  ) !== null;
+
+const ROLE_NOTICE_FOLD_MAX = 50;
+
+function parseNoticeAcks(s: string | null): string[] {
+  if (!s) return [];
+  try {
+    const v = JSON.parse(s);
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+type StoredNotice = {
+  ckey: string;
+  id: string;
+  text: string;
+  notBefore: number;
+  expiresAt: number;
+  parked: number;
+  ack: string | null;
+  foldN: number;
+  foldRef: string | null;
+  foldAcks: string | null;
+  toIdentity: string | null;
+  meta: string | null;
+};
+
+/**
+ * #3389: moves waiting notices from `(fromNs, fromLname)` to `(toNs, toLname)`.
+ * On a `(to_ns, to_lname, ckey)` clash, merges the two rows — keeping the newer
+ * notice's id/text/meta and combining `fold_n` and `fold_acks` (bounded) — so
+ * neither notice nor its folded targets are dropped.
+ */
+export function moveNotices(
+  sql: SqlStorage,
+  fromNs: string,
+  fromLname: string,
+  toNs: string,
+  toLname: string,
+  unboundOnly: boolean,
+): void {
+  if (fromNs === toNs && fromLname === toLname) return;
+  const cols = `ckey, id, text, not_before as notBefore, expires_at as expiresAt, parked,
+    ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks,
+    to_identity as toIdentity, meta`;
+  const srcRows = all<StoredNotice>(
+    sql,
+    `select ${cols} from notices where to_ns = ? and to_lname = ?${unboundOnly ? " and to_identity is null" : ""}`,
+    fromNs,
+    fromLname,
+  );
+  for (const src of srcRows) {
+    const dst = one<StoredNotice>(
+      sql,
+      `select ${cols} from notices where to_ns = ? and to_lname = ? and ckey = ?`,
+      toNs,
+      toLname,
+      src.ckey,
+    );
+    if (dst === null) {
+      sql.exec(
+        "update notices set to_ns = ?, to_lname = ? where to_ns = ? and to_lname = ? and ckey = ?",
+        toNs,
+        toLname,
+        fromNs,
+        fromLname,
+        src.ckey,
+      );
+      continue;
+    }
+    const srcNewer =
+      src.expiresAt > dst.expiresAt ||
+      (src.expiresAt === dst.expiresAt && src.notBefore >= dst.notBefore);
+    const keep = srcNewer ? src : dst;
+    const other = srcNewer ? dst : src;
+    const mergedAcks = [
+      ...parseNoticeAcks(other.foldAcks),
+      ...(other.ack ? [other.ack] : []),
+      ...parseNoticeAcks(keep.foldAcks),
+    ].slice(-ROLE_NOTICE_FOLD_MAX);
+    const foldN = keep.foldN + other.foldN + 1;
+    const foldRef = keep.foldRef ?? other.foldRef;
+    sql.exec(
+      `update notices set id = ?, text = ?, not_before = ?, expires_at = ?, parked = ?,
+         ack = ?, fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ?, meta = ?
+       where to_ns = ? and to_lname = ? and ckey = ?`,
+      keep.id,
+      keep.text,
+      Math.min(keep.notBefore, other.notBefore),
+      Math.max(keep.expiresAt, other.expiresAt),
+      Math.max(keep.parked, other.parked),
+      keep.ack,
+      foldN,
+      foldRef,
+      mergedAcks.length > 0 ? JSON.stringify(mergedAcks) : null,
+      keep.toIdentity ?? other.toIdentity,
+      keep.meta,
+      toNs,
+      toLname,
+      src.ckey,
+    );
+    sql.exec(
+      "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
+      fromNs,
+      fromLname,
+      src.ckey,
+    );
+  }
+}
 
 type RoleAgentRow = {
   id: string;
@@ -314,14 +447,7 @@ export function checkRole(
         autoName: number;
         heldSince: number | null;
       } | null;
-      heldByTarget: {
-        id: string;
-        namespace: string;
-        name: string;
-        lname: string;
-        autoName: number;
-        heldSince: number | null;
-      } | null;
+      heldByTarget: HeldRoleRow[];
     }
   | RoleRefusal {
   if (!WireNamespaceSchema.safeParse(namespace).success)
@@ -340,8 +466,7 @@ export function checkRole(
       return { ok: false, reason: "agent_not_open" };
   }
   const existing = roleRow(sql, orgId, namespace, lname);
-  const heldByTarget =
-    agentId !== null ? roleHeldBy(sql, orgId, agentId) : null;
+  const heldByTarget = agentId !== null ? rolesHeldBy(sql, orgId, agentId) : [];
   // #3132: a role that exists already owns its name, even when a session
   // (its holder, now named after it) wears it: a repoint is no new claim.
   const former = formerReservedSql(orgId, lname, now, namespace, false, null);
@@ -362,12 +487,14 @@ export function checkRole(
           agentId,
         );
   if (taken?.x === 1) return { ok: false, reason: "name_taken" };
-  // Renaming an auto name-role in place adds no row to `roles`.
+  const sole = heldByTarget.length === 1 ? heldByTarget[0] : null;
+  // Renaming a sole auto name-role (without explicit reach) in place adds no row.
   const renamesInPlace =
     existing === null &&
-    heldByTarget !== null &&
-    heldByTarget.autoName === 1 &&
-    heldByTarget.namespace === namespace;
+    sole !== null &&
+    sole.autoName === 1 &&
+    sole.namespace === namespace &&
+    !roleHasReach(sql, orgId, sole.namespace, sole.lname);
   if (
     existing === null &&
     !renamesInPlace &&
@@ -379,14 +506,15 @@ export function checkRole(
   )
     return { ok: false, reason: "role_limit" };
   // #3389: a session holds at most one role. Assigning a different role to a
-  // session that already holds a separately created role asks first; never stacks.
-  if (
-    heldByTarget !== null &&
-    (existing === null || heldByTarget.id !== existing.id) &&
-    heldByTarget.autoName !== 1 &&
-    !opts?.replace
-  )
-    return { ok: false, reason: "holds_role", currentRole: heldByTarget.name };
+  // session that already holds a separately created role (or a role with
+  // explicit reach grants) asks first; never stacks.
+  const otherPerson = heldByTarget.find(
+    (r) =>
+      (existing === null || r.id !== existing.id) &&
+      (r.autoName !== 1 || roleHasReach(sql, orgId, r.namespace, r.lname)),
+  );
+  if (otherPerson !== undefined && !opts?.replace)
+    return { ok: false, reason: "holds_role", currentRole: otherPerson.name };
   return { ok: true, existing, heldByTarget };
 }
 
@@ -552,16 +680,13 @@ function renameAgentToRole(
     agent.id,
   );
   if (leaveFormer && oldLname !== targetLname) {
-    sql.exec(
-      "update or ignore notices set to_lname = ? where to_ns = ? and to_lname = ? and to_identity is null",
+    moveNotices(
+      sql,
+      agent.namespace,
+      oldLname,
+      agent.namespace,
       targetLname,
-      agent.namespace,
-      oldLname,
-    );
-    sql.exec(
-      "delete from notices where to_ns = ? and to_lname = ? and to_identity is null",
-      agent.namespace,
-      oldLname,
+      true,
     );
   }
   effects.renames.push({
@@ -579,24 +704,25 @@ function renameAgentToRole(
   return targetName;
 }
 
-/** Moves an auto name-role's parked notices, follows and reach grants into `targetRole`, then deletes it. */
-function foldAutoRoleInto(
+/**
+ * #3389: folds an auto name-role (no explicit reach) into `targetRole`, merging
+ * parked notices and follows, refusing pending proposals, and deleting the old
+ * role. Never copies `reach_grants` (#1346: reach never passes silently).
+ */
+export function foldAutoRoleInto(
   sql: SqlStorage,
   orgId: string,
   oldRole: { id: string; namespace: string; lname: string },
   targetRole: { id: string; namespace: string; name: string; lname: string },
   now: number,
 ): void {
-  sql.exec(
-    "update or ignore notices set to_lname = ? where to_ns = ? and to_lname = ?",
+  moveNotices(
+    sql,
+    oldRole.namespace,
+    `:${oldRole.id}`,
+    targetRole.namespace,
     `:${targetRole.id}`,
-    oldRole.namespace,
-    `:${oldRole.id}`,
-  );
-  sql.exec(
-    "delete from notices where to_ns = ? and to_lname = ?",
-    oldRole.namespace,
-    `:${oldRole.id}`,
+    false,
   );
   sql.exec(
     "insert or ignore into role_follows (role_id, artifact_id) select ?, artifact_id from role_follows where role_id = ?",
@@ -604,16 +730,6 @@ function foldAutoRoleInto(
     oldRole.id,
   );
   sql.exec("delete from role_follows where role_id = ?", oldRole.id);
-  if (oldRole.namespace === targetRole.namespace) {
-    sql.exec(
-      "update or ignore reach_grants set role_name = ?, lname = ? where org_id = ? and role_ns = ? and lname = ?",
-      targetRole.name,
-      targetRole.lname,
-      orgId,
-      oldRole.namespace,
-      oldRole.lname,
-    );
-  }
   sql.exec(
     "delete from reach_grants where org_id = ? and role_ns = ? and lname = ?",
     orgId,
@@ -698,16 +814,48 @@ export function putRole(
   const targetAgent = roleAgentRow(sql, orgId, agentId);
   if (targetAgent === null) return { ok: false, reason: "agent_not_open" };
 
-  // Case 2: Target already holds this exact role (e.g. case update or confirming auto-role).
+  // Case 2: Target already holds this exact role (e.g. case update or plain
+  // re-save). Preserve `auto_name` so a plain re-save does not turn an auto
+  // name-role into a separately created role; fold/vacate any legacy extras.
   if (c.existing !== null && prior === agentId) {
+    const otherHeld = c.heldByTarget.filter((r) => r.id !== c.existing?.id);
+    let hadPersonOther = false;
+    for (const r of otherHeld) {
+      if (r.autoName === 1 && !roleHasReach(sql, orgId, r.namespace, r.lname)) {
+        foldAutoRoleInto(
+          sql,
+          orgId,
+          r,
+          { id: c.existing.id, namespace, name, lname },
+          now,
+        );
+      } else {
+        hadPersonOther = true;
+        sql.exec(
+          "update roles set agent_id = null, set_at = ? where org_id = ? and id = ?",
+          now,
+          orgId,
+          r.id,
+        );
+      }
+    }
     sql.exec(
-      "update roles set name = ?, auto_name = 0, set_at = ? where org_id = ? and id = ?",
+      "update roles set name = ?, set_at = ? where org_id = ? and id = ?",
       name,
       now,
       orgId,
       c.existing.id,
     );
-    renameAgentToRole(sql, orgId, targetAgent, name, now, opts, false, effects);
+    renameAgentToRole(
+      sql,
+      orgId,
+      targetAgent,
+      name,
+      now,
+      opts,
+      !hadPersonOther,
+      effects,
+    );
     const row = one<StoredRole>(
       sql,
       `${ROLE_SELECT} where r.id = ?`,
@@ -717,15 +865,18 @@ export function putRole(
     return { ok: true, role: roleDto(row), moved: null, effects };
   }
 
-  // Case 3: Creating a new role on a session holding its auto name-role in the
-  // same namespace — rename the existing role in place ("Rename the existing role").
+  // Case 3: Creating a new role on a session holding only its auto name-role
+  // (no explicit reach) in the same namespace — rename the role in place
+  // ("Rename the existing role").
+  const soleHeld = c.heldByTarget.length === 1 ? c.heldByTarget[0] : null;
   if (
     c.existing === null &&
-    c.heldByTarget !== null &&
-    c.heldByTarget.autoName === 1 &&
-    c.heldByTarget.namespace === namespace
+    soleHeld !== null &&
+    soleHeld.autoName === 1 &&
+    soleHeld.namespace === namespace &&
+    !roleHasReach(sql, orgId, soleHeld.namespace, soleHeld.lname)
   ) {
-    const id = c.heldByTarget.id;
+    const id = soleHeld.id;
     sql.exec(
       "update roles set name = ?, lname = ?, auto_name = 0, set_at = ? where org_id = ? and id = ?",
       name,
@@ -733,14 +884,6 @@ export function putRole(
       now,
       orgId,
       id,
-    );
-    sql.exec(
-      "update reach_grants set role_name = ?, lname = ? where org_id = ? and role_ns = ? and lname = ?",
-      name,
-      lname,
-      orgId,
-      namespace,
-      c.heldByTarget.lname,
     );
     sql.exec(
       "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending'",
@@ -806,18 +949,19 @@ export function putRole(
     }
   }
 
-  // Clear any other role currently held by `agentId` before writing `id` so
-  // `roles_one_per_agent` is never violated.
-  const held = c.heldByTarget;
-  if (held !== null && held.id !== id) {
-    if (held.autoName === 1) {
-      if (c.existing !== null) {
-        foldAutoRoleInto(sql, orgId, held, { id, namespace, name, lname }, now);
-      } else {
-        deleteRole(sql, orgId, held.id);
-      }
+  // Clear any other role(s) currently held by `agentId` before writing `id`.
+  const otherHeld = c.heldByTarget.filter((r) => r.id !== id);
+  let hadPersonOther = false;
+  for (const held of otherHeld) {
+    if (
+      held.autoName === 1 &&
+      !roleHasReach(sql, orgId, held.namespace, held.lname)
+    ) {
+      foldAutoRoleInto(sql, orgId, held, { id, namespace, name, lname }, now);
     } else {
-      // Separately created role confirmed with `replace: true`: vacate it.
+      // Separately created role (or role with explicit reach) confirmed with
+      // `replace: true`: vacate it, leaving its reach and name intact on the role.
+      hadPersonOther = true;
       sql.exec(
         "update roles set agent_id = null, set_at = ? where org_id = ? and id = ?",
         now,
@@ -856,10 +1000,10 @@ export function putRole(
       agentId,
     );
 
-  // When replacing a separately created role (`held.autoName === 0`), that old
-  // role stays vacant in `roles`: do not keep it as a former name or move its
+  // When replacing a separately created role (`hadPersonOther`), that old role
+  // stays vacant in `roles`: do not keep it as a former name or move its
   // follows onto the new role.
-  const leaveFormer = held === null || held.autoName === 1;
+  const leaveFormer = !hadPersonOther;
   const targetNewName = renameAgentToRole(
     sql,
     orgId,
@@ -909,7 +1053,7 @@ export function claimNameRole(
   max: number = BUS_ROLE_MAX,
 ): boolean {
   if (agent.global === 1) return false;
-  if (roleHeldBy(sql, orgId, agent.id) !== null) return false;
+  if (rolesHeldBy(sql, orgId, agent.id).length > 0) return false;
   const lname = agent.name.toLowerCase();
   if (roleRow(sql, orgId, agent.namespace, lname) !== null) return false;
   const n =
@@ -1298,12 +1442,19 @@ export function deleteRole(
     now: number;
     mintRoute: NonNullable<PutRoleOptions["mintRoute"]>;
     effects: PutRoleEffects;
+    /** Explicit "Free" on an away role: release the away holder's name too. */
+    forceFree?: boolean;
   },
 ): boolean {
   const target = release
-    ? one<{ agentId: string | null; namespace: string; lname: string }>(
+    ? one<{
+        agentId: string | null;
+        namespace: string;
+        lname: string;
+        autoName: number;
+      }>(
         sql,
-        "select agent_id as agentId, namespace, lname from roles where org_id = ? and id = ?",
+        "select agent_id as agentId, namespace, lname, auto_name as autoName from roles where org_id = ? and id = ?",
         orgId,
         id,
       )
@@ -1323,7 +1474,12 @@ export function deleteRole(
       .rowsWritten > 0;
   if (deleted && target?.agentId && release) {
     const holder = roleAgentRow(sql, orgId, target.agentId);
-    if (holder) {
+    // Deleting an auto name-role keeps the session's own name; deleting a role
+    // on an away holder keeps its away mailbox hold unless explicitly freed.
+    if (
+      holder &&
+      (release.forceFree || (target.autoName === 0 && holder.live === 1))
+    ) {
       const movedOff = moveAgentOffRoleName(
         sql,
         orgId,
@@ -1333,7 +1489,7 @@ export function deleteRole(
         release.mintRoute,
       );
       if (movedOff) release.effects.renames.push(movedOff);
-    } else {
+    } else if (holder === null && release.forceFree) {
       sql.exec(
         "delete from former_names where org_id = ? and agent_id = ? and lname = ? and (global = 1 or namespace = ?)",
         orgId,

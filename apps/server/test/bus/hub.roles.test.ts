@@ -306,7 +306,8 @@ describe("sending to a role (#1296)", () => {
       type: "rename",
       agent_ref: "a",
       proposed_name: renamedTo,
-    });
+      name_chosen: true,
+    } as ClientFrame);
     for (;;) {
       const f = await d.next();
       if (f.type === "renamed" && f.id === fid) {

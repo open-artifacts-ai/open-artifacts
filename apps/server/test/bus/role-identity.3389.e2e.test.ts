@@ -509,26 +509,47 @@ describe("one identity per session (#3389, #3132)", () => {
     s1.d.close();
   });
 
-  it("migrateHub folds pre-fix double-role sessions into the assigned role and enforces one-role-per-agent", async () => {
+  it("migrateHub is additive on a real pre-#3389 hub; reconnect lazily folds auto-role, rekeys follows, merges notices, and leaves 2 person roles & away state intact", async () => {
     const m = await member();
     const user = (await getUser(e, m.userId)) as Member;
     const mach = await machine("Laptop", m.userId);
     const d = await daemon(mach.token);
     d.send({
       ...hello(id("h")),
-      caps: [BUS_CAPS.roles, BUS_CAPS.rename],
+      caps: [
+        BUS_CAPS.roles,
+        BUS_CAPS.rename,
+        BUS_CAPS.follow,
+        BUS_CAPS.mailbox,
+      ],
     } as never);
     await waitFor(d, "hello_ok");
     const space = ns("mig");
+    const targetNs = ns("reach-target");
+
+    // 1. Live double-role session ("OA Manager L" auto + "Manager" assigned).
     d.send({
       ...up(id("u"), "refM", "OA Manager L", space),
       name_chosen: true,
     } as ClientFrame);
     expect((await waitFor(d, "agent_ok")).bus_name).toBe("OA Manager L");
 
-    const hub = await hubOf(m.userId);
-    const agent = (await hub.snapshot()).agents[0];
-    if (!agent) throw new Error("missing agent");
+    // 2. Live session that will hold TWO person-created roles ("Frontend" + "Backend").
+    d.send({
+      ...up(id("u"), "refTwo", "TwoRolesSession", space),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("TwoRolesSession");
+
+    // 3. Away session holding a role ("AwayLead") with an away mailbox reservation.
+    d.send({
+      ...up(id("u"), "refAway", "AwaySession", space),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("AwaySession");
+    d.send({ v: 1, id: id("down"), type: "agent_down", agent_ref: "refAway" });
+    await ask(d, { type: "list", from_ref: "refM" }, "roster");
+
     const doc = await publish(
       E(),
       user,
@@ -542,103 +563,227 @@ describe("one identity per session (#3389, #3132)", () => {
       undefined,
       "create",
     );
+    // D1 follow stored under the pre-#3389 name "OA Manager L".
+    await ask(
+      d,
+      { type: "follow", from_ref: "refM", artifact: doc.id },
+      "followed",
+    );
 
-    // Seed pre-fix state: two roles on the same agent_id ("OA Manager L" and "Manager")
-    // plus a role_follows row and parked notice on the old name-role.
+    const hub = await hubOf(m.userId);
+    const snap = await hub.snapshot();
+    const agentM = snap.agents.find((a) => a.name === "OA Manager L");
+    const agentTwo = snap.agents.find((a) => a.name === "TwoRolesSession");
+    if (!agentM || !agentTwo) throw new Error("missing agents");
+    const agentAwayId = await runInDurableObject(
+      hub,
+      (_, state) =>
+        state.storage.sql
+          .exec<{ id: string }>(
+            "select id from agents where native_ref = 'refAway'",
+          )
+          .one().id,
+    );
+
     const keepId = uniq("rk");
     const dropId = uniq("rd");
+    const feId = uniq("rfe");
+    const beId = uniq("rbe");
+    const awayRoleId = uniq("raway");
+    const now = Date.now();
+
+    // Reconstruct a REAL pre-#3389 schema (drop auto_name, superseded_name, roles_agent)
+    // with pre-#3389 rows, then run migrateHub from scratch.
     await runInDurableObject(hub, (_, state) => {
       const sql = state.storage.sql;
-      sql.exec("drop index if exists roles_one_per_agent");
+      sql.exec("drop index if exists roles_agent");
       sql.exec("delete from roles where org_id = ?", OWNER_ORG_ID);
+      sql.exec("alter table roles drop column auto_name");
+      sql.exec("alter table agents drop column superseded_name");
       sql.exec(
         `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since)
          values (?, ?, ?, 'OA Manager L', 'oa manager l', ?, 1000, 1000),
-                (?, ?, ?, 'Manager', 'manager', ?, 2000, 2000)`,
+                (?, ?, ?, 'Manager', 'manager', ?, 2000, 2000),
+                (?, ?, ?, 'Frontend', 'frontend', ?, 1500, 1500),
+                (?, ?, ?, 'Backend', 'backend', ?, 2500, 2500),
+                (?, ?, ?, 'AwayLead', 'awaylead', ?, 1200, 1200)`,
         dropId,
         OWNER_ORG_ID,
         space,
-        agent.id,
+        agentM.id,
         keepId,
         OWNER_ORG_ID,
         space,
-        agent.id,
+        agentM.id,
+        feId,
+        OWNER_ORG_ID,
+        space,
+        agentTwo.id,
+        beId,
+        OWNER_ORG_ID,
+        space,
+        agentTwo.id,
+        awayRoleId,
+        OWNER_ORG_ID,
+        space,
+        agentAwayId,
+      );
+      // Explicit reach on Frontend (must never be deleted or widened to Backend).
+      sql.exec(
+        `insert into reach_grants (id, org_id, role_ns, role_name, lname, mode, target_ns, created_at)
+         values ('rg-fe', ?, ?, 'Frontend', 'frontend', 'reach', ?, 1600)`,
+        OWNER_ORG_ID,
+        space,
+        targetNs,
       );
       sql.exec(
         "insert into role_follows (role_id, artifact_id) values (?, ?)",
         dropId,
         doc.id,
       );
+      // Clashing held notices (not yet due, so they stay in `notices` across reconnect)
+      // on dropId (newer, with fold_n=1 & fold_acks) and keepId (older, with ack).
       sql.exec(
-        `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked)
-         values (?, ?, 'k1', 'n1', 'hello', 0, ?, 1)`,
+        `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks)
+         values (?, ?, 'k1', 'n-old', 'older', ?, ?, 0, 'ack-old', 0, null, null),
+                (?, ?, 'k1', 'n-new', 'newer', ?, ?, 0, 'ack-new', 1, ?, ?)`,
+        space,
+        `:${keepId}`,
+        now + 20_000,
+        now + 30_000,
         space,
         `:${dropId}`,
-        Date.now() + 60_000,
+        now + 25_000,
+        now + 60_000,
+        doc.id,
+        JSON.stringify(["ack-prev"]),
       );
-      migrateHub(sql, Date.now());
+      migrateHub(sql, now);
     });
 
-    // Folded into the single assigned role "Manager", and agent name synced.
-    const rolesAfter = (await (
-      await api(app, R.busRoles, m.cookie)
-    ).json()) as BusRoles;
-    expect(rolesAfter.roles).toMatchObject([
-      { id: keepId, name: "Manager", agentId: agent.id, holderName: "Manager" },
-    ]);
-    expect(rolesAfter.roles[0]?.autoName).toBeUndefined();
-
-    // role_follows and parked notice folded onto keepId, and unique index rejects a 2nd role.
-    const check = await runInDurableObject(hub, (_, state) => {
+    // 1. Migration is 100% additive: NO roles deleted, NO agents renamed, away hold intact,
+    //    only the unambiguous auto name-role marked auto_name = 1.
+    const afterMig = await runInDurableObject(hub, (_, state) => {
       const sql = state.storage.sql;
-      const follows = sql
-        .exec<{ role_id: string }>(
-          "select role_id from role_follows where artifact_id = ?",
-          doc.id,
-        )
-        .toArray();
-      const notices = sql
-        .exec<{ to_lname: string }>(
-          "select to_lname from notices where ckey = 'k1'",
-        )
-        .toArray();
-      let stacked = false;
-      try {
-        sql.exec(
-          `insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since)
-           values ('extra', ?, ?, 'Extra', 'extra', ?, 3000, 3000)`,
-          OWNER_ORG_ID,
-          space,
-          agent.id,
-        );
-        stacked = true;
-      } catch {
-        stacked = false;
-      }
-      return { follows, notices, stacked };
+      return {
+        roles: sql
+          .exec<{ id: string; name: string; auto_name: number }>(
+            "select id, name, auto_name from roles where org_id = ? order by name",
+            OWNER_ORG_ID,
+          )
+          .toArray(),
+        agentMName: sql
+          .exec<{ name: string }>(
+            "select name from agents where id = ?",
+            agentM.id,
+          )
+          .one().name,
+        awayRows: sql
+          .exec<{ kind: string; lname: string }>(
+            "select kind, lname from former_names where agent_id = ? and kind = 'away'",
+            agentAwayId,
+          )
+          .toArray(),
+      };
     });
-    expect(check.follows).toEqual([{ role_id: keepId }]);
-    expect(check.notices).toEqual([{ to_lname: `:${keepId}` }]);
-    expect(check.stacked).toBe(false);
+    expect(afterMig.agentMName).toBe("OA Manager L");
+    expect(afterMig.awayRows).toEqual([{ kind: "away", lname: "awaysession" }]);
+    expect(afterMig.roles).toEqual([
+      { id: awayRoleId, name: "AwayLead", auto_name: 0 },
+      { id: beId, name: "Backend", auto_name: 0 },
+      { id: feId, name: "Frontend", auto_name: 0 },
+      { id: keepId, name: "Manager", auto_name: 0 },
+      { id: dropId, name: "OA Manager L", auto_name: 1 },
+    ]);
 
-    // Reconnecting with the old harness title keeps "Manager".
+    // 2. Reconnecting refM lazily folds ONLY the auto name-role into Manager,
+    //    renames refM -> Manager, rekeys D1 follows, and merges the clashing notices!
     d.send({
       ...up(id("reupM"), "refM", "OA Manager L", space),
       name_chosen: true,
     } as ClientFrame);
     expect((await waitFor(d, "agent_ok")).bus_name).toBe("Manager");
 
-    // @ menu shows only ONE "Manager".
+    // Wait for async D1 follow rekey via `following` round trip.
+    const followedAfter = (await ask(
+      d,
+      { type: "following", from_ref: "refM" },
+      "follows",
+    )) as Extract<ServerFrame, { type: "follows" }>;
+    expect(followedAfter.follows.map((f) => f.artifact_id)).toEqual([doc.id]);
+
+    // Clashing notices merged (newer kept, fold_n = 1 + 0 + 1 = 2, both acks preserved!).
+    const postFold = await runInDurableObject(hub, (_, state) => {
+      const sql = state.storage.sql;
+      return {
+        roleFollows: sql
+          .exec<{ role_id: string }>(
+            "select role_id from role_follows where artifact_id = ?",
+            doc.id,
+          )
+          .toArray(),
+        notices: sql
+          .exec<{
+            to_lname: string;
+            id: string;
+            fold_n: number;
+            fold_acks: string | null;
+          }>(
+            "select to_lname, id, fold_n, fold_acks from notices where ckey = 'k1'",
+          )
+          .toArray(),
+      };
+    });
+    expect(postFold.roleFollows).toEqual([{ role_id: keepId }]);
+    expect(postFold.notices).toEqual([
+      {
+        to_lname: `:${keepId}`,
+        id: "n-new",
+        fold_n: 2,
+        fold_acks: JSON.stringify(["ack-old", "ack-prev"]),
+      },
+    ]);
+
+    // @ menu shows only ONE "Manager" (OA Manager L gone).
     const menu = (await (
       await api(app, R.artifactAgents(doc.id), m.cookie)
     ).json()) as ArtifactAgent[];
     expect(
       menu.filter((a) => a.name.toLowerCase().includes("man")),
     ).toMatchObject([{ name: "Manager", online: true }]);
+
+    // 3. Reconnecting refTwo (which holds TWO person-created roles: Frontend + Backend)
+    //    does NOT silently delete either role or widen Frontend's reach to Backend!
+    d.send({
+      ...up(id("reupTwo"), "refTwo", "TwoRolesSession", space),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("TwoRolesSession");
+    const rolesForTwo = (await hub.listRoles()).filter(
+      (r) => r.agentId === agentTwo.id,
+    );
+    expect(rolesForTwo.map((r) => r.name).sort()).toEqual([
+      "Backend",
+      "Frontend",
+    ]);
+    const reachAfter = await hub.listReach();
+    expect(reachAfter.map((g) => [g.roleName, g.namespace])).toEqual([
+      ["Frontend", targetNs],
+    ]);
+    // Assigning another role to refTwo refuses 409 holds_role until confirmed.
+    const conflictTwo = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "Lead", agentId: agentTwo.id },
+    });
+    expect(conflictTwo.status).toBe(409);
+    expect((await errOf(conflictTwo)).details).toMatchObject({
+      reason: "holds_role",
+    });
+
     d.close();
   });
 
-  it("ignores harness auto-title renames (name_chosen: false) while holding a role, while person /rename renames the role in place", async () => {
+  it("ignores non-chosen renames (false or omitted) for non-global and global holders, while person /rename renames in place", async () => {
     const m = await member();
     const mach = await machine("Laptop", m.userId);
     const d = await daemon(mach.token);
@@ -653,16 +798,35 @@ describe("one identity per session (#3389, #3132)", () => {
       name_chosen: true,
     } as ClientFrame);
     await waitFor(d, "agent_ok");
+    // Also a global agent holding a role (#3389 review #10).
+    d.send({
+      ...up(id("ug"), "refG", "GlobalHelper", ns("ghome"), true),
+      name_chosen: true,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
     const hub = await hubOf(m.userId);
-    const agent = (await hub.snapshot()).agents[0];
-    if (!agent) throw new Error("missing agent");
+    const snap = await hub.snapshot();
+    const agent = snap.agents.find((a) => a.name === "OA Manager L");
+    const globalAgent = snap.agents.find((a) => a.name === "GlobalHelper");
+    if (!agent || !globalAgent) throw new Error("missing agents");
+
     const put = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
       body: { namespace: space, name: "Manager", agentId: agent.id },
     });
     expect(put.status).toBe(200);
     await waitFor(d, "renamed");
-    const roleId = (await hub.listRoles())[0]?.id;
+
+    const putG = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "Coord", agentId: globalAgent.id },
+    });
+    expect(putG.status).toBe(200);
+    expect((await waitFor(d, "renamed")).bus_name).toBe("Coord");
+
+    const roleId = (await hub.listRoles()).find(
+      (r) => r.name === "Manager",
+    )?.id;
     expect(roleId).toBeTruthy();
 
     // Harness auto-title (name_chosen: false) does not overwrite the role.
@@ -677,11 +841,41 @@ describe("one identity per session (#3389, #3132)", () => {
       "renamed",
     )) as Extract<ServerFrame, { type: "renamed" }>;
     expect(autoReply.bus_name).toBe("Manager");
-    expect((await hub.listRoles()).map((r) => [r.id, r.name])).toEqual([
-      [roleId, "Manager"],
-    ]);
 
-    // Person /rename (name_chosen: true) renames the role in place.
+    // Older daemon omitting `name_chosen` also does not overwrite the role (#3389 review #8).
+    const omittedReply = (await ask(
+      d,
+      {
+        type: "rename",
+        agent_ref: "refC",
+        proposed_name: "Old Daemon Auto Title",
+      },
+      "renamed",
+    )) as Extract<ServerFrame, { type: "renamed" }>;
+    expect(omittedReply.bus_name).toBe("Manager");
+    expect((await hub.listRoles()).find((r) => r.id === roleId)?.name).toBe(
+      "Manager",
+    );
+
+    // Global holder keeps "Coord" on reconnect with old title AND ignores auto-title rename (#3389 review #10).
+    d.send({
+      ...up(id("reupG"), "refG", "GlobalHelper", ns("ghome"), true),
+      name_chosen: true,
+    } as ClientFrame);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe("Coord");
+    const globalAuto = (await ask(
+      d,
+      {
+        type: "rename",
+        agent_ref: "refG",
+        proposed_name: "Auto Global Title",
+        name_chosen: false,
+      },
+      "renamed",
+    )) as Extract<ServerFrame, { type: "renamed" }>;
+    expect(globalAuto.bus_name).toBe("Coord");
+
+    // Person /rename (name_chosen: true) renames the non-global role in place.
     const chosenReply = (await ask(
       d,
       {
@@ -696,9 +890,101 @@ describe("one identity per session (#3389, #3132)", () => {
       bus_name: "Director",
       former: "Manager",
     });
-    expect((await hub.listRoles()).map((r) => [r.id, r.name])).toEqual([
-      [roleId, "Director"],
-    ]);
+    expect((await hub.listRoles()).find((r) => r.id === roleId)?.name).toBe(
+      "Director",
+    );
+    d.close();
+  });
+
+  it("preserves auto_name on plain re-save, protects reach from silent fold, and keeps session name when deleting an auto role", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(id("h")),
+      caps: [BUS_CAPS.roles, BUS_CAPS.rename],
+    } as never);
+    await waitFor(d, "hello_ok");
+    const space = ns("edge");
+
+    // 1. Plain re-save of an auto name-role preserves auto_name = 1 (#3389 review #13).
+    d.send({
+      ...up(id("u1"), "ref1", "AutoOne", space),
+      name_chosen: true,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    const hub = await hubOf(m.userId);
+    const id1 = (await hub.snapshot()).agents.find(
+      (a) => a.name === "AutoOne",
+    )?.id;
+    if (!id1) throw new Error("missing AutoOne");
+    const resave = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "AutoOne", agentId: id1 },
+    });
+    expect(resave.status).toBe(200);
+    expect(
+      ((await resave.json()) as { role: { autoName?: true } }).role.autoName,
+    ).toBe(true);
+    // Assigning "Manager" still renames silently (no 409 holds_role).
+    const assignAfterResave = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "Manager", agentId: id1 },
+    });
+    expect(assignAfterResave.status).toBe(200);
+    expect((await waitFor(d, "renamed")).bus_name).toBe("Manager");
+
+    // 2. Granting explicit reach to an auto name-role marks it non-auto (#3389 review #3):
+    //    next assign asks 409 holds_role and never widens reach to another role.
+    d.send({
+      ...up(id("u2"), "ref2", "AutoReach", space),
+      name_chosen: true,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    const id2 = (await hub.snapshot()).agents.find(
+      (a) => a.name === "AutoReach",
+    )?.id;
+    if (!id2) throw new Error("missing AutoReach");
+    const targetNs = ns("other");
+    expect((await hub.putReach(space, "AutoReach", targetNs)).ok).toBe(true);
+    const tryReplace = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: { namespace: space, name: "OtherRole", agentId: id2 },
+    });
+    expect(tryReplace.status).toBe(409);
+    expect((await errOf(tryReplace)).details).toEqual({
+      reason: "holds_role",
+      currentRole: "AutoReach",
+    });
+    // Confirming replace: true vacates AutoReach (keeping its reach on AutoReach, NOT widening to OtherRole).
+    const confirmed = await api(app, R.busRoles, m.cookie, {
+      method: "PUT",
+      body: {
+        namespace: space,
+        name: "OtherRole",
+        agentId: id2,
+        replace: true,
+      },
+    });
+    expect(confirmed.status).toBe(200);
+    expect(
+      (await hub.listReach()).map((g) => [g.roleName, g.namespace]),
+    ).toEqual([["AutoReach", targetNs]]);
+
+    // 3. Deleting an auto name-role drops only the role and keeps the session's name (#3389 review #11).
+    d.send({
+      ...up(id("u3"), "ref3", "KeepMyName", space),
+      name_chosen: true,
+    } as ClientFrame);
+    await waitFor(d, "agent_ok");
+    const autoRole3 = (await hub.listRoles()).find(
+      (r) => r.name === "KeepMyName",
+    );
+    expect(autoRole3?.autoName).toBe(true);
+    expect(await hub.deleteRole(autoRole3?.id ?? "")).toBe(true);
+    expect(
+      (await hub.snapshot()).agents.some((a) => a.name === "KeepMyName"),
+    ).toBe(true);
     d.close();
   });
 });

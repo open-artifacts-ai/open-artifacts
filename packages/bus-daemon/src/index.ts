@@ -50,6 +50,7 @@ import {
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
+  isFallbackName,
   MAX_WAITING_QUERY,
   type SendFrame,
   type ServerFrame,
@@ -2766,7 +2767,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   agent.sessionName = agent.proposedName;
                 agent.proposedName = frame.bus_name;
                 agent.sentName = frame.bus_name;
-                agent.nameChosen = true;
+                // Only mark non-fallback role names as chosen; minted personal
+                // routes (e.g. claude-code-ab12) are hub defaults, not user-chosen.
+                agent.nameChosen = !isFallbackName(frame.bus_name, agent.kind);
               }
               if (agent.kind === "antigravity") persistAgy();
               if (agent.kind === "codex") {

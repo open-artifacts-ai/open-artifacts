@@ -136,6 +136,48 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       agent_ref: "s-mgr",
       bus_name: "Manager",
     });
+    // Hub-initiated move to a minted fallback route (e.g. displaced holder on
+    // handover) does NOT mark nameChosen = true on reconnect (#3389 review #9).
+    h.toDaemon({
+      v: 1,
+      id: "hub-rn-fallback",
+      type: "renamed",
+      agent_ref: "s-mgr",
+      bus_name: "claude-code-ab12",
+    });
+    await vi.waitFor(async () => {
+      const s = await a1.request({ type: "self" });
+      expect(s.type === "agent" && s.agent?.name).toBe("claude-code-ab12");
+    });
+    const upsBeforeFallback = h.of("agent_up").length;
+    h.hubSock()?.close();
+    await vi.waitFor(() =>
+      expect(h.of("agent_up").length).toBeGreaterThan(upsBeforeFallback),
+    );
+    const reupFallback = h
+      .of("agent_up")
+      .slice(upsBeforeFallback)
+      .find((u) => u.agent_ref === "s-mgr");
+    expect(reupFallback?.proposed_name).toBe("claude-code-ab12");
+    expect(reupFallback?.name_chosen).not.toBe(true);
+    // Acknowledge fallback reconnect, then verify explicit /rename still works.
+    h.toDaemon({
+      id: "w3",
+      type: "hello_ok",
+      machine_id: "1".repeat(16),
+      machine_label: "laptop",
+      server_version: "1",
+      caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
+    });
+    if (!reupFallback) throw new Error("missing fallback reconnect agent_up");
+    h.toDaemon({
+      v: 1,
+      id: reupFallback.id,
+      type: "agent_ok",
+      agent_ref: "s-mgr",
+      bus_name: "claude-code-ab12",
+    });
+
     writeSession(dir, process.pid, "s-mgr", "Director");
     await vi.advanceTimersByTimeAsync(40);
     await vi.waitFor(() => expect(h.of("rename")).toHaveLength(1));

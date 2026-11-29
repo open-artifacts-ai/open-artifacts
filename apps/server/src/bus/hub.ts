@@ -152,11 +152,13 @@ import {
   type AgentNameRow,
   claimNameRole,
   deleteRole,
+  foldAutoRoleInto,
   formerReservedSql,
   type HandOverResult,
   handOver,
   listRoles,
   type MoveAudit,
+  moveNotices,
   type PutRoleEffects,
   type PutRoleOptions,
   type PutRoleResult,
@@ -168,6 +170,7 @@ import {
   resolveRoleIn,
   roleFaces,
   roleForward,
+  roleHasReach,
   roleIntervals,
   roleTakenSql,
   settleMoveAudits,
@@ -2194,18 +2197,54 @@ function agentUp(
     : frame;
   if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
-  // #3389: a session holding a role in this namespace keeps its role name on
-  // reconnect / re-announce carrying a non-chosen title or its superseded
-  // pre-role harness title (a genuine new chosen title renames the role).
-  if (existing && !f.global) {
-    const heldRole = one<{ name: string; lname: string }>(
+  // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both
+  // non-global and global holders). Unambiguous pre-#3389 (auto_name + single
+  // assigned role, same namespace, no reach on the auto role) folds cleanly
+  // here; sessions holding 2+ separately created roles are left untouched until
+  // a member picks. Renames run through assignName + #rekeyFollows so D1
+  // follows, former-name grace, away state and full collision checks all apply.
+  let roleSynced = false;
+  if (existing) {
+    let heldRoles = all<{
+      id: string;
+      namespace: string;
+      name: string;
+      lname: string;
+      autoName: number;
+    }>(
       sql,
-      "select name, lname from roles where org_id = ? and agent_id = ? and namespace = ? limit 1",
+      "select id, namespace, name, lname, auto_name as autoName from roles where org_id = ? and agent_id = ? order by auto_name asc, set_at desc, rowid desc",
       OWNER_ORG_ID,
       existing.id,
-      f.namespace,
     );
-    if (heldRole !== null) {
+    if (heldRoles.length > 1) {
+      const nonAuto = heldRoles.filter(
+        (r) =>
+          r.autoName !== 1 ||
+          roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const autos = heldRoles.filter(
+        (r) =>
+          r.autoName === 1 &&
+          !roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const keep = nonAuto.length === 1 ? nonAuto[0] : undefined;
+      if (
+        keep !== undefined &&
+        autos.length > 0 &&
+        autos.every((a) => a.namespace === keep.namespace)
+      ) {
+        for (const auto of autos) {
+          foldAutoRoleInto(sql, OWNER_ORG_ID, auto, keep, now);
+        }
+        heldRoles = [keep];
+      }
+    }
+    const heldRole = heldRoles.length === 1 ? heldRoles[0] : undefined;
+    if (
+      heldRole !== undefined &&
+      (f.global || heldRole.namespace === f.namespace)
+    ) {
       const superseded =
         one<{ s: string | null }>(
           sql,
@@ -2213,12 +2252,25 @@ function agentUp(
           existing.id,
         )?.s ?? null;
       const proposedLname = candidateName(f.proposed_name).toLowerCase();
+      const existingLname = existing.name.toLowerCase();
+      const unsynced =
+        heldRole.autoName === 0 && existingLname !== heldRole.lname;
+      const shouldSync =
+        (existingLname === heldRole.lname &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            (superseded !== null && proposedLname === superseded))) ||
+        (unsynced &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            proposedLname === existingLname ||
+            (superseded !== null && proposedLname === superseded)));
       if (
-        f.name_chosen !== true ||
-        f.name_kind === "default" ||
-        (superseded !== null && proposedLname === superseded)
+        shouldSync &&
+        !nameTaken(sql, f.namespace, heldRole.name, f.global, existing.id, now)
       ) {
         f = { ...f, proposed_name: heldRole.name, name_kind: undefined };
+        roleSynced = true;
       }
     }
   }
@@ -2239,7 +2291,8 @@ function agentUp(
     // session name from /rename or /fork, never an auto prose title, so its
     // agent_up is the user's choice (a fork title is still cut to "<parent>
     // fork" by candidateName itself).
-    f.kind !== "claude-code" &&
+    !roleSynced &&
+      f.kind !== "claude-code" &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
@@ -2339,6 +2392,28 @@ function agentUp(
   // #2311: the harness says a user or a peer named this session. Never undone here.
   if (f.name_chosen === true && f.name_kind !== "default")
     sql.exec("update agents set name_chosen = 1 where id = ?", id);
+  // #3389: when lazy role sync renamed a pre-#3389 holder onto its role name,
+  // record its old title in superseded_name, mark name_chosen, and merge any
+  // unbound waiting notices from the old name onto the role name.
+  if (
+    roleSynced &&
+    existing &&
+    existing.name.toLowerCase() !== name.toLowerCase()
+  ) {
+    sql.exec(
+      "update agents set name_chosen = 1, superseded_name = coalesce(superseded_name, ?) where id = ?",
+      existing.name.toLowerCase(),
+      id,
+    );
+    moveNotices(
+      sql,
+      existing.namespace,
+      existing.name.toLowerCase(),
+      f.namespace,
+      name.toLowerCase(),
+      true,
+    );
+  }
   if (existing && existing.live !== 1)
     sql.exec(
       "update agents set proof_hash = (select hash from agent_proofs where agent_id = agents.id order by seq desc limit 1) where id = ?",
@@ -4624,15 +4699,10 @@ export class BusHub extends DurableObject<Env> {
       name_chosen?: boolean;
       name_kind?: NameKind;
     },
-    /** #3389: on a `rename` frame, omitted `name_chosen` still renames a held role in place. */
-    fromRename = false,
   ): void {
-    const chosen = fromRename
-      ? frame.name_chosen !== false
-      : frame.name_chosen === true;
     if (
       agent.global ||
-      !chosen ||
+      frame.name_chosen !== true ||
       frame.name_kind === "default" ||
       candidateName(frame.proposed_name) !== agent.name ||
       droppedRefusedChars(frame.proposed_name, { harness: false }) ||
@@ -5093,7 +5163,7 @@ export class BusHub extends DurableObject<Env> {
         sql,
         OWNER_ORG_ID,
         action.roleId,
-        mintRoute ? { now, mintRoute, effects } : undefined,
+        mintRoute ? { now, mintRoute, effects, forceFree: true } : undefined,
       );
     });
     this.#afterRoleEffects(effects, null);
@@ -8487,16 +8557,17 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     const global = agent.global === 1;
-    // #3389: a harness auto-title (name_chosen: false) never overwrites a
-    // session's held role.
+    // #3389: only an explicit person rename (`name_chosen: true`) can rename a
+    // session holding a role (non-global or global); harness auto-titles and
+    // older daemons omitting `name_chosen` never overwrite a held role.
     if (
-      !global &&
-      f.name_chosen === false &&
+      f.name_chosen !== true &&
       one(
         sql,
-        "select 1 from roles where org_id = ? and agent_id = ? and namespace = ? limit 1",
+        "select 1 from roles where org_id = ? and agent_id = ? and (? = 1 or namespace = ?) limit 1",
         OWNER_ORG_ID,
         agent.id,
+        global ? 1 : 0,
         agent.namespace,
       ) !== null
     ) {
@@ -8598,7 +8669,7 @@ export class BusHub extends DurableObject<Env> {
     // #3132: it asked for a name another session holds.
     if (assigned.pending)
       this.#askTakeover({ ...agent, name }, assigned.pending);
-    else this.#syncChosenRole(agent, { ...agent, name }, f, true);
+    else this.#syncChosenRole(agent, { ...agent, name }, f);
     return this.#rekeyFollows(agent, { namespace: agent.namespace, name });
   }
 

@@ -1359,7 +1359,8 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
         type: "rename",
         agent_ref: alice.ref,
         proposed_name: moved,
-      });
+        name_chosen: true,
+      } as never);
       for (;;) {
         const f = await d.next();
         if (f.type === "renamed" && f.id === "rn-b") break;

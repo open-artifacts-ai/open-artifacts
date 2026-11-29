@@ -546,7 +546,7 @@ describe("a new session asking an away name never gets its mail or reach (#1742,
       w.close();
     });
 
-    it(`${how}: no mail leaks after the role is deleted`, async () => {
+    it(`${how}: still blocks after the role is deleted`, async () => {
       const w = await world();
       await holderAway(w);
       expect((await send(w.db, "b", "lead", w.x)).state).toBe("pending");
@@ -555,10 +555,7 @@ describe("a new session asking an away name never gets its mail or reach (#1742,
         (r) => r.namespace === w.x && r.name === "lead",
       );
       expect(await hub.deleteRole(role?.id ?? "")).toBe(true);
-      const t = await takeName(w, how);
-      await fence(t.d);
-      expect(delivers(t.d)).toEqual([]);
-      t.extra?.close();
+      await expectBlocked(w, how);
       w.close();
     });
   }
