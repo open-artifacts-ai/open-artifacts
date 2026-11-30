@@ -76,15 +76,31 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("shows Inbox at the top of the sidebar with the Needs you count", async () => {
-    withInbox();
+  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents (#3534)", async () => {
+    const data = sampleInbox();
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...structuredClone(fixtures.me),
+          canConnect: true,
+          busOn: true,
+          inbox: data.counts,
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () => HttpResponse.json(data)),
+    );
     mount("/");
     await screen.findByRole("link", { name: /Inbox/ });
     const primary = screen.getByRole("navigation", { name: "Primary" });
     const links = within(primary).getAllByRole("link");
-    expect(links[0]).toHaveAttribute("href", "/inbox");
-    expect(links[0]).toHaveTextContent("Inbox");
-    expect(links[0]).toHaveTextContent("2");
+    expect(links).toHaveLength(3);
+    expect(links[0]).toHaveAttribute("href", "/");
+    expect(links[0]).toHaveTextContent("Library");
+    expect(links[1]).toHaveAttribute("href", "/inbox");
+    expect(links[1]).toHaveTextContent("Inbox");
+    expect(links[1]).toHaveTextContent("2");
+    expect(links[2]).toHaveAttribute("href", "/agents");
+    expect(links[2]).toHaveTextContent("Agents");
   });
 
   it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
