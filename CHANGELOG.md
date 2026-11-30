@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.302.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.301.1...v0.302.0) (2026-11-30)
+
+
+### Features
+
+* **mentions:** show full address and Invited badge for pending invitees ([#3565](https://github.com/open-artifacts-ai/open-artifacts/issues/3565) Slice 1) ([#3568](https://github.com/open-artifacts-ai/open-artifacts/issues/3568)) ([1586382](https://github.com/open-artifacts-ai/open-artifacts/commit/1586382b32bd36a945945e1220afada142dc5146))
+
 ## [0.301.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.301.0...v0.301.1) (2026-11-30)
 
 
