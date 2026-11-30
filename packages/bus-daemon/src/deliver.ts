@@ -80,6 +80,8 @@ export function createDeliver(ctx: {
     closedBy?: "liveness" | "delivery",
   ) => "liveness" | "delivery" | undefined | void;
   log?: (msg: string) => void;
+  /** Called with `(msgId, frameId)` once an immediate `ack` frame is queued on an open hub link. */
+  onAck?: (msgId: string, frameId: string) => void;
   /** #2110: delays of the local retries of a retryable timeout. Default 2 s, 5 s, 15 s. */
   retryDelaysMs?: number[];
 }) {
@@ -102,8 +104,11 @@ export function createDeliver(ctx: {
   // Seen means delivered: an id is added only after the harness confirms it.
   const seen = new Seen();
   const inflight = new Map<string, { ref: string; settled: Promise<void> }>();
-  const ack = (msg_id: string) =>
-    ctx.hub.send({ v: 1, id: frameId(), type: "ack", msg_id });
+  const ack = (msg_id: string) => {
+    const id = frameId();
+    if (ctx.hub.send({ v: 1, id, type: "ack", msg_id }))
+      ctx.onAck?.(msg_id, id);
+  };
   const refuse = (msg_id: string, detail: Detail) =>
     ctx.hub.send({
       v: 1,

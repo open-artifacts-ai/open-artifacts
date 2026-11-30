@@ -63,6 +63,10 @@ export class AckTracker {
 
 /** How long confirmations wait to share one write. */
 const CONFIRM_SAVE_MS = 250;
+/** #3539: confirmed taken rows are pruned past this age (1 h) instead of waiting 14 days. */
+export const CONFIRMED_RETAIN_MS = 60 * 60_000;
+/** #3539: most confirmed taken rows kept on disk; oldest confirmed evicted first. */
+export const CONFIRMED_MAX = 200;
 
 /** Most bytes of one rollout one record reads per pass; the rest waits for the next tick. */
 export const TAKEN_SCAN_BUDGET = 2 * 1024 * 1024;
@@ -102,20 +106,45 @@ export type TakenRecord = {
 };
 
 /** What a record needs to give back after a failed save. */
-type Snap = Pick<TakenRecord, "state" | "scannedTo" | "skip" | "ino" | "sig">;
+type Snap = Pick<
+  TakenRecord,
+  | "state"
+  | "rollout"
+  | "startOffset"
+  | "scannedTo"
+  | "skip"
+  | "ino"
+  | "sig"
+  | "acked"
+>;
 const snap = (r: TakenRecord): Snap => ({
   state: r.state,
+  rollout: r.rollout,
+  startOffset: r.startOffset,
   scannedTo: r.scannedTo,
   skip: r.skip,
   ino: r.ino,
   sig: r.sig,
+  acked: r.acked,
 });
 const restore = (r: TakenRecord, w: Snap): void => {
   r.state = w.state;
+  r.rollout = w.rollout;
+  r.startOffset = w.startOffset;
   r.scannedTo = w.scannedTo;
   r.skip = w.skip;
   r.ino = w.ino;
   r.sig = w.sig;
+  r.acked = w.acked;
+};
+/** #3539: rollout-scan metadata is never needed again once a record is taken. */
+const compactTaken = (r: TakenRecord): void => {
+  delete r.rollout;
+  delete r.startOffset;
+  delete r.scannedTo;
+  delete r.skip;
+  delete r.ino;
+  delete r.sig;
 };
 
 export type TakenOptions = {
@@ -134,6 +163,10 @@ export type TakenOptions = {
   now?: () => number;
   /** Past this, a record is dropped; default the hub's mailbox retention. */
   ttlMs?: number;
+  /** #3539: past this age, hub-confirmed taken records are pruned; default CONFIRMED_RETAIN_MS. */
+  confirmedTtlMs?: number;
+  /** #3539: max hub-confirmed taken records kept on disk; default CONFIRMED_MAX. */
+  confirmedMax?: number;
   /** Bytes of one rollout read per record per pass; default TAKEN_SCAN_BUDGET. */
   scanBudget?: number;
   /** Called after records change on disk or an entry is deleted. */
@@ -233,7 +266,11 @@ export class TakenWatch {
 
   constructor(private readonly opts: TakenOptions) {
     this.#now = opts.now ?? Date.now;
-    for (const [id, r] of Object.entries(this.#load())) this.#recs.set(id, r);
+    for (const [id, r] of Object.entries(this.#load())) {
+      if (r.state === "taken") compactTaken(r);
+      this.#recs.set(id, r);
+    }
+    this.#pruneConfirmed();
     // The queue marker of an earlier build: read as suppression only (a listed
     // id counts as queued until it expires), never written, never deleted.
     try {
@@ -336,6 +373,26 @@ export class TakenWatch {
     this.#save();
   }
 
+  /**
+   * #3539: `turn/start` on `app-server-control.sock` started a fresh turn with
+   * this item immediately. Persist `taken` (with rollout scan metadata
+   * stripped) and mark `acked` since the transport returns `{ ok: true }` so
+   * `createDeliver` sends the immediate `ack` frame; `unconfirmedIds()` still
+   * replays on reconnect if the hub's `acked` confirmation never arrives.
+   */
+  take(id: string): boolean {
+    const r = this.#recs.get(id);
+    if (!r) return false;
+    if (r.state === "taken") return true;
+    const before = snap(r);
+    r.state = "taken";
+    r.acked = true;
+    compactTaken(r);
+    if (this.#save()) return true;
+    restore(r, before);
+    return false;
+  }
+
   /** `codex queue` failed: nothing was queued, so the attempt goes (a retry starts fresh). */
   drop(id: string): void {
     if (this.#recs.get(id)?.state !== "attempt") return;
@@ -368,6 +425,7 @@ export class TakenWatch {
     );
     if (found.length) {
       r.state = "taken";
+      compactTaken(r);
       if (this.#save()) return "taken";
       restore(r, before);
       return "pending";
@@ -402,6 +460,7 @@ export class TakenWatch {
     if (!r || r.state !== "taken" || r.confirmed) return;
     r.confirmed = true;
     r.acked = true;
+    compactTaken(r);
     // Coalesced: one write per tick however many confirmations arrive. A
     // crash before it only means an idempotent replay.
     if (this.#pending) return;
@@ -414,14 +473,40 @@ export class TakenWatch {
     if (!this.#pending) return;
     clearTimeout(this.#pending);
     this.#pending = undefined;
+    this.#pruneConfirmed();
     this.#save();
+  }
+
+  /** #3539: prunes hub-confirmed taken rows past confirmedTtlMs or confirmedMax (oldest first). */
+  #pruneConfirmed(now = this.#now()): boolean {
+    const confirmedTtl = this.opts.confirmedTtlMs ?? CONFIRMED_RETAIN_MS;
+    const confirmedMax = this.opts.confirmedMax ?? CONFIRMED_MAX;
+    let changed = false;
+    const kept: [string, number][] = [];
+    for (const [id, r] of this.#recs) {
+      if (r.state !== "taken" || r.confirmed !== true) continue;
+      if (now - r.at > confirmedTtl) {
+        this.#recs.delete(id);
+        changed = true;
+      } else {
+        kept.push([id, r.at]);
+      }
+    }
+    if (kept.length > confirmedMax) {
+      kept.sort((a, b) => a[1] - b[1]);
+      for (const [id] of kept.slice(0, kept.length - confirmedMax)) {
+        this.#recs.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** Reads each watched record's new rollout lines; acks what a turn took. */
   check(): void {
     if (!this.#recs.size) return;
     const now = this.#now();
-    let changed = false;
+    let changed = this.#pruneConfirmed(now);
     const taken: string[] = [];
     // A saved `taken` whose ack may have been lost (a restart in between) is acked again; the ack is idempotent.
     for (const [id, r] of this.#recs)
@@ -458,6 +543,7 @@ export class TakenWatch {
         if (found.length) {
           was.set(id, before);
           r.state = "taken";
+          compactTaken(r);
           taken.push(id);
           changed = true;
         } else if (r.scannedTo !== before.scannedTo) changed = true;
