@@ -231,13 +231,41 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /webhooks/github": {
     signed: "GitHub X-Hub-Signature-256 HMAC-SHA256 over raw body",
   },
+  "GET /api/v1/integrations/github/app": { org: "github.manage" },
+  "POST /api/v1/integrations/github/app/manifest": { org: "github.manage" },
+  "GET /api/v1/integrations/github/app/callback": {
+    user: "owner/admin interactive browser session (the handler); refusals redirect cleanly",
+  },
+  "POST /api/v1/integrations/github/app/verify": { org: "github.manage" },
+  "DELETE /api/v1/integrations/github/app": { org: "github.manage" },
   "GET /api/v1/integrations/github/repos": { org: "github.manage" },
   "PUT /api/v1/integrations/github/repos": { org: "github.manage" },
+  "GET /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "PATCH /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
   "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
     org: "github.manage",
   },
   "DELETE /api/v1/integrations/github/repos/:owner/:name": {
     org: "github.manage",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/checks": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/releases": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/contents": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/diff": {
+    org: "github.read",
   },
   "GET /api/v1/integrations/github/events": { org: "github.read" },
   // Parity 2: dismiss a notice (R.noticeDismiss). guest_shares: one's own,
@@ -664,4 +692,10 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   list_spaces: { user: "the caller's own publishable spaces" },
   // #1372: proposes only (the caller's own hub); offered while the bus is on.
   bus_role_propose: { org: "mcp.connect" },
+  // #2619 Step 2: shared read-only GitHub App tools (repo access checked per call).
+  github_get_pr: { org: "github.read" },
+  github_get_checks: { org: "github.read" },
+  github_list_releases: { org: "github.read" },
+  github_get_file: { org: "github.read" },
+  github_get_diff: { org: "github.read" },
 };

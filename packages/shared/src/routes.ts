@@ -573,14 +573,37 @@ export const R = {
    * uncapped org owner only. Anyone else, and an unknown notice, 404.
    */
   noticeDismiss: (notice: NoticeId) => `/api/v1/notices/${seg(notice)}/dismiss`,
+  /** GET -> GithubAppView (org owner or admin). DELETE -> 204 disconnects App & clears read cache. */
+  githubApp: "/api/v1/integrations/github/app",
+  /** POST GithubAppManifestInput -> GithubManifestStartView (interactive browser session owner/admin). */
+  githubAppManifest: "/api/v1/integrations/github/app/manifest",
+  /** GET ?code&state -> 302 Settings Integrations after converting manifest & verifying read-only permissions. */
+  githubAppCallback: "/api/v1/integrations/github/app/callback",
+  /** POST -> GithubAppView (org owner or admin): live-verifies App & installation read-only permissions with GitHub. */
+  githubAppVerify: "/api/v1/integrations/github/app/verify",
   /** GET -> GithubRepoView[] (org owner or admin). PUT GithubRepoPut -> 200 GithubRepoView. */
   githubRepos: "/api/v1/integrations/github/repos",
-  /** DELETE -> 204 (org owner or admin). Disconnects repository and drops its follows. */
+  /** GET -> GithubRepoView; PATCH GithubRepoPatch -> GithubRepoView; DELETE -> 204 (org owner or admin). */
   githubRepo: (owner: string, name: string) =>
     `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}`,
   /** PUT GithubRepoAccessPut -> 200 GithubRepoView (org owner or admin). Sets private-repo followers and drops revoked follows. */
   githubRepoAccess: (owner: string, name: string) =>
     `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/access`,
+  /** GET -> GithubPrStatusView (active permitted non-guest member). */
+  githubRepoPull: (owner: string, name: string, number: number | string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/pulls/${seg(String(number))}`,
+  /** GET (?prNumber=&sha=&ref=&runId=) -> GithubChecksView. */
+  githubRepoChecks: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/checks`,
+  /** GET (?kind=releases|tags&limit=) -> GithubReleasesView. */
+  githubRepoReleases: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/releases`,
+  /** GET (?sha=&path=) -> GithubFileView. */
+  githubRepoContents: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/contents`,
+  /** GET (?prNumber=&sha=) -> GithubDiffView. */
+  githubRepoDiff: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/diff`,
   /** GET (?repo=&limit=) -> GithubEventView[] (active non-guest members, filtered to repos they may access). */
   githubEvents: "/api/v1/integrations/github/events",
   /**

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  GithubGetChecksInputSchema,
+  GithubGetDiffInputSchema,
+  GithubGetFileInputSchema,
   githubNoticeText,
+  parseGithubFilePath,
   parseGithubLogin,
+  parseGithubRef,
   parseGithubRepoFullName,
   parseGithubTarget,
 } from "../src/github.js";
@@ -172,5 +177,53 @@ describe("githubNoticeText", () => {
         repo: "acme/..",
       }),
     ).toThrow();
+  });
+});
+
+describe("Slice 2 path/ref validators and read input schemas", () => {
+  it("validates refs and repo file paths strictly", () => {
+    expect(parseGithubRef("feature/2619-s2")).toBe("feature/2619-s2");
+    expect(parseGithubRef("../secret")).toBeNull();
+    expect(parseGithubRef("main?foo=bar")).toBeNull();
+    expect(parseGithubRef("main//branch")).toBeNull();
+
+    expect(parseGithubFilePath("/apps/server/src/index.ts")).toBe(
+      "apps/server/src/index.ts",
+    );
+    expect(parseGithubFilePath("../secrets.txt")).toBeNull();
+    expect(parseGithubFilePath("src/../../etc/passwd")).toBeNull();
+    expect(parseGithubFilePath("foo\\bar")).toBeNull();
+    expect(parseGithubFilePath("README.md?raw=1")).toBeNull();
+  });
+
+  it("requires valid parameters on check/file/diff read schemas", () => {
+    expect(
+      GithubGetChecksInputSchema.safeParse({ repo: "acme/app" }).success,
+    ).toBe(false);
+    expect(
+      GithubGetChecksInputSchema.safeParse({ repo: "acme/app", prNumber: 5 })
+        .success,
+    ).toBe(true);
+    expect(
+      GithubGetFileInputSchema.safeParse({
+        repo: "acme/app",
+        sha: "not-40-hex",
+        path: "README.md",
+      }).success,
+    ).toBe(false);
+    expect(
+      GithubGetFileInputSchema.safeParse({
+        repo: "acme/app",
+        sha: SHA,
+        path: "README.md",
+      }).success,
+    ).toBe(true);
+    expect(
+      GithubGetDiffInputSchema.safeParse({ repo: "acme/app" }).success,
+    ).toBe(false);
+    expect(
+      GithubGetDiffInputSchema.safeParse({ repo: "acme/app", sha: SHA })
+        .success,
+    ).toBe(true);
   });
 });

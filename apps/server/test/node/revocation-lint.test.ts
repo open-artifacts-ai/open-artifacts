@@ -185,6 +185,9 @@ const WIDENS: Readonly<Record<string, string>> = {
   "billing/seats.ts:memberCount": "only reads, shrinks no access",
   "bus/reach-proposals.ts:expireReachProposalsOfMachine":
     "a reach proposal's status, not access",
+  // #2619: GitHub repository visibility (never an artifact DO runtime socket).
+  "services/github.ts:patchGithubRepo":
+    "updates github_repos visibility and prunes follows (never opens artifact runtime sockets)",
 };
 
 /** Exempt from the scan: the primitives themselves. */

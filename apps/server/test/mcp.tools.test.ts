@@ -68,6 +68,14 @@ const TOOLS = [
 const SPACES_TOOLS = [...TOOLS, "list_spaces"];
 /** While the bus is on (the test pool binds BUS_HUB), its one tool too (#1372). */
 const BUS_TOOLS = ["bus_role_propose"];
+/** #2619 Step 2 shared GitHub read tools. */
+const GITHUB_TOOLS = [
+  "github_get_pr",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_file",
+  "github_get_diff",
+];
 /** What an install without spaces must never say to an agent. */
 const SPACES_WORDS = /\bspaces?\b|list_spaces|spaceId/i;
 
@@ -115,7 +123,7 @@ describe("MCP tools over PAT", () => {
   it("tools/list has the 24 tools and the bus's (spaces off: no list_spaces)", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(10);
@@ -824,7 +832,7 @@ describe("MCP artifact data tools", () => {
 describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
-    expect((await c.listTools()).tools).toHaveLength(27);
+    expect((await c.listTools()).tools).toHaveLength(32);
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
       await tool(c, "get_artifact", { id: pub.id }),
@@ -971,6 +979,7 @@ describe("tool manifest", () => {
       [
         ...SPACES_TOOLS,
         ...BUS_TOOLS,
+        ...GITHUB_TOOLS,
         ...DOC_GATED_TOOLS.filter((n) => !docToolOff(n)),
       ].sort(),
     );
@@ -1094,7 +1103,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     for (const t of tools)
       expect(t.description ?? "", t.name).not.toMatch(SPACES_WORDS);
@@ -1111,7 +1120,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const onTools = (await on.listTools()).tools;
     expect(onTools.map((t) => t.name).sort()).toEqual(
-      [...SPACES_TOOLS, ...BUS_TOOLS].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     expect(
       onTools.find((t) => t.name === "publish_artifact")?.description,

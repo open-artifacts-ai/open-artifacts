@@ -32,6 +32,7 @@ import {
   type GithubEventView,
   type GithubFollowKind,
   type GithubFollowTarget,
+  type GithubRepoPatch,
   type GithubRepoPut,
   type GithubRepoView,
   type GithubRepoVisibility,
@@ -53,6 +54,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { sha256Hex, sha256HexBytes } from "../util/crypto.js";
+import { audit, userActor } from "./audit.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
   addressKey,
@@ -61,6 +63,7 @@ import {
   FANOUT_MAX,
   knownKey,
 } from "./follow-shared.js";
+import { clearGithubAppCaches } from "./github-app.js";
 import { getUser } from "./users.js";
 
 /** Max raw webhook body buffered before verification (1 MiB). */
@@ -319,6 +322,95 @@ export async function putGithubRepo(
     visibility: input.visibility,
     hasInstallation: installationId !== null,
   });
+  await audit(
+    env,
+    "github.repo.save",
+    { type: "github_repo", id: repo },
+    userActor(actor.id),
+    { detail: { repo, visibility: input.visibility } },
+  ).run();
+  return toRepoView(updated, allowed);
+}
+
+/** Owner/admin: get a connected GitHub repository and its allowlist. */
+export async function getGithubRepoView(
+  env: Env,
+  rawRepo: string,
+): Promise<GithubRepoView> {
+  const repo = parseGithubRepoFullName(rawRepo);
+  if (!repo) throw new ApiError("not_found", "Not found");
+  const row = await getGithubRepo(env, repo);
+  if (!row) throw new ApiError("not_found", "Not found");
+  const allowed = await accessUsersForRepo(env, repo);
+  return toRepoView(row, allowed);
+}
+
+/** Owner/admin: partially update visibility, installationId, or insiderLogins on a connected repo. */
+export async function patchGithubRepo(
+  env: Env,
+  actor: Member,
+  rawRepo: string,
+  input: GithubRepoPatch,
+): Promise<GithubRepoView> {
+  const repo = parseGithubRepoFullName(rawRepo);
+  if (!repo) throw new ApiError("not_found", "Not found");
+  const existing = await getGithubRepo(env, repo);
+  if (!existing) throw new ApiError("not_found", "Not found");
+
+  let insiderLogins: string[] | undefined;
+  if (input.insiderLogins !== undefined) {
+    insiderLogins = [];
+    for (const raw of input.insiderLogins) {
+      const login = parseGithubLogin(raw);
+      if (!login)
+        throw new ApiError(
+          "bad_request",
+          "Invalid GitHub login in insiderLogins",
+        );
+      if (!insiderLogins.includes(login)) insiderLogins.push(login);
+    }
+  }
+
+  const nextVisibility = input.visibility ?? existing.visibility;
+  const nextInstId =
+    input.installationId !== undefined
+      ? input.installationId
+      : existing.installationId;
+  const nextLogins =
+    insiderLogins !== undefined
+      ? JSON.stringify(insiderLogins)
+      : existing.insiderLogins;
+  const now = Date.now();
+
+  await stmt(
+    env.DB,
+    `update github_repos
+     set visibility = ?2, installation_id = ?3, insider_logins = ?4, updated_at = ?5
+     where repo = ?1`,
+  )
+    .bind(repo, nextVisibility, nextInstId, nextLogins, now)
+    .run();
+
+  if (nextVisibility === "private") {
+    await pruneUnauthorizedRepoFollows(env, repo);
+  }
+  if (
+    existing.installationId !== null &&
+    existing.installationId !== nextInstId
+  ) {
+    clearGithubAppCaches();
+  }
+
+  const updated = (await getGithubRepo(env, repo)) as GithubRepoRow;
+  const allowed = await accessUsersForRepo(env, repo);
+  logInfo("github_repo_patched", { repo, visibility: nextVisibility });
+  await audit(
+    env,
+    "github.repo.save",
+    { type: "github_repo", id: repo },
+    userActor(actor.id),
+    { detail: { repo, visibility: nextVisibility } },
+  ).run();
   return toRepoView(updated, allowed);
 }
 
@@ -400,6 +492,13 @@ export async function setGithubRepoAccess(
   await replaceRepoAccessList(env, repo, actor.id, userIds);
   const allowed = await accessUsersForRepo(env, repo);
   logInfo("github_repo_access_updated", { repo, count: allowed.length });
+  await audit(
+    env,
+    "github.repo.access",
+    { type: "github_repo", id: repo },
+    userActor(actor.id),
+    { detail: { repo, count: allowed.length } },
+  ).run();
   return toRepoView(existing, allowed);
 }
 
@@ -427,10 +526,11 @@ export async function listGithubRepos(env: Env): Promise<GithubRepoView[]> {
   return repos.map((r) => toRepoView(r, byRepo.get(r.repo) ?? []));
 }
 
-/** Owner/admin: disconnect a repository (cascades access, follows, SHA cache, events). */
+/** Owner/admin: disconnect a repository (cascades access, follows, SHA/read cache, events). */
 export async function deleteGithubRepo(
   env: Env,
   rawRepo: string,
+  actor?: Member,
 ): Promise<boolean> {
   const repo = parseGithubRepoFullName(rawRepo);
   if (!repo) throw new ApiError("not_found", "Not found");
@@ -438,7 +538,19 @@ export async function deleteGithubRepo(
     .bind(repo)
     .run();
   const removed = (r.meta.changes ?? 0) > 0;
-  if (removed) logInfo("github_repo_removed", { repo });
+  if (removed) {
+    clearGithubAppCaches();
+    logInfo("github_repo_removed", { repo });
+    if (actor) {
+      await audit(
+        env,
+        "github.repo.delete",
+        { type: "github_repo", id: repo },
+        userActor(actor.id),
+        { detail: { repo } },
+      ).run();
+    }
+  }
   return removed;
 }
 
@@ -1063,10 +1175,16 @@ async function suspendInstallationRepos(
   installationId: number,
   now: number,
 ): Promise<void> {
+  clearGithubAppCaches();
   await env.DB.batch([
     stmt(
       env.DB,
       `delete from github_follows
+       where repo in (select repo from github_repos where installation_id = ?1)`,
+    ).bind(installationId),
+    stmt(
+      env.DB,
+      `delete from github_read_cache
        where repo in (select repo from github_repos where installation_id = ?1)`,
     ).bind(installationId),
     stmt(
@@ -1083,11 +1201,20 @@ async function suspendReposForInstallation(
   repos: readonly string[],
   now: number,
 ): Promise<void> {
+  clearGithubAppCaches();
   const json = JSON.stringify(repos);
   await env.DB.batch([
     stmt(
       env.DB,
       `delete from github_follows
+       where repo in (
+         select repo from github_repos
+         where installation_id = ?1 and repo in (select value from json_each(?2))
+       )`,
+    ).bind(installationId, json),
+    stmt(
+      env.DB,
+      `delete from github_read_cache
        where repo in (
          select repo from github_repos
          where installation_id = ?1 and repo in (select value from json_each(?2))
@@ -1725,5 +1852,11 @@ export async function sweepGithubData(
          select id from github_events where received_at < ?1 limit ?2
        )`,
     ).bind(eventCutoff, SWEEP_LIMIT),
+    stmt(
+      env.DB,
+      `delete from github_read_cache where cache_key in (
+         select cache_key from github_read_cache where fetched_at < ?1 limit ?2
+       )`,
+    ).bind(deliveryCutoff, SWEEP_LIMIT),
   ]);
 }

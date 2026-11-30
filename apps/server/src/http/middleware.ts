@@ -99,6 +99,7 @@ export const NO_REFERRER: ReadonlySet<string> = new Set([
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
   R.directoryCallback,
+  R.githubAppCallback,
   // The confirm pages (#1372, #1567) hold their link's secret in the URL
   // fragment (#1426), which a Referer never carries; no referrer anyway.
   "/bus/roles/confirm",
