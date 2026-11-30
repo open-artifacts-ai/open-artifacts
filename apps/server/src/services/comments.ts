@@ -2062,6 +2062,8 @@ export type Announce = {
   /** The artifact's current version, named in the notice. */
   version: number;
   ctx?: Pick<ExecutionContext, "waitUntil">;
+  /** #3565: user ids newly granted access by composer `sharePeople` in this write. */
+  shared?: ReadonlyMap<string, "commenter" | "viewer">;
 };
 
 /** Followers hear of a new comment (once, never the author's own agents); never throws. */
@@ -2111,7 +2113,13 @@ const emailPeople = (
         Promise.all([
           // #2512 S2: the same people, in their inbox (no email setting needed).
           recordCommentItems(env, { artifactId, threadId, comment, reply }),
-          emailCommentRecipients(env, { artifactId, threadId, comment, reply }),
+          emailCommentRecipients(env, {
+            artifactId,
+            threadId,
+            comment,
+            reply,
+            ...(after.shared ? { shared: after.shared } : {}),
+          }),
         ]),
       )
     : undefined;

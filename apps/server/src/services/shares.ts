@@ -217,6 +217,7 @@ export async function putShare(
   id: string,
   s: { email: string; role?: ShareRole },
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts?: { suppressEmail?: boolean },
 ): Promise<ShareResult> {
   const artifact = await ownerOnly(env, user, id);
   // Sharing is free on every payment plan and lock (a mechanism to make OA
@@ -354,7 +355,7 @@ export async function putShare(
     ...toShare(row),
     memberId: await memberIdOfEmail(env, row.email),
     ...(guest ? { guest: true } : {}),
-    ...(await emailed(created, () =>
+    ...(await emailed(created && !opts?.suppressEmail, () =>
       emailShare(env, user, artifact, email, role, reach),
     )),
     ...(reach.recipient ? { recipient: reach.recipient } : {}),
