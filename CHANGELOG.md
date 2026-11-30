@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.301.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.300.0...v0.301.0) (2026-11-30)
+
+
+### Features
+
+* **dashboard:** Settings &gt; Integrations GitHub App UI & per-agent/PAT repo-reads opt-in ([#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3562](https://github.com/open-artifacts-ai/open-artifacts/issues/3562)) ([2fa0687](https://github.com/open-artifacts-ai/open-artifacts/commit/2fa06873af061e49aa31f73893dd6466a1852ad3))
+
 ## [0.300.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.299.0...v0.300.0) (2026-11-30)
 
 
