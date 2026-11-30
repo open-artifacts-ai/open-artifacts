@@ -567,4 +567,48 @@ describe("CSV export formatting and formula safety", () => {
     expect(row2).toContain(",'-2+3,");
     expect(row2).toContain(",'@SUM(A1:A2),");
   });
+
+  it("formats github.read kinds and github.grant in plain English", () => {
+    const cases: [string | undefined, string][] = [
+      ["pr", "Read a GitHub pull request in acme/app"],
+      ["checks", "Read GitHub checks in acme/app"],
+      ["checks_run", "Read GitHub checks in acme/app"],
+      ["releases", "Read GitHub releases in acme/app"],
+      ["tags", "Read GitHub tags in acme/app"],
+      ["file", "Read a GitHub file in acme/app"],
+      ["diff", "Read a GitHub diff in acme/app"],
+      ["future_kind", "Read GitHub data in acme/app"],
+      [undefined, "Read GitHub data in acme/app"],
+    ];
+    for (const [kind, want] of cases) {
+      expect(
+        formatAuditSentence(
+          baseEvent({
+            action: "github.read",
+            target: { type: "github_repo", id: "acme/app" },
+            detail: kind ? { repo: "acme/app", kind } : { repo: "acme/app" },
+          }),
+        ),
+      ).toBe(want);
+    }
+
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "github.grant",
+          target: { type: "token", id: "tok_1" },
+          detail: { label: "ci-pat", githubReads: true },
+        }),
+      ),
+    ).toBe("Enabled GitHub repo reads for token ci-pat");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "github.grant",
+          target: { type: "agent_grant", id: "g_1" },
+          detail: { clientName: "Claude Code", githubReads: false },
+        }),
+      ),
+    ).toBe("Disabled GitHub repo reads for agent grant Claude Code");
+  });
 });

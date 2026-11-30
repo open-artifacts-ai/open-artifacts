@@ -84,6 +84,8 @@ export const SHAPE = {
   github_branch_heads: 500,
   github_deliveries: 2_000,
   github_events: 5_000,
+  github_app_config: 1,
+  github_read_cache: 1_000,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -1171,6 +1173,39 @@ export const RULES: Record<string, Rule> = {
         insider: 1,
         pushed: 1,
         received_at: c.time(),
+      };
+    },
+  },
+  github_app_config: {
+    rows: (c) => Math.min(c.count("github_app_config"), 1),
+    row: (_i, c) => {
+      const t = c.time();
+      return {
+        id: "default",
+        app_id: "123456",
+        app_slug: "oa-github-app",
+        permissions_ok: 1,
+        permissions_error: null,
+        permissions_checked_at: t,
+        connected_by: c.users[0]?.id ?? null,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  github_read_cache: {
+    rows: (c) => c.count("github_read_cache"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const t = c.time();
+      return {
+        cache_key: `${i.toString(16).padStart(64, "0")}`,
+        repo: `org/repo-${i % nRepos}`,
+        kind: "pr",
+        etag: `"etag-${i}"`,
+        payload_json: "{}",
+        fetched_at: t,
+        expires_at: t + 30_000,
       };
     },
   },

@@ -327,4 +327,12 @@ export interface Env {
   GITHUB_WEBHOOK_SECRET_NEXT?: string;
   /** Optional dedicated per-installation rate limit for GitHub webhooks; falls back to RL_ANON_WRITES. */
   RL_GITHUB_WEBHOOK?: RateLimit;
+  /** Numeric GitHub App ID for self-hosted shared GitHub reads (#2619 Step 2). */
+  GITHUB_APP_ID?: string;
+  /** Owner-set GitHub App private key PEM (PKCS#1 or PKCS#8). Never logged, returned, or stored in DB. */
+  GITHUB_APP_PRIVATE_KEY?: string;
+  /** Optional secondary GitHub App private key PEM for zero-downtime key rotation (#2619 Step 2). */
+  GITHUB_APP_PRIVATE_KEY_NEXT?: string;
+  /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
+  RL_GITHUB_READ?: RateLimit;
 }

@@ -31,6 +31,10 @@ import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
 import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
 import { scanFirstComments } from "./services/first-comment-scan.js";
 import { sweepGithubData } from "./services/github.js";
+import {
+  checkGithubAppPermissions,
+  githubReadsConfigured,
+} from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
@@ -360,6 +364,7 @@ function daily(
       expirePending(env, now, { cron: true }),
       sweepAuditEvents(env, now),
       sweepGithubData(env, now),
+      githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
       // #2632: the one setup reminder, three days after a first login.
       sendSetupReminders(env, now),
       // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).

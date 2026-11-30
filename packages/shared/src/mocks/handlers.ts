@@ -1847,7 +1847,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!t) return notFound();
       const r = await body(request, TokenPatchSchema);
       if (r.error) return r.error;
-      t.label = r.data.label;
+      if (r.data.label !== undefined) t.label = r.data.label;
+      if (r.data.githubReads !== undefined) {
+        if (r.data.githubReads) t.githubReads = true;
+        else delete t.githubReads;
+      }
       return HttpResponse.json(t);
     }),
     http.delete("*/api/v1/tokens/:id", ({ params }) => {
@@ -1864,8 +1868,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (!c) return notFound();
         const r = await body(request, OAuthClientPatchSchema);
         if (r.error) return r.error;
-        if (r.data.label === null) delete c.label;
-        else c.label = r.data.label;
+        if (r.data.label !== undefined) {
+          if (r.data.label === null) delete c.label;
+          else c.label = r.data.label;
+        }
+        if (r.data.githubReads !== undefined) {
+          if (r.data.githubReads) c.githubReads = true;
+          else delete c.githubReads;
+        }
         return HttpResponse.json(c);
       },
     ),

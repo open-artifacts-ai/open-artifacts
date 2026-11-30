@@ -99,6 +99,8 @@ export const ERROR_CODES = [
   // Login settings (#2520): PUT R.settings/login.
   "domain_unproven",
   "apply_pending",
+  // GitHub integration (#2619).
+  "github_unavailable",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -257,6 +259,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   domain_unproven: 403,
   /** PUT settings/login (#2520): refused, an earlier change is still being applied (a hosted redeploy, about a minute). */
   apply_pending: 409,
+  /** GitHub shared reads or App setup unavailable (credentials unset, permissions invalid/missing, or GitHub API unreachable; #2619). */
+  github_unavailable: 503,
 };
 
 /**

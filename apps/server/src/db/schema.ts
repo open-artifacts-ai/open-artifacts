@@ -976,6 +976,8 @@ export const tokens = sqliteTable("tokens", {
   revokedAt: integer("revoked_at"),
   // Versions published with this token (+1 in the publish batch).
   versionsPublished: integer("versions_published").notNull().default(0),
+  // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
+  githubReads: integer("github_reads").notNull().default(0),
 });
 
 // #1291 the bus: one row per machine a member approved through the device
@@ -1076,6 +1078,8 @@ export const agentGrants = sqliteTable(
     lastUsedAt: integer("last_used_at"),
     clientVersion: text("client_version"),
     versionsPublished: integer("versions_published").notNull().default(0),
+    // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
+    githubReads: integer("github_reads").notNull().default(0),
   },
   // Member removal deletes by user_id.
   (t) => [index("agent_grants_user_idx").on(t.userId)],
@@ -1515,5 +1519,45 @@ export const githubEvents = sqliteTable(
   (t) => [
     index("github_events_repo_idx").on(t.repo, t.receivedAt),
     check("github_events_kind_check", inList("kind", GITHUB_EVENT_KINDS)),
+  ],
+);
+
+/**
+ * Self-hosted GitHub App metadata (#2619 Step 2). Private keys and tokens NEVER
+ * live in D1; only non-secret App ID, slug, and verified read-only status.
+ */
+export const githubAppConfig = sqliteTable("github_app_config", {
+  id: text("id").primaryKey(),
+  appId: text("app_id").notNull(),
+  appSlug: text("app_slug").notNull(),
+  permissionsOk: integer("permissions_ok").notNull().default(0),
+  permissionsError: text("permissions_error"),
+  permissionsCheckedAt: integer("permissions_checked_at"),
+  connectedBy: text("connected_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+/**
+ * ETag-backed shared GitHub API read cache (#2619 Step 2). Cascades on repo disconnect.
+ */
+export const githubReadCache = sqliteTable(
+  "github_read_cache",
+  {
+    cacheKey: text("cache_key").primaryKey(),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    etag: text("etag"),
+    payloadJson: text("payload_json").notNull(),
+    fetchedAt: integer("fetched_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("github_read_cache_repo_idx").on(t.repo),
+    index("github_read_cache_expires_idx").on(t.expiresAt),
   ],
 );

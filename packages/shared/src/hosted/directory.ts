@@ -293,6 +293,14 @@ export const AuditActionSchema = z.enum([
   "plan.payment_failed",
   "plan.cancel",
   "plan.lapse",
+  "github.app.connect",
+  "github.app.disconnect",
+  "github.app.verify",
+  "github.repo.save",
+  "github.repo.delete",
+  "github.repo.access",
+  "github.grant",
+  "github.read",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 
@@ -399,6 +407,8 @@ export const AuditEventSchema = z.object({
       "settings",
       "audit",
       "ask",
+      "github_app",
+      "github_repo",
     ]),
     id: z.string(),
   }),
