@@ -41,7 +41,8 @@ describe("edit_doc on a Y.Doc", () => {
       ],
       { origin: "agent" },
     );
-    expect(result).toEqual({ ok: true, applied: 3, changes: [] });
+    expect(result).toMatchObject({ ok: true, applied: 3, changes: [] });
+    if (result.ok) expect(result.changedRange).toEqual({ from: 1, to: 19 });
     expect(origins).toEqual(["agent"]);
     expect(readDoc(ydoc)).toBe("1 **two** three\n\n## Next\n");
   });

@@ -51,7 +51,7 @@ const ID = "7Hq2mXc9KpR4tWbZ";
 export const TOOL_DEFS = [
   {
     name: "publish_artifact",
-    inputSchema: PublishToolInputNoDocSchema,
+    inputSchema: PublishToolInputSchema,
     example: {
       title: "Q3 report",
       format: "markdown",
@@ -75,7 +75,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_artifacts",
-    inputSchema: McpListQueryNoDocSchema,
+    inputSchema: McpListQuerySchema,
     example: { scope: "mine", format: "html", limit: 10 },
     description:
       "Open Artifacts: List artifacts you can see, newest first. Filter by scope, format, visibility, owner, agent, agentVia (one of your own connections, g:<grantId> or t:<tokenId>) or updatedSince; page with cursor.",
@@ -427,8 +427,12 @@ export const toolConfig = <N extends ToolName>(
       ? PublishToolInputNeedPaidSchema
       : docs === true && name === "publish_artifact"
         ? PublishToolInputSchema
-        : docs === true && name === "list_artifacts"
-          ? McpListQuerySchema
-          : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
+        : docs === false && name === "publish_artifact"
+          ? PublishToolInputNoDocSchema
+          : docs === true && name === "list_artifacts"
+            ? McpListQuerySchema
+            : docs === false && name === "list_artifacts"
+              ? McpListQueryNoDocSchema
+              : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };

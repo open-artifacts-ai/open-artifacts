@@ -1,3 +1,4 @@
+import type { CommentThread, SelectionAnchor } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
@@ -6,10 +7,17 @@ import {
   LoaderCircleIcon,
   type LucideIcon,
   TriangleAlertIcon,
+  XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { dismissToast } from "../../layout/toast";
+import { AskBlock } from "../comments/asks";
+import {
+  buildDocAnchor,
+  COMMENT_ANCHORS_KEY,
+  type CommentAnchorsConfig,
+} from "./commentAnchors";
 import { colorFor } from "./cursors";
 import {
   collabExtensions,
@@ -151,10 +159,19 @@ export interface DocEditorProps {
   /** Made by New doc a moment ago: open with the title selected. */
   fresh?: boolean;
   /**
-   * "Comment" on a selection (#1100): the selection, quoted, for the
-   * whole-page composer. Absent where the viewer can't comment.
+   * "Comment" on a selection (#2535): live text anchor (Yjs RelativePosition
+   * + quote fallback) for the anchored comment composer. Absent where the
+   * viewer can't comment.
    */
-  onCommentSelection?: (quote: string) => void;
+  onCommentSelection?: (anchor: SelectionAnchor) => void;
+  /** Active comment threads on this doc for inline anchor highlights (#2535). */
+  commentThreads?: readonly CommentThread[];
+  /** Currently selected thread id (highlighted stronger inline). */
+  selectedThreadId?: string | null;
+  /** Draft selection anchor while the user is composing a new anchored comment. */
+  draftAnchor?: SelectionAnchor | null;
+  /** Called when the user clicks an inline comment/Ask highlight. */
+  onSelectThread?: (threadId: string) => void;
   /** A test seam: whether the viewer is still signed in. */
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
@@ -246,6 +263,10 @@ function Loaded({
   fullActions,
   fresh = false,
   onCommentSelection,
+  commentThreads,
+  selectedThreadId = null,
+  draftAnchor = null,
+  onSelectThread,
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
@@ -262,18 +283,56 @@ function Loaded({
     () => page.current?.querySelector<HTMLElement>(".ProseMirror") ?? null,
     [],
   );
-  // At the size limit the server refuses edits: read-only until it is under.
+  // At the size limit, CapGuard allows deletions (net shrinks) so the user can
+  // recover without deadlocking; formatting toolbar stays hidden while full.
   const tooLarge = error === DOC_TOO_LARGE_CODE;
+  const tooLargeRef = useRef(tooLarge);
+  tooLargeRef.current = tooLarge;
   // Only the server's hello grants editing (#2490): never before it, and a
   // read hello (a viewer, or a full room) wins over what the page thinks. A
   // closed socket (access gone, doc deleted) takes no edits.
   const editable =
     canEdit &&
-    !tooLarge &&
     snap.role === "edit" &&
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
+  const [inlineAsk, setInlineAsk] = useState<{
+    threadId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const anchorCfgRef = useRef<CommentAnchorsConfig>({
+    ydoc: room.ydoc,
+    threads: commentThreads ?? [],
+    selectedThreadId,
+    draftAnchor,
+  });
+  anchorCfgRef.current = {
+    ydoc: room.ydoc,
+    threads: commentThreads ?? [],
+    selectedThreadId,
+    draftAnchor,
+    onSelectThread: (threadId, el) => {
+      onSelectThread?.(threadId);
+      const thread = (commentThreads ?? []).find((t) => t.id === threadId);
+      const hasAsk = thread?.comments.some((c) => !!c.ask && !c.ask.withdrawn);
+      if (hasAsk && page.current) {
+        const r = el.getBoundingClientRect();
+        const h = page.current.getBoundingClientRect();
+        setInlineAsk({
+          threadId,
+          top: Math.max(8, r.bottom - h.top + 8),
+          left: Math.max(
+            8,
+            Math.min(r.left - h.left, Math.max(8, h.width - 340)),
+          ),
+        });
+      } else {
+        setInlineAsk(null);
+      }
+    },
+  };
   const extensions = useMemo(
     () => [
       ...contentExtensions(),
@@ -283,6 +342,9 @@ function Loaded({
         user,
         outsider,
         root: () => page.current,
+        isTooLarge: () => tooLargeRef.current,
+        commentAnchors: () => anchorCfgRef.current,
+        onAgentEdit: (cb) => room.onAgentEdit(cb),
       }),
     ],
     [room, user, outsider],
@@ -310,6 +372,13 @@ function Loaded({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  // Refresh inline comment & Ask anchor decorations when threads or selection change.
+  const anchorSignal = `${commentThreads?.length ?? 0}:${selectedThreadId ?? ""}:${draftAnchor?.exact ?? ""}`;
+  useEffect(() => {
+    void anchorSignal;
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta(COMMENT_ANCHORS_KEY, true));
+  }, [editor, anchorSignal]);
   // Once the server has said what the doc holds: a new doc puts the cursor in
   // the title (selected), any other doc in the body.
   const titleInput = useRef<HTMLInputElement>(null);
@@ -339,7 +408,7 @@ function Loaded({
   const notice = message ? null : roomNotice(snap);
   return (
     <div className="oa-doc" data-editable={editable ? "" : undefined}>
-      {editable && editor && <Toolbar editor={editor} />}
+      {editable && !tooLarge && editor && <Toolbar editor={editor} />}
       {message && (
         <div className="oa-doc-error">
           <p role="alert">{message}</p>
@@ -393,23 +462,55 @@ function Loaded({
               page={page}
               root={docRoot}
               onComment={onCommentSelection}
-              textOf={(s) => {
+              anchorOf={(s) => {
                 if (!editor || !s.anchorNode || !s.focusNode) return null;
                 try {
                   const { view } = editor;
                   const a = view.posAtDOM(s.anchorNode, s.anchorOffset);
                   const b = view.posAtDOM(s.focusNode, s.focusOffset);
-                  return view.state.doc.textBetween(
-                    Math.min(a, b),
-                    Math.max(a, b),
-                    "\n",
-                  );
+                  return buildDocAnchor(view.state.doc, room.ydoc, a, b);
                 } catch {
                   return null;
                 }
               }}
             />
           )}
+          {inlineAsk &&
+            (() => {
+              const thread = (commentThreads ?? []).find(
+                (t) => t.id === inlineAsk.threadId,
+              );
+              const askComment = thread?.comments.find(
+                (c) => !!c.ask && !c.ask.withdrawn,
+              );
+              if (!thread || !askComment) return null;
+              return (
+                <div
+                  className="oa-doc-ask-popover"
+                  role="dialog"
+                  aria-label="Inline ask"
+                  style={{ top: inlineAsk.top, left: inlineAsk.left }}
+                >
+                  <div className="oa-doc-ask-popover-head">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label="Close ask"
+                      onClick={() => setInlineAsk(null)}
+                    >
+                      <XIcon aria-hidden="true" />
+                    </Button>
+                  </div>
+                  <AskBlock
+                    artifactId={artifactId}
+                    thread={thread}
+                    c={askComment}
+                    guest={outsider}
+                  />
+                </div>
+              );
+            })()}
           <TitleField
             title={title}
             editable={editable}

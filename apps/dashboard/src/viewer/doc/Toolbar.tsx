@@ -23,7 +23,10 @@ import {
   ListOrdered,
   ListTodo,
   type LucideIcon,
+  Minus,
+  Quote,
   SquareCode,
+  Strikethrough,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -67,7 +70,7 @@ type Item = {
   id: string;
   label: string;
   /** The key binding Tiptap gives the command (Link's is ours, in LinkButton). */
-  keys: Keys;
+  keys?: Keys;
   icon: LucideIcon;
   active: (e: Editor) => boolean;
   run: (e: Editor) => void;
@@ -100,6 +103,14 @@ const ITEMS: Item[] = [
     active: (e) => e.isActive("italic"),
     run: (e) => chain(e).toggleItalic().run(),
   },
+  {
+    id: "strike",
+    label: "Strikethrough",
+    keys: { mod: true, shift: true, key: "s" },
+    icon: Strikethrough,
+    active: (e) => e.isActive("strike"),
+    run: (e) => chain(e).toggleStrike().run(),
+  },
 ];
 export const LINK_KEYS: Keys = { mod: true, key: "k" };
 
@@ -128,6 +139,21 @@ const LISTS: Item[] = [
     active: (e) => e.isActive("taskList"),
     run: (e) => chain(e).toggleTaskList().run(),
   },
+  {
+    id: "blockquote",
+    label: "Blockquote",
+    keys: { mod: true, shift: true, key: "b" },
+    icon: Quote,
+    active: (e) => e.isActive("blockquote"),
+    run: (e) => chain(e).toggleBlockquote().run(),
+  },
+  {
+    id: "hr",
+    label: "Horizontal rule",
+    icon: Minus,
+    active: () => false,
+    run: (e) => chain(e).setHorizontalRule().run(),
+  },
 ];
 const CODE: Item[] = [
   {
@@ -148,11 +174,28 @@ const CODE: Item[] = [
   },
 ];
 
-/** A tooltip body: the name, then the shortcut. */
-function Hint({ label, keys }: { label: string; keys: Keys }) {
+const CODE_LANGUAGES: readonly { value: string; label: string }[] = [
+  { value: "", label: "Plain text" },
+  { value: "typescript", label: "TypeScript" },
+  { value: "javascript", label: "JavaScript" },
+  { value: "python", label: "Python" },
+  { value: "bash", label: "Bash" },
+  { value: "json", label: "JSON" },
+  { value: "html", label: "HTML" },
+  { value: "css", label: "CSS" },
+  { value: "sql", label: "SQL" },
+  { value: "go", label: "Go" },
+  { value: "rust", label: "Rust" },
+  { value: "yaml", label: "YAML" },
+  { value: "markdown", label: "Markdown" },
+];
+
+/** A tooltip body: the name, then the shortcut if any. */
+function Hint({ label, keys }: { label: string; keys?: Keys }) {
   return (
     <>
-      {label} <span className="oa-doc-keys">{shortcutText(keys)}</span>
+      {label}{" "}
+      {keys && <span className="oa-doc-keys">{shortcutText(keys)}</span>}
     </>
   );
 }
@@ -176,7 +219,7 @@ function ToolButton({
           size="icon-sm"
           aria-label={item.label}
           aria-pressed={on}
-          aria-keyshortcuts={ariaShortcut(item.keys)}
+          aria-keyshortcuts={item.keys ? ariaShortcut(item.keys) : undefined}
           data-tool={item.id}
           // Keep the selection in the editor when the button is pressed.
           onMouseDown={(e) => e.preventDefault()}
@@ -341,6 +384,9 @@ export function Toolbar({ editor }: { editor: Editor }) {
         [...ITEMS, ...LISTS, ...CODE].map((i) => [i.id, i.active(e)]),
       ),
       link: e.isActive("link"),
+      codeLanguage:
+        (e.getAttributes("codeBlock").language as string | null | undefined) ??
+        "",
     }),
   });
   // On a phone the toolbar is fixed to the bottom and lifted above the
@@ -387,6 +433,30 @@ export function Toolbar({ editor }: { editor: Editor }) {
             on={!!state.on[i.id]}
           />
         ))}
+        {state.on.codeBlock && (
+          <select
+            className="h-7 rounded-md border border-input bg-background px-1.5 text-xs text-foreground"
+            aria-label="Code language"
+            data-tool="codeLanguage"
+            value={
+              CODE_LANGUAGES.some((l) => l.value === state.codeLanguage)
+                ? state.codeLanguage
+                : ""
+            }
+            onChange={(e) => {
+              const lang = e.target.value || null;
+              chain(editor)
+                .updateAttributes("codeBlock", { language: lang })
+                .run();
+            }}
+          >
+            {CODE_LANGUAGES.map((l) => (
+              <option key={l.value} value={l.value}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        )}
         <span className="oa-doc-fade" aria-hidden="true" />
       </div>
     </TooltipProvider>

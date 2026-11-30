@@ -14,13 +14,11 @@ export type DocStatus = "connecting" | "saving" | "saved" | "offline";
 
 /**
  * The doc is at its limit: 2 MB on every plan, so no plan or upgrade wording.
- * Product's longer text adds "Remove something, such as an image, to keep
- * editing, or start a new doc." Left out: the editor is read-only here, and
- * nothing in this repo shows the room accepts an edit that only shrinks the
- * doc once it is over the limit (doc-ops refuses every edit then). Add it back
- * when the room is known to take deletes, and make deletes possible.
+ * Both the editor (CapGuard) and DocRoom allow pure-delete / net-shrink edits
+ * past the limit so users can remove content to recover instead of deadlocking.
  */
-export const DOC_TOO_LARGE = "This doc is full (2 MB).";
+export const DOC_TOO_LARGE =
+  "This doc is full (2 MB). Remove content to keep editing, or start a new doc.";
 /** The server's code for a rejected write that would grow the doc past its limit. */
 export const DOC_TOO_LARGE_CODE = "doc_too_large";
 const GENERIC_ERROR = "This doc can't save changes right now.";
@@ -31,10 +29,7 @@ export function errorCopy(code: string | null): string | null {
   return code === DOC_TOO_LARGE_CODE ? DOC_TOO_LARGE : GENERIC_ERROR;
 }
 
-/**
- * Copy for the wire spec's states (artifact UkN5r8hpoXu9DYxG). Product writes
- * the final words; PLACEHOLDER marks the ones the spec does not give.
- */
+/** Copy for the wire spec's states (artifact UkN5r8hpoXu9DYxG). */
 /** Spec: close 4403 access_removed. */
 export const ACCESS_REMOVED = "You no longer have access.";
 /** Spec: hello reason room_full. */
@@ -88,11 +83,23 @@ export type VersionEvent =
   | { kind: "saved"; version: number; name?: string; auto: boolean }
   | { kind: "restored"; from: number; version: number };
 
+/** A transient agent edit range broadcast by DocRoom.applyOps (#2118 / #1100). */
+export interface AgentEditEvent {
+  agent: {
+    name?: string;
+    color?: string;
+    kind?: "agent";
+    cid?: number;
+  };
+  /** Base64-encoded Yjs RelativePosition for start and end of edited range. */
+  from: string;
+  to: string;
+}
+
 /**
- * The title-bar words for a version event. Spec: "Saved as v5". PLACEHOLDER:
- * the named form. Product's restore note, "Restored v3. Saved as v7.", pushes
- * Share onto a third row at 390 (e2e/doc-wire.spec.ts checks it does not), so
- * the short form stays. Auto-saves get no note (Design, showsNote).
+ * The title-bar words for a version event: "Saved as v5", "Saved as v5 (name)",
+ * or "Restored v3 as v7" (kept short so Share stays on two rows at 390px).
+ * Auto-saves get no note (Design, showsNote).
  */
 export function versionNote(e: VersionEvent): string {
   if (e.kind === "restored") return `Restored v${e.from} as v${e.version}`;
@@ -247,6 +254,8 @@ export interface DocRoom {
    * no reload; the events are for the version list and the title bar.
    */
   onVersion(cb: (e: VersionEvent) => void): () => void;
+  /** Transient agent edit range notifications from DocRoom.applyOps (#2118). */
+  onAgentEdit(cb: (e: AgentEditEvent) => void): () => void;
   /**
    * Close and reopen the socket (the "Try again" beside a full room). After
    * signed_out or save_failed: resume, sending the unsent edits.
@@ -396,6 +405,7 @@ export function createDocRoom(
   let busyTimer: ReturnType<typeof setTimeout> | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   const versionListeners = new Set<(e: VersionEvent) => void>();
+  const agentEditListeners = new Set<(e: AgentEditEvent) => void>();
 
   let connected = !!provider.wsconnected;
   let sawDisconnect = false;
@@ -439,12 +449,15 @@ export function createDocRoom(
     for (const l of [...listeners]) l();
   };
 
-  // Doc updates: merge for UPDATE_BATCH_MS, then hand to y-websocket's sender.
+  // Doc updates: merge for updateBatchMs (default UPDATE_BATCH_MS, or the
+  // server's hello.throttle.updateMs on Workers Free), then hand to y-websocket.
+  let updateBatchMs = UPDATE_BATCH_MS;
+  let awarenessMs = AWARENESS_MS;
   const sendUpdate = provider._updateHandler;
   const onUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === provider) return; // came from the server
     buffer = buffer ? Y.mergeUpdates([buffer, update]) : update;
-    batchTimer ??= setTimeout(flushUpdates, UPDATE_BATCH_MS);
+    batchTimer ??= setTimeout(flushUpdates, updateBatchMs);
     publish();
   };
   const pollDrain = () => {
@@ -505,7 +518,7 @@ export function createDocRoom(
       if (id === ydoc.clientID) changed.add(id);
     }
     if (changed.size === 0 || awarenessTimer) return;
-    const wait = lastAwareness + AWARENESS_MS - Date.now();
+    const wait = lastAwareness + awarenessMs - Date.now();
     // Leading edge: send now if the last send was long enough ago.
     if (wait <= 0) flushAwareness();
     else awarenessTimer = setTimeout(flushAwareness, wait);
@@ -624,9 +637,32 @@ export function createDocRoom(
           cap?: unknown;
           version?: unknown;
           from?: unknown;
+          throttle?: unknown;
         };
         if (frame.type === "hello") {
           welcomed.add(ws);
+          if (
+            frame.throttle &&
+            typeof frame.throttle === "object" &&
+            !Array.isArray(frame.throttle)
+          ) {
+            const t = frame.throttle as {
+              updateMs?: unknown;
+              awarenessMs?: unknown;
+            };
+            if (
+              typeof t.updateMs === "number" &&
+              Number.isFinite(t.updateMs) &&
+              t.updateMs > 0
+            )
+              updateBatchMs = t.updateMs;
+            if (
+              typeof t.awarenessMs === "number" &&
+              Number.isFinite(t.awarenessMs) &&
+              t.awarenessMs > 0
+            )
+              awarenessMs = t.awarenessMs;
+          }
           probing = false;
           authProbe = false;
           resuming = false;
@@ -697,6 +733,23 @@ export function createDocRoom(
         )
           for (const l of [...versionListeners])
             l({ kind: "restored", from: frame.from, version: frame.version });
+        if (
+          frame.type === "agent_edit" &&
+          typeof frame.from === "string" &&
+          typeof (frame as { to?: unknown }).to === "string"
+        ) {
+          const f = frame as {
+            from: string;
+            to: string;
+            agent?: AgentEditEvent["agent"];
+          };
+          for (const l of [...agentEditListeners])
+            l({
+              agent: f.agent ?? { kind: "agent" },
+              from: f.from,
+              to: f.to,
+            });
+        }
         // rate_limited and bad_update (#2154) come just before a 1013 or 1007
         // close, which the close handler answers; they say nothing themselves.
         if (
@@ -779,6 +832,10 @@ export function createDocRoom(
     onVersion(cb) {
       versionListeners.add(cb);
       return () => versionListeners.delete(cb);
+    },
+    onAgentEdit(cb) {
+      agentEditListeners.add(cb);
+      return () => agentEditListeners.delete(cb);
     },
     reconnect() {
       if (destroyed) return;

@@ -134,7 +134,7 @@ describe("toolbar", () => {
     });
   };
 
-  it("has labelled icon buttons for the v1 set and nothing else", () => {
+  it("has labelled icon buttons for the formatting set", () => {
     setup();
     const names = screen
       .getAllByRole("button")
@@ -145,23 +145,38 @@ describe("toolbar", () => {
       "Heading 3",
       "Bold",
       "Italic",
+      "Strikethrough",
       "Link",
       "Bulleted list",
       "Numbered list",
       "Task list",
+      "Blockquote",
+      "Horizontal rule",
       "Inline code",
       "Code block",
     ]);
   });
 
-  it("puts a thin divider before the code buttons, after the lists", () => {
+  it("puts a thin divider before the code buttons, after the block/list controls", () => {
     setup();
     const bar = screen.getByRole("toolbar");
     const seps = [...bar.querySelectorAll(".oa-doc-sep")];
     expect(seps).toHaveLength(2);
     expect(seps[1].nextElementSibling).toHaveAttribute("data-tool", "code");
-    expect(seps[1].previousElementSibling).toHaveAttribute("data-tool", "task");
+    expect(seps[1].previousElementSibling).toHaveAttribute("data-tool", "hr");
     expect(seps[1]).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("shows code language selector only inside a code block and updates language attr", () => {
+    const editor = setup();
+    expect(screen.queryByLabelText("Code language")).toBeNull();
+    act(() => {
+      editor.chain().focus().toggleCodeBlock().run();
+    });
+    const select = screen.getByLabelText("Code language") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    fireEvent.change(select, { target: { value: "typescript" } });
+    expect(editor.getAttributes("codeBlock").language).toBe("typescript");
   });
 
   it("hasMoreToTheRight: only when it overflows and is not at the end", () => {
@@ -702,7 +717,7 @@ describe("DocEditor", () => {
       ),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /^This doc is full \(2 MB\)\.$/,
+      /^This doc is full \(2 MB\)\. Remove content to keep editing, or start a new doc\.$/,
     );
     expect(screen.getByRole("alert").textContent).not.toMatch(/plan|upgrade/i);
     expect(screen.getByRole("button", { name: "New doc" })).toBeVisible();
@@ -752,12 +767,13 @@ describe("DocEditor", () => {
         "rejected text",
       ),
     );
-    // Still read-only with the message.
+    // Toolbar hides while full, but editor stays contenteditable so CapGuard
+    // can allow deletions to break the 2 MB deadlock.
     expect(screen.getByRole("alert")).toBeVisible();
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
       document.querySelector(".ProseMirror")?.getAttribute("contenteditable"),
-    ).toBe("false");
+    ).toBe("true");
     // A repeat error does not rebuild again.
     act(() => second.frame(frame));
     // The rebuild is queued with setTimeout(0); a timer queued now runs after it.

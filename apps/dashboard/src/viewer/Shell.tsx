@@ -50,7 +50,6 @@ import {
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
-import { quoteToNote } from "./comments/noteQuote";
 import {
   CommentsColumn,
   CommentsDialog,
@@ -1052,14 +1051,17 @@ function Viewer({
                 onCurrentVersion={onDocCurrentVersion}
                 onCommentSelection={
                   cmt.canComment && commentsOn
-                    ? (quote) => {
-                        // #1100: the selection, quoted, in the whole-page
-                        // composer; the list opens wherever it lives.
-                        quoteToNote(artifact.id, quote);
-                        openSurface.current();
+                    ? (anchor) => {
+                        cmt.onSelect(anchor);
                       }
                     : undefined
                 }
+                commentThreads={commentsOn ? cmt.threads : undefined}
+                selectedThreadId={cmt.active}
+                draftAnchor={
+                  cmt.draft && "anchor" in cmt.draft ? cmt.draft.anchor : null
+                }
+                onSelectThread={(threadId) => cmt.onOpen(threadId)}
                 fullActions={
                   <>
                     {/* Mounted only when the doc is full and the viewer is signed

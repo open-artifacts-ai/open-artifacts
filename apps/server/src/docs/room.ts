@@ -23,16 +23,19 @@ import {
   docFromJSON,
   docToYXmlFragment,
   markdownToDoc,
+  yXmlFragmentToDoc,
 } from "@oa/doc-schema";
 import {
   accessChangedCloseReason,
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
+  planOf,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
+import { billingOn } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
@@ -70,8 +73,13 @@ const MAX_VERSION_NAME = 200;
 
 /** Doc size cap, one for every plan (docs need Workers Paid): snapshot + pending. */
 export const DOC_MAX_BYTES = 2 * 1024 * 1024;
-/** The buffer is written as one merged row at most this often. */
+/** The buffer is written as one merged row at most this often (paid/hosted). */
 export const FLUSH_MS = 1000;
+/** Flush cadence on Workers Free (reduces DO alarm/SQLite requests). */
+export const FREE_FLUSH_MS = 2500;
+/** Suggested client batching intervals on Workers Free (sent in hello). */
+export const FREE_UPDATE_BATCH_MS = 300;
+export const FREE_AWARENESS_MS = 1000;
 /** Compact when pending rows exceed this many rows... */
 export const COMPACT_ROWS = 500;
 /** ...or this many bytes. Compaction runs in the flush alarm only. */
@@ -135,9 +143,88 @@ const MAX_NEW_CLIENTS_PER_UPDATE = 16;
 const ACTOR_RE = /^(u|ip|agent):[\x21-\x7e]{1,250}$/;
 
 export const DOC_TOO_LARGE_FRAME =
-  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Start a new doc to keep writing."}';
+  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Remove content, or start a new doc to keep writing."}';
+/** Max byte size of a pure-delete update allowed past DOC_MAX_BYTES to break the 2 MB deadlock. */
+const MAX_DELETE_HEADROOM_BYTES = 64 * 1024;
 /** Awareness frames per socket per second; the excess is dropped. */
 const MAX_AWARENESS_PER_SEC = 10;
+/** Awareness frames per socket per second on Workers Free. */
+const FREE_MAX_AWARENESS_PER_SEC = 2;
+/** How long a transient agent edit cursor stays visible before clearing (#2118). */
+export const AGENT_CURSOR_TTL_MS = 3000;
+
+const AGENT_PALETTE = [
+  "#2563eb",
+  "#c2410c",
+  "#15803d",
+  "#9333ea",
+  "#be185d",
+  "#0e7490",
+  "#a16207",
+];
+
+function agentColor(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return AGENT_PALETTE[h % AGENT_PALETTE.length];
+}
+
+function agentClientId(key: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return 0x70000000 | (h & 0x0fffffff);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function pmPosToRelPosServer(
+  pmNode: ReturnType<typeof yXmlFragmentToDoc>,
+  yParent: Y.XmlFragment | Y.XmlElement,
+  contentStart: number,
+  targetPos: number,
+): Y.RelativePosition | null {
+  const yChildren = yParent.toArray();
+  if (pmNode.isTextblock) {
+    const yText = yChildren.find((c): c is Y.XmlText => c instanceof Y.XmlText);
+    if (
+      yText &&
+      targetPos >= contentStart &&
+      targetPos <= contentStart + pmNode.content.size
+    ) {
+      const offset = Math.max(
+        0,
+        Math.min(yText.length, targetPos - contentStart),
+      );
+      return Y.createRelativePositionFromTypeIndex(yText, offset);
+    }
+    return null;
+  }
+  let pos = contentStart;
+  let yi = 0;
+  for (let i = 0; i < pmNode.childCount; i++) {
+    const child = pmNode.child(i);
+    while (yi < yChildren.length && !(yChildren[yi] instanceof Y.XmlElement)) {
+      yi++;
+    }
+    const yChild = yChildren[yi];
+    if (yChild instanceof Y.XmlElement) {
+      yi++;
+      if (!child.isLeaf) {
+        const hit = pmPosToRelPosServer(child, yChild, pos + 1, targetPos);
+        if (hit) return hit;
+      }
+    }
+    pos += child.nodeSize;
+  }
+  return null;
+}
 
 /** A frame the room refuses and closes the socket for. */
 class BadFrame extends Error {}
@@ -275,6 +362,22 @@ export class DocRoom extends DurableObject<Env> {
   private synced = new WeakSet<WebSocket>();
   private vs: VsState = freshVs();
   private chain: Promise<unknown> = Promise.resolve();
+  /** Active transient agent cursors awaiting TTL removal (#2118). */
+  private agentCursors = new Map<number, { clock: number; clearAt: number }>();
+
+  private isFreePlan(): boolean {
+    return !billingOn(this.env) && planOf(this.env.PLAN) === "free";
+  }
+
+  private flushMs(): number {
+    return this.isFreePlan() ? FREE_FLUSH_MS : FLUSH_MS;
+  }
+
+  private maxAwarenessPerSec(): number {
+    return this.isFreePlan()
+      ? FREE_MAX_AWARENESS_PER_SEC
+      : MAX_AWARENESS_PER_SEC;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -440,6 +543,14 @@ export class DocRoom extends DurableObject<Env> {
         bytes: this.storedBytes(),
         cap: DOC_MAX_BYTES,
         version: Number.isSafeInteger(version) && version >= 0 ? version : 0,
+        ...(this.isFreePlan()
+          ? {
+              throttle: {
+                updateMs: FREE_UPDATE_BATCH_MS,
+                awarenessMs: FREE_AWARENESS_MS,
+              },
+            }
+          : {}),
       }),
     );
     // Our state vector: the client answers with what we lack (sync step 2).
@@ -730,24 +841,33 @@ export class DocRoom extends DurableObject<Env> {
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
     let structs: { id: { client: number; clock: number }; length: number }[];
+    let hasDeletes = false;
     try {
-      structs = Y.decodeUpdate(update).structs;
+      const decoded = Y.decodeUpdate(update);
+      structs = decoded.structs;
+      hasDeletes = decoded.ds.clients.size > 0;
     } catch {
       throw new BadFrame("undecodable update");
     }
     // The size check first: an update that large is refused as too large (it
     // would trip the struct-length limit below, and say bad_update instead).
+    // Pure-delete updates (no new structs, non-empty delete set) are allowed
+    // through with a small headroom so a full doc can be shrunk instead of
+    // deadlocking at 2 MB.
+    const pureDelete =
+      structs.length === 0 &&
+      hasDeletes &&
+      update.byteLength <= MAX_DELETE_HEADROOM_BYTES;
     if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
-      // Rows and the buffer overcount what a compacted doc holds. Never
-      // compact on a socket message (a cold load costs CPU): refuse, and
-      // let the alarm squeeze now so a retry sees the real size.
-      if (this.rowCount > 0 || this.buffer.length > 0) {
+      if (this.rowCount > 0 || this.buffer.length > 0 || pureDelete) {
         this.squeeze = true;
         // Keep the batching cadence: never pull an armed alarm earlier.
-        this.armAlarmLogged(this.now() + FLUSH_MS);
+        this.armAlarmLogged(this.now() + this.flushMs());
       }
-      ws.send(DOC_TOO_LARGE_FRAME);
-      return;
+      if (!pureDelete) {
+        ws.send(DOC_TOO_LARGE_FRAME);
+        return;
+      }
     }
     const fresh = this.checkClients(ws, att, update, structs);
     // Advance a client's clock only across structs that continue what we
@@ -801,7 +921,7 @@ export class DocRoom extends DurableObject<Env> {
     }
     if (this.rowCount > COMPACT_ROWS || this.rowBytes > COMPACT_ROW_BYTES)
       this.compactPending = true;
-    this.armAlarmLogged(this.now() + FLUSH_MS);
+    this.armAlarmLogged(this.now() + this.flushMs());
     this.touch(contributorOf(att));
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, MSG_SYNC);
@@ -919,7 +1039,7 @@ export class DocRoom extends DurableObject<Env> {
     const sec = Math.floor(this.now() / 1000);
     const rate = this.awRate.get(ws);
     if (rate && rate.sec === sec) {
-      if (++rate.n > MAX_AWARENESS_PER_SEC) return;
+      if (++rate.n > this.maxAwarenessPerSec()) return;
     } else this.awRate.set(ws, { sec, n: 1 });
     const entries: { id: number; clock: number; state: string }[] = [];
     try {
@@ -1043,6 +1163,7 @@ export class DocRoom extends DurableObject<Env> {
     // Sockets at their TTL close 4401 (the client reconnects, and the cookie
     // re-authorizes); the alarm re-arms for the oldest remaining one.
     const nextTtl = this.expireSockets();
+    const nextAgent = this.expireAgentCursors();
     try {
       this.flush();
       // A refusal at the cap asked for a squeeze (in memory: if lost, the
@@ -1059,13 +1180,36 @@ export class DocRoom extends DurableObject<Env> {
       // A write or compaction failed: the batch and the owed compaction are
       // kept; retry on the next alarm.
       logError("doc_room_alarm_failed", e);
-      await this.armAlarm(this.now() + FLUSH_MS);
+      await this.armAlarm(this.now() + this.flushMs());
       return;
     } finally {
-      if (nextTtl !== null) await this.armAlarm(nextTtl);
+      const next =
+        nextTtl !== null && nextAgent !== null
+          ? Math.min(nextTtl, nextAgent)
+          : (nextTtl ?? nextAgent);
+      if (next !== null) await this.armAlarm(next);
     }
     this.persistVs();
     await this.autosaveTick();
+  }
+
+  /** Clears expired transient agent edit cursors; returns earliest remaining clearAt. */
+  private expireAgentCursors(): number | null {
+    const now = this.now();
+    const expired: { id: number; clock: number; state: string }[] = [];
+    let next: number | null = null;
+    for (const [id, entry] of this.agentCursors) {
+      if (entry.clearAt <= now) {
+        expired.push({ id, clock: entry.clock, state: "null" });
+        this.agentCursors.delete(id);
+      } else if (next === null || entry.clearAt < next) {
+        next = entry.clearAt;
+      }
+    }
+    if (expired.length > 0) {
+      this.broadcast(awarenessFrame(expired), null);
+    }
+    return next;
   }
 
   /**
@@ -1243,7 +1387,7 @@ export class DocRoom extends DurableObject<Env> {
    */
   noteEdit(by: Contributor) {
     this.touch(parseContributor(by));
-    void this.armAlarm(this.now() + FLUSH_MS);
+    void this.armAlarm(this.now() + this.flushMs());
   }
 
   private persistVs() {
@@ -1625,6 +1769,12 @@ export class DocRoom extends DurableObject<Env> {
       let update: Uint8Array;
       let applied: number;
       let changes: OpImportChange[];
+      let agentPresence: {
+        anchor: Y.RelativePosition;
+        head: Y.RelativePosition;
+        fromB64: string;
+        toB64: string;
+      } | null = null;
       try {
         const before = Y.encodeStateVector(doc);
         const r = applyDocOps(doc, o.ops, {
@@ -1633,22 +1783,50 @@ export class DocRoom extends DurableObject<Env> {
         });
         if (!r.ok) return r;
         update = Y.encodeStateAsUpdate(doc, before);
-        // The cap counts what the room stores, not only this copy.
+        // The cap counts what the room stores, not only this copy. If the
+        // edit shrinks the doc, compact and allow it so a full doc is never
+        // deadlocked.
         if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
-          const size = this.storedBytes() + update.byteLength;
-          return {
-            ok: false as const,
-            error: {
-              code: "doc_too_large" as const,
-              message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
-              limitBytes: DOC_MAX_BYTES,
-              sizeBytes: size,
-            },
-          };
+          this.compact();
+          if (
+            !r.netShrink &&
+            this.storedBytes() + update.byteLength > DOC_MAX_BYTES
+          ) {
+            const size = this.storedBytes() + update.byteLength;
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_too_large" as const,
+                message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
+                limitBytes: DOC_MAX_BYTES,
+                sizeBytes: size,
+              },
+            };
+          }
+          if (r.netShrink) this.squeeze = true;
         }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;
         changes = r.changes;
+        if (by.kind === "agent" && r.changedRange) {
+          const frag = docFragment(doc);
+          const pmDoc = yXmlFragmentToDoc(frag);
+          const anchor = pmPosToRelPosServer(
+            pmDoc,
+            frag,
+            0,
+            r.changedRange.from,
+          );
+          const head = pmPosToRelPosServer(pmDoc, frag, 0, r.changedRange.to);
+          if (anchor && head) {
+            agentPresence = {
+              anchor,
+              head,
+              fromB64: bytesToBase64(Y.encodeRelativePosition(anchor)),
+              toB64: bytesToBase64(Y.encodeRelativePosition(head)),
+            };
+          }
+        }
       } finally {
         doc.destroy();
       }
@@ -1660,6 +1838,52 @@ export class DocRoom extends DurableObject<Env> {
         encoding.writeVarUint(out, SYNC_UPDATE);
         encoding.writeVarUint8Array(out, update);
         this.broadcast(encoding.toUint8Array(out), null);
+      }
+      if (
+        by.kind === "agent" &&
+        agentPresence &&
+        this.ctx.getWebSockets().length > 0
+      ) {
+        const cid = agentClientId(by.key);
+        const name = by.agentName ?? "Agent";
+        const color = agentColor(name);
+        const prev = this.agentCursors.get(cid);
+        const clock = (prev?.clock ?? 0) + 1;
+        const user = { name, color, kind: "agent" as const, cid };
+        // Broadcast transient agent caret via y-protocols awareness (#2118)...
+        this.broadcast(
+          awarenessFrame([
+            {
+              id: cid,
+              clock,
+              state: JSON.stringify({
+                user,
+                cursor: {
+                  anchor: agentPresence.anchor,
+                  head: agentPresence.head,
+                },
+              }),
+            },
+          ]),
+          null,
+        );
+        // ...and a lightweight agent_edit frame for transient range highlight.
+        const editFrame = JSON.stringify({
+          type: "agent_edit",
+          agent: user,
+          from: agentPresence.fromB64,
+          to: agentPresence.toB64,
+        });
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            ws.send(editFrame);
+          } catch {
+            // closing
+          }
+        }
+        const clearAt = this.now() + AGENT_CURSOR_TTL_MS;
+        this.agentCursors.set(cid, { clock: clock + 1, clearAt });
+        this.armAlarmLogged(clearAt);
       }
       this.noteEdit(by);
       // Stored before ok: an eviction after the reply must not lose the edit.
@@ -1779,7 +2003,7 @@ export class DocRoom extends DurableObject<Env> {
         // The seed reaches storage before the flag: an eviction between the
         // two leaves stored state and no flag, which only gets the flag later.
         this.writeBuffer();
-        void this.armAlarm(this.now() + FLUSH_MS);
+        void this.armAlarm(this.now() + this.flushMs());
       }
     }
     this.sql.exec(

@@ -154,7 +154,9 @@ describe("doc room error frames", () => {
     fake.frame(JSON.stringify({ type: "error", code: "doc_too_large" }));
     expect(room.getSnapshot().error).toBe("doc_too_large");
     expect(errorCopy("doc_too_large")).toBe(DOC_TOO_LARGE);
-    expect(DOC_TOO_LARGE).toBe("This doc is full (2 MB).");
+    expect(DOC_TOO_LARGE).toBe(
+      "This doc is full (2 MB). Remove content to keep editing, or start a new doc.",
+    );
     room.destroy();
   });
 

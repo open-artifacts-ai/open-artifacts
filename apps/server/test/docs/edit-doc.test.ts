@@ -24,7 +24,7 @@ import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { api, errOf, login } from "../helpers.js";
-import { E, connect as mcpConnect, textOf, tool } from "../mcp-helpers.js";
+import { connect as mcpConnect, textOf, tool } from "../mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -409,12 +409,14 @@ describe("availability", () => {
     } finally {
       await on.close();
     }
-    const off = await mcpConnect(ownerPat, { env: E({ PLAN: "free" }) });
+    DOC_SWITCH.creation = false;
+    const off = await mcpConnect(ownerPat);
     try {
       const names = (await off.listTools()).tools.map((t) => t.name);
       expect(names).not.toContain("edit_doc");
     } finally {
       await off.close();
+      DOC_SWITCH.creation = true;
     }
   });
 });

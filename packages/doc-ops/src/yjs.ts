@@ -14,7 +14,14 @@ export interface EditOptions {
 }
 
 export type EditResult =
-  | { ok: true; applied: number; changes: OpImportChange[] }
+  | {
+      ok: true;
+      applied: number;
+      changes: OpImportChange[];
+      netShrink?: boolean;
+      /** ProseMirror positions in the updated doc spanning the changed region. */
+      changedRange?: { from: number; to: number };
+    }
   | { ok: false; error: DocOpError };
 
 function tooLarge(size: number, limit: number): EditResult {
@@ -43,16 +50,31 @@ export function applyDocOps(
 ): EditResult {
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
   const size = Y.encodeStateAsUpdate(ydoc).byteLength;
-  if (size > limit) return tooLarge(size, limit);
   const fragment = docFragment(ydoc);
   const before = yXmlFragmentToDoc(fragment);
   const planned = applyOpsToDoc(before, ops);
   if (!planned.ok) return planned;
-  // Growth estimate: one byte per added character or block token. Yjs adds
-  // some bytes per item on top, so this errs low; the next call measures.
-  const grown =
-    size + Math.max(0, planned.doc.content.size - before.content.size);
-  if (grown > limit) return tooLarge(grown, limit);
+  const netShrink = planned.doc.content.size < before.content.size;
+  if (!netShrink) {
+    if (size > limit) return tooLarge(size, limit);
+    // Growth estimate: one byte per added character or block token. Yjs adds
+    // some bytes per item on top, so this errs low; the next call measures.
+    const grown =
+      size + Math.max(0, planned.doc.content.size - before.content.size);
+    if (grown > limit) return tooLarge(grown, limit);
+  }
+  const diffStart = before.content.findDiffStart(planned.doc.content);
+  const diffEnd = before.content.findDiffEnd(planned.doc.content);
+  const changedRange =
+    diffStart !== null && diffEnd !== null
+      ? {
+          from: Math.max(0, Math.min(diffStart, diffEnd.b)),
+          to: Math.min(
+            planned.doc.content.size,
+            Math.max(diffStart, diffEnd.b),
+          ),
+        }
+      : undefined;
   ydoc.transact(() => {
     updateYFragment(ydoc, fragment, planned.doc, {
       mapping: new Map(),
@@ -63,6 +85,8 @@ export function applyDocOps(
     ok: true,
     applied: (ops as unknown[]).length,
     changes: planned.changes,
+    ...(netShrink ? { netShrink: true } : {}),
+    ...(changedRange ? { changedRange } : {}),
   };
 }
 

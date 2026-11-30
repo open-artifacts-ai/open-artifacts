@@ -21,6 +21,11 @@ export const blockHintSchema = z.strictObject({
 
 export const noteAnchorSchema = z.strictObject({ kind: z.literal("note") });
 
+export const yjsAnchorSchema = z.strictObject({
+  from: z.string().min(1).max(256),
+  to: z.string().min(1).max(256),
+});
+
 export const textAnchorSchema = z.strictObject({
   kind: z.literal("text"),
   version,
@@ -28,6 +33,8 @@ export const textAnchorSchema = z.strictObject({
   prefix: z.string().max(ANCHOR_LIMITS.context),
   suffix: z.string().max(ANCHOR_LIMITS.context),
   block: blockHintSchema.optional(),
+  /** Yjs RelativePosition pair (base64) for live collaborative docs (#2535). */
+  yjs: yjsAnchorSchema.optional(),
 });
 
 export const pinAnchorSchema = z.strictObject({
@@ -51,6 +58,7 @@ export const selectionAnchorSchema = textAnchorSchema.omit({ version: true });
 export type SelectionAnchor = z.infer<typeof selectionAnchorSchema>;
 
 export type BlockHint = z.infer<typeof blockHintSchema>;
+export type YjsAnchor = z.infer<typeof yjsAnchorSchema>;
 export type NoteAnchor = z.infer<typeof noteAnchorSchema>;
 export type TextAnchor = z.infer<typeof textAnchorSchema>;
 export type PinAnchor = z.infer<typeof pinAnchorSchema>;
