@@ -1180,9 +1180,10 @@ function Composer({
       )}
       {invitedPicked.length > 0 &&
         (() => {
-          const names = invitedPicked.map((p) => p.name).join(", ");
-          const plural = invitedPicked.length > 1;
-          const needShare = invitedPicked.some((p) => p.canRead === false);
+          const readable = invitedPicked.filter((p) => p.canRead !== false);
+          const unreadable = invitedPicked.filter((p) => p.canRead === false);
+          const readNames = readable.map((p) => p.name).join(", ");
+          const unreadNames = unreadable.map((p) => p.name).join(", ");
           return (
             <p
               role="status"
@@ -1190,30 +1191,35 @@ function Composer({
               className={`m-0 flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 ${TXT} text-muted-foreground`}
             >
               <Mail aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                {needShare && !api.canShare ? (
-                  <>
-                    {names} {plural ? "haven't" : "hasn't"} signed in yet and
-                    can't see this page. Ask the owner to share it.
-                  </>
-                ) : (
-                  <>
-                    {names} {plural ? "haven't" : "hasn't"} signed in yet.
-                    They'll get this by email and can read it once they sign in.
-                    {needShare && api.canShare && !shareConfirm && (
+              <span className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
+                {readable.length > 0 && (
+                  <span>
+                    {readNames} {readable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in yet. They'll get this by email and can read it
+                    once they sign in.
+                  </span>
+                )}
+                {unreadable.length > 0 && (
+                  <span>
+                    {unreadNames} {unreadable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in and can't open this page.{" "}
+                    {!api.canShare ? (
+                      "Ask the owner to share it."
+                    ) : shareConfirm ? (
+                      "Share it so they get this by email."
+                    ) : (
                       <>
-                        {" "}
                         <button
                           type="button"
                           className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[var(--oa-accent-fg)] underline underline-offset-2 hover:opacity-80"
                           onClick={() => setShareConfirm(true)}
                         >
-                          Share the page
+                          Share it
                         </button>{" "}
-                        so they can open it.
+                        so they get this by email.
                       </>
                     )}
-                  </>
+                  </span>
                 )}
               </span>
             </p>

@@ -1734,14 +1734,14 @@ function mentioned(
   return out;
 }
 
-/** Who gets notified: the mentioned agents and readable people. */
+/** Who gets notified: the mentioned agents and readable signed-in people (invitees have their own note). */
 export function notifyNames(
   text: string,
-  agents: readonly (ArtifactAgent & { canRead?: boolean })[],
+  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[],
 ): string[] {
   const keys = new Set(mentionedKeys(text, agents));
   return agents
-    .filter((a) => keys.has(a.key) && a.canRead !== false)
+    .filter((a) => keys.has(a.key) && a.canRead !== false && !a.invited)
     .map((a) => a.name);
 }
 

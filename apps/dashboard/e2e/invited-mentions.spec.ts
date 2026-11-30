@@ -44,6 +44,7 @@ test("desktop light: @pablo shows full address + Invited badge, amber composer p
   await expect(col.locator("[data-invited-note]")).toContainText(
     "pablo.reyes@mit.edu hasn't signed in yet. They'll get this by email and can read it once they sign in.",
   );
+  await expect(col).not.toContainText("Will notify pablo.reyes@mit.edu");
 
   await col.getByRole("button", { name: "Comment", exact: true }).click();
   const postedChip = col.getByRole("button", { name: "@pablo.reyes@mit.edu" });
@@ -83,7 +84,10 @@ test("desktop dark: unreadable named invitee shows can't-see subtitle and Share 
   await samOpt.click();
   const note = col.locator("[data-invited-note]");
   await expect(note).toBeVisible();
-  await note.getByRole("button", { name: "Share the page" }).click();
+  await expect(note).toContainText(
+    "Sam Ortiz hasn't signed in and can't open this page. Share it so they get this by email.",
+  );
+  await note.getByRole("button", { name: "Share it" }).click();
   await expect(
     col.getByRole("region", { name: "Share before commenting" }),
   ).toBeVisible();
@@ -113,6 +117,7 @@ test("phone dark (390px): invited mention dropdown, composer, and tap popover st
 
   await pabloOpt.click();
   await expect(sheet.locator("[data-invited-note]")).toBeVisible();
+  await expect(sheet).not.toContainText("Will notify pablo.reyes@mit.edu");
   await sheet.getByRole("button", { name: "Comment", exact: true }).click();
 
   const postedChip = sheet.getByRole("button", {

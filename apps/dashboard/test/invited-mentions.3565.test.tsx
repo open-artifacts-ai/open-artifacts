@@ -199,6 +199,20 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
       `[data-chip="${pool[1]?.key}"]`,
     );
     expect(paulaChip?.dataset.invited).toBeUndefined();
+    // "Will notify" lists signed-in people only; invitees have their own note.
+    expect(chipsDom.textContent).toContain("Will notify Paula Andrade");
+    expect(chipsDom.textContent).not.toContain(
+      "Will notify pablo.reyes@mit.edu",
+    );
+
+    const { container: inviteeOnlyDom } = render(
+      <MentionChips
+        text="Check with @pablo.reyes@mit.edu"
+        agents={pool}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(inviteeOnlyDom.textContent).not.toContain("Will notify");
     ta.remove();
   });
 });
@@ -320,7 +334,7 @@ describe("Composer end-to-end invited mention flow", () => {
     );
   });
 
-  it("picks an unreadable invitee, shows invited note with Share the page trigger, and opens share options", async () => {
+  it("picks an unreadable invitee, shows accurate share-first note, and opens share options", async () => {
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: /^Comments/ });
     if (!screen.queryByRole("complementary", { name: "Comments" }))
@@ -344,10 +358,11 @@ describe("Composer end-to-end invited mention flow", () => {
     const note = col.querySelector("[data-invited-note]");
     expect(note).not.toBeNull();
     expect(note).toHaveTextContent(
-      /Sam Ortiz hasn't signed in yet\. They'll get this by email and can read it once they sign in\./,
+      "Sam Ortiz hasn't signed in and can't open this page. Share it so they get this by email.",
     );
+    expect(note?.textContent).not.toContain("They'll get this by email");
     const shareBtn = within(note as HTMLElement).getByRole("button", {
-      name: "Share the page",
+      name: "Share it",
     });
     fireEvent.click(shareBtn);
     expect(
@@ -355,9 +370,13 @@ describe("Composer end-to-end invited mention flow", () => {
         name: "Share before commenting",
       }),
     ).toBeVisible();
+    // Note stays accurate once the share confirmation is open.
+    expect(note).toHaveTextContent(
+      "Sam Ortiz hasn't signed in and can't open this page. Share it so they get this by email.",
+    );
   });
 
-  it("picks a readable unnamed invitee and shows the invited note without Share the page", async () => {
+  it("picks a readable unnamed invitee, shows the invited note without Share it, and drops duplicate Will notify", async () => {
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: /^Comments/ });
     if (!screen.queryByRole("complementary", { name: "Comments" }))
@@ -387,8 +406,9 @@ describe("Composer end-to-end invited mention flow", () => {
     );
     expect(
       within(note as HTMLElement).queryByRole("button", {
-        name: "Share the page",
+        name: "Share it",
       }),
     ).toBeNull();
+    expect(col.textContent).not.toContain("Will notify pablo.reyes@mit.edu");
   });
 });
