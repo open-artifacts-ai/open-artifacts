@@ -146,11 +146,40 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
     report(true);
   };
 
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (
+      !stage ||
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.closest(
+          "input, textarea, select, [aria-modal='true'], [data-state='open'][role='dialog'], [role='alertdialog']",
+        ))
+    )
+      return;
+    window.parent.postMessage(
+      { oa: 1, type: "slides.escape", protocol: 1, nonce },
+      "*",
+    );
+  };
+
   window.addEventListener("message", onMessage);
+  window.addEventListener("keydown", onKeyDown);
   signal?.addEventListener(
     "abort",
     () => {
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("keydown", onKeyDown);
       observer?.disconnect();
     },
     { once: true },

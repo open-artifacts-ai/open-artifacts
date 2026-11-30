@@ -67,6 +67,32 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
     send("slides.state", "old");
     send("slides.state", "live", window);
     send("slides.state", "live", parent, 2);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    send("slides.state");
+    const pressEscape = () =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    parent.postMessage.mockClear();
+    pressEscape();
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      { oa: 1, type: "slides.escape", protocol: 1, nonce: "live" },
+      "*",
+    );
+    parent.postMessage.mockClear();
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", isComposing: true }),
+    );
+    const consumed = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    consumed.preventDefault();
+    window.dispatchEvent(consumed);
     expect(parent.postMessage).not.toHaveBeenCalled();
     send("slides.state");
     send("slides.next", "old");
@@ -111,6 +137,10 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
       document.querySelector("style[media*='prefers-reduced-motion']")
         ?.textContent,
     ).toContain("transition: none !important");
+    abort.abort();
+    parent.postMessage.mockClear();
+    pressEscape();
+    expect(parent.postMessage).not.toHaveBeenCalled();
   } finally {
     abort.abort();
     Object.defineProperty(window, "parent", {

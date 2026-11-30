@@ -306,6 +306,7 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
+  const versionInfo = useVersionInfo(artifact.id, version).data;
   const vformat = versionInfo?.format;
   const fmt =
     vformat ??
@@ -351,6 +352,10 @@ function Viewer({
     if (document.fullscreenElement === viewerElement.current)
       void document.exitFullscreen?.();
   }, []);
+  const slideEscape = useRef<() => void>(() => {});
+  slideEscape.current = () => {
+    if (slides && presentingSlides) stopPresentation();
+  };
   const togglePresentation = useCallback(() => {
     if (presentingSlides) {
       stopPresentation();
@@ -430,10 +435,10 @@ function Viewer({
         if (message.type === "ready") {
           setPresenterConnected(true);
           clearTimeout(presenterSilence);
-          presenterSilence = setTimeout(
-            () => setPresenterConnected(false),
-            3_000,
-          );
+          presenterSilence = setTimeout(() => {
+            setPresenterConnected(false);
+            setSlideBlank(null);
+          }, 3_000);
           const { state, blank } = latestPresenterState.current;
           if (state) channel.send({ type: "state", state, blank });
         } else if (message.type === "command") {
@@ -514,7 +519,6 @@ function Viewer({
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
-  const versionInfo = useVersionInfo(artifact.id, version).data;
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
@@ -971,6 +975,7 @@ function Viewer({
       onOpen: onArtifactOpen,
       onInteracted: touch,
       onSlideState: (state) => setSlideReport({ frame: el, state }),
+      onSlideEscape: () => slideEscape.current(),
     });
     bridge.current = b;
     return () => {

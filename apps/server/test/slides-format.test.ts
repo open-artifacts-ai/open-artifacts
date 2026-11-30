@@ -164,6 +164,46 @@ it("rejects speaker notes outside the Slides manifest without publishing", async
   expect(wrongFormat.status).toBe(400);
 });
 
+it("copies a Slides deck for a viewer without copying private presenter notes", async () => {
+  const secret = `originalnotes${tag}`;
+  const visible = `copiedslidetext${tag}`;
+  const source = await publish(R.artifacts, {
+    ...bundle(visible),
+    presenterNotes: { cover: secret },
+  });
+  const shared = await api(app, R.shares(source.id), owner, {
+    method: "PUT",
+    body: { email: `outsider-${tag}@x.com`, role: "viewer" },
+  });
+  expect(shared.status).toBe(200);
+  const response = await api(app, R.copyArtifact(source.id), outsider, {
+    method: "POST",
+    body: {},
+  });
+  expect(response.status, await response.clone().text()).toBe(201);
+  const copy = (await response.json()) as { id: string; format: string };
+  expect(copy.format).toBe("slides");
+  expect(
+    await (await api(app, R.presenterNotes(copy.id, 1), outsider)).json(),
+  ).toEqual({ notes: {} });
+  expect(
+    (await api(app, R.presenterNotes(source.id, 1), outsider)).status,
+  ).toBe(404);
+  const manifest = await api(
+    app,
+    R.versionFile(copy.id, 1, manifestPath),
+    outsider,
+  );
+  expect(manifest.status).toBe(200);
+  expect(await manifest.text()).not.toContain(secret);
+  expect(
+    (await api(app, R.versionFile(copy.id, 1, entry), outsider)).status,
+  ).toBe(200);
+  await runIndex(copy.id);
+  expect(await hits(visible, outsider)).toContain(copy.id);
+  expect(await hits(secret, outsider)).not.toContain(copy.id);
+});
+
 it("serves Slides through the HTML sandbox, indexes only current text and restores the original bundle", async () => {
   const first = bundle(`closingfirst${tag}`);
   const second = bundle(`closingsecond${tag}`);

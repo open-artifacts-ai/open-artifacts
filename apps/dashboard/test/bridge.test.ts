@@ -1554,6 +1554,7 @@ describe("the frame can't change the bridge's artifact", () => {
 
 it("accepts bounded slide reports only from the active sandboxed load", () => {
   const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
   const onCommentPositions = vi.fn();
   const bridge = createBridge({
     iframe,
@@ -1566,9 +1567,19 @@ it("accepts bounded slide reports only from the active sandboxed load", () => {
     onPdfText: vi.fn(),
     onThumb: vi.fn(),
     onSlideState,
+    onSlideEscape,
     onCommentPositions,
   });
   live.push(bridge);
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+  send(escapeSignal, { source: window });
+  send(escapeSignal, { origin: "https://content.test" });
+  send({ ...escapeSignal, nonce: "stale" }, { raw: true });
+  send({ ...escapeSignal, protocol: 2 });
+  send({ ...escapeSignal, extra: true });
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
   const state = {
     oa: 1,
     type: "slides.state",
@@ -1607,5 +1618,7 @@ it("accepts bounded slide reports only from the active sandboxed load", () => {
   );
   bridge.dispose();
   send(state);
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
   expect(onSlideState).toHaveBeenCalledTimes(1);
 });

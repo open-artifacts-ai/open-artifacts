@@ -64,7 +64,9 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
         "select name from sqlite_master where type='table' and name not like 'sqlite_%' and name not like '_cf_%'",
       )
     ).map((r) => String(r.name));
-    const snapshot = async () =>
+    const snapshot = async (): Promise<
+      Record<string, Record<string, unknown>[]>
+    > =>
       Object.fromEntries(
         await Promise.all(
           tables.map(async (n) => {
@@ -79,7 +81,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
                 JSON.stringify(a).localeCompare(JSON.stringify(b)),
               );
             }
-            return [n, rows];
+            return [n, rows] as const;
           }),
         ),
       );
@@ -96,7 +98,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     );
     assert.deepEqual(await snapshot(), before);
     const expected = schema.map((s) =>
-      s.type === "table" && ["artifacts", "versions"].includes(s.name)
+      s.type === "table" && ["artifacts", "versions"].includes(String(s.name))
         ? {
             ...s,
             sql: String(s.sql).replace(

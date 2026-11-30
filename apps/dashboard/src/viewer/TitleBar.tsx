@@ -549,7 +549,10 @@ export function TitleBar({
           </ShButton>
         )}
         {iconFormat && (
-          <FormatIcon format={iconFormat} decorative={iconFormat === "slides"} />
+          <FormatIcon
+            format={iconFormat}
+            decorative={iconFormat === "slides"}
+          />
         )}
         {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
         {titleInDoc ? (

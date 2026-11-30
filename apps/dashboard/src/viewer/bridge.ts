@@ -109,6 +109,8 @@ export interface BridgeOptions {
   /** The viewer first touched the artifact since this load (runtime `interacted`). */
   onInteracted?: () => void;
   onSlideState?: (state: SlideState) => void;
+  /** Escape from the active slide iframe; the shell decides whether it is presenting. */
+  onSlideEscape?: () => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -608,6 +610,17 @@ export function createBridge(opts: BridgeOptions) {
   const handle = (e: MessageEvent) => {
     if (disposed) return;
     if (e.source !== iframe.contentWindow || e.origin !== "null") return;
+    if (
+      isSlides() &&
+      e.data?.oa === 1 &&
+      e.data.type === "slides.escape" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 4
+    ) {
+      opts.onSlideEscape?.();
+      return;
+    }
     if (isSlides() && opts.onSlideState) {
       const state = parseSlideState(e.data, current.nonce);
       if (state) {
