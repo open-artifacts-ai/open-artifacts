@@ -30,6 +30,7 @@ import { ApiError } from "../http/errors.js";
 import {
   decodeCursor,
   encodeCursor,
+  lastAgentFaces,
   lastPublisherSql,
   redact,
   shownLastAgent,
@@ -134,6 +135,11 @@ export async function listTrash(
     .orderBy(desc(artifacts.deletedAt), desc(artifacts.id))
     .limit(q.limit + 1);
   const page = rows.slice(0, q.limit);
+  const lastFaces = await lastAgentFaces(
+    env,
+    c,
+    page.map((r) => r.lastPub),
+  );
   const items = page.map((r): TrashItem => {
     const own = r.kind !== "shared";
     const level: AccessLevel = own ? "owner" : "manager";
@@ -152,7 +158,7 @@ export async function listTrash(
       ),
       level,
     );
-    s.lastAgent = shownLastAgent(r.lastPub, c);
+    s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces);
     return {
       ...s,
       deletedAt: iso(deletedAt),

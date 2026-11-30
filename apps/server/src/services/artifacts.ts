@@ -74,11 +74,16 @@ import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
   agentFor,
   isPrivateAgent,
-  linkedFields,
+  knownProduct,
+  linkedAgentName,
   ownersAgent,
+  parseVersionIdentity,
   SCRUBBED_VIA,
   shownName,
+  type VersionLiveFace,
+  versionAgentRef,
 } from "./agent-display.js";
+import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
 import {
   type AgentAttr,
   countVersionStmt,
@@ -187,6 +192,15 @@ export function versionEvent(
   at: number,
   restoredFrom?: number,
 ): VersionEvent {
+  // #3527: a bus-linked publish announces its bus identity name (not the raw
+  // OAuth client string or PAT label) with no private owner split.
+  if (agent?.identity) {
+    return {
+      at: new Date(at).toISOString(),
+      by: { kind: "agent", name: linkedAgentName(agent.identity) },
+      ...(restoredFrom === undefined ? {} : { restoredFrom }),
+    };
+  }
   const hidden =
     agent !== null && isPrivateAgent(agent.via ? viaKey(agent.via) : null);
   return {
@@ -931,17 +945,18 @@ const publisherOf = (id: string, u: NameCols) => ({
 /**
  * The current version's publisher for `lastAgent`, as one JSON array
  * [agent_via, created_by, email, name, display_name, agent_name,
- * agent_version], or null with no row. The artifacts row keeps no via, so this
- * reads the version row the same batch wrote (allocateVersion): a correlated
- * PK lookup per output row, inside the list, search and trash SELECTs (no
- * extra D1 call). The name comes from this row too: a via applied to another
- * row's name would leak that row's label to a concurrent reader.
+ * agent_version, agent_identity, created_at], or null with no row. The artifacts
+ * row keeps no via or identity, so this reads the version row the same batch
+ * wrote (allocateVersion): a correlated PK lookup per output row, inside the
+ * list, search and trash SELECTs (no extra D1 call). The name comes from this
+ * row too: a via applied to another row's name would leak that row's label to a
+ * concurrent reader.
  * Qualified by hand: drizzle drops the table name in a one-table select,
  * and a bare "id" would bind to lu.id.
  */
 export const lastPublisherSql = sql<string | null>`(select json_array(
     lv.agent_via, lv.created_by, lu.email, lu.name, lu.display_name,
-    lv.agent_name, lv.agent_version)
+    lv.agent_name, lv.agent_version, lv.agent_identity, lv.created_at)
   from versions lv join users lu on lu.id = lv.created_by
   where lv.artifact_id = "artifacts"."id"
     and lv.version = "artifacts"."current_version")`;
@@ -956,40 +971,158 @@ export const hidesAgents = (caller: Caller): boolean =>
   isGuestRole(caller.user.role) ||
   capsReads(capOfCaller(caller));
 
+type LastPublisherTuple = [
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  (string | null)?,
+  (number | null)?,
+];
+
 /**
- * `lastAgent` as `caller` sees it (agentFor), from lastPublisherSql's value
- * alone. A missing version row hides the name; an outsider gets none (#2610).
+ * #3527: batch-loads live bus agent names and role intervals for linked
+ * `lastPublisherSql` values in a page, one bounded cached hub read per distinct
+ * publisher. Zero RPCs for outsiders or when no row is bus-linked. When `skip`
+ * is passed, `(owner, identityId)` keys already looked up in earlier batches of
+ * the same request are omitted and newly queried keys are added to it.
+ */
+export async function lastAgentFaces(
+  env: Env,
+  caller: Caller,
+  pubs: readonly (string | null | undefined)[],
+  skip?: Set<string>,
+): Promise<Map<string, VersionLiveFace>> {
+  if (hidesAgents(caller)) return new Map();
+  const byOwner = new Map<string, Set<string>>();
+  for (const pub of pubs) {
+    if (!pub) continue;
+    const [via, by, , , , agentName, , agentIdentity] = JSON.parse(
+      pub,
+    ) as LastPublisherTuple;
+    if (agentName == null || via === SCRUBBED_VIA || !by) continue;
+    const identity = parseVersionIdentity(agentIdentity);
+    if (!identity) continue;
+    const key = ownerScopedKey(by, identity.identityId);
+    if (skip?.has(key)) continue;
+    const set = byOwner.get(by) ?? new Set<string>();
+    set.add(identity.identityId);
+    byOwner.set(by, set);
+  }
+  if (skip) {
+    for (const [owner, ids] of byOwner) {
+      for (const id of ids) skip.add(ownerScopedKey(owner, id));
+    }
+  }
+  return currentAgentFaces(env, byOwner);
+}
+
+/**
+ * `lastAgent` as `caller` sees it (`versionAgentRef`), from `lastPublisherSql`'s
+ * value plus optional live `faces` from `lastAgentFaces`. A missing version row
+ * hides the name; an outsider gets none (#2610); a bus-linked version shows its
+ * session/role name (#3527).
  */
 export function shownLastAgent(
   pub: string | null | undefined,
   caller: Caller,
+  faces?: ReadonlyMap<string, VersionLiveFace>,
 ): AgentRef | null {
   if (!pub || hidesAgents(caller)) return null;
-  const [via, by, email, name, displayName, agentName, agentVersion] =
-    JSON.parse(pub) as (string | null)[];
+  const [
+    via,
+    by,
+    email,
+    name,
+    displayName,
+    agentName,
+    agentVersion,
+    agentIdentity,
+    createdAt,
+  ] = JSON.parse(pub) as LastPublisherTuple;
   if (agentName == null) return null;
-  return agentFor(
-    { name: agentName, version: agentVersion ?? null },
-    via ?? null,
+  const identity =
+    via === SCRUBBED_VIA ? null : parseVersionIdentity(agentIdentity);
+  const face =
+    identity && by && faces
+      ? faces.get(ownerScopedKey(by, identity.identityId))
+      : undefined;
+  return versionAgentRef(
+    {
+      agentName,
+      agentVersion: agentVersion ?? null,
+      agentVia: via ?? null,
+      agentIdentity: agentIdentity ?? null,
+      createdAt: typeof createdAt === "number" ? createdAt : null,
+    },
     publisherOf(by ?? "", {
       email: email ?? "",
       name: name ?? null,
       displayName: displayName ?? null,
     }),
     caller.kind === "user" ? caller.user.id : null,
+    false,
+    { face, markUnlinked: false },
   );
 }
 
 /**
- * The `agent` list filter: a private token label (isPrivateAgent on the
- * current version) matches only for its publisher, so the filter is no
- * oracle for another member's label. A scrubbed row matches for nobody.
+ * SQL candidate pre-filter for `?agent=<name>` (#3527): narrows the scan to
+ * non-scrubbed current versions that can match `agent` once `list()` resolves
+ * live bus session names, role holding intervals, and #1894 normalization
+ * through `shownLastAgent`.
+ * - Bus-linked rows pass through as candidates because their displayed name can
+ *   differ from the stored `$.name` (session rename, role attribution, #1894).
+ * - Unlinked rows preserve the existing contract: the caller's own publishes or
+ *   OAuth grants (`g:`), plus case-insensitive grant matches for canonical known
+ *   products. Private token labels of other users and scrubbed rows (`r:`) never
+ *   pass.
  */
-const agentShownSql = (caller: Caller) =>
-  sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
+const agentCandidateSql = (caller: Caller, agent: string) => {
+  const uid = caller.kind === "user" ? caller.user.id : null;
+  const isProduct = knownProduct(agent) === agent;
+  const unlinkedMatch = isProduct
+    ? sql`((v.created_by = ${uid} and v.agent_name = ${agent})
+        or (v.agent_via like 'g:%' and trim(v.agent_name) = ${agent} collate nocase))`
+    : sql`(v.agent_name = ${agent} and (v.agent_via like 'g:%' or v.created_by = ${uid}))`;
+  return sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
     and v.version = "artifacts"."current_version"
-    and (v.agent_via like 'g:%' or (v.created_by = ${caller.kind === "user" ? caller.user.id : null}
-      and (v.agent_via is null or v.agent_via <> ${SCRUBBED_VIA}))))`;
+    and v.agent_name is not null
+    and (v.agent_via is null or v.agent_via <> ${SCRUBBED_VIA})
+    and (
+      (v.agent_identity is not null
+        and json_valid(v.agent_identity)
+        and json_extract(v.agent_identity, '$.identityId') is not null
+        and json_extract(v.agent_identity, '$.kind') is not null)
+      or ${unlinkedMatch}
+    ))`;
+};
+
+/**
+ * #3527: exact match check for `?agent=<agent>` after `shownLastAgent` runs.
+ * Bus-linked rows match strictly on their resolved unmasked `lastAgent.name`
+ * (live renamed session, role held at publish time, or #1894-normalized name).
+ * Unlinked rows match on their resolved unmasked `lastAgent.name`, plus
+ * non-scrubbed OAuth grants (`g:`) whose stored client name equals `agent`.
+ * Private PAT labels of other users and scrubbed rows (`r:`) never match.
+ */
+function matchesAgentFilter(
+  pub: string | null | undefined,
+  lastAgent: AgentRef | null,
+  agent: string,
+): boolean {
+  if (!pub || !lastAgent) return false;
+  if (!lastAgent.masked && lastAgent.name === agent) return true;
+  if (lastAgent.linked) return false;
+  const [via, , , , , agentName, , agentIdentity] = JSON.parse(
+    pub,
+  ) as LastPublisherTuple;
+  if (via === SCRUBBED_VIA || parseVersionIdentity(agentIdentity)) return false;
+  return Boolean(via?.startsWith("g:") && agentName === agent);
+}
 
 /**
  * The `agentVia` filter (#589): artifacts with any version from this
@@ -1097,7 +1230,8 @@ export async function getSummary(
           .then((rows) => rows[0]?.p ?? null),
   ]);
   const out = toSummary(env, r.artifact, owner, r.level);
-  out.lastAgent = shownLastAgent(pub, caller);
+  const faces = await lastAgentFaces(env, caller, [pub]);
+  out.lastAgent = shownLastAgent(pub, caller, faces);
   await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
   let decorated: ArtifactSummary;
   if (!decorates(env, caller)) {
@@ -1407,7 +1541,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     conds.push(
       ...(hidesAgents(caller)
         ? [sql`0`]
-        : [eq(artifacts.lastAgentName, q.agent), agentShownSql(caller)]),
+        : [agentCandidateSql(caller, q.agent)]),
     );
   if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
   // owner "me" (any case) is the caller; anything else is an email.
@@ -1469,6 +1603,11 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     .limit(q.limit + 1);
 }
 
+/** Max keyset candidate batches scanned per `?agent=` list request (#3527). */
+const AGENT_SCAN_ROUNDS = 10;
+const AGENT_SCAN_BATCH_MIN = 100;
+const AGENT_SCAN_BATCH_MAX = 200;
+
 /** Signed-in callers only (anonymous → 401). */
 export async function list(
   env: Env,
@@ -1485,17 +1624,96 @@ export async function list(
     if (q.scope === "mine" && q.spaceId !== caller.user.id)
       throw bad('scope "mine" is the personal space; use owner=me', "spaceId");
   }
-  const rows = await listQuery(env, caller, q);
-  const page = rows.slice(0, q.limit);
-  const last = page[page.length - 1];
-  // The level comes from SQL (levelSql, decide's twin). Belt and braces with
-  // listFilterSql: a row it denies is dropped, never shown with a guessed
-  // level. The cursor still follows the SQL page.
+  type ListRow = Awaited<ReturnType<typeof listQuery>>[number];
+  type ListEntry = {
+    row: ListRow;
+    level: AccessLevel;
+    lastAgent: AgentRef | null;
+  };
+  const entries: ListEntry[] = [];
+  let nextCursor: string | null = null;
+  if (q.agent === undefined) {
+    const rows = await listQuery(env, caller, q);
+    const page = rows.slice(0, q.limit);
+    const last = page[page.length - 1];
+    // The level comes from SQL (levelSql, decide's twin). Belt and braces with
+    // listFilterSql: a row it denies is dropped, never shown with a guessed
+    // level. The cursor still follows the SQL page.
+    const lastFaces = await lastAgentFaces(
+      env,
+      caller,
+      page.map((r) => r.lastPub),
+    );
+    for (const r of page) {
+      if (!r.level) continue;
+      entries.push({
+        row: r,
+        level: r.level,
+        lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
+      });
+    }
+    nextCursor =
+      rows.length > q.limit && last
+        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
+        : null;
+  } else {
+    // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
+    // (live bus session renames, role intervals, and #1894 normalization) so
+    // every agent name the Library offers returns that agent's pages.
+    const batchLimit = Math.min(
+      Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
+      AGENT_SCAN_BATCH_MAX,
+    );
+    const faces = new Map<string, VersionLiveFace>();
+    const lookedUp = new Set<string>();
+    let scanCursor = q.cursor;
+    for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
+      const raw = await listQuery(env, caller, {
+        ...q,
+        cursor: scanCursor,
+        limit: batchLimit,
+      });
+      const moreInSql = raw.length > batchLimit;
+      const batch = moreInSql ? raw.slice(0, batchLimit) : raw;
+      if (batch.length === 0) break;
+      const batchFaces = await lastAgentFaces(
+        env,
+        caller,
+        batch.map((r) => r.lastPub),
+        lookedUp,
+      );
+      for (const [k, v] of batchFaces) faces.set(k, v);
+      let foundExtra = false;
+      for (const r of batch) {
+        if (!r.level) continue;
+        const la = shownLastAgent(r.lastPub, caller, faces);
+        if (!matchesAgentFilter(r.lastPub, la, q.agent)) continue;
+        if (entries.length < q.limit) {
+          entries.push({ row: r, level: r.level, lastAgent: la });
+        } else {
+          const lastMatch = entries[entries.length - 1];
+          if (lastMatch)
+            nextCursor = encodeCursor({
+              u: lastMatch.row.a.updatedAt,
+              i: lastMatch.row.a.id,
+            });
+          foundExtra = true;
+          break;
+        }
+      }
+      if (foundExtra || !moreInSql) break;
+      const batchLast = batch[batch.length - 1];
+      if (!batchLast) break;
+      scanCursor = encodeCursor({
+        u: batchLast.a.updatedAt,
+        i: batchLast.a.id,
+      });
+      if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
+    }
+  }
   const items: ArtifactSummary[] = [];
   const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
-  for (const r of page) {
-    const { level } = r;
-    if (!level) continue;
+  for (const { row: r, level, lastAgent } of entries) {
     const out = toSummary(
       env,
       r.a,
@@ -1510,7 +1728,7 @@ export async function list(
       ),
       level,
     );
-    out.lastAgent = shownLastAgent(r.lastPub, caller);
+    out.lastAgent = lastAgent;
     if (r.asksForYou > 0) out.asksForYou = r.asksForYou;
     const decorated = decorate(
       env,
@@ -1558,19 +1776,11 @@ export async function list(
           ? lastKept
             ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
             : null
-          : rows.length > q.limit && last
-            ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-            : null,
+          : nextCursor,
       };
     }
   }
-  return {
-    items,
-    nextCursor:
-      rows.length > q.limit && last
-        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-        : null,
-  };
+  return { items, nextCursor };
 }
 
 // ----------------------------------------------------------------- versions
@@ -1597,28 +1807,6 @@ type VersionRow = {
 
 /** A versions page stops once its manifests' cumulative length passes this. */
 export const VERSIONS_PAGE_BYTES = 1024 * 1024;
-
-/** The face fields of a version's stored bus identity; none when unlinked, malformed or outsider. */
-function versionFace(
-  raw: string | null,
-  outsider: boolean,
-): {
-  linked?: boolean;
-  product?: string;
-  appKind?: string;
-  animal?: { id: string; color: number };
-} {
-  // Unlinked, to a viewer who may see faces: linked false (a dashed tile), as comments do.
-  if (!raw) return outsider ? {} : { linked: false };
-  try {
-    const i = JSON.parse(raw) as { identityId?: unknown; kind?: unknown };
-    if (typeof i.identityId !== "string" || typeof i.kind !== "string")
-      return outsider ? {} : { linked: false };
-    return linkedFields({ identityId: i.identityId, kind: i.kind }, outsider);
-  } catch {
-    return outsider ? {} : { linked: false };
-  }
-}
 
 type DocSaveRaw = {
   kind: "auto" | "named" | "before_agent" | "restore";
@@ -1781,56 +1969,74 @@ export async function listVersions(
     )
     .all<VersionRow>();
   const viewerId = caller.kind === "user" ? caller.user.id : null;
-  // #2004: signed out, a guest role, or a guest or restricted cap gets no face.
-  const outsider =
-    caller.kind !== "user" ||
-    isGuestRole(caller.user.role) ||
-    capsReads(capOfCaller(caller));
+  // #2004 / #2610: signed out, a guest role, or a guest or restricted cap gets no agent or face.
+  const outsider = hidesAgents(caller);
   const saves = new Map<number, DocSaveRaw>();
+  const faceOwners = new Map<string, Set<string>>();
   for (const v of results) {
     const d = parseDocSave(v.doc_save);
     if (d) saves.set(v.version, d);
+    if (outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA)
+      continue;
+    const identity = parseVersionIdentity(v.agent_identity);
+    if (!identity) continue;
+    const set = faceOwners.get(v.created_by) ?? new Set<string>();
+    set.add(identity.identityId);
+    faceOwners.set(v.created_by, set);
   }
-  const people = await docSavePeople(env, [...saves.values()]);
-  return results.map((v) => ({
-    version: v.version,
-    message: v.message,
-    ...docSaveField(saves.get(v.version), people, caller, viewerId),
-    // #2610: an outsider gets the person (createdBy) only, never the agent.
-    agent:
-      v.agent_name == null || outsider
+  const [people, faces] = await Promise.all([
+    docSavePeople(env, [...saves.values()]),
+    currentAgentFaces(env, faceOwners),
+  ]);
+  return results.map((v) => {
+    const identity =
+      outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA
         ? null
-        : {
-            ...agentFor(
-              { name: v.agent_name, version: v.agent_version },
-              v.agent_via,
-              publisherOf(v.created_by, v),
-              viewerId,
-            ),
-            ...versionFace(v.agent_identity, outsider),
-          },
-    createdBy: redact(
-      {
-        id: v.created_by,
-        email: v.email,
-        name: v.name ?? "",
-        displayName: v.displayName,
-      },
-      caller,
-    ),
-    createdAt: iso(v.created_at),
-    entry: v.entry,
-    files: (JSON.parse(v.manifest) as ManifestEntry[]).map(
-      ({ path, size, contentType }) => ({ path, size, contentType }),
-    ),
-    language: v.language,
-    textIndexed: v.text_indexed === 1,
-    format: v.format,
-    contentHash:
-      (JSON.parse(v.manifest) as ManifestEntry[]).find(
-        (e) => e.path === v.entry,
-      )?.digest ?? null,
-  }));
+        : parseVersionIdentity(v.agent_identity);
+    const face = identity
+      ? faces.get(ownerScopedKey(v.created_by, identity.identityId))
+      : undefined;
+    return {
+      version: v.version,
+      message: v.message,
+      ...docSaveField(saves.get(v.version), people, caller, viewerId),
+      // #2610 / #3527: outsiders get null; linked versions resolve their bus/role name + face; unlinked fall back to agentFor.
+      agent: versionAgentRef(
+        {
+          agentName: v.agent_name,
+          agentVersion: v.agent_version,
+          agentVia: v.agent_via,
+          agentIdentity: v.agent_identity,
+          createdAt: v.created_at,
+        },
+        publisherOf(v.created_by, v),
+        viewerId,
+        outsider,
+        { face, markUnlinked: true },
+      ),
+      createdBy: redact(
+        {
+          id: v.created_by,
+          email: v.email,
+          name: v.name ?? "",
+          displayName: v.displayName,
+        },
+        caller,
+      ),
+      createdAt: iso(v.created_at),
+      entry: v.entry,
+      files: (JSON.parse(v.manifest) as ManifestEntry[]).map(
+        ({ path, size, contentType }) => ({ path, size, contentType }),
+      ),
+      language: v.language,
+      textIndexed: v.text_indexed === 1,
+      format: v.format,
+      contentHash:
+        (JSON.parse(v.manifest) as ManifestEntry[]).find(
+          (e) => e.path === v.entry,
+        )?.digest ?? null,
+    };
+  });
 }
 
 /** Viewer+. The R2 body of one file of one version, with the manifest's content type. */

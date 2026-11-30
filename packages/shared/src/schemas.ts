@@ -149,6 +149,8 @@ export const AgentRefSchema = z.object({
   linked: z.boolean().optional(),
   /** A linked agent only: its product (for example "Claude Code"), from the bus. */
   product: z.string().optional(),
+  /** A linked agent with an unknown hub kind: its tidied kind token (agy S6). */
+  appKind: z.string().optional(),
   /** A linked agent only: its face. `color` is a presence palette index. */
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })

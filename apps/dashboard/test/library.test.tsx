@@ -524,4 +524,41 @@ describe("Library", () => {
     await waitFor(() => expect(second).toBe(1));
     expect(screen.getAllByRole("article")).toHaveLength(1);
   });
+
+  it("shows a linked agent's session/role name on cards, rows, and agent filter (#3527)", async () => {
+    const linkedArt = {
+      ...(arts[0] as ArtifactSummary),
+      lastAgent: {
+        name: "Kerberos",
+        version: "2.1.0",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "fox", color: 3 },
+      },
+    };
+    const otherArt = {
+      ...(arts[1] as ArtifactSummary),
+      id: "x-other-3527",
+      lastAgent: { name: "Codex", version: "1.0" },
+    };
+    server.use(
+      http.get("*/api/v1/artifacts", ({ request }) => {
+        const ag = new URL(request.url).searchParams.get("agent");
+        const all = [linkedArt, otherArt];
+        return page(
+          all.filter((a) => !ag || a.lastAgent?.name === ag),
+          null,
+        );
+      }),
+    );
+    mount("/?view=grid");
+    await link(linkedArt.title);
+    expect(screen.getByText("Kerberos")).toBeVisible();
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Kerberos" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: otherArt.title })).toBeNull(),
+    );
+    expect(await link(linkedArt.title)).toBeInTheDocument();
+  });
 });
