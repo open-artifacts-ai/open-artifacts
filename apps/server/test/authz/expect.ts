@@ -295,6 +295,10 @@ export function expected(
   if (action === "list")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
+  // Private presenter reads require editor access. A billing plan write cap
+  // does not block this read; guest and restricted account caps still do.
+  if (action === "presenter.notes")
+    return yes(t.session && !t.capped && isEditor(level));
   // Data writes: "viewers" lets anyone who can view write (anonymous
   // callers reach a level only on public artifacts); "editors" only uncapped
   // editors and up. Storage is signed-in and uncapped only.
