@@ -74,12 +74,16 @@ export type PutRoleEffects = {
     at: number;
     roleId: string;
   } | null;
+  /** #3524: pending proposal ids closed by this change, so queued pushes drop. */
+  closedProposals: string[];
 };
 
 /** #3389: options passed from BusHub into putRole / handOver / decideProposal. */
 export type PutRoleOptions = {
   /** Member explicitly confirmed replacing another separately created role held by the target session. */
   replace?: boolean;
+  /** #3524: proposal currently being applied by decideStored, excluded from stale-proposal closure. */
+  decidingProposalId?: string;
   /** Mints and commits a non-colliding personal route when moving a holder off a role name. */
   mintRoute?: (agent: {
     id: string;
@@ -705,6 +709,49 @@ function renameAgentToRole(
 }
 
 /**
+ * #3524: closes pending role proposals invalidated by a role moving, vacating,
+ * being created, or being removed. Returns the closed proposal ids so BusHub
+ * drops any queued browser pushes for them.
+ */
+export function closeStaleProposalsForRole(
+  sql: SqlStorage,
+  orgId: string,
+  target:
+    | { kind: "role"; roleId: string; reason?: "changed" | "no_role" }
+    | { kind: "created"; namespace: string; lname: string },
+  now: number,
+  excludeProposalId?: string,
+): string[] {
+  if (target.kind === "role") {
+    const reason = target.reason ?? "changed";
+    return all<{ id: string }>(
+      sql,
+      `update role_proposals set status = 'refused', reason = ?, decided_at = ?
+        where org_id = ? and role_id = ? and status = 'pending'
+          ${excludeProposalId ? "and id <> ?" : ""}
+        returning id`,
+      reason,
+      now,
+      orgId,
+      target.roleId,
+      ...(excludeProposalId ? [excludeProposalId] : []),
+    ).map((r) => r.id);
+  }
+  return all<{ id: string }>(
+    sql,
+    `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
+      where org_id = ? and action = 'set' and namespace = ? and lname = ? and status = 'pending'
+        ${excludeProposalId ? "and id <> ?" : ""}
+      returning id`,
+    now,
+    orgId,
+    target.namespace,
+    target.lname,
+    ...(excludeProposalId ? [excludeProposalId] : []),
+  ).map((r) => r.id);
+}
+
+/**
  * #3389: folds an auto name-role (no explicit reach) into `targetRole`, merging
  * parked notices and follows, refusing pending proposals, and deleting the old
  * role. Never copies `reach_grants` (#1346: reach never passes silently).
@@ -715,7 +762,7 @@ export function foldAutoRoleInto(
   oldRole: { id: string; namespace: string; lname: string },
   targetRole: { id: string; namespace: string; name: string; lname: string },
   now: number,
-): void {
+): string[] {
   moveNotices(
     sql,
     oldRole.namespace,
@@ -736,13 +783,14 @@ export function foldAutoRoleInto(
     oldRole.namespace,
     oldRole.lname,
   );
-  sql.exec(
-    "update role_proposals set status = 'refused', reason = 'no_role', decided_at = ? where org_id = ? and role_id = ? and status = 'pending'",
-    now,
+  const closed = closeStaleProposalsForRole(
+    sql,
     orgId,
-    oldRole.id,
+    { kind: "role", roleId: oldRole.id, reason: "no_role" },
+    now,
   );
   sql.exec("delete from roles where org_id = ? and id = ?", orgId, oldRole.id);
+  return closed;
 }
 
 /**
@@ -774,7 +822,12 @@ export function putRole(
   const c = checkRole(sql, orgId, namespace, name, agentId, now, max, opts);
   if (!c.ok) return c;
   const lname = name.toLowerCase();
-  const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
+  const effects: PutRoleEffects = {
+    renames: [],
+    arms: [],
+    followMove: null,
+    closedProposals: [],
+  };
   const prior = c.existing?.agentId ?? null;
 
   // Case 1: Vacating or creating a vacant role (`agentId === null`).
@@ -792,6 +845,27 @@ export function putRole(
       now,
       now,
     );
+    if (c.existing !== null && prior !== null) {
+      effects.closedProposals.push(
+        ...closeStaleProposalsForRole(
+          sql,
+          orgId,
+          { kind: "role", roleId: id },
+          now,
+          opts?.decidingProposalId,
+        ),
+      );
+    } else if (c.existing === null) {
+      effects.closedProposals.push(
+        ...closeStaleProposalsForRole(
+          sql,
+          orgId,
+          { kind: "created", namespace, lname },
+          now,
+          opts?.decidingProposalId,
+        ),
+      );
+    }
     if (prior !== null && opts?.mintRoute) {
       const priorAgent = roleAgentRow(sql, orgId, prior);
       if (priorAgent) {
@@ -822,12 +896,14 @@ export function putRole(
     let hadPersonOther = false;
     for (const r of otherHeld) {
       if (r.autoName === 1 && !roleHasReach(sql, orgId, r.namespace, r.lname)) {
-        foldAutoRoleInto(
-          sql,
-          orgId,
-          r,
-          { id: c.existing.id, namespace, name, lname },
-          now,
+        effects.closedProposals.push(
+          ...foldAutoRoleInto(
+            sql,
+            orgId,
+            r,
+            { id: c.existing.id, namespace, name, lname },
+            now,
+          ),
         );
       } else {
         hadPersonOther = true;
@@ -836,6 +912,15 @@ export function putRole(
           now,
           orgId,
           r.id,
+        );
+        effects.closedProposals.push(
+          ...closeStaleProposalsForRole(
+            sql,
+            orgId,
+            { kind: "role", roleId: r.id },
+            now,
+            opts?.decidingProposalId,
+          ),
         );
       }
     }
@@ -885,12 +970,22 @@ export function putRole(
       orgId,
       id,
     );
-    sql.exec(
-      "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending'",
-      now,
-      orgId,
-      id,
-      lname,
+    effects.closedProposals.push(
+      ...all<{ id: string }>(
+        sql,
+        "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending' returning id",
+        now,
+        orgId,
+        id,
+        lname,
+      ).map((r) => r.id),
+      ...closeStaleProposalsForRole(
+        sql,
+        orgId,
+        { kind: "created", namespace, lname },
+        now,
+        opts?.decidingProposalId,
+      ),
     );
     renameAgentToRole(sql, orgId, targetAgent, name, now, opts, true, effects);
     const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);
@@ -957,7 +1052,15 @@ export function putRole(
       held.autoName === 1 &&
       !roleHasReach(sql, orgId, held.namespace, held.lname)
     ) {
-      foldAutoRoleInto(sql, orgId, held, { id, namespace, name, lname }, now);
+      effects.closedProposals.push(
+        ...foldAutoRoleInto(
+          sql,
+          orgId,
+          held,
+          { id, namespace, name, lname },
+          now,
+        ),
+      );
     } else {
       // Separately created role (or role with explicit reach) confirmed with
       // `replace: true`: vacate it, leaving its reach and name intact on the role.
@@ -967,6 +1070,15 @@ export function putRole(
         now,
         orgId,
         held.id,
+      );
+      effects.closedProposals.push(
+        ...closeStaleProposalsForRole(
+          sql,
+          orgId,
+          { kind: "role", roleId: held.id },
+          now,
+          opts?.decidingProposalId,
+        ),
       );
     }
   }
@@ -988,17 +1100,37 @@ export function putRole(
   // #3132: a take-over ask the move answers (the role now held by the one
   // who asked) is settled, so no card is left for it. Run BEFORE clearing
   // `takeover_role_id` on `targetAgent`.
-  if (moved !== null)
-    sql.exec(
+  if (moved !== null) {
+    const applied = all<{ id: string }>(
+      sql,
       `update role_proposals set status = 'applied', decided_at = ?
          where org_id = ? and role_id = ? and agent_id = ? and status = 'pending'
+           ${opts?.decidingProposalId ? "and id <> ?" : ""}
            and exists (select 1 from agents a where a.id = role_proposals.agent_id
-             and a.takeover_role_id = role_proposals.role_id)`,
+             and a.takeover_role_id = role_proposals.role_id)
+       returning id`,
       now,
       orgId,
       id,
       agentId,
-    );
+      ...(opts?.decidingProposalId ? [opts.decidingProposalId] : []),
+    ).map((r) => r.id);
+    effects.closedProposals.push(...applied);
+  }
+
+  // #3524: close every other pending proposal invalidated by this role move
+  // or creation so no stale handover card remains naming the old holder.
+  effects.closedProposals.push(
+    ...closeStaleProposalsForRole(
+      sql,
+      orgId,
+      c.existing !== null
+        ? { kind: "role", roleId: id }
+        : { kind: "created", namespace, lname },
+      now,
+      opts?.decidingProposalId,
+    ),
+  );
 
   // When replacing a separately created role (`hadPersonOther`), that old role
   // stays vacant in `roles`: do not keep it as a former name or move its
@@ -1440,10 +1572,12 @@ export function deleteRole(
   id: string,
   release?: {
     now: number;
-    mintRoute: NonNullable<PutRoleOptions["mintRoute"]>;
+    mintRoute?: NonNullable<PutRoleOptions["mintRoute"]>;
     effects: PutRoleEffects;
     /** Explicit "Free" on an away role: release the away holder's name too. */
     forceFree?: boolean;
+    /** #3524: clear proposal currently being applied by decideStored. */
+    excludeProposalId?: string;
   },
 ): boolean {
   const target = release
@@ -1472,12 +1606,24 @@ export function deleteRole(
   const deleted =
     sql.exec("delete from roles where org_id = ? and id = ?", orgId, id)
       .rowsWritten > 0;
+  if (deleted && release) {
+    release.effects.closedProposals.push(
+      ...closeStaleProposalsForRole(
+        sql,
+        orgId,
+        { kind: "role", roleId: id, reason: "no_role" },
+        release.now,
+        release.excludeProposalId,
+      ),
+    );
+  }
   if (deleted && target?.agentId && release) {
     const holder = roleAgentRow(sql, orgId, target.agentId);
     // Deleting an auto name-role keeps the session's own name; deleting a role
     // on an away holder keeps its away mailbox hold unless explicitly freed.
     if (
       holder &&
+      release.mintRoute &&
       (release.forceFree || (target.autoName === 0 && holder.live === 1))
     ) {
       const movedOff = moveAgentOffRoleName(

@@ -590,4 +590,191 @@ describe("the handover card (#3132)", () => {
     });
     s.d.close();
   });
+
+  it("two pending takeovers of one away role: approving one closes the other across Inbox, Roles, and queued pushes (#3524)", async () => {
+    const s = await setup();
+    const env = e;
+    // Open a third live session in the same namespace so two contenders can ask to take over.
+    const thirdName = uniq("PlatThree");
+    s.d.send(up("u2", "ref2", thirdName, s.namespace));
+    const contender2 = (await waitFor(s.d, "agent_ok")).bus_name;
+    const contender1 = s.names[1] as string;
+    const snap = await s.hub.snapshot();
+    const contender1Id =
+      snap.agents.find((a) => a.name === contender1)?.id ?? "";
+    expect(contender1Id).toBeTruthy();
+
+    // Enroll a push device with recent last_sent_at so queued role pushes stay in push_pending.
+    const now = Date.now();
+    await env.DB.prepare(
+      `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at, last_sent_at)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        uniq("sub"),
+        s.who.userId,
+        `https://fcm.googleapis.com/fcm/send/${uniq("ep")}`,
+        "p256dh",
+        "auth",
+        now - 60_000,
+        now,
+      )
+      .run();
+
+    await makeAway(s);
+    const p1 = (await s.propose("platform", contender1)).proposal;
+    const p2 = (await s.propose("platform", contender2)).proposal;
+
+    // Before approval: both takeovers show in Inbox, Roles, and push_pending.
+    const beforeInbox = await inboxOf(s.who.cookie);
+    expect(beforeInbox.needsYou.map((i) => i.id).sort()).toEqual(
+      [`role:${p1.id}`, `role:${p2.id}`].sort(),
+    );
+    expect(beforeInbox.counts.needsYou).toBe(2);
+    const beforeRoles = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(
+      beforeRoles.proposals
+        .filter((p) => p.status === "pending")
+        .map((p) => p.id)
+        .sort(),
+    ).toEqual([p1.id, p2.id].sort());
+    const beforePushes = await env.DB.prepare(
+      "select key from push_pending where user_id = ? order by key",
+    )
+      .bind(s.who.userId)
+      .all<{ key: string }>();
+    expect(beforePushes.results.map((r) => r.key)).toEqual(
+      [`${ROLE_PUSH_PREFIX}${p1.id}`, `${ROLE_PUSH_PREFIX}${p2.id}`].sort(),
+    );
+
+    // Approve p1 -> role moves to contender1 and p2 closes immediately.
+    const approve = await decide(s.who.cookie, p1.id, "confirm");
+    expect(approve.status).toBe(200);
+
+    // Inbox, /me count, Roles pending proposals, and queued pushes must all have ZERO stale cards.
+    const afterInbox = await inboxOf(s.who.cookie);
+    expect(afterInbox.needsYou.filter((i) => i.kind === "role")).toEqual([]);
+    expect(afterInbox.counts.needsYou).toBe(0);
+    expect(
+      ((await (await api(app, R.me, s.who.cookie)).json()) as Me).inbox
+        ?.needsYou,
+    ).toBe(0);
+    const afterRoles = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(afterRoles.roles[0]?.agentId).toBe(contender1Id);
+    expect(afterRoles.proposals.filter((p) => p.status === "pending")).toEqual(
+      [],
+    );
+    expect(afterRoles.proposals.find((p) => p.id === p2.id)).toMatchObject({
+      status: "refused",
+      reason: "changed",
+    });
+    const afterPushes = await env.DB.prepare(
+      "select key from push_pending where user_id = ?",
+    )
+      .bind(s.who.userId)
+      .all<{ key: string }>();
+    expect(afterPushes.results).toEqual([]);
+
+    // A stale browser tab clicking Yes on p2 still gets 409 changed and moves nothing.
+    const stale = await decide(s.who.cookie, p2.id, "confirm");
+    expect(stale.status).toBe(409);
+    expect((await errOf(stale)).details).toEqual({ reason: "changed" });
+    expect((await rolesOf(s.who.cookie))[0]?.agentId).toBe(contender1Id);
+    s.d.close();
+  });
+
+  it("moving or deleting a role directly closes pending takeovers and sweeps pre-existing stale rows (#3524)", async () => {
+    const s = await setup();
+    const thirdName = uniq("PlatDirect");
+    s.d.send(up("u2", "ref2", thirdName, s.namespace));
+    const contender2 = (await waitFor(s.d, "agent_ok")).bus_name;
+    const snap = await s.hub.snapshot();
+    const contender2Id =
+      snap.agents.find((a) => a.name === contender2)?.id ?? "";
+    expect(contender2Id).toBeTruthy();
+
+    await makeAway(s);
+    const p1 = (await s.propose("platform", s.names[1] as string)).proposal;
+    expect((await inboxOf(s.who.cookie)).counts.needsYou).toBe(1);
+
+    // Direct PUT /api/v1/bus/roles moves platform to contender2 -> p1 closes at once.
+    const moved = await api(app, R.busRoles, s.who.cookie, {
+      method: "PUT",
+      body: { namespace: s.namespace, name: "platform", agentId: contender2Id },
+    });
+    expect(moved.status).toBe(200);
+    expect((await inboxOf(s.who.cookie)).needsYou).toEqual([]);
+    const afterPutRoles = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(
+      afterPutRoles.proposals.filter((p) => p.status === "pending"),
+    ).toEqual([]);
+
+    // Now simulate a pre-existing stale pending row (e.g. from before deploy) where role holder already moved on.
+    const roleId = afterPutRoles.roles[0]?.id ?? "";
+    const staleId = uniq("stale_");
+    await runInDurableObject(s.hub, (_: BusHub, st) => {
+      st.storage.sql.exec(
+        `insert into role_proposals (id, org_id, token_hash, action, namespace, name, lname, role_id, agent_id, agent_name, prior_agent_id, prior_holder_name, created_at, expires_at, status)
+         values (?, 'owner', ?, 'repoint', ?, 'platform', 'platform', ?, ?, ?, ?, 'platform', ?, ?, 'pending')`,
+        staleId,
+        `hash_${staleId}`,
+        s.namespace,
+        roleId,
+        s.idOf(s.names[1] as string),
+        s.names[1] as string,
+        s.idOf(s.names[0] as string),
+        Date.now() - 60_000,
+        Date.now() + 3_600_000,
+      );
+    });
+    // Reading Inbox sweeps the stale row so no card ever names the old away holder.
+    expect((await inboxOf(s.who.cookie)).needsYou).toEqual([]);
+    const afterSweepRoles = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(
+      afterSweepRoles.proposals.find((p) => p.id === staleId),
+    ).toMatchObject({ status: "refused", reason: "changed" });
+
+    // Direct DELETE /api/v1/bus/roles/:id closes pending proposals for that role too.
+    await runInDurableObject(s.hub, (_: BusHub, st) =>
+      st.storage.sql.exec(
+        "update agents set live = 0, away_since = ? where id = ?",
+        base(),
+        contender2Id,
+      ),
+    );
+    const p3Res = await s.hub.proposeRole(
+      {
+        action: "set",
+        namespace: s.namespace,
+        name: "platform",
+        agent: s.names[1] as string,
+        credential: null,
+      },
+      await sha256Hex(uniq("del_tok")),
+    );
+    if (!p3Res.ok) throw new Error(`propose refused: ${p3Res.reason}`);
+    const p3 = p3Res.proposal;
+    expect((await inboxOf(s.who.cookie)).counts.needsYou).toBe(1);
+    const del = await api(app, R.busRole(roleId), s.who.cookie, {
+      method: "DELETE",
+    });
+    expect(del.status).toBe(204);
+    expect((await inboxOf(s.who.cookie)).needsYou).toEqual([]);
+    const afterDelRoles = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(afterDelRoles.proposals.find((p) => p.id === p3.id)).toMatchObject({
+      status: "refused",
+      reason: "no_role",
+    });
+    s.d.close();
+  });
 });

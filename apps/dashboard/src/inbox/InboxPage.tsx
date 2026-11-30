@@ -1,6 +1,7 @@
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
+import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
@@ -91,7 +92,9 @@ function Glyph({ children }: { children: string }) {
 
 function Avatar({ x }: { x: InboxItem }) {
   if (x.actor) return <AuthorFace a={x.actor} />;
-  return <Glyph>{x.kind === "away" ? "◔" : "•"}</Glyph>;
+  return (
+    <Glyph>{x.kind === "away" ? "◔" : x.kind === "role" ? "⇄" : "•"}</Glyph>
+  );
 }
 
 export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
@@ -225,19 +228,31 @@ export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                     }}
                   >
                     <Avatar x={x} />
-                    <div className="min-w-0">
-                      <a
-                        href={href}
-                        onClick={(e) => openHref(e, x.href)}
-                        className="block leading-[1.35] font-medium text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
-                      >
-                        {x.text}
-                      </a>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--oa-text-muted)]">
-                        {ms !== undefined && <WaitMark ms={ms} />}
-                        <span>{contextLine(x)}</span>
+                    {x.kind === "role" && x.role ? (
+                      // #3524: render the handover card inline on /inbox, matching the bell.
+                      <div className="min-w-0">
+                        <div className="leading-[1.35] font-medium text-[var(--oa-text)]">
+                          <RoleCard card={x.role} />
+                        </div>
+                        <div className="mt-1 text-[12.5px] text-[var(--oa-text-muted)]">
+                          {contextLine(x)}
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="min-w-0">
+                        <a
+                          href={href}
+                          onClick={(e) => openHref(e, x.href)}
+                          className="block leading-[1.35] font-medium text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
+                        >
+                          {x.text}
+                        </a>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--oa-text-muted)]">
+                          {ms !== undefined && <WaitMark ms={ms} />}
+                          <span>{contextLine(x)}</span>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}

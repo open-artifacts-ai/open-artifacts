@@ -275,13 +275,48 @@ export function refuseFreedRoleProposals(
   orgId: string,
   roleId: string,
   now: number,
-): void {
-  sql.exec(
-    "update role_proposals set status = 'refused', reason = 'no_role', decided_at = ? where org_id = ? and role_id = ? and status = 'pending'",
+): string[] {
+  return all<{ id: string }>(
+    sql,
+    "update role_proposals set status = 'refused', reason = 'no_role', decided_at = ? where org_id = ? and role_id = ? and status = 'pending' returning id",
     now,
     orgId,
     roleId,
-  );
+  ).map((r) => r.id);
+}
+
+/**
+ * #3524: sweeps any pending proposal whose role state no longer matches what
+ * the card describes (e.g. pre-existing stale rows left after a role moved or
+ * was removed). Returns the closed proposal ids so queued pushes drop.
+ */
+export function closeStalePendingProposals(
+  sql: SqlStorage,
+  orgId: string,
+  now: number,
+): string[] {
+  return all<{ id: string }>(
+    sql,
+    `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
+      where org_id = ? and status = 'pending' and (
+        (action = 'set' and exists (
+          select 1 from roles r
+           where r.org_id = role_proposals.org_id
+             and r.namespace = role_proposals.namespace
+             and r.lname = role_proposals.lname
+        ))
+        or (action in ('repoint', 'clear') and not exists (
+          select 1 from roles r
+           where r.org_id = role_proposals.org_id
+             and r.id = role_proposals.role_id
+             and r.lname = role_proposals.lname
+             and r.agent_id is role_proposals.prior_agent_id
+        ))
+      )
+      returning id`,
+    now,
+    orgId,
+  ).map((r) => r.id);
 }
 
 /**
@@ -472,6 +507,14 @@ function blocker(
   return c.ok ? null : c.reason;
 }
 
+const settledReason = (p: StoredProposal): ProposalRefusalReason =>
+  p.status === "expired"
+    ? "expired"
+    : p.status === "refused" &&
+        (p.reason === "changed" || p.reason === "no_role")
+      ? "changed"
+      : "used";
+
 /**
  * The proposal behind `tokenHash`, for the confirm page: ok while it is
  * pending and would apply now; else why not (nothing is decided here,
@@ -492,7 +535,7 @@ export function viewProposal(
   if (p.status !== "pending")
     return {
       ok: false,
-      reason: p.status === "expired" ? "expired" : "used",
+      reason: settledReason(p),
       proposal: dto,
       expired,
     };
@@ -621,7 +664,7 @@ function decideStored(
   if (p.status !== "pending")
     return {
       ok: false,
-      reason: p.status === "expired" ? "expired" : "used",
+      reason: settledReason(p),
       proposal: proposalDto(p),
       audit: null,
       expired,
@@ -667,15 +710,14 @@ function decideStored(
       renames: [],
       arms: [],
       followMove: null,
+      closedProposals: [],
     };
-    deleteRole(
-      sql,
-      orgId,
-      p.roleId,
-      opts?.mintRoute
-        ? { now, mintRoute: opts.mintRoute, effects: clearEffects }
-        : undefined,
-    );
+    deleteRole(sql, orgId, p.roleId, {
+      now,
+      mintRoute: opts?.mintRoute,
+      effects: clearEffects,
+      excludeProposalId: p.id,
+    });
     effects = clearEffects;
   } else {
     const r = putRole(
@@ -687,7 +729,7 @@ function decideStored(
       now,
       newId,
       maxRoles,
-      opts,
+      { ...opts, decidingProposalId: p.id },
     );
     if (!r.ok) return refuse(r.reason);
     role = r.role;
