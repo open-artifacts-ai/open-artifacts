@@ -65,6 +65,14 @@ export type Command = (
   | { cmd: "auto-update"; sub: "off" | "on" | "status" }
   | { cmd: "update" }
   | { cmd: "upgrade"; version?: string; allowFailed: boolean }
+  | { cmd: "restore" }
+  | {
+      cmd: "start";
+      name?: string;
+      app?: string;
+      dir?: string;
+      message?: string;
+    }
   | { cmd: "version" }
   | { cmd: "help" }
 ) & {
@@ -100,6 +108,8 @@ const COMMANDS = new Set([
   "auto-update",
   "update",
   "upgrade",
+  "restore",
+  "start",
   "version",
 ]);
 const HARNESSES = ["claude", "opencode", "codex", "pi", "antigravity"];
@@ -136,6 +146,8 @@ const FLAGS: Record<string, string[]> = {
   "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
   upgrade: ["allow-failed"],
+  restore: [],
+  start: ["name", "app", "dir", "message"],
 };
 
 export { main } from "./main.ts";
@@ -154,6 +166,9 @@ export function parse(argv: string[]): Command {
     options: {
       instance: { type: "string" },
       name: { type: "string" },
+      app: { type: "string" },
+      dir: { type: "string" },
+      message: { type: "string" },
       home: { type: "string" },
       "token-file": { type: "string" },
       "token-env": { type: "string" },
@@ -256,7 +271,14 @@ export function parse(argv: string[]): Command {
       : rest[takes];
   if (extra !== undefined) throw new Error(`unexpected argument: ${extra}`);
   // An empty path or URL must not fall back to the default home or instance.
-  for (const name of ["home", "instance", "name"] as const)
+  for (const name of [
+    "home",
+    "instance",
+    "name",
+    "app",
+    "dir",
+    "message",
+  ] as const)
     if (values[name] === "") throw new Error(`--${name} needs a value`);
   // A flag the command ignores would run it on something the user did not mean.
   for (const t of tokens) {
@@ -319,6 +341,9 @@ export function parse(argv: string[]): Command {
 type Values = {
   instance?: string;
   name?: string;
+  app?: string;
+  dir?: string;
+  message?: string;
   home?: string;
   "token-file"?: string;
   "no-open": boolean;
@@ -442,6 +467,16 @@ function route(cmd: string, values: Values, positionals: string[]) {
         ...(values.instances ? { instances: true } : {}),
         ...(values.links ? { links: true } : {}),
         ...(values.json ? { json: true } : {}),
+      };
+    case "restore":
+      return { cmd };
+    case "start":
+      return {
+        cmd,
+        ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values.app !== undefined ? { app: values.app } : {}),
+        ...(values.dir !== undefined ? { dir: values.dir } : {}),
+        ...(values.message !== undefined ? { message: values.message } : {}),
       };
     case "logs":
     case "doctor":

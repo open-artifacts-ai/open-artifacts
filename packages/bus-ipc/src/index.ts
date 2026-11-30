@@ -13,10 +13,13 @@ export {
   daemonHabits,
   daemonLinkProof,
   daemonLinkProofResult,
+  daemonRegisterLaunch,
+  daemonRestoreState,
   daemonSetWaiting,
   daemonStatus,
   HelloRefused,
   type LinkProofReply,
+  type RegisterLaunchResult,
 } from "./client.ts";
 export {
   AWAY_RECENT_MS,

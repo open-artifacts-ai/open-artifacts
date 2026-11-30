@@ -128,6 +128,12 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
       mkdtempSync(join(tmpdir(), "ob-an-")),
       "announced.json",
     ),
+    // #3530: never the real ~/.oa-bus/restore-sessions.json: a temp one, unless
+    // a test brings its own (a restart test shares one across two runs).
+    restoreFile: join(
+      mkdtempSync(join(tmpdir(), "ob-rs-")),
+      "restore-sessions.json",
+    ),
     // A queued send answers at once unless a test waits for delivered (C17).
     deliveredWaitMs: 0,
     ...over,

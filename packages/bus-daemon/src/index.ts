@@ -216,6 +216,17 @@ import {
   openState,
 } from "./presence/opencode.ts";
 import { proposeReach, REACH_COPY } from "./reach.ts";
+import {
+  isRestorableKind,
+  mergeRestoreSessions,
+  PendingLaunches,
+  RESTORE_MAX_AGE_MS,
+  RESTORE_SESSIONS_FILE,
+  readRestoreSessions,
+  roleScopeKey,
+  type SavedSession,
+  writeRestoreSessions,
+} from "./restore-sessions.ts";
 import { type AgentCap, capOf, Pending, routeLocal } from "./routes.ts";
 import {
   DELIVERED_WAIT_MS,
@@ -291,6 +302,7 @@ export { readOwnFile } from "./own-file.ts";
 export * from "./presence/attached.ts";
 export * from "./presence/opencode.ts";
 export * from "./resend.ts";
+export * from "./restore-sessions.ts";
 export * from "./routes.ts";
 export * from "./sent.ts";
 export * from "./skill-refresh.ts";
@@ -378,6 +390,8 @@ export type DaemonDeps = {
    * still leaves the hub.
    */
   announcedFile?: string;
+  /** #3530: saved restorable sessions (0600); default ~/.oa-bus/restore-sessions.json. */
+  restoreFile?: string;
   /**
    * #3043: whether this install opted out of the habits the bus pushes at
    * session start; default: install.json's `habits.optedOut`. Tests only.
@@ -867,6 +881,98 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** #3028: the refs announced to a hub, kept across a restart (0600). */
   const announcedFile = deps.announcedFile ?? join(home(), "announced.json");
   let announcedWritten: string | undefined;
+  /** #3530: saved restorable sessions from this machine (0600, refs/names/folders only). */
+  const restoreFile =
+    deps.restoreFile ??
+    (deps.announcedFile
+      ? join(dirname(deps.announcedFile), RESTORE_SESSIONS_FILE)
+      : join(home(), RESTORE_SESSIONS_FILE));
+  let restoreRows: SavedSession[] = readRestoreSessions(
+    restoreFile,
+    undefined,
+    log,
+  );
+  const removedRestoreRefs = new Set<string>();
+  let restoreWritten: string | undefined;
+  const pendingLaunches = new PendingLaunches();
+  const persistRestore = () => {
+    const merged = mergeRestoreSessions(restoreRows, agents.all(), {
+      removedRefs: removedRestoreRefs,
+    });
+    restoreRows = merged;
+    const text = JSON.stringify(merged);
+    if (
+      restoreWritten === undefined
+        ? merged.length === 0
+        : text === restoreWritten
+    )
+      return;
+    try {
+      writeRestoreSessions(restoreFile, merged);
+      restoreWritten = text;
+    } catch (e) {
+      log(
+        `could not save ${restoreFile}: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  };
+  /**
+   * #3530: when a saved session resumes after a restart, carry its saved role
+   * name; when a new session joins after `Start replacement` or `oa-bus start`,
+   * consume the matching local handover so it takes the role (and `replaces`
+   * for replacements) with no move card.
+   */
+  const launchOverride = (
+    kind: string,
+    ref: string,
+    cwd: string,
+    baseProposed: string,
+    baseChosen: boolean,
+    hasPrev: boolean,
+  ): {
+    proposedName: string;
+    nameChosen: boolean;
+    replaces?: string;
+    fromLaunch?: "replace" | "start";
+  } => {
+    if (!hasPrev && isRestorableKind(kind)) {
+      const saved = restoreRows.find((r) => r.ref === ref && r.kind === kind);
+      if (saved) {
+        if (
+          saved.nameChosen &&
+          (!baseChosen ||
+            isFallbackName(baseProposed, kind) ||
+            baseProposed === ref ||
+            baseProposed === kind)
+        ) {
+          return { proposedName: saved.name, nameChosen: true };
+        }
+        return {
+          proposedName: baseProposed,
+          nameChosen: baseChosen || Boolean(saved.nameChosen),
+        };
+      }
+      const launch = pendingLaunches.claim(kind, cwd, baseProposed);
+      if (launch) {
+        if (launch.mode === "replace" && launch.replacesRef) {
+          removedRestoreRefs.add(launch.replacesRef);
+          takenOver.add(launch.replacesRef);
+          return {
+            proposedName: launch.roleName,
+            nameChosen: true,
+            replaces: launch.replacesRef,
+            fromLaunch: "replace",
+          };
+        }
+        return {
+          proposedName: launch.roleName,
+          nameChosen: true,
+          fromLaunch: "start",
+        };
+      }
+    }
+    return { proposedName: baseProposed, nameChosen: baseChosen };
+  };
   /**
    * #3028: mirror the table's refs into announced.json. A ref stays until it is
    * live again or dropped by the cap, because the link's `sessions` frame is
@@ -932,6 +1038,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // #3028: a ref the hub now holds is written down before the link can go
     // quiet; a restart then reports it closed if the session ended meanwhile.
     persistAnnounced();
+    persistRestore();
     // A /clear handover waits for hello_ok: only then is it known whether the
     // hub takes `replaces`, and an agent_up sent without it is the
     // handover lost for good (#1582). hello_ok announces it.
@@ -1723,17 +1830,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     filePid: number,
     chosen?: boolean,
   ) => {
-    if (chosen !== undefined) rec.nameChosen = chosen;
     const was = rec.sessionName ?? rec.proposedName;
     // Never a name nobody chose: empty, or the file's own `claude-<pid>`
     // fallback (a file with no name, whichever process wrote it).
     if (name === "" || name === `claude-${filePid}`) return;
     rec.sessionName = name;
     if (name === was) {
+      if (chosen) rec.nameChosen = true;
       // A change held back (the hub's hour, a failed send) goes when it can.
       if (rec.sentName !== rec.proposedName) flushRename(rec);
       return;
     }
+    if (chosen !== undefined) rec.nameChosen = chosen;
     rec.proposedName = name;
     flushRename(rec);
     syncGuestsOf(rec);
@@ -2552,6 +2660,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const rec of live) {
       const title = names.get(rec.ref);
       if (title === undefined) continue;
+      // #3530: a Codex session holding a chosen role (e.g. from `oa-bus start`,
+      // `Start replacement`, or a hub role assignment) must not be renamed by
+      // Codex's first automatic title in session_index.jsonl; absorb that
+      // baseline title silently so a later explicit user `/rename` still works.
+      if (rec.nameChosen && !title.chosen) {
+        if (rec.sessionName === undefined) rec.sessionName = title.name;
+        continue;
+      }
       renameFromAdapter(rec, title.name, codexNameChosen(rec, title));
     }
   };
@@ -2612,7 +2728,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           (p) => p.pid === s.pid && p.procStart === s.procStart,
         );
       const adopt = !prev && (s.pid === adoptPid || hasPending);
-      if (!prev && !discoverClaude && !adopt) continue;
+      const ownHomeLaunch =
+        !prev &&
+        !discoverClaude &&
+        !adopt &&
+        (restoreRows.some((r) => r.ref === s.ref && r.kind === "claude-code") ||
+          pendingLaunches.hasFor("claude-code", s.cwd)) &&
+        claudeHomeOf(s.pid) === home();
+      if (!prev && !discoverClaude && !adopt && !ownHomeLaunch) continue;
       // A session started for another home is left alone, where the process's
       // OA_BUS_HOME can be read (an undefined home still adopts).
       if (!prev) {
@@ -2699,14 +2822,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ? undefined
         : clearedFrom(s.ref, s.pid, s.procStart, liveRefs);
       if (old) takenOver.add(old.ref);
+      const launched = old
+        ? undefined
+        : launchOverride(
+            "claude-code",
+            s.ref,
+            s.cwd,
+            s.name,
+            s.nameChosen === true,
+            Boolean(prev),
+          );
+      const replacesRef =
+        old && old.instance === instance ? handoverOf(old) : launched?.replaces;
+      const resolvedProposed = old?.busName ?? launched?.proposedName ?? s.name;
+      const resolvedChosen = Boolean(
+        s.nameChosen || launched?.nameChosen || old?.nameChosen,
+      );
       const rec = agents.up({
-        ...(old && old.instance === instance
-          ? { replaces: handoverOf(old) }
-          : {}),
+        ...(replacesRef !== undefined ? { replaces: replacesRef } : {}),
         ref: s.ref,
         kind: "claude-code",
-        proposedName: old?.busName ?? s.name,
-        busName: prev?.busName ?? old?.busName ?? s.name,
+        proposedName: resolvedProposed,
+        busName: prev?.busName ?? resolvedProposed,
         namespace: ns.namespace,
         namespaceSource: ns.source,
         global: ns.global,
@@ -2718,7 +2855,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? { linkHashes: carryLinks(instance, prev, old) as string[] }
           : {}),
         sessionName: s.name,
-        ...(s.nameChosen ? { nameChosen: true } : {}),
+        ...(resolvedChosen ? { nameChosen: true } : {}),
         cwd: s.cwd,
         live: true,
       });
@@ -3159,6 +3296,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 }
                 syncGuestsOf(agent);
               }
+              persistRestore();
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
               // agy S2b: every agent_up of a starting session (a reopen clears
@@ -3203,6 +3341,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 persistCodex();
                 trackAway();
               }
+              persistRestore();
               syncGuestsOf(agent);
             }
             return;
@@ -3705,6 +3844,184 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         waiting: req.waiting,
       });
       return { applied: ok };
+    },
+    // #3530: local CLI (`oa-bus restore`, `oa-bus start`) querying live count,
+    // saved restorable sessions, and existing role names. Local 0600 socket only.
+    onRestoreState: async (req) => {
+      const now = Date.now();
+      const live = agents.all().filter((a) => a.live && !a.starting);
+      const liveRefs = new Set(live.map((a) => a.ref));
+      const liveRoleKeys = new Set(
+        live.map((a) =>
+          roleScopeKey({
+            ...(a.instance !== undefined ? { instance: a.instance } : {}),
+            namespace: a.namespace,
+            global: a.global,
+            name: a.busName,
+          }),
+        ),
+      );
+      const saved = restoreRows
+        .filter(
+          (s) =>
+            !liveRefs.has(s.ref) &&
+            !liveRoleKeys.has(roleScopeKey(s)) &&
+            now - s.savedAt <= RESTORE_MAX_AGE_MS,
+        )
+        .map((s) => ({
+          ref: s.ref,
+          kind: s.kind,
+          name: s.name,
+          cwd: s.cwd,
+          namespace: s.namespace,
+          global: s.global,
+          ...(s.instance !== undefined ? { instance: s.instance } : {}),
+          ...(s.nameChosen ? { name_chosen: true } : {}),
+          saved_at: s.savedAt,
+        }));
+
+      let cwdNs: Namespace | undefined;
+      let cwdInst: string | undefined;
+      if (req.cwd && isAbsolute(req.cwd)) {
+        try {
+          cwdInst = homeInstance(req.cwd);
+          cwdNs = resolveNs(req.cwd, true, { instance: cwdInst });
+        } catch {}
+      }
+
+      const existingMap = new Map<
+        string,
+        { name: string; namespace: string; global: boolean }
+      >();
+      const addExisting = (
+        name: string,
+        namespace: string,
+        global: boolean,
+      ) => {
+        if (!name) return;
+        const k = `${global ? "*" : namespace}\0${name.toLowerCase()}`;
+        if (!existingMap.has(k))
+          existingMap.set(k, { name, namespace, global });
+      };
+      for (const a of live) addExisting(a.busName, a.namespace, a.global);
+      for (const s of restoreRows) {
+        if (now - s.savedAt <= RESTORE_MAX_AGE_MS)
+          addExisting(s.name, s.namespace, s.global);
+      }
+      if (cwdNs) {
+        const asker = live.find(
+          (a) =>
+            a.instance === cwdInst &&
+            (cwdNs.global || a.global || a.namespace === cwdNs.namespace) &&
+            laneOfRef(a.ref)?.hub.open,
+        );
+        if (asker) {
+          const roster = await hubRoster(asker.ref);
+          if (roster) {
+            for (const r of roster) addExisting(r.name, r.namespace, r.global);
+          }
+        }
+      }
+
+      return {
+        machine: cfg.label,
+        running: live.length,
+        saved,
+        existing_names: [...existingMap.values()],
+        ...(cwdNs !== undefined
+          ? { cwd_namespace: cwdNs.namespace, cwd_global: cwdNs.global }
+          : {}),
+      };
+    },
+    // #3530: local CLI registering a short-lived handover for `Start replacement`
+    // or `oa-bus start` (refusing duplicate role names before spawning a tab).
+    onRegisterLaunch: async (req) => {
+      if (!isAbsolute(req.cwd))
+        return { ok: false, reason: "bad_cwd" as const };
+      const instance = homeInstance(req.cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(req.cwd, true, { instance });
+      } catch {
+        return { ok: false, reason: "bad_cwd" as const };
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success)
+        return { ok: false, reason: "bad_cwd" as const };
+
+      if (req.mode === "replace") {
+        if (!req.replaces_ref)
+          return { ok: false, reason: "missing_replaces" as const };
+        pendingLaunches.add({
+          mode: "replace",
+          kind: req.kind,
+          roleName: req.role_name,
+          cwd: req.cwd,
+          namespace: ns.namespace,
+          global: ns.global,
+          ...(instance !== undefined ? { instance } : {}),
+          replacesRef: req.replaces_ref,
+        });
+        return { ok: true };
+      }
+
+      const now = Date.now();
+      const want = req.role_name.toLowerCase();
+      const normInst = (i: string | undefined) => i ?? MAIN_INSTANCE;
+      const wantInst = normInst(instance);
+      const inScope = (entry: {
+        instance?: string;
+        namespace: string;
+        global: boolean;
+      }) =>
+        normInst(entry.instance) === wantInst &&
+        (ns.global || entry.global || entry.namespace === ns.namespace);
+      const live = agents.all().filter((a) => a.live && !a.starting);
+      if (
+        live.some((a) => inScope(a) && a.busName.toLowerCase() === want) ||
+        restoreRows.some(
+          (s) =>
+            now - s.savedAt <= RESTORE_MAX_AGE_MS &&
+            inScope(s) &&
+            s.name.toLowerCase() === want,
+        ) ||
+        pendingLaunches.hasActiveStartRole(
+          {
+            ...(instance !== undefined ? { instance } : {}),
+            namespace: ns.namespace,
+            global: ns.global,
+          },
+          req.role_name,
+          now,
+        )
+      ) {
+        return { ok: false, reason: "role_exists" as const };
+      }
+      const asker = live.find((a) => inScope(a) && laneOfRef(a.ref)?.hub.open);
+      if (asker) {
+        const roster = await hubRoster(asker.ref);
+        if (
+          roster?.some(
+            (r) =>
+              r.name.toLowerCase() === want &&
+              (ns.global || r.global || r.namespace === ns.namespace),
+          )
+        ) {
+          return { ok: false, reason: "role_exists" as const };
+        }
+      }
+      pendingLaunches.add(
+        {
+          mode: "start",
+          kind: req.kind,
+          roleName: req.role_name,
+          cwd: req.cwd,
+          namespace: ns.namespace,
+          global: ns.global,
+          ...(instance !== undefined ? { instance } : {}),
+        },
+        now,
+      );
+      return { ok: true };
     },
     // #1822: `oa-bus mcp-proof` names the Claude process it runs under. The pid
     // in the request is the caller's claim, not attested (no peer credentials):
@@ -4210,13 +4527,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
         const adapterChoseName =
           hello.kind === "codex"
-            ? codexNameChosen(prev, codexTitle)
+            ? codexNameChosen(prev, codexTitle) || hello.name_chosen === true
             : hello.kind === "antigravity"
               ? agyChosenName !== undefined
-              : hello.kind === "pi" &&
-                (hello.name_chosen === true ||
-                  (prev?.nameChosen === true &&
-                    prev.proposedName === proposedName));
+              : hello.kind === "claude-code"
+                ? hello.name_chosen === true
+                : hello.kind === "pi" &&
+                  (hello.name_chosen === true ||
+                    (prev?.nameChosen === true &&
+                      prev.proposedName === proposedName));
         // /clear (#1295): this new session runs in the process of a live
         // one whose session file is gone; it takes over that address.
         const files =
@@ -4263,14 +4582,33 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           old && old.instance === instance && !agyNamedBoundary
             ? old
             : undefined;
+        const launched = replaceOld
+          ? undefined
+          : launchOverride(
+              hello.kind,
+              hello.agent_ref,
+              cwd,
+              proposedName,
+              Boolean(mine?.nameChosen || adapterChoseName),
+              Boolean(prev),
+            );
+        const finalProposed = keepOldName
+          ? old.busName
+          : (launched?.proposedName ?? proposedName);
+        const finalChosen = Boolean(
+          mine?.nameChosen || adapterChoseName || launched?.nameChosen,
+        );
+        const finalReplaces = replaceOld
+          ? handoverOf(replaceOld)
+          : launched?.replaces;
         seenAt.set(hello.agent_ref, ++seenSeq);
         if (replaceOld) takenOver.add(replaceOld.ref);
         const rec = agents.up({
-          ...(replaceOld ? { replaces: handoverOf(replaceOld) } : {}),
+          ...(finalReplaces !== undefined ? { replaces: finalReplaces } : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
-          proposedName: keepOldName ? old.busName : proposedName,
-          busName: prev?.busName ?? (keepOldName ? old.busName : proposedName),
+          proposedName: finalProposed,
+          busName: prev?.busName ?? finalProposed,
           namespace: ns.namespace,
           namespaceSource: ns.source,
           global: ns.global,
@@ -4285,7 +4623,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ? { procStart: prev.procStart }
                 : {}),
           ...(mine ? { sessionName: mine.name } : {}),
-          ...(mine?.nameChosen || adapterChoseName ? { nameChosen: true } : {}),
+          ...(finalChosen ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
           ...(carryLinks(instance, prev, replaceOld) !== undefined
             ? { linkHashes: carryLinks(instance, prev, replaceOld) as string[] }
@@ -5282,12 +5620,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       noteFolder(cwd);
       const codexTitle = codexThreadNames(codexIndexHome).get(thread);
       const codexName = codexTitle?.name ?? prev?.sessionName;
-      const proposedName = codexName ?? "codex";
+      const baseProposed = codexName ?? "codex";
+      const baseChosen = codexNameChosen(prev, codexTitle);
+      const launched = launchOverride(
+        "codex",
+        thread,
+        cwd,
+        baseProposed,
+        baseChosen,
+        Boolean(prev),
+      );
+      const proposedName = launched.proposedName;
       const busName =
-        prev?.busName ?? awayRows.get(thread)?.name ?? proposedName;
-      const nameChosen = codexNameChosen(prev, codexTitle);
+        prev?.busName ??
+        (launched.fromLaunch ? proposedName : awayRows.get(thread)?.name) ??
+        proposedName;
+      const nameChosen = launched.nameChosen;
       seenAt.set(thread, ++seenSeq);
       const rec = agents.up({
+        ...(launched.replaces !== undefined
+          ? { replaces: launched.replaces }
+          : {}),
         ref: thread,
         kind: "codex",
         proposedName,
@@ -6270,6 +6623,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       clearCodexControlState();
       codexControlWatch.stop();
       closeCodexLockWatch();
+      persistRestore();
       ev("daemon_stop", { pid: process.pid });
       selfCheck?.stop();
       updater?.stop();

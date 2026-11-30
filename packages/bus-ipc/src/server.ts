@@ -15,8 +15,12 @@ import {
   Habits,
   type HabitsRequest,
   type Hello,
+  type LaunchRegisteredReply,
   LinkProofRequest,
   MAX_BODY_BYTES,
+  RegisterLaunchRequest,
+  type RestoreStateReply,
+  RestoreStateRequest,
   SetWaitingRequest,
   type StatusReply,
   StatusRequest,
@@ -81,6 +85,18 @@ export type ServeOptions = {
   ) =>
     | Omit<StatusReply, "v" | "id" | "type">
     | Promise<Omit<StatusReply, "v" | "id" | "type">>;
+  /** #3530: answers a local `restore_state` request without hello. */
+  onRestoreState?: (
+    req: RestoreStateRequest,
+  ) =>
+    | Omit<RestoreStateReply, "v" | "id" | "type">
+    | Promise<Omit<RestoreStateReply, "v" | "id" | "type">>;
+  /** #3530: answers a local `register_launch` request without hello. */
+  onRegisterLaunch?: (
+    req: RegisterLaunchRequest,
+  ) =>
+    | Omit<LaunchRegisteredReply, "v" | "id" | "type">
+    | Promise<Omit<LaunchRegisteredReply, "v" | "id" | "type">>;
 };
 
 export type ServedDaemon = { close: () => Promise<void>; mode: number };
@@ -289,6 +305,84 @@ function handle(sock: Socket, opts: ServeOptions) {
         } catch {}
         send({ type: "waiting_set", id: parsedWaiting.data.id, applied });
         sock.end();
+        return;
+      }
+      if (
+        !hello &&
+        opts.onRestoreState &&
+        typeof raw === "object" &&
+        raw !== null &&
+        (raw as { type?: unknown }).type === "restore_state"
+      ) {
+        answered = true;
+        sock.pause();
+        const parsedRestore = RestoreStateRequest.safeParse(raw);
+        if (!parsedRestore.success) {
+          const id =
+            typeof (raw as { id?: unknown }).id === "string" &&
+            (raw as { id: string }).id
+              ? (raw as { id: string }).id.slice(0, 64)
+              : "0";
+          send({
+            type: "error",
+            id,
+            code: "bad_frame",
+            message: "invalid restore_state request",
+          });
+          sock.end();
+          return;
+        }
+        const { id } = parsedRestore.data;
+        Promise.resolve()
+          .then(() => opts.onRestoreState?.(parsedRestore.data))
+          .then(
+            (r) => {
+              if (r) send({ type: "restore_state", id, ...r });
+              sock.end();
+            },
+            (e: unknown) =>
+              fail(id, e instanceof Error ? e.message : String(e)),
+          );
+        return;
+      }
+      if (
+        !hello &&
+        opts.onRegisterLaunch &&
+        typeof raw === "object" &&
+        raw !== null &&
+        (raw as { type?: unknown }).type === "register_launch"
+      ) {
+        answered = true;
+        sock.pause();
+        const parsedLaunch = RegisterLaunchRequest.safeParse(raw);
+        if (!parsedLaunch.success) {
+          const id =
+            typeof (raw as { id?: unknown }).id === "string" &&
+            (raw as { id: string }).id
+              ? (raw as { id: string }).id.slice(0, 64)
+              : "0";
+          send({
+            type: "error",
+            id,
+            code: "bad_frame",
+            message:
+              parsedLaunch.error.issues[0]?.message ??
+              "invalid register_launch request",
+          });
+          sock.end();
+          return;
+        }
+        const { id } = parsedLaunch.data;
+        Promise.resolve()
+          .then(() => opts.onRegisterLaunch?.(parsedLaunch.data))
+          .then(
+            (r) => {
+              if (r) send({ type: "launch_registered", id, ...r });
+              sock.end();
+            },
+            (e: unknown) =>
+              fail(id, e instanceof Error ? e.message : String(e)),
+          );
         return;
       }
       const parsed = AdapterFrame.safeParse(raw);
