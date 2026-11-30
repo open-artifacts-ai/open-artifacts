@@ -226,6 +226,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // Probes the auth and directory brokers through the real transport: the
   // org owner only (admins too get 404).
   "POST /api/v1/admin/broker-check": { org: "broker.check" },
+  // #2619 GitHub events integration: signed HMAC webhook (no session), owner/admin
+  // repo management, and active non-guest member scoped event read.
+  "POST /webhooks/github": {
+    signed: "GitHub X-Hub-Signature-256 HMAC-SHA256 over raw body",
+  },
+  "GET /api/v1/integrations/github/repos": { org: "github.manage" },
+  "PUT /api/v1/integrations/github/repos": { org: "github.manage" },
+  "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+    org: "github.manage",
+  },
+  "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "GET /api/v1/integrations/github/events": { org: "github.read" },
   // Parity 2: dismiss a notice (R.noticeDismiss). guest_shares: one's own,
   // any non-guest member; guest_summary: install-wide, the org owner only.
   "POST /api/v1/notices/guest_shares/dismiss": { org: "notices.own" },

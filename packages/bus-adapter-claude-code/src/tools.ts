@@ -113,27 +113,32 @@ export const TOOLS = [
   {
     name: "follow",
     description:
-      "Follow an Open Artifacts artifact, by id or link, to get a notice when it changes.",
+      "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
     inputSchema: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "unfollow",
-    description: "Stop following an artifact, by id or link.",
+    description:
+      "Stop following an artifact, GitHub PR, or repo releases (id or link).",
     inputSchema: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "following",
-    description: "List the artifacts you follow.",
+    description: "List the artifacts and GitHub PRs or repos you follow.",
     inputSchema: none,
   },
   {
@@ -347,10 +352,16 @@ async function followTool(
   args: Record<string, unknown>,
   request: Request,
 ): Promise<ToolResult> {
-  const artifact =
-    typeof args.artifact === "string" ? args.artifact.trim() : "";
+  const raw =
+    typeof args.target === "string" && args.target.trim()
+      ? args.target
+      : args.artifact;
+  const artifact = typeof raw === "string" ? raw.trim() : "";
   if (name !== "following" && !artifact)
-    return text("oa-bus: artifact is required (an id or a link)", true);
+    return text(
+      "oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)",
+      true,
+    );
   const r =
     name === "following"
       ? await request({ type: "following" })

@@ -8,6 +8,7 @@ export * from "./comments.js";
 export * from "./doc-frames.js";
 export * from "./errors.js";
 export * from "./formats.js";
+export * from "./github.js";
 export * from "./hosted/index.js";
 export * from "./hosts.js";
 export * from "./ids.js";

@@ -321,4 +321,10 @@ export interface Env {
   WORKER_NAME?: string;
   /** OAUTH_KV's namespace id (filters KV analytics); unset -> no kv_writes. */
   OAUTH_KV_ID?: string;
+  /** GitHub App webhook HMAC-SHA256 secret (#2619). Never logged or returned. */
+  GITHUB_WEBHOOK_SECRET?: string;
+  /** Optional secondary GitHub webhook secret for zero-downtime rotation (#2619). */
+  GITHUB_WEBHOOK_SECRET_NEXT?: string;
+  /** Optional dedicated per-installation rate limit for GitHub webhooks; falls back to RL_ANON_WRITES. */
+  RL_GITHUB_WEBHOOK?: RateLimit;
 }

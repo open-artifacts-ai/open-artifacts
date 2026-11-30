@@ -219,7 +219,8 @@ describe("the notice template carries no authored text", () => {
         expect(n.artifactId).toBe(id);
         expect(n.from).toBe(NOTICE_SENDER);
         expect(n.url).toBe(url);
-        expect(n.text).toBe(noticeText(n.kind, n.version, url));
+        expect(n.version).toBeTypeOf("number");
+        expect(n.text).toBe(noticeText(n.kind, n.version as number, url));
         // #3132: a follow's notice says when the follow began, a number, never words.
         expect(n.originAt === undefined || Number.isFinite(n.originAt)).toBe(
           true,

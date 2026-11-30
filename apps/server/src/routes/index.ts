@@ -19,6 +19,7 @@ import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
 import { mountComments } from "./comments.js";
 import { mountDirectory } from "./directory.js";
+import { mountGithub } from "./github.js";
 import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
 import { mountOnboarding } from "./onboarding.js";
@@ -52,6 +53,7 @@ export function mountRoutes(app: AppType): void {
   mountOnboarding(app);
   mountSpaces(app);
   mountDirectory(app);
+  mountGithub(app);
   mountArtifacts(app);
   mountUploads(app);
   mountShares(app);

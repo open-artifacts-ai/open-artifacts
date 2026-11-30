@@ -35,13 +35,15 @@ const call = (
 ) => callTool(name, args, d.client);
 
 describe("follow tools: shape", () => {
-  it("are plain and short, and take an artifact id or link", () => {
+  it("are plain and short, and accept an artifact id/link or GitHub PR/repo link", () => {
     for (const n of ["follow", "unfollow"]) {
       const t = TOOLS.find((x) => x.name === n);
-      expect(t?.inputSchema).toEqual({
+      expect(t?.inputSchema).toMatchObject({
         type: "object",
-        properties: { artifact: { type: "string" } },
-        required: ["artifact"],
+        properties: {
+          artifact: { type: "string" },
+          target: { type: "string" },
+        },
         additionalProperties: false,
       });
       expect(t?.description.length).toBeLessThan(100);
@@ -66,6 +68,22 @@ describe("follow tools: requests", () => {
     expect(d.frames).toEqual([{ type: "follow", artifact: URL_A, late: true }]);
     expect(r).toEqual({
       content: [{ type: "text", text: followText(URL_A) }],
+    });
+  });
+
+  it("follow accepts target as an alias for GitHub PR/repo links", async () => {
+    const ghUrl =
+      "https://github.com/open-artifacts-ai/open-artifacts/pull/2619";
+    const d = daemon(() => ({
+      type: "followed",
+      artifact_id: "ghpr_0123456789abcdef0123456789abcdef",
+      url: ghUrl,
+      followed_at: "2026-11-30T00:00:00.000Z",
+    }));
+    const r = await call("follow", { target: ` ${ghUrl} ` }, d);
+    expect(d.frames).toEqual([{ type: "follow", artifact: ghUrl, late: true }]);
+    expect(r).toEqual({
+      content: [{ type: "text", text: followText(ghUrl) }],
     });
   });
 

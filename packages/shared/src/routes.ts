@@ -573,6 +573,16 @@ export const R = {
    * uncapped org owner only. Anyone else, and an unknown notice, 404.
    */
   noticeDismiss: (notice: NoticeId) => `/api/v1/notices/${seg(notice)}/dismiss`,
+  /** GET -> GithubRepoView[] (org owner or admin). PUT GithubRepoPut -> 200 GithubRepoView. */
+  githubRepos: "/api/v1/integrations/github/repos",
+  /** DELETE -> 204 (org owner or admin). Disconnects repository and drops its follows. */
+  githubRepo: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}`,
+  /** PUT GithubRepoAccessPut -> 200 GithubRepoView (org owner or admin). Sets private-repo followers and drops revoked follows. */
+  githubRepoAccess: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/access`,
+  /** GET (?repo=&limit=) -> GithubEventView[] (active non-guest members, filtered to repos they may access). */
+  githubEvents: "/api/v1/integrations/github/events",
   /**
    * GET -> Onboarding; PUT OnboardingPatch -> Onboarding: the first-run
    * "Get started" checklist's install-wide state, kept on the server. Both
