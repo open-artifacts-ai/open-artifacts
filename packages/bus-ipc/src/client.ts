@@ -5,6 +5,9 @@ import {
   CLIENT_VERSION,
   DaemonFrame,
   type Hello,
+  type LaunchRegisteredReply,
+  type RestorableKind,
+  type RestoreStateReply,
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
@@ -521,6 +524,156 @@ export function daemonSetWaiting(opts: {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
           if (f.type === "waiting_set") return done(() => resolve(f.applied));
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * #3530: asks the local daemon for the live count, saved restorable sessions,
+ * and existing role names (no hello; local 0600 socket only).
+ */
+export function daemonRestoreState(opts: {
+  path: string;
+  cwd?: string;
+  timeoutMs?: number;
+}): Promise<RestoreStateReply> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(new DaemonSilentError("daemon did not answer restore_state")),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "restore_state",
+          type: "restore_state",
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "restore_state") return done(() => resolve(f));
+          if (f.type === "error")
+            return done(() =>
+              reject(
+                new DaemonSilentError(
+                  `daemon refused restore_state: ${f.message}`,
+                ),
+              ),
+            );
+        }
+      } catch (e) {
+        done(() =>
+          reject(
+            new DaemonSilentError(e instanceof Error ? e.message : String(e)),
+          ),
+        );
+      }
+    });
+  });
+}
+
+export type RegisterLaunchResult = Pick<LaunchRegisteredReply, "ok" | "reason">;
+
+/**
+ * #3530: registers a short-lived local handover (`replace` or `start`) with
+ * the daemon before opening a terminal tab (no hello; local 0600 socket only).
+ */
+export function daemonRegisterLaunch(opts: {
+  path: string;
+  mode: "replace" | "start";
+  kind: RestorableKind;
+  roleName: string;
+  cwd: string;
+  replacesRef?: string;
+  timeoutMs?: number;
+}): Promise<RegisterLaunchResult> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(
+            new DaemonSilentError("daemon did not answer register_launch"),
+          ),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "register_launch",
+          type: "register_launch",
+          mode: opts.mode,
+          kind: opts.kind,
+          role_name: opts.roleName,
+          cwd: opts.cwd,
+          ...(opts.replacesRef ? { replaces_ref: opts.replacesRef } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "launch_registered")
+            return done(() =>
+              resolve({
+                ok: f.ok,
+                ...(f.reason === undefined ? {} : { reason: f.reason }),
+              }),
+            );
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }
