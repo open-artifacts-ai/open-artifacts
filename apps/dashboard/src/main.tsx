@@ -916,6 +916,91 @@ async function startMocks() {
     forYou: forYouVariant(params),
     // ?mock=foryou&foryou=held or ?mock=agent-asks (#2577): a held request, the switch and the "listens to" list.
     agentAsks: agentAsksOn(params),
+    // ?mock=github | github-ready | github-writable (#2619): Settings > Integrations preview states.
+    github:
+      params.get("mock") === "github"
+        ? {
+            app: {
+              configured: true,
+              readReady: false,
+              appId: "421098",
+              slug: "acme-oa-reader",
+              permissionsOk: false,
+              permissionsError: null,
+              permissionsCheckedAt: null,
+              hasPrivateKey: false,
+            },
+            repos: [
+              {
+                repo: "acme/core",
+                visibility: "private",
+                installationId: 77001122,
+                suspendedAt: null,
+                allowedUserIds: [fixtures.me.user.id],
+                insiderLogins: ["ada-dev", "dependabot[bot]"],
+                createdAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+                updatedAt: new Date(Date.now() - 3600_000).toISOString(),
+              },
+            ],
+          }
+        : params.get("mock") === "github-ready"
+          ? {
+              app: {
+                configured: true,
+                readReady: true,
+                appId: "421098",
+                slug: "acme-oa-reader",
+                permissionsOk: true,
+                permissionsError: null,
+                permissionsCheckedAt: new Date(
+                  Date.now() - 12 * 60_000,
+                ).toISOString(),
+                hasPrivateKey: true,
+              },
+              repos: [
+                {
+                  repo: "acme/core",
+                  visibility: "private",
+                  installationId: 77001122,
+                  suspendedAt: null,
+                  allowedUserIds: [fixtures.me.user.id],
+                  insiderLogins: ["ada-dev", "dependabot[bot]"],
+                  createdAt: new Date(
+                    Date.now() - 5 * 86_400_000,
+                  ).toISOString(),
+                  updatedAt: new Date(Date.now() - 3600_000).toISOString(),
+                },
+                {
+                  repo: "acme/docs",
+                  visibility: "public",
+                  installationId: 77001122,
+                  suspendedAt: null,
+                  allowedUserIds: [],
+                  insiderLogins: [],
+                  createdAt: new Date(
+                    Date.now() - 3 * 86_400_000,
+                  ).toISOString(),
+                  updatedAt: new Date(Date.now() - 7200_000).toISOString(),
+                },
+              ],
+            }
+          : params.get("mock") === "github-writable"
+            ? {
+                app: {
+                  configured: true,
+                  readReady: false,
+                  appId: "421098",
+                  slug: "acme-oa-reader",
+                  permissionsOk: false,
+                  permissionsError: "writable_permissions",
+                  permissionsCheckedAt: new Date(
+                    Date.now() - 60_000,
+                  ).toISOString(),
+                  hasPrivateKey: true,
+                },
+                repos: [],
+              }
+            : undefined,
   });
   // e2e (#1100): window.__oaDocVersion makes the doc's GET answer that
   // currentVersion, so a test can watch the version pill tick after the room

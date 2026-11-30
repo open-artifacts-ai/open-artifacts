@@ -35,6 +35,8 @@ const TABS: {
   login?: true;
   /** #3017: hidden under usage_off (hosted instances). */
   usage?: true;
+  /** #2619: self-hosted instances only (hidden when hosted). */
+  selfHosted?: true;
 }[] = [
   {
     to: "/settings/profile",
@@ -75,6 +77,12 @@ const TABS: {
     label: "Machines",
     roles: ["owner", "admin", "member"],
     bus: true,
+  },
+  {
+    to: "/settings/integrations",
+    label: "Integrations",
+    roles: ["owner", "admin"],
+    selfHosted: true,
   },
   { to: "/settings/instance", label: "Instance", roles: ["owner", "admin"] },
   {
@@ -139,6 +147,7 @@ export function SettingsLayout() {
             (!t.bus || machines === "full" || machines === "revoke") &&
             (!t.login || login) &&
             (!t.usage || !hasFeature(me, "usage_off")) &&
+            (!t.selfHosted || !me?.instance.hosted) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
           <AppLink
