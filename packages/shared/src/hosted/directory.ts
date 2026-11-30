@@ -299,6 +299,7 @@ export const AuditActionSchema = z.enum([
   "github.repo.save",
   "github.repo.delete",
   "github.repo.access",
+  "github.grant",
   "github.read",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;

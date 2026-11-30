@@ -1097,6 +1097,8 @@ export const TokenSchema = z.object({
   lastUsedAt: z.string().nullable(),
   /** Versions published with this token (absent on older servers). */
   versionsPublished: z.number().int().nonnegative().optional(),
+  /** Whether shared GitHub repo reads are enabled on this token (#2619; default off). */
+  githubReads: z.boolean().optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 
@@ -1104,10 +1106,18 @@ export const TokenCreatedSchema = TokenSchema.extend({ token: z.string() });
 export type TokenCreated = z.infer<typeof TokenCreatedSchema>;
 
 /**
- * PATCH R.token(id) -> Token. The caller's own tokens only (else 404). A
- * token's label is required, so null is 400.
+ * PATCH R.token(id) -> Token. The caller's own tokens only (else 404). Provide
+ * `label`, `githubReads`, or both; toggling `githubReads` needs a browser session.
  */
-export const TokenPatchSchema = z.strictObject({ label: TokenLabelSchema });
+export const TokenPatchSchema = z
+  .strictObject({
+    label: TokenLabelSchema.optional(),
+    githubReads: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.label !== undefined || v.githubReads !== undefined,
+    "Send label or githubReads",
+  );
 export type TokenPatch = z.infer<typeof TokenPatchSchema>;
 export type TokenPatchInput = z.input<typeof TokenPatchSchema>;
 
@@ -1171,6 +1181,8 @@ export const OAuthClientSchema = z.object({
   clientVersion: z.string().optional(),
   /** Versions published through this grant. */
   versionsPublished: z.number().int().nonnegative().optional(),
+  /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
+  githubReads: z.boolean().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 
@@ -1305,11 +1317,17 @@ export type BusAgents = z.infer<typeof BusAgentsSchema>;
 
 /**
  * PATCH R.oauthClient(grantId) -> OAuthClient. The caller's own grants only
- * (else 404); null clears the label.
+ * (else 404); null clears the label. Toggling `githubReads` needs a browser session.
  */
-export const OAuthClientPatchSchema = z.strictObject({
-  label: AgentLabelSchema.nullable(),
-});
+export const OAuthClientPatchSchema = z
+  .strictObject({
+    label: AgentLabelSchema.nullable().optional(),
+    githubReads: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.label !== undefined || v.githubReads !== undefined,
+    "Send label or githubReads",
+  );
 export type OAuthClientPatch = z.infer<typeof OAuthClientPatchSchema>;
 export type OAuthClientPatchInput = z.input<typeof OAuthClientPatchSchema>;
 

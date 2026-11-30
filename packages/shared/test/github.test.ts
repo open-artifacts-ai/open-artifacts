@@ -187,9 +187,7 @@ describe("Slice 2 path/ref validators and read input schemas", () => {
     expect(parseGithubRef("main?foo=bar")).toBeNull();
     expect(parseGithubRef("main//branch")).toBeNull();
 
-    expect(parseGithubFilePath("/apps/server/src/index.ts")).toBe(
-      "apps/server/src/index.ts",
-    );
+    expect(parseGithubFilePath("/src/index.ts")).toBe("src/index.ts");
     expect(parseGithubFilePath("../secrets.txt")).toBeNull();
     expect(parseGithubFilePath("src/../../etc/passwd")).toBeNull();
     expect(parseGithubFilePath("foo\\bar")).toBeNull();

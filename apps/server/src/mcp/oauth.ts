@@ -17,7 +17,12 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
-import { callerOf, capOfCaller, requireUser } from "../auth/authz.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { withCred } from "../auth/cred.js";
 import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
@@ -45,6 +50,7 @@ import {
   lateVersion,
   pruneGrantUsage,
   redirectInfo,
+  setGrantGithubReads,
   setGrantLabel,
   touchGrant,
   uaFamily,
@@ -668,6 +674,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
       ? { clientVersion: clientVersionOf(u?.clientVersion) as string }
       : {}),
     ...(from.success ? { versionsPublished: u?.versionsPublished ?? 0 } : {}),
+    ...(u?.githubReads === 1 ? { githubReads: true } : {}),
   };
 }
 
@@ -719,12 +726,61 @@ export function mountOAuth(app: AppType): void {
 
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
-    if (!canConnect(requireUser(c))) throw notFound();
+    const u = requireUser(c);
+    if (!canConnect(u)) throw notFound();
     const { user, grant } = await ownGrant(c);
-    const { label } = await jsonBody(c, OAuthClientPatchSchema);
-    await setGrantLabel(c.env, grant.grantId, user.id, label);
-    const { label: _old, ...rest } = grant;
-    return c.json(label === null ? rest : { ...rest, label });
+    const patch = await jsonBody(c, OAuthClientPatchSchema);
+    if (patch.githubReads !== undefined) {
+      if (c.var.tokenId || !interactiveSession(c)) {
+        throw new ApiError(
+          "forbidden",
+          "Browser session required to change GitHub repo read access",
+        );
+      }
+      if (
+        patch.githubReads &&
+        !orgCan(user, "github.read", { cap: capOfCaller(caller(c)) })
+      ) {
+        throw notFound();
+      }
+    }
+    if (patch.label !== undefined) {
+      await setGrantLabel(c.env, grant.grantId, user.id, patch.label);
+    }
+    if (patch.githubReads !== undefined) {
+      await setGrantGithubReads(
+        c.env,
+        grant.grantId,
+        user.id,
+        patch.githubReads,
+      );
+      await audit(
+        c.env,
+        "github.grant",
+        { type: "agent_grant", id: grant.grantId },
+        userActor(user.id),
+        {
+          detail: {
+            clientName: auditText(grant.clientName),
+            label:
+              (patch.label ?? grant.label)
+                ? auditText(patch.label ?? grant.label ?? "")
+                : null,
+            githubReads: patch.githubReads,
+          },
+        },
+      ).run();
+    }
+    const next: OAuthClient = { ...grant };
+    if (patch.label !== undefined) {
+      if (patch.label === null) delete next.label;
+      else next.label = patch.label;
+    }
+    if (patch.githubReads !== undefined) {
+      if (patch.githubReads) next.githubReads = true;
+      else delete next.githubReads;
+    }
+    return c.json(next);
   });
 
   app.delete(`${R.oauthClients}/:grantId`, async (c) => {

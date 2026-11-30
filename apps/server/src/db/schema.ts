@@ -976,6 +976,8 @@ export const tokens = sqliteTable("tokens", {
   revokedAt: integer("revoked_at"),
   // Versions published with this token (+1 in the publish batch).
   versionsPublished: integer("versions_published").notNull().default(0),
+  // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
+  githubReads: integer("github_reads").notNull().default(0),
 });
 
 // #1291 the bus: one row per machine a member approved through the device
@@ -1076,6 +1078,8 @@ export const agentGrants = sqliteTable(
     lastUsedAt: integer("last_used_at"),
     clientVersion: text("client_version"),
     versionsPublished: integer("versions_published").notNull().default(0),
+    // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
+    githubReads: integer("github_reads").notNull().default(0),
   },
   // Member removal deletes by user_id.
   (t) => [index("agent_grants_user_idx").on(t.userId)],

@@ -34,6 +34,7 @@ const PERMISSIONS_STALE_MS = 6 * 3_600_000;
 const INST_TOKEN_MAX_TTL_MS = 50 * 60_000;
 const INST_TOKEN_REFRESH_MARGIN_MS = 60_000;
 const INST_TOKEN_CACHE_MAX = 256;
+const PRIVATE_READ_CACHE_MAX = 200;
 const CODE_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const APP_ID_RE = /^\d{1,12}$/;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -176,8 +177,47 @@ const installationTokens = new Map<
   { token: string; expiresAt: number }
 >();
 
+export type PrivateReadMemoryEntry = {
+  repo: string;
+  etag: string | null;
+  data: unknown;
+  expiresAt: number;
+};
+
+const privateReadMemory = new Map<string, PrivateReadMemoryEntry>();
+
+export function getPrivateReadMemory(
+  key: string,
+): PrivateReadMemoryEntry | undefined {
+  return privateReadMemory.get(key);
+}
+
+export function setPrivateReadMemory(
+  key: string,
+  entry: PrivateReadMemoryEntry,
+): void {
+  privateReadMemory.delete(key);
+  while (privateReadMemory.size >= PRIVATE_READ_CACHE_MAX) {
+    const oldest = privateReadMemory.keys().next().value;
+    if (oldest === undefined) break;
+    privateReadMemory.delete(oldest);
+  }
+  privateReadMemory.set(key, entry);
+}
+
+export function clearPrivateReadCache(repo?: string): void {
+  if (!repo) {
+    privateReadMemory.clear();
+    return;
+  }
+  for (const [k, v] of privateReadMemory) {
+    if (v.repo === repo) privateReadMemory.delete(k);
+  }
+}
+
 export function clearGithubAppCaches(): void {
   installationTokens.clear();
+  privateReadMemory.clear();
 }
 
 async function importAppSigningKey(pem: string): Promise<CryptoKey> {

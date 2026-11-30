@@ -8,11 +8,13 @@ import {
   GITHUB_READ_MAX_BYTES,
   GITHUB_UNTRUSTED_CONTENT_NOTICE,
   newId,
+  parseGithubFilePath,
   R,
 } from "@oa/shared";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { withCred } from "../src/auth/cred.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
@@ -333,6 +335,7 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
   it("supports PKCS#1/PKCS#8 App JWTs, dual-key rotation, single-repo scoped token minting, CRUD, ETag cache, ACLs, caps, MCP tools & audit", async () => {
     const pubRepo = `org-${tag}/pub-read`;
     const privRepo = `org-${tag}/priv-read`;
+    const spoofRepo = `org-${tag}/spoof-priv`;
     const instPub = 8801;
     const instPriv = 8802;
 
@@ -364,6 +367,20 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
         allowedUserIds: [memberA.userId],
       },
     });
+    // Misconfigured as `public` in admin DB, but upstream GitHub says `private: true`
+    await api(app as never, R.githubRepos, owner.cookie, {
+      method: "PUT",
+      body: {
+        repo: spoofRepo,
+        visibility: "public",
+        installationId: instPriv,
+        allowedUserIds: [memberA.userId],
+      },
+    });
+
+    expect(parseGithubFilePath("/apps/server/src/index.ts")).toBe(
+      "apps/server/src/index.ts",
+    );
 
     // CRUD: GET & PATCH single repo (owner/admin only)
     const rGetRepo = await api(
@@ -483,6 +500,37 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
 
         // Installation-token authenticated reads
         expect(bearer).toBe(SECRET_INST_TOKEN);
+
+        if (url.pathname === `/repos/${pubRepo}`) {
+          return Response.json(
+            { private: false },
+            { headers: { etag: '"repo-pub-meta"' } },
+          );
+        }
+        if (url.pathname === `/repos/${privRepo}`) {
+          return Response.json(
+            { private: true },
+            { headers: { etag: '"repo-priv-meta"' } },
+          );
+        }
+        if (url.pathname === `/repos/${spoofRepo}`) {
+          return Response.json(
+            { private: true },
+            { headers: { etag: '"repo-spoof-meta"' } },
+          );
+        }
+        if (url.pathname === `/repos/${spoofRepo}/contents/secret.ts`) {
+          return new Response("const SECRET_CODE_NEVER_D1 = true;\n", {
+            status: 200,
+            headers: { etag: '"spoof-file-etag"' },
+          });
+        }
+        if (url.pathname === `/repos/${spoofRepo}/commits/${SHA_1}`) {
+          return new Response("diff --git a/secret.ts b/secret.ts\n+secret\n", {
+            status: 200,
+            headers: { etag: '"spoof-diff-etag"' },
+          });
+        }
 
         if (url.pathname === `/repos/${pubRepo}/pulls/2597`) {
           prHits++;
@@ -640,12 +688,14 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
     const mAUser = await getUser(E, memberA.userId);
     const mBUser = await getUser(E, memberB.userId);
 
-    // First read: hits GitHub, mints token scoped strictly to `pub-read` & read-only perms
-    const rPr1 = await readGithubPullRequest(
-      appEnv,
-      callerOf(mAUser),
-      { repo: pubRepo, prNumber: 2597 },
-      {},
+    // Direct session call: hits GitHub, mints token scoped strictly to `pub-read` & read-only perms
+    const rPr1 = await withCred({ kind: "session", id: "sess-a" }, () =>
+      readGithubPullRequest(
+        appEnv,
+        callerOf(mAUser),
+        { repo: pubRepo, prNumber: 2597 },
+        {},
+      ),
     );
     expect(rPr1.cached).toBe(false);
     expect(rPr1.prNumber).toBe(2597);
@@ -661,27 +711,31 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
     expect(prHits).toBe(1);
 
     // Second read by ANOTHER user (memberB) within 30s -> shared cache hit (0 upstream calls!)
-    const rPr2 = await readGithubPullRequest(
-      appEnv,
-      callerOf(mBUser),
-      { repo: pubRepo, prNumber: 2597 },
-      {},
+    const rPr2 = await withCred({ kind: "session", id: "sess-b" }, () =>
+      readGithubPullRequest(
+        appEnv,
+        callerOf(mBUser),
+        { repo: pubRepo, prNumber: 2597 },
+        {},
+      ),
     );
     expect(rPr2.cached).toBe(true);
     expect(prHits).toBe(1);
 
     // Expire cache in DB -> ETag 304 revalidation refreshes TTL cleanly with cached=true
     await E.DB.prepare(
-      "update github_read_cache set expires_at = ?1 where repo = ?2",
+      "update github_read_cache set expires_at = ?1 where repo = ?2 and kind <> 'repo_meta'",
     )
       .bind(Date.now() - 10_000, pubRepo)
       .run();
     return304ForPr = true;
-    const rPr304 = await readGithubPullRequest(
-      appEnv,
-      callerOf(mBUser),
-      { repo: pubRepo, prNumber: 2597 },
-      {},
+    const rPr304 = await withCred({ kind: "session", id: "sess-b" }, () =>
+      readGithubPullRequest(
+        appEnv,
+        callerOf(mBUser),
+        { repo: pubRepo, prNumber: 2597 },
+        {},
+      ),
     );
     expect(rPr304.cached).toBe(true);
     expect(prHits).toBe(2);
@@ -734,9 +788,157 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
     expect(rVerifyRot.status).toBe(200);
     rejectFirstJwtForRotation = false;
 
-    // MCP read tools via memberA's PAT across ALL 5 tools (PR, checks, releases, file, diff)
-    const patA = (await createPat(E, memberA.userId, "mcp-gh")).token;
+    // Upstream privacy verification BEFORE serving reads + zero D1 body persistence for private repos:
+    // spoofRepo was saved `public` before any webhook arrived, yet GitHub GET /repos/{repo} reports `private: true`.
+    // Non-ACL memberB MUST be denied on first read, D1 visibility flips to `private`, and private file/diff bodies stay in memory only (NEVER in D1!).
+    const rSpoofDenied = await app.fetch(
+      new Request(
+        `https://${E.APP_HOST}${R.githubRepoContents(`org-${tag}`, "spoof-priv")}?sha=${SHA_1}&path=secret.ts`,
+        { headers: { cookie: memberB.cookie } },
+      ),
+      appEnv as never,
+    );
+    expect(rSpoofDenied.status).toBe(404);
+    expect(
+      await E.DB.prepare("select visibility from github_repos where repo = ?1")
+        .bind(spoofRepo)
+        .first<{ visibility: string }>(),
+    ).toEqual({ visibility: "private" });
+
+    // ACL memberA reads private file & diff -> 200 (miss then memory cache hit), zero file/diff rows in D1!
+    const rSpoofFile1 = await app.fetch(
+      new Request(
+        `https://${E.APP_HOST}${R.githubRepoContents(`org-${tag}`, "spoof-priv")}?sha=${SHA_1}&path=secret.ts`,
+        { headers: { cookie: memberA.cookie } },
+      ),
+      appEnv as never,
+    );
+    expect(rSpoofFile1.status).toBe(200);
+    const spoofFile1 = (await rSpoofFile1.json()) as {
+      content: string;
+      cached: boolean;
+    };
+    expect(spoofFile1.content).toContain("SECRET_CODE_NEVER_D1");
+    expect(spoofFile1.cached).toBe(false);
+
+    const rSpoofFile2 = await app.fetch(
+      new Request(
+        `https://${E.APP_HOST}${R.githubRepoContents(`org-${tag}`, "spoof-priv")}?sha=${SHA_1}&path=secret.ts`,
+        { headers: { cookie: memberA.cookie } },
+      ),
+      appEnv as never,
+    );
+    expect(rSpoofFile2.status).toBe(200);
+    expect(((await rSpoofFile2.json()) as { cached: boolean }).cached).toBe(
+      true,
+    );
+
+    const rSpoofDiff = await app.fetch(
+      new Request(
+        `https://${E.APP_HOST}${R.githubRepoDiff(`org-${tag}`, "spoof-priv")}?sha=${SHA_1}`,
+        { headers: { cookie: memberA.cookie } },
+      ),
+      appEnv as never,
+    );
+    expect(rSpoofDiff.status).toBe(200);
+
+    expect(
+      await E.DB.prepare(
+        "select count(*) as n from github_read_cache where repo = ?1 and kind in ('file', 'diff')",
+      )
+        .bind(spoofRepo)
+        .first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+
+    // Per-connection grant opt-in (#2619 Step 2): PATs & OAuth grants default OFF until enabled via browser session!
+    const createdPatA = await createPat(E, memberA.userId, "mcp-gh");
+    const patA = createdPatA.token;
+
+    // Default-OFF: REST and MCP refuse with 403 forbidden before touching upstream!
+    const rRestPatDenied = await app.fetch(
+      new Request(
+        `https://${E.APP_HOST}${R.githubRepoPull(`org-${tag}`, "pub-read", 2597)}`,
+        { headers: { authorization: `Bearer ${patA}` } },
+      ),
+      appEnv as never,
+    );
+    expect(rRestPatDenied.status).toBe(403);
+
     const mcpA = await connect(patA, { env: appEnv });
+    const mcpOff = await tool(mcpA, "github_get_pr", {
+      repo: pubRepo,
+      prNumber: 2597,
+    });
+    expect(mcpOff.isError).toBe(true);
+    expect(textOf(mcpOff)).toContain("forbidden");
+
+    // Agent holding PAT CANNOT self-enable githubReads (403 browser session required); other user gets 404
+    const rSelfEnable = await app.fetch(
+      new Request(`https://${E.APP_HOST}${R.token(createdPatA.id)}`, {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${patA}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ githubReads: true }),
+      }),
+      appEnv as never,
+    );
+    expect(rSelfEnable.status).toBe(403);
+    expect(
+      (
+        await api(app as never, R.token(createdPatA.id), memberB.cookie, {
+          method: "PATCH",
+          body: { githubReads: true },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Member enables githubReads via browser session -> MCP & REST now succeed!
+    const rEnablePatA = await api(
+      app as never,
+      R.token(createdPatA.id),
+      memberA.cookie,
+      { method: "PATCH", body: { githubReads: true } },
+    );
+    expect(rEnablePatA.status).toBe(200);
+    expect(
+      ((await rEnablePatA.json()) as { githubReads: boolean }).githubReads,
+    ).toBe(true);
+
+    // Per-OAuth grant opt-in: default OFF -> 403 forbidden; browser toggle ON -> succeeds; toggle OFF -> 403
+    const grantId = `gr-${tag}`;
+    await withCred({ kind: "oauth_grant", id: grantId }, async () => {
+      await expect(
+        readGithubPullRequest(
+          appEnv,
+          callerOf(mAUser),
+          { repo: pubRepo, prNumber: 2597 },
+          {},
+        ),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    });
+    await E.DB.prepare(
+      "insert into agent_grants (grant_id, user_id, github_reads) values (?1, ?2, 1)",
+    )
+      .bind(grantId, memberA.userId)
+      .run();
+    await withCred({ kind: "oauth_grant", id: grantId }, async () => {
+      const okGrant = await readGithubPullRequest(
+        appEnv,
+        callerOf(mAUser),
+        { repo: pubRepo, prNumber: 2597 },
+        {},
+      );
+      expect(okGrant.prNumber).toBe(2597);
+    });
+    await E.DB.prepare(
+      "update agent_grants set github_reads = 0 where grant_id = ?1",
+    )
+      .bind(grantId)
+      .run();
+
+    // MCP read tools via opted-in patA across ALL 5 tools (PR, checks, releases, file, diff)
     const mcpPr = await tool(mcpA, "github_get_pr", {
       repo: pubRepo,
       prNumber: 2597,
@@ -810,9 +1012,13 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
       "diff --git",
     );
 
-    // memberB's MCP tool call against privRepo -> not_found!
-    const patB = (await createPat(E, memberB.userId, "mcp-gh-b")).token;
-    const mcpB = await connect(patB, { env: appEnv });
+    // memberB's opted-in PAT calling MCP against privRepo -> still not_found (ACL denies)!
+    const createdPatB = await createPat(E, memberB.userId, "mcp-gh-b");
+    await api(app as never, R.token(createdPatB.id), memberB.cookie, {
+      method: "PATCH",
+      body: { githubReads: true },
+    });
+    const mcpB = await connect(createdPatB.token, { env: appEnv });
     const mcpPrivDenied = await tool(mcpB, "github_get_pr", {
       repo: privRepo,
       prNumber: 99,
@@ -820,16 +1026,35 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
     expect(mcpPrivDenied.isError).toBe(true);
     expect(textOf(mcpPrivDenied)).toContain("not_found");
     expect(seenAuths.length).toBeGreaterThan(0);
+
+    // Toggling githubReads back OFF immediately revokes MCP access for patA!
+    expect(
+      (
+        await api(app as never, R.token(createdPatA.id), memberA.cookie, {
+          method: "PATCH",
+          body: { githubReads: false },
+        })
+      ).status,
+    ).toBe(200);
+    const mcpRevoked = await tool(mcpA, "github_get_pr", {
+      repo: pubRepo,
+      prNumber: 2597,
+    });
+    expect(mcpRevoked.isError).toBe(true);
+    expect(textOf(mcpRevoked)).toContain("forbidden");
+
     await mcpA.close();
     await mcpB.close();
 
     // Rate limit enforcement: per-user hourly cap blocks excess reads with 429 rate_limited
     try {
-      await readGithubPullRequest(
-        appEnv,
-        callerOf(mAUser),
-        { repo: pubRepo, prNumber: 2597 },
-        { limits: { userHourly: 1 } },
+      await withCred({ kind: "session", id: "sess-a" }, () =>
+        readGithubPullRequest(
+          appEnv,
+          callerOf(mAUser),
+          { repo: pubRepo, prNumber: 2597 },
+          { limits: { userHourly: 1 } },
+        ),
       );
       expect.unreachable("expected rate_limited");
     } catch (e: unknown) {

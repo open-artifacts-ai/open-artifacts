@@ -20,6 +20,7 @@ import {
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller } from "../auth/authz.js";
+import { type Cred, currentCred } from "../auth/cred.js";
 import { orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { type Cap, refundAll, takeAll } from "../email/send.js";
@@ -30,13 +31,16 @@ import { sha256Hex } from "../util/crypto.js";
 import { audit, credOf, userActor, withRequestCred } from "./audit.js";
 import {
   canAccessGithubRepo,
+  enforceGithubRepoPrivate,
   type GithubRepoRow,
   getGithubRepo,
 } from "./github.js";
 import {
   assertGithubReadsEnabled,
+  getPrivateReadMemory,
   getRepoInstallationToken,
   githubApiFetch,
+  setPrivateReadMemory,
 } from "./github-app.js";
 
 export const GITHUB_READ_USER_HOURLY_LIMIT = 300;
@@ -122,6 +126,92 @@ async function readCappedBytes(
   return { bytes: out, truncated };
 }
 
+/** Per-connection grant opt-in (#2619 Step 2): default OFF for PATs & OAuth grants. */
+async function grantAllowsGithubReads(
+  env: Env,
+  userId: string,
+  cred: Cred | null,
+): Promise<boolean> {
+  if (!cred) return false;
+  if (cred.kind === "session") return true;
+  if (cred.kind === "pat") {
+    if (!cred.id) return false;
+    const row = await stmt(
+      env.DB,
+      `select github_reads as githubReads from tokens
+       where id = ?1 and user_id = ?2 and revoked_at is null`,
+    )
+      .bind(cred.id, userId)
+      .first<{ githubReads: number }>();
+    return row?.githubReads === 1;
+  }
+  if (cred.kind === "oauth_grant") {
+    if (!cred.id) return false;
+    const row = await stmt(
+      env.DB,
+      `select github_reads as githubReads from agent_grants
+       where grant_id = ?1 and user_id = ?2`,
+    )
+      .bind(cred.id, userId)
+      .first<{ githubReads: number }>();
+    return row?.githubReads === 1;
+  }
+  return false;
+}
+
+/**
+ * Verifies GitHub's own `repository.private` metadata (cached briefly in D1
+ * as a boolean — zero source content) BEFORE serving any read. If GitHub
+ * reports `private: true` on a repo configured as `public`, flips D1 to
+ * `private` and re-checks membership ACLs immediately.
+ */
+async function verifyUpstreamRepoPrivacy(
+  env: Env,
+  repoRow: GithubRepoRow,
+  now: number,
+  instanceLimit: number,
+  hourBucket: string,
+): Promise<GithubRepoRow> {
+  if (repoRow.installationId === null) return repoRow;
+  const ctx: AuthorizedReadCtx = {
+    repoRow,
+    installationId: repoRow.installationId,
+    actorUserId: "",
+    now,
+    instanceLimit,
+    hourBucket,
+  };
+  const [owner = "", name = ""] = repoRow.repo.split("/");
+  const { data } = await cachedGithubGet<{ private: boolean }>(
+    env,
+    ctx,
+    "repo_meta",
+    "meta",
+    MUTABLE_CACHE_TTL_MS,
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+    "application/vnd.github+json",
+    async (res) => {
+      const raw = await parseJsonCapped<Record<string, unknown>>(res);
+      if (typeof raw.private !== "boolean") {
+        throw new ApiError(
+          "github_unavailable",
+          "GitHub repository metadata missing privacy flag",
+        );
+      }
+      return { private: raw.private };
+    },
+  );
+  if (data.private && repoRow.visibility !== "private") {
+    if (await enforceGithubRepoPrivate(env, repoRow.repo, now)) {
+      logWarn("github_repo_privacy_corrected", undefined, {
+        repo: repoRow.repo,
+      });
+    }
+    return { ...repoRow, visibility: "private" };
+  }
+  return repoRow;
+}
+
 async function authorizeGithubRead(
   env: Env,
   caller: Caller,
@@ -138,11 +228,17 @@ async function authorizeGithubRead(
   ) {
     throw new ApiError("not_found", "Not found");
   }
+  if (!(await grantAllowsGithubReads(env, user.id, currentCred()))) {
+    throw new ApiError(
+      "forbidden",
+      "GitHub repo reads are not enabled for this agent grant or token",
+    );
+  }
   const repo = parseGithubRepoFullName(rawRepo);
   if (!repo) {
     throw new ApiError("bad_request", "Invalid GitHub repository");
   }
-  const repoRow = await getGithubRepo(env, repo);
+  let repoRow = await getGithubRepo(env, repo);
   if (!(await canAccessGithubRepo(env, user, repoRow)) || !repoRow) {
     throw new ApiError("not_found", "Not found");
   }
@@ -152,8 +248,24 @@ async function authorizeGithubRead(
       "GitHub App installation is not linked for this repository",
     );
   }
+  const installationId = repoRow.installationId;
 
   const now = opts.now ?? Date.now();
+  const instanceLimit =
+    opts.limits?.instanceHourly ?? GITHUB_READ_INSTANCE_HOURLY_LIMIT;
+  const hourBucket = new Date(now).toISOString().slice(0, 13);
+
+  repoRow = await verifyUpstreamRepoPrivacy(
+    env,
+    repoRow,
+    now,
+    instanceLimit,
+    hourBucket,
+  );
+  if (!(await canAccessGithubRepo(env, user, repoRow))) {
+    throw new ApiError("not_found", "Not found");
+  }
+
   if (env.RL_GITHUB_READ) {
     const rl = await env.RL_GITHUB_READ.limit({ key: `ghr:u:${user.id}` });
     if (!rl.success) {
@@ -164,12 +276,9 @@ async function authorizeGithubRead(
   const actor = withRequestCred(userActor(user.id));
   const cred = credOf(actor);
   const credKey = cred?.id ? `${cred.kind}:${cred.id}` : `user:${user.id}`;
-  const hourBucket = new Date(now).toISOString().slice(0, 13);
 
   const agentLimit = opts.limits?.agentHourly ?? GITHUB_READ_AGENT_HOURLY_LIMIT;
   const userLimit = opts.limits?.userHourly ?? GITHUB_READ_USER_HOURLY_LIMIT;
-  const instanceLimit =
-    opts.limits?.instanceHourly ?? GITHUB_READ_INSTANCE_HOURLY_LIMIT;
 
   const refused = await takeAll(env, [
     [`ghr:a:${credKey}`, agentLimit, hourBucket],
@@ -184,7 +293,7 @@ async function authorizeGithubRead(
 
   return {
     repoRow,
-    installationId: repoRow.installationId,
+    installationId,
     actorUserId: user.id,
     now,
     instanceLimit,
@@ -240,14 +349,26 @@ async function cachedGithubGet<T>(
   const cacheKey = await sha256Hex(
     `${kind}:${auth.repoRow.repo}:${cacheKeyRaw}`,
   );
-  const row = await stmt(
-    env.DB,
-    `select etag, payload_json as payloadJson, fetched_at as fetchedAt, expires_at as expiresAt
-     from github_read_cache where cache_key = ?1`,
-  )
-    .bind(cacheKey)
-    .first<CacheRow>();
+  // Private file and diff bodies must never land in D1 (D1 Time Travel retains
+  // deleted/overwritten rows for weeks): keep them in isolate memory only.
+  const memoryOnly =
+    auth.repoRow.visibility === "private" &&
+    (kind === "file" || kind === "diff");
 
+  const mem = memoryOnly ? getPrivateReadMemory(cacheKey) : undefined;
+  const row = memoryOnly
+    ? null
+    : await stmt(
+        env.DB,
+        `select etag, payload_json as payloadJson, fetched_at as fetchedAt, expires_at as expiresAt
+         from github_read_cache where cache_key = ?1`,
+      )
+        .bind(cacheKey)
+        .first<CacheRow>();
+
+  if (mem && mem.expiresAt > auth.now) {
+    return { data: mem.data as T, cached: true };
+  }
   if (row && row.expiresAt > auth.now) {
     try {
       return { data: JSON.parse(row.payloadJson) as T, cached: true };
@@ -275,8 +396,20 @@ async function cachedGithubGet<T>(
     method: "GET",
     bearer: token,
     accept,
-    etag: row?.etag ?? null,
+    etag: (memoryOnly ? mem?.etag : row?.etag) ?? null,
   });
+
+  if (res.status === 304 && mem) {
+    await res.body?.cancel().catch(() => {});
+    await refundAll(env, instCaps);
+    setPrivateReadMemory(cacheKey, {
+      repo: auth.repoRow.repo,
+      etag: mem.etag,
+      data: mem.data,
+      expiresAt: auth.now + ttlMs,
+    });
+    return { data: mem.data as T, cached: true };
+  }
 
   if (res.status === 304 && row) {
     await res.body?.cancel().catch(() => {});
@@ -311,26 +444,35 @@ async function cachedGithubGet<T>(
 
   const data = await parseResponse(res);
   const etag = strOrNull(res.headers.get("etag"), 256);
-  await stmt(
-    env.DB,
-    `insert into github_read_cache (cache_key, repo, kind, etag, payload_json, fetched_at, expires_at)
-     values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-     on conflict(cache_key) do update set
-       etag = excluded.etag,
-       payload_json = excluded.payload_json,
-       fetched_at = excluded.fetched_at,
-       expires_at = excluded.expires_at`,
-  )
-    .bind(
-      cacheKey,
-      auth.repoRow.repo,
-      kind,
+  if (memoryOnly) {
+    setPrivateReadMemory(cacheKey, {
+      repo: auth.repoRow.repo,
       etag,
-      JSON.stringify(data),
-      auth.now,
-      auth.now + ttlMs,
+      data,
+      expiresAt: auth.now + ttlMs,
+    });
+  } else {
+    await stmt(
+      env.DB,
+      `insert into github_read_cache (cache_key, repo, kind, etag, payload_json, fetched_at, expires_at)
+       values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+       on conflict(cache_key) do update set
+         etag = excluded.etag,
+         payload_json = excluded.payload_json,
+         fetched_at = excluded.fetched_at,
+         expires_at = excluded.expires_at`,
     )
-    .run();
+      .bind(
+        cacheKey,
+        auth.repoRow.repo,
+        kind,
+        etag,
+        JSON.stringify(data),
+        auth.now,
+        auth.now + ttlMs,
+      )
+      .run();
+  }
 
   return { data, cached: false };
 }

@@ -26,3 +26,7 @@ CREATE TABLE `github_read_cache` (
 );
 CREATE INDEX `github_read_cache_repo_idx` ON `github_read_cache` (`repo`);
 CREATE INDEX `github_read_cache_expires_idx` ON `github_read_cache` (`expires_at`);
+
+-- Per-connection repo-read opt-in (#2619 Step 2): default OFF until a member enables it.
+alter table tokens add column github_reads integer not null default 0;
+alter table agent_grants add column github_reads integer not null default 0;

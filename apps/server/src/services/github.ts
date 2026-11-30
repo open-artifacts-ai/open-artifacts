@@ -63,7 +63,7 @@ import {
   FANOUT_MAX,
   knownKey,
 } from "./follow-shared.js";
-import { clearGithubAppCaches } from "./github-app.js";
+import { clearGithubAppCaches, clearPrivateReadCache } from "./github-app.js";
 import { getUser } from "./users.js";
 
 /** Max raw webhook body buffered before verification (1 MiB). */
@@ -392,7 +392,9 @@ export async function patchGithubRepo(
     .run();
 
   if (nextVisibility === "private") {
-    await pruneUnauthorizedRepoFollows(env, repo);
+    await enforceGithubRepoPrivate(env, repo, now);
+  } else {
+    clearPrivateReadCache(repo);
   }
   if (
     existing.installationId !== null &&
@@ -452,6 +454,33 @@ async function replaceRepoAccessList(
   ]);
   await pruneUnauthorizedRepoFollows(env, repo);
   return validIds;
+}
+
+/**
+ * Marks `repo` private if not already, scrubs any D1 file/diff cache rows
+ * (D1 Time Travel protection), clears in-memory private bodies, and prunes
+ * non-ACL follows. Never downgrades `private` to `public`.
+ */
+export async function enforceGithubRepoPrivate(
+  env: Env,
+  repo: string,
+  now = Date.now(),
+): Promise<boolean> {
+  const upd = await stmt(
+    env.DB,
+    "update github_repos set visibility = 'private', updated_at = ?2 where repo = ?1 and visibility <> 'private'",
+  )
+    .bind(repo, now)
+    .run();
+  await stmt(
+    env.DB,
+    "delete from github_read_cache where repo = ?1 and kind in ('file', 'diff')",
+  )
+    .bind(repo)
+    .run();
+  clearPrivateReadCache(repo);
+  await pruneUnauthorizedRepoFollows(env, repo);
+  return (upd.meta.changes ?? 0) > 0;
 }
 
 async function pruneUnauthorizedRepoFollows(
@@ -1109,14 +1138,7 @@ export async function handleGithubWebhook(
   let effectiveRepoRow = repoRow;
   const repoPrivate = repoObj?.private;
   if (repoPrivate === true) {
-    if (repoRow.visibility !== "private") {
-      await stmt(
-        env.DB,
-        "update github_repos set visibility = 'private', updated_at = ?2 where repo = ?1 and visibility <> 'private'",
-      )
-        .bind(repoFull, now)
-        .run();
-      await pruneUnauthorizedRepoFollows(env, repoFull);
+    if (await enforceGithubRepoPrivate(env, repoFull, now)) {
       logWarn("github_repo_forced_private", undefined, { repo: repoFull });
     }
     effectiveRepoRow = { ...repoRow, visibility: "private" };

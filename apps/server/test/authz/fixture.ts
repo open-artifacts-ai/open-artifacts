@@ -478,9 +478,13 @@ export async function buildWorld(): Promise<World> {
     }
     if (isForeign(c)) continue;
     const id = u(c);
+    const pat = await createPat(E, id, `mx-${c}`);
+    if (TRAITS[c].mcp) {
+      await run("update tokens set github_reads = 1 where id = ?", pat.id);
+    }
     creds[c] = {
       cookie: await cookieOf(id),
-      token: (await createPat(E, id, `mx-${c}`)).token,
+      token: pat.token,
       email: emails[c],
     };
   }
@@ -492,6 +496,12 @@ export async function buildWorld(): Promise<World> {
       userId: u("staleSynced"),
     },
     E,
+  );
+  const grantId = grant.accessToken.split(":")[1] ?? grant.clientId;
+  await run(
+    "insert into agent_grants (grant_id, user_id, github_reads) values (?, ?, 1) on conflict(grant_id) do update set github_reads = 1",
+    grantId,
+    u("staleSynced"),
   );
   // The grant drives MCP; its PAT is checked on its own (matrix test).
   const staleSyncedPat = creds.staleSynced.token as string;

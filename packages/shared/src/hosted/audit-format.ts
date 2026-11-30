@@ -132,6 +132,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "github.repo.save": "security",
   "github.repo.delete": "security",
   "github.repo.access": "security",
+  "github.grant": "security",
   "github.read": "agents",
 };
 
@@ -857,12 +858,35 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Updated access list for GitHub repository ${repo}`
       : "Updated a GitHub repository access list";
   },
+  "github.grant": (e) => {
+    const enabled = e.detail?.githubReads === true;
+    const label = safeDisplayText(
+      str(e.detail?.label) ?? str(e.detail?.clientName),
+    );
+    const kind = e.target.type === "token" ? "token" : "agent grant";
+    const target = label ? `${kind} ${label}` : kind;
+    return enabled
+      ? `Enabled GitHub repo reads for ${target}`
+      : `Disabled GitHub repo reads for ${target}`;
+  },
   "github.read": (e) => {
-    const kind = safeDisplayText(str(e.detail?.kind));
+    const kind = str(e.detail?.kind);
+    const what =
+      kind === "pr"
+        ? "a GitHub pull request"
+        : kind === "checks" || kind === "checks_run"
+          ? "GitHub checks"
+          : kind === "releases"
+            ? "GitHub releases"
+            : kind === "tags"
+              ? "GitHub tags"
+              : kind === "file"
+                ? "a GitHub file"
+                : kind === "diff"
+                  ? "a GitHub diff"
+                  : "GitHub data";
     const repo = safeDisplayText(str(e.detail?.repo));
-    if (kind && repo) return `Read GitHub ${kind} for ${repo}`;
-    if (repo) return `Read GitHub data for ${repo}`;
-    return "Read GitHub data";
+    return repo ? `Read ${what} in ${repo}` : `Read ${what}`;
   },
 };
 
