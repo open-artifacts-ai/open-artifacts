@@ -29,12 +29,15 @@ export type Mail = {
   meta?: NoticeMeta;
   /** When the hub drops this message if still unacked (ms epoch, BUS_CAPS.mailExpiry). */
   expiresAt?: number;
+  /** #3539: when the message was sent (ms epoch, BUS_CAPS.deliveryMeta). */
+  sentAt?: number;
 };
 type Detail = RefuseFrame["detail"];
 /**
  * `cause` means the harness turned it down; `closed` alone means the session
  * is gone. `queued`: the session cannot take it now (a Codex thread under
- * `codex exec`, or no `codex` binary), so the hub's receipt stays pending.
+ * `codex exec`, or no `codex` binary, or a live session busy in an active turn
+ * when `busy: true`), so the hub's receipt stays pending.
  * `expired`: the transport dropped it past its expiry; nothing is sent to the
  * hub (no ack, no refuse), so the hub's own expiry settles the receipt as
  * Expired.
@@ -44,6 +47,8 @@ export type DeliverOutcome =
   | {
       ok: false;
       reason: "closed" | "timeout" | "queued" | "expired";
+      /** #3539: live session accepted mail into an active turn queue (e.g. Codex `turn/steer`). */
+      busy?: true;
       cause?: Detail;
       /** #2110: on a "closed" outcome, why: a liveness miss (the session may be back) or a delivery refusal. */
       closedBy?: "liveness" | "delivery";
@@ -82,6 +87,8 @@ export function createDeliver(ctx: {
   log?: (msg: string) => void;
   /** Called with `(msgId, frameId)` once an immediate `ack` frame is queued on an open hub link. */
   onAck?: (msgId: string, frameId: string) => void;
+  /** #3539: whether the hub for `msgId` negotiated `BUS_CAPS.deliveryMeta` and accepts `deliver_queued`. */
+  canDeliverQueued?: (msgId: string) => boolean;
   /** #2110: delays of the local retries of a retryable timeout. Default 2 s, 5 s, 15 s. */
   retryDelaysMs?: number[];
 }) {
@@ -213,6 +220,8 @@ export function createDeliver(ctx: {
       frame.expires_at === undefined
         ? Number.NaN
         : Date.parse(frame.expires_at);
+    const parsedSentAt =
+      frame.sent_at === undefined ? Number.NaN : Date.parse(frame.sent_at);
     const done = fn(agent, {
       msg_id,
       from_name: stripTerminalControls(frame.from_name),
@@ -224,6 +233,7 @@ export function createDeliver(ctx: {
         : {}),
       ...(frame.meta === undefined ? {} : { meta: frame.meta }),
       ...(Number.isNaN(parsedExpiry) ? {} : { expiresAt: parsedExpiry }),
+      ...(Number.isNaN(parsedSentAt) ? {} : { sentAt: parsedSentAt }),
     }).catch((e: unknown): DeliverOutcome => {
       ctx.log?.(
         `transport threw: ${e instanceof Error ? e.message : String(e)}`,
@@ -251,6 +261,18 @@ export function createDeliver(ctx: {
             (ctx.onClosed(agent, outcome.closedBy) ?? "delivery") !== "liveness"
           )
             refuse(msg_id, "dropped");
+        } else if (
+          outcome.reason === "queued" &&
+          outcome.busy &&
+          ctx.canDeliverQueued?.(msg_id)
+        ) {
+          ctx.hub.send({
+            v: 1,
+            id: frameId(),
+            type: "deliver_queued",
+            msg_id,
+            reason: "active_turn",
+          });
         }
         // A timeout or a queued stays unrecorded and unacked: the receipt stays pending.
         if (outcome.ok || outcome.reason !== "timeout" || !outcome.retryable) {

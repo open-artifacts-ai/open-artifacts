@@ -8,6 +8,7 @@ import { BusNameSchema } from "./names.ts";
 import { WireNamespaceSchema } from "./namespace.ts";
 import {
   MsgIdSchema,
+  ReplaceKeySchema,
   receiptReasonMatchesState,
   receiptShape,
 } from "./receipts.ts";
@@ -174,6 +175,12 @@ const Send = z.strictObject({
    * refuses `agent_gone`, so an answer never reaches whoever took the name.
    */
   to_id: IdSchema.optional(),
+  /**
+   * #3539 (`BUS_CAPS.deliveryMeta`): optional sender-chosen key; supersedes
+   * earlier pending mail from this sender to the same recipient with the same
+   * key. Sent only to hubs that listed `BUS_CAPS.deliveryMeta`.
+   */
+  replace_key: ReplaceKeySchema.optional(),
   body: BodySchema,
 });
 
@@ -181,6 +188,20 @@ const Ack = z.strictObject({
   ...base,
   type: z.literal("ack"),
   msg_id: MsgIdSchema,
+});
+
+/**
+ * #3539 (`BUS_CAPS.deliveryMeta`): the recipient session is live and accepted
+ * the mail into an active turn queue (e.g. Codex `turn/steer`), so it is not
+ * yet delivered (idle-started) and not offline. The hub relays a non-final
+ * `receipt_update` (`state: "pending", queued: "active_turn"`) to a capable
+ * sender socket; the later `ack` still settles the receipt as `delivered`.
+ */
+const DeliverQueued = z.strictObject({
+  ...base,
+  type: z.literal("deliver_queued"),
+  msg_id: MsgIdSchema,
+  reason: z.literal("active_turn"),
 });
 
 /**
@@ -814,6 +835,8 @@ const Deliver = z
     meta: NoticeMetaSchema.optional(),
     /** When the hub drops this message if it is still unacked; set only with BUS_CAPS.mailExpiry. */
     expires_at: IsoTimeSchema.optional(),
+    /** When the message was sent (#3539); set only with BUS_CAPS.deliveryMeta. */
+    sent_at: IsoTimeSchema.optional(),
   })
   .refine(
     (f) => f.meta === undefined || f.from_name === INSTANCE_SENDER_NAME,
@@ -845,6 +868,7 @@ export const CLIENT_FRAMES = [
   "sessions",
   "send",
   "ack",
+  "deliver_queued",
   "refuse",
   "list",
   "fetch",
@@ -894,6 +918,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   Sessions,
   Send,
   Ack,
+  DeliverQueued,
   Refuse,
   List,
   Fetch,
@@ -942,6 +967,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   Sessions,
   Send,
   Ack,
+  DeliverQueued,
   Refuse,
   List,
   Fetch,
@@ -988,6 +1014,7 @@ export type Frame = z.infer<typeof FrameSchema>;
 export type AgentUpFrame = z.infer<typeof AgentUp>;
 export type SendFrame = z.infer<typeof Send>;
 export type DeliverFrame = z.infer<typeof Deliver>;
+export type DeliverQueuedFrame = z.infer<typeof DeliverQueued>;
 export type RefuseFrame = z.infer<typeof Refuse>;
 export type HelloFrame = z.infer<typeof Hello>;
 export type RenameFrame = z.infer<typeof Rename>;

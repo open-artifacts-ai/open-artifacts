@@ -102,7 +102,8 @@ create table if not exists receipts (
   acked_at integer,
   notified_at integer,
   held_at integer,
-  final_at integer
+  final_at integer,
+  replace_key text
 );
 create index if not exists receipts_to on receipts(to_agent, state);
 create index if not exists receipts_due on receipts(state, expires_at);
@@ -647,6 +648,12 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       "update receipts set final_at = coalesce(acked_at, expires_at) where state != 'pending'",
     );
   }
+  // #3539: optional sender-chosen key for superseding stale pending mail.
+  if (!cols.has("replace_key"))
+    sql.exec("alter table receipts add column replace_key text");
+  sql.exec(
+    "create index if not exists receipts_replace_key on receipts(org_id, from_agent, to_agent, replace_key) where state = 'pending' and replace_key is not null",
+  );
   if (fromB6) {
     sql.exec(
       `delete from mail where id in (select r.id from receipts r join agents a on a.id = r.to_agent

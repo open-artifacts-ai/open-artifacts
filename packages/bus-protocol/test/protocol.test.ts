@@ -161,6 +161,7 @@ describe("frames", () => {
       "sessions",
       "send",
       "ack",
+      "deliver_queued",
       "refuse",
       "list",
       "fetch",

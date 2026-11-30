@@ -11,6 +11,7 @@ import {
   BusNameSchema,
   MAILBOX_RETAIN_MS,
   MsgIdSchema,
+  type QueuedReason,
   type ReceiptReason,
   ReceiptReasonSchema,
   type ReceiptState,
@@ -449,7 +450,12 @@ export type Notice = { msgId: string; meta: SentMeta } & (
   | Outcome
   | { state: "corrected"; reason?: undefined }
 );
-type Final = { msg_id: string; state: ReceiptState; reason?: ReceiptReason };
+type Final = {
+  msg_id: string;
+  state: ReceiptState;
+  reason?: ReceiptReason;
+  queued?: QueuedReason;
+};
 
 /** How long a tool call's send waits past its receipt for delivered (or a refusal or expiry). */
 export const DELIVERED_WAIT_MS = 5000;
@@ -564,7 +570,21 @@ export class Receipts {
   }
 
   update(f: Final, inFlight = false): Notice | undefined {
-    if (f.state === "pending") return undefined;
+    if (f.state === "pending") {
+      // #3539: non-final active_turn update wakes the waiting send_message
+      // tool call immediately without settling the receipt (later ack still
+      // marks delivered and surfaces a late notice).
+      if (f.queued !== "active_turn") return undefined;
+      if (this.#finals.has(f.msg_id) || this.store.isDelivered(f.msg_id))
+        return undefined;
+      if (!this.store.get(f.msg_id)) {
+        const prev = this.#early.get(f.msg_id);
+        if (!prev || prev.state === "pending") this.#keepEarly(f);
+        return undefined;
+      }
+      this.#answer(f);
+      return undefined;
+    }
     // #1760: a delivered after a reasonless expiry (a lost body the recipient
     // did take) is the one final that may follow another. Nothing else does.
     const corrects =
@@ -633,6 +653,7 @@ export class Receipts {
       msg_id: f.msg_id,
       state: f.state,
       ...(f.reason ? { reason: f.reason } : {}),
+      ...(f.queued ? { queued: f.queued } : {}),
     };
     if (w.done) w.done(final);
     else w.final = final;

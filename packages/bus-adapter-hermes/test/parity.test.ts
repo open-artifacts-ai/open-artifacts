@@ -14,6 +14,7 @@ import {
   excerptOf,
   followingText,
   followText,
+  formatAgeStamp,
   linkedLiveNamespace,
   messageHeader,
   movedName,
@@ -27,6 +28,7 @@ import {
   statusSaysText,
   statusSetText,
   stripTerminalControls,
+  suggestNames,
   unfollowText,
 } from "@oa/bus-ipc";
 import { describe, expect, it } from "vitest";
@@ -37,8 +39,10 @@ const none = <T>(v: T | null): T | undefined => v ?? undefined;
 /** The TypeScript answer for a case; null in the arguments stands for undefined. */
 // biome-ignore lint/suspicious/noExplicitAny: cases are untyped JSON
 const ts: Record<string, (...a: any[]) => unknown> = {
-  receiptText: (r, to, n, ex, mv, ln) =>
-    receiptText(r, to, none(n), none(ex), none(mv), none(ln)),
+  receiptText: (r, to, n, ex, mv, ln, sug) =>
+    receiptText(r, to, none(n), none(ex), none(mv), none(ln), none(sug)),
+  suggestNames: (to, roster, ns) => suggestNames(to, roster, none(ns)),
+  formatAgeStamp: (sentAt, now) => formatAgeStamp(sentAt, now) ?? null,
   movedName,
   linkedLiveNamespace: (name, roster) => linkedLiveNamespace(name, roster),
   stripTerminalControls,
@@ -135,6 +139,9 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
   it("receipts, for every state, reason and name length", () => {
     const states = [
       { state: "pending" },
+      { state: "pending", queued: "active_turn" },
+      { state: "pending", queued: "offline" },
+      { state: "pending", queued: "away" },
       { state: "delivered" },
       { state: "expired" },
       { state: "expired", reason: "recipient_closed" },
@@ -362,5 +369,89 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
 
   it("the tools: Pi's names, the MCP tools' descriptions and schemas", () => {
     same([["tools", []]]);
+  });
+
+  it("3-state receipt suggestions, suggestNames, and age-stamps (#3539)", () => {
+    const roster = [
+      {
+        name: "OA Efficiency L - stuck prompt notice",
+        namespace: "ns",
+        state: "live",
+      },
+      {
+        name: "OA Efficiency L - queued worker",
+        namespace: "ns",
+        state: "queued",
+      },
+      { name: "OA Efficiency L - away", namespace: "ns", state: "away" },
+      { name: "Other Efficiency", namespace: "ns", state: "live" },
+      { name: "OA Efficiency L - other ns", namespace: "other", state: "live" },
+    ];
+    const cases: Case[] = [
+      ["suggestNames", ["OA Efficiency L", roster, "ns"]],
+      ["suggestNames", ["Efficiency", roster, "ns"]],
+      ["suggestNames", ["OA Efficiency L", roster, null]],
+      ["suggestNames", ["e", roster, "ns"]],
+      [
+        "receiptText",
+        [
+          { state: "refused", reason: "unknown_agent" },
+          "OA Efficiency L",
+          null,
+          "hi",
+          null,
+          null,
+          ["OA Efficiency L - stuck prompt notice"],
+        ],
+      ],
+      [
+        "receiptText",
+        [
+          { state: "refused", reason: "unknown_agent" },
+          "OA Efficiency L",
+          null,
+          "hi",
+          null,
+          null,
+          [
+            "OA Efficiency L - stuck prompt notice",
+            "OA Efficiency L - queued worker with a long name",
+          ],
+        ],
+      ],
+      ["formatAgeStamp", [NOW, NOW + 60_000]],
+      ["formatAgeStamp", [NOW, NOW + 60_001]],
+      ["formatAgeStamp", [NOW, NOW + 22 * 60_000]],
+      ["formatAgeStamp", [NOW, NOW + 60 * 60_000]],
+      ["formatAgeStamp", [NOW, NOW + 135 * 60_000]],
+      ["formatAgeStamp", [NOW, NOW + 26 * 3600_000]],
+      [
+        "messageHeader",
+        [
+          {
+            from: "alice",
+            to: "bob",
+            namespace: "ns",
+            sentAt: NOW,
+            now: NOW + 22 * 60_000,
+          },
+        ],
+      ],
+      [
+        "deliveredText",
+        [
+          {
+            from: "alice",
+            to: "bob",
+            namespace: "ns",
+            global: true,
+            body: "update",
+            sentAt: NOW,
+            now: NOW + 90 * 60_000,
+          },
+        ],
+      ],
+    ];
+    same(cases);
   });
 });

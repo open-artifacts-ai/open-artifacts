@@ -13,6 +13,7 @@ import {
   FOLLOW_OLD_DAEMON,
   followingText,
   followText,
+  formatAgeStamp,
   linkedLiveNamespace,
   messageHeader,
   movedName,
@@ -31,6 +32,7 @@ import {
   statusSaysText,
   statusSetText,
   stripTerminalControls,
+  suggestNames,
   unconfirmedText,
   unfollowText,
 } from "@oa/bus-ipc";
@@ -711,6 +713,9 @@ describe("the asset's own copy matches the shared copy", () => {
   it.each(["oa-team-e0", long])("receipts for %s", (to) => {
     const cases: [Parameters<typeof receiptText>[0], number | undefined][] = [
       [{ state: "pending" }, undefined],
+      [{ state: "pending", queued: "active_turn" }, undefined],
+      [{ state: "pending", queued: "offline" }, undefined],
+      [{ state: "pending", queued: "away" }, undefined],
       [{ state: "delivered" }, undefined],
       [{ state: "expired" }, undefined],
       [{ state: "expired", reason: "recipient_closed" }, undefined],
@@ -747,6 +752,46 @@ describe("the asset's own copy matches the shared copy", () => {
     );
     const roster = [`${to}-3`, `${to}-2`, `${to}-2x`, "other"];
     expect(copy.movedName(to, roster)).toBe(movedName(to, roster));
+    const hints = [
+      "OA Efficiency L - stuck prompt notice",
+      "OA Efficiency L - queued worker",
+    ];
+    expect(
+      copy.receiptText(
+        { state: "refused", reason: "unknown_agent" },
+        to,
+        undefined,
+        "hi",
+        undefined,
+        undefined,
+        hints,
+      ),
+    ).toBe(
+      receiptText(
+        { state: "refused", reason: "unknown_agent" },
+        to,
+        undefined,
+        "hi",
+        undefined,
+        undefined,
+        hints,
+      ),
+    );
+    const activeRoster = [
+      {
+        name: "OA Efficiency L - stuck prompt notice",
+        namespace: "ns",
+        state: "live",
+      },
+      { name: "OA Efficiency L - away", namespace: "ns", state: "away" },
+      { name: "Other Efficiency", namespace: "ns", state: "live" },
+    ];
+    expect(copy.suggestNames("OA Efficiency L", activeRoster, "ns")).toEqual(
+      suggestNames("OA Efficiency L", activeRoster, "ns"),
+    );
+    expect(copy.suggestNames("Efficiency", activeRoster, "ns")).toEqual(
+      suggestNames("Efficiency", activeRoster, "ns"),
+    );
   });
   it("excerpts", () => {
     for (const body of [
@@ -773,6 +818,25 @@ describe("the asset's own copy matches the shared copy", () => {
       };
       expect(copy.deliveredText(m)).toBe(deliveredText(m));
       expect(copy.messageHeader(m)).toBe(messageHeader(m));
+      const aged = {
+        ...m,
+        sentAt: 1_700_000_000_000,
+        now: 1_700_000_000_000 + 22 * 60_000,
+      };
+      expect(copy.deliveredText(aged)).toBe(deliveredText(aged));
+      expect(copy.messageHeader(aged)).toBe(messageHeader(aged));
+    }
+    for (const delta of [
+      0,
+      60_000,
+      60_001,
+      22 * 60_000,
+      90 * 60_000,
+      26 * 3600_000,
+    ]) {
+      expect(
+        copy.formatAgeStamp(1_700_000_000_000, 1_700_000_000_000 + delta),
+      ).toBe(formatAgeStamp(1_700_000_000_000, 1_700_000_000_000 + delta));
     }
     expect(copy.oversizedText(5, ID)).toBe(oversizedText(5, ID));
   });

@@ -11,6 +11,7 @@ import {
   linkedLiveNamespace,
   movedName,
   REACH_OLD_DAEMON,
+  ReplaceKeySchema,
   reachNamespacesOf,
   reachProposedText,
   receiptText,
@@ -20,6 +21,7 @@ import {
   selfText,
   statusLabelTooLong,
   statusSetText,
+  suggestNames,
   unfollowText,
 } from "@oa/bus-ipc";
 
@@ -60,6 +62,12 @@ export const TOOLS = [
           type: "string",
           description:
             "The recipient's namespace, when the target name exists in several: a global agent's, or a linked project's.",
+        },
+        replace_key: {
+          type: "string",
+          maxLength: 64,
+          description:
+            "Optional key (1-64 chars: letters, digits, . _ : / -). Supersedes any earlier undelivered message from you to the same recipient with the same key.",
         },
       },
       required: ["to", "text"],
@@ -223,11 +231,24 @@ async function run(
         typeof args.to_namespace === "string" && args.to_namespace
           ? args.to_namespace
           : undefined;
+      let replaceKey: string | undefined;
+      if (args.replace_key !== undefined && args.replace_key !== "") {
+        if (
+          typeof args.replace_key !== "string" ||
+          !ReplaceKeySchema.safeParse(args.replace_key).success
+        )
+          return text(
+            "oa-bus: replace_key: use 1 to 64 letters, digits, or . _ : / -",
+            true,
+          );
+        replaceKey = args.replace_key;
+      }
       const r = await request({
         type: "send",
         to,
         body,
         ...(namespace ? { namespace } : {}),
+        ...(replaceKey ? { replace_key: replaceKey } : {}),
       });
       if (r.type !== "receipt") return failed(r);
       // The daemon's copy for a send it gave up on (C16): verbatim, not an error.
@@ -242,8 +263,12 @@ async function run(
         (r.reason === "closed" || r.reason === "revoked") && !namespace
           ? await linkedLive(to, request)
           : undefined;
+      const suggestions =
+        r.reason === "unknown_agent"
+          ? await suggestAgents(to, namespace, request)
+          : undefined;
       return text(
-        receiptText(r, to, n, excerptOf(body), moved, linked),
+        receiptText(r, to, n, excerptOf(body), moved, linked, suggestions),
         r.state === "refused" || r.state === "expired",
       );
     }
@@ -416,6 +441,22 @@ async function linkedLive(
     const r = await request({ type: "list" });
     if (r.type !== "roster") return undefined;
     return linkedLiveNamespace(name, r.agents);
+  } catch {
+    return undefined;
+  }
+}
+
+/** #3539: close active-agent name suggestions for an unknown_agent refusal; undefined when none or roster unavailable. */
+async function suggestAgents(
+  name: string,
+  namespace: string | undefined,
+  request: Request,
+): Promise<string[] | undefined> {
+  try {
+    const r = await request({ type: "list" });
+    if (r.type !== "roster") return undefined;
+    const hints = suggestNames(name, r.agents, namespace);
+    return hints.length > 0 ? hints : undefined;
   } catch {
     return undefined;
   }

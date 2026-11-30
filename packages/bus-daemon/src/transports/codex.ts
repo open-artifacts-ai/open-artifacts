@@ -291,12 +291,18 @@ export const execCodex =
  * A message as the Codex thread reads it: the same notice as Pi and omp, with
  * the bus msg_id on the header line so a retry is recognisable.
  */
-export function codexText(agent: AgentRecord, mail: Mail): string {
+export function codexText(
+  agent: AgentRecord,
+  mail: Mail,
+  now?: number,
+): string {
   const header = `${messageHeader({
     from: mail.from_name,
     to: agent.busName,
     namespace: mail.namespace,
     global: agent.global,
+    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
+    ...(now !== undefined ? { now } : {}),
   })} (msg_id ${mail.msg_id})`;
   // the bus's own oversized notice is not peer text: it is never escaped.
   const text = mail.notice
@@ -328,6 +334,8 @@ export type CodexTransportOptions = {
   >;
   /** Codex's own queue store, read only; default reads `queue_1.sqlite` in `home`. Undefined: cannot tell. */
   queueStore?: (thread: string, head: string) => QueueRead | undefined;
+  /** Clock seam for tests; default `Date.now`. */
+  now?: () => number;
   log?: (msg: string) => void;
   /** The always-on event log: a key and ids, never the message. */
   event?: (
@@ -337,7 +345,7 @@ export type CodexTransportOptions = {
 };
 
 type Queue =
-  | { ok: true; how: "spawned" | "known" | "taken" }
+  | { ok: true; how: "spawned" | "steered" | "known" | "taken" }
   | { ok: false; taken: "maybe" | "no" | "nobin" };
 
 /**
@@ -377,7 +385,7 @@ export class CodexTransport {
     const r = await this.#queue(
       agent.ref,
       mail.msg_id,
-      codexText(agent, mail),
+      codexText(agent, mail, this.opts.now?.()),
       {
         // A hub notice (the instance's own sender) is kept 6 h by the hub.
         ...(mail.from_name === INSTANCE_SENDER_NAME
@@ -385,9 +393,15 @@ export class CodexTransport {
           : {}),
       },
     );
-    // Just queued: a turn taking it acks it late. Found taken on reconcile: acked now.
-    if (r.ok)
-      return r.how === "taken" ? { ok: true } : { ok: false, reason: "queued" };
+    // Just queued: a turn taking it acks it late. Steered into an active turn:
+    // mark busy so createDeliver notifies the sender immediately. Found taken
+    // on reconcile or started idle via turn/start: acked now.
+    if (r.ok) {
+      if (r.how === "taken") return { ok: true };
+      if (r.how === "steered")
+        return { ok: false, reason: "queued", busy: true };
+      return { ok: false, reason: "queued" };
+    }
     return { ok: false, reason: r.taken === "no" ? "timeout" : "queued" };
   }
 
@@ -518,7 +532,7 @@ export class CodexTransport {
       }
       if (result === "steered") {
         this.opts.taken.queued(id);
-        return { ok: true, how: "spawned" };
+        return { ok: true, how: "steered" };
       }
       if (result === "uncertain") {
         this.opts.taken.queued(id, true);

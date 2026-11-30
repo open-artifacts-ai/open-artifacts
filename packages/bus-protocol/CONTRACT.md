@@ -82,8 +82,9 @@ Client to hub (`CLIENT_FRAMES`):
 - `agent_up {agent_ref, kind, proposed_name, namespace, global, name_kind?}`
 - `agent_down {agent_ref}`
 - `sessions {open[], closed[], gone?[]}`: `gone` (`BUS_CAPS.sessionsGone`, #3208) is a distinct subset of `closed` naming sessions that will never reopen.
-- `send {from_ref, to_name, to_namespace?, to_id?, body}`: `to_id` (a reply, the answered mail's `from_id`) makes the hub deliver only to that agent; if `to_name` resolves to another agent or none, the send is refused `agent_gone`.
+- `send {from_ref, to_name, to_namespace?, to_id?, replace_key?, body}`: `to_id` (a reply, the answered mail's `from_id`) makes the hub deliver only to that agent; if `to_name` resolves to another agent or none, the send is refused `agent_gone`. `replace_key` (`BUS_CAPS.deliveryMeta`, #3539) supersedes earlier pending mail from this sender to the same recipient under the same key.
 - `ack {msg_id}`
+- `deliver_queued {msg_id, reason: "active_turn"}` (`BUS_CAPS.deliveryMeta`, #3539): recipient session is live and accepted the mail into an active turn queue; the hub pushes a non-final `receipt_update {state: "pending", queued: "active_turn"}` to a capable sender socket.
 - `refuse {msg_id, reason: "closed", detail}`
 - `list {from_ref}`
 - `fetch {from_ref, msg_id}`
