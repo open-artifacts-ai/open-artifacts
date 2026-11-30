@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.297.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.296.0...v0.297.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add 3-state delivery receipts, age-stamps, replace_key, and unknown_agent hints ([#3543](https://github.com/open-artifacts-ai/open-artifacts/issues/3543)) ([715bad6](https://github.com/open-artifacts-ai/open-artifacts/commit/715bad6709e0ce1083037a0b38e2fe50affdb42b))
+
 ## [0.296.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.1...v0.296.0) (2026-11-30)
 
 
