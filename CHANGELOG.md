@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.294.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.0...v0.294.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **inbox:** render handover card on /inbox and close stale takeovers ([#3524](https://github.com/open-artifacts-ai/open-artifacts/issues/3524)) ([#3525](https://github.com/open-artifacts-ai/open-artifacts/issues/3525)) ([5b10073](https://github.com/open-artifacts-ai/open-artifacts/commit/5b1007385da5386ba3ccc67e251d106e8fa7eeb3))
+
 ## [0.294.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.4...v0.294.0) (2026-11-29)
 
 
