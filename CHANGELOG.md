@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.299.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.298.0...v0.299.0) (2026-11-30)
+
+
+### Features
+
+* **github:** add webhook events and bus PR/repo follows (Refs [#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3551](https://github.com/open-artifacts-ai/open-artifacts/issues/3551)) ([dcca62f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcca62fb44fb46d33d6908dd89de98f46ececb40))
+
 ## [0.298.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.1...v0.298.0) (2026-11-30)
 
 
