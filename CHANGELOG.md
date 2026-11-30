@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.300.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.299.0...v0.300.0) (2026-11-30)
+
+
+### Features
+
+* **github:** add App manifest setup, token minting, repo CRUD and cached reads (Refs [#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3560](https://github.com/open-artifacts-ai/open-artifacts/issues/3560)) ([7efa025](https://github.com/open-artifacts-ai/open-artifacts/commit/7efa0258cdfc28bc0db58b000969de2eef646202))
+
 ## [0.299.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.298.0...v0.299.0) (2026-11-30)
 
 
