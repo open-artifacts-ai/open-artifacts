@@ -742,17 +742,29 @@ async function persistGithubAppPermissions(
     : "writable_permissions";
 
   if (permissionsOk) {
-    const { results: instRows } = await stmt(
+    const { results: repos } = await stmt(
       env.DB,
-      `select distinct installation_id as installationId
-       from github_repos
-       where installation_id is not null and suspended_at is null
-       limit 25`,
-    ).all<{ installationId: number }>();
+      `with installations as (
+         select distinct installation_id from github_repos
+         where installation_id is not null and suspended_at is null
+         order by installation_id limit 25
+       )
+       select r.repo, r.installation_id as installationId,
+         r.created_at as createdAt, r.updated_at as updatedAt
+       from github_repos r join installations i using (installation_id)
+       where r.suspended_at is null order by r.installation_id, r.repo`,
+    ).all<{
+      repo: string;
+      installationId: number;
+      createdAt: number;
+      updatedAt: number;
+    }>();
 
-    const suspended: number[] = [];
+    const suspended = new Set<number>();
     try {
-      for (const { installationId } of instRows) {
+      for (const installationId of new Set(
+        repos.map((repo) => repo.installationId),
+      )) {
         let instRes: Response;
         try {
           instRes = await fetchWithAppJwt(
@@ -766,7 +778,7 @@ async function persistGithubAppPermissions(
         }
         if (instRes.status === 404) {
           await instRes.body?.cancel().catch(() => {});
-          suspended.push(installationId);
+          suspended.add(installationId);
           continue;
         }
         if (!instRes.ok) {
@@ -786,23 +798,34 @@ async function persistGithubAppPermissions(
         }
         if (instBody.suspended_at != null) {
           clearGithubAppCaches();
-          suspended.push(installationId);
+          suspended.add(installationId);
         }
       }
     } finally {
       // Preserve suspensions discovered before an error or permission refusal.
       // The full installation window costs the same two writes as one repo.
-      if (suspended.length > 0) {
-        const ids = JSON.stringify(suspended);
+      if (suspended.size > 0) {
+        const snapshot = JSON.stringify(
+          repos.filter(({ installationId }) => suspended.has(installationId)),
+        );
+        const eligible = `select r.repo from github_repos r join json_each(?1) j
+          on r.repo = json_extract(j.value, '$.repo')
+         where r.installation_id = json_extract(j.value, '$.installationId')
+           and r.created_at = json_extract(j.value, '$.createdAt')
+           and r.updated_at = json_extract(j.value, '$.updatedAt')
+           and r.suspended_at is null`;
+        // D1 runs the batch atomically. Delete against the same pre-update
+        // predicate so an unsuspend or relink protects its newer follows.
         await env.DB.batch([
           stmt(
             env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id in (select value from json_each(?1)) and suspended_at is null",
-          ).bind(ids, now),
+            `delete from github_follows where repo in (${eligible})`,
+          ).bind(snapshot),
           stmt(
             env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id in (select value from json_each(?1)))",
-          ).bind(ids),
+            `update github_repos set suspended_at = ?2,
+            updated_at = max(updated_at + 1, ?2) where repo in (${eligible})`,
+          ).bind(snapshot, now),
         ]);
       }
     }

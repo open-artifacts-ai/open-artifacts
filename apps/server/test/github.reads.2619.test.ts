@@ -121,6 +121,114 @@ async function verifyRs256Jwt(
   };
 }
 
+it.each(["writable", "reinstalled"] as const)(
+  "deferred verifier preserves newer repository state and applies completed refusals: %s",
+  async (scenario) => {
+    const owner = await login(`gh-verifier-${scenario}-${tag}@x.com`, "owner");
+    const { pkcs8Pem } = await makeRsaPems();
+    const configured = {
+      ...E,
+      GITHUB_APP_ID: APP_ID,
+      GITHUB_APP_PRIVATE_KEY: pkcs8Pem,
+    };
+    const at = Date.now();
+    for (const [name, id] of [
+      ["repo-300", 300],
+      ["sibling", 300],
+      ["repo-301", 301],
+    ] as const) {
+      await E.DB.prepare(
+        "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, 1, 1)",
+      )
+        .bind(`review/${name}`, id)
+        .run();
+    }
+    const follow = (repo = "review/repo-300") =>
+      E.DB.prepare(
+        "insert into github_follows (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at) values (?, ?, 'pr', 1, 'pr1', 'probe', 'agent', 1)",
+      )
+        .bind(owner.userId, repo)
+        .run();
+    await follow();
+    await follow("review/sibling");
+    const checks: string[] = [];
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const path = toUrl(input).pathname;
+        checks.push(path);
+        if (path === "/app")
+          return Response.json({
+            slug: "review",
+            permissions: GITHUB_APP_READ_PERMISSIONS,
+          });
+        if (path === "/app/installations/300")
+          return new Response(null, { status: 404 });
+        if (path === "/app/installations/301") {
+          if (scenario === "writable")
+            return Response.json({ permissions: { contents: "write" } });
+          // Simulate the newer installation recreation/unsuspend update and follow during a later remote lookup.
+          await E.DB.prepare(
+            "update github_repos set suspended_at = null, updated_at = ? where repo = 'review/repo-300'",
+          )
+            .bind(at + 1)
+            .run();
+          await E.DB.prepare(
+            "delete from github_follows where repo = 'review/repo-300'",
+          ).run();
+          await follow();
+          return Response.json({ permissions: GITHUB_APP_READ_PERMISSIONS });
+        }
+        throw Error(path);
+      });
+    try {
+      await checkGithubAppPermissions(configured, at);
+      expect(checks).toEqual([
+        "/app",
+        "/app/installations/300",
+        "/app/installations/301",
+      ]);
+      expect(
+        await E.DB.prepare(`select suspended_at as suspended,
+        (select count(*) from github_follows where repo = 'review/sibling') as follows
+        from github_repos where repo = 'review/sibling'`).first(),
+      ).toEqual({
+        suspended: at,
+        follows: 0,
+      });
+      const state =
+        await E.DB.prepare(`select suspended_at as suspended, updated_at as updated,
+      (select count(*) from github_follows where repo = 'review/repo-300') as follows,
+      (select permissions_error from github_app_config where id = 'default') as error
+      from github_repos where repo = 'review/repo-300'`).first();
+      if (scenario === "writable") {
+        expect(state).toEqual({
+          suspended: at,
+          updated: at,
+          follows: 0,
+          error: "writable_permissions",
+        });
+      } else {
+        expect(state).toEqual({
+          suspended: null,
+          updated: at + 1,
+          follows: 1,
+          error: null,
+        });
+      }
+    } finally {
+      fetch.mockRestore();
+      clearGithubAppCaches();
+      await E.DB.prepare(
+        "delete from github_repos where repo like 'review/%'",
+      ).run();
+      await E.DB.prepare(
+        "delete from github_app_config where id = 'default'",
+      ).run();
+    }
+  },
+);
+
 describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached shared reads", () => {
   let owner: { cookie: string; userId: string };
   let admin: { cookie: string; userId: string };
