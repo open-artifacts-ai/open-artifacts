@@ -20,8 +20,15 @@ import { appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { noteTestCommentEmail } from "../test-hooks/comment-email.js";
 import { getSettings } from "./members.js";
 import { getUser } from "./users.js";
+
+// `false` in release builds (build-flags.d.ts): no reference to test-hooks/.
+const noteCommentEmail =
+  typeof __OA_TEST_HOOKS_ALLOWED__ !== "undefined" &&
+  __OA_TEST_HOOKS_ALLOWED__ === true &&
+  noteTestCommentEmail;
 
 /** At most one comment email per (thread, person) in this window. */
 export const COMMENT_EMAIL_WINDOW_MS = 15 * 60 * 1000;
@@ -56,9 +63,11 @@ async function recipients(
   );
   for (const p of c.ask?.to ?? [])
     if (p.kind === "user") by.get("ask")?.add(p.key);
-  // A mention names an agent, not a person: nobody is emailed for it (the
-  // agent's person is not told). The "mention" reason stays for when a
-  // mention can name a person.
+  // #3564: a person @-mention emails the mentioned person (guests cannot
+  // mention people, matching inbox-items.ts). An agent mention in `c.mentions`
+  // still emails no one (the agent's person is not told).
+  if (c.author.kind !== "guest")
+    for (const id of c.people ?? []) by.get("mention")?.add(id);
   if (j.reply) {
     const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
     for (const x of t.comments)
@@ -214,8 +223,15 @@ export async function emailCommentRecipients(
           await addLeftOut(env, e.id, now, back).catch(() => undefined);
       }
       // The slot is spent only by a send that went out.
-      if (ok) sent++;
-      else
+      if (ok) {
+        sent++;
+        if (noteCommentEmail)
+          await noteCommentEmail(env, e.email, {
+            reason: e.reason,
+            artifactId: j.artifactId,
+            threadId: j.threadId,
+          });
+      } else
         await stub
           .commentsEmailRefund({ threadId: j.threadId, userId: e.id, at })
           .catch(() => undefined);

@@ -21,6 +21,7 @@ export const TEST_HOOKS_ALLOWED: boolean =
 export const TEST_HOOKS = {
   session: "/__test/session",
   otpLatest: "/__test/otp/latest",
+  commentEmailLatest: "/__test/comment-email/latest",
   oauthClient: "/__test/oauth-client",
   audit: "/__test/audit",
   codeCapsReset: "/__test/code-caps/reset",
@@ -47,6 +48,8 @@ export const TEST_HOOK_REFUSALS = [
   "grant_refused",
   /** otp/latest: no code to read for that address (details.outcome says why). */
   "no_code",
+  /** comment-email/latest: no comment email recorded for that address. */
+  "no_email",
 ] as const;
 export type TestHookRefusal = (typeof TEST_HOOK_REFUSALS)[number];
 
@@ -108,6 +111,24 @@ export const OtpLatestInputSchema = z.strictObject({
 export type OtpLatestInput = z.infer<typeof OtpLatestInputSchema>;
 export const OtpLatestResultSchema = z.object({ code: z.string() });
 export type OtpLatestResult = z.infer<typeof OtpLatestResultSchema>;
+
+/** POST TEST_HOOKS.commentEmailLatest -> TestCommentEmailLatestResult, or 404 when none. */
+export const TestCommentEmailLatestInputSchema = z.strictObject({
+  email: z.string(),
+});
+export type TestCommentEmailLatestInput = z.infer<
+  typeof TestCommentEmailLatestInputSchema
+>;
+export const TestCommentEmailLatestResultSchema = z.object({
+  email: z.string(),
+  reason: z.enum(["ask", "mention", "reply", "thread"]),
+  artifactId: z.string(),
+  threadId: z.string(),
+  at: z.number(),
+});
+export type TestCommentEmailLatestResult = z.infer<
+  typeof TestCommentEmailLatestResultSchema
+>;
 
 /** POST TEST_HOOKS.oauthClient (no body) -> a real MCP OAuth grant for a member. */
 export const OAuthClientHookResultSchema = z.object({
