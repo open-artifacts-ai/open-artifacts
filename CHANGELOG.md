@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.295.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.0...v0.295.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **dashboard:** order sidebar nav as Library, Inbox, Agents ([#3534](https://github.com/open-artifacts-ai/open-artifacts/issues/3534)) ([#3535](https://github.com/open-artifacts-ai/open-artifacts/issues/3535)) ([e667e68](https://github.com/open-artifacts-ai/open-artifacts/commit/e667e68ee44294969c59a4c0c9510f1fe91a8dbc))
+
 ## [0.295.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.2...v0.295.0) (2026-11-30)
 
 
