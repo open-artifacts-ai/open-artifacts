@@ -524,7 +524,15 @@ export class Bus {
           global = r.agent.global === true;
         }
       } catch {}
-      const header = { from: sender, to, namespace, global };
+      const parsedSentAt =
+        typeof f.sent_at === "string" ? Date.parse(f.sent_at) : Number.NaN;
+      const header = {
+        from: sender,
+        to,
+        namespace,
+        global,
+        ...(Number.isNaN(parsedSentAt) ? {} : { sentAt: parsedSentAt }),
+      };
       const text = f.notice
         ? `${messageHeader(header)}\n\n${oversizedText(f.notice.size, f.msg_id)}`
         : deliveredText({

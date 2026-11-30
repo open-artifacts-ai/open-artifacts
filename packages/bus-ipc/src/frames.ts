@@ -12,9 +12,11 @@ import {
   MachineLabelSchema,
   MsgIdSchema,
   NoticeMetaSchema,
+  QueuedReasonSchema,
   REACH_PROPOSAL_MAX,
   ReceiptReasonSchema,
   RefusalReasonSchema,
+  ReplaceKeySchema,
   StatusLabelSchema,
   StatusStateSchema,
   WireNamespaceSchema,
@@ -208,6 +210,8 @@ export const Send = z.object({
   to: BusNameSchema.refine(isWellFormed, WELL_FORMED),
   /** The target's namespace, for a global sender; forwarded as `to_namespace`. */
   namespace: WireNamespaceSchema.refine(isWellFormed, WELL_FORMED).optional(),
+  /** #3539: optional sender-chosen key; supersedes earlier pending mail under the same key. */
+  replace_key: ReplaceKeySchema.optional(),
   body: z
     .string()
     .min(1)
@@ -360,6 +364,38 @@ export const SetWaitingRequest = z.strictObject({
 });
 export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 
+/** Harnesses supported by terminal `oa-bus restore` and `oa-bus start` (#3530). */
+export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
+export type RestorableKind = z.infer<typeof RestorableKindSchema>;
+
+/**
+ * #3530: local CLI (`oa-bus restore` / `oa-bus start`) asking the daemon for
+ * live count, saved restorable sessions, and existing role names. No hello:
+ * the socket is the user's own (0600), and no remote hub frame can trigger it.
+ */
+export const RestoreStateRequest = z.strictObject({
+  ...base,
+  type: z.literal("restore_state"),
+  cwd: z.string().min(1).max(4096).optional(),
+});
+export type RestoreStateRequest = z.infer<typeof RestoreStateRequest>;
+
+/**
+ * #3530: local CLI registering a short-lived local launch handover before
+ * opening a terminal tab for `"Start replacement"` or `oa-bus start`.
+ */
+export const RegisterLaunchRequest = z.strictObject({
+  ...base,
+  type: z.literal("register_launch"),
+  mode: z.enum(["replace", "start"]),
+  kind: RestorableKindSchema,
+  role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
+  cwd: z.string().min(1).max(4096),
+  /** Required when `mode === "replace"`: the saved session ref to take over. */
+  replaces_ref: AGENT_REF.optional(),
+});
+export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
+
 /**
  * A harness adapter telling the daemon its root's proof hash on its own
  * hello'd link (#1856, `ADAPTER_CAPS.link`). It names no agent and no pid: the
@@ -487,6 +523,10 @@ export const Receipt = z.object({
   msg_id: z.string(),
   state: z.enum(["pending", "delivered", "expired", "refused"]),
   reason: ReceiptReasonSchema.optional(),
+  /** #1295 / #3539: why a pending receipt is queued (`away`, `offline`, or `active_turn`). */
+  queued: QueuedReasonSchema.optional(),
+  /** #1295: when the recipient went away or offline (ISO time). */
+  since: IsoTimeSchema.optional(),
   /**
    * The daemon answered for a send it holds for resend (C16): `msg_id` is its
    * frame id, not a hub msg_id, so never show it or `fetch` it.
@@ -569,6 +609,8 @@ export const Deliver = z
     notice: z.object({ size: z.number(), msg_id: z.string() }).optional(),
     /** #2768: a server notice's structured fields, as data beside the body. */
     meta: z.object(NoticeMetaSchema.shape).optional(),
+    /** #3539: when the message was sent (ISO time), for age-stamping delayed deliveries. */
+    sent_at: IsoTimeSchema.optional(),
   })
   .refine((d) => (d.body === undefined) !== (d.notice === undefined), {
     message: "deliver needs exactly one of body or notice",
@@ -734,6 +776,51 @@ export const HabitsReply = z.object({
   rules: z.string().nullable(),
 });
 
+/** One saved session from this machine that can be restored (#3530). */
+export const SavedSessionInfo = z.strictObject({
+  ref: AGENT_REF,
+  kind: RestorableKindSchema,
+  name: z.string().min(1).max(64),
+  cwd: z.string().min(1).max(4096),
+  namespace: z.string().min(1).max(256),
+  global: z.boolean(),
+  instance: z
+    .string()
+    .regex(/^[a-z0-9-]{1,32}$/)
+    .optional(),
+  name_chosen: z.boolean().optional(),
+  saved_at: z.number().int().nonnegative(),
+});
+export type SavedSessionInfo = z.infer<typeof SavedSessionInfo>;
+
+/** The reply to `restore_state` (#3530). */
+export const RestoreStateReply = z.strictObject({
+  ...base,
+  type: z.literal("restore_state"),
+  machine: z.string(),
+  running: z.number().int().nonnegative(),
+  saved: z.array(SavedSessionInfo),
+  existing_names: z.array(
+    z.strictObject({
+      name: z.string().min(1).max(64),
+      namespace: z.string().min(1).max(256),
+      global: z.boolean(),
+    }),
+  ),
+  cwd_namespace: z.string().min(1).max(256).optional(),
+  cwd_global: z.boolean().optional(),
+});
+export type RestoreStateReply = z.infer<typeof RestoreStateReply>;
+
+/** The reply to `register_launch` (#3530). */
+export const LaunchRegisteredReply = z.strictObject({
+  ...base,
+  type: z.literal("launch_registered"),
+  ok: z.boolean(),
+  reason: z.enum(["role_exists", "bad_cwd", "missing_replaces"]).optional(),
+});
+export type LaunchRegisteredReply = z.infer<typeof LaunchRegisteredReply>;
+
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
   WaitingSet,
@@ -753,5 +840,7 @@ export const DaemonFrame = z.discriminatedUnion("type", [
   Follows,
   ReachProposed,
   HabitsReply,
+  RestoreStateReply,
+  LaunchRegisteredReply,
 ]);
 export type DaemonFrame = z.infer<typeof DaemonFrame>;

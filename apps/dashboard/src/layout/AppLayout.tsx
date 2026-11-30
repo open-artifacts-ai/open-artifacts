@@ -472,15 +472,6 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                   />
                 ) : (
                   <>
-                    {me && (
-                      <Link
-                        to="/inbox"
-                        active={on("/inbox")}
-                        icon={I.inbox}
-                        label="Inbox"
-                        count={me.inbox?.needsYou}
-                      />
-                    )}
                     <Link
                       to="/"
                       // While a space is open, its Spaces link is current instead.
@@ -494,6 +485,15 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                       icon={I.lib}
                       label="Library"
                     />
+                    {me && (
+                      <Link
+                        to="/inbox"
+                        active={on("/inbox")}
+                        icon={I.inbox}
+                        label="Inbox"
+                        count={me.inbox?.needsYou}
+                      />
+                    )}
                     {canUseBus(me) && (
                       <Link
                         to="/agents"

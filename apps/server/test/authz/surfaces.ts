@@ -1684,6 +1684,55 @@ export const SURFACES: readonly Surface[] = [
       (o) => !o.isError || /^conflict\b/.test(o.text),
     ),
   ),
+  mcp(
+    "github_get_pr",
+    "reach",
+    tool(
+      "github_get_pr",
+      () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "github_get_checks",
+    "reach",
+    tool(
+      "github_get_checks",
+      () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "github_list_releases",
+    "reach",
+    tool(
+      "github_list_releases",
+      () => ({ repo: "open-artifacts-ai/none" }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "github_get_file",
+    "reach",
+    tool(
+      "github_get_file",
+      () => ({
+        repo: "open-artifacts-ai/none",
+        sha: "0123456789abcdef0123456789abcdef01234567",
+        path: "README.md",
+      }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "github_get_diff",
+    "reach",
+    tool(
+      "github_get_diff",
+      () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
 ];
 
 /**
@@ -2336,6 +2385,80 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #2619: GitHub repository management (owner/admin only).
+  "POST /api/v1/integrations/github/app/manifest": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: either(ok(200), code("github_unavailable")),
+    },
+  },
+  "POST /api/v1/integrations/github/app/verify": {
+    real: {
+      req: () => ({ path: "" }),
+      allow: either(ok(200), code("github_unavailable")),
+    },
+  },
+  "DELETE /api/v1/integrations/github/app": {
+    real: { req: () => ({ path: "" }), allow: ok(204) },
+    instance: true,
+  },
+  "PUT /api/v1/integrations/github/repos": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: { repo: "open-artifacts-ai/probe-repo", visibility: "private" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "PATCH /api/v1/integrations/github/repos/:owner/:name": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none",
+        body: { probe: 1 },
+      }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none",
+        body: { probe: 1 },
+      }),
+      allow: code("bad_request"),
+    },
+  },
+  "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none/access",
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none/access",
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+  },
+  "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/probe-repo",
+      }),
+      allow: ok(204),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/probe-repo",
+      }),
+      allow: ok(204),
+    },
+  },
   // No body to refuse. Only ever the caller's own marker, and idempotent.
   "POST /api/v1/notices/guest_shares/dismiss": {
     refuse: { req: async () => ({ path: "" }), allow: ok(204) },
@@ -2848,6 +2971,56 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/directory/disconnect", org("directory.disconnect")],
   ["DELETE /api/v1/directory", org("directory.disconnect")],
   ["POST /api/v1/admin/broker-check", org("broker.check")],
+  ["GET /api/v1/integrations/github/app", org("github.manage"), [200]],
+  ["POST /api/v1/integrations/github/app/manifest", org("github.manage")],
+  ["GET /api/v1/integrations/github/app/callback", U, [302], "data"],
+  ["POST /api/v1/integrations/github/app/verify", org("github.manage")],
+  ["DELETE /api/v1/integrations/github/app", org("github.manage")],
+  ["GET /api/v1/integrations/github/repos", org("github.manage"), [200]],
+  ["PUT /api/v1/integrations/github/repos", org("github.manage")],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name",
+    org("github.manage"),
+    [400],
+  ],
+  [
+    "PATCH /api/v1/integrations/github/repos/:owner/:name",
+    org("github.manage"),
+  ],
+  [
+    "PUT /api/v1/integrations/github/repos/:owner/:name/access",
+    org("github.manage"),
+  ],
+  [
+    "DELETE /api/v1/integrations/github/repos/:owner/:name",
+    org("github.manage"),
+  ],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number",
+    org("github.read"),
+    [400],
+  ],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name/checks",
+    org("github.read"),
+    [400],
+  ],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name/releases",
+    org("github.read"),
+    [400],
+  ],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name/contents",
+    org("github.read"),
+    [400],
+  ],
+  [
+    "GET /api/v1/integrations/github/repos/:owner/:name/diff",
+    org("github.read"),
+    [400],
+  ],
+  ["GET /api/v1/integrations/github/events", org("github.read"), [200]],
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
@@ -2997,6 +3170,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
+  // #2619: signed HMAC webhook (no session, verified before parsing).
+  "POST /webhooks/github",
   // #1291: the bus device flow and approval page (the handlers check the
   // session, canConnect and the form token) and the machine-token socket.
   "POST /bus/device",

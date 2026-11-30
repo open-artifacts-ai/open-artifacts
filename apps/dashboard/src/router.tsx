@@ -35,6 +35,7 @@ import { Connections } from "./settings/Agents";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { Directory } from "./settings/Directory";
 import { Instance } from "./settings/Instance";
+import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
 import { Login } from "./settings/Login";
 import { Members } from "./settings/Members";
 import { Notifications } from "./settings/Notifications";
@@ -335,6 +336,29 @@ const auditLog = createRoute({
   component: AuditLogRoute,
 });
 
+/** #2619: Settings > Integrations (self-hosted owner/admin). */
+const integrations = createRoute({
+  getParentRoute: () => settings,
+  path: "/settings/integrations",
+  validateSearch: (s: Record<string, unknown>): IntegrationsSearch => ({
+    ...(str(s.github) && { github: str(s.github) }),
+    ...(str(s.app_id) && { app_id: str(s.app_id) }),
+    ...(str(s.slug) && { slug: str(s.slug) }),
+    ...(str(s.github_error) && { github_error: str(s.github_error) }),
+  }),
+  component: function IntegrationsRoute() {
+    const q = useSearch({ strict: false }) as IntegrationsSearch;
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/connections" }}
+      >
+        <Integrations search={q} />
+      </Gate>
+    );
+  },
+});
+
 const routeTree = root.addChildren([
   library("/", "all"),
   library("/mine", "mine"),
@@ -397,6 +421,7 @@ const routeTree = root.addChildren([
       },
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    integrations,
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),
     auditLog,

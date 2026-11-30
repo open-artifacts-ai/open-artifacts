@@ -226,6 +226,48 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // Probes the auth and directory brokers through the real transport: the
   // org owner only (admins too get 404).
   "POST /api/v1/admin/broker-check": { org: "broker.check" },
+  // #2619 GitHub events integration: signed HMAC webhook (no session), owner/admin
+  // repo management, and active non-guest member scoped event read.
+  "POST /webhooks/github": {
+    signed: "GitHub X-Hub-Signature-256 HMAC-SHA256 over raw body",
+  },
+  "GET /api/v1/integrations/github/app": { org: "github.manage" },
+  "POST /api/v1/integrations/github/app/manifest": { org: "github.manage" },
+  "GET /api/v1/integrations/github/app/callback": {
+    user: "owner/admin interactive browser session (the handler); refusals redirect cleanly",
+  },
+  "POST /api/v1/integrations/github/app/verify": { org: "github.manage" },
+  "DELETE /api/v1/integrations/github/app": { org: "github.manage" },
+  "GET /api/v1/integrations/github/repos": { org: "github.manage" },
+  "PUT /api/v1/integrations/github/repos": { org: "github.manage" },
+  "GET /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "PATCH /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+    org: "github.manage",
+  },
+  "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/checks": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/releases": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/contents": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/diff": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/events": { org: "github.read" },
   // Parity 2: dismiss a notice (R.noticeDismiss). guest_shares: one's own,
   // any non-guest member; guest_summary: install-wide, the org owner only.
   "POST /api/v1/notices/guest_shares/dismiss": { org: "notices.own" },
@@ -658,4 +700,10 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   list_spaces: { user: "the caller's own publishable spaces" },
   // #1372: proposes only (the caller's own hub); offered while the bus is on.
   bus_role_propose: { org: "mcp.connect" },
+  // #2619 Step 2: shared read-only GitHub App tools (repo access checked per call).
+  github_get_pr: { org: "github.read" },
+  github_get_checks: { org: "github.read" },
+  github_list_releases: { org: "github.read" },
+  github_get_file: { org: "github.read" },
+  github_get_diff: { org: "github.read" },
 };

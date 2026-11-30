@@ -1,5 +1,87 @@
 # Changelog
 
+## [0.301.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.300.0...v0.301.0) (2026-11-30)
+
+
+### Features
+
+* **dashboard:** Settings &gt; Integrations GitHub App UI & per-agent/PAT repo-reads opt-in ([#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3562](https://github.com/open-artifacts-ai/open-artifacts/issues/3562)) ([2fa0687](https://github.com/open-artifacts-ai/open-artifacts/commit/2fa06873af061e49aa31f73893dd6466a1852ad3))
+
+## [0.300.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.299.0...v0.300.0) (2026-11-30)
+
+
+### Features
+
+* **github:** add App manifest setup, token minting, repo CRUD and cached reads (Refs [#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3560](https://github.com/open-artifacts-ai/open-artifacts/issues/3560)) ([7efa025](https://github.com/open-artifacts-ai/open-artifacts/commit/7efa0258cdfc28bc0db58b000969de2eef646202))
+
+## [0.299.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.298.0...v0.299.0) (2026-11-30)
+
+
+### Features
+
+* **github:** add webhook events and bus PR/repo follows (Refs [#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3551](https://github.com/open-artifacts-ai/open-artifacts/issues/3551)) ([dcca62f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcca62fb44fb46d33d6908dd89de98f46ececb40))
+
+## [0.298.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.1...v0.298.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add macOS menu-bar helper to restore and start agents ([#3531](https://github.com/open-artifacts-ai/open-artifacts/issues/3531)) ([#3549](https://github.com/open-artifacts-ai/open-artifacts/issues/3549)) ([e2bd602](https://github.com/open-artifacts-ai/open-artifacts/commit/e2bd6022085b0712a05193c4008c1d5c5404d222))
+
+## [0.297.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.0...v0.297.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **inbox:** resolve agent role at item timestamp after handover ([#3544](https://github.com/open-artifacts-ai/open-artifacts/issues/3544)) ([#3547](https://github.com/open-artifacts-ai/open-artifacts/issues/3547)) ([1560f63](https://github.com/open-artifacts-ai/open-artifacts/commit/1560f63b7ab3f151baf2430fda34eb6e6e2cde94))
+
+## [0.297.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.296.0...v0.297.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add 3-state delivery receipts, age-stamps, replace_key, and unknown_agent hints ([#3543](https://github.com/open-artifacts-ai/open-artifacts/issues/3543)) ([715bad6](https://github.com/open-artifacts-ai/open-artifacts/commit/715bad6709e0ce1083037a0b38e2fe50affdb42b))
+
+## [0.296.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.1...v0.296.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** wake idle/unloaded Codex threads via app-server socket ([#3539](https://github.com/open-artifacts-ai/open-artifacts/issues/3539) Slice 1) ([#3541](https://github.com/open-artifacts-ai/open-artifacts/issues/3541)) ([499e565](https://github.com/open-artifacts-ai/open-artifacts/commit/499e5659660feba58a2b96fecca9b20e8628ef61))
+
+## [0.295.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.0...v0.295.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **dashboard:** order sidebar nav as Library, Inbox, Agents ([#3534](https://github.com/open-artifacts-ai/open-artifacts/issues/3534)) ([#3535](https://github.com/open-artifacts-ai/open-artifacts/issues/3535)) ([e667e68](https://github.com/open-artifacts-ai/open-artifacts/commit/e667e68ee44294969c59a4c0c9510f1fe91a8dbc))
+
+## [0.295.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.2...v0.295.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add oa-bus restore and oa-bus start in the terminal ([#3530](https://github.com/open-artifacts-ai/open-artifacts/issues/3530)) ([#3537](https://github.com/open-artifacts-ai/open-artifacts/issues/3537)) ([b4a09ac](https://github.com/open-artifacts-ai/open-artifacts/commit/b4a09aca2f617b47e0227bb03042c993fe162706))
+
+
+### Bug Fixes
+
+* **comments:** show delete confirmation directly below comment header ([#3536](https://github.com/open-artifacts-ai/open-artifacts/issues/3536)) ([f3dc8d3](https://github.com/open-artifacts-ai/open-artifacts/commit/f3dc8d302164dcb68bd5c8a2e7fad2f37c5f182a))
+
+## [0.294.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.1...v0.294.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **viewer:** show linked agent name in page publisher line and library ([#3527](https://github.com/open-artifacts-ai/open-artifacts/issues/3527)) ([#3528](https://github.com/open-artifacts-ai/open-artifacts/issues/3528)) ([d3a6633](https://github.com/open-artifacts-ai/open-artifacts/commit/d3a6633b697cb125381e2bfb0bc7aa3fbab0bfff))
+
+## [0.294.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.0...v0.294.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **inbox:** render handover card on /inbox and close stale takeovers ([#3524](https://github.com/open-artifacts-ai/open-artifacts/issues/3524)) ([#3525](https://github.com/open-artifacts-ai/open-artifacts/issues/3525)) ([5b10073](https://github.com/open-artifacts-ai/open-artifacts/commit/5b1007385da5386ba3ccc67e251d106e8fa7eeb3))
+
 ## [0.294.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.4...v0.294.0) (2026-11-29)
 
 

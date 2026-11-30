@@ -248,7 +248,12 @@ export async function needsYou(env: Env, caller: Me): Promise<InboxItem[]> {
       r.question !== null && r.asker !== null && r.askedAt !== null,
   );
   const actors = ready.map((r) => JSON.parse(r.asker) as StoredActor);
-  const faces = await askerFaces(env, viewer, actors);
+  const faces = await askerFaces(
+    env,
+    viewer,
+    actors,
+    ready.map((r) => iso(r.askedAt)),
+  );
   // Only my own agents can wait on me: their status is in my hub.
   const waiting = await waitingAgents(env, caller.user.id, actors);
   const items = ready.map((r, i): InboxItem & { rank: number } => {
@@ -333,6 +338,7 @@ async function itemsOf(
     env,
     viewer,
     rows.map((r) => JSON.parse(r.actor) as StoredActor),
+    rows.map((r) => new Date(r.createdAt).toISOString()),
   );
   return rows.map((r, i): InboxItem => {
     const face = faces[i] as CommentAuthor;

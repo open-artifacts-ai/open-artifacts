@@ -73,6 +73,13 @@ import {
   shownName,
 } from "./agent-display.js";
 import {
+  currentAgentFaces,
+  currentRoleFacesFor,
+  NAMES_OWNERS_MAX,
+  NAMES_TTL_MS,
+  resetAgentFaceCache,
+} from "./agent-faces.js";
+import {
   agentRequestsOn,
   decide,
   heldAfterEdit,
@@ -605,17 +612,10 @@ let clashCache: { at: number; map: NameClashes } | null = null;
 /** For tests: forget the cached name map and the cached current agent names. */
 export const resetNameClashCache = (): void => {
   clashCache = null;
-  namesCache.clear();
-  rolesCache.clear();
+  resetAgentFaceCache();
 };
 
-/** #1889: most distinct owners one view reads current names for; the rest keep stored names. */
-export const NAMES_OWNERS_MAX = 25;
-/** #1889: current names are kept per isolate for this long (keyed by owner and identity), at most NAMES_CACHE_MAX of them. */
-export const NAMES_TTL_MS = 30_000;
-const NAMES_CACHE_MAX = 2000;
-const namesCache = new Map<string, { face: AgentFaceRow; at: number }>();
-const rolesCache = new Map<string, { face: RoleFaceRow; at: number }>();
+export { NAMES_OWNERS_MAX, NAMES_TTL_MS };
 
 /** Every member's name, removed ones too (their names stay reserved), cached. */
 export async function allClashes(env: Env): Promise<NameClashes> {
@@ -706,28 +706,7 @@ async function currentRoleFaces(
     for (const p of c.ask?.to ?? [])
       if (p.kind === "agent") add(p.owner, p.key);
   }
-  const out = new Map<string, RoleFaceRow>();
-  if (byOwner.size === 0) return out;
-  const now = Date.now();
-  const need = new Map<string, string[]>();
-  for (const [owner, ids] of byOwner)
-    for (const id of ids) {
-      const k = `${owner}\n${id}`;
-      const hit = rolesCache.get(k);
-      if (hit && now - hit.at < NAMES_TTL_MS) out.set(k, hit.face);
-      else need.set(owner, [...(need.get(owner) ?? []), id]);
-    }
-  await Promise.all(
-    [...need].slice(0, NAMES_OWNERS_MAX).map(async ([owner, ids]) => {
-      for (const [id, face] of await roleFacesOf(env, owner, ids)) {
-        const k = `${owner}\n${id}`;
-        out.set(k, face);
-        if (rolesCache.size >= NAMES_CACHE_MAX) rolesCache.clear();
-        rolesCache.set(k, { face, at: now });
-      }
-    }),
-  );
-  return out;
+  return currentRoleFacesFor(env, byOwner);
 }
 
 /**
@@ -764,25 +743,12 @@ export async function currentNames(
     for (const p of c.ask?.to ?? [])
       if (p.kind === "agent") add(p.owner, p.identity?.identityId);
   }
+  const scoped = await currentAgentFaces(env, byOwner);
   const out = new Map<string, AgentFaceRow>();
-  const now = Date.now();
-  const need = new Map<string, string[]>();
-  for (const [owner, ids] of byOwner)
-    for (const id of ids) {
-      const hit = namesCache.get(`${owner}\n${id}`);
-      if (hit && now - hit.at < NAMES_TTL_MS) out.set(id, hit.face);
-      else need.set(owner, [...(need.get(owner) ?? []), id]);
-    }
-  // Owners beyond the cap keep their stored names.
-  await Promise.all(
-    [...need].slice(0, NAMES_OWNERS_MAX).map(async ([owner, ids]) => {
-      for (const [id, face] of await agentFacesOf(env, owner, ids)) {
-        out.set(id, face);
-        if (namesCache.size >= NAMES_CACHE_MAX) namesCache.clear();
-        namesCache.set(`${owner}\n${id}`, { face, at: now });
-      }
-    }),
-  );
+  for (const [k, face] of scoped) {
+    const nl = k.indexOf("\n");
+    out.set(nl >= 0 ? k.slice(nl + 1) : k, face);
+  }
   return out;
 }
 
@@ -2075,6 +2041,8 @@ export async function askerFaces(
   env: Env,
   viewer: CommentViewer,
   actors: StoredActor[],
+  /** #3544: per-actor timestamps (ISO strings) so moved roles resolve to the role held when written. */
+  at?: ReadonlyArray<string | null | undefined>,
 ): Promise<CommentAuthor[]> {
   const ids = new Set<string>();
   for (const a of actors) if (a.kind === "user") ids.add(a.ref);
@@ -2084,7 +2052,7 @@ export async function askerFaces(
     actors.some((a) => a.agent),
     { comments: [], actors },
   );
-  return actors.map((a) => authorView(a, viewer, ctx));
+  return actors.map((a, i) => authorView(a, viewer, ctx, at?.[i]));
 }
 
 // ------------------------------------------------------------------- writes

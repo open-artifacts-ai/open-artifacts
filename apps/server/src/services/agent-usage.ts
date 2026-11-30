@@ -229,6 +229,7 @@ export type GrantUsage = {
   lastUsedAt: number | null;
   clientVersion: string | null;
   versionsPublished: number;
+  githubReads: number;
 };
 
 /** The usage rows of these grants of `userId` (one PK-driven read). */
@@ -242,7 +243,8 @@ export async function grantUsage(
   const { results } = await stmt(
     env.DB,
     `select grant_id as grantId, label, last_used_at as lastUsedAt,
-       client_version as clientVersion, versions_published as versionsPublished
+       client_version as clientVersion, versions_published as versionsPublished,
+       github_reads as githubReads
      from agent_grants
      where grant_id in (select value from json_each(?)) and user_id = ?`,
   )
@@ -266,6 +268,23 @@ export async function setGrantLabel(
      where agent_grants.user_id = excluded.user_id`,
   )
     .bind(grantId, userId, label)
+    .run();
+}
+
+/** Enables or disables shared GitHub repo reads for an OAuth grant. The caller checked ownership + session. */
+export async function setGrantGithubReads(
+  env: Env,
+  grantId: string,
+  userId: string,
+  enabled: boolean,
+): Promise<void> {
+  await stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, github_reads) values (?1, ?2, ?3)
+     on conflict (grant_id) do update set github_reads = excluded.github_reads
+     where agent_grants.user_id = excluded.user_id`,
+  )
+    .bind(grantId, userId, enabled ? 1 : 0)
     .run();
 }
 

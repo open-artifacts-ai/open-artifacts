@@ -195,4 +195,69 @@ describe("a member, where the server sends the agent", () => {
       window.matchMedia = orig;
     }
   });
+
+  it("own linked agent shows its session/role name + 'your agent' in TitleBar, desktop card, and Versions panel (#3527)", async () => {
+    const owned = (
+      fixtures.artifacts.find((a) => a.title === "Landing page") as {
+        id: string;
+      }
+    ).id;
+    const base = createHandlers({ events });
+    server.use(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(base, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            createdBy: {
+              id: fixtures.me.user.id,
+              email: fixtures.me.user.email,
+              name: fixtures.me.user.name,
+            },
+            agent: {
+              name: "Kerberos",
+              version: "2.1.0",
+              linked: true,
+              product: "Claude Code",
+              animal: { id: "fox", color: 3 },
+            },
+          })),
+        );
+      }),
+    );
+    mount(`${viewerPath(owned)}?panel=open&tab=versions`);
+    const picture = await screen.findByRole(
+      "button",
+      { name: /^Published by Kerberos, your agent, / },
+      { timeout: FIRST_LOAD_MS },
+    );
+    const bar = document.querySelector("[data-publisher]") as HTMLElement;
+    expect(bar).toHaveTextContent("Kerberos");
+    expect(bar).toHaveTextContent("your agent");
+    expect(
+      bar.querySelector(
+        '[data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).not.toBeNull();
+
+    // Desktop card: heading is "Kerberos", sub is "Your agent · Claude Code".
+    fireEvent.click(picture);
+    const heading = await screen.findByText("Kerberos", {
+      selector: "[data-published-by]",
+    });
+    const card = heading.closest("[data-publisher-sheet]") as HTMLElement;
+    expect(card).toHaveTextContent("Your agent · Claude Code");
+
+    // Versions panel row shows "Kerberos" with its animal tile.
+    const versionsList = await screen.findByRole("list", { name: "Versions" });
+    const row = within(versionsList).getAllByRole("button")[0] as HTMLElement;
+    expect(row).toHaveTextContent("Kerberos");
+    expect(
+      row.querySelector(
+        '[data-avatar="agent"][data-linked="true"][data-animal="fox"]',
+      ),
+    ).not.toBeNull();
+  });
 });

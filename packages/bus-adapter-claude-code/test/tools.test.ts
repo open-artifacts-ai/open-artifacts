@@ -717,3 +717,112 @@ describe("#2759: self says when the person is away", () => {
     expect(out).not.toContain("away");
   });
 });
+
+describe("send_message 3-state receipts, replace_key, and unknown_agent hints (#3539)", () => {
+  it("renders Delivered, Queued in active turn, and Offline receipts", async () => {
+    for (const [receipt, want] of [
+      [{ state: "delivered" as const }, "✓  Delivered to codex-a."],
+      [
+        { state: "pending" as const, queued: "active_turn" as const },
+        "◐  Queued in active turn for codex-a. Will process after current turn.",
+      ],
+      [
+        { state: "pending" as const, queued: "offline" as const },
+        "○  Offline: queued for codex-a. Not connected; expires within 7 days.",
+      ],
+    ] as const) {
+      const r = await callTool(
+        "send_message",
+        { to: "codex-a", text: "hi" },
+        client(async () => ({
+          v: 1,
+          id: "1",
+          type: "receipt",
+          msg_id: "mmmmmmmmmmmmmmm1",
+          ...receipt,
+        })),
+      );
+      expect(r.isError).toBe(false);
+      expect(r.content[0]?.text).toBe(want);
+    }
+  });
+
+  it("forwards valid replace_key and rejects malformed replace_key before hitting the daemon", async () => {
+    const request = vi.fn(async () => ({
+      v: 1 as const,
+      id: "1",
+      type: "receipt" as const,
+      msg_id: "mmmmmmmmmmmmmmm1",
+      state: "delivered" as const,
+    }));
+    const ok = await callTool(
+      "send_message",
+      { to: "peer", text: "v2", replace_key: "pr-3541:status" },
+      client(request),
+    );
+    expect(ok.isError).toBe(false);
+    expect(request).toHaveBeenCalledWith({
+      type: "send",
+      to: "peer",
+      body: "v2",
+      replace_key: "pr-3541:status",
+      late: true,
+    });
+
+    const badReq = vi.fn();
+    const bad = await callTool(
+      "send_message",
+      { to: "peer", text: "v2", replace_key: "bad key with spaces" },
+      client(badReq),
+    );
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0]?.text).toContain("replace_key");
+    expect(badReq).not.toHaveBeenCalled();
+  });
+
+  it("suggests matching active agent names on unknown_agent refusal", async () => {
+    const r = await callTool(
+      "send_message",
+      { to: "OA Efficiency L", text: "check" },
+      client(async (f) =>
+        f.type === "send"
+          ? {
+              v: 1,
+              id: "1",
+              type: "receipt",
+              msg_id: "mmmmmmmmmmmmmmm1",
+              state: "refused",
+              reason: "unknown_agent",
+            }
+          : {
+              v: 1,
+              id: "2",
+              type: "roster",
+              agents: [
+                {
+                  name: "OA Efficiency L - stuck prompt notice",
+                  namespace: "ns",
+                  kind: "claude-code",
+                  live: true,
+                  state: "live",
+                  global: false,
+                },
+                {
+                  name: "OA Efficiency L - old away",
+                  namespace: "ns",
+                  kind: "claude-code",
+                  live: false,
+                  state: "away",
+                  global: false,
+                },
+              ],
+            },
+      ),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toContain(
+      'Did you mean "OA Efficiency L - stuck prompt notice"?',
+    );
+    expect(r.content[0]?.text).not.toContain("old away");
+  });
+});

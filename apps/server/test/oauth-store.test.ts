@@ -330,8 +330,11 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * Inactive staging adds the upload expiry and legacy journal protocol
  * checks, plus the journal page select. The old purge select is replaced
  * by a conditional turn claim that also checks for eligible artifacts.
+ * The GitHub delivery/event sweep adds three D1 deletes for deliveries,
+ * events and the repository-read cache. Standalone maintenance nights
+ * reserve three OAuth statements, two fewer than on recovery slot ticks.
  */
-const NIGHTLY_QUERIES = 33;
+const NIGHTLY_QUERIES = 34;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -799,7 +802,7 @@ describe("#769 and revocation", () => {
       path: "active idle",
       active: true,
       backlog: false,
-      queries: 36,
+      queries: 37,
       leases: 0,
       markers: 0,
     },
@@ -807,7 +810,7 @@ describe("#769 and revocation", () => {
       path: "daily-only lease night",
       active: true,
       backlog: true,
-      queries: 49,
+      queries: 50,
       leases: 1,
       markers: 0,
     },
@@ -815,7 +818,7 @@ describe("#769 and revocation", () => {
       path: "daily-only marker night",
       active: true,
       backlog: true,
-      queries: 45,
+      queries: 46,
       leases: 0,
       markers: 3,
     },
@@ -823,7 +826,7 @@ describe("#769 and revocation", () => {
       path: "winning daily slot",
       active: true,
       backlog: true,
-      queries: 45,
+      queries: 48,
       leases: 0,
       markers: 0,
     },
@@ -1021,7 +1024,12 @@ describe("#769 and revocation", () => {
         .mockImplementation(async () => new Response("", { status: 429 }));
       try {
         await fire(cron, at, c.db);
-        expect(c.oauthKv()).toHaveLength(tickOnly ? 0 : OAUTH_SWEEP_QUERIES);
+        const oauthQueries = tickOnly
+          ? 0
+          : cron === DAILY_CRON
+            ? 3
+            : OAUTH_SWEEP_QUERIES;
+        expect(c.oauthKv()).toHaveLength(oauthQueries);
         expect(c.sqls.length).toBeLessThanOrEqual(50);
         expect(c.sqls).toHaveLength(queries);
         expect(
@@ -1042,7 +1050,7 @@ describe("#769 and revocation", () => {
         )
           .bind(`${prefix}%`)
           .first<number>("n");
-        expect(left).toBe(tickOnly ? n : 1);
+        expect(left).toBe(n - oauthQueries * 1000);
         for (const key of legacyKeys.slice(0, 2))
           expect(Boolean(await env.FILES.head(key))).toBe(tickOnly);
         const purgeRemaining = () =>
@@ -1058,7 +1066,7 @@ describe("#769 and revocation", () => {
             await env.DB.prepare(
               "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
             )
-              .bind(n - 1, `${prefix}purge:`, nowS() - 10)
+              .bind(oauthQueries * 1000, `${prefix}purge:`, nowS() - 10)
               .run();
           }
           const next = countingDb(env.DB);

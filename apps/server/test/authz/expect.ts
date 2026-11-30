@@ -337,6 +337,7 @@ const ADMIN_ACTIONS = new Set([
   "settings.manage",
   "usage.read",
   "audit.read",
+  "github.manage",
   "billing.manage",
 ]);
 
@@ -436,6 +437,8 @@ function guardExpected(
     case "mcp.connect":
     // #2577: the team picker's list, members uncapped.
     case "teammates.read":
+    // #2619: fixed-field GitHub events list, active uncapped team members only.
+    case "github.read":
       return yes(t.team && !t.capped);
     case "artifact.create":
       return yes(!t.capped);

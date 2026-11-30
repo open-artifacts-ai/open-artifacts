@@ -18,6 +18,7 @@ import {
   CodexThreadIdSchema,
   CodexToolNameSchema,
   candidateName,
+  type DeliverQueuedFrame,
   decodeClientFrame,
   droppedRefusedChars,
   encodeFrame,
@@ -148,6 +149,7 @@ import {
   viewReachProposal,
 } from "./reach-proposals.js";
 import {
+  closeStalePendingProposals,
   type DecideResult,
   decideProposal,
   decideProposalById,
@@ -165,6 +167,7 @@ import {
 import {
   type AgentNameRow,
   claimNameRole,
+  closeStaleProposalsForRole,
   deleteRole,
   foldAutoRoleInto,
   formerReservedSql,
@@ -455,8 +458,15 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.sessionsGone,
   BUS_CAPS.codexCheck,
   BUS_CAPS.waitingPermission,
+  BUS_CAPS.deliveryMeta,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
+
+/** #3539: `deliver.sent_at`, `send.replace_key`, and `active_turn` `receipt_update` go only to `BUS_CAPS.deliveryMeta` sockets. */
+const deliveryMetaGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.deliveryMeta);
+};
 
 /** #3363: waiting_permission status goes to sockets that advertised the upgrade header or hello cap. */
 const waitingPermissionGated = (ws: WebSocket): boolean => {
@@ -1783,6 +1793,7 @@ function takeAwayName(
   namespace: string,
   global: boolean,
   now: number,
+  closedProposals?: string[],
 ): string[] {
   sql.exec(
     "delete from former_names where agent_id = ? and kind = 'away' and lname = ? and global = ? and (global = 1 or namespace = ?)",
@@ -1791,12 +1802,14 @@ function takeAwayName(
     global ? 1 : 0,
     namespace,
   );
-  sql.exec(
+  const movedRoles = all<{ id: string }>(
+    sql,
     `update roles set agent_id = ? where org_id = ? and agent_id = ?
        and (? = 1 or roles.namespace = ?)
        and not exists (select 1 from roles cur where cur.org_id = roles.org_id and cur.agent_id = ?)
        and not exists (select 1 from reach_grants g
-                        where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)`,
+                        where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)
+     returning id`,
     toId,
     OWNER_ORG_ID,
     fromId,
@@ -1804,6 +1817,15 @@ function takeAwayName(
     namespace,
     toId,
   );
+  for (const r of movedRoles) {
+    const closed = closeStaleProposalsForRole(
+      sql,
+      OWNER_ORG_ID,
+      { kind: "role", roleId: r.id },
+      now,
+    );
+    if (closedProposals) closedProposals.push(...closed);
+  }
   while (deleteDeliveredBodies(sql, fromId, 500) >= 500) {
     // Next page.
   }
@@ -2183,6 +2205,8 @@ function agentUp(
   arms: number[];
   /** #1742: msg_ids that moved to this agent from an away row it took the name from. */
   moved: string[];
+  /** #3524: pending role proposals closed when roles folded or moved on reclaim. */
+  closedProposals: string[];
   /** #3132: the name it asked for is another session's: it asks for the role. */
   pending?: { holderId: string; asked: string };
 } {
@@ -2250,6 +2274,7 @@ function agentUp(
   // assignName + #rekeyFollows so D1 follows, former-name grace, away state and
   // full collision checks all apply.
   let roleSynced = false;
+  const closedProposals: string[] = [];
   if (existing) {
     let heldRoles = all<{
       id: string;
@@ -2281,7 +2306,9 @@ function agentUp(
         autos.every((a) => a.namespace === keep.namespace)
       ) {
         for (const auto of autos) {
-          foldAutoRoleInto(sql, OWNER_ORG_ID, auto, keep, now);
+          closedProposals.push(
+            ...foldAutoRoleInto(sql, OWNER_ORG_ID, auto, keep, now),
+          );
         }
         heldRoles = [keep];
       }
@@ -2488,6 +2515,7 @@ function agentUp(
           f.namespace,
           f.global,
           now,
+          closedProposals,
         );
   // #1295: an `away` row the reopen did not take back (another name or
   // scope) falls back to the 1 h hold a close used to leave.
@@ -2520,6 +2548,7 @@ function agentUp(
     rowChanged,
     arms,
     moved,
+    closedProposals,
     ...(assigned.pending ? { pending: assigned.pending } : {}),
     reply: {
       v: 1,
@@ -3626,7 +3655,13 @@ function resolveTarget(
  * bytes, counted across every session of the agent (live or away). Bounded
  * by the cap: the count stops at MAILBOX_PENDING_CAP rows (receipts_to).
  */
-function inboxFull(sql: SqlStorage, agent: AgentRow, size: number): boolean {
+function inboxFull(
+  sql: SqlStorage,
+  agent: AgentRow,
+  size: number,
+  freedCount = 0,
+  freedBytes = 0,
+): boolean {
   const row = one<{ n: number; b: number }>(
     sql,
     `select count(*) as n, coalesce(sum(size), 0) as b
@@ -3638,8 +3673,8 @@ function inboxFull(sql: SqlStorage, agent: AgentRow, size: number): boolean {
     MAILBOX_PENDING_CAP,
   );
   return (
-    (row?.n ?? 0) >= MAILBOX_PENDING_CAP ||
-    (row?.b ?? 0) + size > MAILBOX_BYTES_CAP
+    Math.max(0, (row?.n ?? 0) - freedCount) >= MAILBOX_PENDING_CAP ||
+    Math.max(0, (row?.b ?? 0) - freedBytes) + size > MAILBOX_BYTES_CAP
   );
 }
 
@@ -3710,8 +3745,9 @@ function payloadHash(f: SendFrame, sender: AgentRow): string {
   // a different send, never the earlier receipt. Without one the hash is
   // unchanged, so keys stored before to_id still match.
   const to = f.to_id === undefined ? "" : `\n${f.to_id}`;
+  const rk = f.replace_key === undefined ? "" : `\nrk:${f.replace_key}`;
   return createHash("sha256")
-    .update(`${f.to_name.toLowerCase()}\n${ns}\n${body}${to}`)
+    .update(`${f.to_name.toLowerCase()}\n${ns}\n${body}${to}${rk}`)
     .digest("hex");
 }
 
@@ -4285,9 +4321,11 @@ type NoticeRow = {
   toIdentity: string | null;
   /** #2768: the notice's structured fields as JSON (NoticeMeta); null: none. */
   meta: string | null;
+  /** #3539: when the notice became due (epoch ms), for `deliver.sent_at` age-stamping. */
+  notBefore?: number;
 };
 const NOTICE_COLS =
-  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta";
+  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta, not_before as notBefore";
 
 /** #1752: folded targets a waiting notice keeps; older ones settle as gone at once. */
 const NOTICE_FOLD_MAX = 50;
@@ -4462,6 +4500,7 @@ function noticeFrame(
   text: string,
   meta?: NoticeMeta,
   expiresAt?: number,
+  sentAt?: number,
 ): ServerFrame {
   return {
     v: 1,
@@ -4475,6 +4514,9 @@ function noticeFrame(
     ...(meta ? { meta } : {}),
     ...(expiresAt !== undefined
       ? { expires_at: new Date(expiresAt).toISOString() }
+      : {}),
+    ...(sentAt !== undefined
+      ? { sent_at: new Date(sentAt).toISOString() }
       : {}),
   };
 }
@@ -4788,6 +4830,14 @@ export class BusHub extends DurableObject<Env> {
     else if (roleId) this.#wakeRoleNotices(roleId);
   }
 
+  /** #3524: drops queued browser pushes for proposals closed by a role change. */
+  async #dropRolePushes(ids: readonly string[] | undefined): Promise<void> {
+    if (!ids?.length) return;
+    const owner = this.#userId();
+    if (!owner) return;
+    for (const id of new Set(ids)) await dropRolePush(this.env, owner, id);
+  }
+
   /**
    * #1296, #3389: sets, re-points or (agentId null) vacates role (namespace,
    * name), creating it if needed (roles.ts putRole). Mail already sent stays
@@ -4816,6 +4866,7 @@ export class BusHub extends DurableObject<Env> {
     logEvent("role_set", r.ok ? { ok: 1 } : { reason: r.reason });
     if (!r.ok) return r;
     if (agentId !== null) this.#noteNamed();
+    await this.#dropRolePushes(r.effects?.closedProposals);
     this.#afterRoleEffects(r.effects, r.moved, agentId ? r.role.id : undefined);
     const { effects: _, ...out } = r;
     return out;
@@ -4996,6 +5047,8 @@ export class BusHub extends DurableObject<Env> {
       "update agents set takeover_role_id = null, takeover_route = null, superseded_name = null where id = ?",
       agent.id,
     );
+    const now = this.#now();
+    const closedProposals: string[] = [];
     this.#withReachNotice(() => {
       sql.exec(
         "update roles set name = ?, lname = ? where id = ?",
@@ -5011,7 +5064,24 @@ export class BusHub extends DurableObject<Env> {
         agent.namespace,
         role.lname,
       );
+      if (role.lname !== next) {
+        closedProposals.push(
+          ...closeStaleProposalsForRole(
+            sql,
+            OWNER_ORG_ID,
+            {
+              kind: "renamed",
+              roleId: role.id,
+              namespace: agent.namespace,
+              lname: next,
+            },
+            now,
+          ),
+        );
+      }
     });
+    if (closedProposals.length > 0)
+      this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
   }
 
   /**
@@ -5152,6 +5222,7 @@ export class BusHub extends DurableObject<Env> {
     logEvent("role_handed_over", r.ok ? { ok: 1 } : { reason: r.reason });
     if (!r.ok) return r;
     this.#noteNamed();
+    await this.#dropRolePushes(r.effects?.closedProposals);
     this.#afterRoleEffects(r.effects, r.moved, r.role.id);
     const { effects: _, ...out } = r;
     return out;
@@ -5257,7 +5328,12 @@ export class BusHub extends DurableObject<Env> {
       return { ok: result.ok, moved: result.ok ? result.moved : null };
     }
     const now = this.#now();
-    const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
+    const effects: PutRoleEffects = {
+      renames: [],
+      arms: [],
+      followMove: null,
+      closedProposals: [],
+    };
     const mintRoute = this.#roleOpts(now).mintRoute;
     this.#withReachNotice(() => {
       sql.exec(
@@ -5274,7 +5350,9 @@ export class BusHub extends DurableObject<Env> {
         role.lname,
         action.roleId,
       );
-      refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, now);
+      effects.closedProposals.push(
+        ...refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, now),
+      );
       sql.exec(
         "insert into freed_role_names (namespace, lname, freed_at) values (?, ?, ?) on conflict (namespace, lname) do update set freed_at = excluded.freed_at",
         role.namespace,
@@ -5291,13 +5369,14 @@ export class BusHub extends DurableObject<Env> {
         role.lname,
       ))
         this.#dropHeld(role.namespace, held.lname, held.ckey);
-      deleteRole(
-        sql,
-        OWNER_ORG_ID,
-        action.roleId,
-        mintRoute ? { now, mintRoute, effects, forceFree: true } : undefined,
-      );
+      deleteRole(sql, OWNER_ORG_ID, action.roleId, {
+        now,
+        mintRoute,
+        effects,
+        forceFree: true,
+      });
     });
+    await this.#dropRolePushes(effects.closedProposals);
     this.#afterRoleEffects(effects, null);
     return { ok: true, moved: null };
   }
@@ -5305,17 +5384,24 @@ export class BusHub extends DurableObject<Env> {
   /** #1296: removes role `id` (its name is free at once); false when unknown. Worker only. */
   async deleteRole(id: string): Promise<boolean> {
     const now = this.#now();
-    const effects: PutRoleEffects = { renames: [], arms: [], followMove: null };
+    const effects: PutRoleEffects = {
+      renames: [],
+      arms: [],
+      followMove: null,
+      closedProposals: [],
+    };
     const mintRoute = this.#roleOpts(now).mintRoute;
     const deleted = this.#withReachNotice(() =>
-      deleteRole(
-        this.ctx.storage.sql,
-        OWNER_ORG_ID,
-        id,
-        mintRoute ? { now, mintRoute, effects } : undefined,
-      ),
+      deleteRole(this.ctx.storage.sql, OWNER_ORG_ID, id, {
+        now,
+        mintRoute,
+        effects,
+      }),
     );
-    if (deleted) this.#afterRoleEffects(effects, null);
+    if (deleted) {
+      await this.#dropRolePushes(effects.closedProposals);
+      this.#afterRoleEffects(effects, null);
+    }
     return deleted;
   }
 
@@ -7078,10 +7164,10 @@ export class BusHub extends DurableObject<Env> {
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.proposal) {
-      const owner = this.#userId();
-      if (owner) await dropRolePush(this.env, owner, r.proposal.id);
-    }
+    await this.#dropRolePushes([
+      ...(r.proposal ? [r.proposal.id] : []),
+      ...(r.ok ? (r.effects?.closedProposals ?? []) : []),
+    ]);
     if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
     if (r.proposal.action !== "clear") this.#noteNamed();
@@ -7118,10 +7204,10 @@ export class BusHub extends DurableObject<Env> {
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.proposal) {
-      const owner = this.#userId();
-      if (owner) await dropRolePush(this.env, owner, r.proposal.id);
-    }
+    await this.#dropRolePushes([
+      ...(r.proposal ? [r.proposal.id] : []),
+      ...(r.ok ? (r.effects?.closedProposals ?? []) : []),
+    ]);
     if (!r.ok) return r;
     if (r.proposal.action !== "clear") this.#noteNamed();
     this.#afterRoleEffects(
@@ -7278,6 +7364,8 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     const expired = expireProposals(sql, OWNER_ORG_ID, now);
+    const staleClosed = closeStalePendingProposals(sql, OWNER_ORG_ID, now);
+    if (staleClosed.length > 0) await this.#dropRolePushes(staleClosed);
     const proposals = listProposals(sql, OWNER_ORG_ID);
     const ids = [
       ...new Set(
@@ -8266,8 +8354,8 @@ export class BusHub extends DurableObject<Env> {
           OWNER_ORG_ID,
           this.#now(),
         );
-        const { reply, change, arms, moved, pending } = this.#withReachNotice(
-          () =>
+        const { reply, change, arms, moved, pending, closedProposals } =
+          this.#withReachNotice(() =>
             agentUp(
               sql,
               machineId,
@@ -8275,7 +8363,9 @@ export class BusHub extends DurableObject<Env> {
               this.#now(),
               replacedRef !== undefined && mailboxGated(ws),
             ),
-        );
+          );
+        if (closedProposals.length > 0)
+          this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
         for (const t of arms) this.#arm(t);
         this.#adoptHeld(moved, registeredAgent(sql, machineId, f.agent_ref));
         sendFrame(ws, reply);
@@ -8334,6 +8424,9 @@ export class BusHub extends DurableObject<Env> {
         return;
       case "send":
         if (sender) this.#send(ws, f, sender);
+        return;
+      case "deliver_queued":
+        this.#deliverQueued(f, machineId);
         return;
       case "ack":
       case "refuse":
@@ -9424,6 +9517,7 @@ export class BusHub extends DurableObject<Env> {
     );
     commitName(sql, agent.id, assigned, at, now);
     // #1742: the name was an away row's; its queued mail is this agent's now.
+    const closedProposals: string[] = [];
     const moved =
       assigned.reclaim === undefined
         ? []
@@ -9435,7 +9529,10 @@ export class BusHub extends DurableObject<Env> {
             agent.namespace,
             global,
             now,
+            closedProposals,
           );
+    if (closedProposals.length > 0)
+      this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
     sendFrame(ws, { ...reply, former });
     notifyRoster(this.ctx, { namespaces: [agent.namespace], global }, ws);
     if (personNamed) this.#noteNamed();
@@ -9757,13 +9854,49 @@ export class BusHub extends DurableObject<Env> {
     }
     const target = res.agent;
     const size = utf8Bytes(f.body);
-    if (inboxFull(sql, target, size) || this.#hubFull(size, now)) {
+    // #3539: if replace_key is set, find earlier pending mail from this sender
+    // to this target under the same key. Account for freed slots/bytes before
+    // enforcing mailbox caps, and mutate only after all cap checks pass.
+    const superseded =
+      f.replace_key !== undefined
+        ? all<{ id: string; size: number }>(
+            sql,
+            `select r.id, r.size from receipts r
+              where r.org_id = ? and r.from_agent = ? and r.to_agent = ?
+                and r.replace_key = ? and r.state = 'pending'
+                and ${NOT_GONE_QUEUED_SQL}`,
+            OWNER_ORG_ID,
+            sender.id,
+            target.id,
+            f.replace_key,
+            ...GONE_DRAIN_BINDS,
+          )
+        : [];
+    const freedCount = superseded.length;
+    const freedBytes = superseded.reduce((sum, r) => sum + r.size, 0);
+    if (
+      inboxFull(sql, target, size, freedCount, freedBytes) ||
+      this.#hubFull(size - freedBytes, now)
+    ) {
       refuseSend(ws, f.id, "mailbox_full");
       return;
     }
     if (!this.#roomForKey(sender.id)) {
       sendError(ws, f.id, "rate_limited", SEND_KEYS_MESSAGE);
       return;
+    }
+    for (const old of superseded) {
+      sql.exec(
+        "update receipts set state = 'expired', reason = 'superseded', notified_at = ?, final_at = ? where id = ? and state = 'pending'",
+        now,
+        now,
+        old.id,
+      );
+      finalizeKey(sql, old.id, now);
+      sql.exec("delete from mail where id = ?", old.id);
+      this.#release(old.id);
+      if (this.#hubBytes)
+        this.#hubBytes.n = Math.max(0, this.#hubBytes.n - old.size);
     }
 
     const msgId = newId();
@@ -9792,8 +9925,8 @@ export class BusHub extends DurableObject<Env> {
       !STORED_ON_PUSH_KINDS.has(target.kind) &&
       this.#fits(size);
     sql.exec(
-      `insert into receipts (id, org_id, namespace, to_agent, to_name, from_agent, from_name, state, reason, size, created_at, expires_at, acked_at, held_at)
-       values (?, ?, ?, ?, ?, ?, ?, 'pending', null, ?, ?, ?, null, ?)`,
+      `insert into receipts (id, org_id, namespace, to_agent, to_name, from_agent, from_name, state, reason, size, created_at, expires_at, acked_at, held_at, replace_key)
+       values (?, ?, ?, ?, ?, ?, ?, 'pending', null, ?, ?, ?, null, ?, ?)`,
       msgId,
       OWNER_ORG_ID,
       sender.namespace,
@@ -9805,6 +9938,7 @@ export class BusHub extends DurableObject<Env> {
       now,
       expiresAt,
       held ? now : null,
+      f.replace_key ?? null,
     );
     const viaRole = res.viaRole === true;
     insertSendKey(sql, sender.id, f.id, key.hash, msgId, now, viaRole);
@@ -9841,6 +9975,9 @@ export class BusHub extends DurableObject<Env> {
       namespace: sender.namespace,
       ...(mailExpiryGated(socket)
         ? { expires_at: new Date(expiresAt).toISOString() }
+        : {}),
+      ...(deliveryMetaGated(socket)
+        ? { sent_at: new Date(now).toISOString() }
         : {}),
     } as const;
     if (inline) sendFrame(socket, { ...head, body: f.body });
@@ -10005,6 +10142,39 @@ export class BusHub extends DurableObject<Env> {
     });
     if (r.state === "pending") this.#settle(machineId, f.msg_id, "delivered");
     sql.exec("delete from mail where id = ?", f.msg_id);
+  }
+
+  /** #3539: recipient daemon accepted the mail into an active turn queue; notify a capable sender without settling. */
+  #deliverQueued(f: DeliverQueuedFrame, machineId: string): void {
+    const sql = this.ctx.storage.sql;
+    const r = one<{ fromAgent: string }>(
+      sql,
+      `select r.from_agent as fromAgent from receipts r join agents a on a.id = r.to_agent
+       where r.id = ? and r.org_id = ? and a.machine_id = ?
+         and r.state = 'pending'
+         and r.rowid > a.session_start_rowid
+         and ${NOT_GONE_QUEUED_SQL}`,
+      f.msg_id,
+      OWNER_ORG_ID,
+      machineId,
+      ...GONE_DRAIN_BINDS,
+    );
+    if (!r) return;
+    const m = one<{ machineId: string }>(
+      sql,
+      "select machine_id as machineId from agents where id = ?",
+      r.fromAgent,
+    );
+    const socket = m && liveSocket(this.ctx, m.machineId);
+    if (!socket || !deliveryMetaGated(socket)) return;
+    sendFrame(socket, {
+      v: 1,
+      id: frameId(),
+      type: "receipt_update",
+      msg_id: f.msg_id,
+      state: "pending",
+      queued: f.reason,
+    });
   }
 
   /** ack or refuse from `machineId`; tells the sender (now or on its next agent_up). */
@@ -10873,6 +11043,9 @@ export class BusHub extends DurableObject<Env> {
         ...(mailExpiryGated(ws)
           ? { expires_at: new Date(r.expiresAt).toISOString() }
           : {}),
+        ...(deliveryMetaGated(ws)
+          ? { sent_at: new Date(r.createdAt).toISOString() }
+          : {}),
       } as const;
       if (r.size > LIMITS.inlineBodyBytes) {
         sendFrame(ws, { ...head, notice: { size: r.size, msg_id: r.id } });
@@ -10998,6 +11171,7 @@ export class BusHub extends DurableObject<Env> {
       text,
       noticeMetaGated(ws) ? parseNoticeMeta(metaJson) : undefined,
       mailExpiryGated(ws) ? expiresAt : undefined,
+      deliveryMetaGated(ws) ? (replay?.notBefore ?? this.#now()) : undefined,
     );
     if (!trySendFrame(ws, frame)) return false;
     if (ack !== null && !noticeAckGated(ws)) {
@@ -11572,7 +11746,7 @@ export class BusHub extends DurableObject<Env> {
         text: n.text,
         ack,
         foldN,
-        foldRef: foldN > 0 ? n.artifactId : null,
+        foldRef: foldN > 0 ? (n.artifactId ?? null) : null,
         foldAcks: folds.length > 0 ? JSON.stringify(folds) : null,
         toIdentity: heldIdentity,
         meta: noticeMetaOf(n),

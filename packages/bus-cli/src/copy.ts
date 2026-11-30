@@ -578,6 +578,9 @@ export function copy(
       "  skill        Save this instance's skill for your harnesses (--check only reports)",
       "  uninstall    Remove what install added",
       "  status       Who is on the bus, from this folder",
+      "  restore      Reopen saved sessions from this machine in terminal tabs",
+      "  start        Start a new role in a terminal tab",
+      "  menubar      on, off, status or run: macOS menu-bar icon for the bus",
       "  logs         The daemon log",
       "  doctor       Check the install and say what to fix",
       "  daemon       Run the daemon in this terminal",
@@ -597,6 +600,8 @@ export function copy(
       "               --check            only report what is set up; change nothing",
       "               --habits | --no-habits | --show-habits",
       "                                  turn the rules the bus sends to sessions on or off, or show them",
+      "               --menubar | --no-menubar",
+      "                                  turn the macOS menu-bar icon on or off",
       "               --no-service       skip the launchd or systemd step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
@@ -618,6 +623,7 @@ export function copy(
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
+      "  start        --name <role>, --app <claude|codex|pi>, --dir <folder>, --message <text>",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
     ],
     skipped: (h: HarnessName, reason: string) => [
@@ -1432,6 +1438,69 @@ export function copy(
       warn("Pi uses the bus extension, not an MCP server."),
       next(`Run ${bus} to install the extension.`),
     ],
+
+    // 15. restore and start (#3530, terminal slice 1)
+    restoreCounts: (running: number, toRestore: number) =>
+      `${running} running · ${toRestore} to restore`,
+    restoreNoDaemon: () => [
+      fail("The daemon is not running."),
+      next(`Start it with ${bus} daemon (or ${bus} install), then try again.`),
+    ],
+    restoreNone: () => "No saved sessions to restore.",
+    restoreChoose: (machine: string) =>
+      `Choose sessions to reopen on ${machine}`,
+    restoreNeedTty: () => [
+      fail("Restoring sessions needs an interactive terminal."),
+      next(`Run ${bus} restore in a terminal.`),
+    ],
+    restoreLater: () => "Later. Nothing was started.",
+    restoreNoUnavailable: () =>
+      "All saved sessions here are available to resume.",
+    restoreEmptySelection: () => "Choose at least one saved session.",
+    restoreBadInput: (max: number) =>
+      `Enter numbers between 1 and ${max} to toggle, Enter to restore selected, or "Later".`,
+    restoreReopened: () =>
+      done(
+        "Selected sessions checked. Reopened sessions keep their role, mentions, asks and follows.",
+      ),
+    restoreReplacementStarted: (role: string, app: string, dir: string) =>
+      done(
+        `Starting replacement for ${role} (${app}) in ${dir} — holding the same role in a new conversation.`,
+      ),
+    startNeedTty: () => [
+      fail("Starting a role interactively needs a terminal."),
+      next(
+        `Run ${bus} start in a terminal, or pass --name, --app, --dir and --message.`,
+      ),
+    ],
+    startBadApp: (given: string) =>
+      fail(
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+      ),
+    startMissingFields: () =>
+      fail("Enter a role name, folder and first message."),
+    startBadRole: (name: string) =>
+      fail(
+        `Invalid role name "${name}". Start with a letter or digit and use at most 64 characters.`,
+      ),
+    startNotDir: (dir: string) => fail(`${dir} is not a directory.`),
+    startRoleExists: () =>
+      fail("That role already exists. Choose another name."),
+    startLaunched: (role: string, app: string, dir: string) =>
+      done(`Started ${role} (${app}) in ${dir}.`),
+
+    // 16. macOS menu-bar helper (#3531, slice 2)
+    menubarMacOnly: () => "The menu-bar icon is only available on macOS.",
+    menubarPrompt: () =>
+      "Show the Open Artifacts icon in your macOS menu bar to restore and start agents? [Y/n]: ",
+    menubarEnabledOnInstall: () =>
+      done(`Menu-bar icon: on. Turn it off anytime with ${bus} menubar off.`),
+    menubarOnRunning: () =>
+      done("Menu-bar icon: on. Running with the bus daemon."),
+    menubarOnPending: () =>
+      done("Menu-bar icon: on. It will appear when the bus daemon runs."),
+    menubarOff: () =>
+      `Menu-bar icon: off. Turn it back on anytime with ${bus} menubar on.`,
   };
   return all;
 }

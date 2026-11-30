@@ -72,6 +72,10 @@ const READS: Record<string, string> = {
     "fail closed: only a hosted install can be suspended, so a self-host install skips the marker read; the marker only ever refuses a bus connect (cloud #228)",
   "directory/transport.ts: resolve":
     "fail closed: hosted directory sync requires the broker; direct vars or no broker resolve to none",
+  "services/github-app.ts: githubAppSelfHostOnly":
+    "fail closed: hosted installs do not run self-hosted GitHub App manifest setup or hold an App private key (#2619)",
+  "services/github-app.ts: githubReadsConfigured":
+    "type only + fails closed via githubAppSelfHostOnly: hosted installs do not mint self-hosted App tokens (#2619)",
 };
 
 function files(dir: string): string[] {

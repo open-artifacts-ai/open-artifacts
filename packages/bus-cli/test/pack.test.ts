@@ -70,6 +70,8 @@ describe("the published oa-bus package", () => {
       // agy S2: the oa-bus agy plugin's fixed files.
       "package/assets/agy-plugin/logo.svg",
       "package/assets/agy-plugin/plugin.json",
+      // #3531: macOS menu-bar helper script.
+      "package/assets/menubar/menubar.jxa.js",
       "package/assets/oa-bus.ts",
       ...[
         "__init__.py",

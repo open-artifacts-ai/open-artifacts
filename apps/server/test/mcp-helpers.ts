@@ -50,6 +50,13 @@ export const TOOLS = [
 export const SPACES_TOOLS = [...TOOLS, "list_spaces"];
 /** While the bus is on (the test pool binds BUS_HUB), its one tool too (#1372). */
 export const BUS_TOOLS = ["bus_role_propose"];
+export const GITHUB_TOOLS = [
+  "github_get_pr",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_file",
+  "github_get_diff",
+];
 
 export const E = (over: Record<string, unknown> = {}) =>
   ({ ...(env as object), ...over }) as never;

@@ -180,6 +180,13 @@ export const BUS_CAPS = {
    * daemons omit waiting_permission status frames when the hub did not list it.
    */
   waitingPermission: "waiting_permission",
+  /**
+   * #3539: honest 3-state delivery receipts (`queued: "active_turn"` via
+   * `deliver_queued`), `deliver.sent_at` send timestamps, and `send.replace_key`
+   * superseding earlier pending mail. Negotiated above the 16-cap legacy
+   * ceiling (#3242), so older hubs and daemons never see these fields/frames.
+   */
+  deliveryMeta: "delivery_meta",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

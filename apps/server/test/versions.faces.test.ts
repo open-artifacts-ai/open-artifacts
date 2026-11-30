@@ -106,9 +106,10 @@ const rest = async (u: U | null) =>
 const byV = (l: VersionInfo[], v: number) => l.find((x) => x.version === v);
 
 describe("version faces (REST)", () => {
-  it("a member sees the animal for a linked publish", async () => {
+  it("a member sees the linked agent name and animal for a linked publish", async () => {
     const l = await rest(memberV);
     const a = byV(l, 3)?.agent;
+    expect(a?.name).toBe("Runner");
     expect(a?.linked).toBe(true);
     expect(a?.product).toBe("Claude Code");
     expect(a?.animal?.id).toEqual(expect.any(String));

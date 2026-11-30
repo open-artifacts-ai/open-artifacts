@@ -64,6 +64,9 @@ describe("policy coverage", () => {
 const fill = (path: string, id: string) =>
   path
     .replace(":id", id)
+    .replace(":owner", "open-artifacts-ai")
+    .replace(":name", "open-artifacts")
+    .replace(":number", "1")
     .replace(":v", "1")
     .replace(":col", "c")
     .replace(":doc", "d")

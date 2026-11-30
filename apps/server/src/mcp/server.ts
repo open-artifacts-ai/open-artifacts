@@ -46,6 +46,7 @@ import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
+import { registerGithubTools } from "./tools/github.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 
 export type McpContext = {
@@ -201,6 +202,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerDataTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
+  registerGithubTools(server, t);
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,

@@ -31,6 +31,7 @@ import {
   callWorker,
   connect,
   E,
+  GITHUB_TOOLS,
   MCP_URL,
   SPACES_TOOLS,
   TOOLS,
@@ -86,7 +87,7 @@ describe("MCP tools over PAT", () => {
   it("tools/list exposes the public tools and the bus tool with spaces off", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(10);
@@ -796,7 +797,7 @@ describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
     expect((await c.listTools()).tools).toHaveLength(
-      TOOLS.length + BUS_TOOLS.length,
+      TOOLS.length + BUS_TOOLS.length + GITHUB_TOOLS.length,
     );
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
@@ -944,6 +945,7 @@ describe("tool manifest", () => {
       [
         ...SPACES_TOOLS,
         ...BUS_TOOLS,
+        ...GITHUB_TOOLS,
         ...DOC_GATED_TOOLS.filter((n) => !docToolOff(n)),
       ].sort(),
     );
@@ -1067,7 +1069,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     for (const t of tools)
       expect(t.description ?? "", t.name).not.toMatch(SPACES_WORDS);
@@ -1084,7 +1086,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const onTools = (await on.listTools()).tools;
     expect(onTools.map((t) => t.name).sort()).toEqual(
-      [...SPACES_TOOLS, ...BUS_TOOLS].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
     expect(
       onTools.find((t) => t.name === "publish_artifact")?.description,

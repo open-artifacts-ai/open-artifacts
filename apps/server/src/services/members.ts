@@ -63,6 +63,7 @@ import {
   userActor,
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
+import { revokeUserGithubFollows } from "./github.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
 import { inviteReach, waysOf } from "./reach.js";
@@ -658,6 +659,7 @@ export async function setUserStatus(
   if (!out[0]?.meta.changes) await raceCheck(env, userId, admins);
   const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
   if (status === "active" || now !== status) return;
+  if (now === "removed") await revokeUserGithubFollows(env, userId);
   try {
     // A grant this misses (KV listing lag) is still refused: it was issued
     // before status_changed_at (oauth.ts apiHandler).
@@ -764,6 +766,7 @@ export async function patchMember(
       .bind(id, Date.now())
       .run();
     await revokeAllGrants(env, id);
+    await revokeUserGithubFollows(env, id);
   }
   return toMember(out);
 }
@@ -1033,6 +1036,8 @@ const ERASE_WIPES = [
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1 and ${ERASABLE}`,
+  `delete from github_follows where user_id = ?1 and ${ERASABLE}`,
+  `delete from github_repo_access where user_id = ?1 and ${ERASABLE}`,
   `delete from share_notice_agents where user_id = ?1 and ${ERASABLE}`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
   `delete from artifact_ask_slots where placed_by = ?1 and ${ERASABLE}`,

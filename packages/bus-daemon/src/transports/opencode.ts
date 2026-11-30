@@ -68,6 +68,8 @@ export type OpenCodeTransportOptions = {
   promptIdSupported?: boolean | (() => boolean);
   /** Prompt ids that timed out without the id guarantee; kept on disk. */
   uncertain?: { has: (id: string) => boolean; add: (id: string) => void };
+  /** Clock seam for tests; default `Date.now`. */
+  now?: () => number;
 };
 
 /** The server says this session no longer exists; a bare 404 says nothing about it. */
@@ -108,6 +110,8 @@ export class OpenCodeTransport {
       to: agent.busName,
       namespace: mail.namespace,
       global: agent.global,
+      ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
+      ...(this.opts.now ? { now: this.opts.now() } : {}),
     };
     return this.#prompt(
       agent,

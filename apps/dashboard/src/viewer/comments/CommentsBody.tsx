@@ -1535,6 +1535,7 @@ function CommentRow({
                 size="xs"
                 variant="outline"
                 onClick={() => {
+                  setDelError(null);
                   setMode("delete");
                   setMenu(false);
                 }}
@@ -1542,6 +1543,50 @@ function CommentRow({
                 Delete
               </Button>
             )}
+          </div>
+        )}
+        {mode === "delete" && (
+          <div
+            role="alertdialog"
+            aria-label="Delete"
+            className="flex flex-col gap-2 pb-1"
+          >
+            <p className={TXT}>
+              {root
+                ? "Delete this thread? Its replies go too."
+                : "Delete this reply?"}
+            </p>
+            {delError != null && (
+              <p role="alert" className={`${TXT} text-destructive`}>
+                {commentError(delError, api.capped, errCtx)}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={del.isPending}
+                onClick={() => {
+                  setDelError(null);
+                  del.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setDelError },
+                  );
+                }}
+              >
+                Delete
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setDelError(null);
+                  setMode("view");
+                }}
+              >
+                Keep
+              </Button>
+            </div>
           </div>
         )}
         {mode === "edit" ? (
@@ -1639,43 +1684,6 @@ function CommentRow({
               Agents can't ask other people's agents.
             </p>
           )}
-        {mode === "delete" && (
-          <div
-            role="alertdialog"
-            aria-label="Delete"
-            className="flex flex-col gap-2"
-          >
-            <p className={TXT}>
-              {root
-                ? "Delete this thread? Its replies go too."
-                : "Delete this reply?"}
-            </p>
-            {delError != null && (
-              <p role="alert" className={`${TXT} text-destructive`}>
-                {commentError(delError, api.capped, errCtx)}
-              </p>
-            )}
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                variant="destructive"
-                disabled={del.isPending}
-                onClick={() => {
-                  setDelError(null);
-                  del.mutate(
-                    { thread: thread.id, comment: c.id },
-                    { onError: setDelError },
-                  );
-                }}
-              >
-                Delete
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setMode("view")}>
-                Keep
-              </Button>
-            </div>
-          </div>
-        )}
       </div>
     </li>
   );

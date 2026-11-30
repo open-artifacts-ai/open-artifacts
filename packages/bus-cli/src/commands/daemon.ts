@@ -25,6 +25,7 @@ import { PROOF_EVENT } from "../steps/claude-proof-check.ts";
 import { removeHabitsBlocks } from "../steps/habits.ts";
 import { REVOKED_EXIT } from "../steps/service.ts";
 import { HABITS_MOVED_LINE } from "./habits.ts";
+import { type MenubarManager, startMenubarManager } from "./menubar.ts";
 
 export const REFRESH_EVENT = "adapter_refreshed";
 export const REFRESH_SKIPPED_EVENT = "adapter_refresh_skipped";
@@ -53,6 +54,7 @@ export async function daemon(
   run: (deps: DaemonDeps) => Promise<Daemon> = runDaemon,
   signals: Signals = process,
   refresh: (deps: AdapterDeps) => Promise<RefreshResult> = refreshAdapters,
+  menubar: (ctx: Ctx) => MenubarManager = startMenubarManager,
 ): Promise<number> {
   // A marker for an older token is stale: `login` saved a newer one since.
   const m = readMachine(ctx.home);
@@ -108,6 +110,7 @@ export async function daemon(
   }
   return new Promise<number>((resolve) => {
     let running: Daemon | undefined;
+    let menubarManager: MenubarManager | undefined;
     let ended = false;
     const end = (code: number) => {
       if (ended) return;
@@ -115,8 +118,10 @@ export async function daemon(
       signals.off("SIGINT", onSignal);
       signals.off("SIGTERM", onSignal);
       // Drain queued startup and shutdown events before the command returns.
-      void (running?.stop() ?? Promise.resolve())
-        .catch(() => {})
+      void Promise.all([
+        (running?.stop() ?? Promise.resolve()).catch(() => {}),
+        (menubarManager?.stop() ?? Promise.resolve()).catch(() => {}),
+      ])
         .then(() => events.flush().catch(() => {}))
         .then(() => resolve(code));
     };
@@ -145,6 +150,7 @@ export async function daemon(
           void d.stop();
           return;
         }
+        menubarManager = menubar(ctx);
         const busBin = ctx.service.argv?.() ?? [];
         if (wired && busBin.length > 0) {
           try {

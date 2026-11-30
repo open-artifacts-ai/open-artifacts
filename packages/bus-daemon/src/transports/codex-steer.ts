@@ -2,105 +2,217 @@ import { connect } from "node:net";
 import WebSocket from "ws";
 import { codexControlSocket } from "../codex-control.ts";
 
-export type SteerResult = "fallback" | "accepted" | "uncertain";
+/**
+ * Outcome of delivering text to a Codex thread over `app-server-control.sock`:
+ * - `started`: idle or unloaded thread resumed and started a fresh turn immediately.
+ * - `steered`: active turn accepted the text via `turn/steer` (will process after current step).
+ * - `uncertain`: request went out (`turn/steer` or `turn/start`) and the reply was lost/ambiguous;
+ *   never fall back to `codex queue` so the message cannot be delivered twice.
+ * - `fallback`: socket unavailable or request cleanly rejected before delivery; fall back to `codex queue`.
+ */
+export type SteerResult = "fallback" | "steered" | "started" | "uncertain";
 
-/** Use the local Codex daemon's WebSocket API. A stdio-only host has no control socket. */
+export type SteerOptions = {
+  /** Overall RPC deadline in ms; default 5000 ms (enough for `thread/resume` + `turn/start`). */
+  timeoutMs?: number;
+};
+
+const PRE_DELIVERY_ERRORS = new Set([-32600, -32601, -32602, -32001]);
+const STEER_FINISHED_ERRORS = new Set([-32600, -32602]);
+const CONTROL_MAX_PAYLOAD = 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 5_000;
+
+type Step =
+  | "init"
+  | "list"
+  | "steer"
+  | "resume"
+  | "list_after_resume"
+  | "start";
+
+/**
+ * Deliver to a Codex thread over the local app-server control socket (#2956, #3539):
+ * - Active turn (`inProgress`): `turn/steer` -> `"steered"`.
+ * - Idle or unloaded thread (or a turn that finished before `turn/steer` landed):
+ *   `thread/resume { excludeTurns: true }` + `turn/start` -> `"started"`.
+ * A stdio-only host has no control socket and returns `"fallback"`.
+ */
 export async function steerCodex(
   home: string,
   thread: string,
   text: string,
+  opts?: SteerOptions,
 ): Promise<SteerResult> {
   const path = await codexControlSocket(home);
   if (!path) return "fallback";
   return new Promise((resolve) => {
     const ws = new WebSocket("ws://localhost/", {
       createConnection: () => connect(path),
-      maxPayload: 128 * 1024,
+      maxPayload: CONTROL_MAX_PAYLOAD,
       perMessageDeflate: false,
     });
-    let step = 1;
+    let done = false;
+    let nextId = 1;
+    let reqId = 1;
+    let step: Step = "init";
     let turn: string | undefined;
+    let resumed = false;
+
     const finish = (result: SteerResult) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       resolve(result);
       ws.terminate();
     };
-    // A lost response after sending steer is ambiguous. A queue fallback
-    // would deliver twice. The ordinary rollout watcher can still confirm it.
-    const disconnected = () => finish(step === 3 ? "uncertain" : "fallback");
-    const timer = setTimeout(disconnected, 2000);
+    const sendReq = (
+      nextStep: Step,
+      method: string,
+      params: Record<string, unknown>,
+    ) => {
+      step = nextStep;
+      reqId = nextId++;
+      try {
+        ws.send(JSON.stringify({ id: reqId, method, params }));
+      } catch {
+        disconnected();
+      }
+    };
+    const startResume = () => {
+      resumed = true;
+      sendReq("resume", "thread/resume", {
+        threadId: thread,
+        excludeTurns: true,
+      });
+    };
+    const startTurn = () =>
+      sendReq("start", "turn/start", {
+        threadId: thread,
+        input: [{ type: "text", text }],
+      });
+    const startSteer = (turnId: string) => {
+      turn = turnId;
+      sendReq("steer", "turn/steer", {
+        threadId: thread,
+        expectedTurnId: turnId,
+        input: [{ type: "text", text }],
+      });
+    };
+    // A lost response after sending turn/steer or turn/start is ambiguous. A
+    // queue fallback would deliver twice; the rollout watcher still confirms it.
+    const disconnected = () =>
+      finish(step === "steer" || step === "start" ? "uncertain" : "fallback");
+
+    const timer = setTimeout(
+      disconnected,
+      opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    );
     timer.unref();
     ws.once("close", disconnected);
     ws.on("error", disconnected);
     ws.once("open", () =>
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          method: "initialize",
-          params: { clientInfo: { name: "oa-bus", version: "1" } },
-        }),
-      ),
+      sendReq("init", "initialize", {
+        clientInfo: { name: "oa-bus", version: "1" },
+      }),
     );
     ws.on("message", (raw) => {
       let msg: {
         id?: number;
         error?: { code: number };
-        result?: { data?: { id?: string; status?: string }[]; turnId?: string };
+        result?: {
+          data?: { id?: string; status?: string }[];
+          turnId?: string;
+          turn?: { id?: string; status?: string };
+          thread?: { status?: { type?: string } };
+        };
       } | null;
       try {
         msg = JSON.parse(raw.toString());
       } catch {
         return disconnected();
       }
-      if (msg?.id !== step) return;
+      if (msg?.id !== reqId) return;
+
       if (msg.error) {
-        // Invalid request/params (including a finished or replaced turn), or
-        // an unsupported method: the request was rejected before delivery.
+        const code = msg.error.code;
         if (
-          step < 3 ||
-          [-32600, -32601, -32602, -32001].includes(msg.error.code)
+          step === "init" ||
+          step === "resume" ||
+          step === "list_after_resume"
         )
           return finish("fallback");
-        return disconnected();
+        if (step === "list") {
+          // An unloaded thread (or older list method) can still be woken via thread/resume.
+          if (code === -32001) return finish("fallback");
+          return startResume();
+        }
+        if (step === "steer") {
+          // Turn finished between thread/turns/list and turn/steer: wake it directly on this socket.
+          if (!resumed && STEER_FINISHED_ERRORS.has(code)) return startResume();
+          if (PRE_DELIVERY_ERRORS.has(code)) return finish("fallback");
+          return finish("uncertain");
+        }
+        // step === "start"
+        if (PRE_DELIVERY_ERRORS.has(code)) return finish("fallback");
+        return finish("uncertain");
       }
-      if (step === 1) {
-        step = 2;
-        ws.send(JSON.stringify({ method: "initialized" }));
-        ws.send(
-          JSON.stringify({
-            id: 2,
-            method: "thread/turns/list",
-            params: {
-              threadId: thread,
-              limit: 1,
-              sortDirection: "desc",
-              itemsView: "notLoaded",
-            },
-          }),
-        );
-      } else if (step === 2) {
+
+      if (step === "init") {
+        try {
+          ws.send(JSON.stringify({ method: "initialized" }));
+        } catch {
+          return disconnected();
+        }
+        sendReq("list", "thread/turns/list", {
+          threadId: thread,
+          limit: 1,
+          sortDirection: "desc",
+          itemsView: "notLoaded",
+        });
+      } else if (step === "list") {
         const latest = msg.result?.data?.[0];
         if (
-          latest?.status !== "inProgress" ||
-          typeof latest.id !== "string" ||
-          !latest.id
-        )
-          return finish("fallback");
-        turn = latest.id;
-        step = 3;
-        ws.send(
-          JSON.stringify({
-            id: 3,
-            method: "turn/steer",
-            params: {
-              threadId: thread,
-              expectedTurnId: turn,
-              input: [{ type: "text", text }],
-            },
-          }),
-        );
+          latest?.status === "inProgress" &&
+          typeof latest.id === "string" &&
+          latest.id
+        ) {
+          startSteer(latest.id);
+        } else {
+          startResume();
+        }
+      } else if (step === "steer") {
+        finish(msg.result?.turnId === turn ? "steered" : "uncertain");
+      } else if (step === "resume") {
+        const statusType = msg.result?.thread?.status?.type;
+        if (statusType === "systemError") return finish("fallback");
+        if (statusType === "active") {
+          // A turn started concurrently before resume: list once and steer it cleanly.
+          sendReq("list_after_resume", "thread/turns/list", {
+            threadId: thread,
+            limit: 1,
+            sortDirection: "desc",
+            itemsView: "notLoaded",
+          });
+        } else {
+          startTurn();
+        }
+      } else if (step === "list_after_resume") {
+        const latest = msg.result?.data?.[0];
+        if (
+          latest?.status === "inProgress" &&
+          typeof latest.id === "string" &&
+          latest.id
+        ) {
+          startSteer(latest.id);
+        } else {
+          startTurn();
+        }
       } else {
-        finish(msg.result?.turnId === turn ? "accepted" : "uncertain");
+        // step === "start"
+        const id = msg.result?.turn?.id;
+        finish(
+          typeof id === "string" && id.length > 0 ? "started" : "uncertain",
+        );
       }
     });
   });

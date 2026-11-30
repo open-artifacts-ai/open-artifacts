@@ -11,7 +11,7 @@ import { expirePending } from "./directory/store.js";
 import { sweepEmailCounters } from "./email/send.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
-import { sweepOAuthStore } from "./mcp/oauth-store.js";
+import { OAUTH_SWEEP_QUERIES, sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -31,6 +31,11 @@ import { sweepPictures } from "./services/comment-pictures.js";
 import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
 import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
 import { scanFirstComments } from "./services/first-comment-scan.js";
+import { sweepGithubData } from "./services/github.js";
+import {
+  checkGithubAppPermissions,
+  githubReadsConfigured,
+} from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
@@ -379,8 +384,9 @@ async function daily(
     sweepInboxLater(env, now),
     sweepEmailEvents(env, now),
     sweepUngrantedClients(env, now),
-    // Expired OAuth store rows (reads already skip them) and old tombstones.
-    sweepOAuthStore(env, now),
+    // Leave room for the GitHub sweep on daily-only lease nights. Slot
+    // ticks skip staged reclaim and can use the full OAuth sweep budget.
+    sweepOAuthStore(env, now, via === "daily" ? 3 : OAUTH_SWEEP_QUERIES),
     reindexStale(env, now),
     sweepEmailCounters(env, now),
     sweepLoginCodes(env, now),
@@ -388,6 +394,8 @@ async function daily(
     env.HOSTED === "1" ? null : checkLatestRelease(env, now),
     expirePending(env, now, { cron: true }),
     sweepAuditEvents(env, now),
+    sweepGithubData(env, now),
+    githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
     // #2632: the one setup reminder, three days after a first login.
     sendSetupReminders(env, now),
     // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).

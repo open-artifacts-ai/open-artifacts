@@ -26,6 +26,7 @@ import {
 } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr } from "../context.ts";
 import { readMachine } from "../machine.ts";
+import { isMacPlatform } from "../steps/menubar.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { healthzBody } from "./status.ts";
 
@@ -77,10 +78,14 @@ async function serverVersion(
  */
 export async function upgrade(
   ctx: Ctx,
-  opts: { version?: string; allowFailed?: boolean },
+  opts: { version?: string; allowFailed?: boolean; menubar?: boolean },
   deps: UpgradeDeps = realUpgradeDeps(ctx),
 ): Promise<number> {
   const c = ctx.copy;
+  if (opts.menubar === true && !isMacPlatform(ctx.platform)) {
+    sayErr(ctx, c.menubarMacOnly());
+    return 1;
+  }
   const m = readMachine(ctx.home);
   if (m.state !== "ok") {
     sayErr(ctx, c.upgradeNotInstalled());
@@ -216,6 +221,8 @@ export async function upgrade(
   if (!isDefaultHome(ctx.home, ctx.userHome)) args.push("--home", ctx.home);
   if (ctx.service.kind === undefined && !ctx.service.fallback)
     args.push("--no-service");
+  if (opts.menubar === true) args.push("--menubar");
+  else if (opts.menubar === false) args.push("--no-menubar");
   // Never --habits or --no-habits: install asks nothing about habits.
   // A switch under way, so a bad install steps back on its own: the daemon's
   // self-check reads `pending`, as it does for an update it started.

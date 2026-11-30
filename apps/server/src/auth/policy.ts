@@ -85,6 +85,10 @@ export type OrgAction =
   | "directory.manage"
   /** Disconnect the directory (R.directoryDisconnect): the org owner, in a cookie session (the handler refuses bearer auth). */
   | "directory.disconnect"
+  /** Connect, configure, and disconnect GitHub repositories (#2619): org owner or admin. */
+  | "github.manage"
+  /** List verified fixed-field GitHub events for accessible connected repositories (#2619): active uncapped team members. */
+  | "github.read"
   /** Probe the auth and directory brokers (R.adminBrokerCheck): the org owner. */
   | "broker.check"
   /** Name (or clear) the version the instance's bus machines run (R.busRunVersion, #2552): the org owner, in a cookie session. */
@@ -563,6 +567,7 @@ export function orgCan(
     case "onboarding.own":
       return TEAM_ROLES.includes(m.role) && (opts.read === true || !capped);
     case "teammates.read":
+    case "github.read":
       return TEAM_ROLES.includes(m.role) && !capped;
     case "directory.manage":
     // Disconnect: owner only too (the route also needs a cookie session).

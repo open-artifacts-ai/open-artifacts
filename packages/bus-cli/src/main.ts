@@ -16,9 +16,12 @@ import { link } from "./commands/link.ts";
 import { logs } from "./commands/logs.ts";
 import { mcp } from "./commands/mcp.ts";
 import { mcpProof } from "./commands/mcp-proof.ts";
+import { menubarCommand } from "./commands/menubar.ts";
 import { namespace } from "./commands/namespace.ts";
+import { restore } from "./commands/restore.ts";
 import { rules } from "./commands/rules.ts";
 import { skill } from "./commands/skill.ts";
+import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { installViaDaemon, update } from "./commands/update.ts";
@@ -44,6 +47,8 @@ const TERMINAL = new Set([
   "auto-update",
   "update",
   "upgrade",
+  "restore",
+  "start",
   "version",
   "help",
 ]);
@@ -66,9 +71,11 @@ export async function main(
   }
   const ctx = makeCtx(cmd.noColor);
   if (cmd.home) ctx.home = resolve(cmd.home);
+  const isTerminal =
+    TERMINAL.has(cmd.cmd) || (cmd.cmd === "menubar" && cmd.sub !== "run");
   // A long-running process says which version folder it runs from (#2552).
   if (
-    !TERMINAL.has(cmd.cmd) &&
+    !isTerminal &&
     cmd.cmd !== "install" &&
     cmd.cmd !== "uninstall" &&
     cmd.cmd !== "rules" &&
@@ -82,7 +89,7 @@ export async function main(
   // agent's MCP stderr, so they keep npx. An install prints npx until its shim
   // step has run; uninstall removes the shim, so it prints npx too. Usage
   // errors keep npx.
-  if (cmd.cmd === "install" ? cmd.check || cmd.habits : TERMINAL.has(cmd.cmd))
+  if (cmd.cmd === "install" ? cmd.check || cmd.habits : isTerminal)
     useBusCmd(ctx);
   try {
     return await dispatch(cmd, ctx);
@@ -103,6 +110,7 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           noService: cmd.noService,
           alongside: cmd.alongside,
           habits: cmd.habits,
+          ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
           json: cmd.json,
         },
         ctx,
@@ -219,8 +227,23 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "upgrade":
       return upgrade(ctx, {
         allowFailed: cmd.allowFailed,
+        ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
         ...(cmd.version ? { version: cmd.version } : {}),
       });
+    case "restore":
+      return restore(ctx);
+    case "start":
+      return start(
+        {
+          ...(cmd.name !== undefined ? { name: cmd.name } : {}),
+          ...(cmd.app !== undefined ? { app: cmd.app } : {}),
+          ...(cmd.dir !== undefined ? { dir: cmd.dir } : {}),
+          ...(cmd.message !== undefined ? { message: cmd.message } : {}),
+        },
+        ctx,
+      );
+    case "menubar":
+      return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":
       return link(cmd, ctx);
     case "version":

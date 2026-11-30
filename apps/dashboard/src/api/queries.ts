@@ -20,6 +20,12 @@ import {
   BusRolesSchema,
   type CopyArtifactInput,
   DocVersionResultSchema,
+  type GithubAppManifestInput,
+  GithubAppViewSchema,
+  GithubManifestStartViewSchema,
+  type GithubRepoPatch,
+  type GithubRepoPut,
+  GithubRepoViewSchema,
   HandleAvailabilitySchema,
   type ListQueryInput,
   ListQuerySchema,
@@ -47,6 +53,7 @@ import {
   type ShareInput,
   ShareResultSchema,
   ShareSchema,
+  type Token,
   TokenSchema,
   UsageSchema,
   VersionInfoSchema,
@@ -138,6 +145,8 @@ export const qk = {
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
   auditAll: ["audit"] as const,
   audit: (q: AuditQueryParams) => ["audit", q] as const,
+  githubApp: ["github", "app"] as const,
+  githubRepos: ["github", "repos"] as const,
 };
 
 export type AuditQueryParams = {
@@ -293,6 +302,41 @@ export const useRevokeToken = () =>
     () => [qk.tokens],
     "Couldn't revoke the token.",
   );
+/** PATCH a PAT's per-token GitHub repo reads opt-in (#2619). */
+export const useToggleTokenGithubReads = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; githubReads: boolean }) =>
+      api.send(
+        "PATCH",
+        R.token(v.id),
+        { githubReads: v.githubReads },
+        TokenSchema,
+      ),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: qk.tokens });
+      const prev = qc.getQueryData<Token[]>(qk.tokens);
+      if (prev) {
+        qc.setQueryData<Token[]>(
+          qk.tokens,
+          prev.map((t) =>
+            t.id === v.id ? { ...t, githubReads: v.githubReads } : t,
+          ),
+        );
+      }
+      return { prev };
+    },
+    onError: (e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(qk.tokens, ctx.prev);
+      failToast(e, "Couldn't update GitHub repo reads. Try again.");
+    },
+    onSuccess: (t) =>
+      qc.setQueryData<Token[]>(qk.tokens, (list) =>
+        list?.map((x) => (x.id === t.id ? t : x)),
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+  });
+};
 /** PATCH a grant's label (null clears it); the list shows the answer. */
 export const useLabelOAuthClient = () => {
   const qc = useQueryClient();
@@ -311,11 +355,156 @@ export const useLabelOAuthClient = () => {
     onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
   });
 };
+/** PATCH an OAuth app grant's per-agent GitHub repo reads opt-in (#2619). */
+export const useToggleOAuthClientGithubReads = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { grantId: string; githubReads: boolean }) =>
+      api.send(
+        "PATCH",
+        R.oauthClient(v.grantId),
+        { githubReads: v.githubReads },
+        OAuthClientSchema,
+      ),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: qk.oauthClients });
+      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
+      if (prev) {
+        qc.setQueryData<OAuthClient[]>(
+          qk.oauthClients,
+          prev.map((c) =>
+            c.grantId === v.grantId ? { ...c, githubReads: v.githubReads } : c,
+          ),
+        );
+      }
+      return { prev };
+    },
+    onError: (e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(qk.oauthClients, ctx.prev);
+      failToast(e, "Couldn't update GitHub repo reads. Try again.");
+    },
+    onSuccess: (c) =>
+      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
+        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
+  });
+};
 export const useRevokeOAuthClient = () =>
   useInvalidating(
     (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
     () => [qk.oauthClients],
     "Couldn't revoke the agent.",
+  );
+
+// --- GitHub integration (#2619, self-hosted owner/admin) ---
+
+const splitRepo = (repo: string): [string, string] => {
+  const i = repo.indexOf("/");
+  return [repo.slice(0, i), repo.slice(i + 1)];
+};
+
+export const useGithubApp = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.githubApp,
+    queryFn: ({ signal }) => api.get(R.githubApp, GithubAppViewSchema, signal),
+  });
+
+export const useGithubRepos = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.githubRepos,
+    queryFn: ({ signal }) =>
+      api.get(R.githubRepos, z.array(GithubRepoViewSchema), signal),
+  });
+
+export const useStartGithubManifest = () =>
+  useMutation({
+    mutationFn: (input: GithubAppManifestInput) =>
+      api.send(
+        "POST",
+        R.githubAppManifest,
+        input,
+        GithubManifestStartViewSchema,
+      ),
+  });
+
+export const useVerifyGithubApp = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.send("POST", R.githubAppVerify, undefined, GithubAppViewSchema),
+    onSuccess: (app) => {
+      qc.setQueryData(qk.githubApp, app);
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useDisconnectGithubApp = () =>
+  useInvalidating(
+    () => api.send("DELETE", R.githubApp, undefined),
+    () => [qk.githubApp, qk.githubRepos],
+    "Couldn't disconnect the GitHub App.",
+  );
+
+export const useSaveGithubRepo = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: GithubRepoPut) =>
+      api.send("PUT", R.githubRepos, input, GithubRepoViewSchema),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+      void qc.invalidateQueries({ queryKey: qk.githubApp });
+    },
+  });
+};
+
+export const usePatchGithubRepo = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { repo: string; patch: GithubRepoPatch }) => {
+      const [owner, name] = splitRepo(v.repo);
+      return api.send(
+        "PATCH",
+        R.githubRepo(owner, name),
+        v.patch,
+        GithubRepoViewSchema,
+      );
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useSetGithubRepoAccess = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { repo: string; userIds: string[] }) => {
+      const [owner, name] = splitRepo(v.repo);
+      return api.send(
+        "PUT",
+        R.githubRepoAccess(owner, name),
+        { userIds: v.userIds },
+        GithubRepoViewSchema,
+      );
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useDeleteGithubRepo = () =>
+  useInvalidating(
+    (repo: string) => {
+      const [owner, name] = splitRepo(repo);
+      return api.send("DELETE", R.githubRepo(owner, name), undefined);
+    },
+    () => [qk.githubRepos, qk.githubApp],
+    "Couldn't remove the repository.",
   );
 /** #1293: how often the bus lists refresh while the page is visible (Backend: poll, no socket in v1). */
 export const BUS_POLL_MS = 10_000;

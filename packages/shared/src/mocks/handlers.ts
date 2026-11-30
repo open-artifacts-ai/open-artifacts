@@ -114,6 +114,7 @@ import {
   welcomeFixture,
 } from "./fixtures.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
+import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
@@ -200,6 +201,8 @@ export type MockOptions = {
       };
   /** #2263: the caller's passkeys (default "none"; see ./passkeys.ts). */
   passkeys?: PasskeyMockState;
+  /** #2619: initial GitHub App and connected repositories state. */
+  github?: GithubMockOptions;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -925,6 +928,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       versions[id]?.find((x) => x.version === v)?.contentHash,
   });
   const passkeyMock = createPasskeyMock(opts.passkeys ?? "none", { err, body });
+  const githubMock = createGithubMock(opts.github, {
+    hosted: Boolean(opts.hosted),
+    getRole: () => me.user.role,
+    getMembers: () => members,
+    err,
+    body,
+  });
   const landingId = artifacts.find((a) => a.title === "Landing page")?.id ?? "";
   const agentAsksMock = opts.agentAsks
     ? createAgentAsksMock({
@@ -946,6 +956,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ...(agentAsksMock?.handlers ?? []),
     ...(h?.handlers ?? []),
     ...passkeyMock.handlers,
+    ...githubMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {
@@ -1848,7 +1859,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!t) return notFound();
       const r = await body(request, TokenPatchSchema);
       if (r.error) return r.error;
-      t.label = r.data.label;
+      if (r.data.label !== undefined) t.label = r.data.label;
+      if (r.data.githubReads !== undefined) {
+        if (r.data.githubReads) t.githubReads = true;
+        else delete t.githubReads;
+      }
       return HttpResponse.json(t);
     }),
     http.delete("*/api/v1/tokens/:id", ({ params }) => {
@@ -1865,8 +1880,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (!c) return notFound();
         const r = await body(request, OAuthClientPatchSchema);
         if (r.error) return r.error;
-        if (r.data.label === null) delete c.label;
-        else c.label = r.data.label;
+        if (r.data.label !== undefined) {
+          if (r.data.label === null) delete c.label;
+          else c.label = r.data.label;
+        }
+        if (r.data.githubReads !== undefined) {
+          if (r.data.githubReads) c.githubReads = true;
+          else delete c.githubReads;
+        }
         return HttpResponse.json(c);
       },
     ),

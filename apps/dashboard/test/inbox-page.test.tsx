@@ -76,15 +76,31 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("shows Inbox at the top of the sidebar with the Needs you count", async () => {
-    withInbox();
+  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents (#3534)", async () => {
+    const data = sampleInbox();
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...structuredClone(fixtures.me),
+          canConnect: true,
+          busOn: true,
+          inbox: data.counts,
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () => HttpResponse.json(data)),
+    );
     mount("/");
     await screen.findByRole("link", { name: /Inbox/ });
     const primary = screen.getByRole("navigation", { name: "Primary" });
     const links = within(primary).getAllByRole("link");
-    expect(links[0]).toHaveAttribute("href", "/inbox");
-    expect(links[0]).toHaveTextContent("Inbox");
-    expect(links[0]).toHaveTextContent("2");
+    expect(links).toHaveLength(3);
+    expect(links[0]).toHaveAttribute("href", "/");
+    expect(links[0]).toHaveTextContent("Library");
+    expect(links[1]).toHaveAttribute("href", "/inbox");
+    expect(links[1]).toHaveTextContent("Inbox");
+    expect(links[1]).toHaveTextContent("2");
+    expect(links[2]).toHaveAttribute("href", "/agents");
+    expect(links[2]).toHaveTextContent("Agents");
   });
 
   it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
@@ -169,5 +185,204 @@ describe("Inbox page (#3017)", () => {
     );
     const router = mount("/inbox");
     await waitFor(() => expect(router.state.location.pathname).toBe("/shared"));
+  });
+
+  it("renders the full handover card on /inbox Needs you with transfer counts and Yes/No buttons (#3524)", async () => {
+    const proposalId = "BpA1nPqRsTu4vWxY";
+    const awaySince = new Date(Date.now() - 40 * 60_000).toISOString();
+    const roleItem: Inbox["needsYou"][number] = {
+      id: `role:${proposalId}`,
+      level: "needs_you",
+      kind: "role",
+      urgency: "approval",
+      artifact: null,
+      actor: null,
+      role: {
+        proposalId,
+        action: "repoint",
+        name: "Proof Lead",
+        namespace: "github.com/acme/repo",
+        agentName: "codex-2",
+        priorHolderName: "Proof Lead",
+        targetMachine: "workstation",
+        priorMachine: "laptop",
+        holder: { state: "away", since: awaySince },
+        transfer: { asks: 2, mentions: 1, pages: 3 },
+        expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+      },
+      text: "A new session on the workstation wants to take over Proof Lead from the laptop session (away 40 min).",
+      href: "/agents/roles",
+      createdAt: "2026-11-29T23:00:00.000Z",
+      readAt: null,
+    };
+    let answered: { id: string; decision: string } | null = null;
+    const secondId = "CpB2oQrStUv5wXyZ";
+    const secondItem: Inbox["needsYou"][number] = {
+      ...roleItem,
+      id: `role:${secondId}`,
+      role: { ...roleItem.role!, proposalId: secondId, agentName: "codex-3" },
+    };
+    let inboxData: Inbox = {
+      needsYou: [roleItem, secondItem],
+      later: [],
+      updates: [],
+      cursor: null,
+      counts: { needsYou: 2, unreadUpdates: 0 },
+    };
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...structuredClone(fixtures.me),
+          inbox: inboxData.counts,
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () => HttpResponse.json(inboxData)),
+      http.post(`*${R.busRoleProposal(proposalId)}`, async ({ request }) => {
+        const body = (await request.json()) as { decision: string };
+        answered = { id: proposalId, decision: body.decision };
+        // Approving one takeover closes the stale sibling card too.
+        inboxData = {
+          needsYou: [],
+          later: [],
+          updates: [],
+          cursor: null,
+          counts: { needsYou: 0, unreadUpdates: 0 },
+        };
+        return HttpResponse.json({
+          proposal: {
+            id: proposalId,
+            action: "repoint",
+            namespace: "github.com/acme/repo",
+            name: "Proof Lead",
+            roleId: "role_1",
+            agentId: "agent_2",
+            agentName: "codex-2",
+            priorAgentId: "agent_1",
+            priorHolderName: "Proof Lead",
+            status: "applied",
+            reason: null,
+            createdAt: "2026-11-29T23:00:00.000Z",
+            expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+            decidedAt: new Date().toISOString(),
+          },
+          role: null,
+        });
+      }),
+    );
+
+    mount("/inbox");
+    const transferLines = await screen.findAllByText(/Moves with the role:/);
+    expect(transferLines).toHaveLength(2);
+    const row = transferLines[0]?.closest(
+      `[data-inbox-item="role:${proposalId}"]`,
+    ) as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(row).toHaveTextContent(
+      /A new session on the workstation wants to take over Proof Lead from the laptop session \(away 40 min\)\./,
+    );
+    expect(row).toHaveTextContent(
+      "Moves with the role: 2 open asks · 1 mention · 3 followed pages",
+    );
+    expect(within(row).queryByRole("link")).toBeNull();
+    expect(within(row).getByRole("button", { name: "No" })).toBeInTheDocument();
+    const yesBtn = within(row).getByRole("button", {
+      name: "Yes, hand it over",
+    });
+    expect(yesBtn).toBeInTheDocument();
+
+    fireEvent.click(yesBtn);
+    await waitFor(() =>
+      expect(answered).toEqual({ id: proposalId, decision: "confirm" }),
+    );
+    expect(
+      await screen.findByText("Nothing is waiting on you."),
+    ).toBeInTheDocument();
+  });
+
+  it("clicking No on an /inbox handover card posts reject and removes it (#3524)", async () => {
+    const proposalId = "DpC3pRsTuVw6xYzA";
+    const roleItem: Inbox["needsYou"][number] = {
+      id: `role:${proposalId}`,
+      level: "needs_you",
+      kind: "role",
+      urgency: "approval",
+      artifact: null,
+      actor: null,
+      role: {
+        proposalId,
+        action: "repoint",
+        name: "Proof Lead",
+        namespace: "github.com/acme/repo",
+        agentName: "codex-2",
+        priorHolderName: "Proof Lead",
+        targetMachine: "workstation",
+        priorMachine: "laptop",
+        holder: {
+          state: "away",
+          since: new Date(Date.now() - 10 * 60_000).toISOString(),
+        },
+        transfer: { asks: 0, mentions: 0, pages: 0 },
+        expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+      },
+      text: "A new session on the workstation wants to take over Proof Lead from the laptop session (away 10 min).",
+      href: "/agents/roles",
+      createdAt: "2026-11-29T23:00:00.000Z",
+      readAt: null,
+    };
+    let decision: string | null = null;
+    let inboxData: Inbox = {
+      needsYou: [roleItem],
+      later: [],
+      updates: [],
+      cursor: null,
+      counts: { needsYou: 1, unreadUpdates: 0 },
+    };
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...structuredClone(fixtures.me),
+          inbox: inboxData.counts,
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () => HttpResponse.json(inboxData)),
+      http.post(`*${R.busRoleProposal(proposalId)}`, async ({ request }) => {
+        const body = (await request.json()) as { decision: string };
+        decision = body.decision;
+        inboxData = {
+          needsYou: [],
+          later: [],
+          updates: [],
+          cursor: null,
+          counts: { needsYou: 0, unreadUpdates: 0 },
+        };
+        return HttpResponse.json({
+          proposal: {
+            id: proposalId,
+            action: "repoint",
+            namespace: "github.com/acme/repo",
+            name: "Proof Lead",
+            roleId: "role_1",
+            agentId: "agent_2",
+            agentName: "codex-2",
+            priorAgentId: "agent_1",
+            priorHolderName: "Proof Lead",
+            status: "refused",
+            reason: "rejected",
+            createdAt: "2026-11-29T23:00:00.000Z",
+            expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+            decidedAt: new Date().toISOString(),
+          },
+          role: null,
+        });
+      }),
+    );
+
+    mount("/inbox");
+    const noBtn = await screen.findByRole("button", { name: "No" });
+    fireEvent.click(noBtn);
+    await waitFor(() => expect(decision).toBe("reject"));
+    expect(
+      await screen.findByText("Nothing is waiting on you."),
+    ).toBeInTheDocument();
   });
 });

@@ -34,6 +34,11 @@ import { readCodexVersion } from "../steps/codex.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
+import {
+  isMacPlatform,
+  readMenubarSetting,
+  setMenubarEnabled,
+} from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
@@ -62,6 +67,8 @@ export type InstallOpts = {
   alongside?: boolean;
   /** --habits, --no-habits or --show-habits: only the always-on block, nothing else reruns. */
   habits?: HabitsMode;
+  /** #3531: --menubar or --no-menubar: macOS menu-bar icon preference. */
+  menubar?: boolean;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -349,8 +356,54 @@ export async function waitForDaemon(
   }
 }
 
-async function daemonStep(ctx: Ctx, noService = false): Promise<boolean> {
+/**
+ * #3531: applies explicit `--menubar` / `--no-menubar`, or offers the macOS
+ * menu-bar helper once in an interactive Mac terminal when not yet decided
+ * (covering both fresh `oa-bus install` and `oa-bus upgrade`).
+ */
+async function configureMenubarForInstall(
+  ctx: Ctx,
+  opts: InstallOpts,
+): Promise<void> {
+  const stamp = () => new Date(ctx.now()).toISOString();
+  if (opts.menubar === true) {
+    setMenubarEnabled(ctx.home, true, stamp());
+    say(ctx, ctx.copy.menubarEnabledOnInstall());
+    return;
+  }
+  if (opts.menubar === false) {
+    setMenubarEnabled(ctx.home, false, stamp());
+    say(ctx, ctx.copy.menubarOff());
+    return;
+  }
+  if (
+    isMacPlatform(ctx.platform) &&
+    readMenubarSetting(ctx.home) === undefined &&
+    ctx.stdinIsTTY === true &&
+    ctx.stdout.isTTY === true &&
+    ctx.readLine &&
+    !opts.json
+  ) {
+    const answer = (await ctx.readLine(ctx.copy.menubarPrompt()))
+      .trim()
+      .toLowerCase();
+    const enable = answer === "" || answer === "y" || answer === "yes";
+    setMenubarEnabled(ctx.home, enable, stamp());
+    say(
+      ctx,
+      enable ? ctx.copy.menubarEnabledOnInstall() : ctx.copy.menubarOff(),
+    );
+  }
+}
+
+async function daemonStep(
+  ctx: Ctx,
+  opts: InstallOpts,
+  noService = Boolean(opts.noService),
+  offerMenubar = true,
+): Promise<boolean> {
   const c = ctx.copy;
+  if (offerMenubar) await configureMenubarForInstall(ctx, opts);
   if (noService) {
     // No service call at all: report the daemon if the user already runs one.
     const st = await askDaemon(ctx, { cwd: ctx.cwd, timeoutMs: 1000 }).catch(
@@ -368,7 +421,7 @@ async function daemonStep(ctx: Ctx, noService = false): Promise<boolean> {
   const { running, skipped, idle } = await ctx.service.ensure();
   if (skipped) say(ctx, c.serviceOtherHome(skipped, false, !idle));
   // Nothing was started: report a daemon already running, or how to start one.
-  if (idle) return daemonStep(ctx, true);
+  if (idle) return daemonStep(ctx, opts, true, false);
   if (running !== undefined) {
     sayErr(ctx, c.daemonInTheWay(shownSocket(ctx), running));
     return false;
@@ -519,7 +572,7 @@ export const installSteps = (
         return "todo";
       }
     },
-    apply: (ctx) => daemonStep(ctx, opts.noService),
+    apply: (ctx) => daemonStep(ctx, opts),
   },
 ];
 
@@ -609,6 +662,10 @@ async function installRun(
     return 1;
   }
   if (opts.habits) return habitsCommand(opts.habits, realCtx);
+  if (opts.menubar === true && !isMacPlatform(realCtx.platform)) {
+    sayErr(realCtx, realCtx.copy.menubarMacOnly());
+    return 1;
+  }
   const json = Boolean(opts.json && !opts.check);
   const ctx: Ctx = json ? { ...realCtx, stdout: realCtx.stderr } : realCtx;
   const c = ctx.copy;

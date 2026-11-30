@@ -7,15 +7,15 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0063_design_native.sql";
-const staging = "0064_upload_lifecycle.sql";
+const target = "0065_design_native.sql";
+const staging = "0066_upload_lifecycle.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
 const migration = (file: string) => readFileSync(join(dir, file), "utf8");
 
 // D1 does not authorize integrity_check. Inspect the same migration in SQLite.
-it("preserves the post-0062 schema except for native Design support", () => {
+it("preserves the post-0064 schema except for native Design support", () => {
   const db = new DatabaseSync(":memory:");
   try {
     for (const file of files.filter((file) => file < target)) {
@@ -64,21 +64,21 @@ it("preserves the post-0062 schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0062"])(
+it.each(["fresh install", "upgrade from 0064"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0063-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0065-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0063",
+        name: "oa-mig0065",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0063",
-            database_id: "00000000-0000-0000-0000-000000000063",
+            database_name: "oa-mig0065",
+            database_id: "00000000-0000-0000-0000-000000000065",
           },
         ],
       }),
@@ -163,7 +163,7 @@ it.each(["fresh install", "upgrade from 0062"])(
       expect(before.map((rows) => rows.length)).toEqual([
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0062") {
+      if (scenario === "upgrade from 0064") {
         await apply(target);
         await apply(staging);
         expect(await snapshot()).toEqual(before);

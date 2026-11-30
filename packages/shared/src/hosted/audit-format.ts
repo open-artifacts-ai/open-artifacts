@@ -124,6 +124,16 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "plan.payment_failed": "plan",
   "plan.cancel": "plan",
   "plan.lapse": "plan",
+
+  // GitHub
+  "github.app.connect": "security",
+  "github.app.disconnect": "security",
+  "github.app.verify": "security",
+  "github.repo.save": "security",
+  "github.repo.delete": "security",
+  "github.repo.access": "security",
+  "github.grant": "security",
+  "github.read": "agents",
 };
 
 /** Every AuditAction belonging to `category` (for server SQL IN clauses). */
@@ -318,6 +328,10 @@ export function formatAuditTarget(e: AuditEvent): string {
       return str(e.detail?.label) ?? str(e.display?.targetName) ?? "";
     case "agent_grant":
       return str(e.detail?.clientName) ?? str(e.display?.targetName) ?? "";
+    case "github_app":
+      return str(e.detail?.slug) ?? "GitHub App";
+    case "github_repo":
+      return str(e.detail?.repo) ?? "GitHub repository";
     default:
       return refOf(e, "artifact") ?? str(e.display?.spaceName) ?? "";
   }
@@ -811,6 +825,68 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     return t
       ? `The ${t} plan ended: payment lapsed`
       : "The billing plan ended: payment lapsed";
+  },
+
+  // GitHub integration
+  "github.app.connect": (e) => {
+    const outcome = str(e.detail?.outcome);
+    if (outcome === "refused") return "Couldn't connect GitHub App";
+    if (outcome === "started") return "Started connecting GitHub App";
+    const slug = safeDisplayText(str(e.detail?.slug));
+    return slug ? `Connected GitHub App ${slug}` : "Connected GitHub App";
+  },
+  "github.app.disconnect": () => "Disconnected GitHub App",
+  "github.app.verify": (e) =>
+    e.detail?.permissionsOk === false
+      ? "Disabled GitHub shared reads: writable App permissions found"
+      : "Verified GitHub App read-only permissions",
+  "github.repo.save": (e) => {
+    const repo = safeDisplayText(str(e.detail?.repo));
+    return repo
+      ? `Updated GitHub repository ${repo}`
+      : "Updated a GitHub repository";
+  },
+  "github.repo.delete": (e) => {
+    const repo = safeDisplayText(str(e.detail?.repo));
+    return repo
+      ? `Disconnected GitHub repository ${repo}`
+      : "Disconnected a GitHub repository";
+  },
+  "github.repo.access": (e) => {
+    const repo = safeDisplayText(str(e.detail?.repo));
+    return repo
+      ? `Updated access list for GitHub repository ${repo}`
+      : "Updated a GitHub repository access list";
+  },
+  "github.grant": (e) => {
+    const enabled = e.detail?.githubReads === true;
+    const label = safeDisplayText(
+      str(e.detail?.label) ?? str(e.detail?.clientName),
+    );
+    const kind = e.target.type === "token" ? "token" : "agent grant";
+    const target = label ? `${kind} ${label}` : kind;
+    return enabled
+      ? `Enabled GitHub repo reads for ${target}`
+      : `Disabled GitHub repo reads for ${target}`;
+  },
+  "github.read": (e) => {
+    const kind = str(e.detail?.kind);
+    const what =
+      kind === "pr"
+        ? "a GitHub pull request"
+        : kind === "checks" || kind === "checks_run"
+          ? "GitHub checks"
+          : kind === "releases"
+            ? "GitHub releases"
+            : kind === "tags"
+              ? "GitHub tags"
+              : kind === "file"
+                ? "a GitHub file"
+                : kind === "diff"
+                  ? "a GitHub diff"
+                  : "GitHub data";
+    const repo = safeDisplayText(str(e.detail?.repo));
+    return repo ? `Read ${what} in ${repo}` : `Read ${what}`;
   },
 };
 
