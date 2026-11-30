@@ -16,6 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const HOOK_PATHS = [
   "/__test/session",
   "/__test/otp/latest",
+  "/__test/comment-email/latest",
   "/__test/oauth-client",
   "/__test/audit",
   "/__test/code-caps/reset",
