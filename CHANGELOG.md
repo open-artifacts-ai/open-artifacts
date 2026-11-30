@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.296.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.1...v0.296.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** wake idle/unloaded Codex threads via app-server socket ([#3539](https://github.com/open-artifacts-ai/open-artifacts/issues/3539) Slice 1) ([#3541](https://github.com/open-artifacts-ai/open-artifacts/issues/3541)) ([499e565](https://github.com/open-artifacts-ai/open-artifacts/commit/499e5659660feba58a2b96fecca9b20e8628ef61))
+
 ## [0.295.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.295.0...v0.295.1) (2026-11-30)
 
 
