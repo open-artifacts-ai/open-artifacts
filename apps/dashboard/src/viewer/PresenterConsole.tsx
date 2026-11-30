@@ -34,16 +34,20 @@ function PreviewFrame({
   url,
   target,
   title,
+  onReady,
 }: {
   url: string | null;
   target: { index: number; step: number } | null;
   title: string;
+  onReady: () => void;
 }) {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [ready, setReady] = useState(false);
   const nonce = useRef<string | null>(null);
   const desired = useRef(target);
   desired.current = target;
+  const readyCallback = useRef(onReady);
+  readyCallback.current = onReady;
   const targetIndex = target?.index;
   const targetStep = target?.step;
 
@@ -62,6 +66,7 @@ function PreviewFrame({
       const state = parseSlideState(event.data, load.nonce);
       if (!state) return;
       setReady(true);
+      readyCallback.current();
       if (
         desired.current &&
         (state.index !== desired.current.index ||
@@ -307,6 +312,7 @@ function PresenterContent({
         <section className="oa-presenter-current" aria-label="Now showing">
           <h2>NOW SHOWING</h2>
           <PreviewFrame
+            onReady={content.onLoad}
             url={url}
             target={
               current ? { index: current.index, step: current.step } : null
@@ -317,15 +323,15 @@ function PresenterContent({
         <div className="oa-presenter-side">
           <section aria-label="Up next">
             <h2>UP NEXT</h2>
-            {nextTarget ? (
+            <div hidden={!nextTarget}>
               <PreviewFrame
+                onReady={content.onLoad}
                 url={url}
                 target={nextTarget}
                 title="Next slide preview"
               />
-            ) : (
-              <div className="oa-presenter-end">End of deck</div>
-            )}
+            </div>
+            {!nextTarget && <div className="oa-presenter-end">End of deck</div>}
             {next && <p className="oa-presenter-next-title">{next.title}</p>}
           </section>
           <section className="oa-presenter-notes" aria-label="Speaker notes">
@@ -399,6 +405,17 @@ function PresenterContent({
   );
 }
 
+/** Losing editor access ends the loaded content lifecycle, so a later grant
+ * starts with fresh signed URLs rather than remounting expired previews. */
+function EditablePresenter(props: {
+  artifact: ArtifactSummary;
+  version: number;
+  session: string;
+}) {
+  const can = useCan(props.artifact);
+  return can.edit ? <PresenterContent {...props} /> : <NotFound />;
+}
+
 export function PresenterConsole({
   id,
   version,
@@ -417,7 +434,7 @@ export function PresenterConsole({
   if (!artifact.data || artifact.error || me.status !== "authed")
     return <NotFound />;
   return (
-    <PresenterContent
+    <EditablePresenter
       key={`${me.me.user.id}:${id}:${version}:${session}`}
       artifact={artifact.data}
       version={version}

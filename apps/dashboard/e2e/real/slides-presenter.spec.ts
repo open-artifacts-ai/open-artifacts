@@ -111,6 +111,39 @@ test("editor presents from a second window with private notes and visual next pr
       animations: "disabled",
     });
 
+  // A refreshed signed URL must not reload either already-playing preview.
+  const previewSources = await presenter
+    .locator(".oa-presenter-preview iframe")
+    .evaluateAll((frames) =>
+      frames.map((frame) => (frame as HTMLIFrameElement).src),
+    );
+  let refreshes = 0;
+  await presenter.route("**/api/v1/artifacts/*/content-url*", async (route) => {
+    const response = await route.fetch();
+    const payload = (await response.json()) as {
+      url: string;
+      [key: string]: unknown;
+    };
+    refreshes++;
+    await route.fulfill({
+      response,
+      json: { ...payload, url: `${payload.url}&refreshProbe=${refreshes}` },
+    });
+  });
+  await presenter.clock.install();
+  await presenter.clock.fastForward(541_000);
+  await presenter.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => refreshes, { timeout: 5_000 }).toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      presenter
+        .locator(".oa-presenter-preview iframe")
+        .evaluateAll((frames) =>
+          frames.map((frame) => (frame as HTMLIFrameElement).src),
+        ),
+    )
+    .toEqual(previewSources);
+
   await presenter.getByRole("button", { name: "Next", exact: true }).click();
   await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
     "2 / 4",
@@ -123,6 +156,22 @@ test("editor presents from a second window with private notes and visual next pr
   await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
     "4 / 4",
   );
+  // The next preview stays mounted at the end, so returning after URL expiry
+  // uses its already-loaded document rather than an expired signed URL.
+  const nextPreview = presenter.locator('iframe[title="Next slide preview"]');
+  await expect(nextPreview).toHaveCount(1);
+  await expect(nextPreview).toBeHidden();
+  await presenter.getByRole("button", { name: "Previous" }).click();
+  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
+    "3 / 4",
+  );
+  await expect(nextPreview).toBeVisible();
+  await expect(nextPreview).toHaveAttribute("src", previewSources[1]);
+  await expect(
+    presenter
+      .frameLocator('iframe[title="Next slide preview"]')
+      .locator('.os-page:not([hidden]) [data-slide-id="closing"]'),
+  ).toBeVisible();
 
   await presenter.getByRole("button", { name: "Black" }).click();
   await expect(
@@ -176,7 +225,7 @@ test("editor presents from a second window with private notes and visual next pr
   // The audience iframe owns focus while the presenter window is connected.
   await page
     .frameLocator("iframe.oa-vframe")
-    .locator('[data-slide-id="closing"]')
+    .locator('[data-slide-id="path"]')
     .click();
   await page.keyboard.press("Escape");
   // Native fullscreen may consume the first Escape before the page sees it.
