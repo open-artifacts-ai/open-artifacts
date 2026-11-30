@@ -102,6 +102,8 @@ const seedAllFive = (ctx: ReturnType<typeof fakeCtx>) => {
           exclude: [],
         },
       },
+      // #3531: menu-bar offer already decided so this #3043 test checks that habits never prompts.
+      menubar: { enabled: false },
     }),
   );
 
@@ -196,6 +198,11 @@ describe("install removes old habit blocks and never asks (#3043)", () => {
     });
     const ctx = fakeCtx(claudeHarness({ stdinIsTTY: true, readLine }), true);
     approve(ctx);
+    // #3531: menu-bar offer already decided so this #3043 test checks that habits never prompts.
+    writeFileSync(
+      join(ctx.home, "install.json"),
+      JSON.stringify({ menubar: { enabled: false } }),
+    );
 
     expect(await install({ hub: HUB }, ctx)).toBe(0);
     expect(readLine).not.toHaveBeenCalled();

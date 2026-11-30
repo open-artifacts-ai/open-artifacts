@@ -12,6 +12,7 @@ export type Command = (
       noService: boolean;
       alongside: boolean;
       habits?: "yes" | "no" | "show";
+      menubar?: boolean;
       json?: boolean;
     }
   | { cmd: "login"; hub?: string; noOpen: boolean }
@@ -64,7 +65,12 @@ export type Command = (
   | { cmd: "leads"; sub: "check"; name?: string }
   | { cmd: "auto-update"; sub: "off" | "on" | "status" }
   | { cmd: "update" }
-  | { cmd: "upgrade"; version?: string; allowFailed: boolean }
+  | {
+      cmd: "upgrade";
+      version?: string;
+      allowFailed: boolean;
+      menubar?: boolean;
+    }
   | { cmd: "restore" }
   | {
       cmd: "start";
@@ -73,6 +79,7 @@ export type Command = (
       dir?: string;
       message?: string;
     }
+  | { cmd: "menubar"; sub: "on" | "off" | "status" | "run" }
   | { cmd: "version" }
   | { cmd: "help" }
 ) & {
@@ -110,6 +117,7 @@ const COMMANDS = new Set([
   "upgrade",
   "restore",
   "start",
+  "menubar",
   "version",
 ]);
 const HARNESSES = ["claude", "opencode", "codex", "pi", "antigravity"];
@@ -118,6 +126,7 @@ const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> 
 const LEADS_USAGE = `usage: ${BUS_CMD} leads check [name]`;
 const RULES_USAGE = `usage: ${BUS_CMD} rules codex-hook`;
 const AUTO_UPDATE_USAGE = `usage: ${BUS_CMD} auto-update <off|on|status>`;
+const MENUBAR_USAGE = `usage: ${BUS_CMD} menubar <on|off|status|run>`;
 const NAMESPACE_USAGE = `usage: ${BUS_CMD} namespace approve [dir], namespace revoke <dir>, or namespace list`;
 /** Flags every command takes. */
 const COMMON = new Set(["no-color", "version", "home"]);
@@ -133,6 +142,8 @@ const FLAGS: Record<string, string[]> = {
     "habits",
     "no-habits",
     "show-habits",
+    "menubar",
+    "no-menubar",
     "json",
   ],
   login: ["instance", "no-open"],
@@ -145,9 +156,10 @@ const FLAGS: Record<string, string[]> = {
   "mcp-proof": ["token-file", "instance"],
   "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
-  upgrade: ["allow-failed"],
+  upgrade: ["allow-failed", "menubar", "no-menubar"],
   restore: [],
   start: ["name", "app", "dir", "message"],
+  menubar: [],
 };
 
 export { main } from "./main.ts";
@@ -183,6 +195,8 @@ export function parse(argv: string[]): Command {
       habits: { type: "boolean", default: false },
       "no-habits": { type: "boolean", default: false },
       "show-habits": { type: "boolean", default: false },
+      menubar: { type: "boolean", default: false },
+      "no-menubar": { type: "boolean", default: false },
       agents: { type: "boolean", default: false },
       messages: { type: "boolean", default: false },
       instances: { type: "boolean", default: false },
@@ -244,6 +258,12 @@ export function parse(argv: string[]): Command {
     if (rest[1] !== undefined)
       throw new Error(`unexpected argument: ${rest[1]}`);
   }
+  if (cmd === "menubar") {
+    if (!["on", "off", "status", "run"].includes(rest[0] ?? ""))
+      throw new Error(MENUBAR_USAGE);
+    if (rest[1] !== undefined)
+      throw new Error(`unexpected argument: ${rest[1]}`);
+  }
   if (cmd === "upgrade") {
     if (rest[1] !== undefined)
       throw new Error(`unexpected argument: ${rest[1]}`);
@@ -266,7 +286,8 @@ export function parse(argv: string[]): Command {
     cmd === "leads" ||
     cmd === "rules" ||
     cmd === "upgrade" ||
-    cmd === "auto-update"
+    cmd === "auto-update" ||
+    cmd === "menubar"
       ? undefined
       : rest[takes];
   if (extra !== undefined) throw new Error(`unexpected argument: ${extra}`);
@@ -356,6 +377,8 @@ type Values = {
   habits: boolean;
   "no-habits": boolean;
   "show-habits": boolean;
+  menubar: boolean;
+  "no-menubar": boolean;
   agents: boolean;
   messages: boolean;
   instances: boolean;
@@ -429,10 +452,16 @@ function route(cmd: string, values: Values, positionals: string[]) {
       return { cmd, sub: "codex-hook" as const };
     case "auto-update":
       return { cmd, sub: positionals[0] as "off" | "on" | "status" };
+    case "menubar":
+      return {
+        cmd,
+        sub: positionals[0] as "on" | "off" | "status" | "run",
+      };
     case "upgrade":
       return {
         cmd,
         allowFailed: values["allow-failed"],
+        ...menubarFlag(values),
         ...(positionals[0] ? { version: positionals[0] } : {}),
       };
     case "link":
@@ -457,6 +486,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         noService: values["no-service"],
         alongside: values.alongside,
         ...habitsMode(values),
+        ...menubarFlag(values),
         ...(values.json ? { json: true } : {}),
       };
     case "status":
@@ -500,4 +530,13 @@ function habitsMode(v: Values): {
   if (asked.length > 1)
     throw new Error("use only one of --habits, --no-habits, --show-habits");
   return asked[0] ? { habits: asked[0] } : {};
+}
+
+/** At most one of --menubar, --no-menubar. */
+function menubarFlag(v: Values): { menubar?: boolean } {
+  if (v.menubar && v["no-menubar"])
+    throw new Error("use only one of --menubar, --no-menubar");
+  if (v.menubar) return { menubar: true };
+  if (v["no-menubar"]) return { menubar: false };
+  return {};
 }

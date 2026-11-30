@@ -104,3 +104,5 @@ cpSync(
   at("../bus-adapter-opencode/assets/opencode-tui/tui.js"),
   at("assets/opencode-tui/tui.js"),
 );
+// #3531: macOS menu-bar helper (AppKit JXA script).
+cpSync(at("menubar/menubar.jxa.js"), at("assets/menubar/menubar.jxa.js"));

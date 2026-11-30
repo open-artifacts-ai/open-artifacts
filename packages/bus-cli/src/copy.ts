@@ -580,6 +580,7 @@ export function copy(
       "  status       Who is on the bus, from this folder",
       "  restore      Reopen saved sessions from this machine in terminal tabs",
       "  start        Start a new role in a terminal tab",
+      "  menubar      on, off, status or run: macOS menu-bar icon for the bus",
       "  logs         The daemon log",
       "  doctor       Check the install and say what to fix",
       "  daemon       Run the daemon in this terminal",
@@ -599,6 +600,8 @@ export function copy(
       "               --check            only report what is set up; change nothing",
       "               --habits | --no-habits | --show-habits",
       "                                  turn the rules the bus sends to sessions on or off, or show them",
+      "               --menubar | --no-menubar",
+      "                                  turn the macOS menu-bar icon on or off",
       "               --no-service       skip the launchd or systemd step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
@@ -1485,6 +1488,19 @@ export function copy(
       fail("That role already exists. Choose another name."),
     startLaunched: (role: string, app: string, dir: string) =>
       done(`Started ${role} (${app}) in ${dir}.`),
+
+    // 16. macOS menu-bar helper (#3531, slice 2)
+    menubarMacOnly: () => "The menu-bar icon is only available on macOS.",
+    menubarPrompt: () =>
+      "Show the Open Artifacts icon in your macOS menu bar to restore and start agents? [Y/n]: ",
+    menubarEnabledOnInstall: () =>
+      done(`Menu-bar icon: on. Turn it off anytime with ${bus} menubar off.`),
+    menubarOnRunning: () =>
+      done("Menu-bar icon: on. Running with the bus daemon."),
+    menubarOnPending: () =>
+      done("Menu-bar icon: on. It will appear when the bus daemon runs."),
+    menubarOff: () =>
+      `Menu-bar icon: off. Turn it back on anytime with ${bus} menubar on.`,
   };
   return all;
 }

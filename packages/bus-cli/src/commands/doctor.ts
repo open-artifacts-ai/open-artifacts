@@ -68,6 +68,7 @@ import {
   sandboxRisk,
 } from "../steps/codex.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
+import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
@@ -75,6 +76,7 @@ import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
+import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
 import { type Healthz, healthzBody, hostOf, updateTarget } from "./status.ts";
 
@@ -542,6 +544,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
 
   // Not a pass or a warning: the habits are the user's choice either way.
   say(ctx, habitsLine(ctx));
+  if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
+    say(ctx, menubarLine(ctx));
 
   const allow = globalFile(ctx.home);
   const list = readGlobalDirs(allow);
