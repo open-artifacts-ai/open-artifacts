@@ -325,9 +325,11 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * listed deliveries older than 30 days (one D1 batch, counted per statement),
  * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
  * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * With the lapse's 5 that makes 30 on the merged tree.
+ * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
+ * sweep (sweepGithubData, #2619) adds 2: its batch deletes of expired
+ * github_deliveries and old github_events, making 32.
  */
-const NIGHTLY_QUERIES = 30;
+const NIGHTLY_QUERIES = 32;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
