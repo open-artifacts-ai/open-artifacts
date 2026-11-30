@@ -94,6 +94,7 @@ import {
   viaKey,
 } from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
+import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
 import { restoreDocVersion } from "./doc-edit.js";
@@ -2398,6 +2399,7 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
+    invalidateAskSlotsCache(id);
   }
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
@@ -2533,6 +2535,7 @@ export async function softDelete(
     deleteFollowsStmt(env, id),
   ]);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
+  invalidateAskSlotsCache(id);
 }
 
 /** Owner only, within LIMITS.softDeleteDays; re-indexes the current version. */

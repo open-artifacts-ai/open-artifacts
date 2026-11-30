@@ -654,4 +654,153 @@ describe("ask slots: the read route", () => {
       await client.close();
     }
   });
+
+  it("add_comment with ask.slot places on the same page and refuses duplicate slot keys with 409 slot_taken (#2536)", async () => {
+    const p = await page(owner, "Same-page slot");
+    const pat = await createPat(E, owner.userId, "mcp-own-slot");
+    const client = await connect(pat.token, { env: mcpEnv() });
+    try {
+      const first = await client.callTool({
+        name: "add_comment",
+        arguments: {
+          id: p,
+          body: "Should we ship Friday?",
+          ask: {
+            question: "Ship Friday?",
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            to: [{ key: "me" }],
+            slot: "ship-friday",
+          },
+        },
+      });
+      expect(first.isError).not.toBe(true);
+
+      const listed = (await (await slots(p, owner)).json()) as AskSlot[];
+      expect(listed).toHaveLength(1);
+      expect(listed[0]?.key).toBe("ship-friday");
+      expect(listed[0]?.home.artifactId).toBe(p);
+      expect(listed[0]?.ask.question).toBe("Ship Friday?");
+
+      // Duplicate slot key is refused before posting the ask (no second thread created).
+      const dup = await client.callTool({
+        name: "add_comment",
+        arguments: {
+          id: p,
+          body: "Second ask on same slot",
+          ask: {
+            question: "Second question?",
+            options: [
+              { id: "a", label: "A" },
+              { id: "b", label: "B" },
+            ],
+            to: [{ key: "me" }],
+            slot: "ship-friday",
+          },
+        },
+      });
+      expect(dup.isError).toBe(true);
+      const threadsRes = await api(app, R.comments(p), owner.cookie);
+      const threads = (await threadsRes.json()) as { threads: unknown[] };
+      expect(threads.threads).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rolls back the ask and returns 409 slot_taken when ask.slot insert races on PK (#2536)", async () => {
+    const p = await page(owner, "Raced slot");
+    // Simulate a racing writer claiming the slot between assertSlotAvailable and insertOwnAskSlot.
+    await E.DB.prepare(
+      `CREATE TRIGGER test_race_ask_slot BEFORE INSERT ON artifact_ask_slots
+       WHEN NEW.slot_key = 'raced-slot'
+       BEGIN
+         SELECT RAISE(ABORT, 'UNIQUE constraint failed: artifact_ask_slots.artifact_id, artifact_ask_slots.slot_key');
+       END`,
+    ).run();
+    try {
+      await expect(
+        addThread(
+          E,
+          { id: p, format: "html", currentVersion: 1 } as never,
+          { kind: "user", id: owner.userId, typed: true },
+          { userId: owner.userId, short: "v1", owner: true, moderator: true },
+          {
+            anchor: NOTE,
+            body: "Raced ask",
+            ask: {
+              question: "Should this roll back?",
+              options: OPTS,
+              to: [{ key: owner.userId }],
+              slot: "raced-slot",
+            },
+          },
+          { moderator: true },
+        ),
+      ).rejects.toMatchObject({ code: "slot_taken" });
+
+      // The just-posted ask thread must be rolled back (no orphaned thread or slot).
+      const threadsRes = await api(app, R.comments(p), owner.cookie);
+      const threads = (await threadsRes.json()) as { threads: unknown[] };
+      expect(threads.threads).toHaveLength(0);
+
+      const listed = (await (await slots(p, owner)).json()) as AskSlot[];
+      expect(listed).toEqual([]);
+    } finally {
+      await E.DB.prepare("DROP TRIGGER IF EXISTS test_race_ask_slot").run();
+    }
+  });
+
+  it("caches GET /ask-slots per viewer for 5s and invalidates on place/remove (#2536)", async () => {
+    const home = await page(owner, "Cache Home");
+    const shown = await page(owner, "Cache Board");
+    const a = await ask(owner, home);
+
+    const put1 = await api(app, R.askSlot(shown, "c1"), owner.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a.threadId,
+        commentId: a.commentId,
+        note: "First note",
+      },
+    });
+    expect(put1.status).toBe(200);
+
+    const res1 = await slots(shown, owner);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("cache-control")).toBe("private, max-age=5");
+    const body1 = (await res1.json()) as AskSlot[];
+    expect(body1).toHaveLength(1);
+    expect(body1[0]?.note).toBe("First note");
+
+    // Mutate note directly in DB without going through placeAskSlot: within 5s,
+    // the per-viewer cache still serves "First note".
+    await E.DB.prepare(
+      "update artifact_ask_slots set note = ? where artifact_id = ? and slot_key = ?",
+    )
+      .bind("Stale DB edit", shown, "c1")
+      .run();
+    const resCached = await slots(shown, owner);
+    expect(resCached.status).toBe(200);
+    const bodyCached = (await resCached.json()) as AskSlot[];
+    expect(bodyCached[0]?.note).toBe("First note");
+
+    // Going through PUT /ask-slots/:key invalidates the cache immediately.
+    const put2 = await api(app, R.askSlot(shown, "c1"), owner.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a.threadId,
+        commentId: a.commentId,
+        note: "Updated via API",
+      },
+    });
+    expect(put2.status).toBe(200);
+    const resFresh = await slots(shown, owner);
+    const bodyFresh = (await resFresh.json()) as AskSlot[];
+    expect(bodyFresh[0]?.note).toBe("Updated via API");
+  });
 });

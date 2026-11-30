@@ -9,8 +9,18 @@ import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { type CommentViewer, listThread } from "./comments.js";
 import { personName } from "./users.js";
+
+export {
+  ASK_SLOTS_CACHE_TTL_MS,
+  assertSlotAvailable,
+  getCachedAskSlots,
+  insertOwnAskSlot,
+  invalidateAskSlotsCache,
+  setCachedAskSlots,
+} from "./ask-slots-cache.js";
 
 /**
  * #2426 B, #2536: the slots a page holds, and where each ask lives. One table
@@ -228,6 +238,8 @@ export async function placeAskSlot(
     )
     .run();
 
+  invalidateAskSlotsCache(input.id);
+
   return {
     id: input.id,
     key: input.key,
@@ -253,5 +265,6 @@ export async function removeAskSlot(
   )
     .bind(artifactId, key)
     .run();
+  invalidateAskSlotsCache(artifactId);
   return { id: artifactId, key, removed: (r.meta?.changes ?? 0) > 0 };
 }
