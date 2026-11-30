@@ -11,7 +11,7 @@ import {
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, FileText } from "lucide-react";
+import { Check, FileText, Mail } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -698,6 +698,10 @@ function Composer({
   const unreadablePicked = picked.filter(
     (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
   );
+  const invitedPicked = picked.filter(
+    (p) => p.invited === true && mentionedNow.includes(personAsAgent(p).key),
+  );
+  const unreadableNonInvited = unreadablePicked.filter((p) => !p.invited);
   const atCap = mentionedNow.length >= MENTIONS_MAX;
   const found = (() => {
     if (query === null || menuOff) return null;
@@ -744,7 +748,9 @@ function Composer({
           cur.some((p) => personAsAgent(p).key === a.key) ? cur : [...cur, who],
         );
     }
-    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
     setText(`${before}@${a.name} ${text.slice(caret)}`);
     const at = before.length + a.name.length + 2;
     setCaret(at);
@@ -753,7 +759,9 @@ function Composer({
     pickedAt.current = at;
   };
   const mentionOwner = (owner: string) => {
-    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
     setText(`${before}@${owner} ${text.slice(caret)}`);
     const at = before.length + owner.length + 2;
     setCaret(at);
@@ -1170,10 +1178,57 @@ function Composer({
             .join(" ")}
         </p>
       )}
-      {!api.canShare && unreadablePicked.length > 0 && (
+      {invitedPicked.length > 0 &&
+        (() => {
+          const readable = invitedPicked.filter((p) => p.canRead !== false);
+          const unreadable = invitedPicked.filter((p) => p.canRead === false);
+          const readNames = readable.map((p) => p.name).join(", ");
+          const unreadNames = unreadable.map((p) => p.name).join(", ");
+          return (
+            <p
+              role="status"
+              data-invited-note=""
+              className={`m-0 flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 ${TXT} text-muted-foreground`}
+            >
+              <Mail aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+              <span className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
+                {readable.length > 0 && (
+                  <span>
+                    {readNames} {readable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in yet. They'll get this by email and can read it
+                    once they sign in.
+                  </span>
+                )}
+                {unreadable.length > 0 && (
+                  <span>
+                    {unreadNames} {unreadable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in and can't open this page.{" "}
+                    {!api.canShare ? (
+                      "Ask the owner to share it."
+                    ) : shareConfirm ? (
+                      "Share it so they get this by email."
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[var(--oa-accent-fg)] underline underline-offset-2 hover:opacity-80"
+                          onClick={() => setShareConfirm(true)}
+                        >
+                          Share it
+                        </button>{" "}
+                        so they get this by email.
+                      </>
+                    )}
+                  </span>
+                )}
+              </span>
+            </p>
+          );
+        })()}
+      {!api.canShare && unreadableNonInvited.length > 0 && (
         <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
-          {unreadablePicked.map((p) => p.name).join(", ")} can't see this page.
-          Ask the owner to share it.
+          {unreadableNonInvited.map((p) => p.name).join(", ")} can't see this
+          page. Ask the owner to share it.
         </p>
       )}
       {shareConfirm && api.canShare && unreadablePicked.length > 0 && (

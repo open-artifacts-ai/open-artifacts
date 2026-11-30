@@ -33,14 +33,20 @@ export const PERSON_KEY = "person:";
 export const isPersonKey = (k: string) => k.startsWith(PERSON_KEY);
 export const personId = (k: string) => k.slice(PERSON_KEY.length);
 
+/** A picked person or candidate as the entry the @-text matching and picker work on. */
+export type MentionEntry = ArtifactAgent & {
+  personName?: string;
+  canRead?: boolean;
+  invited?: boolean;
+};
+
 /** A picked person as the entry the @-text matching works on (by name). */
-export const personAsAgent = (
-  p: MentionCandidate,
-): ArtifactAgent & { personName?: string; canRead?: boolean } => ({
+export const personAsAgent = (p: MentionCandidate): MentionEntry => ({
   key: `${PERSON_KEY}${p.id ?? p.name}`,
   name: p.handle ?? p.name,
   ...(p.handle ? { personName: p.name } : {}),
   ...(p.canRead === false ? { canRead: false } : {}),
+  ...(p.invited ? { invited: true } : {}),
   online: false,
 });
 
