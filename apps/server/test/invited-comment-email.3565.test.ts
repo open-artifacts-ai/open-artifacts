@@ -533,6 +533,44 @@ describe("#3565 Slice 2: single combined share-and-mention email from composer",
     expect(toSigned.text).toContain("Open the comment");
     expect(toSigned.text).not.toContain("haven't signed in");
   });
+
+  it("signed-in member with comment emails off shared from composer still gets share + mention inbox items (and no email, matching PUT /shares)", async () => {
+    const owner = await mkOwner("sm4");
+    const memberEmail = `off-member-${newId().slice(0, 6).toLowerCase()}@team.test`;
+    const member = await login(memberEmail, "member");
+    await api(app, R.me, member.cookie, {
+      method: "PATCH",
+      body: { commentEmail: false },
+    });
+    const pageId = await mkPage(owner, "Inbox check", "private");
+
+    const m = mailer();
+    const res = await api(
+      app,
+      R.comments(pageId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note" },
+          body: "Sharing with you here",
+          people: [member.userId],
+          sharePeople: "commenter",
+        },
+      },
+      m.e,
+    );
+    expect(res.status).toBe(201);
+    // Existing members never receive standalone share emails (invite-email.test.ts)
+    // and comment emails are turned off, while Inbox records both share and mention.
+    expect(m.sent).toEqual([]);
+    const { results } = await E.DB.prepare(
+      "select kind from inbox_items where user_id = ? and artifact_id = ?",
+    )
+      .bind(member.userId, pageId)
+      .all<{ kind: string }>();
+    expect(results.map((r) => r.kind).sort()).toEqual(["mention", "share"]);
+  });
 });
 
 describe("#3565 Slice 2: template safety & light/dark contrast", () => {

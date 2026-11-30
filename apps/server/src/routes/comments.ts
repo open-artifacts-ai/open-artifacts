@@ -924,9 +924,9 @@ function peopleByPerson(
 /**
  * #3376 part 2 / #3565: grant share access to mentioned inside members who
  * cannot read the artifact yet. Enforces the artifact's "share" permission,
- * never downgrades anyone who can already read it, suppresses standalone share
- * emails (so invited recipients get one combined share+mention email), and
- * returns the user ids newly granted access mapped to their granted role.
+ * never downgrades anyone who can already read it, and returns the user ids
+ * newly granted access mapped to their granted role so invited recipients
+ * receive the single combined share-and-mention email.
  */
 async function shareMentionedPeople(
   c: Context<AppEnv>,
@@ -955,7 +955,6 @@ async function shareMentionedPeople(
       artifactId,
       { email: target.email, role },
       execCtx(c),
-      { suppressEmail: true },
     );
     shared.set(target.id, role);
   }
