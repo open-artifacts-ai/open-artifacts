@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.294.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.1...v0.294.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **viewer:** show linked agent name in page publisher line and library ([#3527](https://github.com/open-artifacts-ai/open-artifacts/issues/3527)) ([#3528](https://github.com/open-artifacts-ai/open-artifacts/issues/3528)) ([d3a6633](https://github.com/open-artifacts-ai/open-artifacts/commit/d3a6633b697cb125381e2bfb0bc7aa3fbab0bfff))
+
 ## [0.294.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.0...v0.294.1) (2026-11-30)
 
 
