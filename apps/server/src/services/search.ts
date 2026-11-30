@@ -27,6 +27,7 @@ import {
 import {
   agentViaSql,
   decorate,
+  lastAgentFaces,
   lastPublisherSql,
   redact,
   resolveCopiedDescriptions,
@@ -612,6 +613,11 @@ export async function search(
   );
   const page = rows.slice(0, limit);
   const next = offset + limit;
+  const lastFaces = await lastAgentFaces(
+    env,
+    caller,
+    page.map((r) => r.lastPub),
+  );
   const items: SearchHit[] = [];
   const itemOffsets: number[] = [];
   const copiedPairs: {
@@ -635,7 +641,7 @@ export async function search(
       ),
       level,
     );
-    out.lastAgent = shownLastAgent(r.lastPub, caller);
+    out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     const decorated = decorate(
       env,
       caller,
