@@ -24,6 +24,7 @@ import {
   useOAuthClients,
   useRevokeOAuthClient,
   useRevokeToken,
+  useToggleTokenGithubReads,
   useTokens,
 } from "../api/queries";
 import { useFrozen } from "../auth/permissions";
@@ -44,6 +45,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
 import { saveTokenCommand, snippets, tokenFile } from "./snippets";
+import { Switch } from "./spaces/Switch";
 import {
   Code,
   CodeBlock,
@@ -242,6 +244,8 @@ const CardLine = ({ children }: { children: string }) => (
 );
 
 function OAuthClients() {
+  const state = useMe();
+  const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
   const q = useOAuthClients();
   const revoke = useRevokeOAuthClient();
   const confirmLast = useConfirmLastRevoke();
@@ -293,6 +297,7 @@ function OAuthClients() {
                   key={c.grantId}
                   c={c}
                   canLabel={!revokeOnly}
+                  canToggleGithubReads={!revokeOnly && !hosted}
                   onRevoke={() => setTarget(c)}
                   liveAgents={
                     !revokeOnly && bus.data && product
@@ -438,14 +443,19 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
 }
 
 function Tokens() {
+  const state = useMe();
+  const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
+  const frozen = useFrozen();
   const q = useTokens();
   const revoke = useRevokeToken();
+  const githubReads = useToggleTokenGithubReads();
   const confirmLast = useConfirmLastRevoke();
   const [creating, setCreating] = useState(false);
   const [target, setTarget] = useState<{ id: string; label: string } | null>(
     null,
   );
   const revokeOnly = useRevokeOnly();
+  const canToggleGithubReads = !revokeOnly && !hosted;
   if (revokeOnly && !q.isError && !q.data?.length) return null;
   return (
     <SettingsCard
@@ -484,6 +494,30 @@ function Tokens() {
               <span className={muted}>
                 Last used {t.lastUsedAt ? when(t.lastUsedAt) : "Never"}
               </span>
+              {canToggleGithubReads && (
+                <div className="flex flex-none items-center gap-[var(--oa-space-2)]">
+                  <Switch
+                    id={`${t.id}-gh-reads`}
+                    label={`GitHub repo reads for ${t.label}`}
+                    checked={Boolean(t.githubReads)}
+                    disabled={
+                      frozen ||
+                      (githubReads.isPending &&
+                        githubReads.variables?.id === t.id)
+                    }
+                    onChange={(next) =>
+                      githubReads.mutate({ id: t.id, githubReads: next })
+                    }
+                  />
+                  <label
+                    htmlFor={`${t.id}-gh-reads`}
+                    title="Allow this token to read connected GitHub repositories through Open Artifacts (off by default)"
+                    className={`cursor-pointer select-none whitespace-nowrap ${muted}`}
+                  >
+                    GitHub repo reads
+                  </label>
+                </div>
+              )}
               {/* Never locked: a capped caller may revoke (CAPPED_ALLOWED). */}
               <Button
                 className={ACTION}

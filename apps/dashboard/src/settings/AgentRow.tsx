@@ -14,13 +14,17 @@ import {
   Input,
 } from "@oa/ui/shadcn";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { useLabelOAuthClient } from "../api/queries";
+import {
+  useLabelOAuthClient,
+  useToggleOAuthClientGithubReads,
+} from "../api/queries";
 import { useFrozen } from "../auth/permissions";
 import { AppMark, appName, MachineIcon } from "../bus/AgentApp";
 import { parseNamespace } from "../bus/namespaces";
 import { initials } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
+import { Switch } from "./spaces/Switch";
 import { errorText, muted } from "./ui";
 
 export const LABEL_MAX = 60;
@@ -188,18 +192,22 @@ const ReportedLine = ({ children }: { children: ReactNode }) => (
 export function AgentRow({
   c,
   canLabel,
+  canToggleGithubReads = false,
   onRevoke,
   liveAgents,
 }: {
   c: OAuthClient;
   /** Capped viewers can't rename (the server answers 404). */
   canLabel: boolean;
+  /** #2619: self-hosted uncapped members can opt individual grants into GitHub repo reads (off by default). */
+  canToggleGithubReads?: boolean;
   onRevoke: () => void;
   /** #3143: live bus agents currently running under this connected app (undefined when bus isn't loaded or app isn't a bus product). */
   liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
   const label = useLabelOAuthClient();
+  const githubReads = useToggleOAuthClientGithubReads();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -366,6 +374,26 @@ export function AgentRow({
             ` · ${versions} ${versions === 1 ? "version" : "versions"} published`}
         </span>
         {liveAgents !== undefined && <RunningAgents agents={liveAgents} />}
+        {canToggleGithubReads && (
+          <div className="mt-1 flex flex-wrap items-center gap-[var(--oa-space-2)]">
+            <Switch
+              id={`${c.grantId}-gh-reads`}
+              label={`GitHub repo reads for ${c.label ?? c.clientName}`}
+              checked={Boolean(c.githubReads)}
+              disabled={frozen || githubReads.isPending}
+              onChange={(next) =>
+                githubReads.mutate({ grantId: c.grantId, githubReads: next })
+              }
+            />
+            <label
+              htmlFor={`${c.grantId}-gh-reads`}
+              title="Allow this app to read connected GitHub repositories through Open Artifacts (off by default)"
+              className={`cursor-pointer select-none ${muted}`}
+            >
+              GitHub repo reads
+            </label>
+          </div>
+        )}
       </div>
       <div className="flex flex-none items-center gap-[var(--oa-space-1)]">
         {canLabel && !c.label && (

@@ -374,23 +374,27 @@ export type GithubAppManifestInput = z.infer<
   typeof GithubAppManifestInputSchema
 >;
 
-export type GithubAppView = {
-  configured: boolean;
-  readReady: boolean;
-  appId: string | null;
-  slug: string | null;
-  permissionsOk: boolean;
-  permissionsError: string | null;
-  permissionsCheckedAt: string | null;
-  hasPrivateKey: boolean;
-  connectedRepoCount: number;
-};
+export const GithubAppViewSchema = z.object({
+  configured: z.boolean(),
+  readReady: z.boolean(),
+  appId: z.string().nullable(),
+  slug: z.string().nullable(),
+  permissionsOk: z.boolean(),
+  permissionsError: z.string().nullable(),
+  permissionsCheckedAt: z.string().nullable(),
+  hasPrivateKey: z.boolean(),
+  connectedRepoCount: z.number().int().nonnegative(),
+});
+export type GithubAppView = z.infer<typeof GithubAppViewSchema>;
 
-export type GithubManifestStartView = {
-  actionUrl: string;
-  manifest: string;
-  state: string;
-};
+export const GithubManifestStartViewSchema = z.object({
+  actionUrl: z.string(),
+  manifest: z.string(),
+  state: z.string(),
+});
+export type GithubManifestStartView = z.infer<
+  typeof GithubManifestStartViewSchema
+>;
 
 export const GithubGetPrInputSchema = z.strictObject({
   repo: z.string().trim().min(3).max(140),
@@ -546,16 +550,17 @@ export type GithubDiffView = {
 
 export type GithubRepoAccessPut = z.infer<typeof GithubRepoAccessPutSchema>;
 
-export type GithubRepoView = {
-  repo: string;
-  visibility: GithubRepoVisibility;
-  installationId: number | null;
-  suspendedAt: string | null;
-  allowedUserIds: string[];
-  insiderLogins: string[];
-  createdAt: string;
-  updatedAt: string;
-};
+export const GithubRepoViewSchema = z.object({
+  repo: z.string(),
+  visibility: z.enum(GITHUB_REPO_VISIBILITIES),
+  installationId: z.number().int().positive().nullable(),
+  suspendedAt: z.string().nullable(),
+  allowedUserIds: z.array(z.string()),
+  insiderLogins: z.array(z.string()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type GithubRepoView = z.infer<typeof GithubRepoViewSchema>;
 
 export type GithubEventView = {
   id: string;
