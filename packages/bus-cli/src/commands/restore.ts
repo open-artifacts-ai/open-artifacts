@@ -63,11 +63,126 @@ export function explainDaemonError(ctx: Ctx, err: unknown): void {
   );
 }
 
-type RestoreRow = {
+export type RestoreRow = {
   session: SavedSessionInfo;
   available: boolean;
   checked: boolean;
 };
+
+export type RestoreView = {
+  running: number;
+  machine: string;
+  rows: RestoreRow[];
+};
+
+export type ReplacedSummary = {
+  role: string;
+  app: string;
+  dir: string;
+};
+
+export type RestoreOutcome =
+  | { ok: true; resumed: number; replaced: ReplacedSummary[] }
+  | { ok: false; error: string; resumed: number; replaced: ReplacedSummary[] };
+
+/**
+ * Loads the live running count and saved sessions with on-disk availability.
+ * Shared by `oa-bus restore` and the macOS menu-bar helper (#3531).
+ */
+export async function loadRestoreView(ctx: Ctx): Promise<RestoreView> {
+  const state = await queryRestoreState(ctx);
+  const checkAvail =
+    ctx.checkSessionAvailable ??
+    ((s: SavedSessionInfo) =>
+      checkSavedSessionAvailable(
+        s as Pick<SavedSession, "ref" | "kind" | "cwd">,
+        { env: ctx.env, userHome: ctx.userHome },
+      ));
+  const rows: RestoreRow[] = state.saved.map((session) => {
+    const available = checkAvail(session);
+    return { session, available, checked: available };
+  });
+  return { running: state.running, machine: state.machine, rows };
+}
+
+/**
+ * Reopens selected available sessions and registers + launches replacements
+ * for unavailable ones. Shared by `oa-bus restore` and the macOS menu-bar
+ * helper (#3531) so both run through the exact same code path.
+ */
+export async function executeRestoreRows(
+  ctx: Ctx,
+  selected: readonly RestoreRow[],
+): Promise<RestoreOutcome> {
+  if (selected.length === 0) {
+    return {
+      ok: false,
+      error: "Choose at least one saved session.",
+      resumed: 0,
+      replaced: [],
+    };
+  }
+  const target = ctx.launchTab
+    ? undefined
+    : await detectTerminalTarget({
+        platform: ctx.platform,
+        env: ctx.env,
+        which: ctx.which,
+        exec: ctx.exec,
+      });
+
+  let resumed = 0;
+  const replaced: ReplacedSummary[] = [];
+  for (const row of selected) {
+    const { session, available } = row;
+    if (available) {
+      await openTab(
+        ctx,
+        {
+          mode: "resume",
+          kind: session.kind,
+          cwd: session.cwd,
+          ref: session.ref,
+          roleName: session.name,
+        },
+        target,
+      );
+      resumed++;
+    } else {
+      const reg = await registerLocalLaunch(ctx, {
+        mode: "replace",
+        kind: session.kind,
+        roleName: session.name,
+        cwd: session.cwd,
+        replacesRef: session.ref,
+      });
+      if (!reg.ok) {
+        return {
+          ok: false,
+          error: `Could not register replacement for ${session.name} (${reg.reason ?? "error"}).`,
+          resumed,
+          replaced,
+        };
+      }
+      await openTab(
+        ctx,
+        {
+          mode: "replace",
+          kind: session.kind,
+          cwd: session.cwd,
+          roleName: session.name,
+        },
+        target,
+      );
+      replaced.push({
+        role: stripTerminalControls(session.name),
+        app: kindLabel(session.kind),
+        dir: tilde(ctx, stripTerminalControls(session.cwd)),
+      });
+    }
+  }
+  return { ok: true, resumed, replaced };
+}
 
 function parseToggleIndices(input: string, max: number): number[] | undefined {
   const parts = input
@@ -130,40 +245,28 @@ async function openTab(
  * terminal tab, and offers "Start replacement" for unavailable saved sessions.
  */
 export async function restore(ctx: Ctx): Promise<number> {
-  let state: Awaited<ReturnType<typeof queryRestoreState>>;
+  let view: RestoreView;
   try {
-    state = await queryRestoreState(ctx);
+    view = await loadRestoreView(ctx);
   } catch (e) {
     explainDaemonError(ctx, e);
     return 1;
   }
 
-  say(ctx, ctx.copy.restoreCounts(state.running, state.saved.length));
-  if (state.saved.length === 0) {
+  const { running, machine, rows } = view;
+  say(ctx, ctx.copy.restoreCounts(running, rows.length));
+  if (rows.length === 0) {
     say(ctx, ctx.copy.restoreNone());
     return 0;
   }
 
-  const checkAvail =
-    ctx.checkSessionAvailable ??
-    ((s: SavedSessionInfo) =>
-      checkSavedSessionAvailable(
-        s as Pick<SavedSession, "ref" | "kind" | "cwd">,
-        { env: ctx.env, userHome: ctx.userHome },
-      ));
-
-  const rows: RestoreRow[] = state.saved.map((session) => {
-    const available = checkAvail(session);
-    return { session, available, checked: available };
-  });
-
   if (!ctx.readLine) {
-    renderChecklist(ctx, state.machine, rows);
+    renderChecklist(ctx, machine, rows);
     sayErr(ctx, ctx.copy.restoreNeedTty());
     return 1;
   }
 
-  renderChecklist(ctx, state.machine, rows);
+  renderChecklist(ctx, machine, rows);
 
   let selected: RestoreRow[] = [];
   let emptyAttempts = 0;
@@ -193,13 +296,13 @@ export async function restore(ctx: Ctx): Promise<number> {
 
     if (lower === "all") {
       for (const r of rows) r.checked = true;
-      renderChecklist(ctx, state.machine, rows);
+      renderChecklist(ctx, machine, rows);
       continue;
     }
 
     if (lower === "none") {
       for (const r of rows) r.checked = false;
-      renderChecklist(ctx, state.machine, rows);
+      renderChecklist(ctx, machine, rows);
       continue;
     }
 
@@ -225,72 +328,17 @@ export async function restore(ctx: Ctx): Promise<number> {
       const row = rows[idx];
       if (row) row.checked = !row.checked;
     }
-    renderChecklist(ctx, state.machine, rows);
+    renderChecklist(ctx, machine, rows);
   }
 
-  const target = ctx.launchTab
-    ? undefined
-    : await detectTerminalTarget({
-        platform: ctx.platform,
-        env: ctx.env,
-        which: ctx.which,
-        exec: ctx.exec,
-      });
-
-  let resumedCount = 0;
-  for (const row of selected) {
-    const { session, available } = row;
-    if (available) {
-      await openTab(
-        ctx,
-        {
-          mode: "resume",
-          kind: session.kind,
-          cwd: session.cwd,
-          ref: session.ref,
-          roleName: session.name,
-        },
-        target,
-      );
-      resumedCount++;
-    } else {
-      const reg = await registerLocalLaunch(ctx, {
-        mode: "replace",
-        kind: session.kind,
-        roleName: session.name,
-        cwd: session.cwd,
-        replacesRef: session.ref,
-      });
-      if (!reg.ok) {
-        sayErr(
-          ctx,
-          ctx.copy.failed(
-            `Could not register replacement for ${session.name} (${reg.reason ?? "error"}).`,
-          ),
-        );
-        return 1;
-      }
-      await openTab(
-        ctx,
-        {
-          mode: "replace",
-          kind: session.kind,
-          cwd: session.cwd,
-          roleName: session.name,
-        },
-        target,
-      );
-      say(
-        ctx,
-        ctx.copy.restoreReplacementStarted(
-          stripTerminalControls(session.name),
-          kindLabel(session.kind),
-          tilde(ctx, stripTerminalControls(session.cwd)),
-        ),
-      );
-    }
+  const outcome = await executeRestoreRows(ctx, selected);
+  for (const r of outcome.replaced) {
+    say(ctx, ctx.copy.restoreReplacementStarted(r.role, r.app, r.dir));
   }
-
-  if (resumedCount > 0) say(ctx, ctx.copy.restoreReopened());
+  if (!outcome.ok) {
+    sayErr(ctx, ctx.copy.failed(outcome.error));
+    return 1;
+  }
+  if (outcome.resumed > 0) say(ctx, ctx.copy.restoreReopened());
   return 0;
 }

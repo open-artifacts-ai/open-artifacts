@@ -49,6 +49,131 @@ function isDirectory(p: string): boolean {
   }
 }
 
+export type StartInput = {
+  name: string;
+  app: string;
+  dir: string;
+  message: string;
+};
+
+export type StartOutcome =
+  | {
+      ok: true;
+      roleName: string;
+      kind: RestorableKind;
+      folder: string;
+      appLabel: string;
+      displayDir: string;
+    }
+  | { ok: false; reason: "bad_app"; given: string; error: string }
+  | { ok: false; reason: "missing_fields"; error: string }
+  | { ok: false; reason: "bad_role"; roleName: string; error: string }
+  | { ok: false; reason: "not_dir"; displayDir: string; error: string }
+  | { ok: false; reason: "role_exists"; error: string }
+  | { ok: false; reason: "failed"; error: string };
+
+/**
+ * Validates role name/app/folder/message, refuses duplicates via the local
+ * daemon handover check, and launches a new terminal tab. Shared by
+ * `oa-bus start` and the macOS menu-bar helper (#3531).
+ */
+export async function executeStart(
+  input: StartInput,
+  ctx: Ctx,
+): Promise<StartOutcome> {
+  const roleName = input.name.trim();
+  const kind = parseApp(input.app);
+  if (!kind) {
+    const given = input.app.trim();
+    return {
+      ok: false,
+      reason: "bad_app",
+      given,
+      error: `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+    };
+  }
+
+  const folder = resolveFolder(input.dir, ctx);
+  const firstMessage = input.message.trim();
+
+  if (!roleName || !folder || !firstMessage) {
+    return {
+      ok: false,
+      reason: "missing_fields",
+      error: "Enter a role name, folder and first message.",
+    };
+  }
+
+  if (!BusNameSchema.safeParse(roleName).success) {
+    return {
+      ok: false,
+      reason: "bad_role",
+      roleName,
+      error: `Invalid role name "${roleName}". Start with a letter or digit and use at most 64 characters.`,
+    };
+  }
+
+  if (!isDirectory(folder)) {
+    const displayDir = tilde(ctx, folder);
+    return {
+      ok: false,
+      reason: "not_dir",
+      displayDir,
+      error: `${displayDir} is not a directory.`,
+    };
+  }
+
+  const reg = await registerLocalLaunch(ctx, {
+    mode: "start",
+    kind,
+    roleName,
+    cwd: folder,
+  });
+  if (!reg.ok) {
+    if (reg.reason === "role_exists") {
+      return {
+        ok: false,
+        reason: "role_exists",
+        error: "That role already exists. Choose another name.",
+      };
+    }
+    return {
+      ok: false,
+      reason: "failed",
+      error: `Could not start ${roleName} (${reg.reason ?? "error"}).`,
+    };
+  }
+
+  const spec: TabLaunchSpec = {
+    mode: "start",
+    kind,
+    cwd: folder,
+    roleName,
+    firstMessage,
+  };
+  if (ctx.launchTab) {
+    await ctx.launchTab(spec);
+  } else {
+    await launchTerminalTab(spec, {
+      platform: ctx.platform,
+      env: ctx.env,
+      userHome: ctx.userHome,
+      home: ctx.home,
+      which: ctx.which,
+      exec: ctx.exec,
+    });
+  }
+
+  return {
+    ok: true,
+    roleName,
+    kind,
+    folder,
+    appLabel: kindLabel(kind),
+    displayDir: tilde(ctx, folder),
+  };
+}
+
 /**
  * `oa-bus start` (#3530): asks for a role name, app (Claude Code, Codex, Pi),
  * project folder, and first message; refuses duplicate role names; registers
@@ -77,88 +202,58 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
 
   const read = ctx.readLine as (q: string) => Promise<string>;
 
-  const roleName = (
-    opts.name !== undefined ? opts.name : await read("Role name: ")
-  ).trim();
-
+  const name = opts.name !== undefined ? opts.name : await read("Role name: ");
   const rawApp =
     opts.app !== undefined
       ? opts.app
       : await read("App (1: Claude Code, 2: Codex, 3: Pi) [1]: ");
-  const kind = parseApp(rawApp);
-  if (!kind) {
+  // Validate app early in interactive CLI before prompting folder/message.
+  if (!parseApp(rawApp)) {
     sayErr(ctx, ctx.copy.startBadApp(rawApp.trim()));
     return 1;
   }
-
   const rawDir =
     opts.dir !== undefined
       ? opts.dir
       : await read(`Project folder [${tilde(ctx, ctx.cwd)}]: `);
-  const folder = resolveFolder(rawDir, ctx);
+  const message =
+    opts.message !== undefined ? opts.message : await read("First message: ");
 
-  const firstMessage = (
-    opts.message !== undefined ? opts.message : await read("First message: ")
-  ).trim();
-
-  if (!roleName || !folder || !firstMessage) {
-    sayErr(ctx, ctx.copy.startMissingFields());
-    return 1;
-  }
-
-  if (!BusNameSchema.safeParse(roleName).success) {
-    sayErr(ctx, ctx.copy.startBadRole(roleName));
-    return 1;
-  }
-
-  if (!isDirectory(folder)) {
-    sayErr(ctx, ctx.copy.startNotDir(tilde(ctx, folder)));
-    return 1;
-  }
-
-  const reg = await registerLocalLaunch(ctx, {
-    mode: "start",
-    kind,
-    roleName,
-    cwd: folder,
-  });
-  if (!reg.ok) {
-    if (reg.reason === "role_exists") {
-      sayErr(ctx, ctx.copy.startRoleExists());
-      return 1;
+  const outcome = await executeStart(
+    { name, app: rawApp, dir: rawDir, message },
+    ctx,
+  );
+  if (!outcome.ok) {
+    switch (outcome.reason) {
+      case "bad_app":
+        sayErr(ctx, ctx.copy.startBadApp(outcome.given));
+        break;
+      case "missing_fields":
+        sayErr(ctx, ctx.copy.startMissingFields());
+        break;
+      case "bad_role":
+        sayErr(ctx, ctx.copy.startBadRole(outcome.roleName));
+        break;
+      case "not_dir":
+        sayErr(ctx, ctx.copy.startNotDir(outcome.displayDir));
+        break;
+      case "role_exists":
+        sayErr(ctx, ctx.copy.startRoleExists());
+        break;
+      case "failed":
+        sayErr(ctx, ctx.copy.failed(outcome.error));
+        break;
     }
-    sayErr(
-      ctx,
-      ctx.copy.failed(
-        `Could not start ${roleName} (${reg.reason ?? "error"}).`,
-      ),
-    );
     return 1;
-  }
-
-  const spec: TabLaunchSpec = {
-    mode: "start",
-    kind,
-    cwd: folder,
-    roleName,
-    firstMessage,
-  };
-  if (ctx.launchTab) {
-    await ctx.launchTab(spec);
-  } else {
-    await launchTerminalTab(spec, {
-      platform: ctx.platform,
-      env: ctx.env,
-      userHome: ctx.userHome,
-      home: ctx.home,
-      which: ctx.which,
-      exec: ctx.exec,
-    });
   }
 
   say(
     ctx,
-    ctx.copy.startLaunched(roleName, kindLabel(kind), tilde(ctx, folder)),
+    ctx.copy.startLaunched(
+      outcome.roleName,
+      outcome.appLabel,
+      outcome.displayDir,
+    ),
   );
   return 0;
 }
