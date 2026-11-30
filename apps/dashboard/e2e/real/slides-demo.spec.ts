@@ -89,10 +89,15 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
       path: process.env.OA_SLIDES_DEMO_LIBRARY_SHOT,
       animations: "disabled",
     });
-  await page.goto(`/a/${artifactId}`);
+  await page.locator(`a[href="/a/${artifactId}"]`).first().click();
   await expect(
     artifactFrame(page).locator('[data-slide-id="cover"]'),
   ).toBeVisible();
+  if (process.env.OA_SLIDES_DEMO_VIEWER_SHOT)
+    await page.screenshot({
+      path: process.env.OA_SLIDES_DEMO_VIEWER_SHOT,
+      animations: "disabled",
+    });
   await page.getByRole("button", { name: "Present", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Exit presentation" }),
@@ -105,7 +110,12 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
     });
   await page.keyboard.press("End");
   await expect(page.getByText("Slide 4 of 4")).toBeVisible();
+  // Escape must work while the sandboxed slide iframe owns keyboard focus.
+  await artifactFrame(page).locator('[data-slide-id="closing"]').click();
   await page.keyboard.press("Escape");
+  // Native browser fullscreen may consume the first Escape.
+  if (await page.getByRole("button", { name: "Exit presentation" }).isVisible())
+    await page.keyboard.press("Escape");
   await expect(
     page.getByRole("button", { name: "Present", exact: true }),
   ).toBeFocused();

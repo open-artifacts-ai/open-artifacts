@@ -157,16 +157,36 @@ test("editor presents from a second window with private notes and visual next pr
   ).toHaveCount(0);
   await viewerContext.close();
 
+  await presenter.getByRole("button", { name: "Black" }).click();
+  await expect(
+    page.locator('.oa-slide-blank[data-color="black"]'),
+  ).toBeVisible();
   await presenter.close();
   await expect(page.locator(".oa-slide-controls")).toBeVisible();
+  await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
   const reopenedWindow = page.context().waitForEvent("page");
   await page.getByRole("button", { name: "Presenter view" }).click();
   const reopenedPresenter = await reopenedWindow;
   await expect(page.locator(".oa-slide-controls")).toBeHidden();
+  await expect(page.locator(".oa-slide-blank")).toHaveCount(0);
+  await expect(
+    reopenedPresenter.getByRole("main", { name: "Presenter view" }),
+  ).toBeVisible();
   await page.bringToFront();
+  // The audience iframe owns focus while the presenter window is connected.
+  await page
+    .frameLocator("iframe.oa-vframe")
+    .locator('[data-slide-id="closing"]')
+    .click();
   await page.keyboard.press("Escape");
+  // Native fullscreen may consume the first Escape before the page sees it.
+  if (await page.getByRole("button", { name: "Exit presentation" }).isVisible())
+    await page.keyboard.press("Escape");
   await expect(
     reopenedPresenter.getByText("Audience window disconnected."),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Present", exact: true }),
+  ).toBeFocused();
   await reopenedPresenter.close();
 });
