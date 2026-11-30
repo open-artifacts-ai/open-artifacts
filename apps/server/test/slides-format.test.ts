@@ -8,6 +8,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import { publicPrefix, signContent } from "../src/content/signing.js";
 import { contentCall, ctx, RUNTIME_TAG } from "./assets-stub.js";
 import { api, errOf, login, runIndex } from "./helpers.js";
@@ -162,6 +163,39 @@ it("rejects speaker notes outside the Slides manifest without publishing", async
     presenterNotes: { cover: "private" },
   });
   expect(wrongFormat.status).toBe(400);
+});
+
+it("audits a Slides visibility change while clearing stale searchable text", async () => {
+  const oldText = `stalevisibility${tag}`;
+  const { id } = await publish(R.artifacts, bundle(oldText));
+  await runIndex(id);
+  expect(await hits(oldText, owner)).toContain(id);
+  const user = await env.DB.prepare("select id from users where email = ?")
+    .bind(`slides-${tag}@x.com`)
+    .first<{ id: string }>();
+  if (!user) throw new Error("Missing owner fixture");
+  const pat = await createPat(env, user.id, "Slides agent");
+  const changed = await api(app, R.versions(id), pat.token, {
+    method: "POST",
+    body: {
+      ...bundle(`newvisibility${tag}`),
+      visibility: "team",
+    },
+  });
+  expect(changed.status).toBe(201);
+  expect(await hits(oldText, owner)).not.toContain(id);
+  expect(
+    await env.DB.prepare(
+      "select action from audit_events where target_id = ? and action = 'artifact.visibility'",
+    )
+      .bind(id)
+      .first(),
+  ).toEqual({ action: "artifact.visibility" });
+  expect(
+    await env.DB.prepare("select versions_published from tokens where id = ?")
+      .bind(pat.id)
+      .first(),
+  ).toEqual({ versions_published: 1 });
 });
 
 it("copies a Slides deck for a viewer without copying private presenter notes", async () => {

@@ -578,11 +578,11 @@ export async function publish(
       guard,
       guardArgs,
       cas,
+      versionAudit: visAudit ?? undefined,
     }),
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  if (visAudit) stmts.push(visAudit);
   stmts.push(seedSearchStmt(db, id));
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
@@ -792,6 +792,8 @@ type Alloc = {
   manifest: string;
   /** Editor-only, versioned notes JSON; absent on non-Slides versions. */
   presenterNotes?: string | null;
+  /** Writes exactly when the version INSERT wrote, preserving changes() for search clearing. */
+  versionAudit?: D1PreparedStatement;
   language: string | null;
   message: string | null;
   /** Further `col = ?` assignments on the artifact row. */
@@ -901,6 +903,7 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
+    ...(a.versionAudit ? [a.versionAudit] : []),
     clearPreviousSlidesBodyStmt(db, a.id),
     ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
   ];
