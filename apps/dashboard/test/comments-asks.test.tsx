@@ -3726,3 +3726,150 @@ describe("mentionMenuPos (#3426)", () => {
     expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(332);
   });
 });
+
+describe("delete confirmation placement on ask cards (#3532)", () => {
+  it("keeps Edit/Delete and Delete/Keep directly below the ask header, above the ask body and options", async () => {
+    let threads = [
+      askThread({
+        comments: [
+          {
+            ...askThread().comments[0],
+            body: "Context note before the decision card.",
+            can: { edit: true, delete: true },
+          },
+          {
+            id: "c-reply",
+            body: "Follow-up reply under the ask card.",
+            author: {
+              kind: "user",
+              id: "me",
+              name: "Me",
+              me: true,
+            },
+            createdAt: "2026-11-05T10:05:00Z",
+            editedAt: null,
+            typed: true,
+            can: { edit: true, delete: true },
+          },
+        ],
+      }),
+    ];
+    serveThreads(() => threads);
+    const deleted: string[] = [];
+    server.use(
+      http.delete(
+        `*${R.comments(OWNED)}/:threadId/comments/:commentId`,
+        ({ params }) => {
+          const cid = String(params.commentId);
+          deleted.push(cid);
+          if (cid === "c-ask") {
+            threads = [];
+          } else {
+            threads = threads.map((t) => ({
+              ...t,
+              comments: t.comments.filter((c) => c.id !== cid),
+            }));
+          }
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const askBody = await within(c).findByText(
+      "Context note before the decision card.",
+    );
+    const askRow = askBody.closest("li") as HTMLElement;
+    const askHeader = askRow.querySelector(
+      "[data-header-stage]",
+    ) as HTMLElement;
+    const askQuestion = within(askRow).getByText("Which layout?");
+
+    fireEvent.click(
+      within(askRow).getByRole("button", { name: "Comment actions" }),
+    );
+    const askEditBtn = within(askRow).getByRole("button", { name: "Edit" });
+    const askDelBtn = within(askRow).getByRole("button", { name: "Delete" });
+    expect(
+      askHeader.compareDocumentPosition(askEditBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDelBtn.compareDocumentPosition(askBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    fireEvent.click(askDelBtn);
+    const askDialog = within(askRow).getByRole("alertdialog", {
+      name: "Delete",
+    });
+    expect(
+      within(askDialog).getByText("Delete this thread? Its replies go too."),
+    ).toBeInTheDocument();
+    expect(
+      askHeader.compareDocumentPosition(askDialog) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDialog.compareDocumentPosition(askBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDialog.compareDocumentPosition(askQuestion) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Keep closes cleanly with no DELETE request.
+    fireEvent.click(within(askDialog).getByRole("button", { name: "Keep" }));
+    expect(
+      within(askRow).queryByRole("alertdialog", { name: "Delete" }),
+    ).toBeNull();
+    expect(deleted).toEqual([]);
+
+    // Reply under the ask card also places confirm above its body.
+    const replyBody = within(c).getByText(
+      "Follow-up reply under the ask card.",
+    );
+    const replyRow = replyBody.closest("li") as HTMLElement;
+    const replyHeader = replyRow.querySelector(
+      "[data-header-stage]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(replyRow).getByRole("button", { name: "Comment actions" }),
+    );
+    fireEvent.click(within(replyRow).getByRole("button", { name: "Delete" }));
+    const replyDialog = within(replyRow).getByRole("alertdialog", {
+      name: "Delete",
+    });
+    expect(
+      within(replyDialog).getByText("Delete this reply?"),
+    ).toBeInTheDocument();
+    expect(
+      replyHeader.compareDocumentPosition(replyDialog) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      replyDialog.compareDocumentPosition(replyBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Confirming Delete on the root ask thread deletes it.
+    fireEvent.click(within(replyDialog).getByRole("button", { name: "Keep" }));
+    fireEvent.click(
+      within(askRow).getByRole("button", { name: "Comment actions" }),
+    );
+    fireEvent.click(within(askRow).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        within(askRow).getByRole("alertdialog", { name: "Delete" }),
+      ).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(deleted).toEqual(["c-ask"]));
+    await waitFor(() =>
+      expect(
+        within(c).queryByText("Context note before the decision card."),
+      ).toBeNull(),
+    );
+  });
+});
