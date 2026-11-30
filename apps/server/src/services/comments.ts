@@ -2041,6 +2041,8 @@ export async function askerFaces(
   env: Env,
   viewer: CommentViewer,
   actors: StoredActor[],
+  /** #3544: per-actor timestamps (ISO strings) so moved roles resolve to the role held when written. */
+  at?: ReadonlyArray<string | null | undefined>,
 ): Promise<CommentAuthor[]> {
   const ids = new Set<string>();
   for (const a of actors) if (a.kind === "user") ids.add(a.ref);
@@ -2050,7 +2052,7 @@ export async function askerFaces(
     actors.some((a) => a.agent),
     { comments: [], actors },
   );
-  return actors.map((a) => authorView(a, viewer, ctx));
+  return actors.map((a, i) => authorView(a, viewer, ctx, at?.[i]));
 }
 
 // ------------------------------------------------------------------- writes
