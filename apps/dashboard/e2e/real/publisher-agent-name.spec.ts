@@ -19,7 +19,12 @@ async function openLinkedAgent(
   machineToken: string,
   namespace: string,
   proposedName: string,
-): Promise<{ name: string; proof: string; close: () => void }> {
+): Promise<{
+  name: string;
+  proof: string;
+  rename: (nextName: string) => Promise<string>;
+  close: () => void;
+}> {
   const ws = new (
     WebSocket as unknown as new (
       url: string,
@@ -63,7 +68,6 @@ async function openLinkedAgent(
       agent_ref: "r1",
       kind: "claude-code",
       proposed_name: proposedName,
-      name_chosen: true,
       namespace,
       global: false,
     }),
@@ -81,7 +85,26 @@ async function openLinkedAgent(
     }),
   );
   await next("link_bound");
-  return { name: String(ok.bus_name), proof, close: () => ws.close() };
+  let renSeq = 0;
+  return {
+    name: String(ok.bus_name),
+    proof,
+    rename: async (nextName: string) => {
+      ws.send(
+        JSON.stringify({
+          v: 1,
+          id: `ren-${++renSeq}`,
+          type: "rename",
+          agent_ref: "r1",
+          proposed_name: nextName,
+          name_chosen: true,
+        }),
+      );
+      const renamed = await next("renamed");
+      return String(renamed.bus_name);
+    },
+    close: () => ws.close(),
+  };
 }
 
 test.afterEach(async () => {
@@ -100,27 +123,35 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
   const ownerEmail = `pub3527-owner-${uniq()}@e2e.test`;
   const mateEmail = `pub3527-mate-${uniq()}@e2e.test`;
   const guestEmail = `pub3527-guest-${uniq()}@e2e.test`;
+  const initialName = `InitBot${uniq()}`;
   const kerberos = `Kerberos${uniq()}`;
   const title = `Kerberos Report ${uniq()}`;
 
   const ownerCtx = await browser.newContext({ baseURL: APP });
-  const ownerPage = await ownerCtx.newPage();
   let agentClose: (() => void) | undefined;
   let mcpClose: (() => Promise<void>) | undefined;
 
   try {
     // 1. OAuth client registers with raw string "Claude Code (open-artifacts-mit-ai)".
-    const oauth = await oauthSession(ownerPage, ownerEmail, RAW_OAUTH_CLIENT);
-    // 2. Approve a bus machine and connect a linked Claude Code agent named Kerberos.
+    // Run OAuth consent in a disposable tab because its 302 targets an intentionally
+    // dead callback port that would otherwise race the next navigation in Chromium.
+    const consentPage = await ownerCtx.newPage();
+    const oauth = await oauthSession(consentPage, ownerEmail, RAW_OAUTH_CLIENT);
+    await consentPage.close();
+
+    // 2. Approve a bus machine in a clean tab and connect a linked Claude Code agent.
+    const ownerPage = await ownerCtx.newPage();
     const machineToken = await approveMachine(ownerPage);
     const linked = await openLinkedAgent(
       machineToken,
       `ns/pub-${uniq()}`,
-      kerberos,
+      initialName,
     );
     agentClose = linked.close;
 
-    // 3. Publish a public page over real /mcp with both the OAuth token and link proof.
+    // 3. Publish a public page over real /mcp with both the OAuth token and link proof,
+    // then rename the session on the bus before opening the UI so we prove both live
+    // rename display and Library Agent filter matching in Chromium.
     const mcp = await mcpWithToken(oauth.token, RAW_OAUTH_CLIENT, undefined, {
       [LINK_PROOF_HEADER]: linked.proof,
     });
@@ -135,35 +166,54 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
     const artifactId = String(pub.data?.id ?? "");
     expect(artifactId).toBeTruthy();
 
-    // 4. Owner view: TitleBar / PublisherLine, desktop card, Versions panel, and Library.
+    const shownName = await linked.rename(kerberos);
+    expect(shownName).toBe(kerberos);
+
+    // 4. Owner view: TitleBar / PublisherLine, desktop card, Versions panel, and Library + Agent filter.
     await ownerPage.setViewportSize({ width: 1280, height: 900 });
     await ownerPage.goto(`/a/${artifactId}`);
     const bar = ownerPage.locator("[data-publisher]");
-    await expect(bar).toContainText(linked.name);
+    await expect(bar).toContainText(shownName);
     await expect(bar).toContainText("your agent");
     await expect(bar).not.toContainText(RAW_OAUTH_CLIENT);
+    await expect(bar).not.toContainText(initialName);
     await expect(
       bar.locator('[data-avatar="agent"][data-linked="true"]'),
     ).toBeVisible();
 
     await bar.locator("button").click();
     const card = ownerPage.locator("[data-publisher-sheet]");
-    await expect(card.locator("[data-published-by]")).toHaveText(linked.name);
+    await expect(card.locator("[data-published-by]")).toHaveText(shownName);
     await expect(card).toContainText("Your agent · Claude Code");
     await expect(card).not.toContainText(RAW_OAUTH_CLIENT);
 
     await card.getByRole("button", { name: "See all versions" }).click();
     const versionsList = ownerPage.getByRole("list", { name: "Versions" });
-    await expect(versionsList).toContainText(linked.name);
+    await expect(versionsList).toContainText(shownName);
     await expect(versionsList).not.toContainText(RAW_OAUTH_CLIENT);
 
     await ownerPage.goto("/");
     const libCard = ownerPage.locator("article", { hasText: title });
     await expect(libCard).toBeVisible();
-    await expect(libCard).toContainText(linked.name);
+    await expect(libCard).toContainText(shownName);
     await expect(libCard).not.toContainText(RAW_OAUTH_CLIENT);
 
-    // 5. Teammate view: sees Kerberos + "<owner>'s agent", never raw OAuth client string.
+    // Selecting the displayed renamed agent in Library Agent filter must keep the page visible.
+    await ownerPage.getByRole("combobox", { name: "Agent" }).click();
+    const [filteredOwnerRes] = await Promise.all([
+      ownerPage.waitForResponse(
+        (r) =>
+          r.url().includes("/api/v1/artifacts") &&
+          new URL(r.url()).searchParams.get("agent") === shownName &&
+          r.status() === 200,
+      ),
+      ownerPage.getByRole("option", { name: shownName, exact: true }).click(),
+    ]);
+    expect(filteredOwnerRes.status()).toBe(200);
+    await expect(libCard).toBeVisible();
+
+    // 5. Teammate view: sees Kerberos + "<owner>'s agent", never raw OAuth client string,
+    // and selecting that agent in Library filter keeps the page visible.
     const mateCtx = await browser.newContext({ baseURL: APP });
     try {
       const matePage = await mateCtx.newPage();
@@ -171,9 +221,26 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
       await loginAs(matePage, mateEmail, "member");
       await matePage.goto(`/a/${artifactId}`);
       const mateBar = matePage.locator("[data-publisher]");
-      await expect(mateBar).toContainText(linked.name);
+      await expect(mateBar).toContainText(shownName);
       await expect(mateBar).toContainText("'s agent");
       await expect(mateBar).not.toContainText(RAW_OAUTH_CLIENT);
+
+      await matePage.goto("/");
+      const mateCard = matePage.locator("article", { hasText: title });
+      await expect(mateCard).toBeVisible();
+      await expect(mateCard).toContainText(shownName);
+      await matePage.getByRole("combobox", { name: "Agent" }).click();
+      const [filteredMateRes] = await Promise.all([
+        matePage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/v1/artifacts") &&
+            new URL(r.url()).searchParams.get("agent") === shownName &&
+            r.status() === 200,
+        ),
+        matePage.getByRole("option", { name: shownName, exact: true }).click(),
+      ]);
+      expect(filteredMateRes.status()).toBe(200);
+      await expect(mateCard).toBeVisible();
     } finally {
       await mateCtx.close();
     }
@@ -187,7 +254,7 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
       await guestPage.goto(`/a/${artifactId}`);
       const guestBar = guestPage.locator("[data-publisher]");
       await expect(guestBar).toBeVisible();
-      await expect(guestBar).not.toContainText(linked.name);
+      await expect(guestBar).not.toContainText(shownName);
       await expect(guestBar).not.toContainText("Claude Code");
       await expect(guestBar.locator('[data-avatar="agent"]')).toHaveCount(0);
     } finally {
@@ -200,7 +267,7 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
       await anonPage.setViewportSize({ width: 1280, height: 900 });
       await anonPage.goto(`/a/${artifactId}`);
       await expect(anonPage.locator("h1", { hasText: title })).toBeVisible();
-      await expect(anonPage.locator("body")).not.toContainText(linked.name);
+      await expect(anonPage.locator("body")).not.toContainText(shownName);
       await expect(anonPage.locator("body")).not.toContainText("Claude Code");
       await expect(
         anonPage.locator('[data-publisher] [data-avatar="agent"]'),

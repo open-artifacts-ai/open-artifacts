@@ -297,8 +297,16 @@ describe("linked publisher agent name (#3527)", () => {
     ).toBe(s.busName);
   });
 
-  it("resolves live renamed session names and role names (including after role move) just like comments", async () => {
+  it("resolves live renamed session names and role names (including after role move) across versions, artifact, and Library ?agent= filter", async () => {
     const owner = await member();
+    const teammate = await member();
+    const guest = await member("guest");
+    const restricted = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    await e.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(restricted.userId)
+      .run();
+
     const space = ns("role3527");
     const first = await linkedSession({
       userId: owner.userId,
@@ -315,16 +323,38 @@ describe("linked publisher agent name (#3527)", () => {
       kind: "codex",
     });
 
-    // v1 published BEFORE holding any role.
+    const listByAgent = async (agentName: string, cookie: string) => {
+      resetNameClashCache();
+      const r = await api(
+        app,
+        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(agentName)}`,
+        cookie,
+      );
+      expect(r.status).toBe(200);
+      return (await r.json()) as Page<ArtifactSummary>;
+    };
+
+    // v1 published BEFORE holding any role (team-visible so teammate sees it too).
     const pub1 = await tool(first.mcp, "publish_artifact", {
       title: "Role timeline",
       format: "html",
       content: "<p>v1 personal</p>",
+      visibility: "team",
     });
     expect(pub1.isError).toBeFalsy();
     const pageId = (pub1.structuredContent as { id: string }).id;
 
-    // Rename the session while it has no role; v1 should reflect the renamed session name.
+    // A second page published before the role that will stay on v1.
+    const preRole = await tool(first.mcp, "publish_artifact", {
+      title: "Pre-role page",
+      format: "html",
+      content: "<p>pre-role</p>",
+      visibility: "team",
+    });
+    expect(preRole.isError).toBeFalsy();
+    const preRolePageId = (preRole.structuredContent as { id: string }).id;
+
+    // Rename the session while it has no role; v1 and Library ?agent= should reflect the renamed session name.
     const renamedTo = uniq("RenamedBot");
     first.d.send({
       v: 1,
@@ -345,6 +375,60 @@ describe("linked publisher agent name (#3527)", () => {
     ).json()) as ArtifactSummary;
     expect(artAfterRename.lastAgent?.name).toBe(renamedTo);
 
+    // Library ?agent=<renamed> must find both pages for owner and teammate; old stored name must NOT match.
+    for (const [label, cookie] of [
+      ["owner", owner.cookie],
+      ["teammate", teammate.cookie],
+    ] as const) {
+      const hit = await listByAgent(renamedTo, cookie);
+      expect(
+        hit.items.map((x) => x.id),
+        `${label} ?agent=renamed`,
+      ).toContain(pageId);
+      expect(
+        hit.items.map((x) => x.id),
+        `${label} ?agent=renamed`,
+      ).toContain(preRolePageId);
+      for (const item of hit.items.filter(
+        (x) => x.id === pageId || x.id === preRolePageId,
+      )) {
+        expect(item.lastAgent?.name).toBe(renamedTo);
+      }
+      const stale = await listByAgent(first.busName, cookie);
+      expect(
+        stale.items.map((x) => x.id),
+        `${label} ?agent=oldName`,
+      ).not.toContain(pageId);
+    }
+
+    // Pagination with limit=1 across interspersed non-matching linked page from `second`.
+    const distractor = await tool(second.mcp, "publish_artifact", {
+      title: "Distractor from second",
+      format: "html",
+      content: "<p>other agent</p>",
+      visibility: "team",
+    });
+    expect(distractor.isError).toBeFalsy();
+    const distractorId = (distractor.structuredContent as { id: string }).id;
+    const pagedIds: string[] = [];
+    let cursor: string | null = null;
+    do {
+      resetNameClashCache();
+      const r = await api(
+        app,
+        `${R.artifacts}?scope=all&limit=1&agent=${encodeURIComponent(renamedTo)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        teammate.cookie,
+      );
+      expect(r.status).toBe(200);
+      const p = (await r.json()) as Page<ArtifactSummary>;
+      expect(p.items.length).toBeLessThanOrEqual(1);
+      if (p.nextCursor !== null) expect(p.items.length).toBe(1);
+      pagedIds.push(...p.items.map((x) => x.id));
+      cursor = p.nextCursor;
+    } while (cursor);
+    expect(pagedIds).toEqual([preRolePageId, pageId]);
+    expect(pagedIds).not.toContain(distractorId);
+
     // Assign a role to `first` and publish v2 while holding the role.
     const roleName = uniq("KerberosRole");
     expect((await first.hub.putRole(space, roleName, first.agentId)).ok).toBe(
@@ -357,6 +441,32 @@ describe("linked publisher agent name (#3527)", () => {
     });
     expect(pub2.isError, JSON.stringify(pub2.content)).toBeFalsy();
 
+    // Also publish a page whose stored agent_identity.name is the pre-role bus name
+    // while its created_at falls inside the role interval (e.g. pre-#3389 / role-name drift).
+    const roleDriftPage = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Role drift page",
+        format: "html",
+        content: "<p>stored name != role name</p>",
+        visibility: "team",
+      } as never,
+      {
+        name: RAW_OAUTH_CLIENT,
+        version: "1.0",
+        via: { kind: "grant", id: newId() },
+        identity: {
+          identityId: first.identityId,
+          namespace: space,
+          name: first.busName,
+          kind: "claude-code",
+        },
+      },
+      undefined,
+      "create",
+    );
+
     resetNameClashCache();
     const withRole = (await (
       await api(app, R.versions(pageId), owner.cookie)
@@ -368,6 +478,27 @@ describe("linked publisher agent name (#3527)", () => {
       await api(app, R.artifact(pageId), owner.cookie)
     ).json()) as ArtifactSummary;
     expect(artWithRole.lastAgent?.name).toBe(roleName);
+
+    // Library ?agent=<roleName> returns both role-attributed pages (including stored-name drift) for owner & teammate.
+    for (const [label, cookie] of [
+      ["owner", owner.cookie],
+      ["teammate", teammate.cookie],
+    ] as const) {
+      const byRole = await listByAgent(roleName, cookie);
+      expect(
+        byRole.items.map((x) => x.id),
+        `${label} ?agent=role`,
+      ).toContain(pageId);
+      expect(
+        byRole.items.map((x) => x.id),
+        `${label} ?agent=role`,
+      ).toContain(roleDriftPage.id);
+      const byOld = await listByAgent(first.busName, cookie);
+      expect(
+        byOld.items.map((x) => x.id),
+        `${label} ?agent=preRoleName`,
+      ).not.toContain(roleDriftPage.id);
+    }
 
     // Move the role to `second` and purge `first`'s old agent row from the hub.
     expect((await first.hub.putRole(space, roleName, second.agentId)).ok).toBe(
@@ -394,6 +525,55 @@ describe("linked publisher agent name (#3527)", () => {
       await api(app, R.artifact(pageId), owner.cookie)
     ).json()) as ArtifactSummary;
     expect(artAfterMove.lastAgent?.name).toBe(roleName);
+
+    // After role move + old session purge:
+    // - ?agent=<roleName> returns role-interval pages (pageId, roleDriftPage) and NOT preRolePageId.
+    // - ?agent=<first.busName> returns preRolePageId and NOT role-interval pages.
+    for (const [label, cookie] of [
+      ["owner", owner.cookie],
+      ["teammate", teammate.cookie],
+    ] as const) {
+      const byRole = await listByAgent(roleName, cookie);
+      const roleIds = byRole.items.map((x) => x.id);
+      expect(roleIds, `${label} after move ?agent=role`).toContain(pageId);
+      expect(roleIds, `${label} after move ?agent=role`).toContain(
+        roleDriftPage.id,
+      );
+      expect(roleIds, `${label} after move ?agent=role`).not.toContain(
+        preRolePageId,
+      );
+
+      const byStored = await listByAgent(first.busName, cookie);
+      const storedIds = byStored.items.map((x) => x.id);
+      expect(storedIds, `${label} after move ?agent=stored`).toContain(
+        preRolePageId,
+      );
+      expect(storedIds, `${label} after move ?agent=stored`).not.toContain(
+        pageId,
+      );
+      expect(storedIds, `${label} after move ?agent=stored`).not.toContain(
+        roleDriftPage.id,
+      );
+    }
+
+    // Outsiders (guest + restricted) get [] for renamed and role names (zero oracle).
+    const guestUser = (await getUser(e, guest.userId)) as Member;
+    const restrictedUser = (await getUser(e, restricted.userId)) as Member;
+    await putShare(E(), ownerUser, pageId, {
+      email: guestUser.email,
+      role: "viewer",
+    });
+    await putShare(E(), ownerUser, pageId, {
+      email: restrictedUser.email,
+      role: "viewer",
+    });
+    for (const cookie of [guest.cookie, restricted.cookie]) {
+      for (const name of [renamedTo, roleName, first.busName]) {
+        const res = await listByAgent(name, cookie);
+        expect(res.items).toEqual([]);
+        expect(res.nextCursor).toBeNull();
+      }
+    }
   });
 
   it("preserves unlinked fallback, #1894 sanitization, scrubbed rows, and hidesAgents outsider privacy", async () => {
@@ -527,7 +707,9 @@ describe("linked publisher agent name (#3527)", () => {
       version: "1.0",
     });
 
-    // #1894: linked bus name reading as an agent falls back to product, never spoofing a person's agent.
+    // #1894: linked bus name reading as an agent ("Assistant to Prover", "Leo's agent")
+    // falls back to product ("Claude Code"), and Library ?agent=Claude Code finds it
+    // while ?agent=<raw normalized-away name> does not.
     const spoofed = await publish(
       E(),
       ownerUser,
@@ -544,7 +726,7 @@ describe("linked publisher agent name (#3527)", () => {
         identity: {
           identityId: "id-spoof-3527",
           namespace: "ns",
-          name: "Leo's agent",
+          name: "Assistant to Prover",
           kind: "claude-code",
         },
       },
@@ -553,8 +735,70 @@ describe("linked publisher agent name (#3527)", () => {
     );
     const spoofVers = await listVersions(E(), callerOf(mateUser), spoofed.id);
     expect(spoofVers[0]?.agent?.name).toBe("Claude Code");
+    for (const [label, cookie] of [
+      ["owner", owner.cookie],
+      ["teammate", teammate.cookie],
+    ] as const) {
+      const byProduct = (await (
+        await api(
+          app,
+          `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent("Claude Code")}`,
+          cookie,
+        )
+      ).json()) as Page<ArtifactSummary>;
+      expect(
+        byProduct.items.map((x) => x.id),
+        `${label} ?agent=Claude Code`,
+      ).toContain(spoofed.id);
+      const byRaw = (await (
+        await api(
+          app,
+          `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent("Assistant to Prover")}`,
+          cookie,
+        )
+      ).json()) as Page<ArtifactSummary>;
+      expect(
+        byRaw.items.map((x) => x.id),
+        `${label} ?agent=Assistant to Prover`,
+      ).not.toContain(spoofed.id);
+    }
 
-    // Scrubbed row stays masked even if agent_identity is present.
+    // Unlinked private PAT label: ?agent=<patLabel> matches owner only, never teammate (no oracle).
+    const patOnly = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Unlinked private PAT page",
+        format: "html",
+        content: "<p>pat-only</p>",
+        visibility: "team",
+      } as never,
+      {
+        name: "owner-only-pat-3527",
+        version: "1.0",
+        via: { kind: "token", id: newId() },
+      },
+      undefined,
+      "create",
+    );
+    const ownerPat = (await (
+      await api(
+        app,
+        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent("owner-only-pat-3527")}`,
+        owner.cookie,
+      )
+    ).json()) as Page<ArtifactSummary>;
+    expect(ownerPat.items.map((x) => x.id)).toContain(patOnly.id);
+    const matePat = (await (
+      await api(
+        app,
+        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent("owner-only-pat-3527")}`,
+        teammate.cookie,
+      )
+    ).json()) as Page<ArtifactSummary>;
+    expect(matePat.items.map((x) => x.id)).not.toContain(patOnly.id);
+
+    // Scrubbed row stays masked even if agent_identity is present, and matches no ?agent= filter.
     await e.DB.prepare(
       "update versions set agent_name = 'A member''s agent', agent_via = ? where artifact_id = ? and version = 1",
     )
@@ -571,6 +815,16 @@ describe("linked publisher agent name (#3527)", () => {
       masked: true,
       linked: false,
     });
+    for (const qName of ["Claude Code", "A member's agent"]) {
+      const scrubbedList = (await (
+        await api(
+          app,
+          `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(qName)}`,
+          teammate.cookie,
+        )
+      ).json()) as Page<ArtifactSummary>;
+      expect(scrubbedList.items.map((x) => x.id)).not.toContain(spoofed.id);
+    }
 
     // OA Axe hidesAgents privacy: signed-out, guest role, restricted member, and guest-capped service caller get NO agent anywhere.
     await putShare(E(), ownerUser, linked.id, {
