@@ -240,6 +240,7 @@ import {
   execCodex,
   resolveCodexBin,
 } from "./transports/codex.ts";
+import { CodexControlWatch } from "./transports/codex-control-watch.ts";
 import { HeldStore } from "./transports/held.ts";
 import {
   execSpawn,
@@ -1329,12 +1330,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if ((msgLane.get(id) ?? main).ackConfirm) codexAckIds.track(fid, id);
     });
   /** Queued Codex mail a turn has not taken yet (#2029): acked late, once it has. */
+  let codexControlWatch: CodexControlWatch | undefined;
   const codexTaken = new TakenWatch({
     home: codexIndexHome,
     file: cx.takenFile ?? join(home(), "codex-pending.json"),
     onTaken: (id, unsent) => sendCodexAck(id, unsent),
     log,
-    onChange: () => busyChanged(),
+    onChange: () => {
+      busyChanged();
+      codexControlWatch?.sync();
+    },
+  });
+  // #3539: fast acks via Codex's app-server-control.sock push events while mail is pending.
+  codexControlWatch = new CodexControlWatch({
+    home: codexIndexHome,
+    hasPending: () => codexTaken.size() > 0,
+    onEvent: (threadId) => {
+      if (codexTaken.size(threadId) === 0) return;
+      try {
+        codexTaken.check();
+      } catch (e) {
+        log(
+          `codex taken check failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    },
   });
   const codex = new CodexTransport({
     resolve:
@@ -3018,6 +3038,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     agents,
     ...(cl.retryDelaysMs ? { retryDelaysMs: cl.retryDelaysMs } : {}),
     hub: { send: (f, unsent) => hubSend(f, unsent) },
+    onAck: (id, fid) => {
+      if (
+        codexTaken.state(id) === "taken" &&
+        (msgLane.get(id) ?? main).ackConfirm
+      )
+        codexAckIds.track(fid, id);
+    },
     transports: {
       "claude-code": (agent, mail) => claude.deliver(agent, mail),
       opencode: (agent, mail) => opencode.deliver(agent, mail),
@@ -6045,6 +6072,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const rec of agents.all()) if (rec.live) flushRename(rec);
     sweepBindings();
     // Queued Codex mail a turn has taken is acked now, late (#2029).
+    codexControlWatch.sync();
     try {
       codexTaken.check();
     } catch (e) {
@@ -6231,6 +6259,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         codexDiscoverTimer = undefined;
       }
       clearCodexControlState();
+      codexControlWatch.stop();
       closeCodexLockWatch();
       ev("daemon_stop", { pid: process.pid });
       selfCheck?.stop();

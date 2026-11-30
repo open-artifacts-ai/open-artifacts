@@ -304,6 +304,7 @@ describe("waking an away Codex thread (#2029)", () => {
       "queue",
       `--thread=${THREAD}`,
       `--message=${CODEX_WAKE_TEXT}`,
+      "--resume",
     ]);
     await lookedAgain(two);
     expect(w.runs()).toHaveLength(1);

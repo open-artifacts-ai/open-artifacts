@@ -324,7 +324,7 @@ export type CodexTransportOptions = {
    */
   taken: Pick<
     TakenWatch,
-    "state" | "maybe" | "attempt" | "queued" | "drop" | "reconcile"
+    "state" | "maybe" | "attempt" | "queued" | "take" | "drop" | "reconcile"
   >;
   /** Codex's own queue store, read only; default reads `queue_1.sqlite` in `home`. Undefined: cannot tell. */
   queueStore?: (thread: string, head: string) => QueueRead | undefined;
@@ -347,9 +347,14 @@ type Queue =
  * wake) gets nothing and its mail stays pending, as for an offline agent; a
  * closed thread is refused by createDeliver like any other kind.
  */
+const RESUME_UNSUPPORTED_RE =
+  /unexpected argument ['"]?--resume['"]?|unknown (?:option|flag) ['"]?--resume['"]?|unrecognized (?:option|flag) ['"]?--resume['"]?/i;
+
 export class CodexTransport {
   #bin: CodexBin | undefined;
   #missingLogged = false;
+  /** Binary path that rejected `--resume` on `codex queue`; skipped on subsequent runs. */
+  #noResumeBin: string | undefined;
   /** Ids whose `codex queue` runs now: never run twice at once. */
   #flight = new Set<string>();
 
@@ -469,26 +474,11 @@ export class CodexTransport {
     // taken, present in Codex's queue is queued; anything else stays pending
     // until it is taken or expires (and the hub tells the sender).
     if (st === "attempt") return this.#resolve(id, ref, head, !!watch);
-    this.#bin ??= this.opts.resolve();
-    const bin = this.#bin;
-    if (!bin) {
-      // Stays pending at the hub, as for an offline agent; doctor says why.
-      if (!this.#missingLogged)
-        this.opts.log?.(
-          "no codex binary found (config, PATH or the Codex app); Codex messages stay queued",
-        );
-      this.#missingLogged = true;
-      return { ok: false, taken: "nobin" };
-    }
-    this.#missingLogged = false;
-    // `=` keeps a value that starts with `-` from reading as an option.
-    const args = ["queue", `--thread=${ref}`, `--message=${text}`];
-    let res: Awaited<ReturnType<CodexRun>>;
-    // The attempt is durable BEFORE the queue runs (a check may read the new
-    // user item before `codex queue` exits, and a crash must not forget it); it
-    // also captures the rollout boundary, before the queue peek and the spawn,
+    // The attempt is durable BEFORE any socket or CLI delivery (a check may read
+    // the new user item before delivery finishes, and a crash must not forget it);
+    // it also captures the rollout boundary, before the queue peek and the call,
     // so a take that lands between them is still found. Without a written
-    // record nothing is spawned: a retryable failure.
+    // record nothing is sent: a retryable failure.
     if (
       !this.opts.taken.attempt(
         id,
@@ -513,25 +503,57 @@ export class CodexTransport {
     }
     this.#flight.add(id);
     try {
-      if (watch) {
-        const result = await (this.opts.steer ?? steerCodex)(
-          this.opts.home,
-          ref,
-          text,
-        );
-        if (result !== "fallback") {
-          this.opts.taken.queued(id, result === "uncertain");
-          return result === "accepted"
-            ? { ok: true, how: "spawned" }
-            : { ok: false, taken: "maybe" };
-        }
+      // #2956 / #3539: prefer app-server-control.sock (turn/steer for active
+      // turns, thread/resume + turn/start for idle/unloaded threads) before
+      // falling back to the `codex queue --resume` CLI subprocess.
+      const result = await (this.opts.steer ?? steerCodex)(
+        this.opts.home,
+        ref,
+        text,
+      );
+      if (result === "started") {
+        if (this.opts.taken.take(id)) return { ok: true, how: "taken" };
+        this.opts.taken.queued(id);
+        return { ok: true, how: "spawned" };
       }
+      if (result === "steered") {
+        this.opts.taken.queued(id);
+        return { ok: true, how: "spawned" };
+      }
+      if (result === "uncertain") {
+        this.opts.taken.queued(id, true);
+        return { ok: false, taken: "maybe" };
+      }
+      this.#bin ??= this.opts.resolve();
+      const bin = this.#bin;
+      if (!bin) {
+        this.opts.taken.drop(id);
+        // Stays pending at the hub, as for an offline agent; doctor says why.
+        if (!this.#missingLogged)
+          this.opts.log?.(
+            "no codex binary found (config, PATH or the Codex app); Codex messages stay queued",
+          );
+        this.#missingLogged = true;
+        return { ok: false, taken: "nobin" };
+      }
+      this.#missingLogged = false;
+      // `=` keeps a value that starts with `-` from reading as an option.
+      const baseArgs = ["queue", `--thread=${ref}`, `--message=${text}`];
+      const useResume = this.#noResumeBin !== bin.path;
+      const args = useResume ? [...baseArgs, "--resume"] : baseArgs;
       let res: Awaited<ReturnType<CodexRun>>;
+      const runEnv = { ...process.env, CODEX_HOME: this.opts.home };
       try {
-        res = await this.opts.run(bin.path, args, {
-          ...process.env,
-          CODEX_HOME: this.opts.home,
-        });
+        res = await this.opts.run(bin.path, args, runEnv);
+        if (
+          useResume &&
+          res.code !== 0 &&
+          res.code !== null &&
+          RESUME_UNSUPPORTED_RE.test(res.stderr)
+        ) {
+          this.#noResumeBin = bin.path;
+          res = await this.opts.run(bin.path, baseArgs, runEnv);
+        }
       } catch (e) {
         this.opts.taken.drop(id);
         this.#bin = undefined;
