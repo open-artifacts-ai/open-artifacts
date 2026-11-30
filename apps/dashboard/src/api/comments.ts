@@ -31,7 +31,7 @@ import {
   withMintLock,
 } from "../viewer/anonId";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
-import { ASK_SLOTS_KEY } from "./askSlots";
+import { invalidateAskSlots } from "./askSlots";
 import { ApiClientError, api, type RequestExtra } from "./client";
 import {
   billingContext,
@@ -256,8 +256,8 @@ const useRefetching = <V, T>(
       : undefined,
     // Settled, not success: a 404 or 403 means the list is stale too.
     onSettled: () => {
-      // #2426 B: an answer may be to an ask shown in other pages' slots.
-      void qc.invalidateQueries({ queryKey: ASK_SLOTS_KEY });
+      // #2426 B / #3504: an answer/edit/resolve may update slots on this or other pages.
+      void invalidateAskSlots(qc);
       // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
       void qc.invalidateQueries({ queryKey: inboxKey });
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
@@ -545,7 +545,8 @@ export const useArtifactAgents = (id: string, enabled: boolean) =>
     staleTime: 30_000,
     // A server without the route (404) stays answered: no refetch on mount or focus.
     refetchOnMount: (q) => q.state.status !== "error",
-    refetchOnWindowFocus: (q) => q.state.status !== "error",
+    refetchOnWindowFocus: (q) =>
+      q.state.status === "error" ? false : "always",
     queryFn: ({ signal }) => api.get(R.artifactAgents(id), AgentList, signal),
   });
 

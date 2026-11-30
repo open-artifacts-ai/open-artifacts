@@ -46,7 +46,7 @@ Keepalive is the bare string `ping` / `pong`, never a frame.
 | `POST /bus/device` | none | `DeviceCodeRequestSchema {machine_label?}` -> `DeviceCodeResponseSchema {device_code, user_code, verification_uri, expires_in: 600, interval: 5}` |
 | `POST /bus/device/token` | none | `DeviceTokenRequestSchema {device_code}` -> `DeviceTokenResponseSchema`: `{status: "pending"}`, `{status: "approved", machine_token}`, `{status: "denied"}` or `{status: "expired"}`. Consumed, expired and unknown codes all read `expired`. Polling faster than `interval` is HTTP 429 with `Retry-After`. |
 | `GET/POST /bus/approve` | Open Artifacts session and `canConnect` | The approval page. The person types the code their terminal shows (RFC 8628 section 5.4); `ApprovalBodySchema {decision, label?}` |
-| `GET /bus` | Open Artifacts session | The member's bus page: Machines (revoke) and share notices. The client prints `<instance>/bus` after sign-in. |
+| `GET /bus` | Open Artifacts session | The member's bus page: Machines (revoke). The client prints `<instance>/bus` after sign-in. |
 | `GET /bus/connect` | `Authorization: Bearer oa_machine_...` | WebSocket upgrade. A revoked token, an unknown one, a PAT or OAuth token, or a member who fails `canConnect`: 401. |
 
 `verification_uri` is exactly `<instance origin>/bus/approve`: https (http only
@@ -97,7 +97,7 @@ Client to hub (`CLIENT_FRAMES`):
 
 Hub to client (`SERVER_FRAMES`):
 
-- `hello_ok {machine_id, machine_label, server_version}`
+- `hello_ok {machine_id, machine_label, server_version, caps?, max_caps?, run_version?, owner_away_until?}`
 - `agent_ok {agent_ref, bus_name}`
 - `receipt {msg_id, state, reason?, to_name?}`; `to_name` is the recipient's current name, only on a former-name hit to a `rename`-cap socket, or on a role hit to a `roles`-cap socket
 - `roster {agents: [{bus_name, kind, namespace, global, state, machine_label?, status?, status_label?, status_at?, waiting_permission?, former_names?}]}`; `kind` is any kind token. `waiting_permission` (`{kind: "permission", label?, since}`) is sent only to sockets that negotiated `BUS_CAPS.waitingPermission`.
@@ -281,15 +281,27 @@ reservations are per member (one hub per member); there is no cross-member
 addressing.
 
 - Gate: a capability, not a version (the client reports 0.0.0 until #1308).
-  `hello.caps` is up to `MAX_CAPS` (32) distinct tokens matching
+  `hello.caps` is up to `MAX_CAPS` (128) distinct tokens matching
   `[a-z][a-z0-9_-]{0,31}`; consumers ignore unknown ones. `BUS_CAPS.rename`
   (`rename`): the hub sends roster `former_names` and a former-name receipt
   `to_name` only to a socket whose hello listed it (`hasCap`). A decoder
   older than these fields refuses them, failing the whole frame.
   `BUS_CAPS.noticeMeta` (`notice_meta`, #2768): the hub adds `deliver.meta` to
-  a server notice only for a socket whose hello listed it. `BUS_CAPS` has 17
-  tokens, so `MAX_CAPS` is 32; a daemon's own hello list stays at 16 or fewer
-  for older hubs.
+  a server notice only for a socket whose hello listed it.
+- Forward-compatible cap-limit negotiation (#3242): pre-#2759 peers decode at
+  most `LEGACY_MAX_CAPS` (16) caps and #2759..0.289.0 peers decode at most
+  `PRIOR_MAX_CAPS` (32). On `GET /bus/connect`, both sides advertise their cap
+  ceiling via `BUS_MAX_CAPS_HEADER` (`x-oa-bus-max-caps`, base-10 integer in
+  `16..1024`): the daemon sends it on the upgrade request (so the hub caps
+  `hello_ok.caps` to the client's ceiling and knows the client accepts
+  `hello_ok.max_caps`), and the hub sends it on the `101` upgrade response (so
+  the daemon sends up to `min(hubMaxCaps, MAX_CAPS)` caps in its initial
+  `hello`, 0-RTT). If the `101` response omits the header (an older hub, or a
+  stripping proxy), the daemon sends at most `LEGACY_MAX_CAPS` (16) core caps
+  in its first `hello`; if `hello_ok` then carries `max_caps > 16`, the daemon
+  sends one follow-up `hello` with the expanded cap list (1-RTT fallback).
+  Peers without `x-oa-bus-max-caps` never receive `hello_ok.max_caps` and
+  receive at most 16 (pre-#2759) or 32 (#2759..0.289.0) caps.
 - Client frames are strict, so a hub decoder older than this change refuses a
   `hello` with `caps`, an `agent_up` with `name_kind` and any `rename`. A
   client sends them only to hubs that accept them.

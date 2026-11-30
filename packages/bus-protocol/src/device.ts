@@ -10,7 +10,7 @@ import { MachineLabelSchema } from "./refs.ts";
  */
 export const BUS_ROUTES = {
   /**
-   * The member's bus page (Machines and share notices). The client prints it
+   * The member's bus page (Machines). The client prints it
    * after sign-in as where to revoke this machine.
    */
   page: "/bus",

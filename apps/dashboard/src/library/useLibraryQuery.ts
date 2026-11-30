@@ -1,4 +1,10 @@
-import { ArtifactSummarySchema, type Format, PageSchema, R } from "@oa/shared";
+import {
+  ArtifactSummarySchema,
+  type AudienceFilter,
+  type Format,
+  PageSchema,
+  R,
+} from "@oa/shared";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { qk } from "../api/queries";
@@ -14,6 +20,8 @@ export type LibraryFilters = {
   agentVia?: string;
   /** A space id from `?space=`; the caller's personal space reads as `mine`. */
   space?: string;
+  /** #3292 S4: "Who can see" audience partition filter. */
+  audience?: AudienceFilter;
   /** #1535: artifacts waiting on the caller's answer. */
   filter?: "needs_answer";
 };
@@ -47,6 +55,7 @@ export const useLibraryQuery = (f: LibraryFilters) => {
       if (f.agent) p.set("agent", f.agent);
       if (f.agentVia) p.set("agentVia", f.agentVia);
       if (f.archived) p.set("archived", "true");
+      if (f.audience) p.set("audience", f.audience);
       if (f.filter) p.set("filter", f.filter);
       if (pageParam) p.set("cursor", pageParam);
       return api.get(`${R.artifacts}?${p}`, ArtifactPage, signal);

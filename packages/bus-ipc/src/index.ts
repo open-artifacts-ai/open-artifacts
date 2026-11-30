@@ -1,13 +1,21 @@
-export { BRIEF_RULES, BUS_CMD, LINK_PROOF_HEADER } from "@oa/bus-protocol";
+export {
+  BRIEF_RULES,
+  BUS_CMD,
+  LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  type LinkProofReason,
+} from "@oa/bus-protocol";
 export {
   connectDaemon,
   type DaemonClient,
   DaemonSilentError,
   daemonHabits,
   daemonLinkProof,
+  daemonLinkProofResult,
   daemonSetWaiting,
   daemonStatus,
   HelloRefused,
+  type LinkProofReply,
 } from "./client.ts";
 export {
   AWAY_RECENT_MS,
@@ -26,6 +34,7 @@ export {
   hiddenAwayLine,
   lateDeliveredText,
   linkedLiveNamespace,
+  linkIssueText,
   messageHeader,
   movedName,
   neutralizeBody,

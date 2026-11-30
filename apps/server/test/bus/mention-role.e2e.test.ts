@@ -347,4 +347,132 @@ describe("an @-mention of a role (#3132)", () => {
       online: false,
     });
   });
+
+  it("an auto_name=1 session shows while live and disappears at once when away, while an explicit auto_name=0 role stays Away (#3479)", async () => {
+    const m = await member();
+    const user = (await getUser(e, m.userId)) as Member;
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({ ...hello("h1"), caps: [BUS_CAPS.follow] } as never);
+    await waitFor(d, "hello_ok");
+    const space = ns("autoname");
+
+    // 1. Live named session with automatic session-name role (auto_name = 1).
+    const autoSessionName = uniq("CedarExit");
+    d.send({
+      ...up("u0", "ref0", autoSessionName, space),
+      name_chosen: true,
+    } as never);
+    const autoBusName = (await waitFor(d, "agent_ok")).bus_name;
+
+    // 2. Live session explicitly assigned a person-created role (auto_name = 0).
+    const explicitHolderName = uniq("MgrHolder");
+    d.send({
+      ...up("u1", "ref1", explicitHolderName, space),
+      name_chosen: true,
+    } as never);
+    const holderBusName = (await waitFor(d, "agent_ok")).bus_name;
+
+    const hub = await hubOf(m.userId);
+    const holderId =
+      (await hub.snapshot()).agents.find((a) => a.name === holderBusName)?.id ??
+      "";
+    const explicitRole = uniq("Manager");
+    expect(
+      (
+        await api(app, R.busRoles, m.cookie, {
+          method: "PUT",
+          body: { namespace: space, name: explicitRole, agentId: holderId },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Confirm the real SQLite role flags and BusAgent DTO flags before exit:
+    // CedarExit is auto_name=1, Manager is auto_name=0.
+    const snapBefore = await hub.snapshot({ away: true, roles: true });
+    expect(
+      snapBefore.roles?.find((r) => r.name === autoBusName)?.autoName,
+    ).toBe(true);
+    expect(
+      snapBefore.agents.find((a) => a.name === autoBusName)?.roleAutoName,
+    ).toBe(true);
+    expect(
+      snapBefore.roles?.find((r) => r.name === explicitRole)?.autoName,
+    ).toBeUndefined();
+    expect(
+      snapBefore.agents.find((a) => a.role === explicitRole)?.roleAutoName,
+    ).toBeUndefined();
+
+    const id = (
+      await publish(
+        E(),
+        user,
+        {
+          title: "doc",
+          format: "html",
+          content: "<p>Notes</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    const listed = async () => {
+      const r = await api(app, R.artifactAgents(id), m.cookie);
+      expect(r.status).toBe(200);
+      return (await r.json()) as ArtifactAgent[];
+    };
+
+    // While live: both the auto_name=1 session and the explicit role appear as online.
+    const before = await listed();
+    const liveAuto = before.find((a) => a.name === autoBusName);
+    const liveExplicit = before.find((a) => a.name === explicitRole);
+    expect(liveAuto).toMatchObject({
+      name: autoBusName,
+      online: true,
+      state: "online",
+    });
+    expect(liveExplicit).toMatchObject({
+      name: explicitRole,
+      online: true,
+      state: "online",
+    });
+
+    // Both sessions exit (go away).
+    d.send({ v: 1, id: "d0", type: "agent_down", agent_ref: "ref0" });
+    d.send({ v: 1, id: "d1", type: "agent_down", agent_ref: "ref1" });
+    await fence(d);
+
+    const after = await listed();
+    // auto_name=1 session disappears from the @ picker immediately (not shown as Away).
+    expect(after.some((a) => a.name === autoBusName)).toBe(false);
+    // explicit auto_name=0 role stays in the @ picker shown as Away.
+    expect(after.find((a) => a.name === explicitRole)).toMatchObject({
+      name: explicitRole,
+      online: false,
+      state: "away",
+    });
+
+    // Stale key for the exited auto_name=1 session is refused at POST time,
+    // while the explicit role remains mentionable.
+    const stalePost = await api(app, R.comments(id), m.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: `@${autoBusName} still there?`,
+        mentions: [{ key: liveAuto?.key }],
+      },
+    });
+    expect(stalePost.status).toBe(400);
+    const rolePost = await api(app, R.comments(id), m.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: `@${explicitRole} please pick this up`,
+        mentions: [{ key: liveExplicit?.key }],
+      },
+    });
+    expect(rolePost.status).toBe(201);
+  });
 });

@@ -2006,14 +2006,6 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
-  // #1292: the caller's own picks; a real write sets none (the default).
-  "PUT /api/v1/bus/share-notices": {
-    refuse: invalid(),
-    real: {
-      req: () => ({ path: "", body: { agents: [] } }),
-      allow: ok(200),
-    },
-  },
   "POST /api/v1/members": {
     refuse: invalid(),
     real: {
@@ -2788,8 +2780,6 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/me/push/subscriptions", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],
   ["DELETE /api/v1/me/push/subscriptions/:id", U],
-  ["GET /api/v1/bus/share-notices", org("mcp.connect"), [200]],
-  ["PUT /api/v1/bus/share-notices", org("mcp.connect")],
   ["GET /api/v1/members", org("members.manage"), [200]],
   ["POST /api/v1/members", org("members.manage")],
   ["PATCH /api/v1/members/:id", org("members.manage")],
@@ -3019,7 +3009,6 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus",
   "GET /bus/machines/:id/revoke",
   "POST /bus/machines/:id/revoke",
-  "POST /bus/share-notices",
   // #1372: the role proposal confirm page (an interactive cookie session of
   // the hub's member and a form token, checked by the handler;
   // bus/roles.proposals.test.ts covers each).

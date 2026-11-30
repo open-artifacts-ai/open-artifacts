@@ -1306,13 +1306,13 @@ describe("deliver.expires_at (BUS_CAPS.mailExpiry)", () => {
       const artifactId = uniq("art");
       return {
         id: newId(),
-        kind: "shared",
+        kind: "changed",
         from: NOTICE_SENDER,
         artifactId,
         version: 1,
         url: `https://app.test/a/${artifactId}`,
         to: { namespace: n, name },
-        text: `Shared artifact ${artifactId}`,
+        text: `Changed artifact ${artifactId}`,
         coalesceKey: artifactId,
       };
     };

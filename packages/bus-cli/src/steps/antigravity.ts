@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { busHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
@@ -219,12 +220,24 @@ export function installAgyPlugin(
 
 /**
  * Removes our files and the marker, then the folder once it is empty. A
- * folder without the marker is not ours: false, nothing touched.
+ * folder without the marker is not ours: false, nothing touched. When
+ * `ownerBusHome` is given (#3201), also checks `parseAgyPluginHome(hooks.json)`
+ * so uninstalling one bus home never removes the global plugin owned by another.
  */
-export function uninstallAgyPlugin(home: string): boolean {
+export function uninstallAgyPlugin(
+  home: string,
+  ownerBusHome?: string,
+): boolean {
   const dir = agyPluginDir(home);
-  if (agyPluginState(home, undefined) === "absent") return false;
-  if (agyPluginState(home, undefined) === "foreign") return false;
+  const state = agyPluginState(home, undefined);
+  if (state === "absent" || state === "foreign") return false;
+  if (ownerBusHome !== undefined) {
+    const raw = readOr(join(dir, "hooks.json"));
+    const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
+    if (!route || route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
+      return false;
+    }
+  }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
   rmSync(join(dir, AGY_PLUGIN_MARKER), { force: true });

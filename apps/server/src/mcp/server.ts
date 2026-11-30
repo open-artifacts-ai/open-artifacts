@@ -30,7 +30,7 @@ import {
   clientVersionOf,
   lateVersion,
 } from "../services/agent-usage.js";
-import { hasConnectedMachine } from "../services/bus.js";
+import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
@@ -46,7 +46,7 @@ import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
-import { unlinkedNote } from "./unlinked-note.js";
+import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 
 export type McpContext = {
   env: Env;
@@ -113,8 +113,43 @@ export function errorResult(e: unknown): CallToolResult {
 }
 
 /**
+ * Appends a server notice (CPU-limit nudge or unlinked-agent note) to a tool
+ * result: always appends a text content block, and when `r` is a successful
+ * structured result, mirrors the notice into `structuredContent.notices` so
+ * structuredContent-reading clients (Claude Code, Codex, OpenCode) don't drop
+ * it and non-structuredContent clients (Antigravity) get it in the serialized
+ * JSON payload too (#3473). Never adds `structuredContent` to errors or
+ * non-structured tools (e.g. `get_comment_picture`).
+ */
+function appendNotice(r: CallToolResult, notice: string): CallToolResult {
+  const content: CallToolResult["content"] = [
+    ...r.content,
+    { type: "text" as const, text: notice },
+  ];
+  if (
+    r.isError ||
+    !r.structuredContent ||
+    typeof r.structuredContent !== "object"
+  ) {
+    return { ...r, content };
+  }
+  const sc = r.structuredContent as Record<string, unknown>;
+  const prev = Array.isArray(sc.notices) ? sc.notices : [];
+  return {
+    ...r,
+    content,
+    structuredContent: {
+      ...sc,
+      notices: [...prev, notice],
+    },
+  };
+}
+
+/**
  * Runs a tool body, mapping thrown errors to an isError result. Appends the
- * CPU-limit nudge as its own text item (from the per-isolate usage memo; no fetch).
+ * CPU-limit nudge as its own text item and mirrors it into
+ * `structuredContent.notices` on structured results (from the per-isolate
+ * usage memo; no fetch).
  */
 export async function guard(
   fn: () => Promise<CallToolResult>,
@@ -126,9 +161,7 @@ export async function guard(
     r = errorResult(e);
   }
   const nudge = cpuNudge();
-  return nudge
-    ? { ...r, content: [...r.content, { type: "text", text: nudge }] }
-    : r;
+  return nudge ? appendNotice(r, nudge) : r;
 }
 
 export function createServer(ctx: McpContext): McpServer {
@@ -397,15 +430,121 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       } catch (e) {
         return guard(() => Promise.reject(e));
       }
-      return withUnlinkedNote(name, t, run(tool, args, ctx));
+      const r = (await withUnlinkedNote(name, t, run(tool, args, ctx))) as
+        | CallToolResult
+        | undefined;
+      return withTextPayload(server, t, ctx, r);
     }).finally(() => t.agent?.[lateVersion]?.settle(null));
   };
 }
 
-/** The writes that carry the unlinked note (#2688): never a read. */
+/** MCP protocol version that introduced `structuredContent` on tool results. */
+const STRUCTURED_CONTENT_PROTOCOL = "2025-06-18";
+const PROTOCOL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const AGY_META_PREFIX = "antigravity.google/";
+const AGY_NAME = /antigravity|^agy(?:$|[^a-z0-9])/i;
+const AGY_UA = /antigravity/i;
+const UA_PREFIX_MAX = 512;
+
+type ToolCallCtx = {
+  mcpReq?: { _meta?: Record<string, unknown> };
+  http?: { req?: Request };
+};
+
+/**
+ * Whether this MCP client does not consume `structuredContent` and therefore
+ * needs the JSON payload in `content[0].text` (#3473).
+ *
+ * Stateless Streamable HTTP creates a fresh McpServer per request, so 2025-era
+ * `initialize` clientInfo/capabilities are absent on `tools/call` (and MCP
+ * ClientCapabilities has no structuredContent flag). Detection therefore reads
+ * per-request facts on `tools/call`:
+ * - Antigravity `params._meta` (`antigravity.google/*`, present on OAuth, PAT,
+ *   linked, unlinked, and subagent calls; verified on agy 1.5.19/1.5.20).
+ * - OAuth registered `client_name` (`via.kind === "grant"`, e.g. "Google
+ *   Antigravity"); user-chosen PAT labels are never checked.
+ * - Bus-linked Antigravity session (`identity.kind === "antigravity"`).
+ * - Per-request `clientInfo.name` (2026-07-28 envelope / stateful sessions,
+ *   e.g. "antigravity-client") or `User-Agent` naming Antigravity.
+ * - Pre-2025-06-18 MCP protocol version (`2024-10-07`, `2024-11-05`,
+ *   `2025-03-26`), before `structuredContent` existed in MCP.
+ */
+function needsTextPayload(
+  server: McpServer,
+  t: ToolEnv,
+  ctx: ToolCallCtx | undefined,
+): boolean {
+  const meta = ctx?.mcpReq?._meta;
+  if (meta && typeof meta === "object") {
+    for (const key of Object.keys(meta)) {
+      if (key.startsWith(AGY_META_PREFIX)) return true;
+    }
+  }
+  if (t.agent?.identity?.kind === "antigravity") return true;
+  if (
+    t.agent &&
+    t.agent.via?.kind !== "token" &&
+    (t.agent.via?.kind === "grant" || t.clientVersion === true) &&
+    AGY_NAME.test(t.agent.name.trim())
+  )
+    return true;
+  const clientName = server.server.getClientVersion()?.name;
+  if (clientName && AGY_NAME.test(clientName.trim())) return true;
+  const headers = ctx?.http?.req?.headers;
+  const ua = headers?.get("user-agent");
+  if (ua && AGY_UA.test(ua.slice(0, UA_PREFIX_MAX))) return true;
+  const proto = (
+    headers?.get("mcp-protocol-version") ??
+    server.server.getNegotiatedProtocolVersion()
+  )?.trim();
+  if (proto && PROTOCOL_DATE.test(proto) && proto < STRUCTURED_CONTENT_PROTOCOL)
+    return true;
+  return false;
+}
+
+/**
+ * Includes the serialized `structuredContent` JSON in `content[0].text` for
+ * clients that ignore `structuredContent`, keeping `structuredContent` intact
+ * and leaving `structuredContent`-capable clients (Claude Code, Codex) lean.
+ */
+function withTextPayload(
+  server: McpServer,
+  t: ToolEnv,
+  ctx: unknown,
+  r: CallToolResult | undefined,
+): CallToolResult | undefined {
+  if (
+    !r ||
+    r.isError ||
+    !r.structuredContent ||
+    typeof r.structuredContent !== "object" ||
+    !needsTextPayload(server, t, ctx as ToolCallCtx | undefined)
+  )
+    return r;
+  const json = JSON.stringify(r.structuredContent);
+  const first = r.content[0];
+  if (first?.type === "text") {
+    return {
+      ...r,
+      content: [
+        { ...first, text: first.text ? `${first.text}\n${json}` : json },
+        ...r.content.slice(1),
+      ],
+    };
+  }
+  return {
+    ...r,
+    content: [{ type: "text" as const, text: json }, ...r.content],
+  };
+}
+
+/** The writes that carry the unlinked note (#2688, #3290): never a read. */
 const NOTE_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
+  "restore_version",
+  "edit_doc",
   "add_comment",
+  "place_ask",
   "artifact_data_set",
   "artifact_data_update",
   "artifact_data_delete",
@@ -424,15 +563,28 @@ async function withUnlinkedNote(
   const r = (await result) as CallToolResult | undefined;
   try {
     if (!r || r.isError || !name || !NOTE_TOOLS.has(name)) return r;
-    const why = t.agentNow()?.unlinked;
-    // No proof sent is only worth saying to a member who has a bus machine:
-    // someone who never connected one has nothing to link.
-    if (why === "no_proof" && !(await hasConnectedMachine(t.env, t.user.id)))
-      return r;
+    let why = t.agentNow()?.unlinked;
+    // No proof sent is silent for a member who never approved a bus machine on
+    // this instance; otherwise name the concrete machine/daemon state (#3290).
+    if (why === "no_proof") {
+      const st = await machineLinkState(t.env, t.user.id);
+      if (st === "none") return r;
+      if (st === "revoked") why = "revoked";
+      else if (st === "pending") why = "daemon_offline";
+    }
     const note = unlinkedNote(why);
-    return note
-      ? { ...r, content: [...r.content, { type: "text" as const, text: note }] }
-      : r;
+    if (!note) return r;
+    const next = appendNotice(r, note);
+    const line = unlinkedLine(why);
+    return line &&
+      !next.isError &&
+      next.structuredContent &&
+      typeof next.structuredContent === "object"
+      ? {
+          ...next,
+          structuredContent: { ...next.structuredContent, notLinked: line },
+        }
+      : next;
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);
     return r;

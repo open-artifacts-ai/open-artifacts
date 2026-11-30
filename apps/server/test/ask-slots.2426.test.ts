@@ -15,6 +15,7 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { publish, purgeNow } from "../src/services/artifacts.js";
+import { setCachedAskSlots } from "../src/services/ask-slots-cache.js";
 import { addThread } from "../src/services/comments.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
@@ -802,5 +803,255 @@ describe("ask slots: the read route", () => {
     const resFresh = await slots(shown, owner);
     const bodyFresh = (await resFresh.json()) as AskSlot[];
     expect(bodyFresh[0]?.note).toBe("Updated via API");
+  });
+
+  it("invalidates the 5s server cache immediately on edit, answer, resolve/reopen, take-back, and withdraw (#3504)", async () => {
+    const u = await mk("sl-mut");
+    const decider = await mk("sl-dec");
+    const home = await page(u, "Mutation Home");
+    const shown = await page(u, "Mutation Board");
+    // Give `decider` editor access on `home` so they can be named decider.
+    const shareRes = await api(app, R.shares(home), u.cookie, {
+      method: "PUT",
+      body: { email: decider.email, role: "editor" },
+    });
+    expect(shareRes.status).toBe(200);
+
+    // 1. Same-page + cross-page ask for edit -> answer -> resolve -> reopen
+    const a1 = await ask(u, home);
+    await api(app, R.askSlot(home, "own-a1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a1.threadId,
+        commentId: a1.commentId,
+        note: "Before edit",
+      },
+    });
+    await api(app, R.askSlot(shown, "board-a1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a1.threadId,
+        commentId: a1.commentId,
+        note: "Before edit",
+      },
+    });
+
+    const readBoth = async () => {
+      const [hRes, sRes] = await Promise.all([slots(home, u), slots(shown, u)]);
+      expect(hRes.status).toBe(200);
+      expect(sRes.status).toBe(200);
+      expect(hRes.headers.get("cache-control")).toBe("private, max-age=5");
+      expect(sRes.headers.get("cache-control")).toBe("private, max-age=5");
+      return [
+        (await hRes.json()) as AskSlot[],
+        (await sRes.json()) as AskSlot[],
+      ] as const;
+    };
+
+    // Prime 5s per-viewer server cache on both pages.
+    const [h0, s0] = await readBoth();
+    expect(h0[0]?.ask.closed).toBe(false);
+    expect(s0[0]?.ask.closed).toBe(false);
+
+    // Edit: update notes directly in DB (stays cached until editComment invalidates).
+    await E.DB.prepare(
+      "update artifact_ask_slots set note = ? where artifact_id in (?, ?) and slot_key in (?, ?)",
+    )
+      .bind("After edit", home, shown, "own-a1", "board-a1")
+      .run();
+    const editRes = await api(
+      app,
+      R.comment(home, a1.threadId, a1.commentId),
+      u.cookie,
+      { method: "PATCH", body: { body: "Edited context" } },
+    );
+    expect(editRes.status).toBe(200);
+    const [hEdit, sEdit] = await readBoth();
+    expect(hEdit[0]?.note).toBe("After edit");
+    expect(sEdit[0]?.note).toBe("After edit");
+
+    // Answer: immediately updates cached answer on both pages.
+    const ansRes = await api(
+      app,
+      R.commentAnswer(home, a1.threadId, a1.commentId),
+      u.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+    );
+    expect(ansRes.status).toBe(200);
+    const [hAns, sAns] = await readBoth();
+    expect(hAns[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+    expect(sAns[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+    expect(hAns[0]?.ask.closed).toBe(false);
+    expect(sAns[0]?.ask.closed).toBe(false);
+
+    // Resolve: flips ask.closed to true immediately (must invalidate server cache!).
+    const resStatus = await api(
+      app,
+      R.commentThread(home, a1.threadId),
+      u.cookie,
+      { method: "PATCH", body: { status: "resolved" } },
+    );
+    expect(resStatus.status).toBe(200);
+    const [hResolved, sResolved] = await readBoth();
+    expect(hResolved[0]?.ask.closed).toBe(true);
+    expect(sResolved[0]?.ask.closed).toBe(true);
+
+    // Reopen: flips ask.closed back to false immediately.
+    const reopenStatus = await api(
+      app,
+      R.commentThread(home, a1.threadId),
+      u.cookie,
+      { method: "PATCH", body: { status: "open" } },
+    );
+    expect(reopenStatus.status).toBe(200);
+    const [hReopen, sReopen] = await readBoth();
+    expect(hReopen[0]?.ask.closed).toBe(false);
+    expect(sReopen[0]?.ask.closed).toBe(false);
+
+    // Take back: delegated ask whose decider changes from decider back to u.
+    const delegated = await addThread(
+      E,
+      { id: home, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: u.userId, typed: true },
+      { userId: u.userId, short: "v1", owner: true, moderator: true },
+      {
+        anchor: NOTE,
+        body: "Delegated question",
+        ask: {
+          question: "Ship to beta?",
+          options: OPTS,
+          to: [{ key: decider.userId }],
+          decider: { key: decider.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const delCid = delegated.comments[0]?.id as string;
+    await api(app, R.askSlot(home, "own-del"), u.cookie, {
+      method: "PUT",
+      body: { homeArtifactId: home, threadId: delegated.id, commentId: delCid },
+    });
+    await api(app, R.askSlot(shown, "board-del"), u.cookie, {
+      method: "PUT",
+      body: { homeArtifactId: home, threadId: delegated.id, commentId: delCid },
+    });
+    const [hDel0, sDel0] = await readBoth();
+    expect(hDel0.find((s) => s.key === "own-del")?.ask.decider?.id).toBe(
+      decider.userId,
+    );
+    expect(sDel0.find((s) => s.key === "board-del")?.ask.decider?.id).toBe(
+      decider.userId,
+    );
+
+    const tbRes = await api(
+      app,
+      R.commentAskDecider(home, delegated.id, delCid),
+      u.cookie,
+      { method: "POST", body: { takeBack: true } },
+    );
+    expect(tbRes.status).toBe(200);
+    const [hDel1, sDel1] = await readBoth();
+    expect(hDel1.find((s) => s.key === "own-del")?.ask.decider?.id).toBe(
+      u.userId,
+    );
+    expect(sDel1.find((s) => s.key === "board-del")?.ask.decider?.id).toBe(
+      u.userId,
+    );
+
+    // Withdraw: removes the ask slot immediately on both pages.
+    const wdRes = await api(
+      app,
+      R.commentWithdraw(home, delegated.id, delCid),
+      u.cookie,
+      { method: "POST", body: {} },
+    );
+    expect(wdRes.status).toBe(200);
+    const [hWd, sWd] = await readBoth();
+    expect(hWd.find((s) => s.key === "own-del")).toBeUndefined();
+    expect(sWd.find((s) => s.key === "board-del")).toBeUndefined();
+  });
+
+  it("preserves normal 5s cached reads while Cache-Control: no-cache bypasses a separately primed isolate cache (#3504)", async () => {
+    const u = await mk("sl-xiso");
+    const home = await page(u, "Isolate Home");
+    const shown = await page(u, "Isolate Board");
+    const a = await ask(u, home);
+    const put = await api(app, R.askSlot(shown, "x1"), u.cookie, {
+      method: "PUT",
+      body: {
+        homeArtifactId: home,
+        threadId: a.threadId,
+        commentId: a.commentId,
+      },
+    });
+    expect(put.status).toBe(200);
+
+    // 1. Prime isolate cache with the initial open state.
+    const r0 = await slots(shown, u);
+    expect(r0.status).toBe(200);
+    expect(r0.headers.get("cache-control")).toBe("private, max-age=5");
+    const staleSnapshot = (await r0.json()) as AskSlot[];
+    expect(staleSnapshot[0]?.ask.closed).toBe(false);
+
+    // 2. Answer + resolve on "Worker A" (invalidates Worker A's isolate only).
+    const ans = await api(
+      app,
+      R.commentAnswer(home, a.threadId, a.commentId),
+      u.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+    );
+    expect(ans.status).toBe(200);
+    const res = await api(app, R.commentThread(home, a.threadId), u.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(res.status).toBe(200);
+
+    // 3. Re-prime isolate cache with `staleSnapshot` to simulate a separate
+    // Worker B isolate whose 5 s per-viewer cache was NOT invalidated by Worker A.
+    setCachedAskSlots(shown, u.userId, staleSnapshot);
+
+    // Normal read (no Cache-Control request header) still hits the 5 s cache (#2536).
+    const rNormal = await slots(shown, u);
+    expect(rNormal.status).toBe(200);
+    expect(rNormal.headers.get("cache-control")).toBe("private, max-age=5");
+    const normalBody = (await rNormal.json()) as AskSlot[];
+    expect(normalBody[0]?.ask.closed).toBe(false);
+
+    // Explicit post-mutation refresh (`Cache-Control: no-cache`) bypasses Worker B's
+    // separately primed cache, returns current live state, and refreshes that cache.
+    const rFresh = await api(
+      app,
+      R.askSlots(shown),
+      u.cookie,
+      { headers: { "cache-control": "no-cache" } },
+      E,
+    );
+    expect(rFresh.status).toBe(200);
+    expect(rFresh.headers.get("cache-control")).toBe("private, max-age=5");
+    const freshBody = (await rFresh.json()) as AskSlot[];
+    expect(freshBody[0]?.ask.closed).toBe(true);
+    expect(freshBody[0]?.ask.answer).toMatchObject({ optionId: "yes" });
+
+    // Subsequent normal read now serves the refreshed cache entry.
+    const rAfter = await slots(shown, u);
+    expect(rAfter.status).toBe(200);
+    const afterBody = (await rAfter.json()) as AskSlot[];
+    expect(afterBody[0]?.ask.closed).toBe(true);
+
+    // `Cache-Control: no-store` also bypasses a separately primed cache.
+    setCachedAskSlots(shown, u.userId, staleSnapshot);
+    const rNoStore = await api(
+      app,
+      R.askSlots(shown),
+      u.cookie,
+      { headers: { "cache-control": "no-store" } },
+      E,
+    );
+    expect(rNoStore.status).toBe(200);
+    const noStoreBody = (await rNoStore.json()) as AskSlot[];
+    expect(noStoreBody[0]?.ask.closed).toBe(true);
   });
 });

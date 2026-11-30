@@ -399,6 +399,12 @@ export const DEFAULT_PERMISSION_BODY = "An agent is waiting for your OK";
 export const isPermissionPush = (r: { key: string }): boolean =>
   r.key.startsWith(PERMISSION_PUSH_PREFIX);
 
+/** #3314: a role takeover waiting for the member because the previous holder is away: key is "role:<proposal id>". */
+export const ROLE_PUSH_PREFIX = "role:";
+export const DEFAULT_ROLE_BODY = "An agent wants to take over a role";
+export const isRolePush = (r: { key: string }): boolean =>
+  r.key.startsWith(ROLE_PUSH_PREFIX);
+
 const ALLOWED_PERMISSION_LABELS = new Set<string>(BUS_PERMISSION_WAIT_LABELS);
 
 /**
@@ -452,11 +458,13 @@ export function pushPayload(
   let heading = title;
   const mentions = items.filter(isMention).length;
   const waiting = items.filter(isPermissionPush).length;
+  const roles = items.filter(isRolePush).length;
   if (n > 1) {
     // Design v10, "Several at once": counts only, safe on a lock screen too.
-    const asks = n - mentions - waiting;
+    const asks = n - mentions - waiting - roles;
     const parts = [
       waiting > 0 ? `${waiting} waiting for OK` : "",
+      roles > 0 ? `${roles} ${roles === 1 ? "handover" : "handovers"}` : "",
       asks > 0 ? `${asks} ${asks === 1 ? "ask" : "asks"}` : "",
       mentions > 0
         ? `${mentions} ${mentions === 1 ? "mention" : "mentions"}`
@@ -476,19 +484,25 @@ export function pushPayload(
       ? detail
         ? lead.excerpt
         : DEFAULT_PERMISSION_BODY
-      : isHeldPush(lead)
-        ? DEFAULT_HELD_BODY
-        : detail
-          ? asks
-          : mention
-            ? DEFAULT_MENTION_BODY
-            : DEFAULT_BODY;
+      : isRolePush(lead)
+        ? detail && lead.excerpt
+          ? lead.excerpt
+          : DEFAULT_ROLE_BODY
+        : isHeldPush(lead)
+          ? DEFAULT_HELD_BODY
+          : detail
+            ? asks
+            : mention
+              ? DEFAULT_MENTION_BODY
+              : DEFAULT_BODY;
   }
   const href = isPermissionPush(lead)
     ? "/agents"
-    : lead.thread_id
-      ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
-      : viewerPath(lead.artifact_id);
+    : isRolePush(lead)
+      ? `/agents/roles?proposal=${encodeURIComponent(lead.key.slice(ROLE_PUSH_PREFIX.length))}`
+      : lead.thread_id
+        ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
+        : viewerPath(lead.artifact_id);
   return {
     v: 1,
     title: heading,
@@ -578,7 +592,7 @@ async function stillWanted(
     if (lvl?.artifact) readable.add(id);
   }
   const kept = rows.filter(
-    (r) => isPermissionPush(r) || readable.has(r.artifact_id),
+    (r) => isPermissionPush(r) || isRolePush(r) || readable.has(r.artifact_id),
   );
   // "ask:<comment id>" and "later:ask:<comment id>:<until>" both wait on an open ask.
   const cid = (r: Pending): string =>
@@ -588,7 +602,8 @@ async function stillWanted(
       (r.kind === "ask" || r.kind === "later") &&
       !isMention(r) &&
       !isHeldPush(r) &&
-      !isPermissionPush(r),
+      !isPermissionPush(r) &&
+      !isRolePush(r),
   );
   // A held request waits on its own items: at least one still held and in time.
   const stillHeld = new Set<string>();
@@ -671,10 +686,35 @@ async function stillWanted(
       logWarn("push_waiting_revalidate_failed", e, { userId });
     }
   }
+  // #3314: revalidate role handover pushes against BusHub at send time so an
+  // answered/expired proposal or a holder that came back live never sends.
+  const roleRows = kept.filter(isRolePush);
+  const activeRoles = new Set<string>();
+  if (roleRows.length > 0 && env.BUS_HUB) {
+    try {
+      const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
+      const { proposals, holders } = await hub.listRoleProposals();
+      for (const p of proposals) {
+        if (
+          p.status === "pending" &&
+          Date.parse(p.expiresAt) > now &&
+          (p.action !== "repoint" ||
+            !p.priorAgentId ||
+            !holders[p.priorAgentId]?.live)
+        ) {
+          activeRoles.add(`${ROLE_PUSH_PREFIX}${p.id}`);
+        }
+      }
+    } catch (e) {
+      logWarn("push_role_revalidate_failed", e, { userId });
+    }
+  }
   for (const r of kept) {
     if (r.kind === "update") continue;
     if (isPermissionPush(r)) {
       if (activePerm.has(r.key)) out.push(r);
+    } else if (isRolePush(r)) {
+      if (activeRoles.has(r.key)) out.push(r);
     } else if (isHeldPush(r)) {
       if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
     } else if (isPersonMention(r)) {
@@ -1019,5 +1059,48 @@ export async function dropPermissionPushesForAgents(
     );
   } catch (e) {
     logWarn("push_drop_permission_failed", e, { userId });
+  }
+}
+
+/**
+ * #3314: queues one Needs-you browser push when a role takeover needs the
+ * member because the previous holder is away. Covered by Settings >
+ * Notifications "Needs you", quiet hours, and bundling; keyed by proposalId.
+ */
+export const queueRolePush = (
+  env: Env,
+  userId: string,
+  opts: {
+    proposalId: string;
+    agentName: string;
+    excerpt: string;
+  },
+): Promise<void> =>
+  deliverPushEvent(env, [userId], {
+    key: `${ROLE_PUSH_PREFIX}${opts.proposalId}`,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: stripNameControls(opts.agentName).trim() || "An agent",
+    excerpt: stripNameControls(opts.excerpt).trim() || DEFAULT_ROLE_BODY,
+    askerRef: null,
+    agentKey: null,
+  });
+
+/** #3314: drops a queued (e.g. quiet-hours-held) role takeover push once answered. */
+export async function dropRolePush(
+  env: Env,
+  userId: string,
+  proposalId: string,
+): Promise<void> {
+  try {
+    await stmt(
+      env.DB,
+      "delete from push_pending where user_id = ?1 and key = ?2",
+    )
+      .bind(userId, `${ROLE_PUSH_PREFIX}${proposalId}`)
+      .run();
+  } catch (e) {
+    logWarn("push_drop_role_failed", e, { userId });
   }
 }

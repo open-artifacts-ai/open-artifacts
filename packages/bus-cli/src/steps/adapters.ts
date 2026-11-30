@@ -1364,8 +1364,8 @@ const uninstall: Record<Harness, Step> = {
   async antigravity(deps, notes) {
     const p = paths(deps);
     return withAgyConfigLock(deps.home, (): "done" | "none" => {
-      // Only our marked folder goes; a folder not ours stays as it is.
-      const folder = uninstallAgyPlugin(deps.home);
+      // Only our marked folder goes, and only when this bus home owns it (#3201).
+      const folder = uninstallAgyPlugin(deps.home, agyHookHome(deps));
       // agy S5: the user's pages entries go back first, byte for byte.
       let put = false;
       try {

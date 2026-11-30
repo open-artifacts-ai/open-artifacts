@@ -12,7 +12,11 @@ import "./shadcn.css";
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {
-  if (import.meta.env.VITE_MOCK !== "1") return;
+  if (
+    import.meta.env.VITE_MOCK !== "1" ||
+    new URLSearchParams(location.search).get("mock") === "off"
+  )
+    return;
   const [
     { setupWorker },
     { createArtifactEvents, createHandlers, fixtures },

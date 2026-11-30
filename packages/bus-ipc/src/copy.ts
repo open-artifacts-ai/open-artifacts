@@ -686,6 +686,29 @@ export function rosterText(
 export const ownerAwayText = (until: string): string =>
   `Your person is away until ${until} (quiet hours). Nothing breaks through until then.`;
 
+const cleanNoticePart = (s: string, max: number): string =>
+  [
+    ...stripTerminalControls(s)
+      .replace(INVISIBLES, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ]
+    .slice(0, max)
+    .join("");
+
+/** #3289: one plain line in `self` when a Claude Code session still cannot link. */
+export function linkIssueText(issue: {
+  reason?: unknown;
+  action?: unknown;
+}): string | undefined {
+  if (typeof issue.reason !== "string" || typeof issue.action !== "string")
+    return undefined;
+  const reason = cleanNoticePart(issue.reason, 200);
+  const action = cleanNoticePart(issue.action, 300);
+  if (!reason || !action) return undefined;
+  return `not linked: ${reason}, ${action}`;
+}
+
 /** The `self` result: the agent entry, its hub-supplied status cleaned as list_agents shows it. */
 export function selfText(
   agent: (StatusFields & Record<string, unknown>) | null,
@@ -696,6 +719,7 @@ export function selfText(
     status_label: _l,
     status_at: _a,
     owner_away_until: away,
+    link_issue: linkIssue,
     ...rest
   } = agent;
   const label =
@@ -713,10 +737,16 @@ export function selfText(
       ? { status_at: agent.status_at }
       : {}),
   };
-  const json = JSON.stringify(shown, null, 2);
-  return typeof away === "string" && /^[0-9T:.\-Z]{1,40}$/.test(away)
-    ? `${json}\n\n${ownerAwayText(away)}`
-    : json;
+  const parts = [JSON.stringify(shown, null, 2)];
+  if (typeof away === "string" && /^[0-9T:.\-Z]{1,40}$/.test(away))
+    parts.push(ownerAwayText(away));
+  if (linkIssue && typeof linkIssue === "object" && !Array.isArray(linkIssue)) {
+    const line = linkIssueText(
+      linkIssue as { reason?: unknown; action?: unknown },
+    );
+    if (line) parts.push(line);
+  }
+  return parts.join("\n\n");
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   designArtboardPreset,
   type GetArtifactResult,
   projectDesignComponents,
+  type VersionInfo,
   viewerPath,
 } from "@oa/shared";
 import { authorize } from "../../auth/authz.js";
@@ -51,6 +52,14 @@ import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { captureDesignBoard } from "../../services/thumbs.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  clipJsonUtf8,
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  MCP_DEFAULT_LIST_LIMIT,
+  MCP_OFFLOAD_CLIFF_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 /** get_artifact inlines text files up to this size. */
@@ -93,6 +102,25 @@ async function downloadUrl(
 import { editDoc } from "../../services/doc-edit.js";
 import { docCreationOpen } from "../../services/doc-switch.js";
 import { docsAvailable } from "../../services/docs-available.js";
+
+/** Bounded (< 2 KiB) summary/reference for a single version whose file manifest exceeds the 10 KiB default budget. */
+function summarizeOversizedVersion(v: VersionInfo) {
+  const files: VersionInfo["files"] = [];
+  let used = 0;
+  for (const f of v.files) {
+    const next = utf8Bytes(JSON.stringify(f)) + 1;
+    if (files.length >= 5 || used + next > 1_024) break;
+    files.push(f);
+    used += next;
+  }
+  return {
+    ...v,
+    message: v.message ? clipJsonUtf8(v.message, 256) : v.message,
+    files,
+    fileCount: v.files.length,
+    truncated: true as const,
+  };
+}
 
 export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   const { env, user, caller } = t;
@@ -425,9 +453,22 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
-        const page = await list(env, caller, input);
+        const explicit = input.limit !== undefined;
+        const page = await list(
+          env,
+          caller,
+          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
+          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
+        );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
+        );
         return ok(
-          `${plural(page.items.length, "artifact")}${more(page.nextCursor)}: ${appOrigin(env)}/`,
+          `${plural(page.items.length, "artifact")}${
+            hasOversized
+              ? " (oversized item summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${appOrigin(env)}/`,
           page,
         );
       }),
@@ -438,17 +479,31 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        const explicit = input.limit !== undefined;
+        const searchUrl = `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`;
+        const searchBudget = Math.min(
+          MCP_DEFAULT_JSON_BUDGET_BYTES,
+          Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
+        );
         const page = await search(
           env,
           caller,
           input.q,
           input.cursor,
-          input.limit,
+          input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
+          explicit ? undefined : { maxBytes: searchBudget },
+        );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
         );
         return ok(
-          `${plural(page.items.length, "match")}${more(page.nextCursor)}: ${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
+          `${plural(page.items.length, "match")}${
+            hasOversized
+              ? " (oversized match summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
       }),
@@ -459,14 +514,23 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_versions", sp),
     (input) =>
       guard(async () => {
-        const items = await listVersions(
+        const raw = await listVersions(
           env,
           caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
+        const items =
+          input.limit !== undefined
+            ? raw.slice(0, input.limit)
+            : fitItemsToBudget(
+                raw,
+                64,
+                MCP_DEFAULT_JSON_BUDGET_BYTES,
+                summarizeOversizedVersion,
+              ).items;
         // The REST cursor: page on with before = the last version. A page may stop
-        // short of 20 on manifest bytes, so only version 1 (or nothing) ends it.
+        // short of 20 on manifest/size bytes, so only version 1 (or nothing) ends it.
         const last = items[items.length - 1];
         const nextCursor =
           last && last.version > 1 ? String(last.version) : null;

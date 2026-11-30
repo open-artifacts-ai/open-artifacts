@@ -150,7 +150,12 @@ describe("pricing", () => {
     ]);
     // "Soon" only replaces a tick we cannot deliver yet; a dash stays a dash
     expect(pricing).not.toContain("Outside-sharing");
-    expect(cells("Audit log")).toEqual(["–", "–", "Soon", "Soon"]);
+    expect(cells("Audit log")).toEqual([
+      "–",
+      "30 days",
+      "400 days",
+      "400 days",
+    ]);
     expect(cells("Custom domain")).toEqual(["–", "–", "Soon", "✓"]);
     expect(pricing).toContain(
       '<span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span>',

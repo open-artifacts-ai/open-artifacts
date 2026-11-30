@@ -10,6 +10,8 @@ import {
   canonicalArgsSha256,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  LinkProofReasonSchema,
   LinkProofSchema,
   semverGte,
 } from "@oa/bus-protocol";
@@ -30,6 +32,7 @@ import {
   type BusRoleProposeInput,
   parseFeatures,
   type RoleCard,
+  type RoleTransferCounts,
 } from "@oa/shared";
 import type { Cred } from "../auth/cred.js";
 import type {
@@ -186,10 +189,18 @@ export type BusHubRpc = {
   }>;
   /** #2793 S3b: tell this member's own daemons a tools/call carried a proof no session holds here (hub.ts). */
   proofSeen(hash: string): Promise<number>;
+  /** #3290: send proof_seen and wait event-driven for guest/session link_bind (hub.ts). */
+  awaitProofLink(hash: string): Promise<{
+    identity: AgentIdentity | null;
+    sent: number;
+    waited?: true;
+  }>;
   /** Why a proof resolved to no session, for the log only (hub.ts). */
   proofMissReason(
     hash: string,
-  ): Promise<"unbound" | "closed" | "unlinked" | "revoked" | "other">;
+  ): Promise<
+    "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
+  >;
   /** #1890: the identity id and kind of this member's agent at the address (live or away), else null. */
   identityOf(
     namespace: string,
@@ -339,7 +350,27 @@ export type BusHubRpc = {
     expired: ProposalAudit[];
     /** #3132: the current holder of each pending proposal: live, or away since (ms). */
     holders: Record<string, { live: boolean; since: number | null }>;
+    /** #3314: hub-side move context per pending repoint proposal, for handover transfer counts. */
+    transferContext?: Record<string, RoleTransferContext>;
   }>;
+};
+
+type RoleTransferContext = {
+  roleId: string;
+  namespace: string;
+  priorName: string;
+  priorNamespace: string;
+  priorIdentity: string | null;
+  heldFrom: number;
+  carriedPages: string[];
+  priorMoves: {
+    fromNs: string;
+    fromLname: string;
+    fromIdentity: string | null;
+    heldFrom: number;
+    at: number;
+  }[];
+  mentions: number;
 };
 
 /**
@@ -622,6 +653,37 @@ export async function hasConnectedMachine(
     .bind(userId)
     .first<{ x: number }>();
   return r !== null;
+}
+
+/**
+ * #3290: coarse machine-connection state for `userId` on this instance, in one
+ * indexed D1 read:
+ * - `none`: never approved a bus machine on this instance
+ * - `revoked`: approved machine(s) exist, all revoked
+ * - `pending`: at least one active machine exists, none ever connected yet
+ * - `connected`: at least one active machine has connected
+ */
+export async function machineLinkState(
+  env: Pick<Env, "DB">,
+  userId: string,
+): Promise<"none" | "connected" | "pending" | "revoked"> {
+  const r = await stmt(
+    env.DB,
+    `select count(*) as total,
+            sum(case when revoked_at is null then 1 else 0 end) as active,
+            sum(case when revoked_at is null and last_used_at is not null then 1 else 0 end) as connected
+       from bus_machines where user_id = ?1`,
+  )
+    .bind(userId)
+    .first<{
+      total: number;
+      active: number | null;
+      connected: number | null;
+    }>();
+  if (!r || r.total === 0) return "none";
+  if ((r.active ?? 0) === 0) return "revoked";
+  if ((r.connected ?? 0) === 0) return "pending";
+  return "connected";
 }
 
 /**
@@ -913,12 +975,14 @@ async function lookupProof(
       ...(why ? { why } : {}),
       ms: Date.now() - t0,
     });
-    // The tool result's note (#2688): a miss's own reason, else the failure's.
+    // The tool result's note (#2688, #3290): a miss's own reason, else the failure's.
     const known = [
       "unbound",
       "closed",
       "unlinked",
       "revoked",
+      "not_added",
+      "daemon_offline",
       "other",
       "no_hub",
     ];
@@ -941,40 +1005,66 @@ async function lookupProof(
           ? `string_len_${Math.min(proof.length, 512)}`
           : typeof proof,
       );
-    // One bound for the whole lookup, the machine read included, so a slow
-    // D1 read cannot slow /mcp either; a timeout is unlinked, like a miss.
-    const r = await within(
-      (async (): Promise<
-        { id: AgentIdentity | null; why?: string } | "no_machine"
-      > => {
-        if (!(await hasConnectedMachine(env, userId))) return "no_machine";
+    // One bound for the machine read + agentByProof lookup (PROOF_LOOKUP_MS),
+    // so a slow D1 read or hung hub still times out at 1.5 s. If agentByProof
+    // answered null on a tools/call, awaitProofLink runs under its own bounded
+    // window (strictly above PROOF_GUEST_WAIT_MS = 1.8 s) so a peer guest can
+    // flush its transcript and bind on its very first write (#3290).
+    const fast = await within(
+      (async (): Promise<{
+        id: AgentIdentity | null;
+        why?: string;
+        hub?: ReturnType<typeof busHub>;
+        hash?: string;
+      }> => {
+        const state = await machineLinkState(env, userId);
+        if (state === "none") return { id: null, why: "not_added" };
+        if (state === "revoked") return { id: null, why: "revoked" };
+        if (state === "pending") return { id: null, why: "daemon_offline" };
         const hub = busHub(env, userId);
         if (!hub) return { id: null, why: "no_hub" };
         const hash = await sha256Hex(p.data);
         const id = await hub.agentByProof(hash);
-        // A miss is rare: one more read says why, for the log only.
         if (id) return { id };
-        // #2793 S3b: a tools/call (and only that) whose proof names no session
-        // here may be a guest's: this member's own hub tells this member's
-        // daemons, who decide. Nothing waits on it; the call is answered unlinked.
-        if (isToolsCall()) {
-          const p = Promise.resolve()
-            .then(() => hub.proofSeen(hash))
-            .catch((e) => logError("bus_proof_seen_failed", e));
-          ctx?.waitUntil(p);
-        }
-        let why: string;
-        try {
-          why = await hub.proofMissReason(hash);
-        } catch {
-          why = "error";
-        }
-        return { id: null, why };
+        return { id: null, hub, hash };
       })(),
       PROOF_LOOKUP_MS,
     );
+    if (fast === null) return none("timeout");
+    let r: { id: AgentIdentity | null; why?: string } | null = fast;
+    if (fast.id === null && fast.hub && fast.hash !== undefined) {
+      const hub = fast.hub;
+      const hash = fast.hash;
+      const toolsCall = isToolsCall();
+      const guestBound =
+        toolsCall && typeof hub.awaitProofLink === "function"
+          ? 2_200
+          : PROOF_LOOKUP_MS;
+      r = await within(
+        (async (): Promise<{ id: AgentIdentity | null; why?: string }> => {
+          if (toolsCall) {
+            if (typeof hub.awaitProofLink === "function") {
+              const linked = await hub.awaitProofLink(hash);
+              if (linked.identity) return { id: linked.identity };
+            } else {
+              const pr = Promise.resolve()
+                .then(() => hub.proofSeen(hash))
+                .catch((e) => logError("bus_proof_seen_failed", e));
+              ctx?.waitUntil(pr);
+            }
+          }
+          let why: string;
+          try {
+            why = await hub.proofMissReason(hash);
+          } catch {
+            why = "error";
+          }
+          return { id: null, why };
+        })(),
+        guestBound,
+      );
+    }
     if (r === null) return none("timeout");
-    if (r === "no_machine") return none("no_machine");
     if (r.id === null) return none("miss", r.why);
     const ms = Date.now() - t0;
     if (ms >= LINK_LOOKUP_SLOW_MS) logInfo("bus_link_lookup_ok", { ms });
@@ -1405,14 +1495,19 @@ export async function linkRequest(
   late?: LateVersion;
 }> {
   const header = req.headers.get(LINK_PROOF_HEADER);
+  const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
+  const parsedLinkWhy =
+    rawLinkWhy !== null ? LinkProofReasonSchema.safeParse(rawLinkWhy) : null;
+  const linkWhy = parsedLinkWhy?.success ? parsedLinkWhy.data : undefined;
   let out = req;
   let argProof: unknown;
   let poisoned = false;
   let bodyText: string | undefined;
   try {
-    if (header !== null) {
+    if (header !== null || rawLinkWhy !== null) {
       const headers = new Headers(req.headers);
       headers.delete(LINK_PROOF_HEADER);
+      headers.delete(LINK_WHY_HEADER);
       out = new Request(req, { headers });
     }
     if (req.method === "POST" && req.body) {
@@ -1447,11 +1542,12 @@ export async function linkRequest(
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const proof = header !== null ? header : argProof;
   if (proof === undefined) {
-    if (busOn(env))
-      return {
-        req: out,
-        ...(await linkWithoutProof(env, userId, bodyText, ctx)),
-      };
+    if (busOn(env)) {
+      const r = await linkWithoutProof(env, userId, bodyText, ctx);
+      if (!r.identity && linkWhy !== undefined)
+        return { req: out, why: linkWhy };
+      return { req: out, ...r };
+    }
     return { req: out };
   }
   const r = await lookupProof(
@@ -1580,11 +1676,21 @@ export async function listBusRoles(
       BUS_HUB_TIMEOUT_MS,
     );
     if (r === null) return none;
-    const [roles, { proposals, expired, holders }] = r;
+    const [roles, { proposals, expired, holders, transferContext }] = r;
     await auditExpired(env, userId, expired);
+    const visible = proposals.filter((p) => memberHandlesProposal(p, holders));
+    const counts = await transferCountsFor(
+      env,
+      userId,
+      visible,
+      transferContext,
+    );
     return {
       roles,
-      proposals: proposals.filter((p) => memberHandlesProposal(p, holders)),
+      proposals: visible.map((p) => {
+        const transfer = counts.get(p.id);
+        return transfer ? { ...p, transfer } : p;
+      }),
       live: true,
     };
   } catch (e) {
@@ -2458,6 +2564,126 @@ function memberHandlesProposal(
 }
 
 /**
+ * #3314: computes how many open asks, queued mentions, and followed pages a
+ * pending repoint proposal moves to the successor, using the same ownership
+ * rules as the actual handover (moveFollows + roleForward).
+ */
+async function transferCountsFor(
+  env: Env,
+  userId: string,
+  proposals: readonly BusRoleProposal[],
+  contexts?: Record<string, RoleTransferContext>,
+): Promise<Map<string, RoleTransferCounts>> {
+  const out = new Map<string, RoleTransferCounts>();
+  if (!contexts) return out;
+  const entries = proposals
+    .map((p) => [p.id, contexts[p.id]] as const)
+    .filter((x): x is readonly [string, RoleTransferContext] => Boolean(x[1]));
+  if (entries.length === 0) return out;
+
+  // Read open, non-held asks on live artifacts once for all pending cards.
+  const { results: askRows } = await stmt(
+    env.DB,
+    `select distinct k.artifact_id, k.comment_id, k.asker, k.asked_at
+       from artifact_asks k
+       join artifacts a on a.id = k.artifact_id and a.deleted_at is null
+      where k.open = 1 and k.held = 0 and k.asker is not null`,
+  ).all<{
+    artifact_id: string;
+    comment_id: string;
+    asker: string;
+    asked_at: string | null;
+  }>();
+  const parsedAsks: {
+    ref: string;
+    identityId: string;
+    askedMs: number;
+  }[] = [];
+  for (const row of askRows) {
+    try {
+      const actor = JSON.parse(row.asker) as {
+        kind?: string;
+        ref?: string;
+        agent?: {
+          name?: string;
+          identity?: { identityId?: string };
+        };
+      };
+      if (actor.kind !== "user" || actor.ref !== userId || !actor.agent)
+        continue;
+      // askingAddress() only delivers answers for asks with a verified bus
+      // identity; unlinked asks never reach any agent or forward on handover.
+      const identityId = actor.agent.identity?.identityId;
+      if (!identityId) continue;
+      const askedMs = row.asked_at ? Date.parse(row.asked_at) : Number.NaN;
+      if (!Number.isFinite(askedMs)) continue;
+      parsedAsks.push({
+        ref: actor.ref,
+        identityId,
+        askedMs,
+      });
+    } catch {
+      // ignore malformed asker JSON
+    }
+  }
+
+  // Match roleForward's identity rule: an ask with a verified identity matches
+  // only that exact identity (never falling back to a display name).
+  const matchesOwner = (
+    a: { identityId: string },
+    ownerIdentity: string | null,
+  ): boolean => ownerIdentity !== null && a.identityId === ownerIdentity;
+
+  for (const [proposalId, ctx] of entries) {
+    let asks = 0;
+    for (const a of parsedAsks) {
+      const inCurrent =
+        a.askedMs >= ctx.heldFrom && matchesOwner(a, ctx.priorIdentity);
+      const inPriorMove =
+        !inCurrent &&
+        ctx.priorMoves.some(
+          (m) =>
+            m.heldFrom <= a.askedMs &&
+            a.askedMs < m.at &&
+            matchesOwner(a, m.fromIdentity),
+        );
+      if (inCurrent || inPriorMove) asks++;
+    }
+
+    const { results: followRows } = await stmt(
+      env.DB,
+      `select distinct a.id as id
+         from artifacts a
+        where a.deleted_at is null
+          and (
+            a.id in (select value from json_each(?5))
+            or exists (
+              select 1 from follows f
+               where f.user_id = ?1 and f.artifact_id = a.id
+                 and f.namespace = ?2 and f.agent_name = ?3
+                 and f.created_at >= ?4
+            )
+          )`,
+    )
+      .bind(
+        userId,
+        ctx.priorNamespace,
+        ctx.priorName,
+        ctx.heldFrom,
+        JSON.stringify(ctx.carriedPages),
+      )
+      .all<{ id: string }>();
+
+    out.set(proposalId, {
+      asks,
+      mentions: ctx.mentions,
+      pages: followRows.length,
+    });
+  }
+  return out;
+}
+
+/**
  * #3132: the member's pending role proposals as handover cards, for For you
  * (services/inbox.ts): newest first. Reads their own hub once, within
  * BUS_HUB_TIMEOUT_MS; [] when the bus is off, no machine ever connected, or
@@ -2475,37 +2701,44 @@ export async function pendingRoleCards(
     const r = await within(hub.listRoleProposals(), BUS_HUB_TIMEOUT_MS);
     if (r === null) return [];
     await auditExpired(env, userId, r.expired);
-    return r.proposals
-      .filter(
-        (p) =>
-          p.status === "pending" &&
-          Date.parse(p.expiresAt) > now &&
-          memberHandlesProposal(p, r.holders),
-      )
-      .map((p) => {
-        const h = p.priorAgentId ? r.holders[p.priorAgentId] : undefined;
-        return {
-          createdAt: p.createdAt,
-          card: {
-            proposalId: p.id,
-            action: p.action,
-            name: p.name,
-            namespace: p.namespace,
-            agentName: p.agentName,
-            priorHolderName: p.priorHolderName,
-            targetMachine: p.targetMachine,
-            priorMachine: p.priorMachine,
-            holder: h
-              ? {
-                  state: h.live ? ("live" as const) : ("away" as const),
-                  since:
-                    h.since === null ? null : new Date(h.since).toISOString(),
-                }
-              : null,
-            expiresAt: p.expiresAt,
-          },
-        };
-      });
+    const visible = r.proposals.filter(
+      (p) =>
+        p.status === "pending" &&
+        Date.parse(p.expiresAt) > now &&
+        memberHandlesProposal(p, r.holders),
+    );
+    const counts = await transferCountsFor(
+      env,
+      userId,
+      visible,
+      r.transferContext,
+    );
+    return visible.map((p) => {
+      const h = p.priorAgentId ? r.holders[p.priorAgentId] : undefined;
+      const transfer = counts.get(p.id);
+      return {
+        createdAt: p.createdAt,
+        card: {
+          proposalId: p.id,
+          action: p.action,
+          name: p.name,
+          namespace: p.namespace,
+          agentName: p.agentName,
+          priorHolderName: p.priorHolderName,
+          targetMachine: p.targetMachine,
+          priorMachine: p.priorMachine,
+          holder: h
+            ? {
+                state: h.live ? ("live" as const) : ("away" as const),
+                since:
+                  h.since === null ? null : new Date(h.since).toISOString(),
+              }
+            : null,
+          ...(transfer ? { transfer } : {}),
+          expiresAt: p.expiresAt,
+        },
+      };
+    });
   } catch (e) {
     logError("bus_role_cards_failed", e);
     return [];

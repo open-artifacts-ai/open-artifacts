@@ -1,5 +1,114 @@
 # Changelog
 
+## [0.294.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.4...v0.294.0) (2026-11-29)
+
+
+### Features
+
+* **pi:** expose create_upload and publish_artifact directly in Pi 1.6 (Refs [#3167](https://github.com/open-artifacts-ai/open-artifacts/issues/3167)) ([#3517](https://github.com/open-artifacts-ai/open-artifacts/issues/3517)) ([13e4663](https://github.com/open-artifacts-ai/open-artifacts/commit/13e466369be6decc87e08dc25e9c0b8e0500c1ba))
+
+
+### Bug Fixes
+
+* **asks:** bypass browser HTTP cache on ask-slots refetch and invalidate on status/edit/take-back ([#3504](https://github.com/open-artifacts-ai/open-artifacts/issues/3504)) ([#3509](https://github.com/open-artifacts-ai/open-artifacts/issues/3509)) ([1a74335](https://github.com/open-artifacts-ai/open-artifacts/commit/1a743351e00da976b04ee4f96864ed5b0274646c))
+* **bus:** replay unacked notices from half-open sockets on reconnect ([#3514](https://github.com/open-artifacts-ai/open-artifacts/issues/3514)) ([#3518](https://github.com/open-artifacts-ai/open-artifacts/issues/3518)) ([e05b7e4](https://github.com/open-artifacts-ai/open-artifacts/commit/e05b7e47a1fcc6adefaf83c0cfba33bb504990b0))
+
+## [0.293.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.3...v0.293.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ci:** remove sleep baseline and exemptions, catch [#3091](https://github.com/open-artifacts-ai/open-artifacts/issues/3091) shapes ([#3115](https://github.com/open-artifacts-ai/open-artifacts/issues/3115)) ([#3474](https://github.com/open-artifacts-ai/open-artifacts/issues/3474)) ([8c2057d](https://github.com/open-artifacts-ai/open-artifacts/commit/8c2057dd6c93a98658bedaedcdb1291ae5b61a63))
+
+## [0.293.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.2...v0.293.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** link sessions across multiple instances and report link failures ([#3290](https://github.com/open-artifacts-ai/open-artifacts/issues/3290)) ([#3493](https://github.com/open-artifacts-ai/open-artifacts/issues/3493)) ([d1a4cea](https://github.com/open-artifacts-ai/open-artifacts/commit/d1a4ceac96e4a65e6dba78b8940b5160c9244412))
+
+## [0.293.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.1...v0.293.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bus:** discover fresh untouched Codex 0.172.0 TUIs at startup ([#3027](https://github.com/open-artifacts-ai/open-artifacts/issues/3027)) ([#3494](https://github.com/open-artifacts-ai/open-artifacts/issues/3494)) ([6e414a5](https://github.com/open-artifacts-ai/open-artifacts/commit/6e414a58a1ae4730f73f033e5aebdab1a585a682))
+
+## [0.293.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.293.0...v0.293.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mcp:** mirror unlinked note and CPU nudge into structuredContent.notices ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3501](https://github.com/open-artifacts-ai/open-artifacts/issues/3501)) ([9dfa75c](https://github.com/open-artifacts-ai/open-artifacts/commit/9dfa75cb2cdd4296e6f0191ed4f2285b6a35f4c4))
+
+## [0.293.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.292.0...v0.293.0) (2026-11-29)
+
+
+### Features
+
+* **agents:** note permission-wait harness coverage on Agents page (Refs [#3363](https://github.com/open-artifacts-ai/open-artifacts/issues/3363)) ([#3507](https://github.com/open-artifacts-ai/open-artifacts/issues/3507)) ([d8511f0](https://github.com/open-artifacts-ai/open-artifacts/commit/d8511f0d57fa54fbc888a28ab82ba79a83a95ad1))
+* **mcp:** keep default list/read payloads under 10 KiB and pin instructions &lt;= 2,000 chars ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3502](https://github.com/open-artifacts-ai/open-artifacts/issues/3502)) ([23a7c13](https://github.com/open-artifacts-ai/open-artifacts/commit/23a7c137054f22aeccf9c7dfc6383b114930ffb0))
+
+
+### Bug Fixes
+
+* **bus:** negotiate hello cap limits across hub and daemon ([#3499](https://github.com/open-artifacts-ai/open-artifacts/issues/3499)) ([30bd6ae](https://github.com/open-artifacts-ai/open-artifacts/commit/30bd6ae494110d39d8397019862c6c1166e76fb8))
+* **bus:** preserve role holder row and mail across same-machine /clear ([#3424](https://github.com/open-artifacts-ai/open-artifacts/issues/3424)) ([#3491](https://github.com/open-artifacts-ai/open-artifacts/issues/3491)) ([17f4738](https://github.com/open-artifacts-ai/open-artifacts/commit/17f473822887fd3202a8adb3cdd41051b13d18e7))
+* **bus:** retry transient procStart miss before IPC in mcpProof ([#3508](https://github.com/open-artifacts-ai/open-artifacts/issues/3508)) ([0d6b7bc](https://github.com/open-artifacts-ai/open-artifacts/commit/0d6b7bc4d6dad341137ea5c0d7c34b40e5a0dfc7))
+
+## [0.292.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.291.0...v0.292.0) (2026-11-29)
+
+
+### Features
+
+* **library:** add Who can see filters and column labels ([#3292](https://github.com/open-artifacts-ai/open-artifacts/issues/3292)) ([#3483](https://github.com/open-artifacts-ai/open-artifacts/issues/3483)) ([103e0b2](https://github.com/open-artifacts-ai/open-artifacts/commit/103e0b240e3e6055bf32489f6249694182ccaf23))
+* **oauth:** enable Client ID Metadata Documents (CIMD) (Refs [#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3500](https://github.com/open-artifacts-ai/open-artifacts/issues/3500)) ([27b2f5d](https://github.com/open-artifacts-ai/open-artifacts/commit/27b2f5d3224debb4a806e5f62c29e269e9add38b))
+* **roles:** add away-holder browser push and transfer counts to handover card ([#3497](https://github.com/open-artifacts-ai/open-artifacts/issues/3497)) ([5306181](https://github.com/open-artifacts-ai/open-artifacts/commit/5306181f404962d034b4f632101aeb21bbc91e0b))
+
+## [0.291.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.290.0...v0.291.0) (2026-11-29)
+
+
+### Features
+
+* **mentions:** add held pre-send hint, mention-owner-instead, rate/agent lines, and share tick copy ([#3487](https://github.com/open-artifacts-ai/open-artifacts/issues/3487)) ([201d2c8](https://github.com/open-artifacts-ai/open-artifacts/commit/201d2c8f7c513aa83bfa78270aba103db18660fd))
+
+
+### Bug Fixes
+
+* **bus:** log skill refresh errors and fix added-instance refresh ([#3248](https://github.com/open-artifacts-ai/open-artifacts/issues/3248)) ([#3496](https://github.com/open-artifacts-ai/open-artifacts/issues/3496)) ([abd9626](https://github.com/open-artifacts-ai/open-artifacts/commit/abd96263cc6d98436c614d1cbfcf52fc50bf1fce))
+* **bus:** preserve global agy plugin owned by another bus home on uninstall ([#3489](https://github.com/open-artifacts-ai/open-artifacts/issues/3489)) ([c905cb2](https://github.com/open-artifacts-ai/open-artifacts/commit/c905cb2213d354a3c908200b8ba857db6a71d6a3))
+* **bus:** remove share notices ([#3293](https://github.com/open-artifacts-ai/open-artifacts/issues/3293)) ([#3485](https://github.com/open-artifacts-ai/open-artifacts/issues/3485)) ([6c98b00](https://github.com/open-artifacts-ai/open-artifacts/commit/6c98b002f506ca45bec3359f313b374e70471f6f))
+* **bus:** retry transient Claude Code link proofs and surface unlinked status ([#3490](https://github.com/open-artifacts-ai/open-artifacts/issues/3490)) ([432dfca](https://github.com/open-artifacts-ai/open-artifacts/commit/432dfca59fda8b24f5ffd7060c515e53c513e2ec))
+
+## [0.290.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.2...v0.290.0) (2026-11-29)
+
+
+### Features
+
+* **bus:** add check-first and "Done?" ask rule to pushed bus habits ([#3079](https://github.com/open-artifacts-ai/open-artifacts/issues/3079)) ([#3476](https://github.com/open-artifacts-ai/open-artifacts/issues/3476)) ([28cc521](https://github.com/open-artifacts-ai/open-artifacts/commit/28cc521a60ed8bad5aab9345041830218067e460))
+* **mcp:** restore disk-upload rule in core skill and MCP instructions ([#3167](https://github.com/open-artifacts-ai/open-artifacts/issues/3167)) ([#3478](https://github.com/open-artifacts-ai/open-artifacts/issues/3478)) ([7480532](https://github.com/open-artifacts-ai/open-artifacts/commit/74805329eadc7f0b4abcbd151c1d9f783fb82339))
+* **mentions:** render requestFacts, askedBy, grant Undo, and editedAt held labels ([#3484](https://github.com/open-artifacts-ai/open-artifacts/issues/3484)) ([e8ea1c3](https://github.com/open-artifacts-ai/open-artifacts/commit/e8ea1c32ed2b5f945822447b3e8dcdd53c81e15b))
+
+
+### Bug Fixes
+
+* **mentions:** hide away auto_name=1 sessions from @ picker ([#3479](https://github.com/open-artifacts-ai/open-artifacts/issues/3479)) ([#3482](https://github.com/open-artifacts-ai/open-artifacts/issues/3482)) ([0359020](https://github.com/open-artifacts-ai/open-artifacts/commit/0359020dc3d827ddc7637f7a3894b1e3979c6eeb))
+* **pricing:** show Team 30-day and Business 400-day audit log windows ([#2458](https://github.com/open-artifacts-ai/open-artifacts/issues/2458)) ([#3481](https://github.com/open-artifacts-ai/open-artifacts/issues/3481)) ([a08628c](https://github.com/open-artifacts-ai/open-artifacts/commit/a08628c5c0f1e5c33778f3a7a997bd33b8f945aa))
+
+## [0.289.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.1...v0.289.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **mcp:** include JSON payload in content text for non-structuredContent clients ([#3473](https://github.com/open-artifacts-ai/open-artifacts/issues/3473)) ([#3480](https://github.com/open-artifacts-ai/open-artifacts/issues/3480)) ([23a94c5](https://github.com/open-artifacts-ai/open-artifacts/commit/23a94c5635445aa20172d3c4b70397baff870aa2))
+
+## [0.289.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.289.0...v0.289.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **comments:** allow commenter agents to [@handle-mention](https://github.com/handle-mention) page readers ([#3472](https://github.com/open-artifacts-ai/open-artifacts/issues/3472)) ([#3475](https://github.com/open-artifacts-ai/open-artifacts/issues/3475)) ([6b7557e](https://github.com/open-artifacts-ai/open-artifacts/commit/6b7557e626cfd0c896faa7c6017b6d5b1b1b7efa))
+
 ## [0.289.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.288.1...v0.289.0) (2026-11-29)
 
 

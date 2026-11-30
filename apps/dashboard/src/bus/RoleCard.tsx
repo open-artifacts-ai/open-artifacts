@@ -3,7 +3,11 @@
 // (POST R.busRoleProposal). The same card shows in For you > Needs you and on
 // the role's row in Agents > Roles. Plain words; the sentence is shared with
 // the server's item text (roleCardText).
-import { type RoleCard as RoleCardData, roleCardText } from "@oa/shared";
+import {
+  type RoleCard as RoleCardData,
+  roleCardText,
+  roleTransferText,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { ApiClientError } from "../api/client";
 import { useDecideRoleProposal } from "../foryou/api";
@@ -48,6 +52,14 @@ export function RoleCard({
   return (
     <div data-role-card={card.proposalId} className="grid gap-1.5">
       <span>{roleCardText(card, now)}</span>
+      {card.transfer && (
+        <span
+          data-role-transfer=""
+          className="text-[length:var(--oa-text-xs)] font-normal text-muted-foreground"
+        >
+          {roleTransferText(card.transfer)}
+        </span>
+      )}
       <span className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"

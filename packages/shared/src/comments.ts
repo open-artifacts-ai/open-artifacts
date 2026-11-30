@@ -676,6 +676,13 @@ export const ListCommentsInputSchema = z.strictObject({
   commentId: z.string().min(1).max(128).optional(),
   /** #3168: opaque cursor from an earlier list_comments; only threads changed after it. */
   since: z.string().optional(),
+  /** #3473: true returns all threads without the default 10 KiB MCP size cap. */
+  verbose: z
+    .boolean()
+    .optional()
+    .describe(
+      "true returns all matching threads without the default 10 KiB MCP size cap",
+    ),
 });
 export type ListCommentsInput = z.infer<typeof ListCommentsInputSchema>;
 

@@ -342,7 +342,13 @@ export function mountComments(app: AppType): void {
         "Too many requests. Wait a moment and try again.",
       );
     c.header("Cache-Control", "private, max-age=5");
-    const cached = getCachedAskSlots(id, c.var.user.id);
+    // #3504: keep 5 s per-viewer caching for normal reads (#2536), while
+    // honoring explicit client cache bypass (`Cache-Control: no-cache` /
+    // `no-store`) so a post-mutation refresh landing on a different Worker
+    // isolate never returns that isolate's separately primed stale cache.
+    const reqCc = (c.req.header("cache-control") ?? "").toLowerCase();
+    const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
+    const cached = bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
     if (cached !== null) return c.json(cached);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {

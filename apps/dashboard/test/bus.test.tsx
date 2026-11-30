@@ -31,7 +31,6 @@ import {
   shortName,
 } from "../src/bus/namespaces";
 import { pending, roleError } from "../src/bus/Roles";
-import { addressesOf, togglePick } from "../src/bus/ShareNotices";
 import { CONNECTIONS_INTRO } from "../src/settings/Agents";
 import {
   calls,
@@ -303,30 +302,6 @@ describe("machines helpers", () => {
   });
   it("machinesSummary counts live machines only", () => {
     expect(machinesSummary(M)).toBe("1 live");
-  });
-});
-
-describe("share-notice helpers", () => {
-  it("addressesOf: one per address, with every machine it runs on", () => {
-    const a = agentNamed("planner");
-    const twin = { ...a, id: "x", machineLabel: "home-desktop" };
-    expect(addressesOf([a, twin])).toEqual([
-      {
-        namespace: a.namespace,
-        name: a.name,
-        machines: ["leo-work", "home-desktop"],
-      },
-    ]);
-  });
-  it("togglePick: adds once (the address only), removes by address", () => {
-    const a = { namespace: "n", name: "a" };
-    const b = { namespace: "n", name: "b" };
-    expect(togglePick([a], a, true)).toEqual([a]);
-    expect(togglePick([a], { ...b, machines: ["m"] } as never, true)).toEqual([
-      a,
-      b,
-    ]);
-    expect(togglePick([a, b], { ...a }, false)).toEqual([b]);
   });
 });
 
@@ -926,6 +901,11 @@ describe("Agents › Agents (the roster)", () => {
     );
     expect(
       screen.getByText("Live agents receive at once.", { exact: false }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '"Waiting for your OK" shows for Claude Code only. Antigravity and Codex can\'t report it yet.',
+      ),
     ).toBeInTheDocument();
   });
 
@@ -1833,95 +1813,32 @@ describe("Agents › Roles and access", () => {
   });
 });
 
-describe("Agents › Share notices", () => {
-  const card = () => screen.findByRole("region", { name: "Share notices" });
-
-  it("none picked by default; ticking then Save PUTs the address, and the count follows", async () => {
+describe("Agents › Share notices is gone (#3293)", () => {
+  it("has no Share notices tab on Agents", async () => {
     withBus();
-    const sent = calls("PUT");
-    mount("/agents/share-notices");
-    const c = await card();
-    expect(c).toHaveTextContent("0 of 10 picked");
-    const save = within(c).getByRole("button", { name: "Save" });
-    expect(save).toBeDisabled();
-    const m = agentNamed("oa-manager");
-    fireEvent.click(
-      within(c).getByRole("checkbox", { name: `${m.name} · open-artifacts` }),
-    );
-    expect(c).toHaveTextContent("1 of 10 picked");
-    fireEvent.click(save);
-    await waitFor(() =>
-      expect(sent.map((x) => [x.path, x.body])).toEqual([
-        [
-          R.shareNotices,
-          { agents: [{ namespace: m.namespace, name: m.name }] },
-        ],
-      ]),
-    );
-    await findVisibleToast("Share notices saved.");
-  });
-
-  it("a picked address not running: not running, Remove, and the dropped line", async () => {
-    withBus();
-    server.use(
-      http.get(`*${R.shareNotices}`, () =>
-        HttpResponse.json({ agents: [{ namespace: "notes", name: "old" }] }),
-      ),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
-    expect(await within(c).findByText(/old · notes/)).toBeInTheDocument();
-    expect(c).toHaveTextContent(
-      "Notes to agents that aren't running are dropped.",
-    );
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Remove old · notes" }),
-    );
-    expect(c).toHaveTextContent("0 of 10 picked");
-    expect(within(c).getByRole("button", { name: "Save" })).toBeEnabled();
-  });
-
-  it("at 10 picked the other boxes disable", async () => {
-    withBus();
-    const ten = Array.from({ length: 10 }, (_, i) => ({
-      namespace: "notes",
-      name: `p${i}`,
-    }));
-    server.use(
-      http.get(`*${R.shareNotices}`, () => HttpResponse.json({ agents: ten })),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
-    await waitFor(() =>
-      expect(c).toHaveTextContent(
-        "10 of 10 picked. Remove one to pick another.",
-      ),
-    );
-    for (const box of within(c).getAllByRole("checkbox"))
-      expect(box).toBeDisabled();
-  });
-
-  it("live status down: remove-only, with the line", async () => {
-    withBus();
-    server.use(
-      http.get(`*${R.busAgents}`, () =>
-        HttpResponse.json({ agents: [], live: false }),
-      ),
-      http.get(`*${R.shareNotices}`, () =>
-        HttpResponse.json({
-          agents: [{ namespace: "notes", name: "planner" }],
-        }),
-      ),
-    );
-    mount("/agents/share-notices");
-    const c = await card();
+    mount("/agents");
+    const nav = await screen.findByRole("navigation", {
+      name: "Agents sections",
+    });
     expect(
-      await within(c).findByText("Running agents can't be listed right now."),
+      within(nav).getByRole("link", { name: "Roles and access" }),
     ).toBeInTheDocument();
-    expect(within(c).queryByRole("checkbox")).toBeNull();
     expect(
-      within(c).getByRole("button", { name: "Remove planner · notes" }),
-    ).toBeInTheDocument();
+      within(nav).queryByRole("link", { name: "Share notices" }),
+    ).toBeNull();
+  });
+
+  it("an old /agents/share-notices link redirects to /agents with no Share notices UI", async () => {
+    withBus();
+    const router = mount("/agents/share-notices");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/agents"));
+    const nav = await screen.findByRole("navigation", {
+      name: "Agents sections",
+    });
+    expect(
+      within(nav).queryByRole("link", { name: "Share notices" }),
+    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "Share notices" })).toBeNull();
   });
 });
 
@@ -2048,5 +1965,147 @@ describe("#1453 polish", () => {
     });
     expect(badge).toHaveTextContent("oa-manager");
     expect(badge.className).not.toContain("oa-success-soft");
+  });
+
+  it("Roles: handover card renders open asks, mentions, and followed pages transfer counts (#3314)", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          roles: [
+            {
+              id: "r1",
+              namespace: "ns/a",
+              name: "platform",
+              agentId: "ag_old",
+              holderName: "platform",
+              vacant: false,
+              setAt: new Date().toISOString(),
+            },
+          ],
+          proposals: [
+            {
+              id: "prop_counts",
+              action: "repoint",
+              namespace: "ns/a",
+              name: "platform",
+              roleId: "r1",
+              agentId: "ag_new",
+              agentName: "platform-2",
+              priorAgentId: "ag_old",
+              priorHolderName: "platform",
+              targetMachine: "workstation",
+              priorMachine: "laptop",
+              awaySince: new Date(Date.now() - 600_000).toISOString(),
+              transfer: { asks: 2, mentions: 1, pages: 3 },
+              status: "pending",
+              reason: null,
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              decidedAt: null,
+            },
+          ],
+        }),
+      ),
+    );
+    mount("/agents/roles");
+    expect(
+      await screen.findByText(
+        "Moves with the role: 2 open asks · 1 mention · 3 followed pages",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("Roles: ?proposal=<id> scrolls the named handover card into view and highlights it (#3314)", async () => {
+    withBus();
+    const scrolled: string[] = [];
+    const origScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (
+      this: HTMLElement,
+      ..._args: unknown[]
+    ) {
+      if (this.dataset.roleCard) scrolled.push(this.dataset.roleCard);
+    };
+    try {
+      const now = Date.now();
+      server.use(
+        http.get(`*${R.busRoles}`, () =>
+          HttpResponse.json({
+            live: true,
+            roles: [
+              {
+                id: "r1",
+                namespace: "ns/a",
+                name: "platform",
+                agentId: "ag_old1",
+                holderName: "platform",
+                vacant: false,
+                setAt: new Date(now - 3600_000).toISOString(),
+              },
+              {
+                id: "r2",
+                namespace: "ns/a",
+                name: "docs",
+                agentId: "ag_old2",
+                holderName: "docs",
+                vacant: false,
+                setAt: new Date(now - 3600_000).toISOString(),
+              },
+            ],
+            proposals: [
+              {
+                id: "prop_1",
+                action: "repoint",
+                namespace: "ns/a",
+                name: "platform",
+                roleId: "r1",
+                agentId: "ag_new1",
+                agentName: "platform-2",
+                priorAgentId: "ag_old1",
+                priorHolderName: "platform",
+                awaySince: new Date(now - 600_000).toISOString(),
+                transfer: { asks: 1, mentions: 0, pages: 0 },
+                status: "pending",
+                reason: null,
+                createdAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 86_400_000).toISOString(),
+                decidedAt: null,
+              },
+              {
+                id: "prop_2",
+                action: "repoint",
+                namespace: "ns/a",
+                name: "docs",
+                roleId: "r2",
+                agentId: "ag_new2",
+                agentName: "docs-2",
+                priorAgentId: "ag_old2",
+                priorHolderName: "docs",
+                awaySince: new Date(now - 600_000).toISOString(),
+                transfer: { asks: 0, mentions: 2, pages: 1 },
+                status: "pending",
+                reason: null,
+                createdAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 86_400_000).toISOString(),
+                decidedAt: null,
+              },
+            ],
+          }),
+        ),
+      );
+      mount("/agents/roles?proposal=prop_2");
+      await screen.findByText(
+        "Moves with the role: 0 open asks · 2 mentions · 1 followed page",
+      );
+      await waitFor(() => expect(scrolled).toEqual(["prop_2"]));
+      const targets = [...document.querySelectorAll("[data-role-card-target]")];
+      expect(targets).toHaveLength(1);
+      expect(
+        targets[0]?.querySelector('[data-role-card="prop_2"]'),
+      ).not.toBeNull();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScroll;
+    }
   });
 });

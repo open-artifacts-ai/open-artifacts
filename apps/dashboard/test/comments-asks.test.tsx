@@ -2714,6 +2714,282 @@ describe("agent list loads on composer focus", () => {
     await settle(50);
     expect(hits).toBe(1);
   });
+
+  it("refreshes the roster on @ reopen in the same composer without offering stale rows, retaining explicit Away roles and #3382 metadata (#3479)", async () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const initialRoster: ArtifactAgent[] = [
+      {
+        key: "role:r1:cedar",
+        name: "Cedar Exit",
+        online: true,
+        state: "online",
+        product: "Codex",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+    ];
+    const afterExitRoster: ArtifactAgent[] = [
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: false,
+        state: "away",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        lastActiveAt: twoHoursAgo,
+        startedAt: started,
+      },
+    ];
+
+    let hits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        hits++;
+        return HttpResponse.json(initialRoster);
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    const firstMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    const cedar = within(firstMenu).getByRole("option", {
+      name: /Cedar Exit/,
+    });
+    expect(cedar).toHaveTextContent(/Codex/);
+    expect(cedar).toHaveTextContent(/MacBook/);
+    expect(cedar).toHaveTextContent(/open-artifacts/);
+    expect(cedar).toHaveTextContent(/since 08:10/);
+    expect(
+      within(firstMenu).getByRole("option", { name: /Manager/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirstOpen = hits;
+
+    // Close the picker via Escape, exit Cedar Exit (auto_name=1) and move
+    // Manager (explicit auto_name=0 role) to Away, then reopen @ in the same composer.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefetch = () => {};
+    const pendingRefetch = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        await pendingRefetch;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+
+    // Clear and reopen @ within staleTime (30s) in the same composer.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    // Reopening must request a fresh roster immediately and must NOT offer the
+    // stale cached Cedar Exit row while the fresh roster is still in flight.
+    await waitFor(() => expect(hits).toBeGreaterThan(hitsAfterFirstOpen));
+    expect(within(c).queryByRole("option", { name: /Cedar Exit/ })).toBeNull();
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Once the fresh roster lands, Cedar Exit is gone and Manager stays as Away
+    // with its #3382 metadata intact.
+    releaseRefetch();
+    const reopenedMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    expect(
+      within(reopenedMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+    const awayMgr = within(reopenedMenu).getByRole("option", {
+      name: /Manager.*away 2h/,
+    });
+    expect(awayMgr).toHaveTextContent(/Claude Code/);
+    expect(awayMgr).toHaveTextContent(/workstation/);
+    expect(awayMgr).toHaveTextContent(/open-artifacts/);
+    expect(awayMgr.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(awayMgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
+    const dot = awayMgr.querySelector("span[aria-hidden]")?.className ?? "";
+    expect(dot).toMatch(/border/);
+    expect(dot).not.toMatch(/bg-\[var/);
+  });
+
+  it("keeps cached people selectable immediately on bare @ reopen while /agents refetches, hiding stale agents until settle (#3479, #3432)", async () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const initialRoster: ArtifactAgent[] = [
+      {
+        key: "role:r1:cedar",
+        name: "Cedar Exit",
+        online: true,
+        state: "online",
+        product: "Codex",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+    ];
+    const afterExitRoster: ArtifactAgent[] = [
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: false,
+        state: "away",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        lastActiveAt: twoHoursAgo,
+        startedAt: started,
+      },
+    ];
+    const dana = {
+      kind: "user",
+      id: "usr_dana",
+      name: "Dana Whitfield",
+      me: false,
+    };
+
+    let agentHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        agentHits++;
+        return HttpResponse.json(initialRoster);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [dana] }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    // Initial open populates both agents and the cached bare-@ people list.
+    const firstMenu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(firstMenu).findByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(firstMenu).getByRole("option", { name: /Cedar Exit/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirst = agentHits;
+
+    // Close picker, defer the next /agents response (Cedar gone, Manager Away).
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefetch = () => {};
+    const pendingRefetch = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentHits++;
+        await pendingRefetch;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+
+    // Reopen bare @ while /agents is still pending: cached person must be
+    // visible & selectable immediately, while stale Cedar Exit is suppressed.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    await waitFor(() => expect(agentHits).toBeGreaterThan(hitsAfterFirst));
+    const pendingMenu = within(c).getByRole("listbox", {
+      name: "Agents and people",
+    });
+    const danaOpt = within(pendingMenu).getByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    expect(danaOpt).toHaveAttribute("aria-selected", "true");
+    expect(
+      within(pendingMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+    expect(
+      within(pendingMenu).queryByRole("option", { name: /Manager/ }),
+    ).toBeNull();
+
+    // Verify Dana is actually selectable immediately while /agents is still deferred.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box).toHaveValue("@Dana Whitfield ");
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Open bare @ again (still before releaseRefetch? Re-defer a fresh promise
+    // so we also verify Manager appears Away as soon as /agents settles).
+    let releaseSecond = () => {};
+    const pendingSecond = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentHits++;
+        await pendingSecond;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+    releaseRefetch();
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    const secondPending = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      within(secondPending).getByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(secondPending).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+
+    // Once /agents settles, Manager appears Away alongside Dana and Cedar stays gone.
+    releaseSecond();
+    const settledMenu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(settledMenu).findByRole("option", {
+        name: /Manager.*away 2h/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(settledMenu).getByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(settledMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+  });
 });
 
 describe("round 3 copy", () => {

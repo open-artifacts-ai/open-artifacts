@@ -360,19 +360,21 @@ export function daemonStatus(opts: {
   });
 }
 
+export type LinkProofReply = { bound: boolean; reason?: string };
+
 /**
- * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822).
- * True when a live Claude record took it. Rejects when the daemon is down,
- * silent, or too old to know the frame; the caller fails open.
+ * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822, #3289, #3290).
+ * Returns `{ bound, reason? }`. Rejects when the daemon is down, silent, or too
+ * old to know the frame; the caller fails open or spools for retry.
  */
-export function daemonLinkProof(opts: {
+export function daemonLinkProofResult(opts: {
   path: string;
   pid: number;
   hash: string;
   /** The instance the proof is for; omitted means main (the frame is then what it always was). */
   instance?: string;
   timeoutMs?: number;
-}): Promise<boolean> {
+}): Promise<LinkProofReply> {
   return new Promise((resolve, reject) => {
     const sock = connect(opts.path);
     const decoder = new LineDecoder();
@@ -398,7 +400,13 @@ export function daemonLinkProof(opts: {
       try {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
-          if (f.type === "link_proofed") return done(() => resolve(f.bound));
+          if (f.type === "link_proofed")
+            return done(() =>
+              resolve({
+                bound: f.bound,
+                ...(f.reason === undefined ? {} : { reason: f.reason }),
+              }),
+            );
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }
@@ -407,6 +415,22 @@ export function daemonLinkProof(opts: {
       }
     });
   });
+}
+
+/**
+ * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822).
+ * True when a live Claude record took it. Rejects when the daemon is down,
+ * silent, or too old to know the frame; the caller fails open.
+ */
+export async function daemonLinkProof(opts: {
+  path: string;
+  pid: number;
+  hash: string;
+  /** The instance the proof is for; omitted means main (the frame is then what it always was). */
+  instance?: string;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  return (await daemonLinkProofResult(opts)).bound;
 }
 
 /**

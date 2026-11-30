@@ -49,7 +49,7 @@ import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
 import { apiFormat } from "./doc-format.js";
 import { pausedUntil, recordShareEmail } from "./email-events.js";
-import { inBackground, notifyShared } from "./follows.js";
+import { inBackground } from "./follows.js";
 import {
   hostedOptoutOn,
   OptoutUnavailableError,
@@ -335,9 +335,6 @@ export async function putShare(
         lapseAudit(env, guest.id, "active", user.id),
       ]);
   }
-  // #1292: a new direct share tells the recipient's picked agents, after
-  // the response; ids and the link only.
-  if (created) await inBackground(ctx, notifyShared(env, user.id, email, id));
   // #2512 S2: a member the page is shared with sees it in their inbox.
   if (created)
     await inBackground(

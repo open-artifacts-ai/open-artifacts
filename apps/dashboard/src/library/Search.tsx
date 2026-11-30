@@ -1,5 +1,6 @@
 import { Skeleton } from "@oa/ui/shadcn";
 import { useSearch as useRouteSearch } from "@tanstack/react-router";
+import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ArtifactRow } from "./ArtifactRow";
 import { SearchIcon } from "./icons";
@@ -9,6 +10,8 @@ import { useSearchQuery } from "./useSearchQuery";
 
 export function SearchPage() {
   useDocumentTitle("Search");
+  const me = useMe();
+  const meId = me.status === "authed" ? me.me.user.id : undefined;
   const raw = useRouteSearch({ strict: false }) as { q?: string };
   const q = (raw.q ?? "").trim();
   const r = useSearchQuery(q);
@@ -54,7 +57,13 @@ export function SearchPage() {
       )}
       <div className={LIST}>
         {items.map((a) => (
-          <ArtifactRow key={a.id} artifact={a} snippet={a.snippet} />
+          <ArtifactRow
+            key={a.id}
+            artifact={a}
+            meId={meId}
+            controlsSlot="none"
+            snippet={a.snippet}
+          />
         ))}
       </div>
       <div ref={sentinel} className="h-px" />

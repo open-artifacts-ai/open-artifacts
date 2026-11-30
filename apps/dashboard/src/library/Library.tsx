@@ -1,4 +1,9 @@
-import { AgentViaSchema, type Format } from "@oa/shared";
+import {
+  AgentViaSchema,
+  type AudienceFilter,
+  AudienceFilterSchema,
+  type Format,
+} from "@oa/shared";
 import {
   Button,
   Skeleton,
@@ -46,6 +51,7 @@ import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
+import { WhoCanSeeChips } from "./whoCanSee";
 
 const PATH: Record<Scope, string> = {
   all: "/",
@@ -165,11 +171,14 @@ export function Library({ scope }: { scope: Scope }) {
     agent?: string;
     agentVia?: string;
     space?: string;
+    audience?: AudienceFilter;
     view?: View;
     filter?: string;
   };
   // The root route passes unvalidated params through: a stale filter value is none.
   const filter = s.filter === "needs_answer" ? s.filter : undefined;
+  const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
+  const audience = audienceParsed.success ? audienceParsed.data : undefined;
   // And only a well-formed via.
   const agentVia = AgentViaSchema.safeParse(s.agentVia).success
     ? s.agentVia
@@ -189,6 +198,7 @@ export function Library({ scope }: { scope: Scope }) {
     agent,
     agentVia,
     space: space?.id,
+    audience,
     filter,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
@@ -232,6 +242,7 @@ export function Library({ scope }: { scope: Scope }) {
   const agents = [...seenAgents.current].sort();
   const guest = me.status === "authed" && me.me.user.role === "guest";
   const meId = me.status === "authed" ? me.me.user.id : undefined;
+  const org = me.status === "authed" ? me.me.instance.name : "";
   // Guests and restricted (capped) members can't create anywhere, nor can
   // anyone on an unpaid Solo (publishing is paused for the owner too).
   const canCreate = useCanCreate();
@@ -243,7 +254,7 @@ export function Library({ scope }: { scope: Scope }) {
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
 
-  const filtered = Boolean(s.format || agent || agentVia || filter);
+  const filtered = Boolean(s.format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   const uploadSpace = useUploadSpace(space?.id);
@@ -321,12 +332,20 @@ export function Library({ scope }: { scope: Scope }) {
           <FirstSetupAsk />
         </>
       )}
+      {me.status === "authed" && !guest && (
+        <WhoCanSeeChips
+          value={audience}
+          org={org}
+          onChange={(next) => set({ audience: next })}
+        />
+      )}
       <Filters
         outsider={guest}
         format={s.format}
         agent={agent}
         agents={agents}
         waiting={filter}
+        hasAudience={Boolean(audience)}
         onWaiting={(filter) => set({ filter })}
         via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
         view={view}
@@ -337,6 +356,7 @@ export function Library({ scope }: { scope: Scope }) {
             format: undefined,
             agent: undefined,
             agentVia: undefined,
+            audience: undefined,
             filter: undefined,
           })
         }
@@ -413,6 +433,7 @@ export function Library({ scope }: { scope: Scope }) {
             s.format,
             agent,
             agentVia,
+            audience,
             filter,
           ])}
           items={items}

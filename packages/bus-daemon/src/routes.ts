@@ -249,6 +249,11 @@ export type RouteCtx = {
   /** The daemon's version, reported by `self`. */
   version?: string;
   /**
+   * #3289: plain link-failure detail for a live Claude Code session's `self`
+   * with `row`, when automatic retry could not link it. Undefined when linked.
+   */
+  linkIssue?: (ref: string) => { reason: string; action: string } | undefined;
+  /**
    * The agent's own hub roster row, for `self` with `row`: its status.
    * Undefined when the hub cannot be asked; resolves undefined when it does
    * not answer.
@@ -336,6 +341,7 @@ export function routeLocal(
           ) ?? [])
         : [];
       const away = ctx.ownerAwayUntil?.();
+      const linkIssue = frame.row ? ctx.linkIssue?.(ref) : undefined;
       const localQueue = () =>
         frame.row && agent.kind === "codex" && ctx.codexPendingLocal
           ? { codex_pending_local: ctx.codexPendingLocal(ref) }
@@ -353,6 +359,7 @@ export function routeLocal(
           global: agent.global,
           ...(files.length > 0 ? { config_files: files } : {}),
           ...(away === undefined ? {} : { owner_away_until: away }),
+          ...(linkIssue ? { link_issue: linkIssue } : {}),
         },
       } as const;
       // The status is the hub's: asked for only by the self tool.

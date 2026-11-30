@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CapsSchema } from "./caps.ts";
+import { CapsSchema, LEGACY_MAX_CAPS, MAX_NEGOTIATED_CAPS } from "./caps.ts";
 import { IdSchema, newId } from "./ids.ts";
 import { AgentKindSchema, KindTokenSchema } from "./kinds.ts";
 import { LIMITS, utf8Exceeds } from "./limits.ts";
@@ -290,6 +290,16 @@ const Following = z.strictObject({
  * Anything else is treated as no proof.
  */
 export const LINK_PROOF_HEADER = "X-OA-Agent-Proof-Token";
+/**
+ * #3290: non-secret header `oa-bus mcp-proof` sends instead of a proof when the
+ * local bus daemon matched a live Claude session but could not bind or stash a
+ * proof for this instance (unknown/not-added or revoked). Lets the server tell
+ * a bus session why linking failed while keeping genuine non-bus users silent.
+ */
+export const LINK_WHY_HEADER = "X-OA-Agent-Link-Why";
+export const LINK_WHY_VALUES = ["not_added", "revoked"] as const;
+export const LinkProofReasonSchema = z.enum(LINK_WHY_VALUES);
+export type LinkProofReason = z.infer<typeof LinkProofReasonSchema>;
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -608,6 +618,18 @@ const HelloOk = z.strictObject({
    * listed caps, so a client that never sends caps never sees it.
    */
   caps: CapsSchema.optional(),
+  /**
+   * #3242: maximum `hello.caps` tokens this hub accepts. Sent only to a socket
+   * that advertised `BUS_MAX_CAPS_HEADER` on the upgrade (strict older clients
+   * refuse unknown keys), allowing 1-RTT cap upgrade if a proxy stripped the
+   * 101 response header.
+   */
+  max_caps: z
+    .number()
+    .int()
+    .min(LEGACY_MAX_CAPS)
+    .max(MAX_NEGOTIATED_CAPS)
+    .optional(),
   /**
    * The version the instance names (BUS_CAPS.runVersion). `null`: it names
    * none (cleared, #2719); absent: the hub does not know yet, a push follows.

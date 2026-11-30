@@ -2,9 +2,14 @@
 // - OA draws the card over `[data-oa-ask]` (never inside the iframe) with home
 //   page title, "See it in context" link, placer note, and decided state
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage } from "node:http";
+import { type AddressInfo, connect as netConnect } from "node:net";
 import { join } from "node:path";
-import { PROTOCOL_VERSION } from "@oa/shared";
+import type { Duplex } from "node:stream";
+import { type CommentThread, PROTOCOL_VERSION, R } from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
@@ -116,4 +121,593 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
         .evaluate((el) => el.getBoundingClientRect().height),
     )
     .toBe(0);
+});
+
+// Resolve `localhost` to the literal loopback IP (`::1` or `127.0.0.1`) that
+// Vite actually bound, bypassing glibc `AI_ADDRCONFIG`. In Linux containers
+// without a global IPv6 address, `server.listen(port, "localhost")` binds
+// `[::1]:port` while Node's `fetch`/`net.connect` calls `getaddrinfo` with
+// `AI_ADDRCONFIG`, stripping `::1` and hitting `ECONNREFUSED 127.0.0.1` (#3515).
+async function resolveViteTarget(vite: URL): Promise<{
+  host: string;
+  hostHeader: string;
+  port: number;
+  origin: string;
+}> {
+  const port = Number(vite.port) || (vite.protocol === "https:" ? 443 : 80);
+  if (vite.hostname !== "localhost") {
+    return {
+      host: vite.hostname.replace(/^\[|\]$/g, ""),
+      hostHeader: vite.host,
+      port,
+      origin: vite.origin,
+    };
+  }
+  const sockets: ReturnType<typeof netConnect>[] = [];
+  const probe = (host: string) =>
+    new Promise<string>((resolve, reject) => {
+      const sock = netConnect({ host, port });
+      sockets.push(sock);
+      sock.once("connect", () => {
+        sock.destroy();
+        resolve(host);
+      });
+      sock.once("error", (err) => {
+        sock.destroy();
+        reject(err);
+      });
+    });
+  try {
+    const host = await Promise.any([probe("::1"), probe("127.0.0.1")]);
+    const hostHeader = `${host.includes(":") ? `[${host}]` : host}:${port}`;
+    return {
+      host,
+      hostHeader,
+      port,
+      origin: `${vite.protocol}//${hostHeader}`,
+    };
+  } finally {
+    for (const sock of sockets) {
+      if (!sock.destroyed) sock.destroy();
+    }
+  }
+}
+
+// #3504: GET /ask-slots sends `Cache-Control: private, max-age=5` (#2536), and
+// another Worker isolate may hold a separately primed 5 s server cache.
+// Normal reads preserve server caching; answering/resolving, editing, and
+// withdrawing the actual slotted asks must immediately refresh [data-oa-ask]
+// cards within 5 s, bypassing both Chromium's HTTP cache and the primed isolate
+// cache, with zero polling or sleeps.
+test("ask slots refresh immediately within 5s across browser and isolate caches on answer, resolve, edit, and withdraw (#3504)", async ({
+  page,
+  baseURL,
+}) => {
+  const vite = await resolveViteTarget(
+    new URL(baseURL ?? "http://localhost:5199"),
+  );
+  const meAuthor = {
+    kind: "user" as const,
+    id: fixtures.me.user.id,
+    name: fixtures.me.user.name ?? fixtures.me.user.email,
+    me: true,
+  };
+  const agentAuthor = {
+    kind: "agent" as const,
+    name: "OA Platform",
+    me: false,
+  };
+
+  // Single source of truth for the page's threads & slotted asks. Every
+  // GET /ask-slots response is derived directly from this state.
+  const threads: CommentThread[] = [
+    {
+      id: "t-launch-day",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-11-29T10:00:00Z",
+      comments: [
+        {
+          id: "c-launch-day",
+          body: "Which layout do we ship?",
+          author: agentAuthor,
+          createdAt: "2026-11-29T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: {
+            question: "Which layout do we ship?",
+            options: [
+              { id: "wide", label: "Wide hero" },
+              { id: "compact", label: "Compact hero" },
+            ],
+            to: [meAuthor],
+            closed: false,
+          },
+        },
+      ],
+    },
+    {
+      id: "t-runbook",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-11-29T10:01:00Z",
+      comments: [
+        {
+          id: "c-runbook",
+          body: "Use the new opening runbook?",
+          author: meAuthor,
+          createdAt: "2026-11-29T10:01:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+          ask: {
+            question: "Use the new opening runbook?",
+            options: [
+              { id: "yes", label: "Yes, switch" },
+              { id: "no", label: "Keep the old one" },
+            ],
+            to: [meAuthor],
+            closed: false,
+          },
+        },
+      ],
+    },
+  ];
+  const slotBindings = [
+    { key: "launch-day", threadId: "t-launch-day", commentId: "c-launch-day" },
+    { key: "runbook", threadId: "t-runbook", commentId: "c-runbook" },
+  ] as const;
+
+  const deriveAskSlots = () =>
+    slotBindings.flatMap(({ key, threadId, commentId }) => {
+      const t = threads.find((x) => x.id === threadId);
+      const c = t?.comments.find((x) => x.id === commentId);
+      if (!t || !c?.ask || c.ask.withdrawn || c.ask.replacedBy) return [];
+      return [
+        {
+          key,
+          home: { artifactId: ID, title: "Landing page" },
+          threadId: t.id,
+          commentId: c.id,
+          ask: c.ask,
+          author: c.author,
+        },
+      ];
+    });
+
+  // Simulates a separate Worker B isolate with a 5 s per-viewer cache that
+  // mutations on Worker A never invalidate: only an explicit Cache-Control
+  // bypass recomputes from `threads`.
+  let workerBCache: { body: string; expiresAt: number } | null = null;
+  const askSlotRequests: { bypass: boolean; body: string }[] = [];
+  const waitBypassResolvers: Array<() => void> = [];
+  const nextBypassAskSlots = () =>
+    new Promise<void>((resolve) => {
+      waitBypassResolvers.push(resolve);
+    });
+
+  const wsClients = new Set<Duplex>();
+  const tunneledSockets = new Set<Duplex>();
+  let resolveWsConnected!: () => void;
+  const wsConnected = new Promise<void>((resolve) => {
+    resolveWsConnected = resolve;
+  });
+  const sendWs = (sock: Duplex, msg: object) => {
+    const payload = Buffer.from(JSON.stringify(msg), "utf8");
+    const hdr =
+      payload.length < 126
+        ? Buffer.from([0x81, payload.length])
+        : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+    sock.write(Buffer.concat([hdr, payload]));
+  };
+  const broadcastComments = () => {
+    const open = threads.filter((t) => t.status === "open").length;
+    for (const sock of wsClients) {
+      if (!sock.destroyed) sendWs(sock, { type: "comments", open });
+    }
+  };
+
+  const readJson = async (req: IncomingMessage) => {
+    const chunks: Buffer[] = [];
+    for await (const ch of req) chunks.push(Buffer.from(ch));
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<
+      string,
+      unknown
+    >;
+  };
+
+  const landing = fixtures.artifacts.find((a) => a.id === ID);
+  const versions = fixtures.versions[ID] ?? [];
+
+  // Real HTTP server (no MSW, no page.route) so Chromium's real HTTP cache is
+  // active for `Cache-Control: private, max-age=5`.
+  const proxy = createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = reqUrl.pathname;
+    const json = (
+      body: unknown,
+      status = 200,
+      extraHeaders: Record<string, string> = {},
+    ) => {
+      res.writeHead(status, {
+        "content-type": "application/json",
+        ...extraHeaders,
+      });
+      res.end(JSON.stringify(body));
+    };
+
+    if (req.method === "GET" && path === R.me) return json(fixtures.me);
+    if (req.method === "GET" && path === R.artifact(ID)) return json(landing);
+    if (req.method === "GET" && path === R.versions(ID)) return json(versions);
+    if (req.method === "GET" && path === R.artifactAgents(ID)) return json([]);
+    if (req.method === "GET" && path === R.contentUrl(ID)) {
+      return json({
+        url: `${vite.origin}/mock-askslots.html?id=${ID}`,
+        version: 1,
+        expiresAt: null,
+      });
+    }
+    if (req.method === "GET" && path === R.comments(ID)) {
+      return json({
+        threads,
+        open: threads.filter((t) => t.status === "open").length,
+        truncated: false,
+      });
+    }
+    if (req.method === "GET" && path === R.askSlots(ID)) {
+      const cc = String(req.headers["cache-control"] ?? "").toLowerCase();
+      const bypass = /\bno-cache\b|\bno-store\b/.test(cc);
+      let body: string;
+      if (!bypass && workerBCache && workerBCache.expiresAt > Date.now()) {
+        body = workerBCache.body;
+      } else {
+        body = JSON.stringify(deriveAskSlots());
+        workerBCache = { body, expiresAt: Date.now() + 5_000 };
+      }
+      askSlotRequests.push({ bypass, body });
+      if (bypass) {
+        while (waitBypassResolvers.length > 0) waitBypassResolvers.shift()?.();
+      }
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "private, max-age=5",
+      });
+      res.end(body);
+      return;
+    }
+
+    // Mutations (Worker A): update `threads` ONLY; do NOT clear `workerBCache`.
+    const answerMatch = path.match(
+      new RegExp(
+        `^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)/answer$`,
+      ),
+    );
+    if (req.method === "POST" && answerMatch) {
+      const [, tid, cid] = answerMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c?.ask)
+        return json({ error: { code: "not_found", message: "no" } }, 404);
+      c.ask = {
+        ...c.ask,
+        answer: {
+          by: meAuthor,
+          optionId: String(body.optionId ?? ""),
+          at: "2026-11-29T10:05:00Z",
+          typed: true,
+          yes: true,
+        },
+      };
+      return json(c);
+    }
+
+    const statusMatch = path.match(
+      new RegExp(`^/api/v1/artifacts/${ID}/comments/([^/]+)$`),
+    );
+    if (req.method === "PATCH" && statusMatch) {
+      const [, tid] = statusMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      if (!t) return json({ error: { code: "not_found", message: "no" } }, 404);
+      const next = body.status === "resolved" ? "resolved" : "open";
+      t.status = next;
+      t.resolvedBy = next === "resolved" ? meAuthor : null;
+      t.resolvedAt = next === "resolved" ? "2026-11-29T10:06:00Z" : null;
+      for (const c of t.comments) {
+        if (c.ask) c.ask = { ...c.ask, closed: next === "resolved" };
+      }
+      return json(t);
+    }
+
+    const editMatch = path.match(
+      new RegExp(`^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)$`),
+    );
+    if (req.method === "PATCH" && editMatch) {
+      const [, tid, cid] = editMatch;
+      const body = await readJson(req);
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c) return json({ error: { code: "not_found", message: "no" } }, 404);
+      c.body = String(body.body ?? c.body);
+      c.editedAt = "2026-11-29T10:07:00Z";
+      return json(c);
+    }
+
+    const withdrawMatch = path.match(
+      new RegExp(
+        `^/api/v1/artifacts/${ID}/comments/([^/]+)/comments/([^/]+)/withdraw$`,
+      ),
+    );
+    if (req.method === "POST" && withdrawMatch) {
+      const [, tid, cid] = withdrawMatch;
+      const t = threads.find((x) => x.id === tid);
+      const c = t?.comments.find((x) => x.id === cid);
+      if (!c?.ask)
+        return json({ error: { code: "not_found", message: "no" } }, 404);
+      if (c.ask.answer || c.ask.closed) {
+        return json(
+          { error: { code: "already_answered", message: "already answered" } },
+          409,
+        );
+      }
+      c.ask = { ...c.ask, withdrawn: { at: "2026-11-29T10:08:00Z" } };
+      broadcastComments();
+      return json(c);
+    }
+
+    if (path.startsWith("/api/")) {
+      return json({ error: { code: "not_found", message: "Not found" } }, 404);
+    }
+
+    // Proxy Vite assets over the probed literal loopback IP (`vite.origin`)
+    // so Node never invokes `AI_ADDRCONFIG` DNS lookup for `localhost` (#3515).
+    const upUrl = new URL(req.url ?? "/", vite.origin);
+    const upHeaders = new Headers();
+    const proxyOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (
+        v === undefined ||
+        /^(host|connection|keep-alive|transfer-encoding|accept-encoding)$/i.test(
+          k,
+        )
+      )
+        continue;
+      const val = Array.isArray(v) ? v.join(", ") : v;
+      if (/^(origin|referer)$/i.test(k) && val.startsWith(proxyOrigin)) {
+        upHeaders.set(k, vite.origin + val.slice(proxyOrigin.length));
+      } else {
+        upHeaders.set(k, val);
+      }
+    }
+    let upRes: Response;
+    try {
+      upRes = await fetch(upUrl, {
+        method: req.method,
+        headers: upHeaders,
+        redirect: "manual",
+      });
+    } catch {
+      try {
+        upRes = await fetch(upUrl, {
+          method: req.method,
+          headers: upHeaders,
+          redirect: "manual",
+        });
+      } catch (err) {
+        if (!res.headersSent) {
+          const detail =
+            err instanceof Error
+              ? err.cause
+                ? `${err.message}: ${String(err.cause)}`
+                : err.message
+              : String(err);
+          res.writeHead(502, { "content-type": "text/plain" });
+          res.end(detail);
+        }
+        return;
+      }
+    }
+    const outHeaders: Record<string, string> = {};
+    upRes.headers.forEach((v, k) => {
+      if (
+        !/^(transfer-encoding|content-encoding|connection|keep-alive|content-length)$/i.test(
+          k,
+        )
+      )
+        outHeaders[k] = v;
+    });
+    const buf = Buffer.from(await upRes.arrayBuffer());
+    outHeaders["content-length"] = String(buf.length);
+    res.writeHead(upRes.status, outHeaders);
+    res.end(buf);
+  });
+
+  proxy.on("upgrade", (req, socket, head) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (reqUrl.pathname !== R.events(ID)) {
+      // Tunnel Vite HMR WebSocket upgrades so `/@vite/client` can reload if
+      // another worker triggers lazy dep re-optimization (`504 Outdated Optimize Dep`).
+      const up = netConnect({
+        host: vite.host,
+        port: vite.port,
+      });
+      tunneledSockets.add(socket);
+      tunneledSockets.add(up);
+      const cleanup = () => {
+        tunneledSockets.delete(socket);
+        tunneledSockets.delete(up);
+      };
+      socket.on("close", () => {
+        cleanup();
+        up.destroy();
+      });
+      up.on("close", () => {
+        cleanup();
+        socket.destroy();
+      });
+      socket.on("error", () => up.destroy());
+      up.on("error", () => socket.destroy());
+      up.on("connect", () => {
+        const proxyOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
+        const hdrs = Object.entries(req.headers)
+          .flatMap(([k, v]) => {
+            if (v === undefined) return [];
+            const raw = Array.isArray(v) ? v.join(", ") : v;
+            const lower = k.toLowerCase();
+            const val =
+              lower === "host"
+                ? vite.hostHeader
+                : lower === "origin" && raw.startsWith(proxyOrigin)
+                  ? vite.origin + raw.slice(proxyOrigin.length)
+                  : raw;
+            return [`${k}: ${val}`];
+          })
+          .join("\r\n");
+        up.write(
+          `${req.method ?? "GET"} ${req.url ?? "/"} HTTP/1.1\r\n${hdrs}\r\n\r\n`,
+        );
+        if (head.length > 0) up.write(head);
+        up.pipe(socket);
+        socket.pipe(up);
+      });
+      return;
+    }
+    const key = req.headers["sec-websocket-key"];
+    if (typeof key !== "string") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    wsClients.add(socket);
+    socket.on("close", () => wsClients.delete(socket));
+    sendWs(socket, { type: "hello", version: 1 });
+    resolveWsConnected();
+  });
+
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const { port } = proxy.address() as AddressInfo;
+
+  try {
+    // ?mock=off skips MSW so every API & WebSocket call hits `proxy` natively.
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    const navRes = await page.goto(`http://127.0.0.1:${port}/a/${ID}?mock=off`);
+    expect(navRes?.status()).toBe(200);
+    await wsConnected;
+    expect(pageErrors).toEqual([]);
+
+    const launchCard = page.locator('[data-ask-slot="launch-day"]');
+    const runbookCard = page.locator('[data-ask-slot="runbook"]');
+    await expect(launchCard).toBeVisible();
+    await expect(runbookCard).toBeVisible();
+    await expect(launchCard).toContainText("Which layout do we ship?");
+    await expect(launchCard).toContainText("Open the thread to answer.");
+    await expect(runbookCard).toContainText("Use the new opening runbook?");
+
+    // Initial load preserved normal server-cached reads (no Cache-Control bypass).
+    expect(askSlotRequests.length).toBeGreaterThanOrEqual(1);
+    expect(askSlotRequests.every((r) => !r.bypass)).toBe(true);
+
+    // Open the comments column to interact with the slotted asks within 5 s.
+    await page.getByRole("button", { name: /^Comments/ }).click();
+    const panel = page.getByRole("complementary", { name: "Comments" });
+
+    // 1. Answer + Resolve slotted ask "launch-day" -> bypasses Chromium HTTP
+    // cache AND Worker B's separately primed 5 s cache immediately.
+    const launchThread = panel.locator('[data-thread="t-launch-day"]');
+    await expect(launchThread).toBeVisible();
+    await launchThread.getByRole("button", { name: /Compact hero/ }).click();
+    await launchThread.getByRole("button", { name: /^Resolve$/ }).click();
+    await expect(launchCard).toContainText("Decided: Compact hero", {
+      timeout: 2500,
+    });
+    expect(askSlotRequests.some((r) => r.bypass)).toBe(true);
+
+    // 2. Edit slotted ask "runbook" -> immediately triggers a cache-bypassing
+    // GET /ask-slots refetch after PATCH settles.
+    const runbookThread = panel.locator('[data-thread="t-runbook"]');
+    await expect(runbookThread).toBeVisible();
+    const editRefetch = nextBypassAskSlots();
+    await runbookThread
+      .getByRole("button", { name: "Comment actions" })
+      .click();
+    await runbookThread.getByRole("button", { name: /^Edit$/ }).click();
+    await runbookThread
+      .getByRole("textbox")
+      .fill("Use the new opening runbook? (revised)");
+    await runbookThread.getByRole("button", { name: /^Save$/ }).click();
+    await editRefetch;
+    await expect(runbookThread).toContainText(
+      "Use the new opening runbook? (revised)",
+    );
+
+    // 3. Withdraw eligible unanswered slotted ask "runbook" via the real
+    // POST .../withdraw endpoint -> broadcasts WS `comments`, refreshes with
+    // Cache-Control: no-cache across Worker B's primed cache, removes the card,
+    // and collapses [data-oa-ask="runbook"] to 0px (event-driven, no polling).
+    const withdrawRes = await fetch(
+      `http://127.0.0.1:${port}${R.commentWithdraw(ID, "t-runbook", "c-runbook")}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-oa-request": "1" },
+        body: "{}",
+      },
+    );
+    expect(withdrawRes.status).toBe(200);
+    await expect(runbookCard).toHaveCount(0, { timeout: 2500 });
+    const frame = page.frameLocator("iframe.oa-vframe");
+    const runbookSlot = frame.locator('[data-oa-ask="runbook"]');
+    await expect(runbookSlot).toHaveAttribute("data-oa-ask-sized", "0", {
+      timeout: 2500,
+    });
+    expect(
+      await runbookSlot.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBe(0);
+    // "launch-day" stays decided in its slot.
+    await expect(launchCard).toContainText("Decided: Compact hero");
+
+    // 4. Reconnect `hello` catch-up within 5 s: mutate "launch-day" directly
+    // on Worker A while disconnected (reopen it; no `comments` frame, primed
+    // browser HTTP cache and Worker B 5 s cache both still hold Decided), then
+    // close the socket with 4408 (EVENTS_TTL_CLOSE) so the client reconnects
+    // immediately and receives a reconnect `hello`.
+    const launch = threads.find((t) => t.id === "t-launch-day");
+    if (!launch?.comments[0]?.ask) throw new Error("missing launch-day ask");
+    launch.status = "open";
+    launch.resolvedBy = null;
+    launch.resolvedAt = null;
+    launch.comments[0].ask = { ...launch.comments[0].ask, closed: false };
+
+    const reconnectRefetch = nextBypassAskSlots();
+    // RFC 6455 close frame with status code 4408 (0x1138 = EVENTS_TTL_CLOSE).
+    const close4408 = Buffer.from([0x88, 0x02, 0x11, 0x38]);
+    for (const sock of [...wsClients]) {
+      if (!sock.destroyed) {
+        sock.write(close4408);
+        sock.end();
+      }
+    }
+    await reconnectRefetch;
+    await expect(launchCard).toContainText("Open the thread to answer.", {
+      timeout: 2500,
+    });
+  } finally {
+    for (const sock of wsClients) sock.destroy();
+    for (const sock of tunneledSockets) sock.destroy();
+    proxy.closeAllConnections();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  }
 });

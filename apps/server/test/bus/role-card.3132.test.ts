@@ -20,6 +20,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { BusHub } from "../../src/bus/hub.js";
+import {
+  DEFAULT_ROLE_BODY,
+  pushPayload,
+  ROLE_PUSH_PREFIX,
+} from "../../src/services/push.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api, errOf } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
@@ -330,6 +335,259 @@ describe("the handover card (#3132)", () => {
     expect(late.status).toBe(409);
     expect((await errOf(late)).details).toEqual({ reason: "expired" });
     expect((await rolesOf(s.who.cookie))[0]?.holderName).toBe("platform");
+    s.d.close();
+  });
+
+  it("queues one browser push only when previous holder is away, pointing at the pending card (#3314)", async () => {
+    const s = await setup();
+    const env = e;
+    // Enroll a push device with a recent last_sent_at so the 10-minute bundle
+    // holds the queued push row in push_pending for deterministic inspection.
+    const now = Date.now();
+    await env.DB.prepare(
+      `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at, last_sent_at)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        uniq("sub"),
+        s.who.userId,
+        `https://fcm.googleapis.com/fcm/send/${uniq("ep")}`,
+        "p256dh",
+        "auth",
+        now - 60_000,
+        now,
+      )
+      .run();
+
+    // Case 1: previous holder is LIVE -> handles directly, no browser push queued.
+    const liveReq = await s.propose();
+    const afterLive = await env.DB.prepare(
+      "select key from push_pending where user_id = ?",
+    )
+      .bind(s.who.userId)
+      .all<{ key: string }>();
+    expect(afterLive.results).toEqual([]);
+    await decide(s.who.cookie, liveReq.proposal.id, "reject");
+
+    // Case 2: previous holder is AWAY -> takeover needs the member, queues one push.
+    await makeAway(s);
+    const awayRes = await s.hub.proposeRole(
+      {
+        action: "set",
+        namespace: s.namespace,
+        name: "platform",
+        agent: s.names[1] as string,
+        credential: null,
+      },
+      await sha256Hex(uniq("away_tok")),
+    );
+    if (!awayRes.ok)
+      throw new Error(`unexpected propose failure: ${awayRes.reason}`);
+    const awayReq = { proposal: awayRes.proposal };
+    const pendingRows = await env.DB.prepare(
+      "select key, kind, artifact_id, thread_id, asker_name, excerpt from push_pending where user_id = ?",
+    )
+      .bind(s.who.userId)
+      .all<{
+        key: string;
+        kind: "ask" | "later" | "update";
+        artifact_id: string;
+        thread_id: string;
+        asker_name: string;
+        excerpt: string;
+      }>();
+    expect(pendingRows.results.map((r) => r.key)).toEqual([
+      `${ROLE_PUSH_PREFIX}${awayReq.proposal.id}`,
+    ]);
+    const row = pendingRows.results[0];
+    expect(row).toBeDefined();
+    if (!row) throw new Error("missing pending push row");
+    const generic = pushPayload([row], false, "Open Artifacts");
+    expect(generic.body).toBe(DEFAULT_ROLE_BODY);
+    expect(generic.href).toBe(
+      `/agents/roles?proposal=${encodeURIComponent(awayReq.proposal.id)}`,
+    );
+    const detailed = pushPayload([row], true, "Open Artifacts");
+    expect(detailed.body).toContain("platform");
+    expect(detailed.href).toBe(generic.href);
+
+    // Answering the proposal drops any queued push row.
+    expect((await decide(s.who.cookie, awayReq.proposal.id)).status).toBe(200);
+    const afterDecide = await env.DB.prepare(
+      "select key from push_pending where user_id = ? and key = ?",
+    )
+      .bind(s.who.userId, `${ROLE_PUSH_PREFIX}${awayReq.proposal.id}`)
+      .all<{ key: string }>();
+    expect(afterDecide.results).toEqual([]);
+    s.d.close();
+  });
+
+  it("reports open asks, mentions, and followed pages on both Inbox and Roles using move ownership rules (#3314)", async () => {
+    const s = await setup();
+    const env = e;
+    const role = (await rolesOf(s.who.cookie))[0];
+    if (!role) throw new Error("missing role");
+    const heldFrom = Date.parse(role.setAt);
+
+    // Create two live artifacts: one followed BEFORE holding the role (excluded),
+    // one followed WHILE holding the role (included).
+    const artBefore = uniq("art_pre_");
+    const artDuring = uniq("art_dur_");
+    for (const artId of [artBefore, artDuring]) {
+      await env.DB.prepare(
+        `insert into artifacts (id, owner_id, title, format, visibility, current_version, created_at, updated_at)
+         values (?, ?, ?, 'html', 'private', 1, ?, ?)`,
+      )
+        .bind(artId, s.who.userId, artId, heldFrom - 5000, heldFrom - 5000)
+        .run();
+    }
+    await env.DB.prepare(
+      `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
+       values (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        s.who.userId,
+        artBefore,
+        s.namespace,
+        "platform",
+        heldFrom - 10_000,
+        s.who.userId,
+        artDuring,
+        s.namespace,
+        "platform",
+        heldFrom + 1_000,
+      )
+      .run();
+
+    // Give the prior holder a verified bus identity so linked asks forward on handover.
+    const priorIdentityId = "id_prior_holder";
+    await runInDurableObject(s.hub, (i: BusHub) => {
+      const sql = (i as unknown as { ctx: DurableObjectState }).ctx.storage.sql;
+      sql.exec(
+        "update agents set identity_id = ? where id = ?",
+        priorIdentityId,
+        role.agentId,
+      );
+    });
+
+    // Four open asks:
+    // - c_pre: prior holder's identity BEFORE heldFrom (excluded)
+    // - c_dur: prior holder's identity AFTER heldFrom (included)
+    // - c_unlinked: unlinked agent with display name "platform" AFTER heldFrom (excluded: askingAddress returns null)
+    // - c_other_id: different identityId with display name "platform" AFTER heldFrom (excluded)
+    const linkedAsker = JSON.stringify({
+      kind: "user",
+      ref: s.who.userId,
+      agent: {
+        name: "platform",
+        via: null,
+        identity: {
+          identityId: priorIdentityId,
+          name: "platform",
+          kind: "claude",
+        },
+      },
+    });
+    const unlinkedAsker = JSON.stringify({
+      kind: "user",
+      ref: s.who.userId,
+      agent: { name: "platform", via: null },
+    });
+    const otherIdentityAsker = JSON.stringify({
+      kind: "user",
+      ref: s.who.userId,
+      agent: {
+        name: "platform",
+        via: null,
+        identity: {
+          identityId: "id_other_session",
+          name: "platform",
+          kind: "claude",
+        },
+      },
+    });
+    await env.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, held)
+       values (?, 't1', 'c_pre', ?, 1, 0, 'Pre?', ?, ?, 0),
+              (?, 't2', 'c_dur', ?, 1, 0, 'During?', ?, ?, 0),
+              (?, 't3', 'c_unlinked', ?, 1, 0, 'Unlinked?', ?, ?, 0),
+              (?, 't4', 'c_other_id', ?, 1, 0, 'Other?', ?, ?, 0)`,
+    )
+      .bind(
+        artBefore,
+        s.who.userId,
+        linkedAsker,
+        new Date(heldFrom - 10_000).toISOString(),
+        artDuring,
+        s.who.userId,
+        linkedAsker,
+        new Date(heldFrom + 2_000).toISOString(),
+        artDuring,
+        s.who.userId,
+        unlinkedAsker,
+        new Date(heldFrom + 2_500).toISOString(),
+        artDuring,
+        s.who.userId,
+        otherIdentityAsker,
+        new Date(heldFrom + 3_000).toISOString(),
+      )
+      .run();
+
+    // Queue two unexpired mention notices in BusHub:
+    // - comment:m1 parked on the role id (to_identity NULL): transferable (included)
+    // - comment:m_personal pinned to priorIdentityId: personal to prior holder (excluded)
+    await runInDurableObject(s.hub, (i: BusHub) => {
+      const sql = (i as unknown as { ctx: DurableObjectState }).ctx.storage.sql;
+      sql.exec(
+        `insert into notices (to_ns, to_lname, to_identity, ckey, id, text, not_before, expires_at, parked, ack, fold_n)
+         values (?, ?, null, 'comment:m1', 'n1', 'mentioned', 0, ?, 0, ?, 0),
+                (?, ?, ?, 'comment:m_personal', 'n2', 'personal mention', 0, ?, 0, ?, 0)`,
+        s.namespace,
+        `:${role.id}`,
+        Date.now() + 600_000,
+        JSON.stringify({
+          a: artDuring,
+          c: "c_m1",
+          k: "mention",
+          key: "agent:platform",
+        }),
+        s.namespace,
+        "platform",
+        priorIdentityId,
+        Date.now() + 600_000,
+        JSON.stringify({
+          a: artDuring,
+          c: "c_m2",
+          k: "mention",
+          key: "agent:platform",
+        }),
+      );
+    });
+
+    await makeAway(s);
+    const req = await s.propose();
+
+    // Check Inbox card.
+    const inbox = await inboxOf(s.who.cookie);
+    const inboxCard = inbox.needsYou.find(
+      (i) => i.id === `role:${req.proposal.id}`,
+    );
+    expect(inboxCard?.role?.transfer).toEqual({
+      asks: 1,
+      mentions: 1,
+      pages: 1,
+    });
+
+    // Check Roles card.
+    const rolesRes = await api(app, R.busRoles, s.who.cookie);
+    expect(rolesRes.status).toBe(200);
+    const rolesBody = (await rolesRes.json()) as BusRoles;
+    const roleProp = rolesBody.proposals.find((p) => p.id === req.proposal.id);
+    expect(roleProp?.transfer).toEqual({
+      asks: 1,
+      mentions: 1,
+      pages: 1,
+    });
     s.d.close();
   });
 });

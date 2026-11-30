@@ -423,9 +423,13 @@ create table if not exists notice_acks (
   msg_id text primary key,
   machine_id text not null,
   ack text not null,
-  expires_at integer not null
+  expires_at integer not null,
+  -- #3514: original notice row as JSON so an unacked send into a half-open
+  -- socket can be parked back in notices and replayed when the agent reconnects.
+  replay text
 );
 create index if not exists notice_acks_expiry on notice_acks(expires_at);
+create index if not exists notice_acks_machine on notice_acks(machine_id);
 
 -- #2211: the targets withdrawHeld withdrew, kept about an hour so a retried
 -- call (a lost reply) returns them again. agent is 'i:<identity>' or
@@ -828,6 +832,22 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   }
   sql.exec(
     "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
+  );
+  // #3514: keep notice payload on notice_acks until acked so a notice sent
+  // into a half-open socket can be re-parked and replayed on reconnect.
+  const noticeAckCols = new Set(
+    sql
+      .exec<{ name: string }>(
+        "select name from pragma_table_info('notice_acks')",
+      )
+      .toArray()
+      .map((r) => r.name),
+  );
+  if (!noticeAckCols.has("replay")) {
+    sql.exec("alter table notice_acks add column replay text");
+  }
+  sql.exec(
+    "create index if not exists notice_acks_machine on notice_acks(machine_id)",
   );
 }
 

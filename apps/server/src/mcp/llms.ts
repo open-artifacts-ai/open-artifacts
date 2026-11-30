@@ -82,6 +82,7 @@ const clientBlock = (s: Snippet) =>
     `\`\`\`${s.language}`,
     s.code,
     "```",
+    ...(s.hint ? [`Note: ${s.hint}`] : []),
     `Then: ${s.verify}`,
   ].join("\n");
 

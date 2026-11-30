@@ -18,6 +18,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { z } from "zod";
 import {
   ApiClientError,
   api,
@@ -141,6 +142,22 @@ describe("api client", () => {
     const e = await caught(api.get(R.me, MeSchema));
     expect(e).toBeInstanceOf(ApiClientError);
     expect(e).toMatchObject({ code: "internal" });
+  });
+
+  it("forwards extra.cache to fetch when provided (#3504)", async () => {
+    const Ok = z.object({ ok: z.boolean() });
+    const seen: (RequestCache | undefined)[] = [];
+    const spy = vi.spyOn(globalThis, "fetch");
+    server.use(http.get(at(R.me), () => HttpResponse.json({ ok: true })));
+    try {
+      await api.get(R.me, Ok);
+      seen.push((spy.mock.calls.at(-1)?.[1] as RequestInit | undefined)?.cache);
+      await api.get(R.me, Ok, undefined, { cache: "no-store" });
+      seen.push((spy.mock.calls.at(-1)?.[1] as RequestInit | undefined)?.cache);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toEqual([undefined, "no-store"]);
   });
 });
 

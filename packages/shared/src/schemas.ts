@@ -17,7 +17,11 @@ import {
   TierSchema,
 } from "./hosted/core.js";
 import { isId } from "./ids.js";
-import { INLINE_TOO_LARGE_MESSAGE, LIMITS } from "./limits.js";
+import {
+  INLINE_TOO_LARGE_MESSAGE,
+  LIMITS,
+  VERSIONS_PAGE_SIZE,
+} from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
 import { utf8Exceeds } from "./utf8.js";
@@ -448,6 +452,8 @@ export const ArtifactSummarySchema = z.object({
       oldestSince: z.string(),
     })
     .optional(),
+  /** #3292 S4: direct share count; only populated when the caller can share this page (never leaked to viewers/editors). */
+  shareCount: z.number().int().min(0).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -516,13 +522,25 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
  */
 export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
 
+/** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
+export const AudienceFilterSchema = z.enum([
+  "only_me",
+  "shared",
+  "team",
+  "public",
+]);
+export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
  * caller has a role in. spaceId narrows any scope; another user's personal
  * space is 400 space_personal.
  */
-const listQuery = (format: typeof FormatSchema) =>
+const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
+  format: F,
+  limit: L,
+) =>
   z
     .object({
       scope: z
@@ -532,13 +550,15 @@ const listQuery = (format: typeof FormatSchema) =>
       spaceId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
+      /** #3292 S4: "Who can see" audience filter chip. */
+      audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
       agent: z.string().optional(),
       q: z.string().optional(),
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
-      limit: z.coerce.number().int().min(1).max(100).default(25),
+      limit,
       archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
@@ -553,11 +573,17 @@ const listQuery = (format: typeof FormatSchema) =>
       message: 'scope "space" requires spaceId',
       path: ["spaceId"],
     });
-export const ListQuerySchema = listQuery(FormatSchema);
+const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
+const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
+const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+
+export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
-export const ListQueryNoDocSchema = listQuery(
-  z.enum(STORED_FORMATS) as unknown as typeof FormatSchema,
-);
+export const ListQueryNoDocSchema = listQuery(noDocFormat, restListLimit);
+/** MCP list_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpListQuerySchema = listQuery(FormatSchema, mcpListLimit);
+/** McpListQuerySchema without the doc format filter, while docs are unavailable. */
+export const McpListQueryNoDocSchema = listQuery(noDocFormat, mcpListLimit);
 
 export type ListQuery = z.infer<typeof ListQuerySchema>;
 export type ListQueryInput = z.input<typeof ListQuerySchema>;
@@ -1213,7 +1239,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * One agent on the caller's bus (#1291). `state`: live while its machine is
  * connected, queued otherwise, away (#1295) once its session closed: its
  * mailbox and name are kept for 7 days. `running` is true for open agents and
- * false for away ones; it is the field the share-notice picks match on.
+ * false for away ones.
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
@@ -1249,6 +1275,8 @@ export const BusAgentSchema = z.strictObject({
   /** #3132: the role it holds in its own namespace: the address to @-mention it by. */
   role: z.string().optional(),
   roleId: z.string().optional(),
+  /** #3479: true when `role` is an automatic session-name role (`auto_name = 1`), not an explicit role. */
+  roleAutoName: z.literal(true).optional(),
   /** #3132: it handed its role on and holds none: the @ list leaves it out (its mail follows the role). */
   handedOver: z.boolean().optional(),
   /** #3132: the role it asked to take over, while that waits: the @ list leaves it out (no "-2"). */
@@ -1742,6 +1770,17 @@ export const SearchQuerySchema = z.strictObject({
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
+/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpSearchQuerySchema = z.strictObject({
+  q: z.string().trim().min(1).max(500),
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  spaceId: z.string().optional(),
+  /** Narrows the hits to the caller's own connection (as the list's). */
+  agentVia: AgentViaSchema.optional(),
+});
+export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
+
 export const IdInputSchema = z.strictObject({ id: IdSchema });
 export type IdInput = z.infer<typeof IdInputSchema>;
 
@@ -1758,6 +1797,8 @@ export const ListVersionsInputSchema = z.strictObject({
       "cursor must be a nextCursor from list_versions",
     )
     .optional(),
+  /** Optional explicit page size (up to 20); omitted pages stay under 10 KiB (#3473). */
+  limit: z.number().int().min(1).max(VERSIONS_PAGE_SIZE).optional(),
 });
 export type ListVersionsInput = z.infer<typeof ListVersionsInputSchema>;
 
