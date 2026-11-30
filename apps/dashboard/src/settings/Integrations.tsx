@@ -360,7 +360,6 @@ function GithubAppCard({
           tone: "success",
           text: "Read-only permissions confirmed with GitHub.",
         });
-        toast({ title: "GitHub permissions confirmed", tone: "success" });
       } else {
         setVerifyFeedback({
           tone: "danger",

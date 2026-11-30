@@ -1,12 +1,10 @@
 // #2619 Way B Slice 3: Settings > Integrations & per-agent/PAT repo-reads opt-in.
 import { expect, test } from "@playwright/test";
 
-test("Settings > Integrations: unconfigured, callback setup guide, verify, repo CRUD & disconnect", async ({
+test("Settings > Integrations: unconfigured state shows Connect GitHub form", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-
-  // Unconfigured self-hosted state.
   await page.goto("/settings/integrations");
   const nav = page.getByRole("navigation", { name: "Settings sections" });
   await expect(nav.getByRole("link", { name: "Integrations" })).toHaveAttribute(
@@ -17,8 +15,12 @@ test("Settings > Integrations: unconfigured, callback setup guide, verify, repo 
     page.getByRole("button", { name: "Connect GitHub" }),
   ).toBeVisible();
   await expect(page.getByText("No repositories connected yet.")).toBeVisible();
+});
 
-  // Connected callback with Worker secrets setup copy expanded.
+test("Settings > Integrations: connected callback shows Worker secrets setup guide", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     "/settings/integrations?mock=github&github=connected&app_id=421098&slug=acme-oa-reader",
   );
@@ -30,10 +32,15 @@ test("Settings > Integrations: unconfigured, callback setup guide, verify, repo 
     page.getByRole("button", { name: "Verify permissions" }),
   ).toBeDisabled();
   await expect(page.getByRole("link", { name: "acme/core" })).toBeVisible();
+});
 
-  // Ready state: verify permissions, add/manage/remove a repo, then disconnect.
+test("Settings > Integrations: verify permissions and disconnect GitHub App", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/settings/integrations?mock=github-ready");
   await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+
   const verify = page.getByRole("button", { name: "Verify permissions" });
   await expect(verify).toBeEnabled();
   await verify.click();
@@ -41,7 +48,24 @@ test("Settings > Integrations: unconfigured, callback setup guide, verify, repo 
     page.getByText("Read-only permissions confirmed with GitHub."),
   ).toBeVisible();
 
-  // Add private repo with insider login & allowed member.
+  await page.getByRole("button", { name: "Disconnect GitHub App" }).click();
+  const discDlg = page.getByRole("alertdialog", {
+    name: "Disconnect GitHub App?",
+  });
+  await discDlg.getByRole("button", { name: "Disconnect" }).click();
+  await expect(
+    page.getByRole("button", { name: "Connect GitHub" }),
+  ).toBeVisible();
+});
+
+test("Settings > Integrations: add, manage, and remove connected repository", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/settings/integrations?mock=github-ready");
+  await expect(page.getByRole("link", { name: "acme/core" })).toBeVisible();
+
+  // Add private repo with wake account & allowed member.
   await page.getByRole("button", { name: "Add repository" }).click();
   const addDlg = page.getByRole("dialog", { name: "Add GitHub repository" });
   await addDlg.getByLabel(/^Repository$/).fill("acme/mobile");
@@ -56,29 +80,35 @@ test("Settings > Integrations: unconfigured, callback setup guide, verify, repo 
   await expect(addDlg).toBeHidden();
   await expect(page.getByRole("link", { name: "acme/mobile" })).toBeVisible();
 
-  // Manage & remove the repo.
+  // Dismiss the bottom-right toast so it cannot sit over the new row's buttons.
+  const addedToast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "Connected acme/mobile" });
+  await expect(addedToast).toBeVisible();
+  await addedToast.getByRole("button", { name: "Dismiss" }).click();
+  await expect(addedToast).toBeHidden();
+
+  // Manage & switch to Public.
   await page.getByRole("button", { name: "Manage acme/mobile" }).click();
   const editDlg = page.getByRole("dialog", { name: "Manage acme/mobile" });
   await editDlg.getByRole("radio", { name: "Public" }).click();
   await editDlg.getByRole("button", { name: "Save changes" }).click();
   await expect(editDlg).toBeHidden();
 
+  const updatedToast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "Updated acme/mobile" });
+  await expect(updatedToast).toBeVisible();
+  await updatedToast.getByRole("button", { name: "Dismiss" }).click();
+  await expect(updatedToast).toBeHidden();
+
+  // Remove via confirmation dialog.
   await page.getByRole("button", { name: "Remove acme/mobile" }).click();
   const rmDlg = page.getByRole("alertdialog", {
     name: 'Remove "acme/mobile"?',
   });
   await rmDlg.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByRole("link", { name: "acme/mobile" })).toHaveCount(0);
-
-  // Disconnect GitHub App via confirmation dialog.
-  await page.getByRole("button", { name: "Disconnect GitHub App" }).click();
-  const discDlg = page.getByRole("alertdialog", {
-    name: "Disconnect GitHub App?",
-  });
-  await discDlg.getByRole("button", { name: "Disconnect" }).click();
-  await expect(
-    page.getByRole("button", { name: "Connect GitHub" }),
-  ).toBeVisible();
 });
 
 test("Settings > Integrations: mobile dark layout has no horizontal overflow", async ({
