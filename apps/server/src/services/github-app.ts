@@ -750,14 +750,13 @@ async function persistGithubAppPermissions(
          order by installation_id limit 25
        )
        select r.repo, r.installation_id as installationId,
-         r.created_at as createdAt, r.updated_at as updatedAt
+         r.verification_generation as generation
        from github_repos r join installations i using (installation_id)
        where r.suspended_at is null order by r.installation_id, r.repo`,
     ).all<{
       repo: string;
       installationId: number;
-      createdAt: number;
-      updatedAt: number;
+      generation: string | null;
     }>();
 
     const suspended = new Set<number>();
@@ -811,8 +810,7 @@ async function persistGithubAppPermissions(
         const eligible = `select r.repo from github_repos r join json_each(?1) j
           on r.repo = json_extract(j.value, '$.repo')
          where r.installation_id = json_extract(j.value, '$.installationId')
-           and r.created_at = json_extract(j.value, '$.createdAt')
-           and r.updated_at = json_extract(j.value, '$.updatedAt')
+           and r.verification_generation is json_extract(j.value, '$.generation')
            and r.suspended_at is null`;
         // D1 runs the batch atomically. Delete against the same pre-update
         // predicate so an unsuspend or relink protects its newer follows.

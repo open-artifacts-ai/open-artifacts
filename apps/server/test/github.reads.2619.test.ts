@@ -19,6 +19,12 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
 import {
+  deleteGithubRepo,
+  handleGithubWebhook,
+  patchGithubRepo,
+  putGithubRepo,
+} from "../src/services/github.js";
+import {
   checkGithubAppPermissions,
   clearGithubAppCaches,
 } from "../src/services/github-app.js";
@@ -121,7 +127,14 @@ async function verifyRs256Jwt(
   };
 }
 
-it.each(["writable", "reinstalled"] as const)(
+it.each([
+  "writable",
+  "updated",
+  "reconnect",
+  "patch",
+  "recreate",
+  "webhook",
+] as const)(
   "deferred verifier preserves newer repository state and applies completed refusals: %s",
   async (scenario) => {
     const owner = await login(`gh-verifier-${scenario}-${tag}@x.com`, "owner");
@@ -132,15 +145,18 @@ it.each(["writable", "reinstalled"] as const)(
       GITHUB_APP_PRIVATE_KEY: pkcs8Pem,
     };
     const at = Date.now();
+    const actor = (await getUser(E, owner.userId))!;
+    const target = "review/repo-300";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at);
     for (const [name, id] of [
       ["repo-300", 300],
       ["sibling", 300],
       ["repo-301", 301],
     ] as const) {
       await E.DB.prepare(
-        "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, 1, 1)",
+        "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, ?, ?)",
       )
-        .bind(`review/${name}`, id)
+        .bind(`review/${name}`, id, at, at)
         .run();
     }
     const follow = (repo = "review/repo-300") =>
@@ -167,12 +183,55 @@ it.each(["writable", "reinstalled"] as const)(
         if (path === "/app/installations/301") {
           if (scenario === "writable")
             return Response.json({ permissions: { contents: "write" } });
-          // Simulate the newer installation recreation/unsuspend update and follow during a later remote lookup.
-          await E.DB.prepare(
-            "update github_repos set suspended_at = null, updated_at = ? where repo = 'review/repo-300'",
-          )
-            .bind(at + 1)
-            .run();
+          // Mutate the first repository during the second network lookup.
+          // Reconnect, patch and recreation share the original wall clock.
+          if (scenario === "reconnect" || scenario === "recreate") {
+            if (scenario === "recreate")
+              expect(await deleteGithubRepo(E, target, actor)).toBe(true);
+            const saved = await putGithubRepo(E, actor, {
+              repo: target,
+              visibility: scenario === "recreate" ? "private" : "public",
+              installationId: 300,
+            });
+            expect(saved.installationId).toBe(300);
+          } else if (scenario === "patch") {
+            const saved = await patchGithubRepo(E, actor, target, {
+              insiderLogins: ["review-bot"],
+            });
+            expect(saved.insiderLogins).toEqual(["review-bot"]);
+          } else if (scenario === "webhook") {
+            const body = new TextEncoder().encode(
+              JSON.stringify({
+                action: "unsuspend",
+                installation: { id: 300 },
+              }),
+            );
+            const secret = "fixture-webhook-secret";
+            const key = await crypto.subtle.importKey(
+              "raw",
+              new TextEncoder().encode(secret),
+              { name: "HMAC", hash: "SHA-256" },
+              false,
+              ["sign"],
+            );
+            const digest = new Uint8Array(
+              await crypto.subtle.sign("HMAC", key, body),
+            );
+            const signature256 = `sha256=${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+            const result = await handleGithubWebhook(
+              { ...E, GITHUB_WEBHOOK_SECRET: secret },
+              body,
+              { signature256, event: "installation", deliveryId: newId() },
+              at,
+            );
+            expect(result.status).toBe(200);
+          } else {
+            await E.DB.prepare(
+              "update github_repos set suspended_at = null, updated_at = ? where repo = ?",
+            )
+              .bind(at + 1, target)
+              .run();
+          }
           await E.DB.prepare(
             "delete from github_follows where repo = 'review/repo-300'",
           ).run();
@@ -193,8 +252,8 @@ it.each(["writable", "reinstalled"] as const)(
         (select count(*) from github_follows where repo = 'review/sibling') as follows
         from github_repos where repo = 'review/sibling'`).first(),
       ).toEqual({
-        suspended: at,
-        follows: 0,
+        suspended: scenario === "webhook" ? null : at,
+        follows: scenario === "webhook" ? 1 : 0,
       });
       const state =
         await E.DB.prepare(`select suspended_at as suspended, updated_at as updated,
@@ -204,19 +263,21 @@ it.each(["writable", "reinstalled"] as const)(
       if (scenario === "writable") {
         expect(state).toEqual({
           suspended: at,
-          updated: at,
+          updated: at + 1,
           follows: 0,
           error: "writable_permissions",
         });
       } else {
         expect(state).toEqual({
           suspended: null,
-          updated: at + 1,
+          updated:
+            scenario === "updated" || scenario === "webhook" ? at + 1 : at,
           follows: 1,
           error: null,
         });
       }
     } finally {
+      clock.mockRestore();
       fetch.mockRestore();
       clearGithubAppCaches();
       await E.DB.prepare(

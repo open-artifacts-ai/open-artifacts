@@ -335,3 +335,40 @@ it.each(["fresh install", "upgrade from 0064"])(
   },
   60_000,
 );
+
+it("adds a repository verification generation without rewriting existing rows", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const fence = "0067_github_repo_verification_generation.sql";
+    for (const file of files.filter((file) => file < fence)) {
+      db.exec(migration(file));
+    }
+    db.exec("pragma recursive_triggers = on");
+    const insert = `insert into github_repos
+      (repo, visibility, installation_id, created_at, updated_at)
+      values ('fixture/repo', 'private', 1, 2, 3)`;
+    db.exec(insert);
+    db.exec(migration(fence));
+    const state = () =>
+      db
+        .prepare(
+          "select verification_generation as generation, updated_at as stamp from github_repos",
+        )
+        .get() as { generation: string | null; stamp: number };
+    expect(state()).toEqual({ generation: null, stamp: 3 });
+    db.exec("update github_repos set updated_at = 3");
+    const first = state().generation;
+    expect(first).toMatch(/^[a-f0-9]{32}$/);
+    db.exec("update github_repos set updated_at = 3");
+    const second = state().generation;
+    expect(second).toMatch(/^[a-f0-9]{32}$/);
+    expect(second).not.toBe(first);
+    db.exec("delete from github_repos");
+    db.exec(insert);
+    expect(state().generation).toMatch(/^[a-f0-9]{32}$/);
+    expect(state().generation).not.toBe(second);
+    expect(state().stamp).toBe(3);
+  } finally {
+    closeDb(db);
+  }
+});
