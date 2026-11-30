@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.295.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.2...v0.295.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add oa-bus restore and oa-bus start in the terminal ([#3530](https://github.com/open-artifacts-ai/open-artifacts/issues/3530)) ([#3537](https://github.com/open-artifacts-ai/open-artifacts/issues/3537)) ([b4a09ac](https://github.com/open-artifacts-ai/open-artifacts/commit/b4a09aca2f617b47e0227bb03042c993fe162706))
+
+
+### Bug Fixes
+
+* **comments:** show delete confirmation directly below comment header ([#3536](https://github.com/open-artifacts-ai/open-artifacts/issues/3536)) ([f3dc8d3](https://github.com/open-artifacts-ai/open-artifacts/commit/f3dc8d302164dcb68bd5c8a2e7fad2f37c5f182a))
+
 ## [0.294.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.294.1...v0.294.2) (2026-11-30)
 
 
