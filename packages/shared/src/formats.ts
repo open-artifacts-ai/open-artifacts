@@ -9,11 +9,10 @@ export const STORED_FORMATS = [
   "code",
   "pdf",
   "image",
-  "slides",
 ] as const;
 export type StoredFormat = (typeof STORED_FORMATS)[number];
 /** Every format the API takes and reports; `doc` is a collaborative doc (#1100). */
-export const FORMATS = [...STORED_FORMATS, "doc"] as const;
+export const FORMATS = [...STORED_FORMATS, "doc", "slides"] as const;
 export type Format = (typeof FORMATS)[number];
 /** A doc's one Markdown file (its entry) until the doc room lands (#1100). */
 export const DOC_ENTRY = "doc.md";

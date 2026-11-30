@@ -98,6 +98,7 @@ import {
   docsUnavailable,
   notConvertible,
   refuseDocSettings,
+  storedFormat,
   useEditDoc,
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
@@ -381,7 +382,7 @@ export async function publish(
   if (!plan && input.edits) {
     const cur = await db
       .prepare(
-        `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+        `select v.entry, v.manifest, v.language, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
          from versions v join artifacts a on a.id = v.artifact_id
          where v.artifact_id = ? and v.version = ?`,
       )
@@ -500,7 +501,7 @@ export async function publish(
           spaceId,
           input.title,
           input.description ?? null,
-          plan.format,
+          storedFormat(plan.format),
           visibility,
           caps,
           dataWriters,
@@ -557,7 +558,7 @@ export async function publish(
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
     if (input.description !== undefined) extra.push(["copied_from_id", null]);
   }
-  const bump = stmts.length;
+  const bump = stmts.length + 1;
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -804,7 +805,8 @@ type Alloc = {
 
 /**
  * The race-safe version allocation shared by publish and restore.
- * The first statement bumps `current_version` (RETURNING
+ * The first pins legacy NULL version formats before a format switch; the
+ * second bumps `current_version` (RETURNING
  * it; no row → artifact gone), the second inserts the version row reading that
  * same number via INSERT … SELECT, so concurrent writers never collide. With
  * a grant or token behind the agent, an additional statement counts the version
@@ -829,7 +831,11 @@ export function allocateVersion(
     a.agent?.name ?? null,
     a.agent?.version ?? null,
   ];
-  const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
+  const extra: [string, unknown][] = [
+    ["format", storedFormat(a.format)],
+    ["slides", a.format === "slides" ? 1 : 0],
+    ...(a.extra ?? []),
+  ];
   for (const [col, v] of extra) {
     sets.push(`${col} = ?`);
     vals.push(v);
@@ -838,20 +844,37 @@ export function allocateVersion(
   return [
     db
       .prepare(
+        `update versions set format = (select format from artifacts where id = ?)
+         where artifact_id = ? and format is null and exists (
+           select 1 from artifacts where id = ? and format <> ?
+             and deleted_at is null${before}${guard}
+         )`,
+      )
+      .bind(
+        a.id,
+        a.id,
+        a.id,
+        storedFormat(a.format),
+        ...beforeArgs,
+        ...guardArgs,
+      ),
+    db
+      .prepare(
         `update artifacts set ${sets.join(", ")}
          where id = ? and deleted_at is null${before}${guard} returning current_version`,
       )
       .bind(...vals, a.id, ...beforeArgs, ...guardArgs),
     db
       .prepare(
-        `insert into versions (artifact_id, version, entry, manifest, presenter_notes, language, message,
+        `insert into versions (artifact_id, version, entry, manifest, slides, presenter_notes, language, message,
            agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
-         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
+         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
          where id = ? and deleted_at is null${after}${guard}`,
       )
       .bind(
         a.entry,
         a.manifest,
+        a.format === "slides" ? 1 : 0,
         a.presenterNotes ?? null,
         a.language,
         a.message,
@@ -873,7 +896,7 @@ export function allocateVersion(
             : null,
         a.userId,
         a.now,
-        a.format,
+        storedFormat(a.format),
         a.id,
         ...afterArgs,
         ...guardArgs,
@@ -895,7 +918,7 @@ export function toSummary(
     id: a.id,
     title: a.title,
     description: a.description,
-    format: apiFormat(a.format, a.doc),
+    format: apiFormat(a.format, a.doc, a.slides),
     visibility: a.visibility as ArtifactSummary["visibility"],
     owner,
     currentVersion: a.currentVersion,
@@ -1397,8 +1420,13 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   const me = caller.kind === "user" ? caller.user.id : "";
   // #1100: a doc is stored as markdown with doc = 1.
   if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
+  else if (q.format === "slides") conds.push(eq(artifacts.slides, 1));
   else if (q.format)
-    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+    conds.push(
+      eq(artifacts.format, q.format),
+      eq(artifacts.doc, 0),
+      eq(artifacts.slides, 0),
+    );
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
@@ -1778,7 +1806,7 @@ export async function listVersions(
      select v.version, v.entry, v.manifest, v.language, v.message, v.agent_name,
        v.agent_version, v.agent_via, v.agent_identity, v.doc_save, v.created_by,
        v.created_at, v.text_indexed,
-       case when a.doc = 1 then 'doc' else coalesce(v.format, a.format) end as format,
+       case when a.doc = 1 then 'doc' else case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end end as format,
        u.email, u.name, u.display_name as displayName
      from cut
      join versions v on v.artifact_id = ?1 and v.version = cut.version
@@ -1880,7 +1908,7 @@ export async function readPresenterNotes(
 ): Promise<{ notes: PresenterNotes }> {
   await authorize(env, caller, id, "presenter.notes");
   const row = await env.DB.prepare(
-    `select v.presenter_notes as notes, coalesce(v.format, a.format) as format
+    `select v.presenter_notes as notes, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
@@ -2000,7 +2028,7 @@ export async function restoreVersion(
   }
   const src = await env.DB.prepare(
     `select v.entry, v.manifest, v.presenter_notes as presenterNotes, v.language,
-       coalesce(v.format, a.format) as format
+       case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
@@ -2029,7 +2057,7 @@ export async function restoreVersion(
     }),
     seedSearchStmt(env.DB, id),
   ]);
-  const version = res[0]?.results[0]?.current_version;
+  const version = res[1]?.results[0]?.current_version;
   if (version === undefined) throw notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
@@ -2435,8 +2463,8 @@ const sweepSql = (kind: "text" | "thumb") =>
    where a.deleted_at is null and a.visibility in (${LIVE_VIS})
      and a.updated_at >= ?1 and a.updated_at < ?2 and ${
        kind === "text"
-         ? "v.text_indexed = 0 and v.index_failed = 0 and coalesce(v.format, a.format) <> 'pdf'"
-         : "v.thumb_failed = 0 and coalesce(v.format, a.format) = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
+         ? "v.text_indexed = 0 and v.index_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end <> 'pdf'"
+         : "v.thumb_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
      }
    order by a.updated_at limit ?3`;
 

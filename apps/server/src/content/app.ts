@@ -226,7 +226,7 @@ async function load(
   }
   const row = await env.DB.prepare(
     `select a.format, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
-       v.format as vformat, ${VIEWER_COLS}
+       case when v.slides = 1 then 'slides' else v.format end as vformat, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
@@ -237,7 +237,7 @@ async function load(
   const data: VersionData = {
     entry: row.entry,
     language: row.language ?? null,
-    format: row.vformat ?? null,
+    format: row.vformat ?? row.format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
   lruSet(key, data);

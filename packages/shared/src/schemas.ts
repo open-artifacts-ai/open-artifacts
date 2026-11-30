@@ -353,7 +353,7 @@ export const DOCS_NEED_PAID_EMPTY_MESSAGE =
 export const DOCS_UNAVAILABLE_MESSAGE =
   "Docs aren't available yet. Publish markdown instead, or leave format out.";
 export const PublishToolInputNoDocSchema = publishShape(
-  z.enum(STORED_FORMATS, {
+  z.enum([...STORED_FORMATS, "slides"], {
     error: (iss) =>
       iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
   }) as unknown as typeof FormatSchema,
@@ -363,7 +363,7 @@ export const PublishToolInputNoDocSchema = publishShape(
  * Paid: format "doc" is refused with the next step (#2100).
  */
 export const PublishToolInputNeedPaidSchema = publishShape(
-  z.enum(STORED_FORMATS, {
+  z.enum([...STORED_FORMATS, "slides"], {
     error: (iss) => (iss.input === "doc" ? DOCS_NEED_PAID_MESSAGE : undefined),
   }) as unknown as typeof FormatSchema,
 ).superRefine(refinePublish(true));
@@ -577,7 +577,10 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     });
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
-const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+const noDocFormat = z.enum([
+  ...STORED_FORMATS,
+  "slides",
+]) as unknown as typeof FormatSchema;
 
 export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */

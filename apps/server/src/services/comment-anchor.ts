@@ -203,7 +203,7 @@ export async function verifyQuote(
   q: Quote,
 ): Promise<{ prefix: string; suffix: string } | null> {
   const row = await env.DB.prepare(
-    "select format, manifest, entry from versions where artifact_id = ? and version = ?",
+    "select case when slides = 1 then 'slides' else format end as format, manifest, entry from versions where artifact_id = ? and version = ?",
   )
     .bind(artifactId, version)
     .first<VersionRow & { entry: string }>();
@@ -234,7 +234,7 @@ export async function versionFormat(
   version: number,
 ): Promise<string | null> {
   const row = await env.DB.prepare(
-    "select format from versions where artifact_id = ? and version = ?",
+    "select case when slides = 1 then 'slides' else format end as format from versions where artifact_id = ? and version = ?",
   )
     .bind(artifactId, version)
     .first<{ format: string | null }>();

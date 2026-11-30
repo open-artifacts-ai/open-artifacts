@@ -431,6 +431,14 @@
           "autoincrement": false,
           "default": 0
         },
+        "slides": {
+          "name": "slides",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "has_thumbnail": {
           "name": "has_thumbnail",
           "type": "integer",
@@ -580,7 +588,7 @@
         },
         "artifacts_format_check": {
           "name": "artifacts_format_check",
-          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image', 'slides')"
+          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image')"
         },
         "artifacts_visibility_check": {
           "name": "artifacts_visibility_check",
@@ -4178,6 +4186,14 @@
           "autoincrement": false,
           "default": "'[]'"
         },
+        "slides": {
+          "name": "slides",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "language": {
           "name": "language",
           "type": "text",
@@ -4308,7 +4324,7 @@
         },
         "versions_format_check": {
           "name": "versions_format_check",
-          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image', 'slides')"
+          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image')"
         }
       }
     }
@@ -4322,6 +4338,6 @@
   "internal": {
     "indexes": {}
   },
-  "id": "072be001-fa0f-4d88-97c5-4fb35f4237df",
+  "id": "252469cc-55db-42dd-9f7a-0923ccf67fa0",
   "prevId": "b3ca3053-ac95-47db-921d-79e7287b2e9a"
 }

@@ -90,29 +90,29 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     const schema = await query(
       "select type,name,tbl_name,sql from sqlite_master where sql is not null order by type,name",
     );
-    const legacy = before.versions?.find((v) => v.artifact_id === "html");
-    assert.ok(legacy);
-    legacy.format = "html";
+    for (const table of ["artifacts", "versions"])
+      for (const row of before[table] ?? []) row.slides = 0;
     await apply(
       readFileSync(join(migrations, "0063_slides_format.sql"), "utf8"),
     );
     assert.deepEqual(await snapshot(), before);
-    const expected = schema.map((s) =>
-      s.type === "table" && ["artifacts", "versions"].includes(String(s.name))
-        ? {
-            ...s,
-            sql: String(s.sql).replace(
-              "in ('html', 'markdown', 'code', 'pdf', 'image')",
-              "in ('html', 'markdown', 'code', 'pdf', 'image', 'slides')",
-            ),
-          }
-        : s,
+    const afterSchema = await query(
+      "select type,name,tbl_name,sql from sqlite_master where sql is not null order by type,name",
     );
     assert.deepEqual(
-      await query(
-        "select type,name,tbl_name,sql from sqlite_master where sql is not null order by type,name",
+      afterSchema.map((row) =>
+        row.type === "table" &&
+        ["artifacts", "versions"].includes(String(row.name))
+          ? {
+              ...row,
+              sql: String(row.sql).replace(
+                /, `slides` integer DEFAULT 0 NOT NULL/,
+                "",
+              ),
+            }
+          : row,
       ),
-      expected,
+      schema,
     );
     assert.deepEqual(await query("pragma foreign_key_check"), []);
     assert.deepEqual(await query("pragma quick_check"), [
@@ -126,14 +126,14 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       ).length,
       5,
     );
-    await query("update artifacts set format='slides' where id='html'");
+    await query("update artifacts set slides=1 where id='html'");
     assert.equal(
       (await query("select format from versions where artifact_id='html'"))[0]
         ?.format,
-      "html",
+      null,
     );
     await query(
-      "insert into versions (artifact_id,version,entry,created_by,created_at,format) values ('html',2,'deck.html','owner',2,'slides')",
+      "insert into versions (artifact_id,version,entry,created_by,created_at,format,slides) values ('html',2,'deck.html','owner',2,'html',1)",
     );
     await assert.rejects(
       query("update artifacts set format='zip' where id='html'"),

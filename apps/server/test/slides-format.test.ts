@@ -204,6 +204,72 @@ it("copies a Slides deck for a viewer without copying private presenter notes", 
   expect(await hits(secret, outsider)).not.toContain(copy.id);
 });
 
+it("preserves legacy historical formats and cached content across Slides switches and restore", async () => {
+  const { id } = await publish(R.artifacts, {
+    title: "Legacy PDF becoming Slides",
+    format: "pdf",
+    content: "%PDF-1.4\nlegacy",
+  });
+  await env.DB.prepare(
+    "update versions set format = null where artifact_id = ? and version = 1",
+  )
+    .bind(id)
+    .run();
+  const { prefix } = await signContent(env, id, 1);
+  const frame = { headers: { "sec-fetch-dest": "iframe" } };
+  // Warm the same worker's immutable version cache before its legacy row is pinned.
+  expect(await (await contentCall(`${prefix}__view`, frame)).text()).toContain(
+    'name="oa-format" content="pdf"',
+  );
+  const word = `switchdeck${tag}`;
+  await publish(R.versions(id), {
+    ...bundle(word),
+    presenterNotes: { cover: "Preserved on restore" },
+  });
+  expect(
+    await env.DB.prepare("select format, slides from artifacts where id = ?")
+      .bind(id)
+      .first(),
+  ).toEqual({ format: "html", slides: 1 });
+  expect(await (await contentCall(`${prefix}__view`, frame)).text()).toContain(
+    'name="oa-format" content="pdf"',
+  );
+  expect(await (await api(app, R.versions(id), owner)).json()).toMatchObject([
+    { version: 2, format: "slides" },
+    { version: 1, format: "pdf" },
+  ]);
+  const htmlList = await api(app, `${R.artifacts}?format=html`, owner);
+  expect((await htmlList.json()) as { items: unknown[] }).not.toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ id })]),
+  });
+  const edit = await post(R.versions(id), {
+    edits: [{ old: "cover", new: "changed" }],
+  });
+  expect(await errOf(edit)).toMatchObject({
+    code: "bad_request",
+    details: { path: "edits", reason: "unsupported_format" },
+  });
+  await runIndex(id);
+  expect(await hits(word, owner)).toContain(id);
+  await publish(R.versions(id), { format: "markdown", content: "Plain text" });
+  expect(await hits(word, owner)).not.toContain(id);
+  expect(await (await api(app, R.artifact(id), owner)).json()).toMatchObject({
+    format: "markdown",
+  });
+  await publish(R.restoreVersion(id, 2));
+  expect(await (await api(app, R.versions(id), owner)).json()).toMatchObject([
+    { version: 4, format: "slides" },
+    { version: 3, format: "markdown" },
+    { version: 2, format: "slides" },
+    { version: 1, format: "pdf" },
+  ]);
+  expect(await (await api(app, R.presenterNotes(id, 4), owner)).json()).toEqual(
+    {
+      notes: { cover: "Preserved on restore" },
+    },
+  );
+});
+
 it("serves Slides through the HTML sandbox, indexes only current text and restores the original bundle", async () => {
   const first = bundle(`closingfirst${tag}`);
   const second = bundle(`closingsecond${tag}`);

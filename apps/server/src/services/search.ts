@@ -347,7 +347,7 @@ export async function indexVersionOrThrow(
   version: number,
 ): Promise<void> {
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -436,9 +436,9 @@ export const clearPreviousSlidesBodyStmt = (db: D1Database, id: string) =>
        where changes() = 1 and body <> '' and rowid = (
          select a.rowid from artifacts a
          where a.id = ? and (
-           a.format = 'slides' or exists (
+           a.slides = 1 or exists (
              select 1 from versions v where v.artifact_id = a.id
-               and v.version = a.current_version - 1 and v.format = 'slides'
+               and v.version = a.current_version - 1 and v.slides = 1
            )
          )
        )`,

@@ -431,6 +431,14 @@
           "autoincrement": false,
           "default": 0
         },
+        "slides": {
+          "name": "slides",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "has_thumbnail": {
           "name": "has_thumbnail",
           "type": "integer",
@@ -580,7 +588,7 @@
         },
         "artifacts_format_check": {
           "name": "artifacts_format_check",
-          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image', 'slides')"
+          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image')"
         },
         "artifacts_visibility_check": {
           "name": "artifacts_visibility_check",
@@ -4178,6 +4186,14 @@
           "autoincrement": false,
           "default": "'[]'"
         },
+        "slides": {
+          "name": "slides",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "presenter_notes": {
           "name": "presenter_notes",
           "type": "text",
@@ -4315,7 +4331,7 @@
         },
         "versions_format_check": {
           "name": "versions_format_check",
-          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image', 'slides')"
+          "value": "\"format\" in ('html', 'markdown', 'code', 'pdf', 'image')"
         }
       }
     }
@@ -4329,6 +4345,6 @@
   "internal": {
     "indexes": {}
   },
-  "id": "9b3653a9-ba2c-4f7a-a396-7d476a68ccc3",
-  "prevId": "072be001-fa0f-4d88-97c5-4fb35f4237df"
+  "id": "8c774655-2305-4daa-a19c-8c69df8a6832",
+  "prevId": "252469cc-55db-42dd-9f7a-0923ccf67fa0"
 }
