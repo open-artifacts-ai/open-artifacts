@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { GITHUB_APP_READ_PERMISSIONS, newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAILY_CRON, RECOVERY_CRON, scheduled } from "../src/cron.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
@@ -789,65 +789,81 @@ describe("#769 and revocation", () => {
     expect(await rowOf(d)).toBeNull();
   });
 
-  it.each([
-    {
-      path: "inactive",
-      active: false,
-      backlog: false,
-      queries: NIGHTLY_QUERIES,
-      leases: 0,
-      markers: 0,
-    },
-    {
-      path: "active idle",
-      active: true,
-      backlog: false,
-      queries: 37,
-      leases: 0,
-      markers: 0,
-    },
-    {
-      path: "daily-only lease night",
-      active: true,
-      backlog: true,
-      queries: 50,
-      leases: 1,
-      markers: 0,
-    },
-    {
-      path: "daily-only marker night",
-      active: true,
-      backlog: true,
-      queries: 46,
-      leases: 0,
-      markers: 3,
-    },
-    {
-      path: "winning daily slot",
-      active: true,
-      backlog: true,
-      queries: 48,
-      leases: 0,
-      markers: 0,
-    },
-    {
-      path: "regular recovery tick",
-      active: true,
-      backlog: true,
-      queries: 31,
-      leases: 3,
-      markers: 3,
-    },
-  ])(
-    "the scheduled D1 inventory stays within 50: $path ($queries statements)",
-    async ({ path, active, backlog, queries, leases, markers }) => {
+  it.each(
+    [
+      {
+        path: "inactive",
+        active: false,
+        backlog: false,
+        queries: NIGHTLY_QUERIES,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "active idle",
+        active: true,
+        backlog: false,
+        queries: 37,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "daily-only lease night",
+        active: true,
+        backlog: true,
+        queries: 50,
+        leases: 1,
+        markers: 0,
+      },
+      {
+        path: "daily-only marker night",
+        active: true,
+        backlog: true,
+        queries: 46,
+        leases: 0,
+        markers: 3,
+      },
+      {
+        path: "winning daily slot",
+        active: true,
+        backlog: true,
+        queries: 41,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "regular recovery tick",
+        active: true,
+        backlog: true,
+        queries: 35,
+        leases: 3,
+        markers: 3,
+      },
+    ].flatMap((scenario) => [
+      { ...scenario, configured: false },
+      { ...scenario, configured: true },
+      ...(scenario.path === "daily-only lease night"
+        ? [
+            {
+              ...scenario,
+              path: "legacy standalone fallback",
+              configured: true,
+            },
+          ]
+        : []),
+    ]),
+  )(
+    "the scheduled D1 inventory stays within 50: $path (app configured: $configured)",
+    async ({ path, active, backlog, queries, leases, markers, configured }) => {
       const prefix = `token:nightly-${newId()}:`;
+      await env.DB.prepare(
+        "delete from settings where key like 'onboarding-scan:first-comment%'",
+      ).run();
       const stageIds: string[] = [];
       const legacyKeys: string[] = [];
       const orphanKeys: string[] = [];
       const purgeIds: string[] = [];
-      const purgeBacklog =
-        path === "daily-only lease night" || path === "winning daily slot";
+      const purgeBacklog = backlog;
       const userId = backlog
         ? (await login(email("nightly"))).userId
         : undefined;
@@ -970,10 +986,16 @@ describe("#769 and revocation", () => {
         )
           .bind(designId, designId, htmlId)
           .run();
-        if (path === "daily-only lease night") {
+        if (path !== "winning daily slot") {
+          const turnKey =
+            path === "regular recovery tick"
+              ? "cron_purge_turn_recovery"
+              : "cron_purge_turn_daily";
           await env.DB.prepare(
-            "insert into settings (key, value) values ('cron_purge_turn_daily', 'purge')",
-          ).run();
+            "insert into settings (key, value) values (?, 'purge')",
+          )
+            .bind(turnKey)
+            .run();
         }
       }
       // A backlog past one night's OAuth slot: expired rows only.
@@ -983,6 +1005,76 @@ describe("#769 and revocation", () => {
       )
         .bind(n, prefix, nowS() - 10)
         .run();
+      const installationIds = Array.from({ length: 25 }, (_, i) => 300 + i);
+      let githubEnv: Record<string, unknown> = {};
+      if (configured) {
+        const key = await crypto.subtle.generateKey(
+          {
+            name: "RSASSA-PKCS1-v1_5",
+            modulusLength: 2048,
+            publicExponent: Uint8Array.of(1, 0, 1),
+            hash: "SHA-256",
+          },
+          true,
+          ["sign", "verify"],
+        );
+        const bytes = new Uint8Array(
+          await crypto.subtle.exportKey("pkcs8", key.privateKey),
+        );
+        githubEnv = {
+          GITHUB_APP_ID: "1234",
+          GITHUB_APP_PRIVATE_KEY: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...bytes))}\n-----END PRIVATE KEY-----`,
+        };
+        await env.DB.batch([
+          ...installationIds.map((id) =>
+            env.DB.prepare(
+              "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, 1, 1)",
+            ).bind(`cron/repo-${id}`, id),
+          ),
+          env.DB.prepare(
+            "insert into github_deliveries (delivery_id, body_sha256, received_at) values ('cron-old', 'cron-digest', 1)",
+          ),
+          env.DB.prepare(
+            "insert into github_events (id, delivery_id, repo, kind, insider, received_at) values ('cron-event', 'cron-old', 'cron/repo-300', 'pr_opened', 1, 1)",
+          ),
+          env.DB.prepare(
+            "insert into github_read_cache (cache_key, repo, kind, payload_json, fetched_at, expires_at) values ('cron-cache', 'cron/repo-300', 'pr', '{}', 1, 1)",
+          ),
+        ]);
+        if (userId) {
+          await env.DB.prepare(
+            "insert into github_follows (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at) select ?, repo, 'pr', 1, 'pr1', 'cron', 'agent', 1 from github_repos where repo like 'cron/repo-%'",
+          )
+            .bind(userId)
+            .run();
+        }
+      }
+      let installationChecks = 0;
+      const assertVerification = async () => {
+        expect(installationChecks).toBe(25);
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from github_repos where repo like 'cron/repo-%' and suspended_at is not null",
+          ).first<number>("n"),
+        ).toBe(25);
+        expect(
+          await env.DB.prepare(
+            "select permissions_ok from github_app_config where id = 'default'",
+          ).first<number>("permissions_ok"),
+        ).toBe(1);
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from github_follows where repo like 'cron/repo-%'",
+          ).first<number>("n"),
+        ).toBe(0);
+      };
+      const assertGithubRetention = async () => {
+        const row = await env.DB.prepare(`select
+          (select count(*) from github_deliveries where delivery_id = 'cron-old') as deliveries,
+          (select count(*) from github_events where id = 'cron-event') as events,
+          (select count(*) from github_read_cache where cache_key = 'cron-cache') as cache`).first();
+        expect(row).toEqual({ deliveries: 0, events: 0, cache: 0 });
+      };
       const fire = async (
         cron: string,
         scheduledTime: number,
@@ -993,7 +1085,11 @@ describe("#769 and revocation", () => {
           waitUntil: (p: Promise<unknown>) => waits.push(p),
           passThroughOnException() {},
         } as unknown as ExecutionContext;
-        await scheduled({ cron, scheduledTime }, inMode("d1", { DB: db }), ctx);
+        await scheduled(
+          { cron, scheduledTime },
+          inMode("d1", { ...githubEnv, DB: db }),
+          ctx,
+        );
         for (const result of await Promise.all(waits))
           if (Array.isArray(result) && result.some((r) => r?.status))
             expect(result.every((r) => r.status === "fulfilled")).toBe(true);
@@ -1001,8 +1097,12 @@ describe("#769 and revocation", () => {
       const day = 86_400_000;
       const slot = 20_000 * day + (3 * 60 + 18) * 60_000;
       const tickOnly = path === "regular recovery tick";
-      const cron =
-        tickOnly || path === "winning daily slot" ? RECOVERY_CRON : DAILY_CRON;
+      const standalone = !tickOnly && path !== "winning daily slot";
+      const cron = !standalone
+        ? RECOVERY_CRON
+        : path === "legacy standalone fallback"
+          ? "0 3 * * *"
+          : DAILY_CRON;
       const at = tickOnly
         ? slot + 60 * 60_000
         : path === "daily-only marker night"
@@ -1021,17 +1121,48 @@ describe("#769 and revocation", () => {
       const c = countingDb(env.DB);
       const f = vi
         .spyOn(globalThis, "fetch")
-        .mockImplementation(async () => new Response("", { status: 429 }));
+        .mockImplementation(async (input) => {
+          const url = new URL(
+            typeof input === "string" || input instanceof URL
+              ? input
+              : input.url,
+          );
+          if (configured && url.hostname === "api.github.com") {
+            if (url.pathname === "/app")
+              return Response.json({
+                slug: "cron-app",
+                permissions: GITHUB_APP_READ_PERMISSIONS,
+              });
+            if (url.pathname.startsWith("/app/installations/")) {
+              installationChecks++;
+              return Number(url.pathname.split("/").at(-1)) % 2 === 0
+                ? new Response(null, { status: 404 })
+                : Response.json({
+                    permissions: GITHUB_APP_READ_PERMISSIONS,
+                    suspended_at: "2026-01-01",
+                  });
+            }
+          }
+          return new Response("", { status: 429 });
+        });
       try {
         await fire(cron, at, c.db);
         const oauthQueries = tickOnly
           ? 0
-          : cron === DAILY_CRON
-            ? 3
+          : standalone
+            ? configured
+              ? 2
+              : 3
             : OAUTH_SWEEP_QUERIES;
         expect(c.oauthKv()).toHaveLength(oauthQueries);
+        if (configured)
+          console.log("CONFIGURED CRON CENSUS", path, c.sqls.length);
         expect(c.sqls.length).toBeLessThanOrEqual(50);
-        expect(c.sqls).toHaveLength(queries);
+        if (tickOnly) expect(c.sqls.length).toBeLessThanOrEqual(queries);
+        else
+          expect(c.sqls).toHaveLength(
+            queries + (configured && path === "winning daily slot" ? 4 : 0),
+          );
         expect(
           c.sqls.filter((sql) => sql.includes("and changes() = 1")),
         ).toHaveLength(leases);
@@ -1040,6 +1171,10 @@ describe("#769 and revocation", () => {
             sql.includes("select 1 from uploads where durable_key = ?"),
           ),
         ).toHaveLength(markers);
+        if (configured && path === "winning daily slot")
+          await assertVerification();
+        else expect(installationChecks).toBe(0);
+        if (configured && !tickOnly) await assertGithubRetention();
         const held = (await remainingLeases()).results;
         expect(held).toHaveLength(stageIds.length - leases);
         for (const row of held)
@@ -1060,9 +1195,31 @@ describe("#769 and revocation", () => {
             .bind(JSON.stringify(purgeIds))
             .all<{ id: string }>();
 
+        const separateVerifier = configured && standalone;
+        if (separateVerifier) {
+          await env.DB.prepare(
+            "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+          )
+            .bind(n, `${prefix}verify:`, nowS() - 10)
+            .run();
+          const verification = countingDb(env.DB);
+          await fire(cron, at + day, verification.db);
+          expect(verification.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
+          expect(verification.sqls).toHaveLength(11);
+          expect(verification.sqls.length).toBeLessThanOrEqual(50);
+          console.log(
+            "CONFIGURED CRON CENSUS standalone verification",
+            verification.sqls.length,
+          );
+          await assertVerification();
+          expect((await remainingLeases()).results).toHaveLength(
+            stageIds.length - leases,
+          );
+          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+        }
         if (purgeBacklog) {
           expect((await purgeRemaining()).results).toHaveLength(2);
-          if (cron === DAILY_CRON) {
+          if (standalone) {
             await env.DB.prepare(
               "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
             )
@@ -1070,14 +1227,10 @@ describe("#769 and revocation", () => {
               .run();
           }
           const next = countingDb(env.DB);
-          await fire(
-            cron,
-            at + (cron === DAILY_CRON ? 2 * day : 2 * 60_000),
-            next.db,
-          );
+          await fire(cron, at + (standalone ? 2 * day : 2 * 60_000), next.db);
           expect(next.sqls.length).toBeLessThanOrEqual(50);
           expect(next.oauthKv()).toHaveLength(
-            cron === DAILY_CRON ? OAUTH_SWEEP_QUERIES : 0,
+            standalone ? OAUTH_SWEEP_QUERIES : 0,
           );
           console.log("PURGE CENSUS", path, next.sqls.length);
           expect((await purgeRemaining()).results.map(({ id }) => id)).toEqual([
@@ -1096,11 +1249,11 @@ describe("#769 and revocation", () => {
           expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
           // Skip dates to verify the persisted turns are independent of
           // calendar parity, and keep counting every separate invocation.
-          for (let i = 2; i <= 10; i++) {
+          for (let i = 2; i <= (separateVerifier ? 20 : 10); i++) {
             const follow = countingDb(env.DB);
             await fire(
               cron,
-              at + i * (cron === DAILY_CRON ? 2 * day : 2 * 60_000),
+              at + i * (standalone ? 2 * day : 2 * 60_000),
               follow.db,
             );
             expect(follow.sqls.length).toBeLessThanOrEqual(50);
@@ -1111,9 +1264,48 @@ describe("#769 and revocation", () => {
           ).toHaveLength(0);
           expect((await remainingLeases()).results).toHaveLength(0);
           expect(await remainingMarkers()).toBe(0);
+          // Regular ticks reserve OAuth for the next winning daily slot.
+          if (tickOnly) {
+            const nextSlot = countingDb(env.DB);
+            await fire(cron, slot + day, nextSlot.db);
+            expect(nextSlot.sqls.length).toBeLessThanOrEqual(50);
+            expect(nextSlot.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
+            if (configured) {
+              await assertVerification();
+              await assertGithubRetention();
+            }
+            for (const key of legacyKeys.slice(0, 2))
+              expect(await env.FILES.head(key)).toBeNull();
+          }
+          const oauthLeft = () =>
+            env.DB.prepare(
+              "select count(*) as n from oauth_kv where key like ?",
+            )
+              .bind(`${prefix}%`)
+              .first<number>("n");
+          if (!standalone) {
+            expect(await oauthLeft()).toBe(1);
+            const finalSlot = countingDb(env.DB);
+            await fire(cron, slot + 2 * day, finalSlot.db);
+            expect(finalSlot.sqls.length).toBeLessThanOrEqual(50);
+            expect(finalSlot.oauthKv()).toHaveLength(1);
+          }
+          expect(await oauthLeft()).toBe(0);
         }
       } finally {
         f.mockRestore();
+        if (configured)
+          await env.DB.batch([
+            env.DB.prepare(
+              "delete from github_repos where repo like 'cron/repo-%'",
+            ),
+            env.DB.prepare(
+              "delete from github_app_config where id = 'default'",
+            ),
+            env.DB.prepare(
+              "delete from github_deliveries where delivery_id = 'cron-old'",
+            ),
+          ]);
         // The Workers test binding persists across tests in this file.
         await env.DB.prepare("delete from oauth_kv where key like ?")
           .bind(`${prefix}%`)
@@ -1137,10 +1329,26 @@ describe("#769 and revocation", () => {
           )
             .bind(JSON.stringify(legacyKeys))
             .run();
-          await env.FILES.delete([...orphanKeys, ...legacyKeys]);
+          await env.DB.prepare(
+            "delete from artifacts where id in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(purgeIds))
+            .run();
+          const leftKeys = await Promise.all(
+            purgeIds.flatMap((id) =>
+              [`files/${id}/`, stagedUploadPrefix(id)].map((prefix) =>
+                env.FILES.list({ prefix }),
+              ),
+            ),
+          );
+          await env.FILES.delete([
+            ...orphanKeys,
+            ...legacyKeys,
+            ...leftKeys.flatMap(({ objects }) => objects.map(({ key }) => key)),
+          ]);
         }
         await env.DB.prepare(
-          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery')",
+          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery', 'cron_github_turn')",
         ).run();
       }
     },

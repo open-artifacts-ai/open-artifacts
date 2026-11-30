@@ -123,6 +123,15 @@ it.each(["fresh install", "upgrade from 0064"])(
           "insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, created_at, expires_at) values ('item', 'hold', 't1', 'c1', 'agent', 'ask', 1, 99)",
           "insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, consumed, received_at) values ('legacy-upload', 'old', 'owner', 'files/old/legacy', 3, 'text/plain', 'legacy.txt', 1, 0, -1)",
           "insert into listed_deliveries (id, receiver_id, sender_id, artifact_id, comment_id, agent_key, created_at) values ('delivery', 'owner', 'friend', 'old', 'c2', 'agent', 1)",
+          "insert into github_repos (repo, visibility, installation_id, added_by, created_at, updated_at) values ('fixture/repo', 'private', 12, 'owner', 1, 1)",
+          "insert into github_repo_access (repo, user_id, granted_by, created_at) values ('fixture/repo', 'friend', 'owner', 1)",
+          "insert into github_follows (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at) values ('owner', 'fixture/repo', 'pr', 4, 'p4', 'team', 'agent', 1)",
+          "insert into github_prs (repo, pr_number, head_sha, updated_at) values ('fixture/repo', 4, 'head', 1)",
+          "insert into github_branch_heads (repo, ref_hash, head_sha, updated_at) values ('fixture/repo', 'ref', 'head', 1)",
+          "insert into github_deliveries (delivery_id, body_sha256, received_at) values ('delivery-1', 'digest', 1)",
+          "insert into github_events (id, delivery_id, repo, kind, pr_number, insider, received_at) values ('event-1', 'delivery-1', 'fixture/repo', 'pr_opened', 4, 1, 1)",
+          "insert into github_app_config (id, app_id, app_slug, permissions_ok, permissions_checked_at, connected_by, created_at, updated_at) values ('default', '1234', 'fixture', 1, 1, 'owner', 1, 1)",
+          "insert into github_read_cache (cache_key, repo, kind, etag, payload_json, fetched_at, expires_at) values ('pr4', 'fixture/repo', 'pr', 'etag', '{}', 1, 100)",
         ].map(prepare),
       );
 
@@ -138,6 +147,15 @@ it.each(["fresh install", "upgrade from 0064"])(
         "held_requests",
         "held_request_items",
         "listed_deliveries",
+        "github_repos",
+        "github_repo_access",
+        "github_follows",
+        "github_prs",
+        "github_branch_heads",
+        "github_deliveries",
+        "github_events",
+        "github_app_config",
+        "github_read_cache",
       ];
       const snapshot = () =>
         DB.batch<Record<string, unknown>>([
@@ -161,7 +179,7 @@ it.each(["fresh install", "upgrade from 0064"])(
         );
       const before = await snapshot();
       expect(before.map((rows) => rows.length)).toEqual([
-        2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
       if (scenario === "upgrade from 0064") {
         await apply(target);

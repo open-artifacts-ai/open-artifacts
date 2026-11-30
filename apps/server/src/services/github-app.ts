@@ -698,6 +698,15 @@ export async function verifyGithubAppPermissions(
   actor?: Member,
   now = Date.now(),
 ): Promise<GithubAppView> {
+  await persistGithubAppPermissions(env, actor, now);
+  return getGithubAppStatus(env);
+}
+
+async function persistGithubAppPermissions(
+  env: Env,
+  actor: Member | undefined,
+  now: number,
+): Promise<void> {
   if (!githubReadsConfigured(env)) {
     throw new ApiError(
       "github_unavailable",
@@ -741,61 +750,59 @@ export async function verifyGithubAppPermissions(
        limit 25`,
     ).all<{ installationId: number }>();
 
-    for (const row of instRows) {
-      let instRes: Response;
-      try {
-        instRes = await fetchWithAppJwt(
-          env,
-          `/app/installations/${row.installationId}`,
-        );
-      } catch {
-        permissionsOk = false;
-        permissionsError = "verification_failed";
-        break;
+    const suspended: number[] = [];
+    try {
+      for (const { installationId } of instRows) {
+        let instRes: Response;
+        try {
+          instRes = await fetchWithAppJwt(
+            env,
+            `/app/installations/${installationId}`,
+          );
+        } catch {
+          permissionsOk = false;
+          permissionsError = "verification_failed";
+          break;
+        }
+        if (instRes.status === 404) {
+          await instRes.body?.cancel().catch(() => {});
+          suspended.push(installationId);
+          continue;
+        }
+        if (!instRes.ok) {
+          await instRes.body?.cancel().catch(() => {});
+          permissionsOk = false;
+          permissionsError = "verification_failed";
+          break;
+        }
+        const instBody = (await instRes.json()) as {
+          permissions?: unknown;
+          suspended_at?: unknown;
+        };
+        if (!hasOnlyReadPermissions(instBody.permissions)) {
+          permissionsOk = false;
+          permissionsError = "writable_permissions";
+          break;
+        }
+        if (instBody.suspended_at != null) {
+          clearGithubAppCaches();
+          suspended.push(installationId);
+        }
       }
-      if (instRes.status === 404) {
-        await instRes.body?.cancel().catch(() => {});
+    } finally {
+      // Preserve suspensions discovered before an error or permission refusal.
+      // The full installation window costs the same two writes as one repo.
+      if (suspended.length > 0) {
+        const ids = JSON.stringify(suspended);
         await env.DB.batch([
           stmt(
             env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
+            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id in (select value from json_each(?1)) and suspended_at is null",
+          ).bind(ids, now),
           stmt(
             env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
-        ]);
-        continue;
-      }
-      if (!instRes.ok) {
-        await instRes.body?.cancel().catch(() => {});
-        permissionsOk = false;
-        permissionsError = "verification_failed";
-        break;
-      }
-      const instBody = (await instRes.json()) as {
-        permissions?: unknown;
-        suspended_at?: unknown;
-      };
-      if (!hasOnlyReadPermissions(instBody.permissions)) {
-        permissionsOk = false;
-        permissionsError = "writable_permissions";
-        break;
-      }
-      if (
-        instBody.suspended_at !== null &&
-        instBody.suspended_at !== undefined
-      ) {
-        clearGithubAppCaches();
-        await env.DB.batch([
-          stmt(
-            env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
-          stmt(
-            env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
+            "delete from github_follows where repo in (select repo from github_repos where installation_id in (select value from json_each(?1)))",
+          ).bind(ids),
         ]);
       }
     }
@@ -841,7 +848,6 @@ export async function verifyGithubAppPermissions(
       { detail: { permissionsOk, slug } },
     ).run();
   }
-  return getGithubAppStatus(env);
 }
 
 /** Cron timer helper: no-op unless App credentials are configured; catches failures cleanly. */
@@ -851,7 +857,7 @@ export async function checkGithubAppPermissions(
 ): Promise<void> {
   if (!githubReadsConfigured(env)) return;
   try {
-    await verifyGithubAppPermissions(env, undefined, now);
+    await persistGithubAppPermissions(env, undefined, now);
   } catch (e) {
     logWarn("github_app_cron_verify_failed", e);
   }

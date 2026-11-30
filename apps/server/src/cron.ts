@@ -250,22 +250,21 @@ async function run(
     const at = event.scheduledTime ?? Date.now();
     const nightly = inDailySlot(at) && (await claimDaily(env, at));
     const now = Date.now();
-    if (!nightly && (await takePurgeTurn(env, now, "recovery"))) {
+    // The winning slot gets the daily D1 envelope. The next recovery tick
+    // resumes indexing, fan-out and staged cleanup with its own budget.
+    if (nightly) return daily(env, ctx, now, false, "slot");
+    if (await takePurgeTurn(env, now, "recovery")) {
       ctx.waitUntil(purgeDeleted(env, now, true));
       return;
     }
-    // Leave staged maintenance to the other ticks when this tick runs the
-    // whole daily inventory. waitUntil tasks share the invocation's budget.
     ctx.waitUntil(
       Promise.all([
         sweepLostIndexJobs(env, at, "tick").catch((e) =>
           logError("cron_task_failed", e),
         ),
-        nightly
-          ? undefined
-          : sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
-              (e) => logError("cron_task_failed", e),
-            ),
+        sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+          (e) => logError("cron_task_failed", e),
+        ),
       ]),
     );
     // #2719: the members a run-version change has not reached yet (one read
@@ -276,7 +275,6 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (nightly) await daily(env, ctx, now, false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
@@ -364,10 +362,25 @@ async function daily(
 ): Promise<void> {
   // One line per daily run: Platform checks exactly one per UTC day.
   logInfo("cron_daily_ran", { day: utcDay(now), via });
-  const purgeOnly = via === "daily" && (await takePurgeTurn(env, now, "daily"));
+  const configured = githubReadsConfigured(env);
   const dayMark = mark
     ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
     : null;
+  // Standalone callbacks have no intervening recovery ticks. Give the
+  // verifier its own persisted turn without advancing either upload or purge.
+  if (
+    via === "daily" &&
+    configured &&
+    (await takeGithubVerificationTurn(env))
+  ) {
+    settleDaily(ctx, [
+      checkGithubAppPermissions(env, now),
+      sweepOAuthStore(env, now),
+      dayMark,
+    ]);
+    return;
+  }
+  const purgeOnly = via === "daily" && (await takePurgeTurn(env, now, "daily"));
   if (purgeOnly) {
     // A standalone daily trigger alternates purge and the other daily jobs
     // under backlog. OAuth still gets its bounded slot on every daily run.
@@ -384,9 +397,12 @@ async function daily(
     sweepInboxLater(env, now),
     sweepEmailEvents(env, now),
     sweepUngrantedClients(env, now),
-    // Leave room for the GitHub sweep on daily-only lease nights. Slot
-    // ticks skip staged reclaim and can use the full OAuth sweep budget.
-    sweepOAuthStore(env, now, via === "daily" ? 3 : OAUTH_SWEEP_QUERIES),
+    // Configured standalone work spends one extra statement choosing its turn.
+    sweepOAuthStore(
+      env,
+      now,
+      via === "slot" ? OAUTH_SWEEP_QUERIES : configured ? 2 : 3,
+    ),
     reindexStale(env, now),
     sweepEmailCounters(env, now),
     sweepLoginCodes(env, now),
@@ -395,7 +411,7 @@ async function daily(
     expirePending(env, now, { cron: true }),
     sweepAuditEvents(env, now),
     sweepGithubData(env, now),
-    githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
+    via === "slot" && configured ? checkGithubAppPermissions(env, now) : null,
     // #2632: the one setup reminder, three days after a first login.
     sendSetupReminders(env, now),
     // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
@@ -412,6 +428,23 @@ async function daily(
     // per-install triggers): nothing to mark.
     dayMark,
   ]);
+}
+
+async function takeGithubVerificationTurn(env: Env): Promise<boolean> {
+  try {
+    return (
+      (await stmt(
+        env.DB,
+        `insert into settings (key, value) values ('cron_github_turn', 'other')
+       on conflict (key) do update set value =
+         case settings.value when 'other' then 'github' else 'other' end
+       returning value`,
+      ).first<string>("value")) === "github"
+    );
+  } catch (error) {
+    logError("cron_github_turn_failed", error);
+    return false;
+  }
 }
 
 function settleDaily(ctx: ExecutionContext, jobs: unknown[]) {
