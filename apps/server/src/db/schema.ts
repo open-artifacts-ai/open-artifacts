@@ -1483,9 +1483,13 @@ export const githubDeliveries = sqliteTable(
   "github_deliveries",
   {
     deliveryId: text("delivery_id").primaryKey(),
+    bodySha256: text("body_sha256").notNull(),
     receivedAt: integer("received_at").notNull(),
   },
-  (t) => [index("github_deliveries_received_idx").on(t.receivedAt)],
+  (t) => [
+    uniqueIndex("github_deliveries_body_idx").on(t.bodySha256),
+    index("github_deliveries_received_idx").on(t.receivedAt),
+  ],
 );
 
 /**

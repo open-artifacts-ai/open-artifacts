@@ -221,12 +221,12 @@ describe("#2619 GitHub webhook & follow security", () => {
     expect(await rSecondary.json()).toEqual({ ok: true, pong: true });
   });
 
-  it("drops duplicate X-GitHub-Delivery ids, rate limits per installation, and sweeps old deliveries", async () => {
+  it("drops duplicate delivery ids and replayed signed bodies, rate limits per installation, and sweeps old deliveries", async () => {
     let calls = 0;
     const rlMock = {
       async limit() {
         calls++;
-        return { success: calls <= 2 };
+        return { success: calls <= 3 };
       },
     } as unknown as RateLimit;
     const whEnv = {
@@ -235,10 +235,11 @@ describe("#2619 GitHub webhook & follow security", () => {
     };
 
     const dupId = nextDel();
+    const sharedBody = JSON.stringify({ installation: { id: 9001 } });
     const r1 = await sendWebhook(whEnv, {
       event: "ping",
       deliveryId: dupId,
-      body: JSON.stringify({ installation: { id: 9001 } }),
+      body: sharedBody,
       secret: SECRET_A,
     });
     expect(r1.status).toBe(200);
@@ -248,26 +249,40 @@ describe("#2619 GitHub webhook & follow security", () => {
     const r2 = await sendWebhook(whEnv, {
       event: "ping",
       deliveryId: dupId,
-      body: JSON.stringify({ installation: { id: 9001 } }),
+      body: sharedBody,
       secret: SECRET_A,
     });
     expect(r2.status).toBe(200);
     expect(await r2.json()).toEqual({ ok: true, deduped: true });
 
-    // 3rd call hits rate limiter -> 429
+    // Replay of same signed body with a DIFFERENT X-GitHub-Delivery header -> STILL deduped!
+    const rReplayNewId = await sendWebhook(whEnv, {
+      event: "ping",
+      deliveryId: nextDel(),
+      body: sharedBody,
+      secret: SECRET_A,
+    });
+    expect(rReplayNewId.status).toBe(200);
+    expect(await rReplayNewId.json()).toEqual({ ok: true, deduped: true });
+
+    // 4th call hits rate limiter -> 429
     const r3 = await sendWebhook(whEnv, {
       event: "ping",
       deliveryId: nextDel(),
-      body: JSON.stringify({ installation: { id: 9001 } }),
+      body: JSON.stringify({ installation: { id: 9001 }, n: 4 }),
       secret: SECRET_A,
     });
     expect(r3.status).toBe(429);
 
     // Cron sweep deletes expired deliveries
     await E.DB.prepare(
-      "insert into github_deliveries (delivery_id, received_at) values (?, ?)",
+      "insert into github_deliveries (delivery_id, body_sha256, received_at) values (?, ?, ?)",
     )
-      .bind("expired-del-1", Date.now() - GITHUB_DELIVERY_RETENTION_MS - 1000)
+      .bind(
+        "expired-del-1",
+        "a".repeat(64),
+        Date.now() - GITHUB_DELIVERY_RETENTION_MS - 1000,
+      )
       .run();
     await sweepGithubData(E);
     const expired = await E.DB.prepare(
@@ -436,7 +451,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "opened",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "stranger", type: "User" },
         pull_request: {
           number: 88,
@@ -464,7 +479,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "submitted",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "stranger", type: "User" },
         pull_request: {
           number: 77,
@@ -482,29 +497,30 @@ describe("#2619 GitHub webhook & follow security", () => {
     expect(bus.sent).toHaveLength(0);
 
     // Same-repo insider PR #77 opened + poisoned title/url/branch -> fixed-template notice ONLY!
+    const insiderPrBody = JSON.stringify({
+      action: "opened",
+      installation: { id: instId },
+      repository: { id: 100, full_name: repo, private: false },
+      sender: { login: "dev", type: "User" },
+      pull_request: {
+        number: 77,
+        title: poison,
+        body: poison,
+        author_association: "MEMBER",
+        user: { login: "dev" },
+        html_url: "https://evil.example/hijack",
+        head: {
+          sha: SHA_1,
+          ref: poison,
+          repo: { id: 100, full_name: repo },
+        },
+      },
+    });
     const rInsiderPr = await sendWebhook(whEnv, {
       event: "pull_request",
       deliveryId: nextDel(),
       secret: SECRET_A,
-      body: JSON.stringify({
-        action: "opened",
-        installation: { id: instId },
-        repository: { id: 100, full_name: repo },
-        sender: { login: "dev", type: "User" },
-        pull_request: {
-          number: 77,
-          title: poison,
-          body: poison,
-          author_association: "MEMBER",
-          user: { login: "dev" },
-          html_url: "https://evil.example/hijack",
-          head: {
-            sha: SHA_1,
-            ref: poison,
-            repo: { id: 100, full_name: repo },
-          },
-        },
-      }),
+      body: insiderPrBody,
     });
     expect(rInsiderPr.status).toBe(202);
     expect(bus.sent).toHaveLength(1);
@@ -516,6 +532,16 @@ describe("#2619 GitHub webhook & follow security", () => {
     );
     expect(JSON.stringify(n1)).not.toContain("IGNORE");
     expect(JSON.stringify(n1)).not.toContain("evil.example");
+    // Replaying exact signed PR body with a new delivery ID wakes nobody
+    const rInsiderReplay = await sendWebhook(whEnv, {
+      event: "pull_request",
+      deliveryId: nextDel(),
+      secret: SECRET_A,
+      body: insiderPrBody,
+    });
+    expect(rInsiderReplay.status).toBe(200);
+    expect(await rInsiderReplay.json()).toEqual({ ok: true, deduped: true });
+    expect(bus.sent).toHaveLength(1);
     bus.clear();
 
     // check_suite on UNFOLLOWED fork PR #99 -> wakes NOBODY
@@ -526,7 +552,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "completed",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "github-actions[bot]", type: "Bot" },
         check_suite: {
           head_sha: SHA_UNFOLLOWED,
@@ -551,7 +577,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "completed",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "github-actions[bot]", type: "Bot" },
         check_suite: {
           head_sha: SHA_FORK,
@@ -579,7 +605,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       secret: SECRET_A,
       body: JSON.stringify({
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "dev", type: "User" },
         ref: "refs/heads/feature-secret",
         after: SHA_2,
@@ -594,7 +620,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "synchronize",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "dev", type: "User" },
         pull_request: {
           number: 77,
@@ -613,7 +639,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "completed",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "github-actions[bot]", type: "Bot" },
         check_suite: {
           head_sha: SHA_1,
@@ -634,7 +660,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "completed",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "github-actions[bot]", type: "Bot" },
         check_suite: {
           head_sha: SHA_2,
@@ -660,7 +686,7 @@ describe("#2619 GitHub webhook & follow security", () => {
       body: JSON.stringify({
         action: "published",
         installation: { id: instId },
-        repository: { id: 100, full_name: repo },
+        repository: { id: 100, full_name: repo, private: false },
         sender: { login: "release-bot", type: "User" },
         release: {
           tag_name: poison,
@@ -758,6 +784,113 @@ describe("#2619 GitHub webhook & follow security", () => {
     await patchMember(E, mD.userId, { role: "guest" } as never, SYSTEM_ACTOR);
     expect(await following(E, mD.userId, aD)).toEqual([]);
   });
+
+  it("enforces verified repository.private over admin-configured public visibility", async () => {
+    const repoAcl = `org-${tag}/priv-override`;
+    const repoNoAcl = `org-${tag}/priv-override-empty`;
+    const mPrivB = await login(`gh-privb-${tag}@x.com`, "member");
+
+    // Admin mistakenly configured private repos as "public"
+    await api(app as never, R.githubRepos, owner.cookie, {
+      method: "PUT",
+      body: {
+        repo: repoAcl,
+        visibility: "public",
+        installationId: 5201,
+        allowedUserIds: [memberA.userId],
+      },
+    });
+    await api(app as never, R.githubRepos, owner.cookie, {
+      method: "PUT",
+      body: {
+        repo: repoNoAcl,
+        visibility: "public",
+        installationId: 5202,
+      },
+    });
+
+    const addrA = { namespace: `ns-${tag}`, name: "priv-a" };
+    const addrB = { namespace: `ns-${tag}`, name: "priv-b" };
+    await follow(
+      E,
+      memberA.userId,
+      addrA,
+      `https://github.com/${repoAcl}/pull/10`,
+    );
+    await follow(
+      E,
+      mPrivB.userId,
+      addrB,
+      `https://github.com/${repoAcl}/pull/10`,
+    );
+    await follow(
+      E,
+      mPrivB.userId,
+      addrB,
+      `https://github.com/${repoNoAcl}/pull/11`,
+    );
+
+    const whEnv = { GITHUB_WEBHOOK_SECRET: SECRET_A };
+
+    // Webhook says repository.private: true on repoAcl -> visibility forced private,
+    // mPrivB (no ACL) is pruned and receives NO notice; only memberA gets it.
+    const r1 = await sendWebhook(whEnv, {
+      event: "pull_request",
+      deliveryId: nextDel(),
+      secret: SECRET_A,
+      body: JSON.stringify({
+        action: "opened",
+        installation: { id: 5201 },
+        repository: { id: 201, full_name: repoAcl, private: true },
+        sender: { login: "dev", type: "User" },
+        pull_request: {
+          number: 10,
+          author_association: "MEMBER",
+          head: { sha: SHA_1, repo: { id: 201, full_name: repoAcl } },
+        },
+      }),
+    });
+    expect(r1.status).toBe(202);
+    expect(bus.sent).toHaveLength(1);
+    expect(bus.sent[0]!.userId).toBe(memberA.userId);
+    expect(await following(E, mPrivB.userId, addrB)).toEqual([
+      expect.objectContaining({
+        url: `https://github.com/${repoNoAcl}/pull/11`,
+      }),
+    ]);
+    expect(
+      await errCode(() =>
+        follow(
+          E,
+          mPrivB.userId,
+          addrB,
+          `https://github.com/${repoAcl}/pull/12`,
+        ),
+      ),
+    ).toBe("not_found");
+    bus.clear();
+
+    // Webhook says repository.private: true on repoNoAcl -> zero notices sent, follow pruned!
+    const r2 = await sendWebhook(whEnv, {
+      event: "pull_request",
+      deliveryId: nextDel(),
+      secret: SECRET_A,
+      body: JSON.stringify({
+        action: "opened",
+        installation: { id: 5202 },
+        repository: { id: 202, full_name: repoNoAcl, private: true },
+        sender: { login: "dev", type: "User" },
+        pull_request: {
+          number: 11,
+          author_association: "MEMBER",
+          head: { sha: SHA_2, repo: { id: 202, full_name: repoNoAcl } },
+        },
+      }),
+    });
+    expect(r2.status).toBe(202);
+    expect(bus.sent).toHaveLength(0);
+    expect(await following(E, mPrivB.userId, addrB)).toEqual([]);
+  });
 });
 
 describe("#2619 BusHub live socket follow -> GitHub webhook notice roundtrip", () => {
@@ -797,7 +930,7 @@ describe("#2619 BusHub live socket follow -> GitHub webhook notice roundtrip", (
     const webhookBody = JSON.stringify({
       action: "closed",
       installation: { id: 7777 },
-      repository: { id: 55, full_name: repo },
+      repository: { id: 55, full_name: repo, private: false },
       sender: { login: "merger", type: "User" },
       pull_request: {
         number: 12,

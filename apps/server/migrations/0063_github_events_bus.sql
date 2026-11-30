@@ -69,8 +69,10 @@ CREATE INDEX `github_branch_heads_sha_idx` ON `github_branch_heads` (`repo`,`hea
 
 CREATE TABLE `github_deliveries` (
 	`delivery_id` text PRIMARY KEY NOT NULL,
+	`body_sha256` text NOT NULL,
 	`received_at` integer NOT NULL
 );
+CREATE UNIQUE INDEX `github_deliveries_body_idx` ON `github_deliveries` (`body_sha256`);
 CREATE INDEX `github_deliveries_received_idx` ON `github_deliveries` (`received_at`);
 
 CREATE TABLE `github_events` (

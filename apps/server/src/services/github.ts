@@ -51,8 +51,8 @@ import { authConfig } from "../auth/config.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
-import { sha256Hex } from "../util/crypto.js";
+import { logError, logInfo, logWarn } from "../log.js";
+import { sha256Hex, sha256HexBytes } from "../util/crypto.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
   addressKey,
@@ -898,13 +898,18 @@ export async function handleGithubWebhook(
     }
   }
 
-  // 5. Deduplicate by X-GitHub-Delivery (drop replays).
+  // 5. Deduplicate on BOTH X-GitHub-Delivery and SHA-256 of raw verified body
+  // (HMAC only covers raw body bytes, so replaying a captured signed payload
+  // with a fresh X-GitHub-Delivery or altered event header is still dropped).
+  const bodySha256 = await sha256HexBytes(rawBody);
   const seen = await stmt(
     env.DB,
-    `insert into github_deliveries (delivery_id, received_at) values (?1, ?2)
-     on conflict do nothing returning delivery_id as deliveryId`,
+    `insert into github_deliveries (delivery_id, body_sha256, received_at)
+     values (?1, ?2, ?3)
+     on conflict do nothing
+     returning delivery_id as deliveryId`,
   )
-    .bind(deliveryId, now)
+    .bind(deliveryId, bodySha256, now)
     .first<{ deliveryId: string }>();
   if (!seen) {
     logInfo("github_webhook_duplicate", { deliveryId });
@@ -986,6 +991,27 @@ export async function handleGithubWebhook(
 
   const repoId = repoObj ? numId(repoObj.id) : null;
 
+  // Enforce verified repository.private over admin-configured visibility:
+  // a repo reported as private by GitHub must never be treated as public.
+  // Never loosen private -> public automatically.
+  let effectiveRepoRow = repoRow;
+  const repoPrivate = repoObj?.private;
+  if (repoPrivate === true) {
+    if (repoRow.visibility !== "private") {
+      await stmt(
+        env.DB,
+        "update github_repos set visibility = 'private', updated_at = ?2 where repo = ?1 and visibility <> 'private'",
+      )
+        .bind(repoFull, now)
+        .run();
+      await pruneUnauthorizedRepoFollows(env, repoFull);
+      logWarn("github_repo_forced_private", undefined, { repo: repoFull });
+    }
+    effectiveRepoRow = { ...repoRow, visibility: "private" };
+  } else if (repoPrivate !== false) {
+    effectiveRepoRow = { ...repoRow, visibility: "private" };
+  }
+
   // 9. Track same-repo branch heads silently on `push` (zero notifications).
   if (event === "push") {
     const ref = typeof payload.ref === "string" ? payload.ref : "";
@@ -1016,7 +1042,7 @@ export async function handleGithubWebhook(
     event,
     action,
     payload,
-    repoRow,
+    effectiveRepoRow,
     repoId,
     senderLogin,
     deliveryId,

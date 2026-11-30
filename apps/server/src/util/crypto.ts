@@ -54,11 +54,21 @@ export async function hmacVerify(
   return crypto.subtle.verify("HMAC", await getKey(key), raw, enc.encode(data));
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  const input =
+    bytes.buffer instanceof ArrayBuffer
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : new Uint8Array(bytes);
+  const d = await crypto.subtle.digest("SHA-256", input);
+  return bytesToHex(new Uint8Array(d));
+}
+
 export async function sha256Hex(s: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
-  return [...new Uint8Array(d)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return sha256HexBytes(enc.encode(s));
 }
 
 /**

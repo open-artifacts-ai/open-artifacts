@@ -1152,6 +1152,7 @@ export const RULES: Record<string, Rule> = {
     rows: (c) => c.count("github_deliveries"),
     row: (i, c) => ({
       delivery_id: `del_${i}`,
+      body_sha256: `${i.toString(16).padStart(64, "0")}`,
       received_at: c.time(),
     }),
   },
