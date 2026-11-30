@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.301.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.301.0...v0.301.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **comments:** send notification emails for person [@mentions](https://github.com/mentions) ([#3564](https://github.com/open-artifacts-ai/open-artifacts/issues/3564)) ([#3566](https://github.com/open-artifacts-ai/open-artifacts/issues/3566)) ([d28f183](https://github.com/open-artifacts-ai/open-artifacts/commit/d28f183fd8c67afec68cdce6b39a0d83b204830f))
+
 ## [0.301.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.300.0...v0.301.0) (2026-11-30)
 
 
