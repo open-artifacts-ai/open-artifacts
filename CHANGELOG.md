@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.297.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.0...v0.297.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **inbox:** resolve agent role at item timestamp after handover ([#3544](https://github.com/open-artifacts-ai/open-artifacts/issues/3544)) ([#3547](https://github.com/open-artifacts-ai/open-artifacts/issues/3547)) ([1560f63](https://github.com/open-artifacts-ai/open-artifacts/commit/1560f63b7ab3f151baf2430fda34eb6e6e2cde94))
+
 ## [0.297.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.296.0...v0.297.0) (2026-11-30)
 
 
