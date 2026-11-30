@@ -11746,7 +11746,7 @@ export class BusHub extends DurableObject<Env> {
         text: n.text,
         ack,
         foldN,
-        foldRef: foldN > 0 ? n.artifactId : null,
+        foldRef: foldN > 0 ? (n.artifactId ?? null) : null,
         foldAcks: folds.length > 0 ? JSON.stringify(folds) : null,
         toIdentity: heldIdentity,
         meta: noticeMetaOf(n),

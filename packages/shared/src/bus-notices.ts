@@ -19,12 +19,14 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `commented` (#682): a comment was added to an artifact the agent follows. */
 /** `ask_answered` (#1535): a person answered an ask the agent's member posted. */
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
+/** `github` (#2619): a verified fixed-template GitHub event for a followed PR or repo. */
 export type NoticeKind =
   | "changed"
   | "comment"
   | "commented"
   | "ask_answered"
-  | "ask_later";
+  | "ask_later"
+  | "github";
 
 /**
  * One notice for one address in one member's bus: the shape the server
@@ -39,9 +41,9 @@ export type BusNotice = {
   kind: NoticeKind;
   /** Always NOTICE_SENDER. */
   from: typeof NOTICE_SENDER;
-  artifactId: string;
-  version: number;
-  /** `<origin>/a/<id>` */
+  artifactId?: string;
+  version?: number;
+  /** `<origin>/a/<id>` or canonical GitHub URL (`https://github.com/owner/repo/...`). */
   url: string;
   to: BusAddress;
   /**

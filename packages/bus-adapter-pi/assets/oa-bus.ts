@@ -923,31 +923,36 @@ const TOOLS = [
   },
   {
     name: "oabus_follow",
-    label: "Open Artifacts bus: follow artifact",
+    label: "Open Artifacts bus: follow artifact or GitHub",
     description:
-      "Follow an Open Artifacts artifact, by id or link, to get a notice when it changes.",
+      "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
     parameters: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "oabus_unfollow",
-    label: "Open Artifacts bus: unfollow artifact",
-    description: "Stop following an artifact, by id or link.",
+    label: "Open Artifacts bus: unfollow artifact or GitHub",
+    description:
+      "Stop following an artifact, GitHub PR, or repo releases (id or link).",
     parameters: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "oabus_following",
     label: "Open Artifacts bus: list follows",
-    description: "List the artifacts you follow.",
+    description: "List the artifacts and GitHub PRs or repos you follow.",
     parameters: none,
   },
   {
@@ -2108,10 +2113,15 @@ export default function oaBus(pi: Pi): void {
     args: Json,
     link: Link,
   ): Promise<string> => {
-    const artifact =
-      typeof args.artifact === "string" ? args.artifact.trim() : "";
+    const raw =
+      typeof args.target === "string" && args.target.trim()
+        ? args.target
+        : args.artifact;
+    const artifact = typeof raw === "string" ? raw.trim() : "";
     if (name !== "following" && !artifact)
-      throw new Error("oa-bus: artifact is required (an id or a link)");
+      throw new Error(
+        "oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)",
+      );
     const r = await link.request(
       name === "following" ? { type: name } : { type: name, artifact },
     );

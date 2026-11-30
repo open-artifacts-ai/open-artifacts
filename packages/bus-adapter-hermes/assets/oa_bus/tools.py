@@ -89,27 +89,31 @@ TOOLS = [
     },
     {
         "name": "oabus_follow",
-        "description": "Follow an Open Artifacts artifact, by id or link, to get a notice when it changes.",
+        "description": "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
         "parameters": {
             "type": "object",
-            "properties": {"artifact": {"type": "string"}},
-            "required": ["artifact"],
+            "properties": {
+                "artifact": {"type": "string"},
+                "target": {"type": "string"},
+            },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_unfollow",
-        "description": "Stop following an artifact, by id or link.",
+        "description": "Stop following an artifact, GitHub PR, or repo releases (id or link).",
         "parameters": {
             "type": "object",
-            "properties": {"artifact": {"type": "string"}},
-            "required": ["artifact"],
+            "properties": {
+                "artifact": {"type": "string"},
+                "target": {"type": "string"},
+            },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_following",
-        "description": "List the artifacts you follow.",
+        "description": "List the artifacts and GitHub PRs or repos you follow.",
         "parameters": _NONE,
     },
 ]
@@ -212,10 +216,11 @@ def run(name, args, link):
 
 
 def _follow(name, args, link):
-    """follow, unfollow and following (#1317). Refusals are the hub's or daemon's copy, as-is."""
-    artifact = args.get("artifact").strip() if isinstance(args.get("artifact"), str) else ""
+    """follow, unfollow and following (#1317, #2619). Refusals are the hub's or daemon's copy, as-is."""
+    raw = args.get("target") if isinstance(args.get("target"), str) and args.get("target").strip() else args.get("artifact")
+    artifact = raw.strip() if isinstance(raw, str) else ""
     if name != "following" and not artifact:
-        raise ToolError("oa-bus: artifact is required (an id or a link)")
+        raise ToolError("oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)")
     r = link.request({"type": name} if name == "following" else {"type": name, "artifact": artifact})
     if r["type"] == "followed":
         return copy.follow_text(str(r["url"]))

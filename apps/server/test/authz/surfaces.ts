@@ -2270,6 +2270,47 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #2619: GitHub repository management (owner/admin only).
+  "PUT /api/v1/integrations/github/repos": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: { repo: "open-artifacts-ai/probe-repo", visibility: "private" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none/access",
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/none/access",
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+  },
+  "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/probe-repo",
+      }),
+      allow: ok(204),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/integrations/github/repos/open-artifacts-ai/probe-repo",
+      }),
+      allow: ok(204),
+    },
+  },
   // No body to refuse. Only ever the caller's own marker, and idempotent.
   "POST /api/v1/notices/guest_shares/dismiss": {
     refuse: { req: async () => ({ path: "" }), allow: ok(204) },
@@ -2772,6 +2813,17 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/directory/disconnect", org("directory.disconnect")],
   ["DELETE /api/v1/directory", org("directory.disconnect")],
   ["POST /api/v1/admin/broker-check", org("broker.check")],
+  ["GET /api/v1/integrations/github/repos", org("github.manage"), [200]],
+  ["PUT /api/v1/integrations/github/repos", org("github.manage")],
+  [
+    "PUT /api/v1/integrations/github/repos/:owner/:name/access",
+    org("github.manage"),
+  ],
+  [
+    "DELETE /api/v1/integrations/github/repos/:owner/:name",
+    org("github.manage"),
+  ],
+  ["GET /api/v1/integrations/github/events", org("github.read"), [200]],
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/artifacts", org("artifact.create")],
@@ -2920,6 +2972,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
+  // #2619: signed HMAC webhook (no session, verified before parsing).
+  "POST /webhooks/github",
   // #1291: the bus device flow and approval page (the handlers check the
   // session, canConnect and the form token) and the machine-token socket.
   "POST /bus/device",

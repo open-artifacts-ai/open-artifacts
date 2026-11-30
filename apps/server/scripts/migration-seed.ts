@@ -77,6 +77,13 @@ export const SHAPE = {
   comment_pictures: 20_000, // #2508: one comment in a few carries a picture
   email_optouts: 2_000, // #2590: an address that chose "Don't email me again"
   audit_events: 1_000_000,
+  github_repos: 100,
+  github_repo_access: 500,
+  github_follows: 5_000,
+  github_prs: 2_000,
+  github_branch_heads: 500,
+  github_deliveries: 2_000,
+  github_events: 5_000,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -1059,6 +1066,110 @@ export const RULES: Record<string, Rule> = {
         target_type: target,
         target_id: targetId,
         detail,
+      };
+    },
+  },
+  github_repos: {
+    rows: (c) => c.count("github_repos"),
+    row: (i, c) => {
+      const t = c.time();
+      const admin = c.users[0]?.id ?? null;
+      return {
+        repo: `org/repo-${i}`,
+        visibility: i % 2 === 0 ? "private" : "public",
+        installation_id: 1000 + i,
+        insider_logins: '["octocat"]',
+        added_by: admin,
+        suspended_at: null,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  github_repo_access: {
+    rows: (c) => c.count("github_repo_access"),
+    row(i, c) {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const uIdx = Math.floor(i / nRepos);
+      const u = c.users[uIdx];
+      if (!u) return null;
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        user_id: u.id,
+        granted_by: c.users[0]?.id ?? null,
+        created_at: c.time(),
+      };
+    },
+  },
+  github_follows: {
+    rows: (c) => c.count("github_follows"),
+    row(i, c) {
+      const u = c.users[(i * 7) % c.users.length];
+      if (!u) return null;
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const repo = `org/repo-${i % nRepos}`;
+      const pr = 1 + i;
+      return {
+        user_id: u.id,
+        repo,
+        target_kind: "pr",
+        pr_number: pr,
+        target_id: `github:${repo}#${pr}`,
+        namespace: "github.com/open-artifacts-ai/open-artifacts",
+        agent_name: `agent-${i % 5}`,
+        created_at: c.time(),
+        last_notice_at: null,
+      };
+    },
+  },
+  github_prs: {
+    rows: (c) => c.count("github_prs"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        pr_number: 1 + i,
+        head_sha: `${i.toString(16).padStart(40, "0")}`,
+        is_same_repo: 1,
+        closed: 0,
+        updated_at: c.time(),
+      };
+    },
+  },
+  github_branch_heads: {
+    rows: (c) => c.count("github_branch_heads"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        ref_hash: `${i.toString(16).padStart(64, "0")}`,
+        head_sha: `${(i + 1).toString(16).padStart(40, "0")}`,
+        updated_at: c.time(),
+      };
+    },
+  },
+  github_deliveries: {
+    rows: (c) => c.count("github_deliveries"),
+    row: (i, c) => ({
+      delivery_id: `del_${i}`,
+      received_at: c.time(),
+    }),
+  },
+  github_events: {
+    rows: (c) => c.count("github_events"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        id: `ge_${i}`,
+        delivery_id: `del_${i}`,
+        repo: `org/repo-${i % nRepos}`,
+        kind: "pr_opened",
+        pr_number: 1 + i,
+        commit_sha: `${i.toString(16).padStart(40, "0")}`,
+        result: null,
+        insider: 1,
+        pushed: 1,
+        received_at: c.time(),
       };
     },
   },

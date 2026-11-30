@@ -1,4 +1,7 @@
 import {
+  GITHUB_EVENT_KINDS,
+  GITHUB_FOLLOW_KINDS,
+  GITHUB_REPO_VISIBILITIES,
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
@@ -1334,5 +1337,179 @@ export const commentPictures = sqliteTable(
     index("comment_pictures_artifact_idx").on(t.artifactId, t.commentId),
     index("comment_pictures_user_idx").on(t.userId, t.createdAt),
     index("comment_pictures_thread_idx").on(t.threadId),
+  ],
+);
+
+/**
+ * Connected GitHub repositories (#2619 Step 1). Managed exclusively by org
+ * owners/admins. `suspendedAt` marks installations or repos suspended/removed
+ * by GitHub webhook (`installation` / `installation_repositories`).
+ */
+export const githubRepos = sqliteTable(
+  "github_repos",
+  {
+    repo: text("repo").primaryKey(),
+    visibility: text("visibility").notNull(),
+    installationId: integer("installation_id"),
+    insiderLogins: text("insider_logins").notNull().default("[]"),
+    addedBy: text("added_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    suspendedAt: integer("suspended_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("github_repos_installation_idx").on(t.installationId),
+    check(
+      "github_repos_visibility_check",
+      inList("visibility", GITHUB_REPO_VISIBILITIES),
+    ),
+  ],
+);
+
+/**
+ * Explicit allowlist of instance members who may follow/view events for a
+ * private connected repository (#2619 OA Axe: instance membership alone is not
+ * enough; guests never).
+ */
+export const githubRepoAccess = sqliteTable(
+  "github_repo_access",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    grantedBy: text("granted_by"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.userId] }),
+    index("github_repo_access_user_idx").on(t.userId),
+  ],
+);
+
+/**
+ * Agent bus subscriptions to connected GitHub pull requests (`targetKind='pr'`,
+ * `prNumber>=1`) or repository releases (`targetKind='releases'`, `prNumber=0`).
+ * Counts toward `FOLLOW_LIMIT` alongside `follows`.
+ */
+export const githubFollows = sqliteTable(
+  "github_follows",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    targetKind: text("target_kind").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    targetId: text("target_id").notNull(),
+    namespace: text("namespace").notNull(),
+    agentName: text("agent_name").notNull(),
+    createdAt: integer("created_at").notNull(),
+    lastNoticeAt: integer("last_notice_at"),
+  },
+  (t) => [
+    primaryKey({
+      columns: [
+        t.userId,
+        t.repo,
+        t.targetKind,
+        t.prNumber,
+        t.namespace,
+        t.agentName,
+      ],
+    }),
+    index("github_follows_target_idx").on(t.repo, t.targetKind, t.prNumber),
+    index("github_follows_address_idx").on(t.userId, t.namespace, t.agentName),
+    index("github_follows_tid_idx").on(t.userId, t.targetId),
+    check(
+      "github_follows_kind_check",
+      inList("target_kind", GITHUB_FOLLOW_KINDS),
+    ),
+  ],
+);
+
+/**
+ * Verified latest head SHA per pull request (#2619 OA Axe): check results count
+ * only for a repo's own branch head or a PR head SHA followed by an insider.
+ */
+export const githubPrs = sqliteTable(
+  "github_prs",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    prNumber: integer("pr_number").notNull(),
+    headSha: text("head_sha").notNull(),
+    isSameRepo: integer("is_same_repo").notNull().default(0),
+    closed: integer("closed").notNull().default(0),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.prNumber] }),
+    index("github_prs_sha_idx").on(t.repo, t.headSha),
+  ],
+);
+
+/**
+ * Verified head SHAs of the repository's own branches (via verified `push`
+ * events); `refHash` is SHA-256 of ref so branch names never persist or leak.
+ */
+export const githubBranchHeads = sqliteTable(
+  "github_branch_heads",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    refHash: text("ref_hash").notNull(),
+    headSha: text("head_sha").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.refHash] }),
+    index("github_branch_heads_sha_idx").on(t.repo, t.headSha),
+  ],
+);
+
+/**
+ * Seen `X-GitHub-Delivery` IDs for replay rejection, swept after retention window.
+ */
+export const githubDeliveries = sqliteTable(
+  "github_deliveries",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    receivedAt: integer("received_at").notNull(),
+  },
+  (t) => [index("github_deliveries_received_idx").on(t.receivedAt)],
+);
+
+/**
+ * Fixed-field log of verified GitHub events (including outsider events that woke
+ * nobody, so agents with repo access can list them without untrusted push).
+ */
+export const githubEvents = sqliteTable(
+  "github_events",
+  {
+    id: text("id").primaryKey(),
+    deliveryId: text("delivery_id").notNull(),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    prNumber: integer("pr_number").notNull().default(0),
+    commitSha: text("commit_sha"),
+    result: text("result"),
+    insider: integer("insider").notNull(),
+    pushed: integer("pushed").notNull().default(0),
+    receivedAt: integer("received_at").notNull(),
+  },
+  (t) => [
+    index("github_events_repo_idx").on(t.repo, t.receivedAt),
+    check("github_events_kind_check", inList("kind", GITHUB_EVENT_KINDS)),
   ],
 );
