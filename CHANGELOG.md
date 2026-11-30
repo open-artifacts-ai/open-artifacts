@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.298.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.1...v0.298.0) (2026-11-30)
+
+
+### Features
+
+* **bus:** add macOS menu-bar helper to restore and start agents ([#3531](https://github.com/open-artifacts-ai/open-artifacts/issues/3531)) ([#3549](https://github.com/open-artifacts-ai/open-artifacts/issues/3549)) ([e2bd602](https://github.com/open-artifacts-ai/open-artifacts/commit/e2bd6022085b0712a05193c4008c1d5c5404d222))
+
 ## [0.297.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.297.0...v0.297.1) (2026-11-30)
 
 
