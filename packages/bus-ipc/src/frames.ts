@@ -360,6 +360,38 @@ export const SetWaitingRequest = z.strictObject({
 });
 export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 
+/** Harnesses supported by terminal `oa-bus restore` and `oa-bus start` (#3530). */
+export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
+export type RestorableKind = z.infer<typeof RestorableKindSchema>;
+
+/**
+ * #3530: local CLI (`oa-bus restore` / `oa-bus start`) asking the daemon for
+ * live count, saved restorable sessions, and existing role names. No hello:
+ * the socket is the user's own (0600), and no remote hub frame can trigger it.
+ */
+export const RestoreStateRequest = z.strictObject({
+  ...base,
+  type: z.literal("restore_state"),
+  cwd: z.string().min(1).max(4096).optional(),
+});
+export type RestoreStateRequest = z.infer<typeof RestoreStateRequest>;
+
+/**
+ * #3530: local CLI registering a short-lived local launch handover before
+ * opening a terminal tab for `"Start replacement"` or `oa-bus start`.
+ */
+export const RegisterLaunchRequest = z.strictObject({
+  ...base,
+  type: z.literal("register_launch"),
+  mode: z.enum(["replace", "start"]),
+  kind: RestorableKindSchema,
+  role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
+  cwd: z.string().min(1).max(4096),
+  /** Required when `mode === "replace"`: the saved session ref to take over. */
+  replaces_ref: AGENT_REF.optional(),
+});
+export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
+
 /**
  * A harness adapter telling the daemon its root's proof hash on its own
  * hello'd link (#1856, `ADAPTER_CAPS.link`). It names no agent and no pid: the
@@ -734,6 +766,51 @@ export const HabitsReply = z.object({
   rules: z.string().nullable(),
 });
 
+/** One saved session from this machine that can be restored (#3530). */
+export const SavedSessionInfo = z.strictObject({
+  ref: AGENT_REF,
+  kind: RestorableKindSchema,
+  name: z.string().min(1).max(64),
+  cwd: z.string().min(1).max(4096),
+  namespace: z.string().min(1).max(256),
+  global: z.boolean(),
+  instance: z
+    .string()
+    .regex(/^[a-z0-9-]{1,32}$/)
+    .optional(),
+  name_chosen: z.boolean().optional(),
+  saved_at: z.number().int().nonnegative(),
+});
+export type SavedSessionInfo = z.infer<typeof SavedSessionInfo>;
+
+/** The reply to `restore_state` (#3530). */
+export const RestoreStateReply = z.strictObject({
+  ...base,
+  type: z.literal("restore_state"),
+  machine: z.string(),
+  running: z.number().int().nonnegative(),
+  saved: z.array(SavedSessionInfo),
+  existing_names: z.array(
+    z.strictObject({
+      name: z.string().min(1).max(64),
+      namespace: z.string().min(1).max(256),
+      global: z.boolean(),
+    }),
+  ),
+  cwd_namespace: z.string().min(1).max(256).optional(),
+  cwd_global: z.boolean().optional(),
+});
+export type RestoreStateReply = z.infer<typeof RestoreStateReply>;
+
+/** The reply to `register_launch` (#3530). */
+export const LaunchRegisteredReply = z.strictObject({
+  ...base,
+  type: z.literal("launch_registered"),
+  ok: z.boolean(),
+  reason: z.enum(["role_exists", "bad_cwd", "missing_replaces"]).optional(),
+});
+export type LaunchRegisteredReply = z.infer<typeof LaunchRegisteredReply>;
+
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
   WaitingSet,
@@ -753,5 +830,7 @@ export const DaemonFrame = z.discriminatedUnion("type", [
   Follows,
   ReachProposed,
   HabitsReply,
+  RestoreStateReply,
+  LaunchRegisteredReply,
 ]);
 export type DaemonFrame = z.infer<typeof DaemonFrame>;
