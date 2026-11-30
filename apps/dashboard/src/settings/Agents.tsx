@@ -185,10 +185,9 @@ function Connect({ mcpUrl }: { mcpUrl: string }) {
 
 /** Name, meta and actions on one line; at <= 600px the name takes its own
     ellipsized line and the meta and actions share the next. */
-const ROWS =
-  "grid gap-[var(--oa-space-1)] p-0 max-[600px]:gap-[var(--oa-space-3)]";
+const ROWS = "grid p-0";
 const ROW =
-  "flex min-h-[34px] items-center gap-[var(--oa-space-3)] max-[600px]:min-h-0 max-[600px]:flex-wrap max-[600px]:gap-y-[var(--oa-space-2)]";
+  "flex min-h-[34px] flex-wrap items-center gap-x-[var(--oa-space-3)] gap-y-[var(--oa-space-2)] border-0 border-t border-border py-[var(--oa-space-3)] first:border-t-0 first:pt-0 last:pb-0 max-[600px]:min-h-0";
 const NAME =
   "min-w-0 flex-1 font-medium [overflow-wrap:anywhere] max-[600px]:basis-full max-[600px]:truncate";
 const ACTION = "flex-none text-[length:var(--oa-text-sm)] max-[600px]:ml-auto";
@@ -494,30 +493,6 @@ function Tokens() {
               <span className={muted}>
                 Last used {t.lastUsedAt ? when(t.lastUsedAt) : "Never"}
               </span>
-              {canToggleGithubReads && (
-                <div className="flex flex-none items-center gap-[var(--oa-space-2)]">
-                  <Switch
-                    id={`${t.id}-gh-reads`}
-                    label={`GitHub repo reads for ${t.label}`}
-                    checked={Boolean(t.githubReads)}
-                    disabled={
-                      frozen ||
-                      (githubReads.isPending &&
-                        githubReads.variables?.id === t.id)
-                    }
-                    onChange={(next) =>
-                      githubReads.mutate({ id: t.id, githubReads: next })
-                    }
-                  />
-                  <label
-                    htmlFor={`${t.id}-gh-reads`}
-                    title="Allow this token to read connected GitHub repositories through Open Artifacts (off by default)"
-                    className={`cursor-pointer select-none whitespace-nowrap ${muted}`}
-                  >
-                    GitHub repo reads
-                  </label>
-                </div>
-              )}
               {/* Never locked: a capped caller may revoke (CAPPED_ALLOWED). */}
               <Button
                 className={ACTION}
@@ -529,6 +504,36 @@ function Tokens() {
               >
                 Revoke
               </Button>
+              {canToggleGithubReads && (
+                <div className="grid basis-full gap-[2px]">
+                  <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+                    <Switch
+                      id={`${t.id}-gh-reads`}
+                      label={`GitHub repo reads for ${t.label}`}
+                      describedBy={`${t.id}-gh-reads-help`}
+                      checked={Boolean(t.githubReads)}
+                      disabled={
+                        frozen ||
+                        (githubReads.isPending &&
+                          githubReads.variables?.id === t.id)
+                      }
+                      onChange={(next) =>
+                        githubReads.mutate({ id: t.id, githubReads: next })
+                      }
+                    />
+                    <label
+                      htmlFor={`${t.id}-gh-reads`}
+                      className="cursor-pointer text-[length:var(--oa-text-xs)] font-medium whitespace-nowrap text-foreground select-none"
+                    >
+                      GitHub repo reads
+                    </label>
+                  </div>
+                  <span id={`${t.id}-gh-reads-help`} className={muted}>
+                    Lets this token read pull requests, checks, files and diffs
+                    in the connected GitHub repositories you can read.
+                  </span>
+                </div>
+              )}
             </li>
           ))}
         </ul>

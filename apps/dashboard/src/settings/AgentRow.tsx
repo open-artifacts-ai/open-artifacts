@@ -375,23 +375,29 @@ export function AgentRow({
         </span>
         {liveAgents !== undefined && <RunningAgents agents={liveAgents} />}
         {canToggleGithubReads && (
-          <div className="mt-1 flex flex-wrap items-center gap-[var(--oa-space-2)]">
-            <Switch
-              id={`${c.grantId}-gh-reads`}
-              label={`GitHub repo reads for ${c.label ?? c.clientName}`}
-              checked={Boolean(c.githubReads)}
-              disabled={frozen || githubReads.isPending}
-              onChange={(next) =>
-                githubReads.mutate({ grantId: c.grantId, githubReads: next })
-              }
-            />
-            <label
-              htmlFor={`${c.grantId}-gh-reads`}
-              title="Allow this app to read connected GitHub repositories through Open Artifacts (off by default)"
-              className={`cursor-pointer select-none ${muted}`}
-            >
-              GitHub repo reads
-            </label>
+          <div className="mt-1 grid gap-[2px]">
+            <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+              <Switch
+                id={`${c.grantId}-gh-reads`}
+                label={`GitHub repo reads for ${c.label ?? c.clientName}`}
+                describedBy={`${c.grantId}-gh-reads-help`}
+                checked={Boolean(c.githubReads)}
+                disabled={frozen || githubReads.isPending}
+                onChange={(next) =>
+                  githubReads.mutate({ grantId: c.grantId, githubReads: next })
+                }
+              />
+              <label
+                htmlFor={`${c.grantId}-gh-reads`}
+                className="cursor-pointer text-[length:var(--oa-text-xs)] font-medium text-foreground select-none"
+              >
+                GitHub repo reads
+              </label>
+            </div>
+            <span id={`${c.grantId}-gh-reads-help`} className={muted}>
+              Lets this app read pull requests, checks, files and diffs in the
+              connected GitHub repositories you can read.
+            </span>
           </div>
         )}
       </div>

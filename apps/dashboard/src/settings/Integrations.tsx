@@ -54,20 +54,33 @@ const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const ORG_MANIFEST_PATH_RE =
   /^\/organizations\/[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/settings\/apps\/new$/i;
 
-/** Strictly allowlisted messages for `?github_error=` callback redirects. Never echo raw query strings. */
-const CALLBACK_ERRORS: Record<string, string> = {
-  unauthorized:
+/** Strictly allowlisted messages for `?github_error=` callback redirects. Map avoids prototype lookups (`__proto__`, `constructor`); raw query strings are never echoed. */
+const CALLBACK_ERRORS = new Map<string, string>([
+  [
+    "unauthorized",
     "Only an owner or admin in a browser session can finish connecting GitHub.",
-  not_available: "GitHub App setup is only available on self-hosted instances.",
-  invalid_state:
+  ],
+  [
+    "not_available",
+    "GitHub App setup is only available on self-hosted instances.",
+  ],
+  [
+    "invalid_state",
     "This GitHub setup link expired or wasn't started from this browser. Start Connect GitHub again.",
-  github_unreachable:
+  ],
+  [
+    "github_unreachable",
     "Couldn't reach GitHub to finish creating the App. Try again in a moment.",
-  conversion_failed:
+  ],
+  [
+    "conversion_failed",
     "GitHub couldn't finish creating the App. Start Connect GitHub again.",
-  writable_permissions:
+  ],
+  [
+    "writable_permissions",
     "The GitHub App has write permissions, which Open Artifacts refuses. Change every permission to Read-only in GitHub, then click Verify permissions.",
-};
+  ],
+]);
 
 const GENERIC_CALLBACK_ERROR =
   "Couldn't finish connecting GitHub. Start Connect GitHub again.";
@@ -200,10 +213,10 @@ function WorkerSecretsGuide({
   const body = (
     <div className="grid gap-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]">
       <p className={`m-0 ${muted}`}>
-        During Connect GitHub, the callback immediately discards GitHub&apos;s
-        generated private key and webhook secret without storing or logging
-        them. Set these secrets yourself in your own terminal — never paste them
-        into chat or hand them to an agent.
+        Open Artifacts discards GitHub&apos;s generated private key and webhook
+        secret right away, without storing or logging them. Set these secrets
+        yourself in your own terminal. Never paste them into chat or hand them
+        to an agent.
       </p>
       <ol className="m-0 grid list-decimal gap-[var(--oa-space-2)] pl-5 text-[length:var(--oa-text-sm)]">
         <li>
@@ -372,7 +385,7 @@ function GithubAppCard({
     <SettingsCard
       id="oa-github-app-h"
       title="GitHub App"
-      subtitle="Read-only App for pull request events, release events, and opted-in shared reads."
+      subtitle="Read-only App for pull request and release events, and repository reads by apps members allow."
       action={<Pill tone={pill.tone}>{pill.label}</Pill>}
     >
       {!app.configured ? (
@@ -453,10 +466,10 @@ function GithubAppCard({
       ) : (
         <div className="grid gap-[var(--oa-space-3)]">
           {app.permissionsError === "writable_permissions" && (
-            <Notice tone="danger" title="Write permissions refused">
-              Shared GitHub reads are paused because the GitHub App or one of
-              its installations has a write permission. Change every permission
-              back to Read-only in GitHub, then click Verify permissions.
+            <Notice tone="danger" title="Shared GitHub reads paused">
+              The GitHub App or one of its installations has a write permission.
+              Change every permission back to Read-only in GitHub, then click
+              Verify permissions.
             </Notice>
           )}
           <dl className="m-0 grid grid-cols-1 gap-[var(--oa-space-3)] rounded-md border border-border p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] sm:grid-cols-2">
@@ -544,7 +557,7 @@ function GithubAppCard({
 
           <WorkerSecretsGuide
             app={app}
-            expandedByDefault={!app.readReady || justConnected}
+            expandedByDefault={!app.hasPrivateKey || !appId || justConnected}
           />
         </div>
       )}
@@ -639,7 +652,7 @@ function RepoModal({
       if (!next.includes(parsed)) next.push(parsed);
     }
     if (next.length > 100) {
-      setInsiderError("At most 100 insider logins per repository.");
+      setInsiderError("At most 100 GitHub accounts per repository.");
       return false;
     }
     setInsiders(next);
@@ -679,7 +692,7 @@ function RepoModal({
         if (!merged.includes(parsed)) merged.push(parsed);
       }
       if (merged.length > 100) {
-        setInsiderError("At most 100 insider logins per repository.");
+        setInsiderError("At most 100 GitHub accounts per repository.");
         return;
       }
       finalInsiders = merged;
@@ -767,8 +780,8 @@ function RepoModal({
       }
       description={
         mode.kind === "add"
-          ? "Allow pull request and release events and opted-in shared reads for this repository."
-          : "Update visibility, installation ID, trusted insider logins, and private-repository member access."
+          ? "Send pull request and release events to the bus and let allowed apps read this repository."
+          : "Update visibility, installation ID, GitHub accounts that can wake agents, and private-repository member access."
       }
       footer={
         <>
@@ -881,7 +894,8 @@ function RepoModal({
             htmlFor="oa-gh-insider-input"
             className="text-[length:var(--oa-text-sm)] font-medium"
           >
-            Trusted insider logins <span className={muted}>(optional)</span>
+            GitHub accounts that can wake agents{" "}
+            <span className={muted}>(optional)</span>
           </label>
           <div className="flex items-center gap-[var(--oa-space-2)]">
             <Input
@@ -924,7 +938,7 @@ function RepoModal({
                   <span>{login}</span>
                   <button
                     type="button"
-                    aria-label={`Remove insider ${login}`}
+                    aria-label={`Remove account ${login}`}
                     onClick={() =>
                       setInsiders((prev) => prev.filter((x) => x !== login))
                     }
@@ -937,8 +951,9 @@ function RepoModal({
             </ul>
           )}
           <small className={muted}>
-            GitHub usernames (including <code className="font-mono">[bot]</code>{" "}
-            accounts) trusted as insiders on this repository.
+            Pull requests, reviews and comments from these accounts notify
+            following agents (including <code className="font-mono">[bot]</code>{" "}
+            accounts). Activity from anyone else is listed but wakes no one.
           </small>
         </div>
 
@@ -1018,7 +1033,7 @@ function ConnectedReposCard({
     <SettingsCard
       id="oa-github-repos-h"
       title="Connected repositories"
-      subtitle="Repositories that can deliver pull request and release events to the bus and serve opted-in agent reads."
+      subtitle="Repositories that send pull request and release events to the bus, and that allowed apps can read."
       action={
         <WriteLock>
           <Button
@@ -1100,7 +1115,7 @@ function ConnectedReposCard({
                   </div>
                   {r.insiderLogins.length > 0 && (
                     <div className="flex flex-wrap items-center gap-[var(--oa-space-1)] pt-[2px]">
-                      <span className={muted}>Insiders:</span>
+                      <span className={muted}>Wakes agents:</span>
                       {r.insiderLogins.map((login) => (
                         <DomainChip key={login} name={login} />
                       ))}
@@ -1192,7 +1207,7 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
   const connectedBanner = !dismissedBanner && search.github === "connected";
   const callbackErrorKey = !dismissedBanner ? search.github_error : undefined;
   const callbackErrorText = callbackErrorKey
-    ? (CALLBACK_ERRORS[callbackErrorKey] ?? GENERIC_CALLBACK_ERROR)
+    ? (CALLBACK_ERRORS.get(callbackErrorKey) ?? GENERIC_CALLBACK_ERROR)
     : null;
 
   const dismissBanner = () => {
@@ -1225,7 +1240,8 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
       <ReadOnlyNote />
       <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
         Connect a read-only GitHub App so agents can follow pull requests and
-        releases on the bus and read connected repositories when members opt in.
+        releases on the bus and read connected repositories when members allow
+        them.
       </p>
 
       {connectedBanner && (
@@ -1236,9 +1252,9 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
         >
           Open Artifacts recorded
           {appSlugFromQuery ? ` ${appSlugFromQuery}` : " your GitHub App"}
-          {appIdFromQuery ? ` (App ID ${appIdFromQuery})` : ""} and immediately
-          discarded the private key and webhook secret returned during setup
-          without saving or logging them. Finish the owner-only Worker secrets
+          {appIdFromQuery ? ` (App ID ${appIdFromQuery})` : ""} and discarded
+          GitHub&apos;s generated private key and webhook secret right away,
+          without storing or logging them. Finish the owner-only Worker secrets
           steps below, then click Verify permissions.
         </Notice>
       )}

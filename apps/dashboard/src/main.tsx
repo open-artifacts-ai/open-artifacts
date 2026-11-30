@@ -925,11 +925,9 @@ async function startMocks() {
               readReady: false,
               appId: "421098",
               slug: "acme-oa-reader",
-              permissionsOk: true,
+              permissionsOk: false,
               permissionsError: null,
-              permissionsCheckedAt: new Date(
-                Date.now() - 3 * 60_000,
-              ).toISOString(),
+              permissionsCheckedAt: null,
               hasPrivateKey: false,
             },
             repos: [

@@ -5,7 +5,13 @@
 
 import type { GithubAppView, GithubRepoView, Me, Member } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -263,7 +269,7 @@ describe("Connect GitHub manifest flow & callback banners", () => {
     expect(await screen.findByText("GitHub App created")).toBeVisible();
     expect(
       screen.getByText(
-        /immediately discarded the private key and webhook secret/i,
+        /discarded GitHub's generated private key and webhook secret right away/i,
       ),
     ).toBeVisible();
     expect(
@@ -274,7 +280,7 @@ describe("Connect GitHub manifest flow & callback banners", () => {
     expect(screen.getByText("GITHUB_APP_PRIVATE_KEY_NEXT")).toBeVisible();
     expect(screen.getByText("GITHUB_WEBHOOK_SECRET_NEXT")).toBeVisible();
     expect(
-      screen.getByText(/never paste them into chat or hand them to an agent/i),
+      screen.getByText(/Never paste them into chat or hand them to an agent/i),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Verify permissions" }),
@@ -296,6 +302,18 @@ describe("Connect GitHub manifest flow & callback banners", () => {
     ).toBeVisible();
     expect(screen.queryByText(/INJECTED_PAYLOAD_DO_NOT_ECHO/)).toBeNull();
   });
+
+  it("handles prototype-key github_error values (__proto__, constructor) safely with generic copy", async () => {
+    for (const key of ["__proto__", "constructor", "toString"]) {
+      mount(`/settings/integrations?github_error=${key}`);
+      expect(
+        await screen.findByText(
+          "Couldn't finish connecting GitHub. Start Connect GitHub again.",
+        ),
+      ).toBeVisible();
+      cleanup();
+    }
+  });
 });
 
 describe("Configured GitHub App verify & disconnect", () => {
@@ -313,9 +331,12 @@ describe("Configured GitHub App verify & disconnect", () => {
       },
     });
     mount("/settings/integrations");
+    expect(await screen.findByText("Shared GitHub reads paused")).toBeVisible();
+    // Secrets are already configured in writable state: keep guide collapsed.
     expect(
-      await screen.findByText(/Shared GitHub reads are paused/i),
-    ).toBeVisible();
+      screen.queryByText(/Finish owner-only Worker secrets setup/i),
+    ).toBeNull();
+    expect(screen.getByText(/Worker secrets & key rotation/i)).toBeVisible();
 
     const verifyBtn = screen.getByRole("button", {
       name: "Verify permissions",
@@ -379,25 +400,31 @@ describe("Connected repositories CRUD, private-repo ACLs, and insiderLogins", ()
     expect(within(dialog).queryByText(/External Guest/)).toBeNull();
     expect(within(dialog).queryByText(/guest@partner\.org/)).toBeNull();
 
-    // Bad insider login rejected inline.
-    fireEvent.change(within(dialog).getByLabelText(/Trusted insider logins/i), {
-      target: { value: "bad login!" },
-    });
+    // Bad GitHub login rejected inline.
+    fireEvent.change(
+      within(dialog).getByLabelText(/GitHub accounts that can wake agents/i),
+      {
+        target: { value: "bad login!" },
+      },
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       /isn't a valid GitHub login/i,
     );
 
-    // Valid repo, installation ID, insiders, and allowed member.
+    // Valid repo, installation ID, wake accounts, and allowed member.
     fireEvent.change(within(dialog).getByLabelText(/^Repository$/i), {
       target: { value: "Acme/Core" },
     });
     fireEvent.change(within(dialog).getByLabelText(/Installation ID/i), {
       target: { value: "77001122" },
     });
-    fireEvent.change(within(dialog).getByLabelText(/Trusted insider logins/i), {
-      target: { value: "ada-dev, dependabot[bot]" },
-    });
+    fireEvent.change(
+      within(dialog).getByLabelText(/GitHub accounts that can wake agents/i),
+      {
+        target: { value: "ada-dev, dependabot[bot]" },
+      },
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     expect(within(dialog).getByText("ada-dev")).toBeVisible();
     expect(within(dialog).getByText("dependabot[bot]")).toBeVisible();
@@ -416,16 +443,17 @@ describe("Connected repositories CRUD, private-repo ACLs, and insiderLogins", ()
       await screen.findByRole("link", { name: "acme/core" }),
     ).toBeVisible();
     expect(screen.getByText(/1 member allowed \(Bob Builder\)/)).toBeVisible();
+    expect(screen.getByText("Wakes agents:")).toBeVisible();
     expect(screen.getByText("dependabot[bot]")).toBeVisible();
 
-    // Manage repo: switch to public and remove an insider login.
+    // Manage repo: switch to public and remove an account.
     fireEvent.click(screen.getByRole("button", { name: "Manage acme/core" }));
     const editDlg = await screen.findByRole("dialog", {
       name: "Manage acme/core",
     });
     fireEvent.click(
       within(editDlg).getByRole("button", {
-        name: "Remove insider dependabot[bot]",
+        name: "Remove account dependabot[bot]",
       }),
     );
     fireEvent.click(within(editDlg).getByRole("radio", { name: "Public" }));
@@ -465,7 +493,13 @@ describe("Settings > Connections per-agent & PAT GitHub repo reads opt-in", () =
       name: "GitHub repo reads for laptop",
     });
     expect(oauthSwitch).toHaveAttribute("aria-checked", "false");
+    expect(oauthSwitch).toHaveAccessibleDescription(
+      "Lets this app read pull requests, checks, files and diffs in the connected GitHub repositories you can read.",
+    );
     expect(patSwitch).toHaveAttribute("aria-checked", "false");
+    expect(patSwitch).toHaveAccessibleDescription(
+      "Lets this token read pull requests, checks, files and diffs in the connected GitHub repositories you can read.",
+    );
 
     fireEvent.click(oauthSwitch);
     await waitFor(() =>

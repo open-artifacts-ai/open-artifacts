@@ -46,7 +46,9 @@ test("Settings > Integrations: unconfigured, callback setup guide, verify, repo 
   const addDlg = page.getByRole("dialog", { name: "Add GitHub repository" });
   await addDlg.getByLabel(/^Repository$/).fill("acme/mobile");
   await addDlg.getByLabel(/Installation ID/).fill("77001122");
-  await addDlg.getByLabel(/Trusted insider logins/).fill("octocat");
+  await addDlg
+    .getByLabel(/GitHub accounts that can wake agents/)
+    .fill("octocat");
   await addDlg.getByRole("button", { name: "Add", exact: true }).click();
   await expect(addDlg.getByText("octocat")).toBeVisible();
   await addDlg.getByLabel(/Bob Builder/).check();
