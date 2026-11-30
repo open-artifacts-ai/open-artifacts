@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.303.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.302.0...v0.303.0) (2026-11-30)
+
+
+### Features
+
+* **email:** send invited mention and combined share-and-mention emails ([#3565](https://github.com/open-artifacts-ai/open-artifacts/issues/3565) Slice 2) ([#3570](https://github.com/open-artifacts-ai/open-artifacts/issues/3570)) ([938c2b1](https://github.com/open-artifacts-ai/open-artifacts/commit/938c2b18076add410b296f7094955f746a4090f4))
+
 ## [0.302.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.301.1...v0.302.0) (2026-11-30)
 
 
