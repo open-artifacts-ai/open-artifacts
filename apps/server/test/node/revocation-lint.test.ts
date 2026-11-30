@@ -154,9 +154,11 @@ const WIDENS: Readonly<Record<string, string>> = {
   "bus/role-proposals.ts:decideStored": "a role proposal's status, not access",
   "bus/role-proposals.ts:refuseFreedRoleProposals":
     "settles pending name proposals for a freed bus role",
+  "bus/role-proposals.ts:closeStalePendingProposals":
+    "refuses stale pending role proposals on read, not access",
   "bus/roles.ts:putRole": "marks a completed handover proposal applied",
-  "bus/roles.ts:foldAutoRoleInto":
-    "refuses pending role proposals on a folded auto name-role",
+  "bus/roles.ts:closeStaleProposalsForRole":
+    "refuses pending role proposals invalidated by a role change",
   // #682: a comment thread's own status column (open, resolved) in the
   // artifact's DO, never a member's status.
   "runtime/do.ts:ArtifactRuntime.commentsStatus":

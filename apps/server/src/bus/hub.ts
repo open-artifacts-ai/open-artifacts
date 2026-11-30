@@ -5045,18 +5045,15 @@ export class BusHub extends DurableObject<Env> {
       );
       if (role.lname !== next) {
         closedProposals.push(
-          ...all<{ id: string }>(
-            sql,
-            "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending' returning id",
-            now,
-            OWNER_ORG_ID,
-            role.id,
-            next,
-          ).map((r) => r.id),
           ...closeStaleProposalsForRole(
             sql,
             OWNER_ORG_ID,
-            { kind: "created", namespace: agent.namespace, lname: next },
+            {
+              kind: "renamed",
+              roleId: role.id,
+              namespace: agent.namespace,
+              lname: next,
+            },
             now,
           ),
         );

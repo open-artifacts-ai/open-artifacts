@@ -718,6 +718,7 @@ export function closeStaleProposalsForRole(
   orgId: string,
   target:
     | { kind: "role"; roleId: string; reason?: "changed" | "no_role" }
+    | { kind: "renamed"; roleId: string; namespace: string; lname: string }
     | { kind: "created"; namespace: string; lname: string },
   now: number,
   excludeProposalId?: string,
@@ -737,18 +738,38 @@ export function closeStaleProposalsForRole(
       ...(excludeProposalId ? [excludeProposalId] : []),
     ).map((r) => r.id);
   }
-  return all<{ id: string }>(
-    sql,
-    `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
-      where org_id = ? and action = 'set' and namespace = ? and lname = ? and status = 'pending'
-        ${excludeProposalId ? "and id <> ?" : ""}
-      returning id`,
-    now,
-    orgId,
-    target.namespace,
-    target.lname,
-    ...(excludeProposalId ? [excludeProposalId] : []),
-  ).map((r) => r.id);
+  const closed: string[] = [];
+  if (target.kind === "renamed") {
+    closed.push(
+      ...all<{ id: string }>(
+        sql,
+        `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
+          where org_id = ? and role_id = ? and lname <> ? and status = 'pending'
+            ${excludeProposalId ? "and id <> ?" : ""}
+          returning id`,
+        now,
+        orgId,
+        target.roleId,
+        target.lname,
+        ...(excludeProposalId ? [excludeProposalId] : []),
+      ).map((r) => r.id),
+    );
+  }
+  closed.push(
+    ...all<{ id: string }>(
+      sql,
+      `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
+        where org_id = ? and action = 'set' and namespace = ? and lname = ? and status = 'pending'
+          ${excludeProposalId ? "and id <> ?" : ""}
+        returning id`,
+      now,
+      orgId,
+      target.namespace,
+      target.lname,
+      ...(excludeProposalId ? [excludeProposalId] : []),
+    ).map((r) => r.id),
+  );
+  return closed;
 }
 
 /**
@@ -971,18 +992,10 @@ export function putRole(
       id,
     );
     effects.closedProposals.push(
-      ...all<{ id: string }>(
-        sql,
-        "update role_proposals set status = 'refused', reason = 'changed', decided_at = ? where org_id = ? and role_id = ? and lname <> ? and status = 'pending' returning id",
-        now,
-        orgId,
-        id,
-        lname,
-      ).map((r) => r.id),
       ...closeStaleProposalsForRole(
         sql,
         orgId,
-        { kind: "created", namespace, lname },
+        { kind: "renamed", roleId: id, namespace, lname },
         now,
         opts?.decidingProposalId,
       ),
