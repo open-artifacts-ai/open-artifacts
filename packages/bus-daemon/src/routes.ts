@@ -218,6 +218,8 @@ export type RouteCtx = {
    * Without it, refused as `down`.
    */
   followSupport?: (ref: string) => "ok" | "old_hub" | "down";
+  /** #3539: whether `ref`'s hub negotiated `BUS_CAPS.deliveryMeta` (accepts `send.replace_key`). */
+  replaceKeySupport?: (ref: string) => boolean;
   /**
    * Asks the hub, over HTTP with the machine's token, that `ref`'s role reach
    * `namespaces` (#1346). `ref` is always the attested connection's, never
@@ -536,6 +538,9 @@ export function routeLocal(
                 from_ref: ref,
                 to_name: frame.to,
                 ...(frame.namespace ? { to_namespace: frame.namespace } : {}),
+                ...(frame.replace_key && ctx.replaceKeySupport?.(ref)
+                  ? { replace_key: frame.replace_key }
+                  : {}),
                 body: frame.body,
               }
             : { v: 1, id, type: "fetch", from_ref: ref, msg_id: frame.msg_id };

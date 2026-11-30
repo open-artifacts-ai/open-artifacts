@@ -32,6 +32,8 @@ export type DaemonClient = {
     to?: string;
     /** send: the target's namespace (`to_namespace` on the hub wire). */
     namespace?: string;
+    /** send: optional replace_key (#3539); supersedes earlier pending mail under the same key. */
+    replace_key?: string;
     body?: string;
     msg_id?: string;
     /** set_status: one of STATUS_STATES, and an optional label. */

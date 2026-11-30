@@ -55,6 +55,22 @@ export const MsgIdSchema = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{16}$/);
 export const newReceiptId = newMsgId;
 
 /**
+ * #3539 (`BUS_CAPS.deliveryMeta`): optional sender-chosen key on `send`.
+ * A newer send with the same `(from_agent, to_agent, replace_key)` supersedes
+ * earlier still-pending mail under that key instead of piling up duplicates.
+ */
+export const ReplaceKeySchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,64}$/);
+export type ReplaceKey = z.infer<typeof ReplaceKeySchema>;
+
+/**
+ * #1295 / #3539: why a pending receipt is queued (`away`, `offline`, or
+ * `active_turn` for a live recipient busy in a turn).
+ */
+export const QUEUED_REASONS = ["away", "offline", "active_turn"] as const;
+export const QueuedReasonSchema = z.enum(QUEUED_REASONS);
+export type QueuedReason = z.infer<typeof QueuedReasonSchema>;
+
+/**
  * A reason rides on `refused` (a pinned enum) and on `expired`
  * ("recipient_closed"); `pending` and `delivered` carry none.
  */
@@ -83,12 +99,12 @@ export const receiptShape = {
    */
   to_name: BusNameSchema.optional(),
   /**
-   * #1295, on a `pending` send receipt only, to a socket whose hello listed
-   * `BUS_CAPS.mailbox`: the mail was stored, not pushed. `away`: the
-   * recipient is closed and its mailbox waits for it. `offline`: it is open
-   * but its machine is offline. `since` is when that began.
+   * #1295 / #3539, on a `pending` receipt only: `away` (closed, mailbox waits)
+   * and `offline` (machine offline) on `receipt` to a `BUS_CAPS.mailbox`
+   * socket; `active_turn` (live session busy in a turn) on `receipt_update` to
+   * a `BUS_CAPS.deliveryMeta` socket. `since` is when `away`/`offline` began.
    */
-  queued: z.enum(["away", "offline"]).optional(),
+  queued: QueuedReasonSchema.optional(),
   since: IsoTimeSchema.optional(),
 } as const;
 

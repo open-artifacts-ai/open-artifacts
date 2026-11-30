@@ -12,9 +12,11 @@ import {
   MachineLabelSchema,
   MsgIdSchema,
   NoticeMetaSchema,
+  QueuedReasonSchema,
   REACH_PROPOSAL_MAX,
   ReceiptReasonSchema,
   RefusalReasonSchema,
+  ReplaceKeySchema,
   StatusLabelSchema,
   StatusStateSchema,
   WireNamespaceSchema,
@@ -208,6 +210,8 @@ export const Send = z.object({
   to: BusNameSchema.refine(isWellFormed, WELL_FORMED),
   /** The target's namespace, for a global sender; forwarded as `to_namespace`. */
   namespace: WireNamespaceSchema.refine(isWellFormed, WELL_FORMED).optional(),
+  /** #3539: optional sender-chosen key; supersedes earlier pending mail under the same key. */
+  replace_key: ReplaceKeySchema.optional(),
   body: z
     .string()
     .min(1)
@@ -519,6 +523,10 @@ export const Receipt = z.object({
   msg_id: z.string(),
   state: z.enum(["pending", "delivered", "expired", "refused"]),
   reason: ReceiptReasonSchema.optional(),
+  /** #1295 / #3539: why a pending receipt is queued (`away`, `offline`, or `active_turn`). */
+  queued: QueuedReasonSchema.optional(),
+  /** #1295: when the recipient went away or offline (ISO time). */
+  since: IsoTimeSchema.optional(),
   /**
    * The daemon answered for a send it holds for resend (C16): `msg_id` is its
    * frame id, not a hub msg_id, so never show it or `fetch` it.
@@ -601,6 +609,8 @@ export const Deliver = z
     notice: z.object({ size: z.number(), msg_id: z.string() }).optional(),
     /** #2768: a server notice's structured fields, as data beside the body. */
     meta: z.object(NoticeMetaSchema.shape).optional(),
+    /** #3539: when the message was sent (ISO time), for age-stamping delayed deliveries. */
+    sent_at: IsoTimeSchema.optional(),
   })
   .refine((d) => (d.body === undefined) !== (d.notice === undefined), {
     message: "deliver needs exactly one of body or notice",

@@ -15,6 +15,7 @@ MAX_LINE_BYTES = 4 * 1024 * 1024
 KINDS = ("claude-code", "opencode", "pi", "omp", "hermes", "codex")
 STATUS_STATES = ("working", "idle", "blocked", "waiting_on_owner")
 RECEIPT_STATES = ("pending", "delivered", "expired", "refused")
+QUEUED_REASONS = ("away", "offline", "active_turn")
 RECEIPT_REASONS = (
     "unknown_agent",
     "closed",
@@ -32,6 +33,7 @@ RECEIPT_REASONS = (
 
 _AGENT_REF = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _MSG_ID = re.compile(r"[1-9A-HJ-NP-Za-km-z]{16}")
+_REPLACE_KEY = re.compile(r"[A-Za-z0-9._:/-]{1,64}")
 _KIND_TOKEN = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?")
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
@@ -182,6 +184,12 @@ def check_adapter_frame(frame):
     elif t == "send":
         _need(frame, "to", _bus_name, "a bus name")
         _opt(frame, "namespace", lambda v: _namespace(v) and well_formed(v), "a namespace")
+        _opt(
+            frame,
+            "replace_key",
+            lambda v: isinstance(v, str) and _REPLACE_KEY.fullmatch(v) is not None,
+            "a replace key",
+        )
         _need(
             frame,
             "body",
@@ -280,6 +288,8 @@ def parse_daemon_frame(frame):
         _need(frame, "msg_id", _is_str, "a string")
         _need(frame, "state", lambda v: v in RECEIPT_STATES, "a receipt state")
         _opt(frame, "reason", lambda v: v in RECEIPT_REASONS, "a receipt reason")
+        _opt(frame, "queued", lambda v: v in QUEUED_REASONS, "a queued reason")
+        _opt(frame, "since", _iso, "an ISO time")
         _opt(frame, "held", lambda v: v is True, "true")
         _opt(frame, "text", lambda v: _is_str(v, 1), "a non-empty string")
     elif t == "roster":
@@ -312,6 +322,7 @@ def parse_daemon_frame(frame):
             and _is_str(v.get("msg_id")),
             "a notice",
         )
+        _opt(frame, "sent_at", _iso, "an ISO time")
         if ("body" in frame) == ("notice" in frame):
             _fail("deliver needs exactly one of body or notice")
     elif t == "notice":

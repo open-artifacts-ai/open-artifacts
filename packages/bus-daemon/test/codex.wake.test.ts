@@ -228,7 +228,11 @@ describe("codex queue transport (C26d)", () => {
       );
       const m = mail("still working?");
       expect(await t.deliver(agent(), m)).toEqual(
-        result === "started" ? { ok: true } : QUEUED,
+        result === "started"
+          ? { ok: true }
+          : result === "steered"
+            ? { ...QUEUED, busy: true }
+            : QUEUED,
       );
       expect(steer).toHaveBeenCalledWith(home, THREAD, codexText(agent(), m));
       expect(run).toHaveBeenCalledTimes(result === "fallback" ? 1 : 0);

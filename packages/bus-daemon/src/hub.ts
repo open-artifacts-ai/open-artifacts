@@ -82,7 +82,10 @@ export const HUB_HELLO_CAPS = [
  * `hello_ok.max_caps`). Add future daemon caps here rather than adding new
  * per-feature upgrade headers.
  */
-export const HUB_EXTRA_CAPS = [BUS_CAPS.waitingPermission] as const;
+export const HUB_EXTRA_CAPS = [
+  BUS_CAPS.waitingPermission,
+  BUS_CAPS.deliveryMeta,
+] as const;
 
 /** Full list of capabilities this daemon can negotiate with a modern hub. */
 export const HUB_ALL_CAPS = [...HUB_HELLO_CAPS, ...HUB_EXTRA_CAPS] as const;

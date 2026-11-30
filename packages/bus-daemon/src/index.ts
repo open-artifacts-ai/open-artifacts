@@ -3182,6 +3182,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       )
         codexAckIds.track(fid, id);
     },
+    canDeliverQueued: (id) => (msgLane.get(id) ?? main).deliveryMeta,
     transports: {
       "claude-code": (agent, mail) => claude.deliver(agent, mail),
       opencode: (agent, mail) => opencode.deliver(agent, mail),
@@ -3351,8 +3352,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             // A tool call's queued send waits a moment for delivered (or a refusal or expiry).
             // No call waits: a held send whose call was answered Queued.
             const ended = !pending.has(frame.id);
+            // #3539: when the hub already reports the target away or offline,
+            // answer immediately instead of waiting DELIVERED_WAIT_MS.
             const answer =
-              frame.state === "pending" ? pending.hold(frame.id) : undefined;
+              frame.state === "pending" &&
+              frame.queued !== "away" &&
+              frame.queued !== "offline"
+                ? pending.hold(frame.id)
+                : undefined;
             tell(receipts.receipt(frame, answer !== undefined, ended));
             if (!answer) {
               pending.settle(frame);
@@ -3370,6 +3377,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                         msg_id: f.msg_id,
                         state: f.state,
                         ...(f.reason ? { reason: f.reason } : {}),
+                        ...(f.queued ? { queued: f.queued } : {}),
                       }
                     : frame,
                 );
@@ -4767,6 +4775,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               ? "ok"
               : "old_hub";
         },
+        replaceKeySupport: (ref) => laneOfRef(ref)?.deliveryMeta === true,
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,

@@ -5,6 +5,7 @@ the daemon pushes is handed to Hermes, and acked only once it is injected or
 queued.
 """
 
+from datetime import datetime
 import os
 import re
 import sys
@@ -399,6 +400,14 @@ class Bus:
         except LinkError:
             pass
         m = {"from": sender, "to": to, "namespace": namespace, "global": is_global}
+        sent_at = f.get("sent_at")
+        if isinstance(sent_at, str):
+            try:
+                m["sentAt"] = int(
+                    datetime.fromisoformat(sent_at.replace("Z", "+00:00")).timestamp() * 1000
+                )
+            except ValueError:
+                pass
         notice = f.get("notice")
         if notice is not None:
             text = f"{copy.message_header(m)}\n\n{copy.oversized_text(int(notice.get('size', 0)), str(f['msg_id']))}"

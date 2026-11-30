@@ -4,6 +4,7 @@ export {
   LINK_PROOF_HEADER,
   LINK_WHY_HEADER,
   type LinkProofReason,
+  ReplaceKeySchema,
 } from "@oa/bus-protocol";
 export {
   connectDaemon,
@@ -34,10 +35,12 @@ export {
   fitName,
   followingText,
   followText,
+  formatAgeStamp,
   hiddenAwayLine,
   lateDeliveredText,
   linkedLiveNamespace,
   linkIssueText,
+  MAIL_AGE_STAMP_MS,
   messageHeader,
   movedName,
   neutralizeBody,
@@ -57,6 +60,7 @@ export {
   statusSaysText,
   statusSetText,
   stripTerminalControls,
+  suggestNames,
   unconfirmedText,
   unfollowText,
 } from "./copy.ts";

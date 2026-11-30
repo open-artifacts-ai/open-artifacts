@@ -94,12 +94,18 @@ const same = (a: AgyWatcherKey, b: AgyWatcherKey) =>
   a.pid === b.pid && a.procStart === b.procStart;
 
 /** The text agy shows the model: the bus's header, the msg id, then the body as data. */
-export function agyMessageText(agent: AgentRecord, mail: Mail): string {
+export function agyMessageText(
+  agent: AgentRecord,
+  mail: Mail,
+  now?: number,
+): string {
   const header = `${messageHeader({
     from: mail.from_name,
     to: agent.busName,
     namespace: mail.namespace,
     global: agent.global,
+    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
+    ...(now !== undefined ? { now } : {}),
   })} (msg_id ${mail.msg_id})`;
   // The bus's own oversized notice is not peer text: it is never escaped.
   return mail.notice
@@ -239,7 +245,7 @@ export class AgyTransport {
         continue;
       }
       // Framed at each push: a rename meanwhile shows the session's new name.
-      const text = agyMessageText(agent, mail);
+      const text = agyMessageText(agent, mail, now());
       const got = await this.#push(w, agent.ref, mail.msg_id, text);
       // The watcher acks only what agy's agentapi or agy's own mailbox says
       // agy took.
@@ -263,7 +269,6 @@ export class AgyTransport {
         if (left <= 0) continue;
         if ((await this.#wait(agent.ref, key, left, ms)) === "closed")
           return { ok: false, reason: "closed", closedBy: "liveness" };
-        continue;
       }
       // "lost": the watcher went away or went quiet before it answered. The
       // next push carries the same msg_id; a watcher checks agy's mailbox
