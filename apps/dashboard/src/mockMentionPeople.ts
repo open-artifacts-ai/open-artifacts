@@ -5,14 +5,55 @@
 // - A new thread or reply keeps its `people`, and the list shows them.
 import { getResponse, type HttpHandler, HttpResponse, http } from "msw";
 
-type Face = { kind: "user"; id: string; name: string; me: false };
+type Face = {
+  kind: "user";
+  id: string;
+  name: string;
+  me: false;
+  canRead?: boolean;
+  invited?: boolean;
+};
 
 export const MOCK_PEOPLE: Face[] = [
-  { kind: "user", id: "usr_sam", name: "Sam Rivera", me: false },
-  { kind: "user", id: "usr_samira", name: "Samira Okafor", me: false },
-  { kind: "user", id: "usr_maya", name: "Maya Chen", me: false },
-  { kind: "user", id: "usr_priya", name: "Priya Nair", me: false },
-  { kind: "user", id: "usr_tomas", name: "Tomas Alvarez", me: false },
+  { kind: "user", id: "usr_sam", name: "Sam Rivera", me: false, canRead: true },
+  {
+    kind: "user",
+    id: "usr_samira",
+    name: "Samira Okafor",
+    me: false,
+    canRead: true,
+  },
+  { kind: "user", id: "usr_maya", name: "Maya Chen", me: false, canRead: true },
+  {
+    kind: "user",
+    id: "usr_priya",
+    name: "Priya Nair",
+    me: false,
+    canRead: true,
+  },
+  {
+    kind: "user",
+    id: "usr_tomas",
+    name: "Tomas Alvarez",
+    me: false,
+    canRead: true,
+  },
+  {
+    kind: "user",
+    id: "usr_pablo",
+    name: "pablo.reyes@mit.edu",
+    me: false,
+    canRead: true,
+    invited: true,
+  },
+  {
+    kind: "user",
+    id: "usr_sam_ortiz",
+    name: "Sam Ortiz",
+    me: false,
+    canRead: false,
+    invited: true,
+  },
 ];
 
 const matches = (name: string, q: string) =>
@@ -69,19 +110,20 @@ export function mentionPeopleHandlers(next: HttpHandler[]): HttpHandler[] {
           q?: string;
         } | null;
         const q = body?.q?.trim() ?? "";
-        if (q === "" || q.length > 40)
+        if (q.length > 40)
           return HttpResponse.json(
             {
               error: {
                 code: "bad_request",
-                message: "q is 1 to 40 characters",
+                message: "q is at most 40 characters",
               },
             },
             { status: 400 },
           );
-        return HttpResponse.json({
-          items: MOCK_PEOPLE.filter((p) => matches(p.name, q)).slice(0, 8),
-        });
+        const items = q
+          ? MOCK_PEOPLE.filter((p) => matches(p.name, q)).slice(0, 8)
+          : MOCK_PEOPLE.slice(0, 8);
+        return HttpResponse.json({ items });
       },
     ),
     http.post("*/api/v1/artifacts/:id/comments", ({ request }) =>

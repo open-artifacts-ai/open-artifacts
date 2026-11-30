@@ -25,6 +25,8 @@ export const CommentAuthorSchema = z.object({
   name: z.string(),
   handle: z.string().optional(),
   mentionedAs: z.string().optional(),
+  /** #3565: true when this member was invited by email and has not signed in yet (`invited_at is not null and last_seen_at is null`). Absent for active members and outsiders. */
+  invited: z.boolean().optional(),
   /** An agent only: the person it acts for, by public name (never an email). */
   for: z.string().optional(),
   /** An agent only: a bus-linked agent (#1822). False for a connection the server cannot tell apart. */
@@ -651,7 +653,7 @@ export const MentionCandidateSchema = CommentAuthorSchema.extend({
   canRead: z.boolean().optional(),
 });
 export type MentionCandidate = z.infer<typeof MentionCandidateSchema>;
-/** The answer to POST R.artifactMentionCandidates (#2770, #3376): members matching q (readers first), as faces (kind user, id, name; never an email). */
+/** The answer to POST R.artifactMentionCandidates (#2770, #3376, #3565): members matching q (readers first), as faces (kind user, id, name; unnamed pending invitees carry their address and `invited: true` for inside members). */
 export const MentionCandidatesSchema = z.object({
   items: z.array(MentionCandidateSchema).max(MENTION_CANDIDATES_MAX),
 });

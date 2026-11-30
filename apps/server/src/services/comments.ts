@@ -64,7 +64,6 @@ import {
   type FaceViewer,
   forLine,
   linkedFields,
-  memberTag,
   type NameClashes,
   nameClashes,
   partyIdentityFace,
@@ -411,6 +410,7 @@ export async function checkAnchor(
 // ------------------------------------------------------------------- views
 
 type UserLite = {
+  invited?: boolean;
   unnamedInvite?: boolean;
   handle?: string;
   id: string;
@@ -440,12 +440,14 @@ export async function usersById(
         invited: number;
       }>();
     for (const r of results) {
+      const invited = !!r.invited;
       const name = shownEffectiveName(r);
       out.set(r.id, {
         id: r.id,
         email: r.email,
         name,
-        unnamedInvite: !!r.invited && name === r.email,
+        ...(invited ? { invited: true } : {}),
+        unnamedInvite: invited && name === r.email,
         ...(r.handle ? { handle: r.handle } : {}),
       });
     }
@@ -583,16 +585,14 @@ const authorView = (
       at,
     );
   const me = viewer.userId !== null && viewer.userId === a.ref;
+  const isOutsider = faceViewer(viewer).outsider;
   return {
     kind: "user",
     id: a.ref,
     ...(u?.handle ? { handle: u.handle } : {}),
+    ...(!isOutsider && u?.invited ? { invited: true } : {}),
     name:
-      u?.unnamedInvite && !faceViewer(viewer).outsider
-        ? `Invited member · ${memberTag(u.id)}`
-        : u
-          ? shownName(u)
-          : "Member",
+      u?.unnamedInvite && !isOutsider ? u.email : u ? shownName(u) : "Member",
     me,
   };
 };
