@@ -530,7 +530,7 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
-    await shareMentionedPeople(
+    const shared = await shareMentionedPeople(
       c,
       id,
       c.var.user,
@@ -552,7 +552,11 @@ export function mountComments(app: AppType): void {
         moderator,
         canShare,
         allowUnsharedPeople: interactiveSession(c),
-        after: { version: artifact.currentVersion, ctx: execCtx(c) },
+        after: {
+          version: artifact.currentVersion,
+          ctx: execCtx(c),
+          ...(shared.size ? { shared } : {}),
+        },
       },
     );
     return withAnon(issued, c.json(t, 201));
@@ -569,7 +573,7 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
-    await shareMentionedPeople(
+    const shared = await shareMentionedPeople(
       c,
       id,
       c.var.user,
@@ -598,7 +602,11 @@ export function mountComments(app: AppType): void {
         moderator,
         canShare,
         allowUnsharedPeople: interactiveSession(c),
-        after: { version: artifact.currentVersion, ctx: execCtx(c) },
+        after: {
+          version: artifact.currentVersion,
+          ctx: execCtx(c),
+          ...(shared.size ? { shared } : {}),
+        },
       },
     );
     return withAnon(issued, c.json(out, 201));
@@ -914,9 +922,11 @@ function peopleByPerson(
 }
 
 /**
- * #3376 part 2: grant share access to mentioned inside members who cannot read
- * the artifact yet. Enforces the artifact's "share" permission and never
- * downgrades anyone who can already read it.
+ * #3376 part 2 / #3565: grant share access to mentioned inside members who
+ * cannot read the artifact yet. Enforces the artifact's "share" permission,
+ * never downgrades anyone who can already read it, and returns the user ids
+ * newly granted access mapped to their granted role so invited recipients
+ * receive the single combined share-and-mention email.
  */
 async function shareMentionedPeople(
   c: Context<AppEnv>,
@@ -924,8 +934,9 @@ async function shareMentionedPeople(
   user: AppEnv["Variables"]["user"],
   people: readonly string[] | undefined,
   role: "commenter" | "viewer" | undefined,
-): Promise<void> {
-  if (!role || !people?.length) return;
+): Promise<Map<string, "commenter" | "viewer">> {
+  const shared = new Map<string, "commenter" | "viewer">();
+  if (!role || !people?.length) return shared;
   if (!user)
     throw new ApiError("forbidden", "Only signed-in members can share");
   await authorize(c.env, callerOf(user), artifactId, "share");
@@ -945,7 +956,9 @@ async function shareMentionedPeople(
       { email: target.email, role },
       execCtx(c),
     );
+    shared.set(target.id, role);
   }
+  return shared;
 }
 
 /** 403 forbidden for mentions from signed-out callers; member/role rules run in resolveExtras. */
