@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.303.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.303.0...v0.303.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **test:** pin clock in plan-billing Solo manage billing tests ([#3579](https://github.com/open-artifacts-ai/open-artifacts/issues/3579)) ([b814f2d](https://github.com/open-artifacts-ai/open-artifacts/commit/b814f2d9ecc6e745edff71b0bda3f7f1f63c359a))
+
 ## [0.303.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.302.0...v0.303.0) (2026-11-30)
 
 
