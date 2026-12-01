@@ -295,6 +295,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(screen.queryByText(/set up this plan for you/)).toBeNull();
   });
   it("a Solo in its free month with soloCheckedOut: Manage billing and the first charge date, no Pay", async () => {
+    pinNovember();
     mountHosted("/settings/plan", {
       billing: { ...TRIAL, hasCustomer: true, soloCheckedOut: true },
     });
@@ -308,6 +309,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(screen.queryByRole("button", { name: "Pay $10/year" })).toBeNull();
   });
   it("a free-month Solo with soloCheckedOut false or absent keeps Pay and no charge date", async () => {
+    pinNovember();
     for (const extra of [{ soloCheckedOut: false }, {}]) {
       cleanup();
       mountHosted("/settings/plan", {
@@ -426,6 +428,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
       expect(priceRow()).toHaveTextContent("$1 a month, renews Dec 1, 2026");
     });
     it("a free-month Solo with a card on file (soloCheckedOut)", async () => {
+      pinNovember();
       mountHosted("/settings/plan", {
         billing: {
           ...TRIAL,

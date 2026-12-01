@@ -22,7 +22,7 @@ import {
   type ToolName,
 } from "../src/mcp/tool-defs.js";
 import manifest from "../src/mcp/tool-manifest.json";
-import { DOC_GATED_TOOLS, docToolOff } from "../src/services/doc-switch.js";
+import { docToolOff } from "../src/services/doc-switch.js";
 import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
 import { login, runIndex } from "./helpers.js";
 import {
@@ -63,6 +63,7 @@ const TOOLS = [
   "edit_comment",
   "place_ask",
   "remove_ask_slot",
+  "edit_doc",
 ];
 /** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
 const SPACES_TOOLS = [...TOOLS, "list_spaces"];
@@ -832,7 +833,7 @@ describe("MCP artifact data tools", () => {
 describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
-    expect((await c.listTools()).tools).toHaveLength(32);
+    expect((await c.listTools()).tools).toHaveLength(33);
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
       await tool(c, "get_artifact", { id: pub.id }),
@@ -976,12 +977,7 @@ describe("tool manifest", () => {
       ),
     );
     expect(manifest.map((t) => t.name).sort()).toEqual(
-      [
-        ...SPACES_TOOLS,
-        ...BUS_TOOLS,
-        ...GITHUB_TOOLS,
-        ...DOC_GATED_TOOLS.filter((n) => !docToolOff(n)),
-      ].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
   });
 
