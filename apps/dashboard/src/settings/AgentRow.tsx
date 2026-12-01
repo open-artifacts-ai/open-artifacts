@@ -35,6 +35,7 @@ export function grantProduct(clientName: string): string | undefined {
   if (/claude/.test(n)) return "Claude Code";
   if (/codex/.test(n)) return "Codex";
   if (/opencode/.test(n)) return "OpenCode";
+  if (/cyberstrike/.test(n)) return "CyberStrike";
   if (/oh-my-pi|\bomp\b/.test(n)) return "oh-my-pi";
   if (/^pi(\b|[-_])|\bpi-code\b/.test(n)) return "pi";
   if (/hermes/.test(n)) return "Hermes";

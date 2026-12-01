@@ -50,6 +50,20 @@ export function leftoverTargets(deps: Deps): {
       join(ompAgentDir(deps.home, env), "extensions"),
       join(piDir, "extensions"),
       skill("opencode"),
+      join(
+        env.OPENCODE_CONFIG_DIR ??
+          join(env.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "opencode"),
+        "plugins",
+      ),
+      skill("cyberstrike"),
+      join(
+        env.CYBERSTRIKE_CONFIG_DIR ??
+          join(
+            env.XDG_CONFIG_HOME ?? join(deps.home, ".config"),
+            "cyberstrike",
+          ),
+        "plugins",
+      ),
       skill("openclaw"),
       // agy's config folders, when install made them for its mcp_config.json,
       // the oa-bus plugin (agy S2) and the skill (agy S4).
