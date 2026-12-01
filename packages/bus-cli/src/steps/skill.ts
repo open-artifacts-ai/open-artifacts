@@ -128,6 +128,7 @@ export type SkillResult = {
 export const ALL_HARNESSES: readonly Harness[] = [
   "claude",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "codex",
@@ -147,12 +148,16 @@ export const skillDir = (
   const opencode =
     e.OPENCODE_CONFIG_DIR ??
     join(e.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "opencode");
+  const cyberstrike =
+    e.CYBERSTRIKE_CONFIG_DIR ??
+    join(e.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "cyberstrike");
   // pi and omp both read ~/.agents/skills (the shared table says so). Never
   // ~/.pi/agent/skills: pi reads both folders and warns about the collision.
   const agents = join(deps.home, ".agents", "skills");
   return {
     claude: join(e.CLAUDE_CONFIG_DIR ?? join(deps.home, ".claude"), "skills"),
     opencode: join(opencode, "skills"),
+    cyberstrike: join(cyberstrike, "skills"),
     pi: agents,
     omp: agents,
     codex: join(codexHome(deps.home, e), "AGENTS.md"),

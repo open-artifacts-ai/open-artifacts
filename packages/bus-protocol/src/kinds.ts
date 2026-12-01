@@ -3,6 +3,7 @@ import { z } from "zod";
 export const AGENT_KINDS = [
   "claude-code",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",

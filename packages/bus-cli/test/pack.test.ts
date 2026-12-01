@@ -92,6 +92,7 @@ describe("the published oa-bus package", () => {
         (f) => `package/assets/openclaw/${f}`,
       ),
       "package/assets/opencode-tui/tui.js",
+      "package/assets/opencode-v1/oa-bus.js",
       "package/assets/output-styles/artifacts-teammate.md",
       "package/dist/index.js",
       "package/package.json",
@@ -332,6 +333,9 @@ describe("the published oa-bus package", () => {
     expect(copied).toBe(join(copyHome, "bin/dist/index.js"));
     expect(existsSync(join(copyHome, "bin/assets/oa-bus.ts"))).toBe(true);
     expect(existsSync(join(copyHome, "bin/assets/opencode-tui/tui.js"))).toBe(
+      true,
+    );
+    expect(existsSync(join(copyHome, "bin/assets/opencode-v1/oa-bus.js"))).toBe(
       true,
     );
     expect(run([process.execPath, copied, "version"])).toBe(

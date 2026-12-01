@@ -104,5 +104,18 @@ cpSync(
   at("../bus-adapter-opencode/assets/opencode-tui/tui.js"),
   at("assets/opencode-tui/tui.js"),
 );
+// #3577: shared OpenCode v1 / CyberStrike in-process plugin bundle.
+execFileSync(
+  process.execPath,
+  [at("../bus-adapter-opencode/scripts/build-v1.mjs")],
+  {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      OA_BUS_CLI_VERSION: version,
+      OA_BUS_OPENCODE_V1_OUT: at("assets/opencode-v1/oa-bus.js"),
+    },
+  },
+);
 // #3531: macOS menu-bar helper (AppKit JXA script).
 cpSync(at("menubar/menubar.jxa.js"), at("assets/menubar/menubar.jxa.js"));

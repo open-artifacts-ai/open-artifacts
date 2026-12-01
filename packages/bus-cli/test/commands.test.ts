@@ -798,7 +798,7 @@ describe("doctor: transcript state 8", () => {
       nodeVersion: "v22.11.0",
       fetch: healthz(false),
       which: ALL,
-      exec: execWith("1.4.2"),
+      exec: execWith("0.9.2"),
     });
     approve(ctx);
     await wire(ctx, (c) => c === "claude");
