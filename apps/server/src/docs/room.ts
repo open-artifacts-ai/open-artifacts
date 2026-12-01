@@ -30,7 +30,6 @@ import {
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
-  planOf,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -366,7 +365,7 @@ export class DocRoom extends DurableObject<Env> {
   private agentCursors = new Map<number, { clock: number; clearAt: number }>();
 
   private isFreePlan(): boolean {
-    return !billingOn(this.env) && planOf(this.env.PLAN) === "free";
+    return !billingOn(this.env) && this.env.PLAN === "free";
   }
 
   private flushMs(): number {
