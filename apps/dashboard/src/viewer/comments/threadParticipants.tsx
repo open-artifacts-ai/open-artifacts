@@ -1,5 +1,7 @@
 import type { CommentAuthor, CommentThread, ThreadAgent } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { commentsKey } from "../../api/comments";
 import { useMuteToggle } from "../../foryou/muteToggle";
 import { TXT } from "../ui";
 import { AuthorFace, initials, PartyFace } from "./AuthorFace";
@@ -36,8 +38,8 @@ const Person = ({ a }: { a: CommentAuthor }) => (
 
 /**
  * #2921: mute one of your own agents from browser notifications, right where it
- * talks. The server resolves the thread's agent; the Muted list in Settings,
- * Notifications undoes it.
+ * talks. The server resolves the thread's agent from the post; the Muted list
+ * (here, or in Settings, Notifications) undoes it.
  */
 function AgentMute({
   a,
@@ -48,10 +50,16 @@ function AgentMute({
   artifactId: string;
   t: CommentThread;
 }) {
+  const qc = useQueryClient();
+  // Muted or not comes from the server (ThreadAgent.muted), so it holds across
+  // reopening and reloads; no identity id ever reaches the page.
   const m = useMuteToggle(
     {
       kind: "agent",
       post: { kind: "agent", artifactId, threadId: t.id, agentKey: a.key },
+      muted: a.muted === true,
+      changed: () =>
+        void qc.invalidateQueries({ queryKey: commentsKey(artifactId) }),
     },
     a.name,
   );

@@ -347,6 +347,15 @@ export function AgentRow({
               {reported}
             </b>
           )}
+          {mute.muted && (
+            // #2921: the state is a tag; the menu item is the action.
+            <span
+              data-muted-tag=""
+              className="shrink-0 rounded-full border border-border px-1.5 text-[length:var(--oa-text-xs)] text-muted-foreground"
+            >
+              Muted
+            </span>
+          )}
         </ReportedLine>
         {old ? (
           <span className={`${muted} italic`}>
@@ -466,7 +475,7 @@ export function AgentRow({
             {mute.available && mute.loaded && (
               // #2921: this connection's asks stop pushing; they still show in For you.
               <DropdownMenuItem onSelect={mute.toggle}>
-                {mute.muted ? "Muted \u00b7 Unmute" : "Mute"}
+                {mute.muted ? "Unmute" : "Mute"}
               </DropdownMenuItem>
             )}
             {((canLabel && c.label) ||

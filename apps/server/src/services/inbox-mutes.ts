@@ -180,6 +180,16 @@ export async function addMute(
   return { kind: t.kind, id: t.id, name: page?.name ?? t.name ?? "" };
 }
 
+/** #2921: unmutes what a body names (a thread agent), resolved as addMute does; 404 when it isn't the caller's. */
+export async function removeMuteBy(
+  env: Env,
+  user: Member,
+  body: InboxMuteBody,
+): Promise<void> {
+  const t = await muteTarget(env, user, body);
+  await removeMute(env, user.id, t.kind, t.id);
+}
+
 export async function removeMute(
   env: Env,
   userId: string,

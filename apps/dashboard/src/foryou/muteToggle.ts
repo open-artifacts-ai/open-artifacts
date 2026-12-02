@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { qk } from "../api/queries";
 import { toast } from "../layout/toast";
-import { useMute, useMutes, useUnmute } from "./api";
+import { useMute, useMutes, useUnmute, useUnmuteBy } from "./api";
 import { muteErrorCopy } from "./prefsContract";
 
 /**
@@ -21,6 +21,10 @@ export type MuteTarget = {
   kind: "agent" | "page";
   id?: string;
   post?: InboxMuteBody;
+  /** #2921: muted or not as the page says, when it has no id (a thread agent). */
+  muted?: boolean;
+  /** Called after a mute or unmute settles (a thread agent's page reads its threads again). */
+  changed?: () => void;
 };
 
 export function useMuteToggle(target: MuteTarget | null, name: string) {
@@ -31,25 +35,29 @@ export function useMuteToggle(target: MuteTarget | null, name: string) {
   const mutes = useMutes(available);
   const mute = useMute();
   const unmute = useUnmute();
-  // #2921: a target muted by `post` learns its id from the answer.
+  const unmuteBy = useUnmuteBy();
+  // #2921: a target muted by `post` learns its id from the answer, until the page says.
   const [learned, setLearned] = useState<string | undefined>(undefined);
   const id = target?.id ?? learned;
   const muted =
     !!target &&
-    !!id &&
-    !!mutes.data?.items.some((m) => m.kind === target.kind && m.id === id);
+    (id
+      ? !!mutes.data?.items.some((m) => m.kind === target.kind && m.id === id)
+      : !!target.muted);
   const toggle = () => {
     if (!target) return;
-    if (muted && id) {
-      unmute.mutate(
-        { kind: target.kind, id },
-        {
-          onSuccess: () =>
-            toast({ title: `Unmuted ${name}.`, tone: "neutral" }),
-          onError: (e) =>
-            toast({ title: muteErrorCopy(e, "unmute"), tone: "danger" }),
+    if (muted) {
+      const done = {
+        onSuccess: () => toast({ title: `Unmuted ${name}.`, tone: "neutral" }),
+        onError: (e: unknown) =>
+          toast({ title: muteErrorCopy(e, "unmute"), tone: "danger" }),
+        onSettled: () => {
+          setLearned(undefined);
+          target.changed?.();
         },
-      );
+      } as const;
+      if (id) unmute.mutate({ kind: target.kind, id }, done);
+      else if (target.post) unmuteBy.mutate(target.post, done);
       return;
     }
     const body: InboxMuteBody | null =
@@ -58,6 +66,7 @@ export function useMuteToggle(target: MuteTarget | null, name: string) {
     mute.mutate(body, {
       onError: (e) =>
         toast({ title: muteErrorCopy(e, "mute"), tone: "danger" }),
+      onSettled: () => target.changed?.(),
       onSuccess: (m) => {
         setLearned(m.id);
         toast({
@@ -77,6 +86,7 @@ export function useMuteToggle(target: MuteTarget | null, name: string) {
                       title: muteErrorCopy(e, "unmute"),
                       tone: "danger",
                     }),
+                  onSettled: () => target.changed?.(),
                 },
               ),
           },

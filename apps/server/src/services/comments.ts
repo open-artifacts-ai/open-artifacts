@@ -162,6 +162,7 @@ import {
   recordDecisionItems,
   refreshCommentItems,
 } from "./inbox-items.js";
+import { mutedSet } from "./inbox-mutes.js";
 import {
   isGuestMember,
   isOutsideMember,
@@ -825,6 +826,8 @@ const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
+  /** #2921: the identities the viewer muted, read only when one of their own agents is listed. */
+  muted: ReadonlySet<string>,
 ): ThreadAgent => {
   const isOwner = viewer.userId !== null && viewer.userId === p.owner;
   const masked = faceViewer(viewer).outsider;
@@ -868,9 +871,13 @@ const threadAgentView = (
     ...(session ? { session } : {}),
     ...(machine ? { machine } : {}),
     canRemove: viewer.owner === true || viewer.userId === p.owner,
-    // #2921: the viewer's own agent, by the identity stored when it joined (a role's holder changes: none).
+    // #2921: the viewer's own agent, by the identity stored when it joined (a
+    // role's holder changes: none). Never the identity id itself.
     ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
-      ? { canMute: true as const }
+      ? {
+          canMute: true as const,
+          ...(muted.has(p.identity.identityId) ? { muted: true as const } : {}),
+        }
       : {}),
     ...(p.removed ? { removed: true } : {}),
   };
@@ -915,6 +922,13 @@ async function threadViews(
       agents: threads.flatMap(rows),
     },
   );
+  // #2921: the viewer's agent mutes, only when one of their own agents is in a thread.
+  const viewerId = viewer.userId;
+  const muted =
+    viewerId !== null &&
+    threads.some((t) => rows(t).some((p) => p.owner === viewerId && p.identity))
+      ? (await mutedSet(env, viewerId)).agents
+      : new Set<string>();
   const out: Thread[] = threads.map((t) => ({
     id: t.id,
     anchor: t.anchor,
@@ -930,7 +944,7 @@ async function threadViews(
       ? {
           agents: rows(t)
             .filter((p) => !shadowedByRole(p, rows(t), users))
-            .map((p) => threadAgentView(p, viewer, users)),
+            .map((p) => threadAgentView(p, viewer, users, muted)),
         }
       : {}),
   }));

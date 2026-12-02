@@ -103,23 +103,30 @@ const agentsAs = async (u: U, artifactId: string) =>
   ).threads[0]?.agents ?? [];
 
 describe("#2921 mute from a thread's agents", () => {
-  it("canMute on the viewer's own agent only", async () => {
+  it("canMute on the viewer's own agent only; no comment payload carries an identity id", async () => {
     const t = await thread();
-    expect((await agentsAs(owner, t.artifactId)).map((a) => a.canMute)).toEqual(
-      [true],
-    );
-    expect(
-      (await agentsAs(editor, t.artifactId)).map((a) => a.canMute),
-    ).toEqual([undefined]);
+    const flags = async (u: U) =>
+      (await agentsAs(u, t.artifactId)).map((a) => [a.canMute, a.muted]);
+    expect(await flags(owner)).toEqual([[true, undefined]]);
+    expect(await flags(editor)).toEqual([[undefined, undefined]]);
+    for (const u of [owner, editor]) {
+      const body = await (
+        await api(app, R.comments(t.artifactId), u.cookie)
+      ).text();
+      expect(body).not.toContain(IDN);
+    }
   });
 
-  it("the owner mutes their agent by thread and key; the answer names it and unmutes it", async () => {
+  it("the owner mutes their agent by thread and key; the thread then says muted; unmute by id or by the same body", async () => {
     const t = await thread();
     const r = await mute(owner, t.body);
     expect(r.status).toBe(200);
     const m = (await r.json()) as InboxMute;
     expect(m).toEqual({ kind: "agent", id: IDN, name: "Claude" });
     expect((await mutes(owner)).items).toContainEqual(m);
+    // Reloading the thread shows it muted (state from the server, not the tab).
+    expect((await agentsAs(owner, t.artifactId))[0]?.muted).toBe(true);
+    expect((await agentsAs(editor, t.artifactId))[0]?.muted).toBeUndefined();
     // Again: a no-op with the same answer.
     expect(await (await mute(owner, t.body)).json()).toEqual(m);
     expect(
@@ -130,6 +137,15 @@ describe("#2921 mute from a thread's agents", () => {
       ).status,
     ).toBe(204);
     expect((await mutes(owner)).items).not.toContainEqual(m);
+    // By the body: the page never needs the id.
+    await mute(owner, t.body);
+    const del = (u: U, body: unknown) =>
+      api(app, R.meInboxMutes, u.cookie, { method: "DELETE", body });
+    expect((await del(editor, t.body)).status).toBe(404);
+    expect((await mutes(owner)).items).toContainEqual(m);
+    expect((await del(owner, t.body)).status).toBe(204);
+    expect((await mutes(owner)).items).not.toContainEqual(m);
+    expect((await agentsAs(owner, t.artifactId))[0]?.muted).toBeUndefined();
   });
 
   it("another member's agent, an unknown key, a wrong thread or a page they can't read are all 404", async () => {

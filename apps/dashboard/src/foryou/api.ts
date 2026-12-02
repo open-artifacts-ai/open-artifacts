@@ -305,6 +305,16 @@ export const useUnmute = () => {
   });
 };
 
+/** #2921: unmute what a body names (a thread agent), when the page has no mute id. */
+export const useUnmuteBy = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: InboxMuteBody) =>
+      api.send("DELETE", R.meInboxMutes, b, undefined),
+    onSettled: () => qc.invalidateQueries({ queryKey: mutesKey }),
+  });
+};
+
 /**
  * #3132: the answer on a handover card (POST R.busRoleProposal). The card's own
  * error line says why a refusal happened (it stays on the card); on any

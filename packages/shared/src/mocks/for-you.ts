@@ -377,6 +377,16 @@ export function createForYouMock(d: Deps): {
           mutes.push(m);
         return HttpResponse.json(m satisfies InboxMute);
       }),
+      // #2921: unmute a thread agent by its body (the page has no id).
+      http.delete(`*${R.meInboxMutes}`, async ({ request }) => {
+        const p = InboxMuteBodySchema.safeParse(await request.json());
+        if (!p.success || !("agentKey" in p.data))
+          return d.err("bad_request", "Invalid body");
+        const id = `mock:${p.data.agentKey}`;
+        const i = mutes.findIndex((m) => m.kind === "agent" && m.id === id);
+        if (i >= 0) mutes.splice(i, 1);
+        return done();
+      }),
       http.delete("*/api/v1/me/inbox/mutes/:kind/:id", ({ params }) => {
         const i = mutes.findIndex(
           (m) => m.kind === params.kind && m.id === params.id,

@@ -48,7 +48,12 @@ import {
   unreadUpdateCount,
 } from "../services/inbox.js";
 import { markAllRead, markRead } from "../services/inbox-items.js";
-import { addMute, listMutes, removeMute } from "../services/inbox-mutes.js";
+import {
+  addMute,
+  listMutes,
+  removeMute,
+  removeMuteBy,
+} from "../services/inbox-mutes.js";
 import { getSettingsKv, toSettings } from "../services/members.js";
 import { dismissNotice, meNotices } from "../services/notices.js";
 import { getPrefs, putPrefs } from "../services/notification-prefs.js";
@@ -359,6 +364,13 @@ export function mountMe(app: AppType): void {
     return c.json(
       await addMute(c.env, user, await jsonBody(c, InboxMuteBodySchema)),
     );
+  });
+  // #2921: unmute a thread agent without its id (the page never has one).
+  app.delete(R.meInboxMutes, async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
+    await removeMuteBy(c.env, user, await jsonBody(c, InboxMuteBodySchema));
+    return c.body(null, 204);
   });
   app.delete("/api/v1/me/inbox/mutes/:kind/:id", async (c) => {
     const user = requireUser(c);
