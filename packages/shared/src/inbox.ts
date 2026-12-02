@@ -240,6 +240,15 @@ export const InboxLaterBodySchema = z.object({
 export type InboxLaterBody = z.infer<typeof InboxLaterBodySchema>;
 
 export const NotificationPrefsSchema = z.object({
+  /**
+   * #3024 step 3: what interrupts this account. "mentions" is asks and
+   * @-mentions (the default); "everything" adds replies in my threads and
+   * shares; "none" interrupts for nothing. Optional on a write (an older client
+   * sends none) and always returned.
+   */
+  interrupt: z.enum(["mentions", "everything", "none"]).optional(),
+  /** Pause: nothing interrupts until this time. Null is not paused. Optional on a write, always returned. */
+  pausedUntil: Iso.nullable().optional(),
   /** The browser preference is shared by every enrolled device. */
   needsYou: z.object({ inApp: z.literal(true), browser: z.boolean() }),
   /** Updates appear in For you. The server always returns browser false. */
@@ -253,6 +262,15 @@ export type NotificationPrefs = z.infer<typeof NotificationPrefsSchema>;
 
 export const PushKeySchema = z.object({ publicKey: Base64Url });
 export type PushKey = z.infer<typeof PushKeySchema>;
+
+/** #3024 step 3: the answer to "Send a test". */
+export const PushTestResultSchema = z.object({
+  /** Devices the push service accepted it for. */
+  sent: z.number().int().min(0),
+  /** Devices enrolled when the test was sent. */
+  devices: z.number().int().min(0),
+});
+export type PushTestResult = z.infer<typeof PushTestResultSchema>;
 
 export const PushSubscribeBodySchema = z.object({
   endpoint: z
