@@ -1965,11 +1965,11 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   // push_unavailable and a refusal mode writes nothing.
   "POST /api/v1/me/push/test": {
     refuse: {
-      req: () => ({ path: "", body: {} }),
+      req: async () => ({ path: "", body: {} }),
       allow: (r) => ok(200)(r) || code("push_unavailable")(r),
     },
     real: {
-      req: () => ({ path: "", body: {} }),
+      req: async () => ({ path: "", body: {} }),
       allow: (r) => ok(200)(r) || code("push_unavailable")(r),
     },
   },
