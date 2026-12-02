@@ -47,6 +47,13 @@ export type AgentRecord = {
    */
   linkHashes?: string[];
   /**
+   * #3593: when this session last took a proof (ms). `linkHashes` says it has
+   * one, which is the daemon's view; a proof attempt that failed later means the
+   * connection Claude is holding may carry none at all, and doctor tells them
+   * apart with this.
+   */
+  linkedAt?: number;
+  /**
    * agy S2b: an agy process listed from the process table before its first
    * message, under `agyStartingRef`. It has no conversation yet: mail to it is
    * held, and the conversation that joins in the same process takes over its
