@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.308.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.307.0...v0.308.0) (2026-12-02)
+
+
+### Features
+
+* **bus:** fold accented names to ASCII instead of agent-N ([#1706](https://github.com/open-artifacts-ai/open-artifacts/issues/1706)) ([#3609](https://github.com/open-artifacts-ai/open-artifacts/issues/3609)) ([2ac2fdb](https://github.com/open-artifacts-ai/open-artifacts/commit/2ac2fdba65861fdd2a1f54582d07a09fe0bef141))
+* **sites:** docs sync, Hub themes and the in-app Hub CMS ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313)) ([#3605](https://github.com/open-artifacts-ai/open-artifacts/issues/3605)) ([5f6a15d](https://github.com/open-artifacts-ai/open-artifacts/commit/5f6a15d539072c59ca6517936f0559faa5655dcd))
+
+
+### Bug Fixes
+
+* **bus:** OpenCode sends the session title as typed ([#1704](https://github.com/open-artifacts-ai/open-artifacts/issues/1704)) ([#3608](https://github.com/open-artifacts-ai/open-artifacts/issues/3608)) ([696b90c](https://github.com/open-artifacts-ai/open-artifacts/commit/696b90c4f77ad63366f4534f03fb2a9609af957c))
+* **comments:** warn on unmatched [@mentions](https://github.com/mentions) and guard missing list ([#2306](https://github.com/open-artifacts-ai/open-artifacts/issues/2306)) ([#3599](https://github.com/open-artifacts-ai/open-artifacts/issues/3599)) ([ac4d185](https://github.com/open-artifacts-ai/open-artifacts/commit/ac4d18516cd7cc98d3fbdf32839cc6ea9675a368))
+
 ## [0.307.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.2...v0.307.0) (2026-12-02)
 
 
