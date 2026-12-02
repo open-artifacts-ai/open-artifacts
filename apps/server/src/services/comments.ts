@@ -2733,7 +2733,7 @@ async function resolveExtras(
               .map((a) => storedAgent(a)),
           }
         : {}),
-      ...(people.length ? { people, personLabels } : {}),
+      ...(people.length ? { people, personLabels, unsharedPeople } : {}),
       ...(held.length ? { held } : {}),
     },
     held,
