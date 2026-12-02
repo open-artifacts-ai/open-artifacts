@@ -4596,7 +4596,7 @@ export class BusHub extends DurableObject<Env> {
       `select (exists (select 1 from receipts where state = 'pending')
             or exists (select 1 from mail)
             or exists (select 1 from send_keys)
-            or exists (select 1 from receipts where notified_at is null and state != 'pending')
+            or exists (select 1 from receipts indexed by receipts_unnotified_final where notified_at is null and state != 'pending' and final_at is not null and rowid < (select max(rowid) from receipts))
             or exists (select 1 from agents indexed by agents_closed where live = 0)
             or exists (select 1 from agents indexed by agents_status_due where status_due is not null)
             or exists (select 1 from former_names)
@@ -11904,7 +11904,7 @@ export class BusHub extends DurableObject<Env> {
    * the machine is offline (its agent_up sends them). True when the batch
    * was full.
    */
-  #sweepNotices(now: number): boolean {
+  #sweepNotices(now: number): { more: boolean; paced: boolean } {
     const sql = this.ctx.storage.sql;
     // #1828: an expired notice was never delivered: count it (ids and counts only).
     const expired = all<{
@@ -12014,7 +12014,7 @@ export class BusHub extends DurableObject<Env> {
     }
     // A full step: the rest go out a pace later (#1752), not at once.
     if (paced) this.#arm(now + NOTICE_PACE_MS);
-    return gone || (!paced && due.length >= BATCH);
+    return { more: gone || (!paced && due.length >= BATCH), paced };
   }
 
   /** #3363: returns the subset of `permission:<agentId>:<since>` keys still live and waiting for that exact wait. */
@@ -12153,7 +12153,8 @@ export class BusHub extends DurableObject<Env> {
     this.#statusChanged(statuses);
 
     // 5c. #1317: server notices due or expired.
-    if (this.#sweepNotices(now)) more = true;
+    const noticeSweep = this.#sweepNotices(now);
+    if (noticeSweep.more) more = true;
 
     // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.
     const dueWaits = dueWaitingNotifications(sql, now, BATCH);
@@ -12182,11 +12183,11 @@ export class BusHub extends DurableObject<Env> {
       [
         // Never the newest receipt (B11 L1): max(rowid) must never go back,
         // since session and close boundaries are receipts rowids.
-        "delete from receipts where rowid in (select rowid from receipts where notified_at is not null and notified_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
+        "delete from receipts where rowid in (select rowid from receipts indexed by receipts_notified where notified_at is not null and notified_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
         now - RETAIN_MS,
       ],
       [
-        "delete from receipts where rowid in (select rowid from receipts where notified_at is null and state != 'pending' and final_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
+        "delete from receipts where rowid in (select rowid from receipts indexed by receipts_unnotified_final where notified_at is null and state != 'pending' and final_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
         now - RETAIN_MS,
       ],
     ] as const)
@@ -12226,7 +12227,9 @@ export class BusHub extends DurableObject<Env> {
 
     const want = this.#armWant;
     this.#armWant = null;
-    const deadline = more ? now + 1 : this.#nextDeadline(want);
+    const deadline = more
+      ? now + 1
+      : this.#nextDeadline(want, { noticePaced: noticeSweep.paced, now });
     const at =
       deadline === null ? null : alarmTime(Math.max(deadline, now + 1));
     if (at === null) await this.ctx.storage.deleteAlarm();
@@ -12234,7 +12237,10 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** The earliest remaining deadline, each one indexed lookup; null if none. */
-  #nextDeadline(want: number | null): number | null {
+  #nextDeadline(
+    want: number | null,
+    opts: { noticePaced?: boolean; now?: number } = {},
+  ): number | null {
     const sql = this.ctx.storage.sql;
     const min = (
       q: string,
@@ -12261,6 +12267,7 @@ export class BusHub extends DurableObject<Env> {
       min(
         `select r.held_at as t from receipts r indexed by receipts_held
           where r.state = 'pending' and r.held_at is not null
+            and not exists (select 1 from mail where mail.id = r.id)
             and ${NOT_GONE_QUEUED_SQL}
           order by r.held_at limit 1`,
         LIMITS.ackTimeoutMs,
@@ -12275,13 +12282,21 @@ export class BusHub extends DurableObject<Env> {
         ...GONE_DRAIN_BINDS,
       ),
       min("select min(expires_at) as t from mail"),
+      // #3582: match alarm() step 6's retention predicate (never the newest
+      // receipt, which preserves max(rowid); +1 matches strict `< now - RETAIN_MS`).
       min(
-        "select min(notified_at) as t from receipts where notified_at is not null",
-        RETAIN_MS,
+        `select notified_at as t from receipts indexed by receipts_notified
+          where notified_at is not null
+            and rowid < (select max(rowid) from receipts)
+          order by notified_at limit 1`,
+        RETAIN_MS + 1,
       ),
       min(
-        "select min(final_at) as t from receipts where notified_at is null and state != 'pending'",
-        RETAIN_MS,
+        `select final_at as t from receipts indexed by receipts_unnotified_final
+          where notified_at is null and state != 'pending' and final_at is not null
+            and rowid < (select max(rowid) from receipts)
+          order by final_at limit 1`,
+        RETAIN_MS + 1,
       ),
       min(
         "select min(created_at) as t from send_keys indexed by send_keys_final where final = 1",
@@ -12292,7 +12307,13 @@ export class BusHub extends DurableObject<Env> {
       nextStatusDue(sql),
       nextWaitingNotifyDue(sql),
       min("select min(expires_at) as t from former_names"),
-      min("select min(not_before) as t from notices where parked = 0"),
+      opts.noticePaced
+        ? min(
+            "select min(not_before) as t from notices where parked = 0 and not_before > ?",
+            0,
+            opts.now ?? this.#now(),
+          )
+        : min("select min(not_before) as t from notices where parked = 0"),
       min("select min(expires_at) as t from notices"),
       min("select min(expires_at) as t from notice_acks"),
       min("select min(at) as t from notice_withdrawals", WITHDRAW_RECORD_MS),
