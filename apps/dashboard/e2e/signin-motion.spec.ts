@@ -21,6 +21,7 @@ async function mockAccessProviders(page: Page) {
 
 /** A fixed start for the paused clock. */
 const T0 = new Date("2026-01-01T09:00:00Z").getTime();
+const DAY = 24 * 60 * 60 * 1000;
 
 const masters = [
   "mark.svg",
@@ -83,8 +84,10 @@ test("sign-in stays available while formation plays once, then holds", async ({
   await mockAccessProviders(page);
   // Paused before the page loads, at a fixed time: the formation can't play on
   // the real clock while the test looks, and pauseAt never races a moving clock
-  // into the past ("fast-forward to the past", which ejected #3590).
-  await page.clock.install({ time: T0 });
+  // into the past ("fast-forward to the past", which ejected #3590). The
+  // blank page's clock runs from install, so it starts a day early: however
+  // long the runner stalls, pauseAt(T0) is still ahead of it.
+  await page.clock.install({ time: T0 - DAY });
   await page.clock.pauseAt(T0);
   await page.goto("/sign-in");
   const canvas = page.locator(".oa-formation canvas");
