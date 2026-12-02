@@ -19,6 +19,9 @@ async function mockAccessProviders(page: Page) {
   }, accessProviders);
 }
 
+/** A fixed start for the paused clock. */
+const T0 = new Date("2026-01-01T09:00:00Z").getTime();
+
 const masters = [
   "mark.svg",
   "mark-light.svg",
@@ -78,17 +81,33 @@ test("sign-in stays available while formation plays once, then holds", async ({
   page,
 }) => {
   await mockAccessProviders(page);
-  await page.clock.install();
+  // Paused before the page loads, at a fixed time: the formation can't play on
+  // the real clock while the test looks, and pauseAt never races a moving clock
+  // into the past ("fast-forward to the past", which ejected #3590).
+  await page.clock.install({ time: T0 });
+  await page.clock.pauseAt(T0);
   await page.goto("/sign-in");
   const canvas = page.locator(".oa-formation canvas");
+  const link = page.getByRole("link", {
+    name: "Continue with Cloudflare Access",
+  });
+  // Loading needs its timers: step the paused clock a frame at a time until
+  // sign-in shows. The formation starts with it and has played a few frames.
+  let stepped = 0;
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(16);
+      stepped += 16;
+      return link.isVisible();
+    })
+    .toBe(true);
+  expect(stepped).toBeLessThan(1000);
+  await expect(link).toHaveAttribute("href", "/auth/login");
+  // Mid-formation (one more frame, whatever mounted last): the canvas plays
+  // and sign-in stays usable.
+  await page.clock.runFor(16);
   await expect(canvas).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Continue with Cloudflare Access" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Continue with Cloudflare Access" }),
-  ).toHaveAttribute("href", "/auth/login");
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 10);
+  await expect(link).toBeVisible();
   await page.clock.runFor(2300);
   await expect(canvas).toBeHidden();
   await expect(page.locator(".oa-formation svg")).toBeVisible();
