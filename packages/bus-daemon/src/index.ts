@@ -135,7 +135,7 @@ import {
   codexProxyNamespaces,
   type DiscoveredCodex,
   instanceOrigin,
-  relockEveryFor,
+  lockEveryFor,
 } from "./codex-attest.ts";
 import {
   AWAY_IDLE_MS,
@@ -597,8 +597,17 @@ export type DaemonDeps = {
     homeOf?: (pid: number) => string | null | undefined;
   };
   codex?: CodexAttestDeps & {
-    /** Every this many syncs, each live thread's lock is proven again; default 15 (30 s). */
+    /**
+     * Every this many syncs, each live thread's lock is proven again; default
+     * 15 (30 s). Discovery, wakeAway and reviving a dropped thread ride this
+     * tick; the liveness lock check has its own (`lockEvery`, #3192).
+     */
     relockEvery?: number;
+    /**
+     * Every this many syncs, the liveness lock check runs; default 1 on Linux
+     * (one /proc/locks read, no spawn) and `relockEvery` elsewhere (#3192).
+     */
+    lockEvery?: number;
     /** Finds the user's `codex`; default config, then PATH, then the Codex app. */
     resolveBin?: CodexTransportOptions["resolve"];
     /** Runs `codex queue`; default execFile with a 10 s timeout. */
@@ -1379,9 +1388,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
-  const relockEvery =
-    cx.relockEvery ?? relockEveryFor(cx.platform ?? process.platform);
+  const platform = cx.platform ?? process.platform;
+  const relockEvery = cx.relockEvery ?? 15;
+  const lockEvery = cx.lockEvery ?? lockEveryFor(platform);
   let codexTicks = 0;
+  /** #3192: the liveness lock-check tick, apart from `codexTicks` (discovery). */
+  let lockTicks = 0;
   /** Each OpenCode record's service start time, taken at hello: a reused pid is not that service. */
   const ocServiceStart = new Map<string, string | null>();
   const ocComm = oc.comm ?? commOf;
@@ -6199,8 +6211,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   /**
    * A Codex thread is live while its process is the one pinned at its first
-   * call (lstart, every sync) and still holds the thread's lock (every sync on
-   * Linux, every `relockEvery` syncs elsewhere: see relockEveryFor, #3192).
+   * call (lstart, every sync) and still holds the thread's lock (every
+   * `lockEvery` syncs: 1 on Linux, 15 elsewhere — see lockEveryFor, #3192).
    * Holding the lock means Codex has the thread loaded, not that a user is
    * watching (the shared daemon keeps threads).
    */
@@ -6219,13 +6231,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     codexTicks = (codexTicks + 1) % relockEvery;
     const relockTick = codexTicks === 0;
     relockTickNow = relockTick;
+    // #3192: the lock check that decides liveness has its own cadence, so a
+    // cheap one (Linux) does not also speed up discovery or wakeAway.
+    lockTicks = (lockTicks + 1) % lockEvery;
+    const lockTick = lockTicks === 0;
     const all = agents
       .all()
       .filter((a) => a.kind === "codex" && (a.live || relockTick))
       .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
-      const still = codexCheck.sweep(all, relockTick);
+      const still = codexCheck.sweep(all, lockTick);
       const dropped: string[] = [];
       for (const { thread, live } of all) {
         if (still.has(thread) === live) continue;

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexAttestor, type Proc, relockEveryFor } from "../src/codex-attest.ts";
+import { lockEveryFor, type Proc } from "../src/codex-attest.ts";
 import { daemonHarness, hello, stopAll } from "./helpers.ts";
 
 const FAKE_TIMERS = [
@@ -95,9 +95,9 @@ const codexHello = (): Hello =>
 
 describe("Codex lock-check cadence (#3192)", () => {
   it("every sync where the check spawns nothing, 15 syncs where it is lsof", () => {
-    expect(relockEveryFor("linux")).toBe(1);
-    expect(relockEveryFor("darwin")).toBe(15);
-    expect(relockEveryFor("win32")).toBe(15);
+    expect(lockEveryFor("linux")).toBe(1);
+    expect(lockEveryFor("darwin")).toBe(15);
+    expect(lockEveryFor("win32")).toBe(15);
   });
 
   /**
@@ -105,7 +105,10 @@ describe("Codex lock-check cadence (#3192)", () => {
    * pinned process is gone from the lock but the app-server still lists it.
    * Returns the harness, driven by hand on fake timers.
    */
-  async function harness(platform: NodeJS.Platform, relockEvery?: number) {
+  async function harness(
+    platform: NodeJS.Platform,
+    ticks: { lockEvery?: number; relockEvery?: number } = {},
+  ) {
     vi.useFakeTimers({ toFake: [...FAKE_TIMERS] });
     const w = world();
     const d = await daemonHarness({
@@ -118,7 +121,12 @@ describe("Codex lock-check cadence (#3192)", () => {
         holding: w.holding,
         platform,
         retryMs: 0,
-        ...(relockEvery === undefined ? {} : { relockEvery }),
+        ...(ticks.lockEvery === undefined
+          ? {}
+          : { lockEvery: ticks.lockEvery }),
+        ...(ticks.relockEvery === undefined
+          ? {}
+          : { relockEvery: ticks.relockEvery }),
         resolveBin: () => undefined,
       },
     });
@@ -145,14 +153,31 @@ describe("Codex lock-check cadence (#3192)", () => {
     expect(d.daemon.agents.byRef(THREAD)?.live).toBe(false);
   });
 
-  it("an explicit relockEvery still wins, so an operator can slow it down", async () => {
-    const { d } = await harness("linux", 15);
+  it("an explicit lockEvery still wins, so an operator can slow it down", async () => {
+    const { d } = await harness("linux", { lockEvery: 15 });
     await vi.advanceTimersByTimeAsync(SYNC_MS);
     await d.quiet();
     expect(d.daemon.agents.byRef(THREAD)?.live).toBe(true);
     await vi.advanceTimersByTimeAsync(SYNC_MS * 14);
     await d.quiet();
     expect(d.daemon.agents.byRef(THREAD)?.live).toBe(false);
+  });
+
+  it("a faster liveness check does not also speed up reviving a dropped thread", async () => {
+    const { d, w } = await harness("linux", { relockEvery: 15 });
+    // Away on the first sync: that is the liveness cadence.
+    await vi.advanceTimersByTimeAsync(SYNC_MS);
+    await d.quiet();
+    expect(d.daemon.agents.byRef(THREAD)?.live).toBe(false);
+    // The lock is held again, but a dropped thread rejoins on a relock tick:
+    // discovery and wakeAway keep their 15-sync cadence (#3192 review).
+    w.state.holder = P;
+    await vi.advanceTimersByTimeAsync(SYNC_MS);
+    await d.quiet();
+    expect(d.daemon.agents.byRef(THREAD)?.live).toBe(false);
+    await vi.advanceTimersByTimeAsync(SYNC_MS * 13);
+    await d.quiet();
+    expect(d.daemon.agents.byRef(THREAD)?.live).toBe(true);
   });
 
   it("a lock still held keeps the thread live across every sync", async () => {
