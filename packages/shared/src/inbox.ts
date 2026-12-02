@@ -145,7 +145,11 @@ export const InboxItemSchema = z
       .optional(),
     text: z.string(),
     /** A mention, reply or comment: the comment's plain text, at most 120 characters. In-app only, never in a push. */
-    excerpt: z.string().max(120).optional(),
+    excerpt: z
+      .string()
+      // Characters as the server counts them (code points), so an emoji never pushes a quote over.
+      .refine((s) => [...s].length <= 120, "At most 120 characters")
+      .optional(),
     href: SameOriginPath,
     createdAt: Iso,
     readAt: Iso.nullable(),
