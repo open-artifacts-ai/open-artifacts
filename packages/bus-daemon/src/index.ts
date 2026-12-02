@@ -135,6 +135,7 @@ import {
   codexProxyNamespaces,
   type DiscoveredCodex,
   instanceOrigin,
+  relockEveryFor,
 } from "./codex-attest.ts";
 import {
   AWAY_IDLE_MS,
@@ -1378,7 +1379,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
-  const relockEvery = cx.relockEvery ?? 15;
+  const relockEvery =
+    cx.relockEvery ?? relockEveryFor(cx.platform ?? process.platform);
   let codexTicks = 0;
   /** Each OpenCode record's service start time, taken at hello: a reused pid is not that service. */
   const ocServiceStart = new Map<string, string | null>();
@@ -6197,9 +6199,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   /**
    * A Codex thread is live while its process is the one pinned at its first
-   * call (lstart, every sync) and still holds the thread's lock (lsof, every
-   * `relockEvery` syncs: 30 s by default). Holding the lock means Codex has the
-   * thread loaded, not that a user is watching (the shared daemon keeps threads).
+   * call (lstart, every sync) and still holds the thread's lock (every sync on
+   * Linux, every `relockEvery` syncs elsewhere: see relockEveryFor, #3192).
+   * Holding the lock means Codex has the thread loaded, not that a user is
+   * watching (the shared daemon keeps threads).
    */
   const syncCodex = () => {
     try {
