@@ -46,7 +46,10 @@ const MUTED_SM = "text-[12.5px] text-[var(--oa-text-muted)]";
 const BOX =
   "rounded-[12px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-3.5 py-3 text-[length:var(--oa-text-sm)]";
 const ROW =
-  "flex items-center justify-between gap-[var(--oa-space-3)] border-t border-[var(--oa-divider)] py-2.5 first:border-t-0 max-[600px]:flex-wrap";
+  "flex flex-nowrap items-center justify-between gap-[var(--oa-space-3)] py-2.5";
+/** The second line of a row at <=600 (the quiet-hours times). */
+const SUBROW =
+  "flex flex-wrap items-center justify-end gap-2 pb-2 text-[length:var(--oa-text-sm)]";
 
 /** Quiet hours when turned on: 22:00 to 08:00. */
 export const QUIET_DEFAULT = { start: "22:00", end: "08:00" };
@@ -291,7 +294,9 @@ function DeviceBanner({
         ? "Nothing interrupts you while Nothing is chosen."
         : `Asks and @-mentions pop up here.`
     }`,
-    off: `${thisBrowser()}. Turn it on to hear about ${level} as they happen.`,
+    off: `${thisBrowser()}. Turn it on to hear about ${level} as ${
+      prefs.interrupt === "everything" ? "it happens" : "they happen"
+    }.`,
     blocked:
       "You said no once. Your browser remembers. Change it here, then come back.",
     unsupported: pushKey
@@ -397,7 +402,7 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
             <input
               type="radio"
               name="oa-interrupt-level"
-              className="mt-1"
+              className="mt-1 accent-[var(--oa-text)]"
               value={o.value}
               checked={picked === o.value}
               onChange={() =>
@@ -524,7 +529,7 @@ function Devices({
         {items.length === 0 && pushKey !== null && supported && (
           <li className={ROW}>
             <span className="min-w-0">
-              <b className="block font-medium">No devices yet</b>
+              <span className={`block ${MUTED_SM}`}>No devices yet</span>
               {perm === "denied" && (
                 <span className={`block ${MUTED_SM}`}>
                   Your browser is blocking notifications.
@@ -597,7 +602,7 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
             Nothing interrupts in this window, every day.
           </p>
         </div>
-        <div className="flex flex-none flex-wrap items-center gap-2">
+        <div className="flex flex-none items-center">
           <Switch
             label="Quiet hours"
             checked={quiet !== null}
@@ -605,14 +610,17 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
               save({ ...prefs, quietHours: next ? QUIET_DEFAULT : null })
             }
           />
+        </div>
+      </div>
+      {quiet !== null && (
+        <div className={SUBROW}>
           <span className="w-[88px]">
             <OptionSelect
               label="Quiet hours start"
-              value={quiet?.start ?? QUIET_DEFAULT.start}
+              value={quiet.start}
               options={HALF_HOURS}
-              disabled={!quiet}
               onChange={(start) =>
-                quiet && save({ ...prefs, quietHours: { ...quiet, start } })
+                save({ ...prefs, quietHours: { ...quiet, start } })
               }
             />
           </span>
@@ -620,16 +628,15 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
           <span className="w-[88px]">
             <OptionSelect
               label="Quiet hours end"
-              value={quiet?.end ?? QUIET_DEFAULT.end}
+              value={quiet.end}
               options={HALF_HOURS}
-              disabled={!quiet}
               onChange={(end) =>
-                quiet && save({ ...prefs, quietHours: { ...quiet, end } })
+                save({ ...prefs, quietHours: { ...quiet, end } })
               }
             />
           </span>
         </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -646,7 +653,7 @@ function LockScreen({ prefs }: { prefs: NotificationPrefs }) {
         <div className="min-w-0">
           <b className="font-medium">Show the text of the ask or comment</b>
           <p className={`m-0 ${MUTED_SM}`}>
-            When off, a lock screen says "Someone asked you something".
+            When off, a lock screen says “Someone asked you something”.
           </p>
         </div>
         <Switch

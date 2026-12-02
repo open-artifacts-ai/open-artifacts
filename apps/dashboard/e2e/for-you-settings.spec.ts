@@ -25,6 +25,27 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+/**
+ * The whole page in one shot (Design, #3615): the page scrolls inside the
+ * shell on a phone, so the shot grows the viewport to the content instead of
+ * using a full-page capture, which paints sticky bars mid-page.
+ */
+async function fullShot(page: Page, path: string, width: number) {
+  await page.addStyleTag({
+    content:
+      "*{position:static !important} #oa-main{overflow:visible !important; min-height:0 !important}",
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await settled(page);
+  const height = await page.evaluate(
+    () => document.documentElement.scrollHeight,
+  );
+  await page.setViewportSize({ width, height: Math.min(height, 8000) });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await settled(page);
+  await page.screenshot({ path });
+}
+
 const settled = (page: Page) =>
   page.waitForFunction(() =>
     document.getAnimations().every((a) => a.playState !== "running"),
@@ -121,11 +142,7 @@ for (const { width, theme } of [
     await noSidewaysScroll(page);
     if (OUT) {
       mkdirSync(OUT, { recursive: true });
-      await settled(page);
-      await page.screenshot({
-        path: `${OUT}/s1-settings-${width}-${theme}.png`,
-        fullPage: true,
-      });
+      await fullShot(page, `${OUT}/s1-settings-${width}-${theme}.png`, width);
     }
 
     // Live: a level, a pause and the mute list all work.
@@ -141,11 +158,11 @@ for (const { width, theme } of [
     await noSidewaysScroll(page);
 
     if (OUT) {
-      await settled(page);
-      await page.screenshot({
-        path: `${OUT}/s2-settings-changed-${width}-${theme}.png`,
-        fullPage: true,
-      });
+      await fullShot(
+        page,
+        `${OUT}/s2-settings-changed-${width}-${theme}.png`,
+        width,
+      );
     }
   });
 }
