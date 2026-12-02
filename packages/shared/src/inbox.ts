@@ -144,7 +144,14 @@ export const InboxItemSchema = z
       })
       .optional(),
     text: z.string(),
-    /** A mention, reply or comment: the comment's plain text, at most 120 characters. In-app only, never in a push. */
+    /**
+     * A mention, reply or comment: the comment's plain text, at most 120
+     * characters (code points). In-app; a push never carries this field. One
+     * later exception (#2781, #2798): a person's @-mention of the member is
+     * Needs you and pushes, and with the member's opt-in lock-screen detail on
+     * that push shows these words (by default it says only that someone
+     * mentioned you; a bundle shows counts only).
+     */
     excerpt: z
       .string()
       // Characters as the server counts them (code points), so an emoji never pushes a quote over.
