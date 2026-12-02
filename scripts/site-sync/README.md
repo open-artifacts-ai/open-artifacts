@@ -50,6 +50,59 @@ new artifacts.
 - A page with no sidebar section fails the run instead of being filed by guess:
   add `section:` to its frontmatter, or list it in `SECTION_BY_SLUG`.
 
+## Theme files
+
+`theme/docs/` and `theme/blog/` are the site themes. Each is published into the
+Hub artifact's `theme/` prefix (`manifest`: `theme/layout.html`,
+`theme/index.html`, `theme/styles.css`, plus `theme/favicon.svg` and
+`theme/og-default.png`), and `siteApp` serves them at `/_theme/*`.
+
+- `layout.html` is every page; `index.html` is the Hub's home route.
+- Only the documented tokens are used (design 3.5). Both files carry no
+  JavaScript at all: the rendered page's CSP is `script-src 'none'`.
+- `styles.css` is plain CSS with no imports or external URLs, and both themes
+  declare the same light/dark palette (a test fails if they drift).
+
+### Markup the server generates into the slots
+
+The CSS styles what the server puts in `{{{site.navHtml}}}`,
+`{{{site.indexHtml}}}` and `{{{site.searchHtml}}}`. Keep to this markup:
+
+```html
+<!-- site.navHtml (docs) -->
+<div class="nav-group">
+  <p class="nav-title">Getting started</p>
+  <ul>
+    <li><a href="/setup" aria-current="page" class="current">Set up Open Artifacts</a></li>
+  </ul>
+</div>
+
+<!-- site.indexHtml (docs home) -->
+<ul class="cards">
+  <li><a class="card" href="/setup"><h2>Set up Open Artifacts</h2><p>Summary</p></a></li>
+</ul>
+
+<!-- site.indexHtml (blog home) -->
+<ul class="posts">
+  <li><p class="post-date">30 November 2026</p><a href="/slug"><h2>Title</h2><p>Summary</p></a></li>
+</ul>
+
+<!-- site.searchHtml -->
+<ol class="results">
+  <li><a href="/setup">Title</a><p>snippet with <mark>match</mark></p></li>
+</ol>
+```
+
+## Hub CMS
+
+`hub/index.html` is the in-app editor for a Site Hub: it is published as the
+Hub artifact's `index.html`, so it opens at `/a/<hub-id>` on APP_HOST. It edits
+the same two collections the site reads (`config/site`, `pages/*`) through
+`window.openArtifacts.db`, so the Hub is published with
+`capabilities: { db: true, viewer: true }` and `dataWriters: "editors"`.
+It is the only file here with JavaScript, and the custom domain never serves
+it.
+
 ## What this PR does not do
 
 The landing side of the move is a separate PR, after Slice 2 (hub mode) is
