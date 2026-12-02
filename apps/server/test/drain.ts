@@ -29,6 +29,9 @@ export type BackgroundWork = {
   drain: () => Promise<void>;
 };
 
+/** \`drain()\` rounds: at least one job each, so this only bounds a runaway. */
+const MAX_ROUNDS = 1_000;
+
 export function backgroundWork(): BackgroundWork {
   const jobs: Promise<unknown>[] = [];
   /** Registration index of each failed job, with its reason. */
@@ -44,7 +47,20 @@ export function backgroundWork(): BackgroundWork {
     },
     jobs,
     drain: async () => {
-      await Promise.allSettled(jobs);
+      // Work can register more work while it runs (the welcome seeding does
+      // a second step): drain what it registers too, or that job outlives
+      // the test. Each round awaits at least one job, and a job that keeps
+      // registering more is a bug, not a slow test, so it is bounded.
+      let started = 0;
+      for (let round = 0; started < jobs.length; round++) {
+        if (round >= MAX_ROUNDS)
+          throw new Error(
+            `waitUntil work kept registering more work (${jobs.length} jobs)`,
+          );
+        const batch = jobs.slice(started);
+        started = jobs.length;
+        await Promise.allSettled(batch);
+      }
       failures.sort((a, b) => a.at - b.at);
       const first = failures[0];
       if (first) throw first.reason;

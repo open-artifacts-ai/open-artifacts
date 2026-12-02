@@ -66,6 +66,28 @@ describe("backgroundWork", () => {
     await expect(work.drain()).rejects.toThrow("first job");
   });
 
+  it("drains work a job registers while it runs", async () => {
+    const work = backgroundWork();
+    const child = defer<void>();
+    work.ctx.waitUntil(
+      (async () => {
+        // The welcome seeding does a second step this way.
+        work.ctx.waitUntil(child.promise);
+      })(),
+    );
+    let seen: string | null = null;
+    void work.drain().then(
+      () => (seen = "resolved"),
+      (e: Error) => (seen = e.message),
+    );
+    await turns();
+    // The child is still out: drain must not have reported yet.
+    expect(seen).toBeNull();
+    child.reject(new Error("child job"));
+    await turns();
+    expect(seen).toBe("child job");
+  });
+
   it("resolves once every job settles when none failed", async () => {
     const work = backgroundWork();
     work.ctx.waitUntil(Promise.resolve(1));
