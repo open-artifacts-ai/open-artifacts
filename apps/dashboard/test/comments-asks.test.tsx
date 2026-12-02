@@ -3977,13 +3977,15 @@ describe("an @name that notifies no one (#2306)", () => {
     expect(within(c).queryByRole("status")).toBeNull();
   });
 
-  it("waits for a loading list, then resolves the mention", async () => {
+  it("waits for a loading list on Ctrl+Enter, then posts once with the resolved mention without a second click", async () => {
+    let hits = 0;
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
       release = r;
     });
     server.use(
       http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
         await gate;
         return HttpResponse.json([bob]);
       }),
@@ -3997,12 +3999,43 @@ describe("an @name that notifies no one (#2306)", () => {
     expect(send).toBeDisabled();
     fireEvent.keyDown(b, { key: "Enter", ctrlKey: true });
     expect(posts()).toHaveLength(0);
+    expect(hits).toBe(1);
     release();
-    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
     expect(
       (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions,
     ).toEqual([{ key: "agent:bob" }]);
+  });
+
+  it("after a 404 list, the first Send warns without retrying, and the second sends", async () => {
+    let hits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        hits++;
+        return HttpResponse.json(
+          { error: { code: "not_found", message: "no" } },
+          { status: 404 },
+        );
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    await waitFor(() => expect(hits).toBe(1));
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "Couldn't check which agents are on this page, so @names won't notify anyone. Send again to post anyway.",
+    );
+    expect(hits).toBe(1);
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions ??
+        [],
+    ).toEqual([]);
   });
 
   it("after a failed list, the first Send retries once then warns, and the second sends", async () => {

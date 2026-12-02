@@ -622,6 +622,7 @@ function Composer({
   }, []);
   const [busy, setBusy] = useState(false);
   const once = useRef(false);
+  const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
@@ -873,19 +874,17 @@ function Composer({
     if (!canSend || once.current) return;
     setShareConfirm(false);
     once.current = true;
+    const epoch = cancelEpoch.current;
     let handedOff = false;
     setError(null);
     try {
       let list = agents;
-      if (
-        mentionOk &&
-        /(^|\s)@/.test(body) &&
-        !list &&
-        !agentsNotFound &&
-        !listFailed
-      ) {
-        if (!wantAgents) setWantAgents(true);
-        list = (await agentsQ.refetch()).data;
+      if (mentionOk && /(^|\s)@/.test(body) && !list && !listFailed) {
+        if (!agentsNotFound) {
+          if (!wantAgents) setWantAgents(true);
+          list = (await agentsQ.refetch({ cancelRefetch: false })).data;
+        }
+        if (!mounted.current || cancelEpoch.current !== epoch) return;
         if (!list) {
           setListFailed(true);
           return;
@@ -953,7 +952,7 @@ function Composer({
     }
   };
   const go = async () => {
-    if (!canSend || once.current || checking) return;
+    if (!canSend || once.current) return;
     if (api.canShare && unreadablePicked.length > 0 && !shareConfirm) {
       setShareConfirm(true);
       return;
@@ -979,6 +978,7 @@ function Composer({
     return () => el.removeEventListener("focusout", out);
   }, [collapse]);
   const cancel = () => {
+    cancelEpoch.current++;
     setText(initial);
     setError(null);
     setListFailed(false);
