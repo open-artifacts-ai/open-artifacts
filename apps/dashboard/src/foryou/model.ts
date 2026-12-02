@@ -147,7 +147,7 @@ export function contextLine(x: InboxItem, now = Date.now()): string {
       return x.away ? awayText(x.away) : when;
     case "mention": {
       // #2570: the comment's quote first, when the server sends it; nothing when not.
-      const quote = (x as { excerpt?: string }).excerpt;
+      const quote = x.excerpt;
       return quote ? `"${quote}" · ${on} · ${when}` : `${on} · ${when}`;
     }
     default:

@@ -1715,7 +1715,7 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
   it("asks and @-mentions is the default: a reply does not interrupt; Everything for me does", async () => {
     const { E } = await world();
     const quiet = await enroll(E, { interrupt: "mentions", pausedUntil: null });
-    expect(await writeReply(E, quiet.u.userId, "r-quiet")).toBeUndefined();
+    expect(await writeReply(E, quiet.u.userId, "r-quiet")).toEqual([]);
     expect(await pendingCount(quiet.u.userId)).toBe(0);
     const all = await enroll(E, { interrupt: "everything", pausedUntil: null });
     const { sent } = fakePush();

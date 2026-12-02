@@ -28,6 +28,7 @@ import type { StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { noteTestCommentEmail } from "../test-hooks/comment-email.js";
 import { getSettings } from "./members.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { getUser } from "./users.js";
 
 // `false` in release builds (build-flags.d.ts): no reference to test-hooks/.
@@ -52,6 +53,8 @@ type Job = {
   /** #3565: user ids newly granted share access alongside this comment. */
   shared?: ReadonlyMap<string, "commenter" | "viewer">;
   now?: number;
+  /** Deliver only this newly readable person mention after a share. */
+  deferredMention?: string;
 };
 
 const ORDER: CommentEmailReason[] = ["ask", "mention", "reply", "thread"];
@@ -66,6 +69,7 @@ async function recipients(
   j: Job,
 ): Promise<Map<string, CommentEmailReason>> {
   const c = j.comment;
+  if (j.deferredMention) return new Map([[j.deferredMention, "mention"]]);
   const by = new Map<CommentEmailReason, Set<string>>(
     ORDER.map((r) => [r, new Set<string>()]),
   );
@@ -163,6 +167,7 @@ export async function emailCommentRecipients(
       if (
         !user ||
         isGuestRole(user.role) ||
+        (reason === "mention" && isOutsideUser(env, user)) ||
         capsReads(capOfCaller(callerOf(user)))
       )
         continue;

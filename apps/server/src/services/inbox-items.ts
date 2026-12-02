@@ -6,6 +6,7 @@
 import { type Member, newId, stripNameControls } from "@oa/shared";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  accessLevel,
   accessLevels,
   type Caller,
   callerOf,
@@ -22,6 +23,8 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { emailCommentRecipients } from "./comment-email.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { queueMentionPush, queuePush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
@@ -80,7 +83,8 @@ const pushable = (item: NewItem): boolean =>
 export async function writeInboxItems(
   env: Env,
   items: NewItem[],
-): Promise<void> {
+): Promise<NewItem[]> {
+  const mentions: NewItem[] = [];
   try {
     // Who can still read what: one batch of member reads and one batch of
     // access reads per artifact, not a D1 call per recipient.
@@ -141,11 +145,14 @@ export async function writeInboxItems(
         ),
       );
       for (const [index, row] of batch.entries()) {
-        if (inserted[index]?.meta.changes && pushable(row)) pushes.push(row);
+        if (!inserted[index]?.meta.changes) continue;
+        // #3600: a person's @mention, for the email that follows a share.
+        if (isPersonalMention(row)) mentions.push(row);
+        if (pushable(row)) pushes.push(row);
       }
     }
     // A replay of an already indexed item must not send another push.
-    if (!pushOn(env) || pushes.length === 0) return;
+    if (!pushOn(env) || pushes.length === 0) return mentions;
     const enrolled = await stmt(
       env.DB,
       "select distinct user_id from push_subscriptions where user_id in (select value from json_each(?1))",
@@ -171,6 +178,121 @@ export async function writeInboxItems(
   } catch (e) {
     logWarn("inbox_items_write_failed", e);
   }
+  return mentions;
+}
+
+async function personMentionAllowed(
+  env: Env,
+  actor: StoredActor,
+  artifactId: string,
+) {
+  if (
+    actor.kind === "user" &&
+    (await takeAll(env, [
+      [
+        `prefs:pm:${actor.ref}`,
+        PERSON_MENTIONS_PER_DAY,
+        new Date().toISOString().slice(0, 10),
+      ],
+    ])) !== -1
+  ) {
+    logWarn("person_mention_capped", undefined, {
+      artifactId,
+    });
+    return false;
+  }
+  return true;
+}
+
+/** Recover only unreadable-at-post mentions. The unique personal inbox row claims delivery. */
+export async function deliverSharedMentions(
+  env: Env,
+  artifactId: string,
+  userId: string | null,
+) {
+  let after = 0;
+  for (;;) {
+    const rows = await runtimeStub(env, artifactId).commentsOpenMentions(
+      userId,
+      after,
+    );
+    const last = rows.at(-1);
+    if (!last) return;
+    const users = await getUsers(env, [...new Set(rows.map((r) => r.userId))]);
+    for (const row of rows) {
+      const user = users.get(row.userId);
+      const c = row.comment;
+      if (
+        !user ||
+        isOutsideUser(env, user) ||
+        c.author.kind === "guest" ||
+        c.author.ref === user.id
+      )
+        continue;
+      const key = `person:${c.id}`;
+      const exists = await stmt(
+        env.DB,
+        "select 1 from inbox_items where user_id = ? and key = ?",
+      )
+        .bind(user.id, key)
+        .first();
+      if (
+        exists ||
+        !(await accessLevel(env, callerOf(user), artifactId)) ||
+        !(await personMentionAllowed(env, c.author, artifactId))
+      )
+        continue;
+      const inserted = await writeInboxItems(env, [
+        {
+          userId: user.id,
+          kind: "mention",
+          key,
+          artifactId,
+          threadId: row.threadId,
+          commentId: c.id,
+          actor: c.author,
+          excerpt: row.held ? HELD_EXCERPT : itemExcerpt(c.body),
+          at: Date.parse(c.createdAt),
+        },
+      ]);
+      if (inserted.length)
+        await emailCommentRecipients(env, {
+          artifactId,
+          threadId: row.threadId,
+          comment: c,
+          reply: false,
+          deferredMention: user.id,
+        });
+    }
+    after = last.cursor;
+    if (rows.length < 50) return;
+  }
+}
+
+export async function deliverGroupMentions(env: Env, groupId: string) {
+  const { results } = await stmt(
+    env.DB,
+    `select s.id from spaces s where s.kind='shared' and s.deleted_at is null
+    and (exists(select 1 from group_mappings g where g.space_id=s.id and g.group_id=?1)
+    or exists(select 1 from org_group_mappings o where o.group_id=?1))`,
+  )
+    .bind(groupId)
+    .all<{ id: string }>();
+  for (const space of results) await deliverSpaceMentions(env, space.id, null);
+}
+
+export async function deliverSpaceMentions(
+  env: Env,
+  spaceId: string,
+  userId: string | null,
+) {
+  const { results } = await stmt(
+    env.DB,
+    "select id from artifacts where space_id = ? and deleted_at is null",
+  )
+    .bind(spaceId)
+    .all<{ id: string }>();
+  for (const page of results) await deliverSharedMentions(env, page.id, userId);
 }
 
 const ORDER: ItemKind[] = ["mention", "reply", "comment"];
@@ -230,7 +352,7 @@ export async function recordCommentItems(
       const mentionedUsers = await getUsers(env, c.people ?? []);
       const ordered = (c.people ?? [])
         .map((id) => mentionedUsers.get(id))
-        .filter((u): u is Member => !!u);
+        .filter((u): u is Member => !!u && !isOutsideUser(env, u));
       const levels = ordered.length
         ? await accessLevels(
             env,
@@ -244,21 +366,8 @@ export async function recordCommentItems(
       for (const userId of c.people ?? []) {
         if (seen.has(userId) || !readable.has(userId)) continue;
         // A sender's daily cap on these items: over it the comment stands, no more items are written.
-        if (
-          c.author.kind === "user" &&
-          (await takeAll(env, [
-            [
-              `prefs:pm:${c.author.ref}`,
-              PERSON_MENTIONS_PER_DAY,
-              new Date().toISOString().slice(0, 10),
-            ],
-          ])) !== -1
-        ) {
-          logWarn("person_mention_capped", undefined, {
-            artifactId: j.artifactId,
-          });
+        if (!(await personMentionAllowed(env, c.author, j.artifactId)))
           continue;
-        }
         seen.add(userId);
         items.push({
           userId,

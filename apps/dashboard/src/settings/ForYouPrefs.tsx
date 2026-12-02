@@ -8,15 +8,13 @@
 import {
   type InboxMutes,
   type NotificationPrefs,
-  type PushSubscriptions,
   PushTestResultSchema,
   R,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api/client";
-import { useMe } from "../auth/useMe";
 import {
   browserTimeZone,
   useMutes,
@@ -43,7 +41,6 @@ import {
 import { toast } from "../layout/toast";
 import { OptionSelect } from "./OptionSelect";
 import { Switch } from "./spaces/Switch";
-import { muted } from "./ui";
 
 const MUTED_SM = "text-[12.5px] text-[var(--oa-text-muted)]";
 const BOX =
@@ -100,13 +97,13 @@ export function ForYouPrefs() {
   const mutes = useMutes(true);
   const key = usePushKey(true);
   // Lifted here: the banner and the device list say the same thing about this browser.
-  const [perm, setPerm] = useState(permission);
+  const [perm] = useState(permission);
   if (!prefs.data || key.isPending) return null;
   return (
     <>
       <DeviceBanner prefs={prefs.data} pushKey={key.data ?? null} perm={perm} />
       <Level prefs={prefs.data} />
-      <Devices pushKey={key.data ?? null} perm={perm} setPerm={setPerm} />
+      <Devices pushKey={key.data ?? null} perm={perm} />
       <Schedule prefs={prefs.data} />
       <LockScreen prefs={prefs.data} />
       {mutes.data && <Muted items={mutes.data.items} />}
@@ -383,7 +380,7 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
     {
       value: "none",
       title: "Nothing",
-      line: "No interruptions. Your Inbox still fills up.",
+      line: "No interruptions.",
     },
   ] as const;
   return (
@@ -432,18 +429,15 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
 function Devices({
   pushKey,
   perm,
-  setPerm,
 }: {
   pushKey: string | null;
   perm: NotificationPermission | "unsupported";
-  setPerm: (p: NotificationPermission) => void;
 }) {
   const supported = pushSupported();
   const subs = usePushSubscriptions(pushKey !== null && supported);
   const meId = useMeId();
   const qc = useQueryClient();
   const patch = usePatchSubscription();
-  const [busy, setBusy] = useState(false);
   const mine = thisSubscription(subs.data, meId);
   const items = subs.data?.items ?? [];
 
@@ -468,23 +462,6 @@ function Devices({
         },
       },
     );
-
-  const turnThisOn = async () => {
-    if (!pushKey) return;
-    setBusy(true);
-    try {
-      await turnOn(pushKey, thisBrowser(), meId);
-      await qc.invalidateQueries({ queryKey: pushSubsKey });
-    } catch (e) {
-      if (e instanceof PermissionRefused) setPerm(e.state);
-      toast({
-        title: "Couldn't turn on notifications. Try again.",
-        tone: "danger",
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <section aria-labelledby="oa-devices" className={BOX}>
@@ -547,23 +524,20 @@ function Devices({
         {items.length === 0 && pushKey !== null && supported && (
           <li className={ROW}>
             <span className="min-w-0">
-              <b className="block font-medium">No device yet</b>
-              <span className={`block ${MUTED_SM}`}>
-                {perm === "denied"
-                  ? "Your browser is blocking notifications."
-                  : "Turn notifications on for this computer below."}
-              </span>
+              <b className="block font-medium">No devices yet</b>
+              {perm === "denied" && (
+                <span className={`block ${MUTED_SM}`}>
+                  Your browser is blocking notifications.
+                </span>
+              )}
             </span>
-            <Button size="sm" disabled={busy} onClick={() => void turnThisOn()}>
-              Turn on
-            </Button>
           </li>
         )}
       </ul>
       <p className={`m-0 mt-1 ${MUTED_SM}`}>
         {iosNeedsHomeScreen()
           ? "Add your iPhone: open this site in Safari, tap Share, tap Add to Home Screen, then turn it on there."
-          : "Turn a device off and it is removed. Its notifications stop."}
+          : "Turning a device off removes it, and its notifications stop."}
       </p>
     </section>
   );
@@ -585,8 +559,8 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
           <b className="font-medium">Pause notifications</b>
           <p className={`m-0 ${MUTED_SM}`}>
             {paused
-              ? `Paused until ${clock(pausedUntil)}. Everything still lands in your Inbox.`
-              : "Snooze interruptions for a while. Everything still lands in your Inbox."}
+              ? `Paused until ${clock(pausedUntil)}.`
+              : "Stop notifications for a while."}
           </p>
         </div>
         {paused ? (
@@ -744,4 +718,3 @@ export const interruptFor = (browserOn: boolean, current: NotificationPrefs) =>
 
 /** Kept for the other callers of this module (the For you nudge reads it). */
 export { thisBrowser } from "../foryou/push";
-export type { PushSubscriptions };
