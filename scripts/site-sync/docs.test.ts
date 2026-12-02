@@ -77,6 +77,12 @@ describe("docs pages in git", () => {
     expect(upgrade?.markdown).toContain("](/setup/)");
   });
 
+  it("never pins a page: the sync publishes the newest version (#3313)", async () => {
+    const plan = await realPlan();
+    for (const page of plan.pages)
+      expect(page, page.title).not.toHaveProperty("pinnedVersion");
+  });
+
   it("matches the Hub pages schema", async () => {
     const plan = await realPlan();
     expect(plan.pages).toHaveLength(plan.docs.length);

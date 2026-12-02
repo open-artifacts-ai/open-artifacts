@@ -194,6 +194,20 @@ describe("hub CMS", () => {
     expect(html).toMatch(/catch \(error\)/);
   });
 
+  // #3313 / Leo's keep_pinned_exclude_search pick: a page may pin a version,
+  // and a pinned page behind the newest is left out of search. The CMS has to
+  // be able to set that pin AND clear it, or a page could never come back.
+  it("pins a version and can publish latest again", async () => {
+    const html = await cms();
+    expect(html).toContain("pinnedVersion");
+    expect(html).toContain("Publish latest");
+    // Unpinning replaces the document: `update` with a missing field would keep
+    // the old pin.
+    expect(html).toMatch(/nextDoc\(undefined\)/);
+    expect(html).toContain("pages.set(id, next)");
+    expect(html).not.toMatch(/pinnedVersion:\s*undefined/);
+  });
+
   it("never opens a browser dialog", async () => {
     const html = await cms();
     // confirm/alert/prompt are blocked or unreliable inside the viewer's

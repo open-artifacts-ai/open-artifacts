@@ -267,7 +267,9 @@
         <h2>Pages</h2>
         <p class="hint">
           The slug is the URL: <code>/slug</code> and <code>/slug.md</code>.
-          Lowercase letters, digits and dashes.
+          Lowercase letters, digits and dashes. A page serves the newest
+          version unless you pin one; a pinned page that is behind the newest
+          version is left out of the site's search until you publish latest.
         </p>
         <div id="pages-empty" class="hide">
           <p class="status" data-kind="muted">
@@ -281,6 +283,7 @@
               <th>Title and summary</th>
               <th id="col-group">Section</th>
               <th>Order</th>
+              <th>Version</th>
               <th>Status</th>
               <th></th>
             </tr>
@@ -359,6 +362,8 @@
             return "A page needs a title before it can be served.";
           case "exists":
             return "That slug is already a page. Edit the existing row instead.";
+          case "version":
+            return "A pinned version is a whole number, 1 or more. Leave it blank to serve the newest.";
           case "data_editors_only":
             return "Only this site's editors can change it. Ask the owner for editor access.";
           case "unauthorized":
@@ -434,9 +439,49 @@
         status.value = data.status || "draft";
         statusCell.append(status);
 
+        const versionCell = document.createElement("td");
+        const pinned = document.createElement("input");
+        pinned.type = "number";
+        pinned.min = "1";
+        pinned.step = "1";
+        pinned.placeholder = "latest";
+        pinned.value =
+          data.pinnedVersion === undefined ? "" : String(data.pinnedVersion);
+        pinned.setAttribute("aria-label", "Pinned version (blank for latest)");
+        versionCell.append(pinned);
+
         const actions = document.createElement("td");
         const rowStatus = document.createElement("p");
         rowStatus.className = "status";
+
+        /**
+         * The page as it will be saved. `set` replaces the whole document, so a
+         * cleared pin really disappears: `update` with an undefined field would
+         * leave the old pin in place.
+         */
+        const nextDoc = (pinnedVersion) => {
+          const next = {
+            ...data,
+            title: title.value.trim(),
+            summary: summary.value.trim(),
+            status: status.value,
+          };
+          if (order.value === "") delete next.order;
+          else next.order = Number(order.value);
+          if (kind === "docs") next.section = groupInput.value.trim();
+          else next.author = groupInput.value.trim();
+          if (pinnedVersion === undefined) delete next.pinnedVersion;
+          else next.pinnedVersion = pinnedVersion;
+          return next;
+        };
+        const pinnedValue = () => {
+          const raw = pinned.value.trim();
+          if (raw === "") return undefined;
+          const n = Number(raw);
+          if (!Number.isInteger(n) || n < 1) throw { code: "version" };
+          return n;
+        };
+
         const save = document.createElement("button");
         save.type = "button";
         save.textContent = "Save";
@@ -444,18 +489,30 @@
           guard(
             rowStatus,
             async () => {
-              const patch = {
-                title: title.value.trim(),
-                summary: summary.value.trim(),
-                order: order.value === "" ? undefined : Number(order.value),
-                status: status.value,
-              };
-              if (kind === "docs") patch.section = groupInput.value.trim();
-              else patch.author = groupInput.value.trim();
-              if (!patch.title) throw { code: "title" };
-              await pages.update(id, patch);
+              const next = nextDoc(pinnedValue());
+              if (!next.title) throw { code: "title" };
+              await pages.set(id, next);
             },
             "Saved.",
+          ),
+        );
+
+        // One click back to the newest version: the pin goes, and the page is
+        // served and searched like any other again.
+        const latest = document.createElement("button");
+        latest.type = "button";
+        latest.className = "ghost";
+        latest.textContent = "Publish latest";
+        latest.addEventListener("click", () =>
+          guard(
+            rowStatus,
+            async () => {
+              const next = nextDoc(undefined);
+              if (!next.title) throw { code: "title" };
+              await pages.set(id, next);
+              pinned.value = "";
+            },
+            "Serving the newest version again, and search sees it.",
           ),
         );
         const remove = document.createElement("button");
@@ -486,9 +543,9 @@
         });
         const line = document.createElement("div");
         line.className = "actions";
-        line.append(save, remove);
+        line.append(save, latest, remove);
         actions.append(line, rowStatus);
-        tr.append(key, meta, group, orderCell, statusCell, actions);
+        tr.append(key, meta, group, orderCell, versionCell, statusCell, actions);
         return tr;
       }
 

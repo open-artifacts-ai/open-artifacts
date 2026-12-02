@@ -93,6 +93,19 @@ The CSS styles what the server puts in `{{{site.navHtml}}}`,
 </ol>
 ```
 
+## Pinning a page's version
+
+A Hub page may carry `pinnedVersion` (a whole number, 1 or more). With it, the
+site serves that version instead of the newest, and a pinned page **behind** the
+newest version is left out of `/search` until it is published again — Leo's
+pick (`keep_pinned_exclude_search`) on the design page
+(https://artifacts.leourbina.com/a/J3QKYJvS1ansb7o9).
+
+The CMS sets a pin with the row's Version field and clears it with **Publish
+latest**. Clearing replaces the document (`set`, not `update`): an `update` with
+the field missing would leave the old pin in place. The docs sync never pins:
+every page it publishes is the newest one.
+
 ## Hub CMS
 
 `hub/index.html` is the in-app editor for a Site Hub: it is published as the
