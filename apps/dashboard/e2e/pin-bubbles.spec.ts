@@ -162,6 +162,26 @@ async function expectAskPin(
   return ask;
 }
 
+test("image: the first click on the Ask chip opens its thread during remeasurement (#3181)", async ({
+  page,
+}) => {
+  const frame = await open(page, "image", 1280);
+  const chip = frame.getByRole("button", { name: "Ask", exact: true });
+  await chip.scrollIntoViewIfNeeded();
+  const box = await chip.boundingBox();
+  if (!box) throw new Error("Missing Ask chip");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await chip.evaluate(async () => {
+    window.dispatchEvent(new Event("resize"));
+    await new Promise(requestAnimationFrame);
+  });
+  await page.mouse.up();
+  await expect(
+    page.getByText("Which bar is Q4?", { exact: true }).first(),
+  ).toBeVisible();
+});
+
 test("image: an ask pin keeps its face, is ringed amber and says Ask (#3128)", async ({
   page,
 }) => {
