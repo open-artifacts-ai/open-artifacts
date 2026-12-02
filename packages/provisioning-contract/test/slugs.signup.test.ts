@@ -9,7 +9,7 @@ import {
   signupSlugRule,
   slugError,
   slugRule,
-} from "../src/slugs.ts";
+} from "../src/slugs.js";
 
 describe("signup-only reserved slugs (#677)", () => {
   it("rejects every brand slug at signup, with slug_reserved", () => {
