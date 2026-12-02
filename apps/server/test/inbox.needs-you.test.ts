@@ -402,6 +402,25 @@ describe("GET R.meInbox: Needs you", () => {
     expect((await inbox(u)).counts.needsYou).toBe(2);
   });
 
+  it("the red dot counts only what the list can show (#3024 step 5)", async () => {
+    const u = await mk("i-counted");
+    const id = await mkArtifact([u]);
+    const t = await ask(id, [u]);
+    // A row written before #2512: no question, asker or time (the list leaves
+    // it out and the read repairs it).
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm)
+       values (?, 'th-old', ?, ?, 1, 0, null, null, null, 0)`,
+    )
+      .bind(id, `c-old-${newId().slice(0, 6)}`, u.userId)
+      .run();
+    const inb = await inbox(u);
+    const j = (await (await api(app, R.me, u.cookie)).json()) as Me;
+    expect(inb.needsYou.map((i) => i.id)).toEqual([`ask:${t.comments[0]?.id}`]);
+    expect(j.inbox?.needsYou).toBe(1);
+    expect(inb.counts.needsYou).toBe(1);
+  });
+
   it("another person's token or session reads only their own list", async () => {
     const id = await mkArtifact();
     await ask(id, [me]);
@@ -657,6 +676,48 @@ describe("Later (#2762)", () => {
       expect(open?.open).toBe(1);
     },
   );
+
+  // #3024 step 5: the audit saw a held request twice in For you. One held
+  // request is one entry and one count, however many items it holds.
+  it("one held request is one entry and one count, not two (#3024 step 5)", async () => {
+    const u = await mk("held-dupe");
+    const id = await mkArtifact([u]);
+    const sender = await mk("held-sender");
+    const rid = `hr-${newId().slice(0, 8)}`;
+    const now = Date.now();
+    await E.DB.prepare(
+      "insert into held_requests (id, receiver_id, sender_id, artifact_id, created_at, last_at) values (?, ?, ?, ?, ?, ?)",
+    )
+      .bind(rid, u.userId, sender.userId, id, now, now)
+      .run();
+    // Two items in the same request: still one line for the person.
+    for (const n of ["one", "two"])
+      await E.DB.prepare(
+        `insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, state, created_at, expires_at)
+         values (?, ?, 'th', ?, 'k', 'mention', 'held', ?, ?)`,
+      )
+        .bind(newId(), rid, `c-${n}`, now, now + 86_400_000)
+        .run();
+    const inb = await inbox(u);
+    const lines = inb.needsYou.filter((i) => i.kind === "request");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      id: `request:${rid}`,
+      level: "needs_you",
+      urgency: "approval",
+      artifact: { id },
+    });
+    // The count is the list: one, and it matches the bell.
+    const meBadge = async () =>
+      (
+        (await (await api(app, R.me, u.cookie)).json()) as {
+          inbox: { needsYou: number };
+        }
+      ).inbox.needsYou;
+    expect(inb.counts.needsYou).toBe(inb.needsYou.length);
+    expect(inb.counts.needsYou).toBe(1);
+    expect(await meBadge()).toBe(1);
+  });
 
   it("a second put-off is 409 later_used", async () => {
     const u = await mk("l-twice");
