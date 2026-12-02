@@ -55,6 +55,7 @@ import {
   OptoutUnavailableError,
   optoutHash,
   optoutPlatform,
+  optoutUnusable,
   platformUnsubscribeUrl,
 } from "./hosted-optout.js";
 import { deliverSharedMentions, recordShareItem } from "./inbox-items.js";
@@ -476,6 +477,16 @@ async function emailShare(
     // (fail closed). The link is the platform's own unsubscribe page,
     // carrying the token it minted for this email.
     const hostedWide = outside && hostedOptoutOn(env);
+    // #3621: the platform's switch is on but this install cannot ask it (no
+    // signing key: a direct-sign-in install). Say so loudly, and email with
+    // this install's own list and link, as with the switch off: the alternative
+    // was no outside share email at all, for as long as the install lives.
+    const unusable = outside && !hostedWide ? optoutUnusable(env) : null;
+    if (unusable)
+      logError("optout_unreachable", undefined, {
+        reason: unusable,
+        artifactId: artifact.id,
+      });
     const skip = (reason: string): never => {
       logInfo("share_email_skipped", { reason, artifactId: artifact.id });
       throw new EmailSkipped(reason);

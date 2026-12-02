@@ -137,9 +137,37 @@ export const optoutPlatform: { impl: OptoutPlatform } = {
   impl: gateOptoutPlatform,
 };
 
-/** Hosted installs the platform has switched on; self-host never. */
+/**
+ * Hosted installs the platform has switched on, and that can actually ask it;
+ * self-host never.
+ *
+ * #3621: the switch alone is not enough. An install asks the platform through
+ * its LoginGate, signing the request with BROKER_SIGNING_KEY against the key in
+ * the platform's registry. The provisioner renders `OPTOUT_PLATFORM=on` and
+ * `OPTOUT_HASH_KEY` for every hosted install when the list is on, but
+ * BROKER_SIGNING_KEY only where the install signs in through the auth broker
+ * (Google on). A direct-sign-in install (email codes, --no-domains) therefore
+ * had the switch, no key to sign with, and `call` failed at `unconfigured` for
+ * every outside share email: the list it could never ask silently stopped all
+ * of them. A list that cannot be asked is not a list, so such an install behaves
+ * as it does with the switch off: its own list, its own link.
+ */
 export const hostedOptoutOn = (env: Env): boolean =>
-  env.HOSTED === "1" && env.OPTOUT_PLATFORM === "on";
+  env.HOSTED === "1" &&
+  env.OPTOUT_PLATFORM === "on" &&
+  optoutUnusable(env) === null;
+
+/**
+ * Why the platform's list cannot be asked from this install, or null when it
+ * can: the switch is on and a call needs a hash to send and a key to sign with.
+ * Only the name of a missing setting: never a secret.
+ */
+export function optoutUnusable(env: Env): string | null {
+  if (env.OPTOUT_PLATFORM !== "on") return null;
+  if (!env.OPTOUT_HASH_KEY?.trim()) return "optout_hash_key_missing";
+  if (!env.BROKER_SIGNING_KEY?.trim()) return "broker_signing_key_missing";
+  return null;
+}
 
 /**
  * h1 = HMAC-SHA256(OPTOUT_HASH_KEY, address in normalizeEmail's form (trimmed, lowercased)), lowercase

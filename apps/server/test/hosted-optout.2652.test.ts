@@ -238,7 +238,6 @@ describe("before an outside share email (hosted, the switch on)", () => {
         },
       },
     );
-    await fails({ OPTOUT_HASH_KEY: undefined });
     await fails({ OPTOUT_UNSUBSCRIBE_URL: undefined });
     await fails({ OPTOUT_UNSUBSCRIBE_URL: "http://signup.example.test/u" });
     log.mockRestore();
@@ -265,6 +264,87 @@ describe("before an outside share email (hosted, the switch on)", () => {
       notEmailed: "skipped",
     });
     expect(calls).toEqual({ check: [], mint: [] });
+    expect(m.sent.some((x) => x.to === to)).toBe(false);
+  });
+});
+
+// #3621: the provisioner renders OPTOUT_PLATFORM=on and OPTOUT_HASH_KEY for
+// every hosted install when the list is on, but BROKER_SIGNING_KEY only for an
+// install that signs in through the auth broker. A direct-sign-in install
+// (email codes, --no-domains) had the switch and no key to sign the call with,
+// so every outside share email read `skipped`. A list that cannot be asked is
+// not a list: the install falls back to its own list and link, and says so.
+describe("a hosted install that cannot ask the platform (#3621)", () => {
+  const DIRECT = { ...HOSTED, BROKER_SIGNING_KEY: undefined };
+
+  it("direct sign-in (no signing key): the email goes, with this install's link, and the log names the reason", async () => {
+    const calls = fake();
+    const log = vi.spyOn(console, "error");
+    const { m, e, share } = await world(DIRECT);
+    const to = uniq("out", "gmail.com");
+    expect(await share(to)).toMatchObject({ emailed: true });
+    const mail = m.sent.find((x) => x.to === to);
+    // The install's own page and its per-team wording, not the platform's.
+    expect(links(mail?.html)[1]).toContain("/auth/unsubscribe/shares?t=v1.");
+    expect(mail?.text).toContain("Don't email me from");
+    expect(mail?.text).not.toContain("Don't email me again");
+    // The platform was never asked: there is no key to sign a call with.
+    expect(calls).toEqual({ check: [], mint: [] });
+    expect(await optoutHash(e, to)).toMatch(/^[0-9a-f]{64}$/);
+    const line = log.mock.calls
+      .map((c) => String(c[0]))
+      .find((x) => x.includes('"evt":"optout_unreachable"'));
+    expect(line).toContain('"reason":"broker_signing_key_missing"');
+    log.mockRestore();
+  });
+
+  it("direct sign-in: an address that opted out here is still skipped", async () => {
+    const { m, share } = await world(DIRECT);
+    const to = uniq("out", "gmail.com");
+    await env.DB.prepare(
+      "insert into email_optouts (address_hash, created_at) values (?, ?)",
+    )
+      .bind(await addressHash(to), Date.now())
+      .run();
+    expect(await share(to)).toMatchObject({
+      emailed: false,
+      notEmailed: "skipped",
+    });
+    expect(m.sent.some((x) => x.to === to)).toBe(false);
+  });
+
+  it("no hash key (the switch on, nothing to ask with): sends, and the reason is specific", async () => {
+    const calls = fake();
+    const log = vi.spyOn(console, "error");
+    const { m, share } = await world({
+      ...HOSTED,
+      OPTOUT_HASH_KEY: undefined,
+    });
+    const to = uniq("out", "gmail.com");
+    expect(await share(to)).toMatchObject({ emailed: true });
+    expect(m.sent.some((x) => x.to === to)).toBe(true);
+    expect(calls).toEqual({ check: [], mint: [] });
+    expect(
+      log.mock.calls
+        .map((c) => String(c[0]))
+        .find((x) => x.includes('"evt":"optout_unreachable"')),
+    ).toContain('"reason":"optout_hash_key_missing"');
+    log.mockRestore();
+  });
+
+  it("a broker-mode install (a signing key) still asks the platform: an opt-out there is honoured", async () => {
+    const calls = fake({
+      async check() {
+        return true;
+      },
+    });
+    const { m, share } = await world(HOSTED);
+    const to = uniq("out", "gmail.com");
+    expect(await share(to)).toMatchObject({
+      emailed: false,
+      notEmailed: "skipped",
+    });
+    expect(calls.mint).toEqual([]);
     expect(m.sent.some((x) => x.to === to)).toBe(false);
   });
 });

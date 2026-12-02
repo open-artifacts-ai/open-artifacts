@@ -23,7 +23,7 @@ const READS: Record<string, string> = {
   "auth/config.ts: googleConfig":
     "fail closed: hosted Google login requires the broker transport",
   "services/hosted-optout.ts: hostedOptoutOn":
-    "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
+    "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it, and an install the platform switched on but cannot ask (no OPTOUT_HASH_KEY or BROKER_SIGNING_KEY, #3621) keeps its own list and link instead of sending nothing",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
   "services/shares.ts: emailShare":

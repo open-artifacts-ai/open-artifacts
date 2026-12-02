@@ -49,7 +49,11 @@ export interface Env {
    * "on": this hosted install asks the platform's opt-out list before it
    * emails an outside address, and reports opt-outs to it (#2652). The
    * platform sets it once its routes are live; unset, hosted behaves as before.
-   * Self-host never reads it.
+   * Self-host never reads it. The switch needs OPTOUT_HASH_KEY and
+   * BROKER_SIGNING_KEY to mean anything: without them this install cannot ask
+   * (the provisioner renders the switch for every hosted install, the signing
+   * key only for one that signs in through the broker), so the list reads as
+   * off and the install uses its own list and link (#3621).
    */
   OPTOUT_PLATFORM?: string;
   /** Secret, held by hosted installs only: the key of h1 = HMAC(key, address), what the install sends the platform instead of an address (#2652). */
