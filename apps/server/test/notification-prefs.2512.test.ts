@@ -106,6 +106,36 @@ describe("GET and PUT /me/notification-prefs", () => {
     expect((await mine(a.userId)).results).toHaveLength(2);
   });
 
+  it("a row written before the level existed reads by its old browser switch (#3024)", async () => {
+    const off = await mk("legacy-off");
+    const on = await mk("legacy-on");
+    for (const [id, browser] of [
+      [off.userId, 0],
+      [on.userId, 1],
+    ] as const)
+      await E.DB.prepare(
+        `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
+         values (?, ?, 1, 'UTC', 0, ?)`,
+      )
+        .bind(id, browser, Date.now())
+        .run();
+    const read = async (cookie: string) =>
+      (await (await api(app, R.meNotificationPrefs, cookie)).json()) as {
+        interrupt: string;
+        needsYou: { browser: boolean };
+        pausedUntil: string | null;
+      };
+    expect(await read(off.cookie)).toMatchObject({
+      interrupt: "none",
+      needsYou: { browser: false },
+      pausedUntil: null,
+    });
+    expect(await read(on.cookie)).toMatchObject({
+      interrupt: "mentions",
+      needsYou: { browser: true },
+    });
+  });
+
   it("is each person's own", async () => {
     const a = await mk("own-a");
     const b = await mk("own-b");

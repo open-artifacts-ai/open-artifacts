@@ -30,7 +30,8 @@ export const DEFAULT_PREFS: AccountPrefs = {
 type AccountPrefs = Required<NotificationPrefs>;
 
 type Row = {
-  interrupt: AccountPrefs["interrupt"];
+  /** Null on a row written before #3024 step 3: read with the old switch. */
+  interrupt: AccountPrefs["interrupt"] | null;
   paused_until: number | null;
   browser_all_asks: number;
   quiet_start: string | null;
@@ -45,18 +46,21 @@ export async function getPrefs(
 ): Promise<AccountPrefs> {
   const r = await stmt(
     env.DB,
-    `select interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
+    `select coalesce(interrupt, case when needs_you_browser = 0 then 'none' else 'mentions' end) as interrupt,
+            paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
        from notification_prefs where user_id = ?1`,
   )
     .bind(userId)
     .first<Row>();
   if (!r) return DEFAULT_PREFS;
+  // The select reads a row without a level by its old browser switch.
+  const interrupt = r.interrupt ?? DEFAULT_PREFS.interrupt;
   return {
-    interrupt: r.interrupt,
+    interrupt,
     pausedUntil:
       r.paused_until === null ? null : new Date(r.paused_until).toISOString(),
     // Older reads keep working: Needs you is on unless the account chose Nothing.
-    needsYou: { inApp: true, browser: r.interrupt !== "none" },
+    needsYou: { inApp: true, browser: interrupt !== "none" },
     // Updates are list-only (#3024): never a browser notification.
     updates: { inApp: true, browser: false },
     browserAllAsks: r.browser_all_asks === 1,
