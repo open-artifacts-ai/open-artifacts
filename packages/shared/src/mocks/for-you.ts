@@ -9,6 +9,7 @@ import {
   type Inbox,
   type InboxItem,
   InboxLaterBodySchema,
+  type InboxMute,
   InboxMuteBodySchema,
   type InboxMutes,
   InboxReadBodySchema,
@@ -364,9 +365,17 @@ export function createForYouMock(d: Deps): {
       http.post(`*${R.meInboxMutes}`, async ({ request }) => {
         const p = InboxMuteBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        if (!mutes.some((m) => m.kind === p.data.kind && m.id === p.data.id))
-          mutes.push({ ...p.data, name: nameOf(p.data.kind, p.data.id) });
-        return done();
+        const b = p.data;
+        // #2921: a thread agent or a connection, as the server would resolve them.
+        const m: InboxMute =
+          "grantId" in b
+            ? { kind: "agent", id: `g:${b.grantId}`, name: "Connection" }
+            : "agentKey" in b
+              ? { kind: "agent", id: `mock:${b.agentKey}`, name: "Agent" }
+              : { ...b, name: nameOf(b.kind, b.id) };
+        if (!mutes.some((x) => x.kind === m.kind && x.id === m.id))
+          mutes.push(m);
+        return HttpResponse.json(m satisfies InboxMute);
       }),
       http.delete("*/api/v1/me/inbox/mutes/:kind/:id", ({ params }) => {
         const i = mutes.findIndex(

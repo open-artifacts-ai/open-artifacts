@@ -400,6 +400,8 @@ export const ThreadAgentSchema = z.object({
   /** #3335: for a role participant, the holding session's short machine name (owner only). */
   machine: z.string().optional(),
   canRemove: z.boolean(),
+  /** #2921: the viewer's own agent, muteable from browser notifications (R.meInboxMutes with this thread and key). Absent otherwise, and for a role. */
+  canMute: z.literal(true).optional(),
   /** #2174: a person took it out of this thread; it gets no replies until an @-mention or Undo. Absent when it is notified. */
   removed: z.boolean().optional(),
 });

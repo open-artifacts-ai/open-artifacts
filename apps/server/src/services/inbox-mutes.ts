@@ -1,9 +1,16 @@
 // #2512 S4: what a member muted from browser notifications. A mute stops push
 // only: a muted agent's or page's items (asks and updates) stay in the For you
-// list. Only ids the caller can see are stored: a page they can read, and an
-// agent that is on an item they have had. At most MUTES_MAX; a person in a
-// browser only (the route).
-import type { InboxMuteBody, InboxMutes, Member } from "@oa/shared";
+// list. Only ids the caller can see are stored: a page they can read, an
+// agent that is on an item they have had, and (#2921) their own agent in a
+// thread or their own connection (`g:<grantId>`). At most MUTES_MAX; a person
+// in a browser only (the route).
+import type {
+  InboxMute,
+  InboxMuteBody,
+  InboxMuteKind,
+  InboxMutes,
+  Member,
+} from "@oa/shared";
 import { and, inArray, isNull } from "drizzle-orm";
 import { accessLevel, callerOf, listFilterSql } from "../auth/authz.js";
 import { getDb } from "../db/client.js";
@@ -81,23 +88,59 @@ async function agentNameOn(
   return row ? (row.name ?? "") : null;
 }
 
+/** What a mute body names, resolved: the stored target and its name. Throws 404 for anything the caller can't see or doesn't own. */
+async function muteTarget(
+  env: Env,
+  user: Member,
+  body: InboxMuteBody,
+): Promise<{ kind: InboxMuteKind; id: string; name: string | null }> {
+  if ("grantId" in body) {
+    // #2921: one of the caller's own connections. Stored as its via key (`g:<grantId>`), which every comment through it carries.
+    const { ownGrantClient } = await import("../mcp/oauth.js");
+    const g = await ownGrantClient(env, user.id, body.grantId);
+    if (!g) throw new ApiError("not_found", "Not found");
+    return {
+      kind: "agent",
+      id: `g:${body.grantId}`,
+      name: g.label ?? g.clientName,
+    };
+  }
+  if ("agentKey" in body) {
+    // #2921: one of the caller's own agents in a thread they can read, by the identity stored when it joined.
+    if (!(await accessLevel(env, callerOf(user), body.artifactId)))
+      throw new ApiError("not_found", "Not found");
+    const { ownThreadAgentIdentity } = await import("./comments.js");
+    const a = await ownThreadAgentIdentity(
+      env,
+      body.artifactId,
+      body.threadId,
+      body.agentKey,
+      user.id,
+    );
+    if (!a) throw new ApiError("not_found", "Not found");
+    return { kind: "agent", id: a.identityId, name: a.name };
+  }
+  if (body.kind === "page") {
+    if (!(await accessLevel(env, callerOf(user), body.id)))
+      throw new ApiError("not_found", "Not found");
+    return { kind: "page", id: body.id, name: null };
+  }
+  const name = await agentNameOn(env, user.id, body.id);
+  if (name === null) throw new ApiError("not_found", "Not found");
+  return { kind: "agent", id: body.id, name };
+}
+
 /**
- * Mutes a page or an agent. 404 for an id the caller can't see. Muting what
- * is already muted is a no-op. 409 mutes_full past MUTES_MAX.
+ * Mutes a page or an agent, and answers what was muted (its id is what an
+ * unmute takes). 404 for an id the caller can't see. Muting what is already
+ * muted is a no-op. 409 mutes_full past MUTES_MAX.
  */
 export async function addMute(
   env: Env,
   user: Member,
   body: InboxMuteBody,
-): Promise<void> {
-  let name: string | null = null;
-  if (body.kind === "page") {
-    if (!(await accessLevel(env, callerOf(user), body.id)))
-      throw new ApiError("not_found", "Not found");
-  } else {
-    name = await agentNameOn(env, user.id, body.id);
-    if (name === null) throw new ApiError("not_found", "Not found");
-  }
+): Promise<InboxMute> {
+  const t = await muteTarget(env, user, body);
   const day = new Date().toISOString().slice(0, 10);
   if (
     (await takeAll(env, [[`prefs:m:${user.id}`, MUTE_WRITES_PER_DAY, day]])) !==
@@ -116,18 +159,25 @@ export async function addMute(
          or exists (select 1 from inbox_mutes where user_id = ?1 and kind = ?2 and target_id = ?3)
      on conflict (user_id, kind, target_id) do nothing`,
   )
-    .bind(user.id, body.kind, body.id, name, Date.now(), MUTES_MAX)
+    .bind(user.id, t.kind, t.id, t.name, Date.now(), MUTES_MAX)
     .run();
   if ((r.meta.changes ?? 0) === 0) {
     const had = await stmt(
       env.DB,
       "select 1 as x from inbox_mutes where user_id = ?1 and kind = ?2 and target_id = ?3",
     )
-      .bind(user.id, body.kind, body.id)
+      .bind(user.id, t.kind, t.id)
       .first();
     if (!had)
       throw new ApiError("mutes_full", "Too many mutes. Unmute one first.");
   }
+  const page =
+    t.kind === "page"
+      ? (await listMutes(env, user)).items.find(
+          (m) => m.kind === "page" && m.id === t.id,
+        )
+      : undefined;
+  return { kind: t.kind, id: t.id, name: page?.name ?? t.name ?? "" };
 }
 
 export async function removeMute(

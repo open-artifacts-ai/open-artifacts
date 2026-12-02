@@ -282,19 +282,41 @@ export const PushPayloadSchema = z.object({
 });
 export type PushPayload = z.infer<typeof PushPayloadSchema>;
 
-export const InboxMuteBodySchema = z.object({
-  kind: z.enum(["agent", "page"]),
-  id: z.string(),
-});
+export const InboxMuteKindSchema = z.enum(["agent", "page"]);
+export type InboxMuteKind = z.infer<typeof InboxMuteKindSchema>;
+
+/**
+ * POST R.meInboxMutes. One of:
+ * - `{ kind, id }`: a page id, or an agent id as For you gives it (`InboxItem.agentKey`).
+ * - `{ kind: "agent", artifactId, threadId, agentKey }` (#2921): one of the caller's own agents
+ *   in a thread's agents list (ThreadAgent `canMute`). The server resolves it; no identity id is
+ *   ever sent to a page reader.
+ * - `{ kind: "agent", grantId }` (#2921): one of the caller's own connections (Settings, Agents).
+ */
+export const InboxMuteBodySchema = z.union([
+  z.strictObject({ kind: InboxMuteKindSchema, id: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    artifactId: z.string().min(1).max(64),
+    threadId: z.string().min(1).max(64),
+    agentKey: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    grantId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  }),
+]);
 export type InboxMuteBody = z.infer<typeof InboxMuteBodySchema>;
 
+export const InboxMuteSchema = z.object({
+  kind: InboxMuteKindSchema,
+  /** What R.meInboxMute(kind, id) takes to unmute it. */
+  id: z.string(),
+  name: z.string(),
+});
+export type InboxMute = z.infer<typeof InboxMuteSchema>;
+
 export const InboxMutesSchema = z.object({
-  items: z.array(
-    z.object({
-      kind: z.enum(["agent", "page"]),
-      id: z.string(),
-      name: z.string(),
-    }),
-  ),
+  items: z.array(InboxMuteSchema),
 });
 export type InboxMutes = z.infer<typeof InboxMutesSchema>;

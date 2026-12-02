@@ -1,5 +1,6 @@
 import type { CommentAuthor, CommentThread, ThreadAgent } from "@oa/shared";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useMuteToggle } from "../../foryou/muteToggle";
 import { TXT } from "../ui";
 import { AuthorFace, initials, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
@@ -32,6 +33,45 @@ const Person = ({ a }: { a: CommentAuthor }) => (
     {initials(a.name)}
   </span>
 );
+
+/**
+ * #2921: mute one of your own agents from browser notifications, right where it
+ * talks. The server resolves the thread's agent; the Muted list in Settings,
+ * Notifications undoes it.
+ */
+function AgentMute({
+  a,
+  artifactId,
+  t,
+}: {
+  a: ThreadAgent;
+  artifactId: string;
+  t: CommentThread;
+}) {
+  const m = useMuteToggle(
+    {
+      kind: "agent",
+      post: { kind: "agent", artifactId, threadId: t.id, agentKey: a.key },
+    },
+    a.name,
+  );
+  if (!m.available || !m.loaded) return null;
+  return (
+    <button
+      type="button"
+      data-agent-mute={a.key}
+      aria-label={
+        m.muted
+          ? `Unmute ${a.name} in browser notifications`
+          : `Mute ${a.name} in browser notifications`
+      }
+      className="cursor-pointer whitespace-nowrap rounded-md border-0 bg-transparent p-0 px-1 text-[length:var(--oa-text-xs)] text-muted-foreground underline hover:text-foreground"
+      onClick={m.toggle}
+    >
+      {m.muted ? "Unmute" : "Mute"}
+    </button>
+  );
+}
 
 /**
  * #2174: who is in this thread, at its top right. People are circles, agents
@@ -246,6 +286,9 @@ export function ThreadParticipants({
                             : "Another agent"}
                         </button>
                       </Tip>
+                    )}
+                    {a.canMute && (
+                      <AgentMute a={a} artifactId={api.artifactId} t={t} />
                     )}
                     {mayRemove(a) && !off && (
                       <button

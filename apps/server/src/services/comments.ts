@@ -868,6 +868,10 @@ const threadAgentView = (
     ...(session ? { session } : {}),
     ...(machine ? { machine } : {}),
     canRemove: viewer.owner === true || viewer.userId === p.owner,
+    // #2921: the viewer's own agent, by the identity stored when it joined (a role's holder changes: none).
+    ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
+      ? { canMute: true as const }
+      : {}),
     ...(p.removed ? { removed: true } : {}),
   };
 };
@@ -3882,6 +3886,30 @@ export async function takeBackAsk(
     );
   invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
+}
+
+/**
+ * #2921: the identity of one of `userId`'s own agents in a thread's agents
+ * list, by its key, as stored when it joined; null for another member's agent,
+ * a role (its holder changes), one with no proven identity, or no such key.
+ * The caller checked that `userId` can read the artifact.
+ */
+export async function ownThreadAgentIdentity(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  key: string,
+  userId: string,
+): Promise<{ identityId: string; name: string } | null> {
+  if (roleIdFromKey(key)) return null;
+  const rows = new Map(
+    await call(() =>
+      stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
+    ),
+  );
+  const p = (rows.get(threadId) ?? []).find((x) => x.key === key);
+  if (!p || p.owner !== userId || !p.identity) return null;
+  return { identityId: p.identity.identityId, name: p.name };
 }
 
 /**

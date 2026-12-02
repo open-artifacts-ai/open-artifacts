@@ -5,6 +5,8 @@
  */
 import {
   BusRoleProposalDecidedSchema,
+  type InboxMuteBody,
+  InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
   type Me,
@@ -218,9 +220,10 @@ export const useLater = () => {
 /** A mute stops push only: the row stays. */
 export const useMute = () => {
   const qc = useQueryClient();
-  return useEdit(async (v: { kind: "agent" | "page"; id: string }) => {
-    await api.send("POST", R.meInboxMutes, v);
+  return useEdit(async (v: InboxMuteBody) => {
+    const m = await api.send("POST", R.meInboxMutes, v, InboxMuteSchema);
     void qc.invalidateQueries({ queryKey: ["inbox-mutes"] });
+    return m;
   });
 };
 

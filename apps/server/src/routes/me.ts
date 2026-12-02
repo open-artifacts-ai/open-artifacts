@@ -1,6 +1,7 @@
 import {
   InboxLaterBodySchema,
   InboxMuteBodySchema,
+  InboxMuteKindSchema,
   InboxReadBodySchema,
   LIMITS,
   MCP_PATH,
@@ -355,13 +356,14 @@ export function mountMe(app: AppType): void {
   app.post(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    await addMute(c.env, user, await jsonBody(c, InboxMuteBodySchema));
-    return c.body(null, 204);
+    return c.json(
+      await addMute(c.env, user, await jsonBody(c, InboxMuteBodySchema)),
+    );
   });
   app.delete("/api/v1/me/inbox/mutes/:kind/:id", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const kind = InboxMuteBodySchema.shape.kind.safeParse(c.req.param("kind"));
+    const kind = InboxMuteKindSchema.safeParse(c.req.param("kind"));
     if (!kind.success) throw new ApiError("bad_request", "Unknown kind");
     await removeMute(c.env, user.id, kind.data, c.req.param("id"));
     return c.body(null, 204);
