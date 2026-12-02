@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.309.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.308.0...v0.309.0) (2026-12-02)
+
+
+### Features
+
+* **agents:** the Agents page is a list plus a side panel ([#3533](https://github.com/open-artifacts-ai/open-artifacts/issues/3533) slice 2) ([#3607](https://github.com/open-artifacts-ai/open-artifacts/issues/3607)) ([66a709a](https://github.com/open-artifacts-ai/open-artifacts/commit/66a709a9e79eb9b0ee470267a0ccd96f00e95ff8))
+
+
+### Bug Fixes
+
+* **comments:** a cold hub no longer drops the page agent; the first note shows it in flight ([#3610](https://github.com/open-artifacts-ai/open-artifacts/issues/3610)) ([#3611](https://github.com/open-artifacts-ai/open-artifacts/issues/3611)) ([7c444e5](https://github.com/open-artifacts-ai/open-artifacts/commit/7c444e551df4bf4e5e09936014f5fd4a3d4d016b))
+
 ## [0.308.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.307.0...v0.308.0) (2026-12-02)
 
 
