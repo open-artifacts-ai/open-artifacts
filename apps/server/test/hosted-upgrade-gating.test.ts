@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { scheduled } from "../src/cron.js";
 import { renderSkill } from "../src/mcp/skill.js";
 import { RELEASE_KEY, RELEASES_API } from "../src/services/release.js";
+import { drainAll } from "./drain.js";
 import { login } from "./helpers.js";
 import { APP, callWorker, E } from "./mcp-helpers.js";
 
@@ -105,7 +106,7 @@ describe("item 39: hosted gating of the upgrade path", () => {
         .spyOn(globalThis, "fetch")
         .mockImplementation(async () => new Response("", { status: 500 }));
       await scheduled({ cron: "17 3 * * *" }, e as typeof env, ctx);
-      await Promise.all(waits);
+      await drainAll(waits);
       const urls = f.mock.calls.map((c) => String(c[0]));
       f.mockRestore();
       return urls;

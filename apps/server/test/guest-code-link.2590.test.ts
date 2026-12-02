@@ -8,6 +8,7 @@ import { readSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { shareReach } from "../src/services/reach.js";
 import { direct, mailer, seedShare, seedUser, uniq } from "./auth-helpers.js";
+import { drainAll } from "./drain.js";
 import { fakeGoogle } from "./fixtures/fake-google.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
@@ -41,7 +42,7 @@ const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await drainAll(waits);
   return r;
 };
 

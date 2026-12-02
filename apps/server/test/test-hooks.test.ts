@@ -35,6 +35,7 @@ import { userActor } from "../src/services/audit.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { type TestHoldIo, testHold } from "../src/test-hooks/held.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
+import { drainAll } from "./drain.js";
 import { login } from "./helpers.js";
 
 // P2 Task 14: test hooks for P5's cross-tenant suite.
@@ -156,7 +157,7 @@ async function call(
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await drainAll(waits);
   return r;
 }
 /** test_otps rows holding `code` (0 when the table doesn't exist). */

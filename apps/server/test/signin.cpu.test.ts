@@ -7,6 +7,7 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
 import { budget, medianMs as time } from "./cpu-time.js";
+import { drainAll } from "./drain.js";
 import { fakeGoogle } from "./fixtures/fake-google.js";
 
 const app = createApp();
@@ -39,7 +40,7 @@ const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await drainAll(waits);
   return r;
 };
 

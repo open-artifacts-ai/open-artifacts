@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
+import { drainAll } from "./drain.js";
 import { fakeGoogle } from "./fixtures/fake-google.js";
 
 // P2 Task 10: one auth event per sign-in outcome, and nothing secret in any log.
@@ -53,7 +54,7 @@ const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await drainAll(waits);
   return r;
 };
 

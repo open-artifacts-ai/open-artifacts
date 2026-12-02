@@ -21,6 +21,7 @@ import {
   H,
   send,
 } from "./billing-helpers.js";
+import { drainAll } from "./drain.js";
 import { login } from "./helpers.js";
 import { pinMiddayUtc } from "./midday.js";
 
@@ -316,7 +317,7 @@ describe("daily reconcile", () => {
       props,
     } as unknown as ExecutionContext;
     await scheduled({ cron: DIRECTORY_SYNC_CRON }, H, ctx);
-    await Promise.all(pending);
+    await drainAll(pending);
     expect(seatCalls().length).toBe(1);
   });
 });
