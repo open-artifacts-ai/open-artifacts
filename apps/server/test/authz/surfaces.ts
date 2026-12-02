@@ -1947,6 +1947,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("bad_request"),
     },
   },
+  // #2921: unmute by body (a thread agent). A body that names nothing is a 400 past the guard.
+  "DELETE /api/v1/me/inbox/mutes": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
+  },
   "DELETE /api/v1/me/inbox/mutes/:kind/:id": {
     real: {
       req: () => ({ path: "/api/v1/me/inbox/mutes/page/none" }),
@@ -2829,6 +2837,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/me", U],
   ["GET /api/v1/me/inbox/mutes", U, [200]],
   ["POST /api/v1/me/inbox/mutes", U],
+  ["DELETE /api/v1/me/inbox/mutes", U],
   ["DELETE /api/v1/me/inbox/mutes/:kind/:id", U],
   ["GET /api/v1/me/notification-prefs", U, [200]],
   ["PUT /api/v1/me/notification-prefs", U],

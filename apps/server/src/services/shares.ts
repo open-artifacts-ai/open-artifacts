@@ -57,7 +57,7 @@ import {
   optoutPlatform,
   platformUnsubscribeUrl,
 } from "./hosted-optout.js";
-import { recordShareItem } from "./inbox-items.js";
+import { deliverSharedMentions, recordShareItem } from "./inbox-items.js";
 import { getSettings } from "./members.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { guestRecipients, shareReach } from "./reach.js";
@@ -348,11 +348,14 @@ export async function putShare(
         createdAt: row.createdAt,
       }),
     );
+  const memberId = await memberIdOfEmail(env, row.email);
+  if (memberId)
+    await inBackground(ctx, deliverSharedMentions(env, id, memberId));
   // Review item 37: whether they can sign in at all (an in-domain
   // non-member on an invite-only install can't); the share stands either way.
   return {
     ...toShare(row),
-    memberId: await memberIdOfEmail(env, row.email),
+    memberId,
     ...(guest ? { guest: true } : {}),
     ...(await emailed(created, () =>
       emailShare(env, user, artifact, email, role, reach),

@@ -23,6 +23,7 @@ describe("agent list app (agy S6)", () => {
     ["claude-code", "Claude Code"],
     ["codex", "Codex"],
     ["opencode", "OpenCode"],
+    ["cyberstrike", "CyberStrike"],
     ["pi", "pi"],
     ["omp", "oh-my-pi"],
     ["hermes", "Hermes"],

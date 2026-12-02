@@ -99,6 +99,7 @@ const SHORT_APP: Record<string, string> = {
   codex: "Codex",
   antigravity: "agy",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "omp",
   hermes: "Hermes",
@@ -132,7 +133,7 @@ export function shortNamespace(ns: string): string {
 }
 
 const DEFAULT_NAME =
-  /^(agent|claude|code|codex|opencode|pi|omp|hermes|openclaw|agy)(-\d+)?$/i;
+  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy)(-\d+)?$/i;
 
 /**
  * Harness-generated default names with no real status (or only "starting")

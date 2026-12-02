@@ -723,6 +723,10 @@ export const StatusReply = z.object({
         state: z.string(),
         /** Why an `unlinked` session is: the helper never called, or its proof expired or was refused. */
         cause: z.string().optional(),
+        /** #3593: the session's process. Never a proof, a hash or a header. */
+        pid: z.number().optional(),
+        /** #3593: when the session last took a proof (ms since epoch). */
+        linked_at: z.number().optional(),
       }),
     )
     .optional(),
@@ -732,6 +736,8 @@ export const StatusReply = z.object({
       z.object({
         at: z.number(),
         cause: z.string(),
+        /** #3593: the process whose proof attempt failed. */
+        pid: z.number().optional(),
       }),
     )
     .optional(),

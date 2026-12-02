@@ -905,7 +905,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   };
   const byId = <T>(list: T[], key: (x: T) => string, id: unknown): number =>
     list.findIndex((x) => key(x) === id);
+  let outsideSharing = true;
   const settings = () => ({
+    outsideSharing,
     name: me.instance.name,
     defaultVisibility: me.instance.defaultVisibility,
   });
@@ -1989,7 +1991,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.patch("*/api/v1/settings", async ({ request }) => {
       const r = await body(request, SettingsPatchSchema);
       if (r.error) return r.error;
-      Object.assign(me.instance, r.data);
+      const { outsideSharing: next, ...rest } = r.data;
+      if (next !== undefined) {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only the owner can change this");
+        outsideSharing = next;
+      }
+      Object.assign(me.instance, rest);
       return HttpResponse.json(settings());
     }),
     http.get("*/api/v1/onboarding", () =>

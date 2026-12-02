@@ -19,6 +19,7 @@ const FILES = [
   "claude-held.json",
   "claude-held.injected.json",
   "opencode-uncertain.json",
+  "opencode-v1-mcp-origin.json",
   "codex-mcp-entry.json",
   "codex-oa-entries.json",
   "revoked",

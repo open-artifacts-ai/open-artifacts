@@ -458,6 +458,13 @@ export const ArtifactSummarySchema = z.object({
     .optional(),
   /** #3292 S4: direct share count; only populated when the caller can share this page (never leaked to viewers/editors). */
   shareCount: z.number().int().min(0).optional(),
+  /**
+   * #3619: who shared this page with the caller, set only for a guest viewer:
+   * the person whose share let them in. Absent for everyone else, and for a
+   * guest who reaches the page another way (a public link). The guest bar
+   * names them ("Shared by {name} · You're a guest").
+   */
+  sharedBy: z.object({ name: z.string() }).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 

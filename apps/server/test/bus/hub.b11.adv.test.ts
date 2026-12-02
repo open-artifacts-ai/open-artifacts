@@ -667,6 +667,8 @@ describe("L1 (P5): rowid session bounds", () => {
     expect(await alarmOnce(h)).toBe(true);
     expect(await count(h, "select count(*) as n from receipts")).toBe(1);
     expect(await count(h, "select max(rowid) as n from receipts")).toBe(max0);
+    // #3582: the protected newest receipt must not re-arm an immediate alarm loop.
+    expect(await inHub(h, (_, s) => s.storage.getAlarm())).toBeNull();
   });
 });
 

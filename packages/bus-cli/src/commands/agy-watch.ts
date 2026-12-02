@@ -11,6 +11,7 @@ import {
   findAgy,
   isAgy,
   type Proc,
+  ProcStartUnknownError,
   procStartOf,
   readAgyConversation,
   readAgyWatch,
@@ -317,12 +318,15 @@ export async function agyWatch(
   }
   const selfStart = deps.procStart(deps.pid);
   const prior = readAgyWatch(ctx.home, agy);
-  if (
-    prior &&
-    prior.pid !== deps.pid &&
-    prior.agyStart === agyStart &&
-    deps.procStart(prior.pid) === prior.procStart
-  ) {
+  let priorLive = false;
+  if (prior && prior.pid !== deps.pid && prior.agyStart === agyStart) {
+    try {
+      priorLive = deps.procStart(prior.pid) === prior.procStart;
+    } catch (e) {
+      if (!(e instanceof ProcStartUnknownError)) throw e;
+    }
+  }
+  if (priorLive) {
     deps.log("oa-bus agy-watch: already running for this session.");
     return 0;
   }
@@ -330,7 +334,12 @@ export async function agyWatch(
   const sent = new AgySentIds(ctx.home, agy, agyStart);
   const gone = new AbortController();
   const stopCheck = deps.every(AGY_CHECK_MS, () => {
-    if (deps.procStart(agy) !== agyStart) gone.abort();
+    try {
+      if (deps.procStart(agy) !== agyStart) gone.abort();
+    } catch (e) {
+      // #3583: transient ps timeout (e.g. macOS sleep/wake) is inconclusive; retry on the next tick.
+      if (!(e instanceof ProcStartUnknownError)) throw e;
+    }
   });
   const cleanup = () => {
     stopCheck();

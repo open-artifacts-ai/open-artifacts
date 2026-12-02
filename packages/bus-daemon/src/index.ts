@@ -88,6 +88,7 @@ import {
   claudeProcStartOf,
   commOf,
   isAgyWatcher,
+  isSocketOpenCodeHello,
   procStartOf,
 } from "./attest.ts";
 import {
@@ -366,11 +367,17 @@ const UNBOUND_PROOFS_MAX = 10;
 /** How far back `oa-bus status` lists late deliveries. */
 const LATE_WINDOW_MS = 60 * 60_000;
 /**
- * Pi and omp (a Pi fork) run the same extension; Hermes runs a plugin that
- * speaks the same protocol, and so does OpenClaw's. Each lives as long as its connection and receives on it.
+ * Pi and omp (a Pi fork) run the same extension; Hermes, OpenClaw, CyberStrike
+ * and OpenCode v1 run in-process plugins that speak the same socket protocol.
+ * Each lives as long as its connection and receives on it.
  */
-const piLike = (kind: string) =>
-  kind === "pi" || kind === "omp" || kind === "hermes" || kind === "openclaw";
+const piLike = (hello: Hello) =>
+  hello.kind === "pi" ||
+  hello.kind === "omp" ||
+  hello.kind === "hermes" ||
+  hello.kind === "openclaw" ||
+  hello.kind === "cyberstrike" ||
+  isSocketOpenCodeHello(hello);
 
 /** #1608: the fixed refusal for a second concurrent claim on a bound pi-like ref. */
 export const REF_BOUND = "agent_ref is bound to another live connection";
@@ -1291,6 +1298,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       all.length > LINK_HASHES_MAX
         ? [all[0] as string, ...all.slice(-(LINK_HASHES_MAX - 1))]
         : all;
+    // #3593: when the proof the session's connection is using was taken.
+    rec.linkedAt = Date.now();
     return true;
   };
   const persistLinks = () => {
@@ -1386,6 +1395,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const now = ocStart(pid);
     return now !== null && now !== start;
   };
+  /** OpenCode v1 sessions owned by an in-process socket plugin, not v2 TUI presence. */
+  const socketOpenCodeRefs = new Set<string>();
   const presenceDir = oc.presenceDir ?? opencodePresenceDir();
   /** Read on every delivery, hello and tick: the TUI decides, not the adapter's connection. */
   const openCodeSessions =
@@ -1580,7 +1591,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   const notifiers: Partial<Record<AgentRecord["kind"], NotifyFn>> = {
     "claude-code": (agent, text) => claude.notify(agent, text),
-    opencode: (agent, text, msgId) => opencode.notify(agent, text, msgId),
+    opencode: (agent, text, msgId) =>
+      socketOpenCodeRefs.has(agent.ref)
+        ? pi.notify(agent, text, msgId)
+        : opencode.notify(agent, text, msgId),
+    cyberstrike: (agent, text, msgId) => pi.notify(agent, text, msgId),
     pi: (agent, text, msgId) => pi.notify(agent, text, msgId),
     omp: (agent, text, msgId) => pi.notify(agent, text, msgId),
     hermes: (agent, text, msgId) => pi.notify(agent, text, msgId),
@@ -1891,7 +1906,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         rec.kind === "pi" ||
         rec.kind === "omp" ||
         rec.kind === "codex" ||
-        rec.kind === "antigravity"
+        rec.kind === "antigravity" ||
+        rec.kind === "cyberstrike" ||
+        (rec.kind === "opencode" && socketOpenCodeRefs.has(rec.ref))
       ) ||
       !rec.live ||
       rec.sentName === undefined ||
@@ -2030,6 +2047,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     proofIssues.delete(rec.pid);
     for (const h of hit.hashes)
       rec.linkHashes = withLinkHash(rec.linkHashes, h);
+    rec.linkedAt = Date.now();
     persistLinks();
     for (const h of hit.hashes) sendLink(rec, h);
   };
@@ -2107,6 +2125,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : "proof_refused";
   const unboundProofs: {
     at: number;
+    /** #3593: which process asked. A pid, never a proof or a hash. */
+    pid?: number;
     cause:
       | "no_live_record"
       | "process_mismatch"
@@ -2118,7 +2138,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     cause: (typeof unboundProofs)[number]["cause"],
     pid?: number,
   ) => {
-    unboundProofs.push({ at: Date.now(), cause });
+    unboundProofs.push({
+      at: Date.now(),
+      cause,
+      ...(pid === undefined ? {} : { pid }),
+    });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
     if (pid !== undefined) {
       proofIssues.delete(pid);
@@ -2176,6 +2200,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           sendLink(rec, hash);
         }
+        rec.linkedAt = Date.now();
         persistLinks();
       }
     }
@@ -3155,7 +3180,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const open = openCodeSessions();
     let closed = false;
     for (const a of agents.all()) {
-      if (a.kind !== "opencode") continue;
+      if (a.kind !== "opencode" || socketOpenCodeRefs.has(a.ref)) continue;
       if (a.live && !open.has(a.ref)) {
         a.live = false;
         closed = true;
@@ -3185,7 +3210,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     canDeliverQueued: (id) => (msgLane.get(id) ?? main).deliveryMeta,
     transports: {
       "claude-code": (agent, mail) => claude.deliver(agent, mail),
-      opencode: (agent, mail) => opencode.deliver(agent, mail),
+      opencode: (agent, mail) =>
+        socketOpenCodeRefs.has(agent.ref)
+          ? pi.deliver(agent, mail)
+          : opencode.deliver(agent, mail),
+      cyberstrike: (agent, mail) => pi.deliver(agent, mail),
       pi: (agent, mail) => pi.deliver(agent, mail),
       omp: (agent, mail) => pi.deliver(agent, mail),
       hermes: (agent, mail) => pi.deliver(agent, mail),
@@ -4077,6 +4106,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
+        rec.linkedAt = Date.now();
         persistLinks();
         sendLink(rec, req.hash);
         return { bound: true };
@@ -4245,6 +4275,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               name: stripTerminalControls(a.busName),
               cwd: stripTerminalControls(a.cwd),
               state,
+              // #3593: a pid, so doctor can tie a failed proof attempt to the
+              // session it belongs to. Never a proof or a hash.
+              pid: a.pid,
+              ...(a.linkedAt === undefined ? {} : { linked_at: a.linkedAt }),
               ...(state === "unlinked"
                 ? {
                     cause: statusProofCause(proofIssues.get(a.pid)),
@@ -4322,7 +4356,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       /** welcome.caps (#1635): only to an adapter that listed `rename`. */
       const capsFor = (h: typeof hello) => {
         const listed = [
-          ...((h.kind === "pi" || h.kind === "omp") &&
+          ...((h.kind === "pi" ||
+            h.kind === "omp" ||
+            h.kind === "cyberstrike" ||
+            isSocketOpenCodeHello(h)) &&
           h.caps?.includes(ADAPTER_CAPS.rename)
             ? [ADAPTER_CAPS.rename]
             : []),
@@ -4387,15 +4424,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (claim && bindingLapsed(hello.agent_ref, claim, startOfPid))
           bindings.delete(hello.agent_ref);
         const held = bindings.get(hello.agent_ref);
-        // Every kind is checked: a claude-code or opencode hello cannot take a bound pi ref.
+        // Every kind is checked: a claude-code or opencode v2 hello cannot take a bound socket ref.
         if (
           held &&
           (held.kind !== hello.kind ||
-            !piLike(hello.kind) ||
+            !piLike(hello) ||
             held.token !== hello.bind_token)
         )
           return { error: REF_BOUND };
-        if (piLike(hello.kind))
+        if (piLike(hello))
           bindToken = held?.token ?? randomBytes(24).toString("base64url");
         const bound = (): { bind_token?: string } => {
           if (bindToken === undefined) return {};
@@ -4430,6 +4467,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev?.live &&
           prev.kind === "opencode" &&
           hello.kind === "opencode" &&
+          !piLike(hello) &&
+          !socketOpenCodeRefs.has(prev.ref) &&
           prev.pid !== pid &&
           (ocServiceGone(prev.ref, prev.pid) ||
             openCodeStateFor(prev.pid, prev.ref) === false)
@@ -4448,20 +4487,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         )
           prev.pid = pid;
         if (prev?.live) {
-          if (prev.kind !== hello.kind || prev.pid !== pid) {
+          if (
+            prev.kind !== hello.kind ||
+            prev.pid !== pid ||
+            (prev.kind === "opencode" &&
+              socketOpenCodeRefs.has(prev.ref) !== isSocketOpenCodeHello(hello))
+          ) {
             return { error: "agent_ref is in use by another session" };
           }
           // The same session reconnecting keeps its record: never re-homed.
           attested(pid);
           conns.set(prev.ref, (conns.get(prev.ref) ?? 0) + 1);
-          // Pi is told on its connection, which exists only once welcomed (onOpen).
-          if (!piLike(hello.kind)) tellOwed(prev.ref);
+          // Socket-driven adapters are told on their connection, once welcomed (onOpen).
+          if (!piLike(hello)) tellOwed(prev.ref);
           // A rename made while the link was down (#1635).
-          if (hello.proposed_name !== undefined && prev.kind === "pi")
+          if (
+            hello.proposed_name !== undefined &&
+            (prev.kind === "pi" ||
+              prev.kind === "cyberstrike" ||
+              isSocketOpenCodeHello(hello))
+          )
             renameFromAdapter(
               prev,
               hello.proposed_name,
-              hello.name_chosen === true,
+              prev.kind === "pi" && hello.name_chosen === true,
             );
           if (prev.kind === "antigravity") {
             const agyRenamed = agyRenamedName(agyCliDir, prev.ref, prev.cwd);
@@ -4639,7 +4688,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...agentFields(rec),
           ...(prev ? { state: "revived" } : {}),
         });
-        if (rec.kind === "opencode") ocServiceStart.set(rec.ref, ocStart(pid));
+        if (rec.kind === "opencode") {
+          if (piLike(hello)) socketOpenCodeRefs.add(rec.ref);
+          else {
+            socketOpenCodeRefs.delete(rec.ref);
+            ocServiceStart.set(rec.ref, ocStart(pid));
+          }
+        }
         // agy S2: one agy process shows one conversation at a time. A new one
         // (the first message, /clear, a resumed one) closes the others there.
         if (rec.kind === "antigravity") {
@@ -4664,7 +4719,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         )
           drainPendingProofs();
         announceUp(rec);
-        if (!piLike(hello.kind)) tellOwed(rec.ref);
+        if (!piLike(hello)) tellOwed(rec.ref);
         return {
           bus_name: rec.busName,
           namespace: rec.namespace,
@@ -4907,7 +4962,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         });
         return;
       }
-      if (!piLike(hello.kind)) return;
+      if (!piLike(hello)) return;
       const links = piLinks.get(hello.agent_ref) ?? new Map();
       links.set(hello, push);
       piLinks.set(hello.agent_ref, links);
@@ -4934,9 +4989,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         return;
       }
       conns.delete(hello.agent_ref);
-      // Only pi lives as long as its connection. Claude's MCP server connects
-      // per tool call (its liveness is the session files); OpenCode's is presence.
-      if (!piLike(hello.kind)) return;
+      // Only socket-driven adapters live as long as their connection. Claude's
+      // MCP server connects per tool call (its liveness is the session files);
+      // OpenCode v2's is TUI presence.
+      if (!piLike(hello)) return;
       const bound = bindings.get(hello.agent_ref);
       if (bound) bound.closedAt = bindingNow();
       const rec = agents.byRef(hello.agent_ref);

@@ -193,6 +193,9 @@ describe("words", () => {
     );
     expect(readItem({ ...raw, excerpt: "   " })?.excerpt).toBeUndefined();
     expect(readItem(raw)?.excerpt).toBeUndefined();
+    // The server cuts at 120 characters (code points): emoji count once, and the row stays.
+    const emoji = "🎉".repeat(119) + "…";
+    expect(readItem({ ...raw, excerpt: emoji })?.excerpt).toBe(emoji);
   });
 
   it("says when Later brings it back", () => {

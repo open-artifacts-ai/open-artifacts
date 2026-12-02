@@ -1,8 +1,9 @@
 import { dirname, join } from "node:path";
 import { canonicalHome, daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
-  MIN_PROMPT_ID_VERSION,
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
@@ -206,13 +207,15 @@ async function harnessesStep(
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
   if (out.codexNoWake) say(ctx, c.codexNoWake());
   if (out.hermesRestart) say(ctx, c.hermesRestart());
+  if (out.cyberstrikeRestart) say(ctx, c.cyberstrikeRestart());
   if (out.openclawRestart) say(ctx, c.openclawRestart());
   if (out.openclawNix) say(ctx, c.openclawNix());
   for (const n of unshownNotes(out.notes)) say(ctx, [n]);
   for (const s of out.skipped)
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
   if (out.installed.includes("opencode")) {
-    if (out.opencodeRestartByUser)
+    if (out.opencodeV1) say(ctx, c.opencodeV1Restart());
+    else if (out.opencodeRestartByUser)
       say(ctx, c.opencodeRestartYourself(out.opencodeIsolated));
     else if (out.opencodeRestarted) say(ctx, c.restarted());
     else if (
@@ -307,8 +310,8 @@ async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   if (h !== "opencode") return ctx.copy.skipped(h, tildeReason(ctx, h, reason));
   const v = await opencodeVersion(ctx.exec);
   if (v === undefined) return ctx.copy.opencodeUnknown();
-  if (!supportsPromptId(v))
-    return ctx.copy.opencodeTooOld(v, MIN_PROMPT_ID_VERSION);
+  if (!supportsPromptId(v) && !supportsOpenCodeV1(v))
+    return ctx.copy.opencodeTooOld(v, MIN_OPENCODE_V1_VERSION);
   // Not the version: a malformed config, a dangling link…
   return ctx.copy.skipped(h, reason);
 }

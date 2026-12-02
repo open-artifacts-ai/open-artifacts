@@ -58,7 +58,11 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
     case "claude-code":
       return attestClaude(hello, deps);
     case "opencode":
-      return attestOpenCode(hello, deps);
+      return isSocketOpenCodeHello(hello)
+        ? attestProcBinary(hello, "opencode", deps)
+        : attestOpenCode(hello, deps);
+    case "cyberstrike":
+      return attestProcBinary(hello, "cyberstrike", deps);
     // omp runs under bun and Hermes under python, OpenClaw under node, so comm is never read: the start time is the check.
     case "pi":
     case "omp":
@@ -165,6 +169,39 @@ function attestAgyWatcher(hello: Hello, deps: AttestDeps): Attest {
   if (hello.attest.proc_start !== start)
     return { ok: false, reason: "antigravity process start time moved" };
   return { ok: true, pid: agy };
+}
+
+/**
+ * OpenCode v1 (and v1 forks) run as an in-process plugin that attests by
+ * process start time, without an OpenCode v2 TUI `session_id`.
+ */
+export const isSocketOpenCodeHello = (hello: Hello): boolean =>
+  hello.kind === "opencode" &&
+  hello.attest.session_id === undefined &&
+  hello.attest.proc_start !== undefined;
+
+/**
+ * In-process plugins whose host is a native binary of a known name (OpenCode v1
+ * `opencode`, CyberStrike `cyberstrike`): verify both `comm` and `proc_start`.
+ */
+function attestProcBinary(
+  hello: Hello,
+  expectedComm: string,
+  deps: AttestDeps,
+): Attest {
+  const kind = hello.kind;
+  if (!hello.attest.proc_start) {
+    return { ok: false, reason: `${kind} hello has no proc_start` };
+  }
+  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== expectedComm) {
+    return { ok: false, reason: `${kind} pid does not run ${expectedComm}` };
+  }
+  const start = (deps.procStart ?? procStartOf)(hello.pid);
+  if (!start) return { ok: false, reason: `${kind} process is not running` };
+  if (hello.attest.proc_start !== start) {
+    return { ok: false, reason: `${kind} process start time moved` };
+  }
+  return { ok: true };
 }
 
 /**
