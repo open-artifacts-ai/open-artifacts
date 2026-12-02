@@ -1,5 +1,5 @@
 // #3533 slice 1: Settings › Agents holds what the Agents page no longer
-// carries (the apps you let in, Projects, Roles and access), as plain
+// carries (the apps you let in, Projects, Who can reach your agents), as plain
 // sections, and the old Agents tabs' links still land there. The detail of
 // every state lives in test/settings-agents.test.tsx and test/bus.test.tsx.
 import { expect, test } from "@playwright/test";
@@ -42,10 +42,10 @@ test("Settings › Agents shows the three sections, with no box around them", as
   ).toBeVisible();
   await expect(projects).toContainText("open-artifacts");
 
-  // Roles and access: the same role and the same actions.
-  const roles = page.getByRole("region", { name: "Roles and access" });
+  // Who can reach your agents: the same role and the same actions.
+  const roles = page.getByRole("region", { name: "Who can reach your agents" });
   await expect(
-    roles.getByRole("heading", { level: 3, name: "Roles and access" }),
+    roles.getByRole("heading", { level: 3, name: "Who can reach your agents" }),
   ).toBeVisible();
   await expect(roles.getByRole("table", { name: "Roles" })).toBeVisible();
   await expect(roles.getByRole("button", { name: "Add a role" })).toBeVisible();
@@ -67,16 +67,18 @@ test("the old Agents › Namespaces link lands on Projects, same namespace", asy
   ).toBeVisible();
 });
 
-test("the old Agents › Roles link lands on Roles and access", async ({
+test("the old Agents › Roles link lands on Who can reach your agents", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/agents/roles?mock=bus");
   await expect(page).toHaveURL(/\/settings\/agents/);
   await expect(
-    page.getByRole("region", { name: "Roles and access" }).getByRole("table", {
-      name: "Roles",
-    }),
+    page
+      .getByRole("region", { name: "Who can reach your agents" })
+      .getByRole("table", {
+        name: "Roles",
+      }),
   ).toBeVisible();
 });
 
@@ -86,7 +88,11 @@ test("a phone: the three sections stack, nothing scrolls sideways", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/settings/agents?mock=bus");
   await page.waitForLoadState("networkidle");
-  for (const name of ["Apps you let in", "Projects", "Roles and access"]) {
+  for (const name of [
+    "Apps you let in",
+    "Projects",
+    "Who can reach your agents",
+  ]) {
     const section = page.getByRole("region", { name });
     await section.scrollIntoViewIfNeeded();
     await expect(section).toBeVisible();
