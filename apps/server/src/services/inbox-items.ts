@@ -3,7 +3,12 @@
 // a mention held for "Allow" is #2577's own Needs-you item, not one here.
 // Writes are best effort, run after the comment is stored, and idempotent on
 // (user, key), so a retry or a repeat writes one row. Never throws.
-import { type Member, newId, stripNameControls } from "@oa/shared";
+import {
+  type Member,
+  newId,
+  SHOWN_INBOX_KINDS,
+  stripNameControls,
+} from "@oa/shared";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import {
   accessLevel,
@@ -28,6 +33,15 @@ import { isOutsideUser } from "./mention-guards.js";
 import { queueMentionPush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
+
+/**
+ * #3024 step 5: the kinds the For you list shows, from @oa/shared. An item of
+ * any other kind is neither listed nor counted, so the bell's red dot is what
+ * the list can hold.
+ */
+const SHOWN_KINDS_SQL = sql.raw(
+  SHOWN_INBOX_KINDS.map((k) => `'${k}'`).join(", "),
+);
 
 /** Person-mention Needs-you items one sender may cause per day (#2770). */
 export const PERSON_MENTIONS_PER_DAY = 200;
@@ -635,7 +649,13 @@ export async function unreadUpdateCount(env: Env, caller: Me): Promise<number> {
     .select({ n: sql<number>`count(*)` })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(and(mineOn(caller, "update"), isNull(inboxItems.readAt)));
+    .where(
+      and(
+        mineOn(caller, "update"),
+        isNull(inboxItems.readAt),
+        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
+      ),
+    );
   return r[0]?.n ?? 0;
 }
 
@@ -672,6 +692,7 @@ export async function updatesPage(
     .where(
       and(
         mineOn(caller, "update"),
+        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
         at
           ? or(
               lt(inboxItems.createdAt, at.at),

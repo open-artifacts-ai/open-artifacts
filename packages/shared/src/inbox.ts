@@ -100,6 +100,30 @@ export function roleCardText(c: RoleCard, now = Date.now()): string {
   return `${target} wants to take over ${c.name} from ${prior}${state}.`;
 }
 
+/**
+ * The kinds the For you list shows (#2512, #3024 step 5). An item of any other
+ * kind is not shown, so it is not counted either: the bell's red dot is what
+ * the list can hold. The server filters both by this list.
+ */
+export const SHOWN_INBOX_KINDS = [
+  "ask",
+  "mention",
+  "reply",
+  "comment",
+  "share",
+  "decision",
+  "machine_update",
+  "away",
+  // #2577: someone asked one of your agents; held for you.
+  "request",
+  // #3132: an agent asks to take over a role; the handover card.
+  "role",
+] as const;
+export type ShownInboxKind = (typeof SHOWN_INBOX_KINDS)[number];
+/** Whether the For you list shows an item of this kind (and so counts it). */
+export const isShownInboxKind = (kind: string): boolean =>
+  (SHOWN_INBOX_KINDS as readonly string[]).includes(kind);
+
 export const InboxItemSchema = z
   .object({
     id: z.string(),
@@ -111,9 +135,7 @@ export const InboxItemSchema = z
       "comment",
       "share",
       "decision",
-      "proposal",
       "away",
-      "member_set_up",
       "machine_update",
       // #2577: someone asked one of your agents and it is held for you.
       "request",
@@ -122,7 +144,7 @@ export const InboxItemSchema = z
     ]),
     urgency: z.enum(["waiting", "approval", "plain"]).optional(),
     waitingSince: Iso.optional(),
-    /** Null only for kind "proposal", "role", "away" and "member_set_up"; every other kind has its page. */
+    /** Null only for kind "role", "away" and "machine_update"; every other kind has its page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
     /** The agent's bus identity id, used by Mute agent. */
@@ -166,11 +188,9 @@ export const InboxItemSchema = z
   .superRefine((item, ctx) => {
     if (
       item.artifact === null &&
-      item.kind !== "proposal" &&
       item.kind !== "role" &&
       item.kind !== "away" &&
-      item.kind !== "machine_update" &&
-      item.kind !== "member_set_up"
+      item.kind !== "machine_update"
     )
       ctx.addIssue({
         code: "custom",
