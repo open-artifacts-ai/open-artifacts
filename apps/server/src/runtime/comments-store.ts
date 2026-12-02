@@ -221,7 +221,8 @@ export type NewExtras = {
   mentions?: StoredAgent[];
   /** #2577: the agents a direct ask is delivered to now (not held, not refused), stored as kind "asked": state only, apart from the public mentions. */
   asked?: StoredAgent[];
-  /** #2770: people @mentioned, by user id; already checked to be able to read the artifact. */
+  /** People mentioned by user id. */
+  unsharedPeople?: string[];
   people?: string[];
   personLabels?: Record<string, string>;
   /** A reply addressed to the ask's author (#1614): stored as a mention of its agents, under its own kind so the notice can be bounded. */
@@ -818,11 +819,12 @@ export function insertExtras(
   for (const id of x.people ?? [])
     sql.exec(
       `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
-       values (?, ?, 'person', ?, ?, 'noted', null, null)`,
+       values (?, ?, 'person', ?, ?, ?, null, null)`,
       commentId,
       threadId,
       id,
       x.personLabels?.[id] ?? "",
+      x.unsharedPeople?.includes(id) ? "deferred" : "readable",
     );
   for (const h of x.held ?? [])
     addHeld(sql, threadId, commentId, h.agent, h.way);
