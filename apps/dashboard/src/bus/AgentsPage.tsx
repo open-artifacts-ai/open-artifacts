@@ -1,10 +1,9 @@
 // #1293: the Agents sidebar page (Design option 1, content from design B):
-// the roster, namespaces, roles and share notices.
+// the roster and share notices. #3533 slice 1 moved Namespaces and Roles and
+// access out to Settings › Agents; the list and its side panel are slice 2.
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { muted } from "../settings/ui";
-import { NamespacesTab } from "./NamespacesTab";
 import { AGENTS_TABS, type AgentsTab, BusLink } from "./nav";
-import { RolesTab } from "./Roles";
 import { Roster } from "./Roster";
 import { ShareNoticesTab } from "./ShareNotices";
 
@@ -15,13 +14,10 @@ const TAB =
 export function AgentsPage({
   tab,
   scope,
-  ns,
 }: {
   tab: AgentsTab;
   /** `?in=` on the roster. */
   scope?: string;
-  /** `?ns=` on Namespaces: one namespace's page. */
-  ns?: string;
 }) {
   const label = AGENTS_TABS.find((t) => t.to === tab)?.label ?? "Agents";
   useDocumentTitle(tab === "/agents" ? "Agents" : `${label} · Agents`);
@@ -51,8 +47,6 @@ export function AgentsPage({
         ))}
       </nav>
       {tab === "/agents" && <Roster scope={scope} />}
-      {tab === "/agents/namespaces" && <NamespacesTab ns={ns} />}
-      {tab === "/agents/roles" && <RolesTab />}
       {tab === "/agents/share-notices" && <ShareNoticesTab />}
     </div>
   );

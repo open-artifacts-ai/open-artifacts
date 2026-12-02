@@ -30,9 +30,9 @@ import {
   scopeParam,
   shortName,
 } from "../src/bus/namespaces";
-import { pending, roleError } from "../src/bus/Roles";
 import { addressesOf, togglePick } from "../src/bus/ShareNotices";
 import { CONNECTIONS_INTRO } from "../src/settings/Agents";
+import { pending, roleError } from "../src/settings/agents/RolesAndAccess";
 import {
   calls,
   findVisibleToast,
@@ -350,7 +350,7 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
     });
   }
 
-  it("allowed: an Agents sidebar link, and Machines right after Connections in Settings", async () => {
+  it("allowed: an Agents sidebar link, and Settings' Agents then Machines after Connections", async () => {
     withBus();
     mount("/settings/profile");
     const nav = await primary();
@@ -366,7 +366,13 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
     const names = within(tabs)
       .getAllByRole("link")
       .map((l) => l.textContent);
-    expect(names.indexOf("Machines")).toBe(names.indexOf("Connections") + 1);
+    // #3533: Settings › Agents sits between them; Machines still follows.
+    expect(names.indexOf("Agents")).toBe(names.indexOf("Connections") + 1);
+    expect(names.indexOf("Machines")).toBe(names.indexOf("Agents") + 1);
+    expect(within(tabs).getByRole("link", { name: "Agents" })).toHaveAttribute(
+      "href",
+      "/settings/agents",
+    );
     expect(
       within(tabs).getByRole("link", { name: "Machines" }),
     ).toHaveAttribute("href", "/settings/machines");
@@ -382,18 +388,15 @@ describe("Settings › Connections (formerly Agents)", () => {
     expect(
       await within(tabs).findByRole("link", { name: "Connections" }),
     ).toHaveAttribute("aria-current", "page");
-    expect(within(tabs).queryByRole("link", { name: "Agents" })).toBeNull();
+    // The old #1293 redirect is gone: the Settings tab named Agents is a page.
     expect(await screen.findByText(CONNECTIONS_INTRO)).toBeInTheDocument();
     expect(CONNECTIONS_INTRO).toBe(
       "Connect an agent, and see the apps and tokens that act as you. Revoke any you don't recognize.",
     );
   });
-  it("the old /settings/agents redirects, keeping its hash", async () => {
-    const router = mount("/settings/agents#created-token");
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/settings/connections"),
-    );
-    expect(router.state.location.hash).toBe("created-token");
+  it("the tokens the old /settings/agents link went to are still one tab away", async () => {
+    withBus();
+    mount("/settings/connections");
     expect(
       await screen.findByRole("heading", { name: "Personal access tokens" }),
     ).toBeInTheDocument();
@@ -1058,23 +1061,21 @@ describe("Agents › Agents (the roster)", () => {
   });
 });
 
-describe("Agents › Namespaces", () => {
+// #3533 slice 1: the namespaces list is Settings › Agents › Projects now.
+describe("Settings › Agents › Projects (formerly Agents › Namespaces)", () => {
   it("lists each namespace with its org or its folder's machines", async () => {
     withBus();
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Namespaces" });
     expect(
       within(t).getByRole("link", { name: "open-artifacts" }),
-    ).toHaveAttribute(
-      "href",
-      `/agents/namespaces?ns=${encodeURIComponent(OA)}`,
-    );
+    ).toHaveAttribute("href", `/settings/agents?ns=${encodeURIComponent(OA)}`);
     expect(t).toHaveTextContent("notesFolder on home-desktop and leo-work");
   });
 
   it("a repo namespace: full path, and its roles as sentences", async () => {
     withBus();
-    mount(`/agents/namespaces?ns=${encodeURIComponent(OA)}`);
+    mount(`/settings/agents?ns=${encodeURIComponent(OA)}`);
     expect(await screen.findByText(OA)).toBeInTheDocument();
     expect(
       screen.getByText("in open-artifacts-ai · 3 agents, 2 live"),
@@ -1094,7 +1095,7 @@ describe("Agents › Namespaces", () => {
 
   it("a folder name on two machines: the shared-namespace warning, no rename command", async () => {
     withBus();
-    mount("/agents/namespaces?ns=notes");
+    mount("/settings/agents?ns=notes");
     expect(
       await screen.findByText(
         /on 2 machines share this namespace, so their agents can see each other/,
@@ -1109,7 +1110,7 @@ describe("Agents › Namespaces", () => {
   });
 });
 
-describe("Agents › Namespaces › Links (#1567)", () => {
+describe("Settings › Agents › Projects › Links (#1567)", () => {
   const OB = "github.com/open-artifacts-ai/open-bus";
   const JOBS = "github.com/leourbina/jobs-paris";
   const refuse = (status: number, code: string, details?: unknown) =>
@@ -1117,7 +1118,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
 
   it("lists links as pairs, both names shown", async () => {
     withBus();
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     const l = await screen.findByRole("list", { name: "Links" });
     await waitFor(() => expect(l).toHaveTextContent("open-artifacts"));
     expect(l).toHaveTextContent("open-artifacts ↔ open-bus");
@@ -1131,7 +1132,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
         HttpResponse.json({ links: [], live: true }),
       ),
     );
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     expect(await screen.findByText(/No links yet/)).toBeInTheDocument();
   });
 
@@ -1148,7 +1149,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
         }),
       ),
     );
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     const l = await screen.findByRole("list", { name: "Links" });
     await waitFor(() =>
       expect(within(l).getAllByRole("listitem")).toHaveLength(2),
@@ -1167,7 +1168,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
 
   it("a namespace's page names who it is linked with", async () => {
     withBus();
-    mount(`/agents/namespaces?ns=${encodeURIComponent(OA)}`);
+    mount(`/settings/agents?ns=${encodeURIComponent(OA)}`);
     expect(await screen.findByText(/Linked with/)).toHaveTextContent(
       "Linked with open-bus.",
     );
@@ -1176,7 +1177,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
   it("Link namespaces PUTs the two picked and lists the new link", async () => {
     withBus();
     const sent = calls("PUT");
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     fireEvent.click(
       await screen.findByRole("button", { name: "Link namespaces" }),
     );
@@ -1208,7 +1209,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
 
   it("an already linked pair cannot be linked again", async () => {
     withBus();
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     fireEvent.click(
       await screen.findByRole("button", { name: "Link namespaces" }),
     );
@@ -1230,7 +1231,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
   it("Remove confirms, then DELETEs that link", async () => {
     withBus();
     const sent = calls("DELETE");
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Remove the link between open-artifacts and open-bus",
@@ -1257,7 +1258,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
       server.use(
         http.put(`*${R.busLinks}`, () => refuse(409, "conflict", { reason })),
       );
-      mount("/agents/namespaces");
+      mount("/settings/agents");
       fireEvent.click(
         await screen.findByRole("button", { name: "Link namespaces" }),
       );
@@ -1301,7 +1302,7 @@ describe("Agents › Namespaces › Links (#1567)", () => {
         HttpResponse.json({ links: [], live: true }),
       ),
     );
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     expect(
       await screen.findByRole("button", { name: "Link namespaces" }),
     ).toBeDisabled();
@@ -1313,17 +1314,17 @@ describe("Agents › Namespaces › Links (#1567)", () => {
   it("the links failing to load shows Retry, not a blank card", async () => {
     withBus();
     server.use(http.get(`*${R.busLinks}`, () => refuse(500, "internal")));
-    mount("/agents/namespaces");
+    mount("/settings/agents");
     expect(
       await screen.findByText("Couldn't load your links."),
     ).toBeInTheDocument();
   });
 });
 
-describe("Agents › Roles and access", () => {
+describe("Settings › Agents › Roles and access", () => {
   it("a pending proposal waits, pointing at the agent's link (no confirm here yet)", async () => {
     withBus();
-    mount("/agents/roles");
+    mount("/settings/agents");
     const w = await screen.findByRole("region", { name: "Waiting for you" });
     expect(w).toHaveTextContent(
       "Point manager in open-artifacts at oa-design (now oa-manager).",
@@ -1337,7 +1338,7 @@ describe("Agents › Roles and access", () => {
   it("roles show holder or Vacant; Remove confirms, then DELETEs", async () => {
     withBus();
     const sent = calls("DELETE");
-    mount("/agents/roles");
+    mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
     expect(t).toHaveTextContent("manageroa-manageropen-artifacts");
     expect(t).toHaveTextContent("reviewerVacantopen-bus");
@@ -1353,7 +1354,7 @@ describe("Agents › Roles and access", () => {
   it("Change holder PUTs the role at an agent open there", async () => {
     withBus();
     const sent = calls("PUT");
-    mount("/agents/roles");
+    mount("/settings/agents");
     fireEvent.click(
       await screen.findByRole("button", { name: "Change holder of manager" }),
     );
@@ -1393,7 +1394,7 @@ describe("Agents › Roles and access", () => {
         ),
       ),
     );
-    mount("/agents/roles");
+    mount("/settings/agents");
     fireEvent.click(
       await screen.findByRole("button", { name: "Change holder of manager" }),
     );
@@ -1550,7 +1551,7 @@ describe("#1453 polish", () => {
     withBus();
     const restore = onPhone();
     try {
-      mount("/agents/namespaces");
+      mount("/settings/agents");
       const list = await screen.findByRole("list", { name: "Namespaces" });
       expect(screen.queryByRole("table", { name: "Namespaces" })).toBeNull();
       expect(list).toHaveTextContent("Folder on home-desktop and leo-work");
@@ -1584,7 +1585,7 @@ describe("#1453 polish", () => {
 
   it("Roles: Held by is the Live badge with the agent, Vacant otherwise, names monospace", async () => {
     withBus();
-    mount("/agents/roles");
+    mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
     const held = within(t)
       .getAllByRole("row")
@@ -1612,7 +1613,7 @@ describe("#1453 polish", () => {
         }),
       ),
     );
-    mount("/agents/roles");
+    mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
     const held = within(t)
       .getAllByRole("row")

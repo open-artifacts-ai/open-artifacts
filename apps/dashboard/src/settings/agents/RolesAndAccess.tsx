@@ -1,4 +1,5 @@
-// #1293: Agents › Roles and access (#1296 roles, #1372 proposals). The
+// #1293: Roles and access (#1296 roles, #1372 proposals), now Settings ›
+// Agents › Roles and access (#3533) as plain sections, no inner box. The
 // Access card waits for grants (#1346); confirming a proposal here waits for
 // #1444, so a proposal points at the link the agent gave.
 import type { BusAgent, BusRole, BusRoleProposal } from "@oa/shared";
@@ -15,23 +16,23 @@ import {
   useIsMobile,
 } from "@oa/ui/shadcn";
 import { useState } from "react";
-import { ApiClientError } from "../api/client";
+import { ApiClientError } from "../../api/client";
 import {
   useBusAgents,
   useBusRoles,
   useDeleteBusRole,
   usePutBusRole,
-} from "../api/queries";
-import { LoadError } from "../layout/LoadError";
-import { Modal } from "../layout/Modal";
-import { Notice } from "../layout/Notice";
-import { relativeTime } from "../library/time";
-import { ConfirmDialog } from "../settings/ConfirmDialog";
-import { OptionSelect } from "../settings/OptionSelect";
-import { errorText, muted, SettingsCard, STACK } from "../settings/ui";
-import { shortDate } from "./format";
-import { shortName } from "./namespaces";
-import { LIVE_DOWN, StatusBadge } from "./ui";
+} from "../../api/queries";
+import { shortDate } from "../../bus/format";
+import { shortName } from "../../bus/namespaces";
+import { LIVE_DOWN, StatusBadge } from "../../bus/ui";
+import { LoadError } from "../../layout/LoadError";
+import { Modal } from "../../layout/Modal";
+import { Notice } from "../../layout/Notice";
+import { relativeTime } from "../../library/time";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { OptionSelect } from "../OptionSelect";
+import { errorText, muted, SettingsCard, STACK } from "../ui";
 
 /** PUT R.busRoles refusals (409 details.reason) as plain lines. */
 export const ROLE_REFUSALS: Record<string, string> = {
@@ -195,7 +196,7 @@ function RoleDialog({
   );
 }
 
-export function RolesTab() {
+export function RolesAndAccess() {
   const roles = useBusRoles();
   const agents = useBusAgents();
   const remove = useDeleteBusRole();
@@ -248,34 +249,10 @@ export function RolesTab() {
   );
   return (
     <div className={STACK}>
-      {waiting.length > 0 && (
-        <SettingsCard
-          id="oa-proposals-h"
-          title="Waiting for you"
-          subtitle="An AI agent proposed a change. Nothing changes unless you confirm it."
-        >
-          <ul className="m-0 grid list-none gap-[var(--oa-space-2)] p-0">
-            {waiting.map((p) => (
-              <li
-                key={p.id}
-                className="grid gap-[2px] rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
-              >
-                <span>
-                  <ProposalSentence p={p} all={all} />
-                </span>
-                <span className={muted}>
-                  Proposed {relativeTime(p.createdAt)} · link expires{" "}
-                  {relativeTime(p.expiresAt)}. Open the link the agent gave you
-                  to confirm it.
-                </span>
-              </li>
-            ))}
-          </ul>
-        </SettingsCard>
-      )}
       <SettingsCard
+        flat
         id="oa-roles-h"
-        title="Roles"
+        title="Roles and access"
         subtitle="A message to a role goes to its holder at send time."
         action={
           <Button variant="outline" size="sm" onClick={() => setEditing("new")}>
@@ -344,6 +321,34 @@ export function RolesTab() {
           </Table>
         )}
       </SettingsCard>
+      {/* #3533: the section's own heading comes first, so a proposal sits
+          under it, below the list it would change. */}
+      {waiting.length > 0 && (
+        <SettingsCard
+          flat
+          id="oa-proposals-h"
+          title="Waiting for you"
+          subtitle="An AI agent proposed a change. Nothing changes unless you confirm it."
+        >
+          <ul className="m-0 grid list-none gap-[var(--oa-space-2)] p-0">
+            {waiting.map((p) => (
+              <li
+                key={p.id}
+                className="grid gap-[2px] rounded-lg border bg-secondary/40 p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+              >
+                <span>
+                  <ProposalSentence p={p} all={all} />
+                </span>
+                <span className={muted}>
+                  Proposed {relativeTime(p.createdAt)} · link expires{" "}
+                  {relativeTime(p.expiresAt)}. Open the link the agent gave you
+                  to confirm it.
+                </span>
+              </li>
+            ))}
+          </ul>
+        </SettingsCard>
+      )}
       {editing && (
         <RoleDialog
           role={editing === "new" ? null : editing}

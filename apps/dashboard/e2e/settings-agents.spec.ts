@@ -1,0 +1,98 @@
+// #3533 slice 1: Settings › Agents holds what the Agents page no longer
+// carries (the apps you let in, Projects, Roles and access), as plain
+// sections, and the old Agents tabs' links still land there. The detail of
+// every state lives in test/settings-agents.test.tsx and test/bus.test.tsx.
+import { expect, test } from "@playwright/test";
+
+test("Settings › Agents shows the three sections, with no box around them", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/settings/agents?mock=bus");
+  await page.waitForLoadState("networkidle");
+
+  // The Settings tab, current.
+  const tabs = page.getByRole("navigation", { name: "Settings sections" });
+  await expect(tabs.getByRole("link", { name: "Agents" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  // Apps you let in: each app with its mark and the agents it runs now.
+  const apps = page.getByRole("region", { name: "Apps you let in" });
+  await expect(
+    apps.getByRole("heading", { level: 3, name: "Apps you let in" }),
+  ).toBeVisible();
+  const appRows = apps
+    .getByRole("list", { name: "Apps" })
+    .getByRole("listitem");
+  await expect(appRows.first()).toBeVisible();
+  await expect(
+    apps.getByRole("img", { name: "Claude Code", exact: true }),
+  ).toBeVisible();
+  await expect(apps).toContainText("oa-manager");
+
+  // Projects: today's Namespaces, as a section.
+  const projects = page.getByRole("region", { name: "Projects" });
+  await expect(
+    projects.getByRole("heading", { level: 3, name: "Projects" }),
+  ).toBeVisible();
+  await expect(
+    projects.getByRole("table", { name: "Namespaces" }),
+  ).toBeVisible();
+  await expect(projects).toContainText("open-artifacts");
+
+  // Roles and access: the same role and the same actions.
+  const roles = page.getByRole("region", { name: "Roles and access" });
+  await expect(
+    roles.getByRole("heading", { level: 3, name: "Roles and access" }),
+  ).toBeVisible();
+  await expect(roles.getByRole("table", { name: "Roles" })).toBeVisible();
+  await expect(roles.getByRole("button", { name: "Add a role" })).toBeVisible();
+
+  // Plain sections: the page around them is Settings' page, not a box.
+  await expect(page.locator("[data-slot=card]")).toHaveCount(0);
+});
+
+test("the old Agents › Namespaces link lands on Projects, same namespace", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/agents/namespaces?mock=bus");
+  await expect(page).toHaveURL(/\/settings\/agents/);
+  await expect(
+    page.getByRole("region", { name: "Projects" }).getByRole("table", {
+      name: "Namespaces",
+    }),
+  ).toBeVisible();
+});
+
+test("the old Agents › Roles link lands on Roles and access", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/agents/roles?mock=bus");
+  await expect(page).toHaveURL(/\/settings\/agents/);
+  await expect(
+    page.getByRole("region", { name: "Roles and access" }).getByRole("table", {
+      name: "Roles",
+    }),
+  ).toBeVisible();
+});
+
+test("a phone: the three sections stack, nothing scrolls sideways", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings/agents?mock=bus");
+  await page.waitForLoadState("networkidle");
+  for (const name of ["Apps you let in", "Projects", "Roles and access"]) {
+    const section = page.getByRole("region", { name });
+    await section.scrollIntoViewIfNeeded();
+    await expect(section).toBeVisible();
+  }
+  const box = await page.evaluate(() => ({
+    scrolls: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  expect(box.scrolls).toBe(false);
+});

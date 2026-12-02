@@ -30,6 +30,8 @@ const TABS: {
   spaces?: true;
   /** #1293: canUseBus, or revoke-only with a machine left (#1447). */
   bus?: true;
+  /** #3533: canUseBus only; the page reads the bus, so revoke-only has nothing to show. */
+  agents?: true;
   /** #2520: only once the server answers the login settings (an older one 404s). */
   login?: true;
 }[] = [
@@ -66,6 +68,13 @@ const TABS: {
     to: "/settings/connections",
     label: "Connections",
     roles: ["owner", "admin", "member"],
+  },
+  // #3533: what the Agents page no longer carries (apps, projects, roles).
+  {
+    to: "/settings/agents",
+    label: "Agents",
+    roles: ["owner", "admin", "member"],
+    agents: true,
   },
   {
     to: "/settings/machines",
@@ -123,6 +132,7 @@ export function SettingsLayout() {
             (!t.plan || me?.instance.billing || me?.instance.hosted) &&
             (!t.spaces || canAdminSpaces(me)) &&
             (!t.bus || machines === "full" || machines === "revoke") &&
+            (!t.agents || machines === "full") &&
             (!t.login || login) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
