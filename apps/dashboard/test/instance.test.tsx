@@ -48,7 +48,7 @@ describe("instance settings", () => {
       );
       mount("/settings/instance");
       const toggle = await screen.findByRole("switch", {
-        name: "Outside sharing",
+        name: "Sharing with people outside your team",
         checked: initial,
       });
       expect(toggle).toHaveAccessibleDescription(
@@ -79,7 +79,9 @@ describe("instance settings", () => {
     mount("/settings/instance");
     await nameInput();
     expect(
-      screen.queryByRole("switch", { name: "Outside sharing" }),
+      screen.queryByRole("switch", {
+        name: "Sharing with people outside your team",
+      }),
     ).toBeNull();
   });
 

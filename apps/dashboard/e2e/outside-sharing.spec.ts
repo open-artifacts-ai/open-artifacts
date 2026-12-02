@@ -9,7 +9,9 @@ for (const { plan, width, checked } of [
   }, info) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(`/settings/instance?hosted=${plan}`);
-    const toggle = page.getByRole("switch", { name: "Outside sharing" });
+    const toggle = page.getByRole("switch", {
+      name: "Sharing with people outside your team",
+    });
     await expect(toggle).toBeChecked({ checked });
     await toggle.scrollIntoViewIfNeeded();
     await info.attach("outside-sharing", {

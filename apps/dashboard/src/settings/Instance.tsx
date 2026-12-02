@@ -216,16 +216,17 @@ function InstanceSettings({ owner }: { owner: boolean }) {
               <div className={FIELD}>
                 <div className={HINT}>
                   <Label htmlFor="oa-inst-outside" className={LABEL}>
-                    Outside sharing
+                    Sharing with people outside your team
                   </Label>
                   <p id="oa-inst-outside-help" className={muted}>
+                    Members can share pages with people who aren't on your team.
                     Turning this off immediately removes access for guests who
                     joined through a shared page.
                   </p>
                 </div>
                 <Switch
                   id="oa-inst-outside"
-                  label="Outside sharing"
+                  label="Sharing with people outside your team"
                   describedBy="oa-inst-outside-help"
                   checked={draft.outsideSharing ?? outsideSharing}
                   disabled={saving}
