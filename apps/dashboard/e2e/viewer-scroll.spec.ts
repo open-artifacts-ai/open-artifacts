@@ -158,15 +158,26 @@ test("a short full-page panel stays vertically centered", async ({ page }) => {
   const edge = page.locator(".oa-bare > .oa-edge");
   await expect(panel).toBeVisible();
   await expect(edge).toBeVisible();
-  // Centered once layout settles: poll the gap, never a fixed wait.
+  // Centered once layout settles: poll the gap, never a fixed wait. Both
+  // boxes come from one frame (two boundingBox calls can straddle a change),
+  // and the panel is fetched, so on a loaded runner the answer can take
+  // longer than the default expect timeout (#2434).
   await expect
-    .poll(async () => {
-      const b = await panel.boundingBox();
-      const e = await edge.boundingBox();
-      if (!b || !e) return Number.POSITIVE_INFINITY;
-      const above = b.y - e.y;
-      const below = e.y + e.height - (b.y + b.height);
-      return Math.abs(above - below);
-    })
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const edge = document.querySelector(".oa-bare > .oa-edge");
+          const panel = document.querySelector(
+            ".oa-bare > .oa-edge > .oa-panel",
+          );
+          if (!edge || !panel) return Number.POSITIVE_INFINITY;
+          const b = panel.getBoundingClientRect();
+          const e = edge.getBoundingClientRect();
+          const above = b.top - e.top;
+          const below = e.bottom - b.bottom;
+          return Math.abs(above - below);
+        }),
+      { timeout: 15_000 },
+    )
     .toBeLessThanOrEqual(2);
 });
