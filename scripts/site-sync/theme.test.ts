@@ -194,6 +194,14 @@ describe("hub CMS", () => {
     expect(html).toMatch(/catch \(error\)/);
   });
 
+  it("never opens a browser dialog", async () => {
+    const html = await cms();
+    // confirm/alert/prompt are blocked or unreliable inside the viewer's
+    // sandboxed frame, so destructions are asked inline instead.
+    expect(html).not.toMatch(/\b(?:confirm|alert|prompt)\s*\(/);
+    expect(html).toContain("Remove from site? The page itself stays.");
+  });
+
   it("loads nothing from another origin", async () => {
     const html = await cms();
     expect(html).not.toMatch(/https?:\/\//);

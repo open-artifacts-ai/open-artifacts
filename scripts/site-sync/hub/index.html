@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Site Hub</title>
+    <title>Site editor</title>
     <style>
       /* The in-app CMS for a Site Hub (design 3.3, mode 2). Shown on APP_HOST
          (/a/<hub-id>); the custom domain never serves this file. */
@@ -191,6 +191,14 @@
         font-family: var(--mono);
         font-size: 12.5px;
       }
+      .ask {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
       .status[data-kind="error"] {
         color: var(--danger);
       }
@@ -216,18 +224,17 @@
   </head>
   <body>
     <main>
-      <h1>Site Hub</h1>
+      <h1>Site editor</h1>
       <p class="lede">
-        Pages listed here are served on the site's custom domain. A page is an
-        artifact: publish it as a public Markdown, doc or HTML artifact first,
-        then add its id below.
+        Pages listed here appear on the site's own address. Publish the page
+        first (public; Markdown, doc or HTML), then add its id below.
       </p>
 
       <section>
         <h2>Site settings</h2>
         <p class="hint">
-          Read by the site on every request. The kind decides the layout: a
-          blog lists posts newest first, docs get a sidebar.
+          The site uses these right away. The kind sets the layout: a blog lists
+          posts newest first; docs get a sidebar.
         </p>
         <div class="row">
           <label
@@ -334,7 +341,7 @@
         p.className = "status";
         p.dataset.kind = "error";
         p.textContent =
-          "This is the editor for a Site Hub. Open it on Open Artifacts to change live data.";
+          "This is a site's editor. Open it in Open Artifacts to make changes.";
         document.body.append(p);
       } else {
         pages = oa.db.collection("pages");
@@ -353,18 +360,18 @@
           case "exists":
             return "That slug is already a page. Edit the existing row instead.";
           case "data_editors_only":
-            return "Only this Hub's editors can change it. Ask the owner for editor access.";
+            return "Only this site's editors can change it. Ask the owner for editor access.";
           case "unauthorized":
           case "forbidden":
-            return "You are not signed in as someone who can change this Hub. Reload and sign in.";
+            return "You're not signed in with access to change this site. Sign in, then reload.";
           case "capability_denied":
-            return "This Hub was published without the db capability, so nothing can be saved.";
+            return "This site can't save changes: it was published without live data. Republish it with live data on.";
           case "rate_limited":
             return "Too many changes just now. Wait a moment and try again.";
           case "quota_exceeded":
             return "This instance is over its data quota. Nothing was saved.";
           case "no_shell":
-            return "The editor is not connected to the shell. Reload the page.";
+            return "This editor isn't connected. Reload the page.";
           default:
             return "That didn't save. Check the connection and try again.";
         }
@@ -454,10 +461,28 @@
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "danger";
-        remove.textContent = "Delete";
+        remove.textContent = "Remove from site";
         remove.addEventListener("click", () => {
-          if (!confirm(`Delete the page "${id}"? The artifact stays.`)) return;
-          guard(rowStatus, () => pages.delete(id), "Deleted.");
+          // Browser dialogs are blocked or unreliable in the viewer's sandboxed
+          // frame, so the destructive step is asked and answered inline.
+          const ask = document.createElement("span");
+          ask.className = "ask";
+          const question = document.createElement("span");
+          question.textContent = "Remove from site? The page itself stays.";
+          const yes = document.createElement("button");
+          yes.type = "button";
+          yes.className = "danger";
+          yes.textContent = "Remove";
+          yes.addEventListener("click", () =>
+            guard(rowStatus, () => pages.delete(id), "Removed from the site."),
+          );
+          const cancel = document.createElement("button");
+          cancel.type = "button";
+          cancel.className = "ghost";
+          cancel.textContent = "Cancel";
+          cancel.addEventListener("click", () => ask.replaceWith(remove));
+          ask.append(question, yes, cancel);
+          remove.replaceWith(ask);
         });
         const line = document.createElement("div");
         line.className = "actions";
@@ -543,7 +568,11 @@
             "error",
           );
         if (!/^[A-Za-z0-9_-]{16}$/.test(artifactId))
-          return say(status, "That is not an artifact id.", "error");
+          return say(
+            status,
+            "That isn't a page id. It's the part after /a/ in the page's address.",
+            "error",
+          );
         if (!title) return say(status, "A page needs a title.", "error");
         guard(
           status,
@@ -567,7 +596,7 @@
         );
       });
 
-      // Live updates: another editor or an agent changing the Hub shows up here.
+      // Changes by other editors or agents show up here as they happen.
       pages.subscribe(async (event) => {
         if (event.offline)
           return say(
