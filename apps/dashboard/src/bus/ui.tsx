@@ -16,6 +16,8 @@ const TONE = {
   Starting: "bg-secondary text-foreground",
   "Waiting for your OK": "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
   Queued: "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
+  // #3533: a session that closed, whose name and mail the bus keeps (#1295).
+  Away: "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
   Offline: "bg-secondary text-muted-foreground",
   Unknown: "bg-secondary text-muted-foreground",
   Revoked: "bg-secondary text-muted-foreground",
@@ -26,13 +28,17 @@ export type Status = keyof typeof TONE;
 export function StatusBadge({
   status,
   text,
+  title,
 }: {
   status: Status;
   text?: string;
+  /** What the status means, on hover (#3533: Away and Queued explain themselves). */
+  title?: string;
 }) {
   return (
     <Badge
       variant="secondary"
+      title={title}
       className={cn(
         "h-[20px] gap-[5px] rounded-full px-[8px] py-0 text-[length:var(--oa-text-xs)] font-medium",
         TONE[status],
