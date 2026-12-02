@@ -38,7 +38,9 @@ describe("GET and PUT /me/notification-prefs", () => {
     const g = await api(app, R.meNotificationPrefs, a.cookie);
     expect(g.status).toBe(200);
     expect(await g.json()).toEqual(DEFAULT_PREFS);
+    // #3024 step 3: the browser switch off is Nothing, whatever else is sent.
     const next = prefs({
+      interrupt: "none",
       needsYou: { inApp: true, browser: false },
       updates: { inApp: true, browser: true },
       browserAllAsks: false,
@@ -62,6 +64,7 @@ describe("GET and PUT /me/notification-prefs", () => {
     expect(Object.keys(changes).sort()).toEqual([
       "browser",
       "browserAllAsks",
+      "interrupt",
       "lockScreenDetail",
       "quietHours",
       "timeZone",

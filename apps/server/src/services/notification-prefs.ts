@@ -1,8 +1,9 @@
 // #2512 S4, #3024: a member's notification choices (R.meNotificationPrefs), the
-// one set for every device: browser notifications for what needs them (Updates
-// are list-only: their browser setting is always off), one quiet-hours window in their time zone, and whether the lock screen shows
-// details. No row is the defaults: Needs you is ON (every ask and mention
-// interrupts; browserAllAsks is kept for the API but no longer narrows push). Email stays exactly as before.
+// one set for every device: what interrupts them (asks and @-mentions by
+// default, everything, or nothing), a pause until a time, one quiet-hours
+// window in their time zone, and whether the lock screen shows details. No row
+// is the defaults. Updates are list-only: their browser setting is always off.
+// Email stays exactly as before.
 import { type NotificationPrefs, NotificationPrefsSchema } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
@@ -14,7 +15,9 @@ import { instantAt, wall } from "./zone-time.js";
 /** Saves one member may make per day (a person flipping switches, never a loop). */
 export const PREFS_WRITES_PER_DAY = 100;
 
-export const DEFAULT_PREFS: NotificationPrefs = {
+export const DEFAULT_PREFS: AccountPrefs = {
+  interrupt: "mentions",
+  pausedUntil: null,
   needsYou: { inApp: true, browser: true },
   updates: { inApp: true, browser: false },
   browserAllAsks: true,
@@ -23,8 +26,12 @@ export const DEFAULT_PREFS: NotificationPrefs = {
   lockScreenDetail: false,
 };
 
+/** A stored choice always has every field, whatever an older client sent. */
+type AccountPrefs = Required<NotificationPrefs>;
+
 type Row = {
-  needs_you_browser: number;
+  interrupt: AccountPrefs["interrupt"];
+  paused_until: number | null;
   browser_all_asks: number;
   quiet_start: string | null;
   quiet_end: string | null;
@@ -35,17 +42,21 @@ type Row = {
 export async function getPrefs(
   env: Env,
   userId: string,
-): Promise<NotificationPrefs> {
+): Promise<AccountPrefs> {
   const r = await stmt(
     env.DB,
-    `select needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
+    `select interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail
        from notification_prefs where user_id = ?1`,
   )
     .bind(userId)
     .first<Row>();
   if (!r) return DEFAULT_PREFS;
   return {
-    needsYou: { inApp: true, browser: r.needs_you_browser === 1 },
+    interrupt: r.interrupt,
+    pausedUntil:
+      r.paused_until === null ? null : new Date(r.paused_until).toISOString(),
+    // Older reads keep working: Needs you is on unless the account chose Nothing.
+    needsYou: { inApp: true, browser: r.interrupt !== "none" },
     // Updates are list-only (#3024): never a browser notification.
     updates: { inApp: true, browser: false },
     browserAllAsks: r.browser_all_asks === 1,
@@ -77,35 +88,55 @@ export async function putPrefs(
   env: Env,
   userId: string,
   body: unknown,
-): Promise<NotificationPrefs> {
+): Promise<AccountPrefs> {
   const p = NotificationPrefsSchema.safeParse(body);
   if (!p.success)
     throw new ApiError("bad_request", "Invalid request body", p.error.issues);
-  const next = p.data;
-  if (!validZone(next.timeZone))
+  const input = p.data;
+  if (!validZone(input.timeZone))
     throw new ApiError("bad_request", "Unknown time zone", {
       path: "timeZone",
       reason: "invalid",
     });
-  if (next.quietHours && next.quietHours.start === next.quietHours.end)
+  if (input.quietHours && input.quietHours.start === input.quietHours.end)
     throw new ApiError("bad_request", "Quiet hours need a start and an end", {
       path: "quietHours",
       reason: "empty",
     });
   const before = await getPrefs(env, userId);
+  // An older client sends only the browser switch: off is Nothing, on keeps the
+  // level it has (or asks and @-mentions when it had been Nothing). Off always
+  // wins over a level, so a switch left off is never overridden.
+  const interrupt = !input.needsYou.browser
+    ? "none"
+    : (input.interrupt ??
+      (before.interrupt === "none" ? "mentions" : before.interrupt));
+  const pausedUntil =
+    input.pausedUntil === undefined
+      ? before.pausedUntil
+      : input.pausedUntil === null
+        ? null
+        : new Date(input.pausedUntil).toISOString();
+  const next: AccountPrefs = {
+    ...input,
+    interrupt,
+    pausedUntil,
+    needsYou: { inApp: true, browser: interrupt !== "none" },
+    // Updates are list-only (#3024): their browser setting is always off.
+    updates: { inApp: true, browser: false },
+  };
   const changes: Record<string, { from: unknown; to: unknown }> = {};
   const diff = (k: string, from: unknown, to: unknown) => {
     if (JSON.stringify(from) !== JSON.stringify(to)) changes[k] = { from, to };
   };
-  // Updates are list-only (#3024): their browser setting is not saved, whatever is sent.
+  diff("interrupt", before.interrupt, next.interrupt);
+  diff("pausedUntil", before.pausedUntil, next.pausedUntil);
   diff("browser", before.needsYou.browser, next.needsYou.browser);
   diff("browserAllAsks", before.browserAllAsks, next.browserAllAsks);
   diff("quietHours", before.quietHours, next.quietHours);
   diff("timeZone", before.timeZone, next.timeZone);
   diff("lockScreenDetail", before.lockScreenDetail, next.lockScreenDetail);
   if (Object.keys(changes).length === 0) return before;
-  // The reply shows what is stored and read: Updates browser stays off.
-  next.updates.browser = false;
   const day = new Date().toISOString().slice(0, 10);
   if (
     (await takeAll(env, [[`prefs:u:${userId}`, PREFS_WRITES_PER_DAY, day]])) !==
@@ -116,14 +147,17 @@ export async function putPrefs(
       "Too many changes today. Try again tomorrow.",
     );
   const now = Date.now();
+  const pauseEnd = pausedUntil === null ? null : Date.parse(pausedUntil);
   await env.DB.batch([
     stmt(
       env.DB,
       `insert into notification_prefs
-         (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         (user_id, needs_you_browser, interrupt, paused_until, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
        on conflict (user_id) do update set
          needs_you_browser = excluded.needs_you_browser,
+         interrupt = excluded.interrupt,
+         paused_until = excluded.paused_until,
          browser_all_asks = excluded.browser_all_asks,
          quiet_start = excluded.quiet_start, quiet_end = excluded.quiet_end,
          time_zone = excluded.time_zone, lock_detail = excluded.lock_detail,
@@ -131,6 +165,8 @@ export async function putPrefs(
     ).bind(
       userId,
       next.needsYou.browser ? 1 : 0,
+      interrupt,
+      pauseEnd,
       next.browserAllAsks ? 1 : 0,
       next.quietHours?.start ?? null,
       next.quietHours?.end ?? null,
@@ -164,6 +200,21 @@ function localClock(now: number, timeZone: string) {
   const n = (t: string) =>
     Number(parts.find((x) => x.type === t)?.value ?? "0");
   return { minute: n("hour") * 60 + n("minute"), second: n("second") };
+}
+
+/**
+ * #3024 step 3: whether the member paused notifications and, when they did,
+ * the time (ms since the epoch) the pause ends. A pause that already ended is
+ * not a pause. Pure: the caller reads the prefs.
+ */
+export function pauseState(
+  prefs: Pick<NotificationPrefs, "pausedUntil">,
+  now: number,
+): { paused: false } | { paused: true; until: number } {
+  const until = prefs.pausedUntil ? Date.parse(prefs.pausedUntil) : Number.NaN;
+  return Number.isNaN(until) || until <= now
+    ? { paused: false }
+    : { paused: true, until };
 }
 
 /**

@@ -2823,6 +2823,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/me/notification-prefs", U],
   // Push reads succeed with a session secret. Older installs can report push_unavailable.
   ["GET /api/v1/me/push/key", U, [200, 404]],
+  ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],

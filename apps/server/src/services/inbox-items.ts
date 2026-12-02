@@ -22,7 +22,7 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
-import { queueMentionPush } from "./push.js";
+import { queueMentionPush, queuePush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -66,6 +66,14 @@ const isPersonalMention = (item: NewItem) =>
   item.kind === "mention" && item.key.startsWith("person:");
 
 /**
+ * #3024 step 3: the items that can interrupt at some level. A personal mention
+ * (asks and @-mentions) and, at "Everything for me", a reply in your thread or
+ * a share. The account's level decides when it is queued and again at send.
+ */
+const pushable = (item: NewItem): boolean =>
+  isPersonalMention(item) || item.kind === "reply" || item.kind === "share";
+
+/**
  * Writes the items whose person can still read the artifact now (a member,
  * not read-capped). Never the actor's own. One insert-or-ignore each.
  */
@@ -107,7 +115,7 @@ export async function writeInboxItems(
     const rows = candidates.filter((it) =>
       ok.has(`${it.userId}|${it.artifactId}`),
     );
-    const mentions: NewItem[] = [];
+    const pushes: NewItem[] = [];
     for (let i = 0; i < rows.length; i += 50) {
       const batch = rows.slice(i, i + 50);
       const inserted = await env.DB.batch(
@@ -133,28 +141,32 @@ export async function writeInboxItems(
         ),
       );
       for (const [index, row] of batch.entries()) {
-        if (inserted[index]?.meta.changes && isPersonalMention(row))
-          mentions.push(row);
+        if (inserted[index]?.meta.changes && pushable(row)) pushes.push(row);
       }
     }
-    // A replay of an already indexed mention must not send another push.
-    if (!pushOn(env) || mentions.length === 0) return;
+    // A replay of an already indexed item must not send another push.
+    if (!pushOn(env) || pushes.length === 0) return;
     const enrolled = await stmt(
       env.DB,
       "select distinct user_id from push_subscriptions where user_id in (select value from json_each(?1))",
     )
-      .bind(JSON.stringify([...new Set(mentions.map((r) => r.userId))]))
+      .bind(JSON.stringify([...new Set(pushes.map((r) => r.userId))]))
       .all<{ user_id: string }>();
     const hasDevice = new Set(enrolled.results.map((r) => r.user_id));
-    for (const r of mentions) {
+    for (const r of pushes) {
       if (!hasDevice.has(r.userId)) continue;
-      await queueMentionPush(env, r.userId, {
+      const item = {
         key: r.key,
         artifactId: r.artifactId,
         threadId: r.threadId ?? "",
         askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
-      });
+      };
+      // #3024 step 3: a reply in a thread or a share only interrupts at
+      // "Everything for me"; a mention is asks and @-mentions. Both are queued
+      // here and the account's level decides at queue time and again at send.
+      if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
+      else await queuePush(env, [r.userId], { ...item, kind: "ask" });
     }
   } catch (e) {
     logWarn("inbox_items_write_failed", e);
