@@ -208,9 +208,11 @@ describe("hub CMS", () => {
     expect(html).not.toMatch(/pinnedVersion:\s*undefined/);
     // A pin is not a private draft: say so where it is set.
     expect(html).toContain("Pinning only changes what the site shows.");
-    // A pinned row says where it stands, read from the page's own artifact.
+    // A pinned row says where it stands. The editor runs in the viewer's
+    // sandboxed frame: no cookie, no /api, so it may not call the instance.
     expect(html).toContain("Behind: newest is v");
-    expect(html).toContain("/api/v1/artifacts/");
+    expect(html).toContain("artifactVersion");
+    expect(html).not.toContain("/api/v1/");
   });
 
   it("never opens a browser dialog", async () => {

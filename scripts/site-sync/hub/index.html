@@ -475,6 +475,11 @@
           else next.order = Number(order.value);
           if (kind === "docs") next.section = groupInput.value.trim();
           else next.author = groupInput.value.trim();
+          // The newest version the publisher recorded, so the row can say
+          // where a pin stands; the editor cannot read it itself.
+          if (Number.isInteger(Number(data.artifactVersion)))
+            next.artifactVersion = Number(data.artifactVersion);
+          else delete next.artifactVersion;
           if (pinnedVersion === undefined) delete next.pinnedVersion;
           else next.pinnedVersion = pinnedVersion;
           return next;
@@ -547,37 +552,30 @@
           remove.replaceWith(ask);
         });
         // A pinned row says where it stands, where it would be fixed. The
-        // newest version is the page artifact's own, read from the instance on
-        // APP_HOST (same origin, the viewer's session).
+        // newest version is not readable from here: the editor runs in the
+        // viewer's sandboxed frame, which has no cookie and no /api. So the row
+        // uses `artifactVersion`, the newest version the publisher recorded on
+        // the page (the docs sync sets it), and says what it can when it is
+        // absent instead of guessing.
         const showStanding = () => {
-          const n = Number(pinned.value.trim());
-          if (pinned.value.trim() === "") {
+          const raw = pinned.value.trim();
+          if (raw === "") {
             versionHint.textContent = "";
             return;
           }
-          versionHint.textContent = "Checking the newest version…";
-          fetch(`/api/v1/artifacts/${encodeURIComponent(data.artifactId)}`, {
-            headers: { accept: "application/json" },
-          })
-            .then(async (res) => {
-              if (!res.ok) throw new Error(String(res.status));
-              const doc = await res.json();
-              const newest = Number(doc?.currentVersion);
-              if (!Number.isInteger(newest)) throw new Error("no version");
-              versionHint.textContent =
-                n < newest
-                  ? `Behind: newest is v${newest}. Left out of site search.`
-                  : n === newest
-                    ? `Pinned at the newest version, v${newest}. Search sees it.`
-                    : `Ahead of the newest (v${newest}): the site serves it once it is published.`;
-            })
-            .catch(() => {
-              versionHint.textContent =
-                "Couldn't check the newest version from here.";
-            });
+          const n = Number(raw);
+          const newest = Number(data.artifactVersion);
+          versionHint.textContent =
+            raw !== "" && Number.isInteger(newest) && newest > 0
+              ? n < newest
+                ? `Behind: newest is v${newest}. Left out of site search.`
+                : n === newest
+                  ? `Pinned at the newest version, v${newest}. Search sees it.`
+                  : `Ahead of the newest (v${newest}): the site serves it once it is published.`
+              : `Pinned to v${n}. A page behind the newest version is left out of site search.`;
         };
         pinned.addEventListener("change", showStanding);
-        if (data.pinnedVersion !== undefined) showStanding();
+        showStanding();
 
         const line = document.createElement("div");
         line.className = "actions";

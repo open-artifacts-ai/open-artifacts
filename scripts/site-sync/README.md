@@ -101,6 +101,12 @@ newest version is left out of `/search` until it is published again — Leo's
 pick (`keep_pinned_exclude_search`) on the design page
 (https://artifacts.leourbina.com/a/J3QKYJvS1ansb7o9).
 
+A page may also carry `artifactVersion` (the newest version its publisher
+recorded). The CMS uses it to say where a pin stands ("Behind: newest is v5")
+because the editor runs in the viewer's sandboxed frame, which has no cookie and
+no `/api`: it cannot read the artifact's version itself, and it says so rather
+than guessing when the field is absent.
+
 The CMS sets a pin with the row's Version field and clears it with **Publish
 latest**. Clearing replaces the document (`set`, not `update`): an `update` with
 the field missing would leave the old pin in place. The docs sync never pins:
