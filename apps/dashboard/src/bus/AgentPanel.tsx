@@ -1,21 +1,14 @@
 // #3533 slice 2: the agent details side panel. Clicking a row shows the app,
-// machine, folder, project, start time, role and status here, with the actions
-// that belong to one agent (mockup tajqieSRhov2WcKy, screen 1).
+// machine, folder, project, start time, role and status here (mockup
+// tajqieSRhov2WcKy, screen 1). Details only: the mockup's Message, Rename and
+// Stop are out of this slice by Leo's pick ("drop", 2026-12-04, ask thread
+// Zttzn6fdwi9c12nU) until the bus has routes to a session's process.
 import { Button } from "@oa/ui/shadcn";
 import { muted } from "../settings/ui";
 import { AppMark, MachineIcon } from "./AgentApp";
 import type { AgentRow, PanelInfo } from "./agentRows";
 import { BusLink } from "./nav";
 import { StatusBadge } from "./ui";
-
-/**
- * Why the three buttons are here but off: the dashboard can't reach a
- * session's process yet. Saying so beats a button that looks live and does
- * nothing (#3274 is where starting, stopping and restoring from here is
- * decided).
- */
-export const ACTIONS_OFF =
-  "Message, Rename and Stop need the bus to reach a session's process, which the dashboard can't do yet (#3274). For now, name an agent from its terminal and talk to it with @ anywhere on this instance. Start or restore sessions with oa-bus start and oa-bus restore.";
 
 const DT = "text-muted-foreground";
 const DD = "m-0 min-w-0 [overflow-wrap:anywhere]";
@@ -129,21 +122,6 @@ export function AgentPanel({
           )}
         </Row>
       </dl>
-      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would bring its own border and legend */}
-      <div
-        role="group"
-        aria-label="Agent actions"
-        className="flex flex-wrap items-center gap-[8px]"
-      >
-        <Button disabled>Message</Button>
-        <Button variant="outline" disabled>
-          Rename
-        </Button>
-        <Button variant="outline" disabled>
-          Stop
-        </Button>
-      </div>
-      <p className={`m-0 ${muted}`}>{ACTIONS_OFF}</p>
       <p className={`m-0 ${muted}`}>
         {info.app} runs {info.appAgents}{" "}
         {info.appAgents === 1 ? "agent" : "agents"} now.{" "}

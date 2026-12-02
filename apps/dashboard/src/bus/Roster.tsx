@@ -1,9 +1,11 @@
 // #3533 slice 2: the Agents page's list and details panel. Leo's pick,
 // 2026-11-26: "Only the agent list. Click an agent to see its details and
-// Message, Rename and Stop." The namespace rail and the table it scoped are
-// gone: the list is full width, groups its rows by project, and takes a search
-// box and chips instead. Projects and roles now live in Settings › Agents
-// (#3590, slice 1).
+// Message, Rename and Stop." The panel is details only for now: the three
+// actions are out of this slice by Leo's "drop" pick (2026-12-04, ask thread
+// Zttzn6fdwi9c12nU) until the bus has routes to a session's process. The
+// namespace rail and the table it scoped are gone: the list is full width,
+// groups its rows by project, and takes a search box and chips instead.
+// Projects and roles now live in Settings › Agents (#3590, slice 1).
 import type { BusAgent, BusRole } from "@oa/shared";
 import { Button, useIsMobile } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";

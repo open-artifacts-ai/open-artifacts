@@ -7,7 +7,6 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../src/api/client";
 import { BUS_POLL_MS, qk } from "../src/api/queries";
-import { ACTIONS_OFF } from "../src/bus/AgentPanel";
 import { canUseBus } from "../src/bus/access";
 import { dayTime, shortDate } from "../src/bus/format";
 import { linkError, linkedTo } from "../src/bus/Links";
@@ -983,7 +982,7 @@ describe("Agents › the list", () => {
     expect(await rowOf("claw")).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("clicking an agent shows its details, and its three actions are off for now", async () => {
+  it("clicking an agent shows its details, with no actions on it", async () => {
     withBus();
     const started = {
       ...agentNamed("oa-manager"),
@@ -1011,10 +1010,18 @@ describe("Agents › the list", () => {
     expect(
       within(p).getByRole("link", { name: "Give a role" }),
     ).toHaveAttribute("href", "/settings/agents#roles");
-    // The mockup's three actions, and why they can't act yet (#3274).
+    // Details only: Message, Rename and Stop are out of this slice by Leo's
+    // pick ("drop", 2026-12-04), and come back when the bus has the routes.
+    // Asserted by name, so putting one back is a deliberate change.
     for (const name of ["Message", "Rename", "Stop"])
-      expect(within(p).getByRole("button", { name })).toBeDisabled();
-    expect(p).toHaveTextContent(ACTIONS_OFF);
+      expect(within(p).queryByRole("button", { name })).toBeNull();
+    expect(
+      within(p).queryByRole("group", { name: "Agent actions" }),
+    ).toBeNull();
+    // The app it runs is still one link away (Settings › Agents › Apps).
+    expect(
+      within(p).getByRole("link", { name: "See the app" }),
+    ).toHaveAttribute("href", "/settings/agents#apps");
     // The row is marked as the one the panel shows.
     expect(await rowOf("oa-manager")).toHaveAttribute("aria-pressed", "true");
     // Closing it leaves the panel with its resting line, not a stale agent.
