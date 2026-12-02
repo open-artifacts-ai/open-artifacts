@@ -188,8 +188,17 @@ describe("the default page-agent chip (#2610)", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
+    let stored: object | null = null;
     server.use(
       withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
+      // The list the refetch reads: the thread once the server has it.
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: stored ? [stored] : [],
+          open: stored ? 1 : 0,
+          truncated: false,
+        }),
+      ),
       http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
         await held;
         const b = (await request.json()) as { body: string };
@@ -199,22 +208,28 @@ describe("the default page-agent chip (#2610)", () => {
           author: { kind: "user", id: "u", name: "Ada", me: true },
           createdAt: new Date().toISOString(),
           editedAt: null,
-          mentions: [{ ...AGENT, delivery: "delivered" }],
+          typed: true,
+          can: { edit: true, delete: true },
+          mentions: [
+            {
+              ...AGENT,
+              delivery: "delivered",
+              expiresAt: "2030-01-01T00:00:00.000Z",
+            },
+          ],
         };
-        return HttpResponse.json(
-          {
-            id: "t-3610",
-            anchor: { kind: "note" },
-            version: 1,
-            status: "open",
-            resolvedBy: null,
-            resolvedAt: null,
-            createdAt: c.createdAt,
-            comments: [c],
-            agents: [{ ...AGENT, canRemove: true }],
-          },
-          { status: 201 },
-        );
+        stored = {
+          id: "t-3610",
+          anchor: { kind: "note" },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: c.createdAt,
+          comments: [c],
+          agents: [{ ...AGENT, canRemove: true }],
+        };
+        return HttpResponse.json(stored, { status: 201 });
       }),
     );
     try {
@@ -226,20 +241,31 @@ describe("the default page-agent chip (#2610)", () => {
       fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
       await waitFor(() => expect(p.list.length).toBe(1));
       expect(p.list[0]?.body).not.toHaveProperty("pageAgent");
-      // In flight: the thread counts the agent (not "LU 1").
+      // In flight: the thread counts the agent (not "LU 1"), and its delivery mark reads sending.
       const pill = await within(c).findByRole("button", {
         name: "1 person and 1 agent in this thread",
       });
-      expect(pill).toBeTruthy();
+      const pending = pill.closest("[data-thread]") as HTMLElement;
+      expect(
+        within(pending).getByRole("button", { name: "0 of 1 delivered" }),
+      ).toBeTruthy();
+      expect(
+        within(pending).queryByRole("button", { name: "1 of 1 delivered" }),
+      ).toBeNull();
       release();
-      // Landed: the server's thread, still with the agent.
-      await waitFor(() =>
-        expect(
-          within(c).getAllByRole("button", {
-            name: "1 person and 1 agent in this thread",
-          }),
-        ).toHaveLength(1),
-      );
+      // Landed: the server's thread replaces it, with the returned delivery.
+      const delivered = await within(c).findByRole("button", {
+        name: "1 of 1 delivered",
+      });
+      const landed = delivered.closest("[data-thread]") as HTMLElement;
+      expect(
+        within(landed).getByRole("button", {
+          name: "1 person and 1 agent in this thread",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(c).queryByRole("button", { name: "0 of 1 delivered" }),
+      ).toBeNull();
     } finally {
       release();
     }

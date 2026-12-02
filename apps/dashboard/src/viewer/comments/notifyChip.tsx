@@ -46,11 +46,14 @@ export function usePageAgentChip(api: CommentsApi) {
     bodyFor: (x?: { mentions: readonly unknown[] }) =>
       agent && !(x && x.mentions.length > 0) ? optOut(on) : {},
     /**
-     * #3610: the agent the server will add to this post (the chip on, no agent
-     * @mentioned), for the thread to show while the post is in flight.
+     * #3610: the agent the server will add to this post (the chip on, some
+     * text: a picture-only note notifies nobody, no agent @mentioned), for the
+     * thread to show while the post is in flight.
      */
-    pendingFor: (x?: { mentions: readonly unknown[] }) =>
-      agent && on && !(x && x.mentions.length > 0) ? agent : null,
+    pendingFor: (body: string, x?: { mentions: readonly unknown[] }) =>
+      agent && on && body.trim() !== "" && !(x && x.mentions.length > 0)
+        ? agent
+        : null,
   };
 }
 
