@@ -143,10 +143,64 @@ export function impersonates(name: string, other: string): boolean {
 const FORK_MARK = "\u2442";
 const FORK_SUFFIX = " fork";
 
+/**
+ * Latin letters and ligatures that NFKD does not decompose, folded to what a
+ * reader types (`Straße` -> `Strasse`, `Søren` -> `Soren`). Kept small on
+ * purpose: a letter missing here still falls the whole name back, so a name is
+ * never a half-transliteration. #1706.
+ */
+const LATIN_FOLDS: Record<string, string> = {
+  "\u00df": "ss",
+  "\u00e6": "ae",
+  "\u00c6": "AE",
+  "\u0153": "oe",
+  "\u0152": "OE",
+  "\u00f8": "o",
+  "\u00d8": "O",
+  "\u0142": "l",
+  "\u0141": "L",
+  "\u0111": "d",
+  "\u0110": "D",
+  "\u00f0": "d",
+  "\u00d0": "D",
+  "\u00fe": "th",
+  "\u00de": "Th",
+  "\u0127": "h",
+  "\u0126": "H",
+  "\u0167": "t",
+  "\u0166": "T",
+  "\u0131": "i",
+  "\u014b": "n",
+  "\u014a": "N",
+  "\u0138": "k",
+};
+
+const NON_ASCII_LATIN = new RegExp(
+  `[${Object.keys(LATIN_FOLDS).join("")}]`,
+  "g",
+);
+
+/**
+ * Accented Latin text as plain ASCII (#1706, Leo's 2026-12-02 pick): NFKD
+ * splits `é` into `e` + a combining mark, the marks are dropped, and the few
+ * letters that do not decompose get the fold above. Compatibility forms come
+ * along for free (`ﬁ` -> `fi`, a fullwidth `Ａ` -> `A`).
+ */
+function foldLatin(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(NON_ASCII_LATIN, (ch) => LATIN_FOLDS[ch] ?? ch);
+}
+
 /** The cleaning of `candidateName`, capped at `cap`; null when nothing usable is left. */
 function cleanName(proposed: string, cap: number): string | null {
-  if (/[\p{L}\p{N}]/u.test(proposed.replace(/[A-Za-z0-9]/g, ""))) return null;
-  const cleaned = proposed
+  // #1706: accented Latin names fold (`Café über` -> `Cafe uber`) instead of
+  // falling back; letters with no ASCII form still fall the whole name back,
+  // so `日本語` or a mixed `日本 Owner` never becomes a half-name.
+  const folded = foldLatin(proposed);
+  if (/[\p{L}\p{N}]/u.test(folded.replace(/[A-Za-z0-9]/g, ""))) return null;
+  const cleaned = folded
     .replace(/[^A-Za-z0-9 ._-]/g, "")
     .replace(/ {2,}/g, " ")
     .replace(/^[^A-Za-z0-9]+/, "")
