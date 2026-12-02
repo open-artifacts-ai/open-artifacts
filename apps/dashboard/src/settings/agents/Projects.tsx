@@ -1,4 +1,5 @@
-// #1293: Agents › Namespaces, and one namespace's page.
+// #1293: the namespaces list, now Settings › Agents › Projects (#3533) as plain
+// sections: the design's "Projects" is today's Agents › Namespaces, moved.
 import type { BusAgent, BusLink as BusLinkRow, BusRole } from "@oa/shared";
 import {
   Table,
@@ -9,12 +10,9 @@ import {
   TableRow,
   useIsMobile,
 } from "@oa/ui/shadcn";
-import { useBusAgents, useBusLinks, useBusRoles } from "../api/queries";
-import { LoadError } from "../layout/LoadError";
-import { Notice } from "../layout/Notice";
-import { muted, SettingsCard, STACK } from "../settings/ui";
-import { roleHolderLabel, shortDate } from "./format";
-import { LinksCard, linkedTo } from "./Links";
+import { useBusAgents, useBusLinks, useBusRoles } from "../../api/queries";
+import { roleHolderLabel, shortDate } from "../../bus/format";
+import { LinksCard, linkedTo } from "../../bus/Links";
 import {
   buildRail,
   globalsFrom,
@@ -22,9 +20,12 @@ import {
   listOf,
   parseNamespace,
   shortName,
-} from "./namespaces";
-import { BusLink, LINK } from "./nav";
-import { LIVE_DOWN } from "./ui";
+} from "../../bus/namespaces";
+import { BusLink, LINK } from "../../bus/nav";
+import { LIVE_DOWN } from "../../bus/ui";
+import { LoadError } from "../../layout/LoadError";
+import { Notice } from "../../layout/Notice";
+import { muted, SettingsCard, STACK } from "../ui";
 
 /** "bus-lead points at pi-3." / "reviewer is vacant. Its holder isn't open here." */
 export function RoleSentence({
@@ -71,11 +72,12 @@ function NamespacePage({
   return (
     <div className={STACK}>
       <p className="m-0 text-[length:var(--oa-text-sm)]">
-        <BusLink to="/agents/namespaces" className={LINK}>
+        <BusLink to="/settings/agents" className={LINK}>
           All namespaces
         </BusLink>
       </p>
       <SettingsCard
+        flat
         id="oa-ns-h"
         title={name}
         subtitle={
@@ -111,7 +113,7 @@ function NamespacePage({
           <p className="m-0 text-[length:var(--oa-text-sm)]">
             Linked with{" "}
             {listOf(linked.map((n) => shortName(n, [...all, ...linked])))}.{" "}
-            <BusLink to="/agents/namespaces" className={LINK}>
+            <BusLink to="/settings/agents" className={LINK}>
               Manage links
             </BusLink>
           </p>
@@ -123,9 +125,10 @@ function NamespacePage({
         </p>
       </SettingsCard>
       <SettingsCard
+        flat
         id="oa-ns-roles-h"
-        title="Roles in this namespace"
-        subtitle="From Roles and access. Change them there."
+        title="Roles in this project"
+        subtitle="From Who can reach your agents. Change them there."
       >
         {roles === undefined ? (
           <p className={`m-0 ${muted}`}>Loading…</p>
@@ -154,7 +157,7 @@ function NamespacePage({
   );
 }
 
-export function NamespacesTab({ ns }: { ns?: string }) {
+export function Projects({ ns }: { ns?: string }) {
   const agents = useBusAgents();
   const roles = useBusRoles();
   const links = useBusLinks();
@@ -199,9 +202,10 @@ export function NamespacesTab({ ns }: { ns?: string }) {
   return (
     <div className={STACK}>
       <SettingsCard
+        flat
         id="oa-nss-h"
-        title="Namespaces"
-        subtitle="Where your running agents started. A repo's namespace comes from its git remote; any other folder uses its name."
+        title="Projects"
+        subtitle="Where your agents started. A code repository gives its name to the project. Any other folder uses the folder name."
       >
         {stacked ? (
           <ul aria-label="Namespaces" className="m-0 list-none p-0">
@@ -212,7 +216,7 @@ export function NamespacesTab({ ns }: { ns?: string }) {
               >
                 <span className="min-w-0">
                   <BusLink
-                    to="/agents/namespaces"
+                    to="/settings/agents"
                     search={{ ns: n.ns }}
                     title={n.ns}
                     className={`${LINK} font-medium`}
@@ -245,7 +249,7 @@ export function NamespacesTab({ ns }: { ns?: string }) {
                 <TableRow key={n.ns}>
                   <TableCell className="font-medium">
                     <BusLink
-                      to="/agents/namespaces"
+                      to="/settings/agents"
                       search={{ ns: n.ns }}
                       title={n.ns}
                       className={LINK}

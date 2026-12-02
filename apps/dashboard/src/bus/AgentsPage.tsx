@@ -1,10 +1,9 @@
 // #1293: the Agents sidebar page (Design option 1, content from design B):
-// the roster, namespaces and roles.
+// the roster. #3533 slice 1 moved Namespaces and Roles and access out to
+// Settings › Agents; the list and its side panel are slice 2.
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { muted } from "../settings/ui";
-import { NamespacesTab } from "./NamespacesTab";
 import { AGENTS_TABS, type AgentsTab, BusLink } from "./nav";
-import { RolesTab } from "./Roles";
 import { Roster } from "./Roster";
 
 /** The settings tabs' look: line tabs on a hairline. */
@@ -14,13 +13,10 @@ const TAB =
 export function AgentsPage({
   tab,
   scope,
-  ns,
 }: {
   tab: AgentsTab;
   /** `?in=` on the roster. */
   scope?: string;
-  /** `?ns=` on Namespaces: one namespace's page. */
-  ns?: string;
 }) {
   const label = AGENTS_TABS.find((t) => t.to === tab)?.label ?? "Agents";
   useDocumentTitle(tab === "/agents" ? "Agents" : `${label} · Agents`);
@@ -32,26 +28,29 @@ export function AgentsPage({
       <p className={`m-0 ${muted}`}>
         Your agents on every machine. Only you see this page.
       </p>
-      <nav
-        // On phones the strip wraps onto a second row instead of scrolling, so
-        // every section stays in view (#1453).
-        className="mt-[var(--oa-space-3)] mb-[var(--oa-space-5)] flex flex-wrap gap-x-[var(--oa-space-1)] gap-y-0 shadow-[inset_0_-1px_0_var(--color-border)]"
-        aria-label="Agents sections"
-      >
-        {AGENTS_TABS.map((t) => (
-          <BusLink
-            key={t.to}
-            to={t.to}
-            className={TAB}
-            aria-current={t.to === tab ? "page" : undefined}
-          >
-            {t.label}
-          </BusLink>
-        ))}
-      </nav>
+      {/* #3533 slice 1: with Namespaces and Roles and access moved to
+          Settings, one tab is left, so no strip is drawn (slice 2 rebuilds
+          the page around the list). */}
+      {AGENTS_TABS.length > 1 && (
+        <nav
+          // On phones the strip wraps onto a second row instead of scrolling,
+          // so every section stays in view (#1453).
+          className="mt-[var(--oa-space-3)] mb-[var(--oa-space-5)] flex flex-wrap gap-x-[var(--oa-space-1)] gap-y-0 shadow-[inset_0_-1px_0_var(--color-border)]"
+          aria-label="Agents sections"
+        >
+          {AGENTS_TABS.map((t) => (
+            <BusLink
+              key={t.to}
+              to={t.to}
+              className={TAB}
+              aria-current={t.to === tab ? "page" : undefined}
+            >
+              {t.label}
+            </BusLink>
+          ))}
+        </nav>
+      )}
       {tab === "/agents" && <Roster scope={scope} />}
-      {tab === "/agents/namespaces" && <NamespacesTab ns={ns} />}
-      {tab === "/agents/roles" && <RolesTab />}
     </div>
   );
 }

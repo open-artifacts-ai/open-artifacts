@@ -1,15 +1,13 @@
 // #1293: in-app links between the Agents tabs, with their search params.
+// #3533 slice 1: Namespaces and Roles and access left this strip for
+// Settings › Agents (their old paths redirect there).
 import { useNavigate } from "@tanstack/react-router";
 import type { ComponentProps } from "react";
 
 /** A text link in body copy. */
 export const LINK = "underline underline-offset-2";
 
-export const AGENTS_TABS = [
-  { to: "/agents", label: "Agents" },
-  { to: "/agents/namespaces", label: "Namespaces" },
-  { to: "/agents/roles", label: "Roles and access" },
-] as const;
+export const AGENTS_TABS = [{ to: "/agents", label: "Agents" }] as const;
 export type AgentsTab = (typeof AGENTS_TABS)[number]["to"];
 
 const href = (to: string, search: Record<string, string | undefined>) => {
