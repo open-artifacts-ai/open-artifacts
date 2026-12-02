@@ -143,8 +143,6 @@ const ACTOR_RE = /^(u|ip|agent):[\x21-\x7e]{1,250}$/;
 
 export const DOC_TOO_LARGE_FRAME =
   '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Remove content, or start a new doc to keep writing."}';
-/** Max byte size of a pure-delete update allowed past DOC_MAX_BYTES to break the 2 MB deadlock. */
-const MAX_DELETE_HEADROOM_BYTES = 64 * 1024;
 /** Awareness frames per socket per second; the excess is dropped. */
 const MAX_AWARENESS_PER_SEC = 10;
 /** Awareness frames per socket per second on Workers Free. */
@@ -850,23 +848,17 @@ export class DocRoom extends DurableObject<Env> {
     }
     // The size check first: an update that large is refused as too large (it
     // would trip the struct-length limit below, and say bad_update instead).
-    // Pure-delete updates (no new structs, non-empty delete set) are allowed
-    // through with a small headroom so a full doc can be shrunk instead of
-    // deadlocking at 2 MB.
-    const pureDelete =
-      structs.length === 0 &&
-      hasDeletes &&
-      update.byteLength <= MAX_DELETE_HEADROOM_BYTES;
     if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
-      if (this.rowCount > 0 || this.buffer.length > 0 || pureDelete) {
+      // Rows and the buffer overcount what a compacted doc holds. Never
+      // compact on a socket message (a cold load costs CPU): refuse, and
+      // let the alarm squeeze now so a retry sees the real size.
+      if (this.rowCount > 0 || this.buffer.length > 0) {
         this.squeeze = true;
         // Keep the batching cadence: never pull an armed alarm earlier.
-        this.armAlarmLogged(this.now() + this.flushMs());
+        this.armAlarmLogged(this.now() + FLUSH_MS);
       }
-      if (!pureDelete) {
-        ws.send(DOC_TOO_LARGE_FRAME);
-        return;
-      }
+      ws.send(DOC_TOO_LARGE_FRAME);
+      return;
     }
     const fresh = this.checkClients(ws, att, update, structs);
     // Advance a client's clock only across structs that continue what we
@@ -1782,27 +1774,18 @@ export class DocRoom extends DurableObject<Env> {
         });
         if (!r.ok) return r;
         update = Y.encodeStateAsUpdate(doc, before);
-        // The cap counts what the room stores, not only this copy. If the
-        // edit shrinks the doc, compact and allow it so a full doc is never
-        // deadlocked.
+        // The cap counts what the room stores, not only this copy.
         if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
-          this.compact();
-          if (
-            !r.netShrink &&
-            this.storedBytes() + update.byteLength > DOC_MAX_BYTES
-          ) {
-            const size = this.storedBytes() + update.byteLength;
-            return {
-              ok: false as const,
-              error: {
-                code: "doc_too_large" as const,
-                message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
-                limitBytes: DOC_MAX_BYTES,
-                sizeBytes: size,
-              },
-            };
-          }
-          if (r.netShrink) this.squeeze = true;
+          const size = this.storedBytes() + update.byteLength;
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_too_large" as const,
+              message: `The doc would be about ${size} bytes; the limit is ${DOC_MAX_BYTES}. Remove content, or start a new doc for the rest.`,
+              limitBytes: DOC_MAX_BYTES,
+              sizeBytes: size,
+            },
+          };
         }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;

@@ -18,7 +18,6 @@ export type EditResult =
       ok: true;
       applied: number;
       changes: OpImportChange[];
-      netShrink?: boolean;
       /** ProseMirror positions in the updated doc spanning the changed region. */
       changedRange?: { from: number; to: number };
     }
@@ -54,15 +53,12 @@ export function applyDocOps(
   const before = yXmlFragmentToDoc(fragment);
   const planned = applyOpsToDoc(before, ops);
   if (!planned.ok) return planned;
-  const netShrink = planned.doc.content.size < before.content.size;
-  if (!netShrink) {
-    if (size > limit) return tooLarge(size, limit);
-    // Growth estimate: one byte per added character or block token. Yjs adds
-    // some bytes per item on top, so this errs low; the next call measures.
-    const grown =
-      size + Math.max(0, planned.doc.content.size - before.content.size);
-    if (grown > limit) return tooLarge(grown, limit);
-  }
+  if (size > limit) return tooLarge(size, limit);
+  // Growth estimate: one byte per added character or block token. Yjs adds
+  // some bytes per item on top, so this errs low; the next call measures.
+  const grown =
+    size + Math.max(0, planned.doc.content.size - before.content.size);
+  if (grown > limit) return tooLarge(grown, limit);
   const diffStart = before.content.findDiffStart(planned.doc.content);
   const diffEnd = before.content.findDiffEnd(planned.doc.content);
   const changedRange =
@@ -85,7 +81,6 @@ export function applyDocOps(
     ok: true,
     applied: (ops as unknown[]).length,
     changes: planned.changes,
-    ...(netShrink ? { netShrink: true } : {}),
     ...(changedRange ? { changedRange } : {}),
   };
 }

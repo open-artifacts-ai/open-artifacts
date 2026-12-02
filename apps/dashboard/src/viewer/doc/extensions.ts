@@ -251,28 +251,6 @@ export function contentExtensions(): Extensions {
   ];
 }
 
-/**
- * While the doc is at its 2 MB limit, allow local edits that shrink the doc
- * (deletions) so the user can recover without deadlocking, and block local
- * edits that keep or increase size. Remote y-sync transactions always pass.
- */
-function capGuard(isTooLarge: () => boolean) {
-  return Extension.create({
-    name: "capGuard",
-    addProseMirrorPlugins() {
-      return [
-        new Plugin({
-          filterTransaction(tr, state) {
-            if (!isTooLarge() || !tr.docChanged || tr.getMeta("y-sync$"))
-              return true;
-            return tr.doc.content.size < state.doc.content.size;
-          },
-        }),
-      ];
-    },
-  });
-}
-
 const AGENT_EDIT_KEY = new PluginKey("oaAgentEdit");
 const AGENT_HIGHLIGHT_MS = 3000;
 
@@ -369,7 +347,6 @@ export function collabExtensions(opts: {
   /** Where the carets live, for the flag timers; the editor's DOM. */
   root?: () => ParentNode | null;
   /** True while the doc is at its 2 MB cap (allows deletes only). */
-  isTooLarge?: () => boolean;
   /** Inline comment & Ask anchor decorations (#2535). */
   commentAnchors?: () => CommentAnchorsConfig;
   /** Subscribe to transient agent edit range events (#2118 / #1100). */
@@ -378,7 +355,6 @@ export function collabExtensions(opts: {
   const activity = new CaretActivity(opts.root ?? (() => document));
   return [
     Placeholder,
-    ...(opts.isTooLarge ? [capGuard(opts.isTooLarge)] : []),
     ...(opts.commentAnchors
       ? [commentAnchorsExtension(opts.commentAnchors)]
       : []),
