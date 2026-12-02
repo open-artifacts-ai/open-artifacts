@@ -19,6 +19,7 @@ import worker from "../../src/index.js";
 import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
+import { busHub, busOn } from "../../src/services/bus.js";
 import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
@@ -477,9 +478,13 @@ export async function buildWorld(): Promise<World> {
     }
     if (isForeign(c)) continue;
     const id = u(c);
+    const pat = await createPat(E, id, `mx-${c}`);
+    if (TRAITS[c].mcp) {
+      await run("update tokens set github_reads = 1 where id = ?", pat.id);
+    }
     creds[c] = {
       cookie: await cookieOf(id),
-      token: (await createPat(E, id, `mx-${c}`)).token,
+      token: pat.token,
       email: emails[c],
     };
   }
@@ -491,6 +496,12 @@ export async function buildWorld(): Promise<World> {
       userId: u("staleSynced"),
     },
     E,
+  );
+  const grantId = grant.accessToken.split(":")[1] ?? grant.clientId;
+  await run(
+    "insert into agent_grants (grant_id, user_id, github_reads) values (?, ?, 1) on conflict(grant_id) do update set github_reads = 1",
+    grantId,
+    u("staleSynced"),
   );
   // The grant drives MCP; its PAT is checked on its own (matrix test).
   const staleSyncedPat = creds.staleSynced.token as string;
@@ -700,6 +711,27 @@ export async function buildWorld(): Promise<World> {
         Date.now(),
       );
       return id;
+    },
+    busRoleProposalId: async (who) => {
+      if (!TRAITS[who].session || !busOn(E)) return "probe-proposal";
+      const hub = busHub(E, u(who));
+      if (!hub) throw new Error("Missing bus hub");
+      const machineId = await makers.busMachineId(who);
+      await run(
+        "update bus_machines set last_used_at = ? where id = ?",
+        Date.now(),
+        machineId,
+      );
+      const namespace = "probe/ns";
+      const name = `probe-${newId()}`;
+      const role = await hub.putRole(namespace, name, null);
+      if (!role.ok) throw new Error(role.reason);
+      const proposal = await hub.proposeRole(
+        { action: "clear", namespace, name, agent: null },
+        newId(),
+      );
+      if (!proposal.ok) throw new Error(proposal.reason);
+      return proposal.proposal.id;
     },
     subscriptionId: async (who) => {
       const id = newId();

@@ -25,19 +25,13 @@ export async function update(
 ): Promise<number> {
   const c = ctx.copy;
   const s = readPolicy(ctx.home);
-  const d = updateCommand(s, {
-    stdinTTY: ctx.stdinIsTTY === true,
-    stdoutTTY: ctx.stdout.isTTY === true,
-  });
+  const d = updateCommand(s, { now: ctx.now() });
   if (!d.ok) {
     switch (d.reason) {
-      case "not_a_terminal":
-        sayErr(ctx, c.updateNotATerminal());
-        return 2;
       case "off":
         sayErr(ctx, c.updateOff());
         return 1;
-      case "failed":
+      case "refused_backoff":
         sayErr(ctx, c.updateFailedVersion(s.staged?.version ?? ""));
         return 1;
       default:
@@ -46,10 +40,13 @@ export async function update(
     }
   }
   const version = (s.staged as { version: string }).version;
-  const answer = (await ctx.readLine?.(c.updatePrompt(version))) ?? "";
-  if (answer.trim().toLowerCase() !== "yes") {
-    say(ctx, c.updateDeclined());
-    return 1;
+  // #3388: interactive terminals confirm with `yes`; agents (no terminal) proceed directly.
+  if (ctx.stdinIsTTY === true && ctx.stdout.isTTY === true) {
+    const answer = (await ctx.readLine?.(c.updatePrompt(version))) ?? "";
+    if (answer.trim().toLowerCase() !== "yes") {
+      say(ctx, c.updateDeclined());
+      return 1;
+    }
   }
   if (!(await installStaged(version))) return 1;
   // #2688: an install from before the Claude config was recorded gets it now.
@@ -86,11 +83,12 @@ export async function installViaDaemon(
     sayErr(ctx, c.updateBusy());
     return false;
   }
+  const priorFailures = readPolicy(ctx.home).startFailures[version]?.count ?? 0;
   requestInstall(ctx.home, version, ctx.now());
   for (let waited = 0; waited <= waitMs; waited += POLL_MS) {
     const s = readPolicy(ctx.home);
     if (s.current === version && !s.pending) return true;
-    if (s.failed.includes(version)) break;
+    if ((s.startFailures[version]?.count ?? 0) > priorFailures) break;
     await ctx.sleep(POLL_MS);
   }
   clearInstallRequest(ctx.home);

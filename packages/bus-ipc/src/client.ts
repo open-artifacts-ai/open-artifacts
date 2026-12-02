@@ -1,9 +1,13 @@
 import { connect, type Socket } from "node:net";
+import type { AgentWaitingInput } from "@oa/bus-protocol";
 import {
   ADAPTER_CAPS,
   CLIENT_VERSION,
   DaemonFrame,
   type Hello,
+  type LaunchRegisteredReply,
+  type RestorableKind,
+  type RestoreStateReply,
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
@@ -28,6 +32,8 @@ export type DaemonClient = {
     to?: string;
     /** send: the target's namespace (`to_namespace` on the hub wire). */
     namespace?: string;
+    /** send: optional replace_key (#3539); supersedes earlier pending mail under the same key. */
+    replace_key?: string;
     body?: string;
     msg_id?: string;
     /** set_status: one of STATUS_STATES, and an optional label. */
@@ -46,6 +52,8 @@ export type DaemonClient = {
   }) => Promise<DaemonFrame>;
   /** Confirms a delivery was injected. Fire-and-forget: the daemon sends no reply. */
   ack: (msg_id: string) => void;
+  /** Sends a session rename when the welcome listed `rename`. Fire-and-forget. */
+  rename?: (name: string, name_chosen?: boolean) => void;
   onDeliver: (
     cb: (frame: Extract<DaemonFrame, { type: "deliver" }>) => void,
   ) => void;
@@ -248,6 +256,18 @@ export async function connectDaemon(opts: {
         `${JSON.stringify({ v: 1, type: "ack", id: `ack-${++seq}`, msg_id })}\n`,
       );
     },
+    rename: (name, name_chosen) => {
+      if (state === "closed") return;
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          type: "rename",
+          id: `rename-${++seq}`,
+          name,
+          ...(name_chosen ? { name_chosen: true } : {}),
+        })}\n`,
+      );
+    },
     onDeliver: (cb) => {
       deliver = cb;
       for (const f of early.splice(0)) dispatch(f);
@@ -359,19 +379,21 @@ export function daemonStatus(opts: {
   });
 }
 
+export type LinkProofReply = { bound: boolean; reason?: string };
+
 /**
- * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822).
- * True when a live Claude record took it. Rejects when the daemon is down,
- * silent, or too old to know the frame; the caller fails open.
+ * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822, #3289, #3290).
+ * Returns `{ bound, reason? }`. Rejects when the daemon is down, silent, or too
+ * old to know the frame; the caller fails open or spools for retry.
  */
-export function daemonLinkProof(opts: {
+export function daemonLinkProofResult(opts: {
   path: string;
   pid: number;
   hash: string;
   /** The instance the proof is for; omitted means main (the frame is then what it always was). */
   instance?: string;
   timeoutMs?: number;
-}): Promise<boolean> {
+}): Promise<LinkProofReply> {
   return new Promise((resolve, reject) => {
     const sock = connect(opts.path);
     const decoder = new LineDecoder();
@@ -397,7 +419,277 @@ export function daemonLinkProof(opts: {
       try {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
-          if (f.type === "link_proofed") return done(() => resolve(f.bound));
+          if (f.type === "link_proofed")
+            return done(() =>
+              resolve({
+                bound: f.bound,
+                ...(f.reason === undefined ? {} : { reason: f.reason }),
+              }),
+            );
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * Tells the daemon `hash` is the proof of the Claude process `pid` (#1822).
+ * True when a live Claude record took it. Rejects when the daemon is down,
+ * silent, or too old to know the frame; the caller fails open.
+ */
+export async function daemonLinkProof(opts: {
+  path: string;
+  pid: number;
+  hash: string;
+  /** The instance the proof is for; omitted means main (the frame is then what it always was). */
+  instance?: string;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  return (await daemonLinkProofResult(opts)).bound;
+}
+
+/**
+ * #3043: asks the daemon for the current bus rules without a hello (for the
+ * Codex SessionStart hook CLI). Resolves to the rules string or null (opted
+ * out); rejects on timeout, error frame, or connection failure.
+ */
+export function daemonHabits(opts: {
+  path: string;
+  timeoutMs?: number;
+  /** #3393: Codex thread id from SessionStart stdin, nudging discovery. */
+  codexThread?: string;
+}): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () => done(() => reject(new Error("daemon did not answer habits"))),
+      opts.timeoutMs ?? 3_000,
+    );
+    sock.once("error", (e) => done(() => reject(e)));
+    sock.once("close", () =>
+      done(() => reject(new Error("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "habits",
+          type: "habits",
+          ...(opts.codexThread ? { codex_thread: opts.codexThread } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "habits") return done(() => resolve(f.rules));
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * #3363: tells the daemon a live agent is waiting on a permission prompt (or
+ * cleared it with `waiting: null`), without a hello. True when forwarded.
+ */
+export function daemonSetWaiting(opts: {
+  path: string;
+  agentRef: string;
+  waiting: AgentWaitingInput | null;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () => done(() => reject(new Error("daemon did not answer set_waiting"))),
+      opts.timeoutMs ?? 2000,
+    );
+    sock.once("error", (e) => done(() => reject(e)));
+    sock.once("close", () =>
+      done(() => reject(new Error("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({ v: 1, id: "waiting", type: "set_waiting", agent_ref: opts.agentRef, waiting: opts.waiting })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "waiting_set") return done(() => resolve(f.applied));
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * #3530: asks the local daemon for the live count, saved restorable sessions,
+ * and existing role names (no hello; local 0600 socket only).
+ */
+export function daemonRestoreState(opts: {
+  path: string;
+  cwd?: string;
+  timeoutMs?: number;
+}): Promise<RestoreStateReply> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(new DaemonSilentError("daemon did not answer restore_state")),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "restore_state",
+          type: "restore_state",
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "restore_state") return done(() => resolve(f));
+          if (f.type === "error")
+            return done(() =>
+              reject(
+                new DaemonSilentError(
+                  `daemon refused restore_state: ${f.message}`,
+                ),
+              ),
+            );
+        }
+      } catch (e) {
+        done(() =>
+          reject(
+            new DaemonSilentError(e instanceof Error ? e.message : String(e)),
+          ),
+        );
+      }
+    });
+  });
+}
+
+export type RegisterLaunchResult = Pick<LaunchRegisteredReply, "ok" | "reason">;
+
+/**
+ * #3530: registers a short-lived local handover (`replace` or `start`) with
+ * the daemon before opening a terminal tab (no hello; local 0600 socket only).
+ */
+export function daemonRegisterLaunch(opts: {
+  path: string;
+  mode: "replace" | "start";
+  kind: RestorableKind;
+  roleName: string;
+  cwd: string;
+  replacesRef?: string;
+  timeoutMs?: number;
+}): Promise<RegisterLaunchResult> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(
+            new DaemonSilentError("daemon did not answer register_launch"),
+          ),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "register_launch",
+          type: "register_launch",
+          mode: opts.mode,
+          kind: opts.kind,
+          role_name: opts.roleName,
+          cwd: opts.cwd,
+          ...(opts.replacesRef ? { replaces_ref: opts.replacesRef } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "launch_registered")
+            return done(() =>
+              resolve({
+                ok: f.ok,
+                ...(f.reason === undefined ? {} : { reason: f.reason }),
+              }),
+            );
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }

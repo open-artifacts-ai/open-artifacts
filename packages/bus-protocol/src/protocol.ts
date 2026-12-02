@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CapsSchema } from "./caps.ts";
+import { CapsSchema, LEGACY_MAX_CAPS, MAX_NEGOTIATED_CAPS } from "./caps.ts";
 import { IdSchema, newId } from "./ids.ts";
 import { AgentKindSchema, KindTokenSchema } from "./kinds.ts";
 import { LIMITS, utf8Exceeds } from "./limits.ts";
@@ -8,12 +8,15 @@ import { BusNameSchema } from "./names.ts";
 import { WireNamespaceSchema } from "./namespace.ts";
 import {
   MsgIdSchema,
+  ReplaceKeySchema,
   receiptReasonMatchesState,
   receiptShape,
 } from "./receipts.ts";
 import { AgentRefSchema, MachineLabelSchema } from "./refs.ts";
 import { FormerNamesSchema, NameKindSchema } from "./rename.ts";
 import {
+  AgentWaitingInputSchema,
+  AgentWaitingSchema,
   IsoTimeSchema,
   StatusLabelSchema,
   StatusStateSchema,
@@ -172,6 +175,12 @@ const Send = z.strictObject({
    * refuses `agent_gone`, so an answer never reaches whoever took the name.
    */
   to_id: IdSchema.optional(),
+  /**
+   * #3539 (`BUS_CAPS.deliveryMeta`): optional sender-chosen key; supersedes
+   * earlier pending mail from this sender to the same recipient with the same
+   * key. Sent only to hubs that listed `BUS_CAPS.deliveryMeta`.
+   */
+  replace_key: ReplaceKeySchema.optional(),
   body: BodySchema,
 });
 
@@ -179,6 +188,20 @@ const Ack = z.strictObject({
   ...base,
   type: z.literal("ack"),
   msg_id: MsgIdSchema,
+});
+
+/**
+ * #3539 (`BUS_CAPS.deliveryMeta`): the recipient session is live and accepted
+ * the mail into an active turn queue (e.g. Codex `turn/steer`), so it is not
+ * yet delivered (idle-started) and not offline. The hub relays a non-final
+ * `receipt_update` (`state: "pending", queued: "active_turn"`) to a capable
+ * sender socket; the later `ack` still settles the receipt as `delivered`.
+ */
+const DeliverQueued = z.strictObject({
+  ...base,
+  type: z.literal("deliver_queued"),
+  msg_id: MsgIdSchema,
+  reason: z.literal("active_turn"),
 });
 
 /**
@@ -216,6 +239,18 @@ const Status = z.strictObject({
 });
 
 /**
+ * Daemon-set waiting state (#3363, `BUS_CAPS.waitingPermission`). Separate
+ * from self-reported `status`; never writable by an agent via `set_status`.
+ * `waiting: null` clears it. Fire and forget: no reply on success.
+ */
+const AgentWaitingFrame = z.strictObject({
+  ...base,
+  type: z.literal("agent_waiting"),
+  from_ref: AgentRefSchema,
+  waiting: AgentWaitingInputSchema.nullable(),
+});
+
+/**
  * Rename a live agent (#393). Answered by `renamed`, or `error`
  * (`not_registered`, `rate_limited` with RENAME_MESSAGES.rate or .room, `bad_frame`).
  * The hub names the agent as for `agent_up`, de-collided the same way. A hub
@@ -229,9 +264,8 @@ const Rename = z.strictObject({
   /** A tool rename is `chosen`; a harness reverting to its fallback is `default`. Absent means `chosen`. */
   name_kind: NameKindSchema.optional(),
   /**
-   * #2311: false when the harness re-derived the title (not a user's or a
-   * peer's choice): the hub then leaves `name_chosen` as it is. Absent or
-   * true marks the name chosen. Sent only to a hub that listed
+   * #3143: true when a person chose the name. A different name without
+   * this marker clears the session's person-chosen flag. Sent to a hub advertising
    * `BUS_CAPS.nameChosen`.
    */
   name_chosen: z.boolean().optional(),
@@ -277,6 +311,16 @@ const Following = z.strictObject({
  * Anything else is treated as no proof.
  */
 export const LINK_PROOF_HEADER = "X-OA-Agent-Proof-Token";
+/**
+ * #3290: non-secret header `oa-bus mcp-proof` sends instead of a proof when the
+ * local bus daemon matched a live Claude session but could not bind or stash a
+ * proof for this instance (unknown/not-added or revoked). Lets the server tell
+ * a bus session why linking failed while keeping genuine non-bus users silent.
+ */
+export const LINK_WHY_HEADER = "X-OA-Agent-Link-Why";
+export const LINK_WHY_VALUES = ["not_added", "revoked"] as const;
+export const LinkProofReasonSchema = z.enum(LINK_WHY_VALUES);
+export type LinkProofReason = z.infer<typeof LinkProofReasonSchema>;
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -382,6 +426,29 @@ const CodexCallCheck = z.strictObject({
       item_id: CodexItemIdSchema,
     }),
   ]),
+});
+
+export const CodexLinkReasonSchema = z.enum([
+  "attested",
+  "daemon_refused",
+  "lookup_timeout",
+  "hub_rate_limit",
+  "item_limit",
+  "already_used",
+  "in_flight",
+  "cached_miss",
+  "no_daemon",
+  "no_agent",
+  "invalid_check",
+  "lookup_error",
+]);
+export type CodexLinkReason = z.infer<typeof CodexLinkReasonSchema>;
+
+const CodexCallVerdict = z.strictObject({
+  ...base,
+  type: z.literal("codex_call_verdict"),
+  name: BusNameSchema,
+  reason: CodexLinkReasonSchema,
 });
 
 /** The daemon's answer: `ok` only when the call is attested. */
@@ -573,6 +640,18 @@ const HelloOk = z.strictObject({
    */
   caps: CapsSchema.optional(),
   /**
+   * #3242: maximum `hello.caps` tokens this hub accepts. Sent only to a socket
+   * that advertised `BUS_MAX_CAPS_HEADER` on the upgrade (strict older clients
+   * refuse unknown keys), allowing 1-RTT cap upgrade if a proxy stripped the
+   * 101 response header.
+   */
+  max_caps: z
+    .number()
+    .int()
+    .min(LEGACY_MAX_CAPS)
+    .max(MAX_NEGOTIATED_CAPS)
+    .optional(),
+  /**
    * The version the instance names (BUS_CAPS.runVersion). `null`: it names
    * none (cleared, #2719); absent: the hub does not know yet, a push follows.
    */
@@ -642,6 +721,12 @@ const RosterAgent = z.strictObject({
   status: StatusStateSchema.optional(),
   status_label: StatusLabelSchema.optional(),
   status_at: IsoTimeSchema.optional(),
+  /**
+   * #3363 (`BUS_CAPS.waitingPermission`): daemon-set waiting state, separate
+   * from `status` and from `away` rows' `waiting` pending-mail count. Sent
+   * only to a socket that negotiated `BUS_CAPS.waitingPermission`.
+   */
+  waiting_permission: AgentWaitingSchema.optional(),
   /**
    * Names the agent left that still reach it (#393). Sent only to a socket
    * whose hello listed `BUS_CAPS.rename`: a decoder older than this field
@@ -750,6 +835,8 @@ const Deliver = z
     meta: NoticeMetaSchema.optional(),
     /** When the hub drops this message if it is still unacked; set only with BUS_CAPS.mailExpiry. */
     expires_at: IsoTimeSchema.optional(),
+    /** When the message was sent (#3539); set only with BUS_CAPS.deliveryMeta. */
+    sent_at: IsoTimeSchema.optional(),
   })
   .refine(
     (f) => f.meta === undefined || f.from_name === INSTANCE_SENDER_NAME,
@@ -781,10 +868,12 @@ export const CLIENT_FRAMES = [
   "sessions",
   "send",
   "ack",
+  "deliver_queued",
   "refuse",
   "list",
   "fetch",
   "status",
+  "agent_waiting",
   "rename",
   "follow",
   "unfollow",
@@ -819,6 +908,7 @@ export const SERVER_FRAMES = [
   "owner_away",
   "proof_seen",
   "codex_call_check",
+  "codex_call_verdict",
 ] as const;
 
 export const ClientFrameSchema = z.discriminatedUnion("type", [
@@ -828,10 +918,12 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   Sessions,
   Send,
   Ack,
+  DeliverQueued,
   Refuse,
   List,
   Fetch,
   Status,
+  AgentWaitingFrame,
   Rename,
   Follow,
   Unfollow,
@@ -866,6 +958,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   OwnerAwayPush,
   ProofSeen,
   CodexCallCheck,
+  CodexCallVerdict,
 ]);
 export const FrameSchema = z.discriminatedUnion("type", [
   Hello,
@@ -874,10 +967,12 @@ export const FrameSchema = z.discriminatedUnion("type", [
   Sessions,
   Send,
   Ack,
+  DeliverQueued,
   Refuse,
   List,
   Fetch,
   Status,
+  AgentWaitingFrame,
   Rename,
   Follow,
   Unfollow,
@@ -910,6 +1005,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   OwnerAwayPush,
   ProofSeen,
   CodexCallCheck,
+  CodexCallVerdict,
 ]);
 
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;
@@ -918,6 +1014,7 @@ export type Frame = z.infer<typeof FrameSchema>;
 export type AgentUpFrame = z.infer<typeof AgentUp>;
 export type SendFrame = z.infer<typeof Send>;
 export type DeliverFrame = z.infer<typeof Deliver>;
+export type DeliverQueuedFrame = z.infer<typeof DeliverQueued>;
 export type RefuseFrame = z.infer<typeof Refuse>;
 export type HelloFrame = z.infer<typeof Hello>;
 export type RenameFrame = z.infer<typeof Rename>;

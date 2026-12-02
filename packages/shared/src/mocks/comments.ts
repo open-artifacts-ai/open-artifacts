@@ -28,6 +28,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
   },
   {
     key: "agent:manager-2",
@@ -36,6 +39,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
   },
   {
     key: "agent:codex",
@@ -44,6 +50,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
     machine: "laptop",
+    product: "Codex",
+    folder: "open-artifacts",
   },
   {
     key: "agent:sam-bot",
@@ -52,6 +60,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: null,
+    product: "Codex",
+    folder: null,
+    startedAt: null,
     owner: "Sam",
     askState: "held",
   },
@@ -62,6 +73,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 19 * 3600_000).toISOString(),
     machine: "workstation",
+    product: "Claude Code",
+    folder: "open-artifacts",
   },
 ];
 
@@ -171,6 +184,8 @@ export function createCommentMock({
   asksForYou: (id: string) => number;
   /** Whether that thread's ask still waits for the caller's answer. */
   askOpen: (id: string, thread: string) => boolean;
+  /** #3461: copy open and resolved threads to a newly created copy (fresh ids/timestamps, authors kept). */
+  copyThreads: (fromId: string, toId: string) => void;
 } {
   const threads = new Map<string, CommentThread[]>();
   /** Comment ids of asks with no `confirm` whose decider's switches ask for a passkey at pick time (#2381). */
@@ -1520,5 +1535,40 @@ export function createCommentMock({
             (c) => c.ask && !c.ask.answer && c.ask.to.some((a) => a.me),
           ),
       ).length,
+    copyThreads: (fromId, toId) => {
+      const src = list(fromId);
+      if (src.length === 0) return;
+      const now = iso();
+      threads.set(
+        toId,
+        src.map((t) => {
+          const tid = newId();
+          const anchor =
+            t.anchor.kind === "note"
+              ? { kind: "note" as const }
+              : { ...t.anchor, version: 1 };
+          return {
+            ...t,
+            id: tid,
+            anchor,
+            version: 1,
+            createdAt: now,
+            resolvedAt: t.status === "resolved" ? now : null,
+            comments: t.comments.map((c) => ({
+              ...c,
+              id: newId(),
+              body: c.body || c.ask?.question || "",
+              createdAt: now,
+              editedAt: null,
+              ask: undefined,
+              mentions: undefined,
+              notified: undefined,
+              people: undefined,
+              can: { edit: c.author.me, delete: true },
+            })),
+          };
+        }),
+      );
+    },
   };
 }

@@ -255,6 +255,12 @@ export interface Env {
   /** "1" on hosted installs (Me.instance.hosted). */
   HOSTED?: string;
   /**
+   * Hosted Team (and Team trial) audit log read/export window in days (#2458):
+   * 0..400, default AUDIT_TEAM_WINDOW_DAYS (30). "0" refuses Team like Solo
+   * (403 plan_required) without a rebuild. Ignored on Business and self-host.
+   */
+  AUDIT_TEAM_WINDOW_DAYS?: string;
+  /**
    * Comma list of FeatureFlag (@oa/shared parseFeatures). Unset (self-host
    * default): today's behaviour. usage_off: R.usage is 404 (hosted, P3 T19).
    */
@@ -315,4 +321,18 @@ export interface Env {
   WORKER_NAME?: string;
   /** OAUTH_KV's namespace id (filters KV analytics); unset -> no kv_writes. */
   OAUTH_KV_ID?: string;
+  /** GitHub App webhook HMAC-SHA256 secret (#2619). Never logged or returned. */
+  GITHUB_WEBHOOK_SECRET?: string;
+  /** Optional secondary GitHub webhook secret for zero-downtime rotation (#2619). */
+  GITHUB_WEBHOOK_SECRET_NEXT?: string;
+  /** Optional dedicated per-installation rate limit for GitHub webhooks; falls back to RL_ANON_WRITES. */
+  RL_GITHUB_WEBHOOK?: RateLimit;
+  /** Numeric GitHub App ID for self-hosted shared GitHub reads (#2619 Step 2). */
+  GITHUB_APP_ID?: string;
+  /** Owner-set GitHub App private key PEM (PKCS#1 or PKCS#8). Never logged, returned, or stored in DB. */
+  GITHUB_APP_PRIVATE_KEY?: string;
+  /** Optional secondary GitHub App private key PEM for zero-downtime key rotation (#2619 Step 2). */
+  GITHUB_APP_PRIVATE_KEY_NEXT?: string;
+  /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
+  RL_GITHUB_READ?: RateLimit;
 }

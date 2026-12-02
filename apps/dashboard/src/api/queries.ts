@@ -1,8 +1,14 @@
 import {
   type ArtifactPatch,
   ArtifactSummarySchema,
+  AUDIT_WINDOW_HEADER,
+  type AuditCategory,
+  type AuditPage,
+  AuditPageSchema,
+  type AuditVia,
+  type AwayRoleAction,
   BUS_MACHINES_PAUSED_HEADER,
-  type BusAddress,
+  BUS_MACHINES_VERSIONS_HEADER,
   BusAgentsSchema,
   type BusLinkPut,
   BusLinkSchema,
@@ -12,7 +18,15 @@ import {
   type BusRolePut,
   BusRoleSchema,
   BusRolesSchema,
+  type CopyArtifactInput,
   DocVersionResultSchema,
+  type GithubAppManifestInput,
+  GithubAppViewSchema,
+  GithubManifestStartViewSchema,
+  type GithubRepoPatch,
+  type GithubRepoPut,
+  GithubRepoViewSchema,
+  HandleAvailabilitySchema,
   type ListQueryInput,
   ListQuerySchema,
   type Me,
@@ -37,9 +51,9 @@ import {
   type SettingsPatch,
   SettingsSchema,
   type ShareInput,
-  ShareNoticeAgentsSchema,
   ShareResultSchema,
   ShareSchema,
+  type Token,
   TokenSchema,
   UsageSchema,
   VersionInfoSchema,
@@ -110,7 +124,6 @@ export const qk = {
   /** #1293: every bus query starts with ["bus"]. */
   busMachines: ["bus", "machines"] as const,
   busAgents: ["bus", "agents"] as const,
-  shareNotices: ["bus", "share-notices"] as const,
   busRoles: ["bus", "roles"] as const,
   busLinks: ["bus", "links"] as const,
   settings: ["settings"] as const,
@@ -130,6 +143,23 @@ export const qk = {
   restrictedGroups: ["directory", "restricted"] as const,
   orgMappings: ["directory", "org-mappings"] as const,
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
+  auditAll: ["audit"] as const,
+  audit: (q: AuditQueryParams) => ["audit", q] as const,
+  githubApp: ["github", "app"] as const,
+  githubRepos: ["github", "repos"] as const,
+};
+
+export type AuditQueryParams = {
+  actor?: string;
+  category?: AuditCategory;
+  via?: AuditVia;
+  from?: string;
+  to?: string;
+  target?: string;
+};
+
+export type AuditPageWithWindow = AuditPage & {
+  windowDays: number | null;
 };
 
 type SpacesQueryInput = z.input<typeof SpacesQuerySchema>;
@@ -272,6 +302,41 @@ export const useRevokeToken = () =>
     () => [qk.tokens],
     "Couldn't revoke the token.",
   );
+/** PATCH a PAT's per-token GitHub repo reads opt-in (#2619). */
+export const useToggleTokenGithubReads = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; githubReads: boolean }) =>
+      api.send(
+        "PATCH",
+        R.token(v.id),
+        { githubReads: v.githubReads },
+        TokenSchema,
+      ),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: qk.tokens });
+      const prev = qc.getQueryData<Token[]>(qk.tokens);
+      if (prev) {
+        qc.setQueryData<Token[]>(
+          qk.tokens,
+          prev.map((t) =>
+            t.id === v.id ? { ...t, githubReads: v.githubReads } : t,
+          ),
+        );
+      }
+      return { prev };
+    },
+    onError: (e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(qk.tokens, ctx.prev);
+      failToast(e, "Couldn't update GitHub repo reads. Try again.");
+    },
+    onSuccess: (t) =>
+      qc.setQueryData<Token[]>(qk.tokens, (list) =>
+        list?.map((x) => (x.id === t.id ? t : x)),
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.tokens }),
+  });
+};
 /** PATCH a grant's label (null clears it); the list shows the answer. */
 export const useLabelOAuthClient = () => {
   const qc = useQueryClient();
@@ -290,11 +355,156 @@ export const useLabelOAuthClient = () => {
     onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
   });
 };
+/** PATCH an OAuth app grant's per-agent GitHub repo reads opt-in (#2619). */
+export const useToggleOAuthClientGithubReads = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { grantId: string; githubReads: boolean }) =>
+      api.send(
+        "PATCH",
+        R.oauthClient(v.grantId),
+        { githubReads: v.githubReads },
+        OAuthClientSchema,
+      ),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: qk.oauthClients });
+      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
+      if (prev) {
+        qc.setQueryData<OAuthClient[]>(
+          qk.oauthClients,
+          prev.map((c) =>
+            c.grantId === v.grantId ? { ...c, githubReads: v.githubReads } : c,
+          ),
+        );
+      }
+      return { prev };
+    },
+    onError: (e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(qk.oauthClients, ctx.prev);
+      failToast(e, "Couldn't update GitHub repo reads. Try again.");
+    },
+    onSuccess: (c) =>
+      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
+        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
+  });
+};
 export const useRevokeOAuthClient = () =>
   useInvalidating(
     (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
     () => [qk.oauthClients],
     "Couldn't revoke the agent.",
+  );
+
+// --- GitHub integration (#2619, self-hosted owner/admin) ---
+
+const splitRepo = (repo: string): [string, string] => {
+  const i = repo.indexOf("/");
+  return [repo.slice(0, i), repo.slice(i + 1)];
+};
+
+export const useGithubApp = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.githubApp,
+    queryFn: ({ signal }) => api.get(R.githubApp, GithubAppViewSchema, signal),
+  });
+
+export const useGithubRepos = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.githubRepos,
+    queryFn: ({ signal }) =>
+      api.get(R.githubRepos, z.array(GithubRepoViewSchema), signal),
+  });
+
+export const useStartGithubManifest = () =>
+  useMutation({
+    mutationFn: (input: GithubAppManifestInput) =>
+      api.send(
+        "POST",
+        R.githubAppManifest,
+        input,
+        GithubManifestStartViewSchema,
+      ),
+  });
+
+export const useVerifyGithubApp = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.send("POST", R.githubAppVerify, undefined, GithubAppViewSchema),
+    onSuccess: (app) => {
+      qc.setQueryData(qk.githubApp, app);
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useDisconnectGithubApp = () =>
+  useInvalidating(
+    () => api.send("DELETE", R.githubApp, undefined),
+    () => [qk.githubApp, qk.githubRepos],
+    "Couldn't disconnect the GitHub App.",
+  );
+
+export const useSaveGithubRepo = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: GithubRepoPut) =>
+      api.send("PUT", R.githubRepos, input, GithubRepoViewSchema),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+      void qc.invalidateQueries({ queryKey: qk.githubApp });
+    },
+  });
+};
+
+export const usePatchGithubRepo = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { repo: string; patch: GithubRepoPatch }) => {
+      const [owner, name] = splitRepo(v.repo);
+      return api.send(
+        "PATCH",
+        R.githubRepo(owner, name),
+        v.patch,
+        GithubRepoViewSchema,
+      );
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useSetGithubRepoAccess = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { repo: string; userIds: string[] }) => {
+      const [owner, name] = splitRepo(v.repo);
+      return api.send(
+        "PUT",
+        R.githubRepoAccess(owner, name),
+        { userIds: v.userIds },
+        GithubRepoViewSchema,
+      );
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.githubRepos });
+    },
+  });
+};
+
+export const useDeleteGithubRepo = () =>
+  useInvalidating(
+    (repo: string) => {
+      const [owner, name] = splitRepo(repo);
+      return api.send("DELETE", R.githubRepo(owner, name), undefined);
+    },
+    () => [qk.githubRepos, qk.githubApp],
+    "Couldn't remove the repository.",
   );
 /** #1293: how often the bus lists refresh while the page is visible (Backend: poll, no socket in v1). */
 export const BUS_POLL_MS = 10_000;
@@ -307,7 +517,10 @@ export const useBusMachines = (enabled = true) =>
     // the plain `{ machines }` answer it can parse.
     queryFn: ({ signal }) =>
       api.get(R.busMachines, BusMachinesSchema, signal, {
-        headers: { [BUS_MACHINES_PAUSED_HEADER]: "1" },
+        headers: {
+          [BUS_MACHINES_PAUSED_HEADER]: "1",
+          [BUS_MACHINES_VERSIONS_HEADER]: "1",
+        },
       }),
     refetchInterval: BUS_POLL_MS,
   });
@@ -360,25 +573,6 @@ export const useBusAgents = (enabled = true) =>
     queryFn: ({ signal }) => api.get(R.busAgents, BusAgentsSchema, signal),
     refetchInterval: BUS_POLL_MS,
   });
-/** The addresses that get share notices (GET R.shareNotices). */
-export const useShareNotices = (enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.shareNotices,
-    queryFn: ({ signal }) =>
-      api.get(R.shareNotices, ShareNoticeAgentsSchema, signal),
-  });
-/** Replace the share-notice addresses (PUT R.shareNotices); the list shows the answer. */
-export const useSetShareNotices = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (agents: BusAddress[]) =>
-      api.send("PUT", R.shareNotices, { agents }, ShareNoticeAgentsSchema),
-    onSuccess: (r) => qc.setQueryData(qk.shareNotices, r),
-    onError: (e: unknown) => failToast(e, "Couldn't save share notices."),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.shareNotices }),
-  });
-};
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */
 export const useBusRoles = (enabled = true) =>
   useQuery({
@@ -393,9 +587,20 @@ export const usePutBusRole = () => {
   return useMutation({
     mutationFn: (v: BusRolePut) =>
       api.send("PUT", R.busRoles, v, z.object({ role: BusRoleSchema })),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.busRoles }),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: qk.busRoles }),
+        qc.invalidateQueries({ queryKey: qk.busAgents }),
+      ]),
   });
 };
+export const useAwayRoleAction = () =>
+  useInvalidating(
+    (action: AwayRoleAction) => api.send("POST", R.busRoles, action),
+    () => [qk.busRoles, qk.busAgents],
+    "Couldn’t update the held name.",
+  );
+
 /** Remove a role (DELETE R.busRole(id), idempotent). */
 export const useDeleteBusRole = () =>
   useInvalidating(
@@ -575,6 +780,13 @@ export const useDeleteArtifact = (id: string) =>
     () => api.send("DELETE", R.artifact(id), undefined),
     () => [["artifacts"]],
   );
+/** #3461: make a copy of a page as v1 in the chosen space. */
+export const useCopyArtifact = (id: string) =>
+  useInvalidating(
+    (input: CopyArtifactInput) =>
+      api.send("POST", R.copyArtifact(id), input, ArtifactSummarySchema),
+    () => [["artifacts"]],
+  );
 export const usePutShare = (id: string) =>
   useInvalidating(
     (input: ShareInput) =>
@@ -720,7 +932,21 @@ export const useUpdateMe = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
-    onSuccess: (me) => qc.setQueryData(qk.me, me),
+    onSuccess: (me) => {
+      qc.setQueryData(qk.me, me);
+      void qc.invalidateQueries({ queryKey: qk.members });
+    },
+    onError: (error, patch) => {
+      if (
+        patch.handle &&
+        error instanceof ApiClientError &&
+        error.status === 409
+      ) {
+        const check = HandleAvailabilitySchema.safeParse(error.details);
+        if (check.success)
+          qc.setQueryData(["handle-availability", patch.handle], check.data);
+      }
+    },
   });
 };
 
@@ -1258,3 +1484,36 @@ export const useResetIdentity = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.members }),
   });
 };
+
+/** Infinite audit log pages (#2458), capturing X-OA-Audit-Window-Days from each response. */
+export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
+  useInfiniteQuery({
+    enabled,
+    queryKey: qk.audit(params),
+    initialPageParam: undefined as string | undefined,
+    retry: (count, err) =>
+      !(err instanceof ApiClientError && err.status < 500) && count < 2,
+    queryFn: async ({ pageParam, signal }): Promise<AuditPageWithWindow> => {
+      let windowDays: number | null = null;
+      const page = await api.get(
+        withQuery(R.audit, {
+          ...params,
+          limit: 50,
+          cursor: pageParam,
+        }),
+        AuditPageSchema,
+        signal,
+        {
+          onResponse: (res) => {
+            const raw = res.headers.get(AUDIT_WINDOW_HEADER);
+            if (raw && /^\d+$/.test(raw.trim())) {
+              const n = Number(raw.trim());
+              if (n > 0) windowDays = n;
+            }
+          },
+        },
+      );
+      return { ...page, windowDays };
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });

@@ -18,6 +18,8 @@ import {
 } from "@oa/bus-protocol";
 import type { z } from "zod";
 import type { AgentTable } from "./agents.ts";
+import { isSocketOpenCodeHello } from "./attest.ts";
+import { UNMAPPED_FOLDER_MESSAGE } from "./folders.ts";
 import type { HubConnection } from "./hub.ts";
 import { REACH_COPY, type ReachResult } from "./reach.ts";
 import type { Timer } from "./sent.ts";
@@ -70,6 +72,8 @@ export class Pending {
     private readonly onTimeout?: (hubId: string) => Unframed | undefined,
     /** The clock for the timeout; tests bring a fake one. */
     private readonly after: Timer = unrefTimer,
+    /** Called after an entry leaves the map. */
+    private readonly onChange?: () => void,
   ) {}
 
   open(localId: string, reply: (f: DaemonFrame) => unknown): string {
@@ -166,6 +170,7 @@ export class Pending {
     if (!w) return undefined;
     this.#byHubId.delete(hubId);
     w.stop();
+    this.onChange?.();
     return w;
   }
 }
@@ -214,6 +219,8 @@ export type RouteCtx = {
    * Without it, refused as `down`.
    */
   followSupport?: (ref: string) => "ok" | "old_hub" | "down";
+  /** #3539: whether `ref`'s hub negotiated `BUS_CAPS.deliveryMeta` (accepts `send.replace_key`). */
+  replaceKeySupport?: (ref: string) => boolean;
   /**
    * Asks the hub, over HTTP with the machine's token, that `ref`'s role reach
    * `namespaces` (#1346). `ref` is always the attested connection's, never
@@ -232,7 +239,8 @@ export type RouteCtx = {
    */
   habits?: () => string | null;
   /** rename (#1635): the session's new name, from an adapter that listed the cap. */
-  renamed?: (ref: string, name: string) => void;
+  renamed?: (ref: string, name: string, chosen: boolean) => void;
+  unmapped?: (cwd: string) => boolean;
   /** Config files refused or noted on this agent's folder chain, plus the allowlist, for `self` with `row` (#1527). */
   configFiles?: (cwd: string, pending?: boolean) => ConfigFile[];
   /**
@@ -243,6 +251,11 @@ export type RouteCtx = {
   codexPendingLocal?: (ref: string) => number;
   /** The daemon's version, reported by `self`. */
   version?: string;
+  /**
+   * #3289: plain link-failure detail for a live Claude Code session's `self`
+   * with `row`, when automatic retry could not link it. Undefined when linked.
+   */
+  linkIssue?: (ref: string) => { reason: string; action: string } | undefined;
   /**
    * The agent's own hub roster row, for `self` with `row`: its status.
    * Undefined when the hub cannot be asked; resolves undefined when it does
@@ -316,6 +329,14 @@ export function routeLocal(
 
   switch (frame.type) {
     case "self": {
+      const unmapped =
+        agent.instance === undefined && ctx.unmapped?.(agent.cwd);
+      if (frame.row && unmapped)
+        return {
+          type: "error",
+          code: "hub_unavailable",
+          message: UNMAPPED_FOLDER_MESSAGE,
+        };
       const files = frame.row
         ? (ctx.configFiles?.(
             agent.cwd,
@@ -323,6 +344,7 @@ export function routeLocal(
           ) ?? [])
         : [];
       const away = ctx.ownerAwayUntil?.();
+      const linkIssue = frame.row ? ctx.linkIssue?.(ref) : undefined;
       const localQueue = () =>
         frame.row && agent.kind === "codex" && ctx.codexPendingLocal
           ? { codex_pending_local: ctx.codexPendingLocal(ref) }
@@ -336,10 +358,11 @@ export function routeLocal(
             ? { namespace_source: agent.namespaceSource }
             : {}),
           kind: agent.kind,
-          live: agent.live,
+          live: agent.live && !unmapped,
           global: agent.global,
           ...(files.length > 0 ? { config_files: files } : {}),
           ...(away === undefined ? {} : { owner_away_until: away }),
+          ...(linkIssue ? { link_issue: linkIssue } : {}),
         },
       } as const;
       // The status is the hub's: asked for only by the self tool.
@@ -366,7 +389,10 @@ export function routeLocal(
     case "rename":
       // An adapter that did not list the cap was never told to send one.
       if (
-        (hello.kind !== "pi" && hello.kind !== "omp") ||
+        (hello.kind !== "pi" &&
+          hello.kind !== "omp" &&
+          hello.kind !== "cyberstrike" &&
+          !isSocketOpenCodeHello(hello)) ||
         !hello.caps?.includes(ADAPTER_CAPS.rename) ||
         !ctx.renamed
       )
@@ -375,7 +401,11 @@ export function routeLocal(
           code: "bad_frame",
           message: "rename is not supported on this connection",
         };
-      ctx.renamed(ref, frame.name);
+      ctx.renamed(
+        ref,
+        frame.name,
+        hello.kind === "pi" && frame.name_chosen === true,
+      );
       return undefined;
     case "link_proof":
       // Bound to the connection's own agent: the frame names none. An adapter
@@ -512,6 +542,9 @@ export function routeLocal(
                 from_ref: ref,
                 to_name: frame.to,
                 ...(frame.namespace ? { to_namespace: frame.namespace } : {}),
+                ...(frame.replace_key && ctx.replaceKeySupport?.(ref)
+                  ? { replace_key: frame.replace_key }
+                  : {}),
                 body: frame.body,
               }
             : { v: 1, id, type: "fetch", from_ref: ref, msg_id: frame.msg_id };

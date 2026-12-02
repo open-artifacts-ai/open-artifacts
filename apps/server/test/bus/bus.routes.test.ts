@@ -552,11 +552,15 @@ describe("approval page: the person types the code (RFC 8628 5.4)", () => {
     expect(html).toContain(
       `Requested just now from Germany · code <span class="mono nw">${d.user_code}</span>`,
     );
-    // The random user code (A-Z, 2-9) can itself spell "FRA": drop it first.
-    const noCode = html.split(d.user_code).join("");
-    expect(noCode).not.toContain("FRA");
-    expect(noCode).not.toContain("Frankfurt");
-    expect(noCode).not.toContain("3320");
+    const csrf = csrfOf(html);
+    expect(csrf).not.toBe("");
+    // Drop the random values (form CSRF token first — it is longer and its
+    // base64url suffix could contain the 9-char user code — then user code)
+    // before checking that neither colo, city nor ASN leaked into the page (#1428).
+    const noRandom = html.split(csrf).join("").split(d.user_code).join("");
+    expect(noRandom).not.toContain("FRA");
+    expect(noRandom).not.toContain("Frankfurt");
+    expect(noRandom).not.toContain("3320");
     const row = await env.DB.prepare(
       "select origin_network as n from bus_device_codes where user_code = ?",
     )
@@ -1039,6 +1043,43 @@ describe("dashboard REST", () => {
     const lws = live.webSocket as WebSocket;
     lws.accept();
     trackSocket(lws);
+  });
+
+  it("omits machines revoked more than 24 h ago from GET /bus/machines, keeps recent ones and audit log (#3123)", async () => {
+    const u = await member();
+    const active = await machine("live-box", u.userId);
+    const recent = await machine("recent-box", u.userId);
+    const old = await machine("old-box", u.userId);
+
+    expect(
+      (await api(app, R.busMachine(recent.id), u.cookie, { method: "DELETE" }))
+        .status,
+    ).toBe(204);
+    expect(
+      (await api(app, R.busMachine(old.id), u.cookie, { method: "DELETE" }))
+        .status,
+    ).toBe(204);
+
+    await env.DB.prepare("update bus_machines set revoked_at = ? where id = ?")
+      .bind(Date.now() - 25 * 60 * 60 * 1000, old.id)
+      .run();
+
+    const r = await api(app, R.busMachines, u.cookie);
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as {
+      machines: Array<{ id: string; revokedAt: string | null }>;
+    };
+    expect(j.machines.map((x) => x.id)).toEqual([active.id, recent.id]);
+    expect(j.machines[1]?.revokedAt).not.toBeNull();
+    // Revoked machine still cannot reconnect after leaving the list.
+    expect((await upgrade(old.token)).status).toBe(401);
+    // Revoke stays in the audit log.
+    const audit = await env.DB.prepare(
+      "select action, target_id as targetId from audit_events where action = 'machine.revoke' and target_id = ?",
+    )
+      .bind(old.id)
+      .first<{ action: string; targetId: string }>();
+    expect(audit).toEqual({ action: "machine.revoke", targetId: old.id });
   });
 
   it("/me says canConnect, on GET and PATCH, from the server's rule", async () => {

@@ -1,6 +1,7 @@
 import type { Role } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
+import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
@@ -34,6 +35,10 @@ const TABS: {
   agents?: true;
   /** #2520: only once the server answers the login settings (an older one 404s). */
   login?: true;
+  /** #3017: hidden under usage_off (hosted instances). */
+  usage?: true;
+  /** #2619: self-hosted instances only (hidden when hosted). */
+  selfHosted?: true;
 }[] = [
   {
     to: "/settings/profile",
@@ -82,12 +87,29 @@ const TABS: {
     roles: ["owner", "admin", "member"],
     bus: true,
   },
+  {
+    to: "/settings/integrations",
+    label: "Integrations",
+    roles: ["owner", "admin"],
+    selfHosted: true,
+  },
   { to: "/settings/instance", label: "Instance", roles: ["owner", "admin"] },
+  {
+    to: "/settings/usage",
+    label: "Usage",
+    roles: ["owner", "admin"],
+    usage: true,
+  },
   {
     to: "/settings/plan",
     label: "Plan and billing",
     roles: ["owner", "admin"],
     plan: true,
+  },
+  {
+    to: "/settings/audit",
+    label: "Audit log",
+    roles: ["owner", "admin"],
   },
 ];
 
@@ -134,6 +156,8 @@ export function SettingsLayout() {
             (!t.bus || machines === "full" || machines === "revoke") &&
             (!t.agents || machines === "full") &&
             (!t.login || login) &&
+            (!t.usage || !hasFeature(me, "usage_off")) &&
+            (!t.selfHosted || !me?.instance.hosted) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
           <AppLink

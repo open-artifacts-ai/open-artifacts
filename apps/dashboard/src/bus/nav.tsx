@@ -7,10 +7,7 @@ import type { ComponentProps } from "react";
 /** A text link in body copy. */
 export const LINK = "underline underline-offset-2";
 
-export const AGENTS_TABS = [
-  { to: "/agents", label: "Agents" },
-  { to: "/agents/share-notices", label: "Share notices" },
-] as const;
+export const AGENTS_TABS = [{ to: "/agents", label: "Agents" }] as const;
 export type AgentsTab = (typeof AGENTS_TABS)[number]["to"];
 
 const href = (to: string, search: Record<string, string | undefined>) => {

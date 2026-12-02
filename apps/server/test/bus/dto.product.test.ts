@@ -23,6 +23,7 @@ describe("agent list app (agy S6)", () => {
     ["claude-code", "Claude Code"],
     ["codex", "Codex"],
     ["opencode", "OpenCode"],
+    ["cyberstrike", "CyberStrike"],
     ["pi", "pi"],
     ["omp", "oh-my-pi"],
     ["hermes", "Hermes"],
@@ -44,5 +45,53 @@ describe("agent list app (agy S6)", () => {
     expect(d).not.toHaveProperty("product");
     expect(d.kind).toBe("kiro");
     expect(validAgents([d])).toEqual([d]);
+  });
+
+  it("carries startedAt from sessionStartedAt, falling back to updatedAt (#3143)", () => {
+    const started = Date.UTC(2026, 0, 2, 8, 10);
+    const withStart = agentDto(
+      { ...row("claude-code"), sessionStartedAt: started },
+      true,
+    );
+    expect(withStart.startedAt).toBe(new Date(started).toISOString());
+    expect(BusAgentSchema.parse(withStart)).toEqual(withStart);
+
+    const legacy = agentDto(
+      { ...row("claude-code"), sessionStartedAt: 0 },
+      true,
+    );
+    expect(legacy.startedAt).toBe(
+      new Date(row("claude-code").updatedAt).toISOString(),
+    );
+  });
+
+  it("carries roleAutoName only when the held role has auto_name = 1 (#3479)", () => {
+    const autoRole = agentDto(
+      {
+        ...row("codex"),
+        roleName: "Cedar Exit",
+        roleId: "BrA1nPqRsTu4vWxY",
+        roleAutoName: 1,
+      },
+      true,
+    );
+    expect(autoRole.roleAutoName).toBe(true);
+    expect(BusAgentSchema.parse(autoRole)).toEqual(autoRole);
+
+    const explicitRole = agentDto(
+      {
+        ...row("codex"),
+        roleName: "Manager",
+        roleId: "BrA1nPqRsTu4vWxY",
+        roleAutoName: 0,
+      },
+      true,
+    );
+    expect(explicitRole).not.toHaveProperty("roleAutoName");
+    expect(BusAgentSchema.parse(explicitRole)).toEqual(explicitRole);
+
+    const noRole = agentDto({ ...row("codex"), roleAutoName: 1 }, true);
+    expect(noRole).not.toHaveProperty("roleAutoName");
+    expect(BusAgentSchema.parse(noRole)).toEqual(noRole);
   });
 });

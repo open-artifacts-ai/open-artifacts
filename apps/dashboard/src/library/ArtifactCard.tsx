@@ -1,14 +1,17 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
+import type { ReactNode } from "react";
 import { LibraryAsks } from "../foryou/waiting";
 import { UserAvatar } from "../layout/UserAvatar";
-import { SpaceMarker, VisibilityWithHint } from "../spaces/SpaceMarker";
+import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
 import { relativeTime } from "./time";
 import { META, STRETCH, TITLE_LINK } from "./ui";
+import { WhoCanSeeBadge } from "./whoCanSee";
 
 export type CardProps = {
   artifact: ArtifactSummary;
+  controls?: ReactNode;
   meId?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
@@ -20,7 +23,7 @@ function Meta({ artifact: a, meId, showSpace }: CardProps) {
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
       <FormatIcon format={a.format} size={14} />
-      <VisibilityWithHint visibility={a.visibility} space={a.space} />
+      <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />
       {a.lastAgent && <span>{a.lastAgent.name}</span>}
@@ -73,6 +76,9 @@ export function ArtifactCard(p: CardProps) {
         </AppLink>
       </h3>
       <Meta {...p} />
+      {p.controls && (
+        <div className="absolute top-2 right-2 z-[1]">{p.controls}</div>
+      )}
     </article>
   );
 }

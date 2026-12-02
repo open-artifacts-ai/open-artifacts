@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
+import { busHome } from "@oa/bus-adapter-claude-code";
 import { type Hello, SPAWNED_SOURCES, systemTool } from "@oa/bus-ipc";
 import {
   CodexDirectCallIdSchema,
@@ -22,7 +23,11 @@ import {
   canonicalArgsSha256,
   LinkProofHashSchema,
 } from "@oa/bus-protocol";
+import { parse as parseToml } from "smol-toml";
+import type { CodexControlThread } from "./codex-control.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
+
+export type { CodexControlThread };
 
 /**
  * The tool namespace Codex gives our MCP entry: `mcp__<entry name>`, so the
@@ -243,6 +248,32 @@ export type CodexAttestor = {
     check: unknown,
     o: { pid: number; namespaces: readonly string[] },
   ) => Promise<{ ns: string } | false>;
+  /**
+   * #3027: threads whose writer lock is currently held by a live `codex`
+   * process (no rollout required; skips on-disk subagent/spawned rollouts).
+   * Undefined when lock or process inspection fails.
+   */
+  heldLocks: (threads: readonly string[]) => Set<string> | undefined;
+  /**
+   * #3393: discovers live user Codex threads holding writer locks in
+   * `$CODEX_HOME/thread-writer-locks/` that are not in `known` (or only those
+   * in `only`), pinning each live `codex` holder and recording its proof so
+   * `sweep()`, `attest()`, and `remote()` recognize it before any `oa_bus`
+   * tool call. Returns undefined when lock or process inspection fails.
+   */
+  discover: (
+    known: ReadonlySet<string>,
+    only?: readonly string[],
+    control?: ReadonlyMap<string, CodexControlThread>,
+  ) => DiscoveredCodex[] | undefined;
+};
+
+/** #3393: one live non-subagent Codex thread discovered from its writer lock and rollout. */
+export type DiscoveredCodex = {
+  thread: string;
+  pid: number;
+  start: string;
+  cwd: string;
 };
 
 /**
@@ -255,8 +286,8 @@ export type CodexRestore =
   | { unknown: true }
   | { dropped: "other_process" | "no_rollout" | "subagent" | "no_lock" };
 
-/** What a thread proved under one (P, start). */
-type Proof = { cwd: string; rollout: string };
+/** What a thread proved under one (P, start). `rollout` is absent until Codex materializes it (#3027). */
+type Proof = { cwd: string; rollout?: string };
 
 type OpenCall = {
   at: number;
@@ -449,9 +480,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
     let proof = proofs.get(key);
-    // Codex can rotate the rollout while keeping both the host and thread.
-    // Re-prove the new file; replay history belongs to the thread and survives.
-    if (proof && row?.rollout_path && row.rollout_path !== proof.rollout) {
+    // Codex can rotate the rollout while keeping both the host and thread, or
+    // materialize a rollout for a fresh TUI discovered via control metadata (#3027).
+    // Re-prove the on-disk file; replay history belongs to the thread and survives.
+    if (
+      proof &&
+      (!proof.rollout ||
+        (row?.rollout_path && row.rollout_path !== proof.rollout))
+    ) {
       proofs.delete(key);
       lapsed.delete(key);
       proof = undefined;
@@ -494,9 +530,11 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     // written by P (not before P started), and new to us.
     if (used.get(thread)?.has(cx.call_id))
       return no(CODEX_REFUSALS.callNotFound);
+    const provenRollout = proof.rollout;
+    if (!provenRollout) return no(CODEX_REFUSALS.callNotFound);
     let scan = scans.get(thread);
-    if (scan?.rollout !== proof.rollout) {
-      scan = { rollout: proof.rollout, offset: -1, pid: p, ...seen() };
+    if (scan?.rollout !== provenRollout) {
+      scan = { rollout: provenRollout, offset: -1, pid: p, ...seen() };
       scans.set(thread, scan);
     }
     // lstart has one-second resolution: a line stamped within P's first
@@ -783,9 +821,183 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return r ? admit(r) : false;
   };
 
+  const discover: CodexAttestor["discover"] = (known, only, control) => {
+    const home = deps.home ?? codexHome();
+    const locksDir = join(home, "thread-writer-locks");
+    let candidates: string[];
+    if (only !== undefined) {
+      const seen = new Set<string>();
+      candidates = [];
+      for (const raw of only) {
+        const parsed = CodexThreadIdSchema.safeParse(raw);
+        if (!parsed.success || known.has(parsed.data) || seen.has(parsed.data))
+          continue;
+        if (!plainFile(lockOf(home, parsed.data))) continue;
+        seen.add(parsed.data);
+        candidates.push(parsed.data);
+      }
+    } else {
+      let entries: string[];
+      try {
+        entries = readdirSync(locksDir);
+      } catch {
+        return [];
+      }
+      candidates = [];
+      for (const name of entries) {
+        if (!name.endsWith(".lock")) continue;
+        const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+        if (!parsed.success || known.has(parsed.data)) continue;
+        if (!plainFile(lockOf(home, parsed.data))) continue;
+        candidates.push(parsed.data);
+      }
+    }
+    if (candidates.length === 0) return [];
+    // Filter out absent rollouts (unless trusted control-socket metadata covers
+    // an unmaterialized fresh TUI, #3027) and subagents BEFORE running lsof/ps
+    // (~250 ms on macOS), so a lock created before rollout flush or a subagent
+    // lock never burns an lsof round-trip (#3393).
+    const ready: { thread: string; rollout?: string; cwd: string }[] = [];
+    for (const t of candidates) {
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (rollout && plainFile(rollout)) {
+        const meta = metaOf(rollout, t);
+        if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
+          continue;
+        if (
+          isSubagent(row ? row.source : meta.source) ||
+          isSubagent(meta.source) ||
+          SPAWNED_SOURCES.has(String(meta.thread_source))
+        )
+          continue;
+        ready.push({ thread: t, rollout, cwd: meta.cwd });
+        continue;
+      }
+      const ctrl = control?.get(t);
+      if (
+        !ctrl ||
+        ctrl.id !== t ||
+        typeof ctrl.cwd !== "string" ||
+        !isAbsolute(ctrl.cwd) ||
+        ctrl.status === "notLoaded" ||
+        ctrl.parentThreadId != null ||
+        ctrl.attachedToThreadId != null ||
+        ctrl.ephemeral === true ||
+        isSubagent(row ? row.source : ctrl.source) ||
+        isSubagent(ctrl.source) ||
+        SPAWNED_SOURCES.has(String(ctrl.threadSource))
+      )
+        continue;
+      ready.push({ thread: t, cwd: ctrl.cwd });
+    }
+    if (ready.length === 0) return [];
+    const files = ready.map((r) => lockOf(home, r.thread));
+    const held = deps.holdersOf
+      ? deps.holdersOf(files)
+      : (deps.platform ?? process.platform) === "linux"
+        ? lockHoldersLinux(files, deps.procRoot)
+        : only !== undefined && files.length <= 32
+          ? lsofHolders(files)
+          : lsofDirHolders(locksDir, files);
+    if (!held) return undefined;
+    const pids = new Set<number>();
+    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    if (pids.size === 0) return [];
+    const rows = procs([...pids]);
+    if (!rows) return undefined;
+    const out: DiscoveredCodex[] = [];
+    for (const { thread: t, rollout, cwd } of ready) {
+      const lock = lockOf(home, t);
+      if (!plainFile(lock)) continue;
+      let hit: { pid: number; proc: Proc } | undefined;
+      for (const pid of held.get(lock) ?? []) {
+        const proc = rows.get(pid);
+        if (!proc || basename(proc.comm) !== "codex") continue;
+        const was = pinned.get(pid);
+        if (was !== undefined && was !== proc.start) forget(pid);
+        hit = { pid, proc };
+        break;
+      }
+      if (!hit) continue;
+      const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
+      pinned.set(hit.pid, hit.proc.start);
+      proofs.set(key, {
+        cwd,
+        ...(rollout !== undefined ? { rollout } : {}),
+      });
+      lapsed.delete(key);
+      out.push({
+        thread: t,
+        pid: hit.pid,
+        start: hit.proc.start,
+        cwd,
+      });
+    }
+    return out;
+  };
+
+  const heldLocks: CodexAttestor["heldLocks"] = (threads) => {
+    const home = deps.home ?? codexHome();
+    const locksDir = join(home, "thread-writer-locks");
+    const ready: string[] = [];
+    for (const raw of threads) {
+      const parsed = CodexThreadIdSchema.safeParse(raw);
+      if (!parsed.success) continue;
+      const t = parsed.data;
+      if (!plainFile(lockOf(home, t))) continue;
+      ready.push(t);
+    }
+    if (ready.length === 0) return new Set();
+    const files = ready.map((t) => lockOf(home, t));
+    const held = deps.holdersOf
+      ? deps.holdersOf(files)
+      : (deps.platform ?? process.platform) === "linux"
+        ? lockHoldersLinux(files, deps.procRoot)
+        : files.length <= 32
+          ? lsofHolders(files)
+          : lsofDirHolders(locksDir, files);
+    if (!held) return undefined;
+    const pids = new Set<number>();
+    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    if (pids.size === 0) return new Set();
+    const rows = procs([...pids]);
+    if (!rows) return undefined;
+    const out = new Set<string>();
+    for (const t of ready) {
+      let hasCodex = false;
+      for (const pid of held.get(lockOf(home, t)) ?? []) {
+        const proc = rows.get(pid);
+        if (proc && basename(proc.comm) === "codex") {
+          hasCodex = true;
+          break;
+        }
+      }
+      if (!hasCodex) continue;
+      // Only inspect sqlite/rollout metadata for locks actually held by a live
+      // `codex` process, so thousands of stale unheld lock files stay O(1).
+      const row = threadRow(home, t);
+      const rollout = row?.rollout_path ?? globRollout(home, t);
+      if (rollout && plainFile(rollout)) {
+        const meta = metaOf(rollout, t);
+        if (
+          meta &&
+          (isSubagent(row ? row.source : meta.source) ||
+            isSubagent(meta.source) ||
+            SPAWNED_SOURCES.has(String(meta.thread_source)))
+        )
+          continue;
+      }
+      out.add(t);
+    }
+    return out;
+  };
+
   return {
     remote,
     holders,
+    heldLocks,
+    discover,
     attest: (hello) => check(hello, true),
     attestNow: (hello) => check(hello, false) as CodexAttest,
     sweep,
@@ -1102,7 +1314,11 @@ const record = (v: unknown): Record<string, unknown> | undefined =>
     ? (v as Record<string, unknown>)
     : undefined;
 
-/** `source` as Codex stores it: a string (`exec`, `cli`), or `{"subagent":…}`, raw or as JSON text. */
+/**
+ * `source` as Codex stores it: a string (`exec`, `cli`), or `{"subagent":…}`
+ * (rollouts / state_5.sqlite) or `{"subAgent":…}` (v2 app-server RPC, #3027),
+ * raw or as JSON text.
+ */
 export function isSubagent(source: unknown): boolean {
   let s = source;
   if (typeof s === "string" && s.trimStart().startsWith("{"))
@@ -1111,8 +1327,9 @@ export function isSubagent(source: unknown): boolean {
     } catch {
       return true;
     }
-  if (typeof s === "string") return s === "subagent";
-  return record(s)?.subagent !== undefined;
+  if (typeof s === "string") return s === "subagent" || s === "subAgent";
+  const r = record(s);
+  return r?.subagent !== undefined || r?.subAgent !== undefined;
 }
 
 type ThreadRow = { rollout_path: string | undefined; source: unknown };
@@ -1305,9 +1522,28 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
 export function lsofHolders(
   files: string[],
 ): Map<string, number[]> | undefined {
+  return parseLsofHolders(["-F", "pn", ...files], files);
+}
+
+/**
+ * #3393: every pid `lsof` lists for open files directly inside `dir`, mapped
+ * back to `files` by real path. Avoids passing unbounded historical `.lock`
+ * paths on argv while matching `lsofHolders` semantics.
+ */
+export function lsofDirHolders(
+  dir: string,
+  files: string[],
+): Map<string, number[]> | undefined {
+  return parseLsofHolders(["-F", "pn", "+d", dir], files);
+}
+
+function parseLsofHolders(
+  args: string[],
+  files: string[],
+): Map<string, number[]> | undefined {
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), ["-F", "pn", ...files], {
+    out = execFileSync(systemTool("lsof"), args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2000,
@@ -1333,6 +1569,43 @@ export function lsofHolders(
     } catch {}
   }
   return res;
+}
+
+/**
+ * #3393: resolves the `OA_BUS_HOME` that `$CODEX_HOME/config.toml` routes
+ * `[mcp_servers.oa_bus]` to, or `null` when Codex has no enabled `oa_bus`
+ * entry (or invalid TOML). Mirrors `parseAgyPluginHome` so two daemons on one
+ * machine never both passively discover the same `$CODEX_HOME`.
+ */
+export function parseCodexConfigHome(text: string): string | null {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(body) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const servers = record(doc.mcp_servers);
+  const entry = record(servers?.oa_bus);
+  if (!entry || entry.enabled === false) return null;
+  const env = record(entry.env);
+  const raw = env?.OA_BUS_HOME;
+  const oaBusHome = typeof raw === "string" && raw !== "" ? raw : undefined;
+  return busHome(oaBusHome ? { OA_BUS_HOME: oaBusHome } : {});
+}
+
+/**
+ * #3393: reads `$CODEX_HOME/config.toml` (refusing symlinks) and returns the
+ * `OA_BUS_HOME` its `[mcp_servers.oa_bus]` entry points to, or `null`.
+ */
+export function codexConfigHome(dir: string = codexHome()): string | null {
+  const path = join(dir, "config.toml");
+  if (!plainFile(path)) return null;
+  try {
+    return parseCodexConfigHome(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 /** A Linux st_dev split as /proc/locks prints it (glibc's major/minor). */

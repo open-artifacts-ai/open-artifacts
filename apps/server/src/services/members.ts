@@ -63,6 +63,7 @@ import {
   userActor,
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
+import { revokeUserGithubFollows } from "./github.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
 import { inviteReach, waysOf } from "./reach.js";
@@ -128,6 +129,7 @@ export async function listMembers(
       email: users.email,
       name: users.name,
       displayName: users.displayName,
+      handle: users.handle,
       role: users.role,
       lastSeenAt: users.lastSeenAt,
       status: users.status,
@@ -373,7 +375,10 @@ export async function inviteMemberOutcome(
   const [updated] = await getDb(env).batch([
     getDb(env)
       .update(users)
-      .set({ invitedAt: Date.now() })
+      .set({
+        invitedAt: Date.now(),
+        ...(input.name ? { displayName: input.name } : {}),
+      })
       .where(
         and(
           eq(users.email, email),
@@ -409,6 +414,7 @@ export async function inviteMemberOutcome(
       insertUser(env, {
         email,
         name: "",
+        displayName: input.name,
         role: input.role,
         createdAt: Date.now(),
         invitedAt: Date.now(),
@@ -624,6 +630,7 @@ export async function setUserStatus(
   why: AuditReason,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  extra?: { groupId?: string },
 ): Promise<void> {
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
@@ -638,7 +645,10 @@ export async function setUserStatus(
     // Directly after the update: audited only when it changed the row.
     audit(env, "user.status", { type: "user", id: userId }, by, {
       reason: why,
-      detail: { status },
+      detail: {
+        status,
+        ...(extra?.groupId ? { groupId: extra.groupId } : {}),
+      },
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
@@ -649,6 +659,7 @@ export async function setUserStatus(
   if (!out[0]?.meta.changes) await raceCheck(env, userId, admins);
   const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
   if (status === "active" || now !== status) return;
+  if (now === "removed") await revokeUserGithubFollows(env, userId);
   try {
     // A grant this misses (KV listing lag) is still refused: it was issued
     // before status_changed_at (oauth.ts apiHandler).
@@ -675,7 +686,7 @@ const ROLE_TARGET = "role <> 'owner' and (role <> 'admin' or ?3 = 1)";
 // A role change ends the member's sessions (they re-sign-in with the new role).
 const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + 1
   where id = ?1 and ${ROLE_TARGET}
-  returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt`;
+  returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`;
 
 // Runs before SET_ROLE, on its new role (?2), so both share one target check.
 const CLEAR_MANUAL_RESTRICTION = `update users set restricted_manual = 0
@@ -755,6 +766,7 @@ export async function patchMember(
       .bind(id, Date.now())
       .run();
     await revokeAllGrants(env, id);
+    await revokeUserGithubFollows(env, id);
   }
   return toMember(out);
 }
@@ -848,7 +860,7 @@ const SYNC_REVIVE = `${RESTORE_SET}, email = ?4
   and exists (select 1 from identities
     where provider = 'google' and subject = ?5 and user_id = ?1)
   and not exists (select 1 from users x where x.email = ?4 and x.id <> ?1)`;
-const RESTORED = `select id, email, name, display_name as displayName, role,
+const RESTORED = `select id, email, name, display_name as displayName, handle, role,
   last_seen_at as lastSeenAt, users.status, ${MEMBER_EXTRAS_COLS}
   from users where users.id = ?1`;
 
@@ -1024,7 +1036,11 @@ const ERASE_WIPES = [
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1 and ${ERASABLE}`,
+  `delete from github_follows where user_id = ?1 and ${ERASABLE}`,
+  `delete from github_repo_access where user_id = ?1 and ${ERASABLE}`,
   `delete from share_notice_agents where user_id = ?1 and ${ERASABLE}`,
+  // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
+  `delete from artifact_ask_slots where placed_by = ?1 and ${ERASABLE}`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'
     and ${ERASABLE}`,
@@ -1032,7 +1048,7 @@ const ERASE_WIPES = [
 // Last: it makes ERASABLE false (erased_at). Clearing removed_by_sync,
 // guest_lapsed and google_relink means no revive, share or relink can take
 // the row back; restricted_manual has nothing left to cap.
-const ERASE_USER = `update users set email = ?4, name = '', display_name = null,
+const ERASE_USER = `update users set email = ?4, name = '', display_name = null, handle = null,
   last_seen_at = null, removed_by_sync = 0, guest_lapsed = 0, google_relink = 0,
   restricted_manual = 0, session_epoch = session_epoch + 1,
   status_changed_at = ?5, erased_at = ?5

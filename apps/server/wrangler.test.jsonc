@@ -2,7 +2,7 @@
   "name": "oa-server-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "d1_databases": [
     {
       "binding": "DB",
@@ -67,6 +67,7 @@
     "ACCESS_CLIENT_SECRET": "test-client-secret",
     "SESSION_SECRET": "test-session-secret-0123456789abcdef",
     "CONTENT_SIGNING_KEY": "test-content-signing-key-0123456789",
+    "AUDIT_TEAM_WINDOW_DAYS": "30",
     "CF_ACCOUNT_ID": "test-account"
   }
 }

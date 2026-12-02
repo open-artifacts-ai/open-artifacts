@@ -67,7 +67,7 @@ describe("capped caller on Settings › Connections", () => {
     await screen.findByText(TOKENS_LINE);
     await waitFor(() =>
       expect(
-        screen.queryByRole("heading", { name: "Connected agents" }),
+        screen.queryByRole("heading", { name: "Connected apps" }),
       ).toBeNull(),
     );
     expect(screen.queryByText(/No agents connected/)).toBeNull();
@@ -181,7 +181,7 @@ describe("capped caller on Settings › Connections", () => {
 describe("uncapped caller on Settings › Connections: no change", () => {
   it("empty cards keep their lines and Create token; no revoke-only line", async () => {
     mountHosted("/settings/connections", true, undefined, [noTokens, noAgents]);
-    await screen.findByText("No agents connected yet.");
+    await screen.findByText("No apps connected yet.");
     expect(await screen.findByText(/^No tokens\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create token" })).toBeTruthy();
     expect(screen.queryByText(AGENTS_LINE)).toBeNull();

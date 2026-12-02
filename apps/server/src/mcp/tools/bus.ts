@@ -9,11 +9,11 @@ import {
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
-// #1372: the bus's one /mcp tool, offered only while the bus is on (BUS_HUB
-// bound, not hosted). It PROPOSES a role change; the member confirms it on
-// the returned link in a browser (bus/role-confirm.ts). No /mcp tool
-// confirms or applies one: the user's guardrail ("Let's do B", then "1,
-// propose via MCP, I confirm by link").
+// #1372, #3393: the bus's one /mcp tool, offered only while the bus is on
+// (BUS_HUB bound, not hosted). It ALWAYS proposes a role change; the member
+// confirms it on the returned link in a browser (bus/role-confirm.ts). Under
+// #3393, role handover over /mcp has no instant shortcut even for the role's
+// current linked holder — every caller proposes and waits for browser confirmation.
 export function registerBusTools(server: McpServer, t: ToolEnv): void {
   if (!busOn(t.env)) return;
   server.registerTool(

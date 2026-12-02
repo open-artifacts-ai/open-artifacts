@@ -23,6 +23,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type MentionDelivery,
+  type PageAgent,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -62,13 +63,23 @@ import {
   agentOwnedBy,
   type FaceViewer,
   forLine,
+  linkedFields,
   type NameClashes,
   nameClashes,
   partyIdentityFace,
   plainAgentName,
+  productOf,
   shownName,
 } from "./agent-display.js";
 import {
+  currentAgentFaces,
+  currentRoleFacesFor,
+  NAMES_OWNERS_MAX,
+  NAMES_TTL_MS,
+  resetAgentFaceCache,
+} from "./agent-faces.js";
+import {
+  agentRequestsOn,
   decide,
   heldAfterEdit,
   onlyAnswers,
@@ -77,6 +88,11 @@ import {
 } from "./agent-requests.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
+import {
+  assertSlotAvailable,
+  insertOwnAskSlot,
+  invalidateAskSlotsCache,
+} from "./ask-slots-cache.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
 import {
   addresseeOf,
@@ -93,7 +109,18 @@ import {
   reconcileAsks,
 } from "./asks.js";
 import { askApproveAudit, audit, userActor } from "./audit.js";
-import { agentIdentityOf, agentNamesOf, busHub, roleHolderFor } from "./bus.js";
+import {
+  type AgentFaceRow,
+  agentFacesOf,
+  agentIdentityOf,
+  agentsBusyOn,
+  type BusyLookupResult,
+  busHub,
+  busView,
+  type RoleFaceRow,
+  roleFacesOf,
+  roleHolderFor,
+} from "./bus.js";
 import {
   type AskerAddress,
   agentKey,
@@ -104,6 +131,9 @@ import {
   notifyAnswered,
   observedAway,
   type RosterAgent,
+  roleIdFromKey,
+  roleKey,
+  shortMachine,
   storedAgent,
   viewerRosterAgents,
 } from "./comment-agents.js";
@@ -135,6 +165,7 @@ import {
 import {
   isGuestMember,
   isOutsideMember,
+  isOutsideUser,
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
@@ -378,7 +409,14 @@ export async function checkAnchor(
 
 // ------------------------------------------------------------------- views
 
-type UserLite = { id: string; name: string | null; email: string };
+type UserLite = {
+  invited?: boolean;
+  unnamedInvite?: boolean;
+  handle?: string;
+  id: string;
+  name: string | null;
+  email: string;
+};
 
 export async function usersById(
   env: Env,
@@ -390,7 +428,7 @@ export async function usersById(
   for (let i = 0; i < list.length; i += 50) {
     const part = list.slice(i, i + 50);
     const { results } = await env.DB.prepare(
-      `select id, email, name, display_name as displayName from users where id in (${part.map(() => "?").join(",")})`,
+      `select id, email, name, handle, display_name as displayName, (invited_at is not null and last_seen_at is null) as invited from users where id in (${part.map(() => "?").join(",")})`,
     )
       .bind(...part)
       .all<{
@@ -398,13 +436,21 @@ export async function usersById(
         email: string;
         name: string;
         displayName: string | null;
+        handle: string | null;
+        invited: number;
       }>();
-    for (const r of results)
+    for (const r of results) {
+      const invited = !!r.invited;
+      const name = shownEffectiveName(r);
       out.set(r.id, {
         id: r.id,
         email: r.email,
-        name: shownEffectiveName(r),
+        name,
+        ...(invited ? { invited: true } : {}),
+        unnamedInvite: invited && name === r.email,
+        ...(r.handle ? { handle: r.handle } : {}),
       });
+    }
   }
   return out;
 }
@@ -415,19 +461,90 @@ type Ctx = {
   clash: NameClashes;
   /** #1889: identity id to the agent's current bus name, from its owner's hub; a miss keeps the stored name. */
   names: Map<string, string>;
+  /** #3132: holding intervals by identity, with the current holder of each moved role. */
+  roles: Map<string, NonNullable<AgentFaceRow["intervals"]>>;
+  /** #3335: `${owner}\n${roleId}` to the role's current name and holder, from its owner's hub. */
+  roleFaces: Map<string, RoleFaceRow>;
 };
 
-/** A party's name today: its linked agent's current bus name, else the one stored with it. */
+const intervalAt = (
+  identityId: string | undefined,
+  at: string | null | undefined,
+  ctx: Pick<Ctx, "roles">,
+) => {
+  if (!identityId) return undefined;
+  const parsed = at ? Date.parse(at) : Number.NaN;
+  const time = Number.isFinite(parsed) ? parsed : Date.now();
+  return ctx.roles
+    .get(identityId)
+    ?.find((r) => r.since <= time && (r.until === null || time < r.until));
+};
+
+const roleFaceOf = (
+  p: { key?: string; owner?: string },
+  ctx: Pick<Ctx, "roleFaces">,
+): RoleFaceRow | undefined => {
+  const roleId = p.key ? roleIdFromKey(p.key) : undefined;
+  if (!roleId || !p.owner) return undefined;
+  return ctx.roleFaces.get(`${p.owner}\n${roleId}`);
+};
+
+/**
+ * #3132: an agent shown as its role on a page: `name` is the role, and
+ * `session` the session's own name for the small print. Only for a viewer
+ * who may see who the agent is (never a guest other than its owner, never
+ * an outsider); otherwise the author as it was.
+ */
+const withRole = (
+  author: CommentAuthor,
+  identityId: string | undefined,
+  owner: string | undefined,
+  viewer: CommentViewer,
+  ctx: Ctx,
+  at?: string | null,
+): CommentAuthor => {
+  if (!identityId || outsider(viewer) || viewer.userId === null) return author;
+  if (faceViewer(viewer).guest && viewer.userId !== owner) return author;
+  const interval = intervalAt(identityId, at, ctx);
+  if (!interval) return author;
+  const role = {
+    name: interval.role,
+    ...(viewer.userId === owner &&
+      interval.machine && {
+        machine: shortMachine(interval.machine) ?? undefined,
+      }),
+    ...(viewer.userId === owner &&
+      interval.holder &&
+      interval.holderMachine && {
+        holderMachine: shortMachine(interval.holderMachine) ?? undefined,
+      }),
+    ...(interval.holder &&
+      interval.holderKind && { holderProduct: productOf(interval.holderKind) }),
+    ...(interval.holder && { holder: interval.holder }),
+  };
+  return { ...author, name: role.name, session: author.name, role };
+};
+
+/** A party's name today: its role's current name, its linked agent's current bus name, else the one stored with it. */
 const currentName = (
-  p: { name: string; identity?: { identityId: string } },
-  { names }: Ctx,
-): string =>
-  p.identity ? (names.get(p.identity.identityId) ?? p.name) : p.name;
+  p: {
+    key?: string;
+    owner?: string;
+    name: string;
+    identity?: { identityId: string };
+  },
+  ctx: Pick<Ctx, "names" | "roleFaces">,
+): string => {
+  const rf = roleFaceOf(p, ctx);
+  if (rf) return rf.name;
+  return p.identity ? (ctx.names.get(p.identity.identityId) ?? p.name) : p.name;
+};
 
 const authorView = (
   a: StoredActor,
   viewer: CommentViewer,
   ctx: Ctx,
+  at?: string | null,
 ): CommentAuthor => {
   const { users, clash } = ctx;
   if (a.kind === "guest")
@@ -441,27 +558,43 @@ const authorView = (
   // before #1789) reads as the agent at read time; no row is migrated. A
   // linked one shows its current name (#1889), renamed before any masking.
   if (a.agent)
-    return agentFace(
-      {
-        ref: a.ref,
-        agent: a.agent.identity
-          ? {
-              ...a.agent,
-              identity: {
-                ...a.agent.identity,
-                name:
-                  ctx.names.get(a.agent.identity.identityId) ??
-                  a.agent.identity.name,
-              },
-            }
-          : a.agent,
-      },
-      faceViewer(viewer),
-      u,
-      clash,
+    return withRole(
+      agentFace(
+        {
+          ref: a.ref,
+          agent: a.agent.identity
+            ? {
+                ...a.agent,
+                identity: {
+                  ...a.agent.identity,
+                  name:
+                    ctx.names.get(a.agent.identity.identityId) ??
+                    a.agent.identity.name,
+                },
+              }
+            : a.agent,
+        },
+        faceViewer(viewer),
+        u,
+        clash,
+      ),
+      a.agent.identity?.identityId,
+      a.ref,
+      viewer,
+      ctx,
+      at,
     );
   const me = viewer.userId !== null && viewer.userId === a.ref;
-  return { kind: "user", id: a.ref, name: u ? shownName(u) : "Member", me };
+  const isOutsider = faceViewer(viewer).outsider;
+  return {
+    kind: "user",
+    id: a.ref,
+    ...(u?.handle ? { handle: u.handle } : {}),
+    ...(!isOutsider && u?.invited ? { invited: true } : {}),
+    name:
+      u?.unnamedInvite && !isOutsider ? u.email : u ? shownName(u) : "Member",
+    me,
+  };
 };
 
 /** #2577: the asker's public name (the one an author shows: never an email); nothing when the member is gone. */
@@ -479,15 +612,10 @@ let clashCache: { at: number; map: NameClashes } | null = null;
 /** For tests: forget the cached name map and the cached current agent names. */
 export const resetNameClashCache = (): void => {
   clashCache = null;
-  namesCache.clear();
+  resetAgentFaceCache();
 };
 
-/** #1889: most distinct owners one view reads current names for; the rest keep stored names. */
-export const NAMES_OWNERS_MAX = 25;
-/** #1889: current names are kept per isolate for this long (keyed by owner and identity), at most NAMES_CACHE_MAX of them. */
-export const NAMES_TTL_MS = 30_000;
-const NAMES_CACHE_MAX = 2000;
-const namesCache = new Map<string, { name: string; at: number }>();
+export { NAMES_OWNERS_MAX, NAMES_TTL_MS };
 
 /** Every member's name, removed ones too (their names stay reserved), cached. */
 export async function allClashes(env: Env): Promise<NameClashes> {
@@ -527,19 +655,58 @@ async function ctxFor(
   shown: {
     comments: StoredComment[];
     actors?: (StoredActor | null)[];
-    agents?: { owner: string; identity?: StoredIdentity }[];
+    agents?: { key?: string; owner: string; identity?: StoredIdentity }[];
   } = {
     comments: [],
   },
 ): Promise<Ctx> {
-  const [users, clash, names] = await Promise.all([
+  const [users, clash, faces, roleFaces] = await Promise.all([
     usersById(env, ids),
     agents ? allClashes(env) : Promise.resolve(new Map() as NameClashes),
     agents
       ? currentNames(env, shown)
-      : Promise.resolve(new Map<string, string>()),
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+    agents
+      ? currentRoleFaces(env, shown)
+      : Promise.resolve(new Map<string, RoleFaceRow>()),
   ]);
-  return { users, clash, names };
+  const names = new Map<string, string>();
+  const roles: Ctx["roles"] = new Map();
+  for (const [id, f] of faces) {
+    if (f.name) names.set(id, f.name);
+    if (f.intervals) roles.set(id, f.intervals);
+  }
+  return { users, clash, names, roles, roleFaces };
+}
+
+/**
+ * #3335: the current name and holder of each role-keyed party in a view
+ * (participants, mentions, notified, ask addressees), batched per owner with
+ * the same cache and cap as `currentNames`.
+ */
+async function currentRoleFaces(
+  env: Env,
+  s: {
+    comments: StoredComment[];
+    agents?: { key?: string; owner: string }[];
+  },
+): Promise<Map<string, RoleFaceRow>> {
+  const byOwner = new Map<string, Set<string>>();
+  const add = (owner: string | undefined, key: string | undefined) => {
+    const roleId = key ? roleIdFromKey(key) : undefined;
+    if (!owner || !roleId) return;
+    const set = byOwner.get(owner) ?? new Set<string>();
+    set.add(roleId);
+    byOwner.set(owner, set);
+  };
+  for (const a of s.agents ?? []) add(a.owner, a.key);
+  for (const c of s.comments) {
+    for (const m of c.mentions ?? []) add(m.owner, m.key);
+    for (const m of c.notified ?? []) add(m.owner, m.key);
+    for (const p of c.ask?.to ?? [])
+      if (p.kind === "agent") add(p.owner, p.key);
+  }
+  return currentRoleFacesFor(env, byOwner);
 }
 
 /**
@@ -555,7 +722,7 @@ export async function currentNames(
     actors?: (StoredActor | null)[];
     agents?: { owner: string; identity?: StoredIdentity }[];
   },
-): Promise<Map<string, string>> {
+): Promise<Map<string, AgentFaceRow>> {
   const byOwner = new Map<string, Set<string>>();
   const add = (owner: string | undefined, id: string | undefined) => {
     if (!owner || !id) return;
@@ -576,26 +743,81 @@ export async function currentNames(
     for (const p of c.ask?.to ?? [])
       if (p.kind === "agent") add(p.owner, p.identity?.identityId);
   }
-  const out = new Map<string, string>();
-  const now = Date.now();
-  const need = new Map<string, string[]>();
-  for (const [owner, ids] of byOwner)
-    for (const id of ids) {
-      const hit = namesCache.get(`${owner}\n${id}`);
-      if (hit && now - hit.at < NAMES_TTL_MS) out.set(id, hit.name);
-      else need.set(owner, [...(need.get(owner) ?? []), id]);
-    }
-  // Owners beyond the cap keep their stored names.
-  await Promise.all(
-    [...need].slice(0, NAMES_OWNERS_MAX).map(async ([owner, ids]) => {
-      for (const [id, name] of await agentNamesOf(env, owner, ids)) {
-        out.set(id, name);
-        if (namesCache.size >= NAMES_CACHE_MAX) namesCache.clear();
-        namesCache.set(`${owner}\n${id}`, { name, at: now });
-      }
-    }),
-  );
+  const scoped = await currentAgentFaces(env, byOwner);
+  const out = new Map<string, AgentFaceRow>();
+  for (const [k, face] of scoped) {
+    const nl = k.indexOf("\n");
+    out.set(nl >= 0 ? k.slice(nl + 1) : k, face);
+  }
   return out;
+}
+
+/**
+ * #3335: a stored session-keyed participant that belongs to a role-keyed
+ * participant of the same owner in the same thread (either a pre-fix row
+ * written while that session held the role, or a session currently holding
+ * that role). Never shown or notified as a second agent alongside the role.
+ */
+function shadowedByRole<T extends StoredParticipant>(
+  p: T,
+  all: readonly T[],
+  ctx: Pick<Ctx, "roles" | "roleFaces">,
+): T | undefined {
+  if (roleIdFromKey(p.key) || !p.identity) return undefined;
+  const iv = intervalAt(p.identity.identityId, p.joinedAt, ctx);
+  return all.find((r) => {
+    if (r.owner !== p.owner) return false;
+    const roleId = roleIdFromKey(r.key);
+    if (!roleId) return false;
+    if (iv?.roleId === roleId) return true;
+    return (
+      ctx.roleFaces.get(`${r.owner}\n${roleId}`)?.holderIdentityId ===
+      p.identity?.identityId
+    );
+  });
+}
+
+/**
+ * #3335: fresh role context for deduplicating legacy session+role rows in a
+ * thread. Runs hub lookups only when the same owner has both a role participant
+ * and a session participant in `ps` (zero RPCs in the normal case).
+ */
+async function legacyRoleCtx(
+  env: Env,
+  ps: readonly StoredParticipant[],
+): Promise<Pick<Ctx, "roles" | "roleFaces">> {
+  const roles: Ctx["roles"] = new Map();
+  const roleFaces: Ctx["roleFaces"] = new Map();
+  const roleOwners = new Map<string, Set<string>>();
+  for (const p of ps) {
+    const rid = roleIdFromKey(p.key);
+    if (!rid) continue;
+    const set = roleOwners.get(p.owner) ?? new Set<string>();
+    set.add(rid);
+    roleOwners.set(p.owner, set);
+  }
+  if (roleOwners.size === 0) return { roles, roleFaces };
+  const idOwners = new Map<string, Set<string>>();
+  for (const p of ps) {
+    if (roleIdFromKey(p.key) || !p.identity || !roleOwners.has(p.owner))
+      continue;
+    const set = idOwners.get(p.owner) ?? new Set<string>();
+    set.add(p.identity.identityId);
+    idOwners.set(p.owner, set);
+  }
+  if (idOwners.size === 0) return { roles, roleFaces };
+  await Promise.all([
+    ...[...idOwners].map(async ([owner, ids]) => {
+      for (const [id, f] of await agentFacesOf(env, owner, [...ids]))
+        if (f.intervals) roles.set(id, f.intervals);
+    }),
+    ...[...idOwners.keys()].map(async (owner) => {
+      const rids = [...(roleOwners.get(owner) ?? [])];
+      for (const [rid, f] of await roleFacesOf(env, owner, rids))
+        roleFaces.set(`${owner}\n${rid}`, f);
+    }),
+  ]);
+  return { roles, roleFaces };
 }
 
 /** #2035: an agent a thread's replies reach, as a member sees it. */
@@ -603,19 +825,52 @@ const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
-): ThreadAgent => ({
-  key: p.key,
-  name: agentName(
-    currentName(p, users),
-    users.users.get(p.owner),
-    viewer,
-    users.clash,
-  ),
-  for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
-  ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
-  canRemove: viewer.owner === true || viewer.userId === p.owner,
-  ...(p.removed ? { removed: true } : {}),
-});
+): ThreadAgent => {
+  const isOwner = viewer.userId !== null && viewer.userId === p.owner;
+  const masked = faceViewer(viewer).outsider;
+  const rf = roleFaceOf(p, users);
+  const iv = !roleIdFromKey(p.key)
+    ? intervalAt(p.identity?.identityId, p.joinedAt, users)
+    : undefined;
+  const rawName = rf?.name ?? iv?.role ?? currentName(p, users);
+  const holder = rf
+    ? rf.holder
+    : iv
+      ? iv.privateHolder === 1
+        ? undefined
+        : (iv.holder ?? currentName(p, users))
+      : undefined;
+  const holderKind = rf
+    ? rf.holderKind
+    : iv
+      ? (iv.holderKind ?? p.identity?.kind)
+      : undefined;
+  const holderMachine = rf
+    ? rf.holderMachine
+    : iv
+      ? iv.holder
+        ? iv.holderMachine
+        : iv.machine
+      : undefined;
+  const session =
+    holder && !masked && holder.toLowerCase() !== rawName.toLowerCase()
+      ? plainAgentName(holder, holderKind ? productOf(holderKind) : undefined)
+      : undefined;
+  const machine =
+    holderMachine && isOwner && !masked
+      ? (shortMachine(holderMachine) ?? undefined)
+      : undefined;
+  return {
+    key: p.key,
+    name: agentName(rawName, users.users.get(p.owner), viewer, users.clash),
+    for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
+    ...identityFace({ ...p, name: rawName }, viewer, users),
+    ...(session ? { session } : {}),
+    ...(machine ? { machine } : {}),
+    canRemove: viewer.owner === true || viewer.userId === p.owner,
+    ...(p.removed ? { removed: true } : {}),
+  };
+};
 
 async function threadViews(
   env: Env,
@@ -661,12 +916,18 @@ async function threadViews(
     anchor: t.anchor,
     version: t.version,
     status: t.status,
-    resolvedBy: t.resolvedBy ? authorView(t.resolvedBy, viewer, users) : null,
+    resolvedBy: t.resolvedBy
+      ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
+      : null,
     resolvedAt: t.resolvedAt,
     createdAt: t.createdAt,
     comments: t.comments.map((c) => commentOf(c, viewer, users)),
     ...(rows(t).length
-      ? { agents: rows(t).map((p) => threadAgentView(p, viewer, users)) }
+      ? {
+          agents: rows(t)
+            .filter((p) => !shadowedByRole(p, rows(t), users))
+            .map((p) => threadAgentView(p, viewer, users)),
+        }
       : {}),
   }));
   await fillReplacedTitles(
@@ -684,6 +945,12 @@ async function threadViews(
     ),
   );
   await withWaiting(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
+  await withBusy(
     env,
     viewer,
     threads.flatMap((t) => t.comments),
@@ -742,6 +1009,114 @@ async function withWaiting(
     const ask = views[i]?.ask;
     if (since !== undefined && ask)
       ask.waitingSince = new Date(since).toISOString();
+  }
+}
+
+/**
+ * #3425: marks queued mention/notified targets whose agent is currently live on
+ * a connected machine (busy in its current step, not away/offline), plus
+ * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * distinct owner of queued targets, none when no target is queued. Outsiders
+ * and unauthenticated viewers learn nothing of an agent's state (#2004).
+ */
+async function withBusy(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (outsider(viewer) || viewer.userId === null) return;
+  const byOwner = new Map<
+    string,
+    { identities: Set<string>; roles: Set<string>; names: Set<string> }
+  >();
+  const pending: {
+    commentId: string;
+    field: "mentions" | "notified";
+    key: string;
+    owner: string;
+    roleId?: string;
+    identityId?: string;
+    lname?: string;
+  }[] = [];
+
+  for (const c of stored) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
+    );
+    const collect = (
+      list: StoredTarget[] | undefined,
+      field: "mentions" | "notified",
+    ) => {
+      for (const m of list ?? []) {
+        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        let q = byOwner.get(m.owner);
+        if (!q) {
+          q = { identities: new Set(), roles: new Set(), names: new Set() };
+          byOwner.set(m.owner, q);
+        }
+        const roleId = roleIdFromKey(m.key);
+        const identityId = !roleId ? m.identity?.identityId : undefined;
+        const lname = !roleId && !identityId ? m.name.toLowerCase() : undefined;
+        if (roleId) q.roles.add(roleId);
+        else if (identityId) q.identities.add(identityId);
+        else if (lname) q.names.add(lname);
+        else continue;
+        pending.push({
+          commentId: c.id,
+          field,
+          key: m.key,
+          owner: m.owner,
+          ...(roleId ? { roleId } : {}),
+          ...(identityId ? { identityId } : {}),
+          ...(lname ? { lname } : {}),
+        });
+      }
+    };
+    collect(c.mentions, "mentions");
+    collect(c.notified, "notified");
+  }
+
+  if (pending.length === 0) return;
+
+  const results = new Map<string, BusyLookupResult>();
+  await Promise.all(
+    [...byOwner].map(async ([owner, q]) => {
+      results.set(
+        owner,
+        await agentsBusyOn(env, owner, {
+          identities: [...q.identities],
+          roles: [...q.roles],
+          names: [...q.names],
+        }),
+      );
+    }),
+  );
+
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
+  for (const p of pending) {
+    const res = results.get(p.owner);
+    if (!res) continue;
+    let isBusy = false;
+    let since: number | undefined;
+    if (p.roleId && res.roles.has(p.roleId)) {
+      isBusy = true;
+      since = res.roles.get(p.roleId);
+    } else if (p.identityId && res.identities.has(p.identityId)) {
+      isBusy = true;
+      since = res.identities.get(p.identityId);
+    } else if (p.lname && res.names.has(p.lname)) {
+      isBusy = true;
+      since = res.names.get(p.lname);
+    }
+    if (!isBusy) continue;
+    const list = viewOf.get(p.commentId)?.[p.field];
+    const target = list?.find((t) => t.key === p.key);
+    if (target?.delivery !== "queued") continue;
+    target.busy = true;
+    if (since !== undefined && Number.isFinite(since)) {
+      target.busySince = new Date(since).toISOString();
+    }
   }
 }
 
@@ -918,39 +1293,59 @@ const partyView = (
   p: StoredParty,
   viewer: CommentViewer,
   users: Ctx,
+  at: string,
 ): CommentAuthor =>
   p.kind === "user"
     ? authorView({ kind: "user", ref: p.key }, viewer, users)
-    : {
-        // A stored identity adds linked, product and animal (#1890); a party
-        // without one keeps this shape, with no `linked`.
-        ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
-        kind: "agent",
-        id: p.key,
-        name: agentName(
-          currentName(p, users),
-          users.users.get(p.owner),
-          viewer,
-          users.clash,
-        ),
-        for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
-        me: viewer.userId !== null && viewer.userId === p.owner,
-      };
+    : withRole(
+        {
+          // A stored identity adds linked, product and animal (#1890); a party
+          // without one keeps this shape, with no `linked`.
+          ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
+          kind: "agent",
+          id: p.key,
+          name: agentName(
+            currentName(p, users),
+            users.users.get(p.owner),
+            viewer,
+            users.clash,
+          ),
+          for: forLine(
+            users.users.get(p.owner),
+            faceViewer(viewer),
+            users.clash,
+          ),
+          me: viewer.userId !== null && viewer.userId === p.owner,
+        },
+        p.identity?.identityId,
+        p.owner,
+        viewer,
+        users,
+        at,
+      );
 
-/** The identity fields of a named agent, from its stored identity; none without one. */
+/** The identity fields of a named agent, from its stored identity (or role's current holder); none without one. */
 const identityFace = (
   p: {
+    key?: string;
     name: string;
     owner?: string;
     identity?: StoredIdentity;
   },
   viewer: CommentViewer,
   users: Ctx,
-): Pick<CommentAuthor, "linked" | "product" | "animal"> => {
-  if (!p.identity || !p.owner || outsider(viewer) || viewer.userId === null)
-    return {};
+): Pick<CommentAuthor, "linked" | "product" | "appKind" | "animal"> => {
+  if (!p.owner || outsider(viewer) || viewer.userId === null) return {};
+  const rf = roleFaceOf(p, users);
+  const id =
+    p.key && roleIdFromKey(p.key)
+      ? rf?.holderIdentityId && rf.holderKind
+        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+        : undefined
+      : p.identity;
+  if (!id) return {};
   const f = partyIdentityFace(
-    { name: p.name, owner: p.owner, identity: p.identity },
+    { name: p.name, owner: p.owner, identity: id },
     faceViewer(viewer),
     users.users.get(p.owner),
     users.clash,
@@ -958,6 +1353,7 @@ const identityFace = (
   return {
     linked: f.linked,
     ...(f.product ? { product: f.product } : {}),
+    ...(f.appKind ? { appKind: f.appKind } : {}),
     ...(f.animal ? { animal: f.animal } : {}),
   };
 };
@@ -1036,7 +1432,9 @@ const deciderFields = (
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
     decider: authorView({ kind: "user", ref: who }, viewer, users),
-    ...(named ? { chosenBy: authorView(c.author, viewer, users) } : {}),
+    ...(named
+      ? { chosenBy: authorView(c.author, viewer, users, c.createdAt) }
+      : {}),
     ...(role ? { role } : {}),
     ...(named &&
     !ask.answer &&
@@ -1046,7 +1444,7 @@ const deciderFields = (
       ? { canTakeBack: true }
       : {}),
     picks: latestPicks(ask.history ?? []).map((p) => ({
-      by: authorView(p.by, viewer, users),
+      by: authorView(p.by, viewer, users, p.at),
       ...(p.ownWords !== undefined
         ? { ownWords: { text: maskBody(p.ownWords, pairs) } }
         : { optionId: p.optionId }),
@@ -1107,7 +1505,7 @@ const commentOfRaw = (
   viewer: CommentViewer,
   users: Ctx,
 ): Comment => {
-  const author = authorView(c.author, viewer, users);
+  const author = authorView(c.author, viewer, users, c.createdAt);
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
       currentName(m, users),
@@ -1167,7 +1565,7 @@ const commentOfRaw = (
                   },
                 }
               : {}),
-            to: c.ask.to.map((p) => partyView(p, viewer, users)),
+            to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
             ...(c.ask.replaces ? { replaces: c.ask.replaces } : {}),
             ...(c.ask.replacedBy ? { replacedBy: c.ask.replacedBy } : {}),
@@ -1192,7 +1590,12 @@ const commentOfRaw = (
                           },
                         }
                       : { optionId: c.ask.answer.optionId }),
-                    by: authorView(c.ask.answer.by, viewer, users),
+                    by: authorView(
+                      c.ask.answer.by,
+                      viewer,
+                      users,
+                      c.ask.answer.at,
+                    ),
                     at: c.ask.answer.at,
                     typed: isTyped(c.ask.answer.by),
                     ...wasOf(c.ask),
@@ -1248,9 +1651,12 @@ const commentOfRaw = (
       : {}),
     ...(c.people?.length
       ? {
-          people: c.people.map((id) =>
-            authorView({ kind: "user", ref: id }, viewer, users),
-          ),
+          people: c.people.map((id) => ({
+            ...authorView({ kind: "user", ref: id }, viewer, users),
+            ...(c.personLabels?.[id]
+              ? { mentionedAs: c.personLabels[id] }
+              : {}),
+          })),
         }
       : {}),
     // #2577: members only, by the same public name an author shows (never an email).
@@ -1301,6 +1707,7 @@ async function commentView(
   await fillReplacedTitles(env, [out], viewer);
   await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
   await withWaiting(env, viewer, [c], [out]);
+  await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
   return out;
 }
@@ -1380,13 +1787,19 @@ const askedByCaller = (c: StoredComment, viewer: CommentViewer): boolean => {
   return askedByViewer(c, viewer);
 };
 
-/** #2688: this comment @mentions the viewer: their agent (same identity; the same name when either has none), or them. */
-const mentionsCaller = (c: StoredComment, viewer: CommentViewer): boolean => {
+/** #2688: this comment @mentions the viewer: their agent (same identity, held role, or name when unlinked), or them. */
+const mentionsCaller = (
+  c: StoredComment,
+  viewer: CommentViewer,
+  callerRoleIds?: ReadonlySet<string>,
+): boolean => {
   if (viewer.userId === null) return false;
   const a = viewer.agent;
   if (!a) return c.people?.includes(viewer.userId) === true;
   return (c.mentions ?? []).some((m) => {
     if (m.owner !== viewer.userId) return false;
+    const roleId = roleIdFromKey(m.key);
+    if (roleId && callerRoleIds?.has(roleId)) return true;
     if (m.identity && a.identity)
       return m.identity.identityId === a.identity.identityId;
     // A mention stored before its agent was linked has no identity: same owner and name.
@@ -1407,7 +1820,9 @@ const mentionHit = (
   c: StoredComment,
   viewer: CommentViewer,
   since: string,
-): boolean => after(c.createdAt, since) && mentionsCaller(c, viewer);
+  callerRoleIds?: ReadonlySet<string>,
+): boolean =>
+  after(c.createdAt, since) && mentionsCaller(c, viewer, callerRoleIds);
 
 /**
  * #3139: one thread, the one a comment notice names, so an agent never reads
@@ -1525,9 +1940,19 @@ export async function listComments(
       truncated: r.truncated,
       ...cursor,
     };
+  let callerRoleIds: Set<string> | undefined;
+  if (m !== undefined && viewer.userId && viewer.agent?.identity) {
+    const face = (
+      await agentFacesOf(env, viewer.userId, [viewer.agent.identity.identityId])
+    ).get(viewer.agent.identity.identityId);
+    const held = (face?.intervals ?? [])
+      .filter((iv) => iv.until === null)
+      .map((iv) => iv.roleId);
+    if (held.length > 0) callerRoleIds = new Set(held);
+  }
   const hit = (c: StoredComment): boolean =>
     (a !== undefined && answeredHit(c, viewer, a)) ||
-    (m !== undefined && mentionHit(c, viewer, m));
+    (m !== undefined && mentionHit(c, viewer, m, callerRoleIds));
   const threads = r.threads.filter((t) => t.comments.some(hit));
   const views = await threadViews(env, artifactId, threads, viewer);
   if (!since?.compact)
@@ -1561,7 +1986,7 @@ export async function listComments(
           by: ans.by.name,
           yes: ans.yes === true,
         });
-      if (m !== undefined && mentionHit(c, viewer, m))
+      if (m !== undefined && mentionHit(c, viewer, m, callerRoleIds))
         mentions.push({
           threadId: t.id,
           commentId: c.id,
@@ -1616,6 +2041,8 @@ export async function askerFaces(
   env: Env,
   viewer: CommentViewer,
   actors: StoredActor[],
+  /** #3544: per-actor timestamps (ISO strings) so moved roles resolve to the role held when written. */
+  at?: ReadonlyArray<string | null | undefined>,
 ): Promise<CommentAuthor[]> {
   const ids = new Set<string>();
   for (const a of actors) if (a.kind === "user") ids.add(a.ref);
@@ -1625,7 +2052,7 @@ export async function askerFaces(
     actors.some((a) => a.agent),
     { comments: [], actors },
   );
-  return actors.map((a) => authorView(a, viewer, ctx));
+  return actors.map((a, i) => authorView(a, viewer, ctx, at?.[i]));
 }
 
 // ------------------------------------------------------------------- writes
@@ -1635,6 +2062,8 @@ export type Announce = {
   /** The artifact's current version, named in the notice. */
   version: number;
   ctx?: Pick<ExecutionContext, "waitUntil">;
+  /** #3565: user ids newly granted access by composer `sharePeople` in this write. */
+  shared?: ReadonlyMap<string, "commenter" | "viewer">;
 };
 
 /** Followers hear of a new comment (once, never the author's own agents); never throws. */
@@ -1684,7 +2113,13 @@ const emailPeople = (
         Promise.all([
           // #2512 S2: the same people, in their inbox (no email setting needed).
           recordCommentItems(env, { artifactId, threadId, comment, reply }),
-          emailCommentRecipients(env, { artifactId, threadId, comment, reply }),
+          emailCommentRecipients(env, {
+            artifactId,
+            threadId,
+            comment,
+            reply,
+            ...(after.shared ? { shared: after.shared } : {}),
+          }),
         ]),
       )
     : undefined;
@@ -1694,6 +2129,7 @@ export type CommentExtras = {
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
+  personLabels?: Record<string, string>;
   ask?: AskInput;
   /** #2508: pictures to attach (reserved with R.commentPictures): the caller's own, uploaded, unattached, on this artifact. */
   pictures?: CommentPictureRef[];
@@ -1704,6 +2140,10 @@ export type CommentExtras = {
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
   moderator?: boolean;
+  /** #3376 part 2: caller has "share" permission on the artifact. */
+  canShare?: boolean;
+  /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
+  allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
@@ -1730,6 +2170,8 @@ type Resolved = {
   gate?: MentionGate;
   /** #2511: an ask on another artifact this comment's ask replaces; it is withdrawn once this one is posted. */
   crossReplace?: ReplacesRef;
+  /** #2536: optional same-page `[data-oa-ask="<key>"]` slot key requested on `ask.slot`. */
+  slot?: string;
 };
 
 /** The people whose agent an ask is held for: their rows in the asks index open only when they allow it. */
@@ -1771,11 +2213,30 @@ const participantOf = (a: RosterAgent): StoredParticipant => ({
  * member's other agents, so it does not join by commenting.
  */
 async function authorParticipant(
+  env: Env,
   artifactId: string,
   who: CommentWho,
 ): Promise<StoredParticipant[]> {
   const id = who.kind === "user" ? who.agent?.identity : undefined;
   if (who.kind !== "user" || !id) return [];
+  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
+    id.identityId,
+  );
+  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
+  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
+  if (role) {
+    const address = { namespace: role.namespace, name: role.role };
+    if (!BusAddressSchema.safeParse(address).success) return [];
+    return [
+      {
+        kind: "agent",
+        key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
+        name: role.role,
+        owner: who.id,
+        namespace: role.namespace,
+      },
+    ];
+  }
   const address = { namespace: id.namespace, name: id.name };
   if (!BusAddressSchema.safeParse(address).success) return [];
   return [
@@ -1805,12 +2266,17 @@ async function pagePublisher(
 ): Promise<RosterAgent | null> {
   const row = await stmt(
     env.DB,
-    "select agent_identity as identity, created_by as userId from versions where artifact_id = ? and version = ?",
+    "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
   )
     .bind(a.id, a.currentVersion)
-    .first<{ identity: string | null; userId: string }>();
+    .first<{ identity: string | null; userId: string; createdAt: number }>();
   if (!row?.identity) return null;
-  let id: { identityId?: unknown; namespace?: unknown; name?: unknown };
+  let id: {
+    identityId?: unknown;
+    namespace?: unknown;
+    name?: unknown;
+    kind?: unknown;
+  };
   try {
     id = JSON.parse(row.identity);
   } catch {
@@ -1830,13 +2296,130 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  return {
-    key: await agentKey(a.id, row.userId, address.data),
-    name: address.data.name,
-    online: false,
-    userId: row.userId,
-    address: address.data,
-  };
+  const [view, faces] = await Promise.all([
+    busView(env, row.userId, { roles: true }),
+    typeof id.identityId === "string"
+      ? agentFacesOf(env, row.userId, [id.identityId])
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+  ]);
+  if (!view.read) return null;
+  const face =
+    typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
+  const role = face?.intervals?.find(
+    (r) =>
+      r.since <= row.createdAt && (r.until === null || row.createdAt < r.until),
+  );
+  if (role && (!view.roles || view.roles.some((r) => r.id === role.roleId))) {
+    if (
+      who.kind === "user" &&
+      who.id === row.userId &&
+      who.agent?.identity &&
+      (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
+        .get(who.agent.identity.identityId)
+        ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
+    )
+      return null;
+    const rf = (await roleFacesOf(env, row.userId, [role.roleId])).get(
+      role.roleId,
+    );
+    const roleName = rf?.name ?? role.role;
+    const holderId = rf
+      ? rf.holderIdentityId && rf.holderKind
+        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+        : null
+      : role.until === null &&
+          typeof id.identityId === "string" &&
+          typeof id.kind === "string"
+        ? { identityId: id.identityId, kind: id.kind }
+        : null;
+    const roleAddr = { namespace: role.namespace, name: roleName };
+    if (BusAddressSchema.safeParse(roleAddr).success)
+      return {
+        key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
+        name: roleName,
+        online: false,
+        userId: row.userId,
+        address: roleAddr,
+        ...(holderId ? linkedFields(holderId, false) : { linked: false }),
+      };
+  }
+  // #2610 / #3372: only offer or notify a publishing agent that still exists
+  // on its owner's bus (open on a connected or temporarily offline unrevoked
+  // machine). A closed, revoked, or absent session would drop immediately as
+  // "gone", and a different session that later took the same name must never
+  // inherit the publisher's threads.
+  if (typeof id.identityId === "string" && !face?.name) return null;
+  const targetName = (face?.name ?? address.data.name).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    let resolved: { identityId: string; kind: string } | null = null;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, row.userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+      resolved = at;
+    }
+    return {
+      key: await agentKey(a.id, row.userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId: row.userId,
+      address: liveAddr,
+      ...(resolved ? linkedFields(resolved, false) : { linked: false }),
+    };
+  }
+  return null;
+}
+
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member: its roster key and name, the person it
+ * acts for by public name, and whether it is the viewer's own. Null for a page
+ * a person published, an agent that is gone (see pagePublisher), or a viewer
+ * who may not wake it (outside member or owner's outside requests turned off).
+ * Never throws.
+ */
+export async function pageAgentFor(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  viewerId: string,
+): Promise<PageAgent | null> {
+  try {
+    const p = await pagePublisher(env, a, {
+      kind: "user",
+      id: viewerId,
+      typed: true,
+    });
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+      ...(p.linked !== undefined ? { linked: p.linked } : {}),
+      ...(p.product ? { product: p.product } : {}),
+      ...(p.appKind ? { appKind: p.appKind } : {}),
+      ...(p.animal ? { animal: p.animal } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The key of a roster agent (comment-agents.ts agentKey). */
@@ -1874,11 +2457,26 @@ async function resolveExtras(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
     );
-  // An ask notifies agents too: the same rule as mentions.
-  if ((wantsTargets || x.ask) && !opts.moderator)
+  // Asks stay owner/editor only; mentions are open to signed-in members who can comment (#3376).
+  if (x.ask && !opts.moderator)
     throw new ApiError(
       "forbidden",
-      "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
+      "Only the owner and editors can ask. Drop it, or post a plain comment.",
+    );
+  if (wantsTargets && who.kind !== "user")
+    throw new ApiError(
+      "forbidden",
+      "Only signed-in members can mention. Drop it, or post a plain comment.",
+    );
+  if (
+    wantsTargets &&
+    !opts.moderator &&
+    who.kind === "user" &&
+    ((await isGuestMember(env, who.id)) || (await isOutsideMember(env, who.id)))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only team members can mention here. Drop it, or post a plain comment.",
     );
   if (x.ask && who.kind !== "user")
     throw new ApiError("forbidden", "Log in to ask a question");
@@ -1886,6 +2484,7 @@ async function resolveExtras(
   if (parsed && !parsed.success)
     throw new ApiError("bad_request", "Invalid ask", parsed.error.issues);
   const askIn = parsed?.success ? parsed.data : undefined;
+  if (askIn?.slot) await assertSlotAvailable(env, artifactId, askIn.slot);
   const viewerId = who.kind === "user" ? who.id : null;
   const roster = await agentRoster(env, artifactId, viewerId, false);
   // The viewer's own running agents (#1535) are keyed by a hash of their
@@ -1900,9 +2499,15 @@ async function resolveExtras(
   // sits in the DO write, so moving it ahead of this read is not a small change.
   // Only the viewer's own agents, never another member's.
   let own: Promise<RosterAgent[]> | undefined;
+  let roles: Promise<RosterAgent[]> | undefined;
   const find = async (key: string): Promise<RosterAgent | undefined> => {
     const a = roster.find((r) => r.key === key);
-    if (a || !viewerId || !AGENT_KEY.test(key)) return a;
+    if (a || !viewerId) return a;
+    if (roleIdFromKey(key)) {
+      roles ??= agentRoster(env, artifactId, viewerId, true, true);
+      return (await roles).find((r) => r.key === key);
+    }
+    if (!AGENT_KEY.test(key)) return;
     own ??= viewerRosterAgents(env, artifactId, viewerId);
     return (await own).find((r) => r.key === key);
   };
@@ -1919,6 +2524,8 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const unsharedPeople: string[] = [];
+  let personLabels = x.personLabels;
   if (wantsPeople) {
     if (
       viewerId &&
@@ -1931,13 +2538,27 @@ async function resolveExtras(
       );
     for (const id of new Set(x.people)) {
       const user = isId(id) ? await getUser(env, id) : null;
-      if (
-        !user ||
-        (user.status ?? "active") !== "active" ||
-        !(await accessLevel(env, callerOf(user), artifactId))
-      )
-        throw unknownKey(id);
+      if (!user || (user.status ?? "active") !== "active") throw unknownKey(id);
+      const canRead = Boolean(
+        await accessLevel(env, callerOf(user), artifactId),
+      );
+      if (!canRead) {
+        if (!opts.allowUnsharedPeople || isOutsideUser(env, user))
+          throw unknownKey(id);
+        unsharedPeople.push(user.id);
+      }
       people.push(user.id);
+    }
+    if (!personLabels) {
+      const { results } = await stmt(
+        env.DB,
+        "select id, handle from users where id in (select value from json_each(?)) and handle is not null",
+      )
+        .bind(JSON.stringify(people))
+        .all<{ id: string; handle: string }>();
+      personLabels = Object.fromEntries(
+        results.map((row) => [row.id, row.handle]),
+      );
     }
   }
   let ask: NewExtras["ask"];
@@ -2043,6 +2664,12 @@ async function resolveExtras(
       "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
     );
   if (others.length > 0) {
+    // #3376: other people's agents stay owner and editor only.
+    if (!opts.moderator)
+      throw new ApiError(
+        "forbidden",
+        "Only the owner and editors can mention other people's agents.",
+      );
     // 1: an outside member names only their own agents.
     if (viewerId && (await isOutsideMember(env, viewerId)))
       throw new ApiError("forbidden", OWN_AGENTS_ONLY);
@@ -2081,6 +2708,15 @@ async function resolveExtras(
       if (!wake) agents.delete(e.agent.key);
     }
   }
+  if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
+    const faces = await askerFaces(
+      env,
+      { userId: viewerId, short: null, guest: false },
+      unsharedPeople.map((ref) => ({ kind: "user", ref })),
+    );
+    const names = faces.map((f) => f.name).join(", ");
+    notice = `${names} can't see this page. Ask the owner to share it.`;
+  }
   // #3164: a mention no longer creates a page follow; later replies reach the
   // mentioned agent through thread_reply participants (#1900).
   return {
@@ -2097,7 +2733,7 @@ async function resolveExtras(
               .map((a) => storedAgent(a)),
           }
         : {}),
-      ...(people.length ? { people } : {}),
+      ...(people.length ? { people, personLabels } : {}),
       ...(held.length ? { held } : {}),
     },
     held,
@@ -2113,6 +2749,7 @@ async function resolveExtras(
     ...(notice ? { notice } : {}),
     ...(gate ? { gate } : {}),
     ...(crossReplace ? { crossReplace } : {}),
+    ...(askIn?.slot ? { slot: askIn.slot } : {}),
   };
 }
 
@@ -2263,7 +2900,9 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   const found = await Promise.all(
     keys.map((k) => {
       const a = byKey.get(k) as { userId: string; address: BusAddress };
-      return agentIdentityOf(env, a.userId, a.address);
+      return roleIdFromKey(k)
+        ? null
+        : agentIdentityOf(env, a.userId, a.address);
     }),
   );
   const ids = new Map(keys.map((k, i) => [k, found[i]]));
@@ -2306,7 +2945,11 @@ async function addThreadInner(
   a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
   who: CommentWho,
   viewer: CommentViewer,
-  raw: { anchor: unknown; body: unknown } & CommentExtras,
+  raw: {
+    anchor: unknown;
+    body: unknown;
+    notifyPageAgent?: boolean;
+  } & CommentExtras,
   opts: ExtrasOpts = {},
 ): Promise<Thread> {
   const pics = raw.pictures ?? [];
@@ -2333,7 +2976,8 @@ async function addThreadInner(
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
-    anchor.kind === "note" &&
+    // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
+    raw.notifyPageAgent !== false &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
@@ -2392,7 +3036,7 @@ async function addThreadInner(
           },
         ]
       : []),
-    ...(await authorParticipant(a.id, who)),
+    ...(await authorParticipant(env, a.id, who)),
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
@@ -2420,6 +3064,34 @@ async function addThreadInner(
     throw e;
   }
   const root = t.comments[0];
+  if (root?.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId: a.id,
+        key: r.slot,
+        threadId: t.id,
+        commentId: root.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, a.id)
+        .commentsDelete({
+          threadId: t.id,
+          commentId: root.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId: a.id,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
@@ -2439,8 +3111,10 @@ async function addThreadInner(
       heldAskOwners(r.held),
     );
   // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
-  if (root?.ask?.replaces)
+  if (root?.ask?.replaces) {
     await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
+    invalidateAskSlotsCache(a.id);
+  }
   let crossNotice: string | undefined;
   if (root?.ask && r.crossReplace)
     crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
@@ -2483,40 +3157,60 @@ export async function askingAddress(
   const rows = await call(() =>
     stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
   );
-  const row = rows
-    .flatMap(([, ps]) => ps)
-    .find(
-      (p) => p.owner === author.ref && p.identity?.identityId === id.identityId,
-    );
-  if (!row) return null;
+  const participants = rows.flatMap(([, ps]) => ps);
+  const direct = participants.find(
+    (p) => p.owner === author.ref && p.identity?.identityId === id.identityId,
+  );
   // Fail closed: a fresh, uncached read of the owner's own hub must give the
-  // identity's current name, and that name must still be this identity's. A
-  // miss, a timeout, an error or another agent holding the name sends nothing.
+  // identity's current name (or the role it held when posting this ask), and a
+  // miss, timeout, error or another agent holding the name sends nothing.
   const none = (reason: string): null => {
     logInfo("ask_asker_unresolved", { artifactId, threadId, reason });
     return null;
   };
   const origin = askedAt ? Date.parse(askedAt) : Number.NaN;
   const originAt = Number.isFinite(origin) ? { originAt: origin } : {};
-  const current = (await agentNamesOf(env, row.owner, [id.identityId])).get(
+  const face = (await agentFacesOf(env, author.ref, [id.identityId])).get(
     id.identityId,
   );
+  if (!direct) {
+    const time = Number.isFinite(origin) ? origin : Date.now();
+    const interval = face?.intervals?.find(
+      (r) => r.since <= time && (r.until === null || time < r.until),
+    );
+    if (!interval) return null;
+    const rKey = await roleKey(
+      artifactId,
+      author.ref,
+      interval.namespace,
+      interval.roleId,
+    );
+    const roleRow = participants.find(
+      (p) => p.owner === author.ref && p.key === rKey,
+    );
+    if (!roleRow) return null;
+    const address = { namespace: roleRow.namespace, name: interval.role };
+    if (!BusAddressSchema.safeParse(address).success)
+      return none("bad_address");
+    return { ...address, roleId: interval.roleId, ...originAt };
+  }
+  const current = face?.name;
   if (!current) {
     // #3132: the session is gone from its hub. If it handed its role on and
     // posted this ask while it held it, the role's live holder is the asker
     // now, as the hub answers it (roleForward); otherwise nothing is sent.
     const holder = await roleHolderFor(
       env,
-      row.owner,
+      direct.owner,
       id.identityId,
       Number.isFinite(origin) ? origin : Date.now(),
     );
     if (!holder) return none("no_current_name");
     return { ...holder, ...originAt };
   }
-  const address = { namespace: row.namespace, name: current };
+  const address = { namespace: direct.namespace, name: current };
   if (!BusAddressSchema.safeParse(address).success) return none("bad_address");
-  const at = await agentIdentityOf(env, row.owner, address);
+  const at = await agentIdentityOf(env, direct.owner, address);
   if (at?.identityId !== id.identityId) return none("name_not_theirs");
   return { ...address, identityId: id.identityId, ...originAt };
 }
@@ -2582,6 +3276,14 @@ async function threadReply(
       }),
     );
     if (due.length === 0) return c;
+    // Include explicitly mentioned/held roles (excluded from `due` above) so a
+    // legacy session row for the same role does not send a duplicate reply notice.
+    const roleScope: StoredParticipant[] = [
+      ...due,
+      ...r.agents.map((x) => participantOf(x.agent)),
+      ...(r.held ?? []).map((h) => ({ kind: "agent" as const, ...h.agent })),
+    ];
+    const lctx = await legacyRoleCtx(env, roleScope);
     const reached: RosterAgent[] = [];
     const heldNow: { agent: HeldAgent; way: string }[] = [];
     const users = new Map<string, boolean>();
@@ -2590,6 +3292,7 @@ async function threadReply(
     let senderGate: MentionGate | undefined;
     let outside: boolean | undefined;
     for (const p of due) {
+      if (shadowedByRole(p, roleScope, lctx)) continue;
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
         // Another person's agent: not for an outside member, and under the mention limits.
@@ -2790,8 +3493,23 @@ async function addReplyInner(
       "bad_request",
       "A comment that mentions an agent needs text",
     );
-  const [me] = await authorParticipant(artifactId, who);
+  const [me] = await authorParticipant(env, artifactId, who);
   const participants = [...r.participants, ...(me ? [me] : [])];
+  // #3335: when a role holder answers an earlier session-keyed request (#2577),
+  // carry its session roster key so askedByOf still verifies the original target.
+  let sessionKey: string | undefined;
+  if (
+    me &&
+    extras.requestCommentId &&
+    roleIdFromKey(me.key) &&
+    who.kind === "user" &&
+    who.agent?.identity
+  ) {
+    const id = who.agent.identity;
+    const addr = { namespace: id.namespace, name: id.name };
+    if (BusAddressSchema.safeParse(addr).success)
+      sessionKey = await agentKey(artifactId, who.id, addr);
+  }
   // #2508: claimed before the write, given back if it never happens.
   const claim =
     pics.length > 0 && who.kind === "user"
@@ -2810,13 +3528,47 @@ async function addReplyInner(
         ...(participants.length ? { participants } : {}),
         // #2577: proved in the DO write (askedByOf); a reply with no verified agent carries none.
         ...(me && extras.requestCommentId
-          ? { request: { commentId: extras.requestCommentId, key: me.key } }
+          ? {
+              request: {
+                commentId: extras.requestCommentId,
+                key: me.key,
+                ...(sessionKey ? { sessionKey } : {}),
+              },
+            }
           : {}),
       }),
     );
   } catch (e) {
     if (claim) await releasePictures(env, claim.holder);
     throw e;
+  }
+  if (c.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId,
+        key: r.slot,
+        threadId,
+        commentId: c.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, artifactId)
+        .commentsDelete({
+          threadId,
+          commentId: c.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
   }
   if (claim) await bindPictures(env, claim.holder, threadId, c.id);
   opts.written?.(c);
@@ -2833,8 +3585,10 @@ async function addReplyInner(
       askInfo(c),
       heldAskOwners(r.held),
     );
-  if (c.ask?.replaces)
+  if (c.ask?.replaces) {
     await indexDeleted(env, artifactId, threadId, c.ask.replaces, false);
+    invalidateAskSlotsCache(artifactId);
+  }
   if (c.ask && r.crossReplace) {
     const n = await finishCrossReplace(env, who, viewer, r.crossReplace, {
       artifactId,
@@ -3041,6 +3795,7 @@ export async function answerAsk(
   if (decided) await indexAnswered(env, artifactId, commentId);
   else if (who.kind === "user")
     await indexWeighed(env, artifactId, commentId, who.id);
+  invalidateAskSlotsCache(artifactId);
   // #2478: the owner's own typed answer on an ask one of their own agents posted.
   if (
     !unchanged &&
@@ -3125,6 +3880,7 @@ export async function takeBackAsk(
       deciderOf(before.ask, before.author),
       askInfo(c),
     );
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
@@ -3138,12 +3894,15 @@ export async function artifactAgents(
   artifactId: string,
   viewerId: string | null,
   guest = false,
+  opts?: { ownOnly?: boolean },
 ): Promise<ArtifactAgent[]> {
   const masked = guest || viewerId === null;
   // #2559: an outside member's @ list holds only their own agents.
-  // A guest's holds none.
+  // A guest's holds none. #3376: a non-editor commenter sees only their own
+  // agents, and outside members keep no mentions when not editor.
   if (viewerId !== null && (await isGuestMember(env, viewerId))) return [];
   const outside = viewerId !== null && (await isOutsideMember(env, viewerId));
+  if (opts?.ownOnly && (viewerId === null || outside)) return [];
   // #2577: what asking each agent does for this viewer, once per owner.
   const verdicts = new Map<string, "listening" | "held" | "off">();
   const askState = async (ownerId: string) => {
@@ -3159,15 +3918,22 @@ export async function artifactAgents(
   };
   const out: ArtifactAgent[] = [];
   for (const a of await agentRoster(env, artifactId, viewerId, true, true)) {
-    if (outside && a.userId !== viewerId) continue;
+    if ((outside || opts?.ownOnly) && a.userId !== viewerId) continue;
     const st = await askState(a.userId);
     out.push({
       key: a.key,
       name: a.name,
+      ...(a.session && !masked ? { session: a.session } : {}),
       online: a.online,
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.linked && !masked ? { linked: a.linked } : {}),
+      ...(a.product && !masked ? { product: a.product } : {}),
+      ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      ...(a.animal && !masked ? { animal: a.animal } : {}),
+      folder: masked ? null : (a.folder ?? null),
+      startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });
@@ -3284,6 +4050,7 @@ export async function withdrawAsk(
   );
   if (out.changed) {
     await indexDeleted(env, artifactId, threadId, commentId, false);
+    invalidateAskSlotsCache(artifactId);
     try {
       await env.DB.batch([
         audit(
@@ -3386,6 +4153,7 @@ export async function setStatus(
     }),
   );
   await indexStatus(env, artifactId, threadId, status);
+  invalidateAskSlotsCache(artifactId);
   return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
 }
 
@@ -3412,18 +4180,32 @@ export async function setThreadAgent(
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
-  const p = rows.get(threadId)?.find((x) => x.key === key);
+  const threadRows = rows.get(threadId) ?? [];
+  const p = threadRows.find((x) => x.key === key);
   if (!p) throw new ApiError("not_found", "Not found");
   if (!(viewer.owner === true || viewer.userId === p.owner))
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
     );
-  await call(() =>
-    stub(env, artifactId).commentsParticipantSet({ threadId, key, removed }),
-  );
+  const targets = [p];
+  if (removed && roleIdFromKey(p.key)) {
+    const lctx = await legacyRoleCtx(env, threadRows);
+    for (const s of threadRows)
+      if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
+  }
+  for (const t of targets)
+    await call(() =>
+      stub(env, artifactId).commentsParticipantSet({
+        threadId,
+        key: t.key,
+        removed,
+      }),
+    );
   if (!removed) return;
-  const w = withdrawHeldFor(env, artifactId, threadId, p);
+  const w = Promise.all(
+    targets.map((t) => withdrawHeldFor(env, artifactId, threadId, t)),
+  ).then(() => undefined);
   if (ctx) ctx.waitUntil(w);
   else await w;
 }
@@ -3474,12 +4256,43 @@ async function withdrawHeldFor(
     );
     // #2240: asks the removed agent authored, so the hub also drops their held ask_answered notices.
     // A failed read costs only the ask ids: the held targets still go.
+    const roleId = roleIdFromKey(p.key);
     const own = await call(() =>
       stub(env, artifactId).commentsAskAuthors({ threadId }),
     )
-      .then((asks) =>
-        asks.filter((a) => isAuthoredBy(a.author, p)).map((a) => a.commentId),
-      )
+      .then(async (asks) => {
+        if (!roleId)
+          return asks
+            .filter((a) => isAuthoredBy(a.author, p))
+            .map((a) => a.commentId);
+        const ids = asks
+          .map((a) =>
+            a.author.kind === "user" && a.author.ref === p.owner
+              ? a.author.agent?.identity?.identityId
+              : undefined,
+          )
+          .filter((x): x is string => Boolean(x));
+        const faces = ids.length
+          ? await agentFacesOf(env, p.owner, ids)
+          : new Map();
+        return asks
+          .filter((a) => {
+            if (isAuthoredBy(a.author, p)) return true;
+            const id =
+              a.author.kind === "user" && a.author.ref === p.owner
+                ? a.author.agent?.identity?.identityId
+                : undefined;
+            return (
+              !!id &&
+              faces
+                .get(id)
+                ?.intervals?.some(
+                  (iv: { roleId: string }) => iv.roleId === roleId,
+                ) === true
+            );
+          })
+          .map((a) => a.commentId);
+      })
       .catch((e) => {
         logError("comment_withdraw_asks_read_failed", e);
         return [] as string[];
@@ -3489,6 +4302,7 @@ async function withdrawHeldFor(
     const req = {
       namespace: p.namespace,
       name: p.name,
+      ...(roleIdFromKey(p.key) && { roleId: roleIdFromKey(p.key) }),
       ...(p.identity ? { identityId: p.identity.identityId } : {}),
       artifactId,
       threadId,
@@ -3569,6 +4383,7 @@ export async function editComment(
     body: c.body,
     held: c.held,
   });
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
@@ -3597,6 +4412,7 @@ export async function deleteComment(
     }),
   );
   await indexDeleted(env, artifactId, threadId, commentId, r?.root === true);
+  invalidateAskSlotsCache(artifactId);
   // #2508: the comment's pictures go with it (the whole thread's with a root).
   await deleteCommentPictures(env, threadId, commentId, r?.root === true).catch(
     (e) => logWarn("comment_pictures_delete_failed", e, { artifactId }),
@@ -3744,13 +4560,25 @@ async function noteMentionActivity(
       const { comments } = await call(() =>
         stub(env, artifactId).commentsGet(threadId),
       );
+      const face = (await agentFacesOf(env, who.id, [me])).get(me);
+      const roleIds = new Set(
+        (face?.intervals ?? [])
+          .filter((iv) => iv.until === null)
+          .map((iv) => iv.roleId),
+      );
       const asked = comments
         .slice(0, -1)
         .some(
           (c) =>
             isTyped(c.author) &&
             c.author.ref === who.id &&
-            c.mentions?.some((m) => own(m) && m.identity?.identityId === me),
+            c.mentions?.some(
+              (m) =>
+                own(m) &&
+                (m.identity?.identityId === me ||
+                  (roleIdFromKey(m.key) !== undefined &&
+                    roleIds.has(roleIdFromKey(m.key) as string))),
+            ),
         );
       if (asked && (await noteMentionReplied(env, who.id)))
         await noteMemberFirst(

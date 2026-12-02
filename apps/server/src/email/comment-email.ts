@@ -1,6 +1,7 @@
 // Comment notice emails (#1467): the template and the unsubscribe token.
 // Product's copy (spec ms8jhYp1q57oEpgq, v2), verbatim. Every user-facing
 // string is in COPY below.
+import { shareRoleLabel } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
 import { escapeHtml } from "../mcp/template.js";
@@ -120,6 +121,217 @@ export function excerptOf(body: string): string {
   );
 }
 
+/** Extra context when emailing an invited member who hasn't signed in yet (#3565). */
+export type InvitedCommentEmailOpts = {
+  instance: string;
+  email: string;
+  appHost: string;
+  logoUrl: string;
+  /** False for private Viewer-only shares where the recipient cannot reply. */
+  canReply: boolean;
+  /** Present when the page was just shared with this invitee from the composer. */
+  sharedRole?: "commenter" | "viewer";
+};
+
+function renderInvitedCommentEmail(p: {
+  author: string;
+  title: string;
+  reason: CommentEmailReason;
+  excerpt: string;
+  url: string;
+  unsubUrl: string;
+  left: string | null;
+  invited: InvitedCommentEmailOpts;
+}): EmailContent {
+  const e = escapeHtml;
+  const author = oneLine(p.author, 120);
+  const title = oneLine(p.title, TITLE_MAX);
+  const instance = oneLine(p.invited.instance, 80);
+  const email = oneLine(p.invited.email, 320);
+  const appHost = oneLine(p.invited.appHost, 255);
+  const sharedRole = p.invited.sharedRole;
+  const roleLabel = sharedRole ? shareRoleLabel(sharedRole) : null;
+  const canReply = p.invited.canReply;
+  const cta = canReply ? "Sign in and reply" : "Sign in to open";
+
+  const subject = sharedRole
+    ? oneLine(`${author} shared “${title}” and mentioned you`, 150)
+    : p.reason === "mention"
+      ? oneLine(`${author} mentioned you on “${title}”`, 150)
+      : oneLine(fill(COPY.subject[p.reason], { author, title }), 150);
+  const heading = sharedRole
+    ? `${author} shared “${title}” with you and mentioned you`
+    : p.reason === "mention"
+      ? `${author} mentioned you on “${title}”`
+      : fill(COPY.opening[p.reason], { author, title });
+
+  const bodyLineText = sharedRole
+    ? `It lives on ${instance}, where any AI agent publishes pages, docs, code and PDFs for your team. You haven't signed in yet: use ${email}.`
+    : canReply
+      ? `You were invited to ${instance} but haven't signed in yet. Sign in with ${email} to read the thread and reply.`
+      : `You were invited to ${instance} but haven't signed in yet. Sign in with ${email} to read the thread.`;
+  const bodyLineHtml = sharedRole
+    ? `It lives on ${e(instance)}, where any AI agent publishes pages, docs, code and PDFs for your team. You haven't signed in yet: use <strong>${e(email)}</strong>.`
+    : canReply
+      ? `You were invited to ${e(instance)} but haven't signed in yet. Sign in with <strong>${e(email)}</strong> to read the thread and reply.`
+      : `You were invited to ${e(instance)} but haven't signed in yet. Sign in with <strong>${e(email)}</strong> to read the thread.`;
+
+  const footerBecause = sharedRole
+    ? `You got this because ${author} shared a page with ${email} on ${instance}. If you weren't expecting it, you can ignore this email.`
+    : p.reason === "mention"
+      ? `You're getting this because ${author} mentioned you.`
+      : fill(COPY.because, { reason: COPY.reason[p.reason] });
+
+  const text = [
+    heading,
+    `${author} · comment\n"${p.excerpt}"`,
+    ...(roleLabel ? [`Page: ${title}\nYour role: ${roleLabel}`] : []),
+    ...(p.left ? [p.left] : []),
+    bodyLineText,
+    `${cta}:\n${p.url}`,
+    "--",
+    `${footerBecause}\n${COPY.stop}: ${p.unsubUrl}`,
+    `Sent by Open Artifacts, self-hosted at ${appHost}.`,
+  ].join("\n\n");
+
+  const metaHtml = roleLabel
+    ? `
+            <table role="presentation" class="oa-panel" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0 0;background-color:#F6F7F9;border:1px solid #E0E3E8;border-radius:8px;">
+              <tr>
+                <td style="padding:12px 16px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                      <td class="oa-muted" style="padding:2px 16px 2px 0;font-size:13px;line-height:20px;color:#5F6670;">Page</td>
+                      <td class="oa-text" style="padding:2px 0;font-size:13px;line-height:20px;font-weight:600;color:#15181C;">${e(title)}</td>
+                    </tr>
+                    <tr>
+                      <td class="oa-muted" style="padding:2px 16px 2px 0;font-size:13px;line-height:20px;color:#5F6670;">Your role</td>
+                      <td class="oa-text-2" style="padding:2px 0;font-size:13px;line-height:20px;color:#454C56;">${e(roleLabel)}</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>`
+    : "";
+
+  const leftHtml = p.left
+    ? `\n            <p class="oa-muted" style="margin:14px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">${e(p.left)}</p>`
+    : "";
+
+  const html = `<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no, url=no">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>${e(subject)}</title>
+<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
+<style>
+  :root { color-scheme: light dark; supported-color-schemes: light dark; }
+  @media (prefers-color-scheme: dark) {
+    .oa-bg { background-color: #131518 !important; }
+    .oa-card { background-color: #1C1F23 !important; border-color: #3B414A !important; }
+    .oa-text { color: #E9EBEE !important; }
+    .oa-text-2 { color: #B7BDC6 !important; }
+    .oa-muted { color: #9097A1 !important; }
+    .oa-rule { border-color: #2C3037 !important; }
+    .oa-panel { background-color: #212429 !important; border-color: #2C3037 !important; }
+    .oa-quote { border-left-color: #7F9CFF !important; }
+    .oa-btn { background-color: #E9EBEE !important; }
+    .oa-btn a { color: #131518 !important; }
+    .oa-link { color: #7F9CFF !important; }
+  }
+  [data-ogsc] .oa-text { color: #E9EBEE !important; }
+  [data-ogsc] .oa-text-2 { color: #B7BDC6 !important; }
+  [data-ogsc] .oa-muted { color: #9097A1 !important; }
+  [data-ogsc] .oa-link { color: #7F9CFF !important; }
+  [data-ogsb] .oa-bg { background-color: #131518 !important; }
+  [data-ogsb] .oa-card { background-color: #1C1F23 !important; }
+  [data-ogsb] .oa-panel { background-color: #212429 !important; }
+  @media (max-width: 600px) {
+    .oa-pad { padding-left: 24px !important; padding-right: 24px !important; }
+    .oa-outer { padding-left: 12px !important; padding-right: 12px !important; }
+  }
+</style>
+</head>
+<body class="oa-bg" style="margin:0;padding:0;width:100%;background-color:#EEF0F3;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;color:#EEF0F3;">“${e(p.excerpt)}”&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;</div>
+<table role="presentation" class="oa-bg" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#EEF0F3;">
+  <tr>
+    <td class="oa-outer" align="center" style="padding:40px 16px;">
+      <!--[if mso]><table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+      <table role="presentation" class="oa-card" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:#FFFFFF;border:1px solid #BEC4CD;border-radius:8px;">
+        <tr>
+          <td class="oa-pad" style="padding:32px 40px 0 40px;">
+            <img src="${e(p.invited.logoUrl)}" width="156" height="44" alt="Open Artifacts" style="display:block;width:156px;height:44px;border:0;outline:none;text-decoration:none;">
+          </td>
+        </tr>
+        <tr>
+          <td class="oa-pad" style="padding:28px 40px 0 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+            <h1 class="oa-text" style="margin:0;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-0.01em;color:#15181C;">${e(heading)}</h1>
+            <table role="presentation" class="oa-panel oa-quote" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 0 0;background-color:#F6F7F9;border:1px solid #E0E3E8;border-left:3px solid #2350D0;border-radius:8px;">
+              <tr>
+                <td style="padding:14px 16px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+                  <p class="oa-muted" style="margin:0 0 4px 0;font-size:12px;line-height:18px;font-weight:600;color:#5F6670;">${e(author)} · comment</p>
+                  <p class="oa-text" style="margin:0;font-size:15px;line-height:22px;color:#15181C;">${e(p.excerpt)}</p>
+                </td>
+              </tr>
+            </table>${metaHtml}${leftHtml}
+            <p class="oa-text-2" style="margin:18px 0 0 0;font-size:15px;line-height:24px;color:#454C56;">${bodyLineHtml}</p>
+          </td>
+        </tr>
+        <tr>
+          <td class="oa-pad" style="padding:24px 40px 0 40px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td class="oa-btn" align="center" bgcolor="#15181C" style="border-radius:6px;background-color:#15181C;">
+                  <!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="${e(p.url)}" style="height:44px;v-text-anchor:middle;width:200px;" arcsize="14%" stroke="f" fillcolor="#15181C"><v:textbox inset="0,0,0,0"><center style="color:#FFFFFF;font-family:'Segoe UI',Arial,sans-serif;font-size:15px;font-weight:600;">${e(cta)}</center></v:textbox></v:roundrect><![endif]-->
+                  <!--[if !mso]><!-->
+                  <a href="${e(p.url)}" target="_blank" style="display:inline-block;padding:12px 22px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:20px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:6px;">${e(cta)}</a>
+                  <!--<![endif]-->
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td class="oa-pad" style="padding:20px 40px 28px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+            <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">If the button doesn't work, paste this link into your browser:<br><a href="${e(p.url)}" target="_blank" class="oa-link" style="color:#2350D0;text-decoration:underline;word-break:break-all;">${e(p.url)}</a></p>
+          </td>
+        </tr>
+        <tr>
+          <td class="oa-pad" style="padding:0 40px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="oa-rule" style="border-top:1px solid #E0E3E8;font-size:0;line-height:0;height:1px;">&nbsp;</td></tr></table>
+          </td>
+        </tr>
+        <tr>
+          <td class="oa-pad" style="padding:20px 40px 32px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+            <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">${e(footerBecause)} <a href="${e(p.unsubUrl)}" target="_blank" class="oa-link" style="color:#2350D0;text-decoration:underline;">${e(COPY.stop)}</a></p>
+            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">Sent by Open Artifacts, self-hosted at ${e(appHost)}.</p>
+          </td>
+        </tr>
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td>
+  </tr>
+</table>
+</body>
+</html>
+`;
+  return {
+    subject,
+    text,
+    html,
+    headers: {
+      "List-Unsubscribe": `<${p.unsubUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
+  };
+}
+
 export function commentEmail(p: {
   /** A person's name, or "{agent} ({person}'s agent)". */
   author: string;
@@ -132,19 +344,33 @@ export function commentEmail(p: {
   settingsUrl: string;
   /** Comments the daily cap left out since the last email. */
   leftOut: number;
+  /** Set when the recipient is a pending invitee (#3565). */
+  invited?: InvitedCommentEmailOpts;
 }): EmailContent {
-  const values: Record<string, string> = {
-    author: oneLine(p.author, 120),
-    title: oneLine(p.title, TITLE_MAX),
-  };
-  const opening = fill(COPY.opening[p.reason], values);
-  const because = fill(COPY.because, { reason: COPY.reason[p.reason] });
   const left =
     p.leftOut === 1
       ? COPY.leftOutOne
       : p.leftOut > 1
         ? fill(COPY.leftOut, { k: String(p.leftOut) })
         : null;
+  if (p.invited) {
+    return renderInvitedCommentEmail({
+      author: p.author,
+      title: p.title,
+      reason: p.reason,
+      excerpt: p.excerpt,
+      url: p.url,
+      unsubUrl: p.unsubUrl,
+      left,
+      invited: p.invited,
+    });
+  }
+  const values: Record<string, string> = {
+    author: oneLine(p.author, 120),
+    title: oneLine(p.title, TITLE_MAX),
+  };
+  const opening = fill(COPY.opening[p.reason], values);
+  const because = fill(COPY.because, { reason: COPY.reason[p.reason] });
   const text = [
     opening,
     `"${p.excerpt}"`,

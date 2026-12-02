@@ -5,6 +5,8 @@ export const LIVE_DOWN =
   "Live status isn't available right now. Reload to try again.";
 export const QUEUE_LEGEND =
   "Live agents receive at once. Queued agents get messages if their machine reconnects within 1 hour; after that the sender is told it expired.";
+export const WAITING_LEGEND =
+  '"Waiting for your OK" shows for Claude Code only. Antigravity and Codex can\'t report it yet.';
 /** Where a machine is approved: the server page the terminal prints (#1291). */
 export const APPROVE_PATH = "/bus/approve";
 
@@ -12,6 +14,7 @@ const TONE = {
   Live: "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]",
   // agy S2b: running, not yet in a conversation.
   Starting: "bg-secondary text-foreground",
+  "Waiting for your OK": "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
   Queued: "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]",
   Offline: "bg-secondary text-muted-foreground",
   Unknown: "bg-secondary text-muted-foreground",

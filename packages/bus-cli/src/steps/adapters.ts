@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -32,8 +32,13 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import {
   compareVersions,
+  MIN_OPENCODE_V1_VERSION,
   OPENCODE_TUI_PLUGIN,
+  OPENCODE_V1_ORIGIN_FILE,
+  OPENCODE_V1_PLUGIN,
   opencodeVersion,
+  supportsOpenCodeV1,
+  supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import { PI_EXTENSION } from "@oa/bus-adapter-pi";
 import {
@@ -42,9 +47,23 @@ import {
   codexBinFile,
   codexBinPin,
   listInstances,
+  readState,
+  versionDir,
 } from "@oa/bus-daemon";
+import { habitsOff } from "@oa/bus-ipc";
 import { hostSlug } from "@oa/shared/secrets";
-import { installAgyRule, uninstallAgyRule } from "./agy-rule.ts";
+import { withAgyConfigLock } from "./agy-config-lock.ts";
+import {
+  type AgyEntryIo,
+  type AgyTarget,
+  installAgyEntries,
+  restoreAgyEntries,
+} from "./agy-proof.ts";
+import {
+  agySettingsFile,
+  installAgyRule,
+  uninstallAgyRule,
+} from "./agy-rule.ts";
 import {
   agyPluginFiles,
   agyPluginState,
@@ -62,14 +81,20 @@ import {
   uninstallProof,
 } from "./claude-proof.ts";
 import {
+  CODEX_HOOK_ENABLED,
+  CODEX_HOOK_TRUST_LINE,
   codexConfig,
   codexEntry,
   codexEntryOf,
+  codexHookCommand,
+  codexHooks,
   entryIs,
   findCodexBin,
   hasCodex,
+  installCodexHook,
   readToml,
   removeCodexEntry,
+  uninstallCodexHook,
   upsertCodexEntry,
 } from "./codex.ts";
 import {
@@ -87,15 +112,18 @@ import {
   installHermes,
   pluginState,
   uninstallHermes,
+  writeManagedPlugin,
 } from "./hermes.ts";
 import {
   installOpenclaw,
+  OPENCLAW_MARKER,
   OPENCLAW_NIX,
   OPENCLAW_NO_CLI,
   OPENCLAW_PLUGIN,
   openclawNix,
   openclawPluginDir,
   openclawPluginState,
+  ownsOpenclawPlugin,
   uninstallOpenclaw,
 } from "./openclaw.ts";
 import {
@@ -129,6 +157,7 @@ export type Exec = (
 export type Harness =
   | "claude"
   | "opencode"
+  | "cyberstrike"
   | "pi"
   | "omp"
   | "codex"
@@ -141,7 +170,7 @@ export type AdapterDeps = {
   home: string;
   /** Open Artifacts bus home; defaults to `<home>/.oa-bus`. */
   busHome?: string;
-  /** CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, OPENCODE_CONFIG_DIR, PI_CODING_AGENT_DIR, PI_CONFIG_DIR, OMP_PROFILE, PI_PROFILE, CODEX_HOME, PATH. */
+  /** CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME, OPENCODE_CONFIG_DIR, CYBERSTRIKE_CONFIG_DIR, PI_CODING_AGENT_DIR, PI_CONFIG_DIR, OMP_PROFILE, PI_PROFILE, CODEX_HOME, PATH. */
   env?: Record<string, string | undefined>;
   /** The instance's origin: its user-scope Claude entry gets the proof helper (#1822). */
   hub?: string;
@@ -151,6 +180,8 @@ export type AdapterDeps = {
   assets: {
     pi: string;
     opencodePlugin: string;
+    /** Shared OpenCode v1 / CyberStrike in-process plugin bundle (`oa-bus.js`). */
+    opencodeV1Plugin?: string;
     hermes?: string;
     /** The built OpenClaw plugin folder. */
     openclaw?: string;
@@ -174,6 +205,10 @@ export type InstallResult = {
   absent: Harness[];
   skipped: Skipped[];
   notes: string[];
+  /** OpenCode was configured via the v1 in-process plugin (sessions reload on restart). */
+  opencodeV1: boolean;
+  /** CyberStrike's in-process plugin was installed: running sessions load it on restart. */
+  cyberstrikeRestart: boolean;
   /** OpenCode was configured and `opencode service restart` succeeded. */
   opencodeRestarted: boolean;
   /** OpenCode changed but this runs inside OpenCode: the user restarts it. */
@@ -216,6 +251,7 @@ const NAME = HARNESS_ENTRY;
 const HARNESSES: Harness[] = [
   "claude",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "codex",
@@ -224,19 +260,23 @@ const HARNESSES: Harness[] = [
   "antigravity",
 ];
 
-/**
- * Antigravity (agy) is wired only with OA_BUS_EXPERIMENTAL_AGY=1 until its
- * agent kind is live on the instances (agy S1a) and it can join and get
- * messages (S2, S3). Install also writes the oa-bus agy plugin (S2,
- * steps/antigravity.ts). Uninstall does not wait for it: it removes only our
- * entry and our plugin folder.
- */
-export const AGY_FLAG = "OA_BUS_EXPERIMENTAL_AGY";
-export const agyOn = (env: Record<string, string | undefined> | undefined) =>
-  env?.[AGY_FLAG] === "1";
+/** CyberStrike's config root: $CYBERSTRIKE_CONFIG_DIR, else $XDG_CONFIG_HOME/cyberstrike, else ~/.config/cyberstrike. */
+export const cyberstrikeConfigDir = (
+  home: string,
+  env: Record<string, string | undefined> = {},
+) =>
+  env.CYBERSTRIKE_CONFIG_DIR ??
+  join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "cyberstrike");
+
+/** CyberStrike is on PATH or its config folder exists. */
+export const hasCyberstrike = (
+  deps: Pick<AdapterDeps, "home" | "which" | "env">,
+) =>
+  deps.which("cyberstrike") ||
+  present(cyberstrikeConfigDir(deps.home, deps.env ?? {}));
 
 /** agy is on PATH, or its folders are under ~/.gemini. */
-const hasAgy = (deps: Pick<AdapterDeps, "home" | "which">) =>
+export const hasAgy = (deps: Pick<AdapterDeps, "home" | "which">) =>
   deps.which("agy") ||
   present(join(deps.home, ".gemini", "antigravity-cli")) ||
   present(join(deps.home, ".gemini", "antigravity"));
@@ -251,6 +291,9 @@ export const agyServer = (busBin: string[]) => ({
 export const readAssets = (): AdapterDeps["assets"] => ({
   pi: readFileSync(PI_EXTENSION, "utf8"),
   opencodePlugin: readFileSync(OPENCODE_TUI_PLUGIN, "utf8"),
+  ...(existsSync(OPENCODE_V1_PLUGIN)
+    ? { opencodeV1Plugin: readFileSync(OPENCODE_V1_PLUGIN, "utf8") }
+    : {}),
   // A folder, not text: the plugin is several Python files.
   hermes: HERMES_PLUGIN,
   // Built from packages/bus-adapter-openclaw (the CLI's bundle step does it).
@@ -283,12 +326,29 @@ const homeLine = (ob: string) =>
   `process.env.OA_BUS_HOME ||= ${JSON.stringify(ob)};`;
 const withHome = (text: string, ob: string | undefined) =>
   ob === undefined ? text : `${homeLine(ob)}\n${text}`;
+const homed = (file: string, ob: string | undefined): boolean => {
+  if (!existsSync(file)) return false;
+  const first = readFileSync(file, "utf8").split("\n", 1)[0] ?? "";
+  return ob === undefined
+    ? !first.startsWith("process.env.OA_BUS_HOME ||=")
+    : first === homeLine(ob);
+};
+
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+const assetRecord = (busDir: string, file: string) =>
+  join(busDir, "adapter-assets", digest(resolve(file)));
+function writeAdapterAsset(busDir: string, file: string, text: string) {
+  writeAtomic(file, text, 0o644);
+  writeAtomic(assetRecord(busDir, file), digest(text), 0o600);
+}
 
 export const paths = (deps: AdapterDeps) => {
   const env = deps.env ?? {};
   const opencode =
     env.OPENCODE_CONFIG_DIR ??
     join(env.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "opencode");
+  const cyberstrike = cyberstrikeConfigDir(deps.home, env);
   const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
   return {
     claude: claudeConfigFile(deps.home, env),
@@ -298,6 +358,10 @@ export const paths = (deps: AdapterDeps) => {
       join(opencode, "opencode.jsonc"),
     ],
     opencodeCli: join(opencode, "cli.json"),
+    // OpenCode v1 & CyberStrike auto-load `{plugin,plugins}/*.js`.
+    opencodeV1Plugin: join(opencode, "plugins", "oa-bus.js"),
+    cyberstrikePlugin: join(cyberstrike, "plugins", "oa-bus.js"),
+    opencodeV1Origin: join(busDir, OPENCODE_V1_ORIGIN_FILE),
     record: join(busDir, "install.json"),
     // #1856: where install keeps the OpenCode entry it replaced with the proxy.
     opencodeEntry: join(busDir, OPENCODE_ENTRY_FILE),
@@ -317,8 +381,15 @@ export const paths = (deps: AdapterDeps) => {
     omp: join(ompAgentDir(deps.home, env), "extensions/oa-bus.ts"),
     codex: codexConfig(deps.home, env),
     codexBin: codexBinFile(busDir),
+    codexHookOwner: join(
+      busDir,
+      "codex-hooks",
+      digest(codexHooks(deps.home, env)),
+    ),
     // #1856: where install keeps the Codex entry it swapped for the proxy.
     codexEntry: join(busDir, CODEX_PROXY_ENTRY_FILE),
+    // agy S5: the user's Antigravity pages entries, kept for uninstall (0600).
+    agyPages: join(busDir, "agy-pages-entries.json"),
     // #3108: the Codex entries oa-bus leaves as they are, linked by the daemon's server check.
     codexOaEntries: join(busDir, CODEX_OA_ENTRIES_FILE),
     // agy 1.5's user-level MCP config (`agy mcp add` writes it; the older
@@ -572,6 +643,65 @@ function agyEntryIs(
     Array.isArray(args) &&
     isDeepStrictEqual(args.slice(-2), ["mcp", "antigravity"])
   );
+}
+
+/** #3393: what the Antigravity pages entries step reads and writes. */
+export const agyEntryIo = (
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "busBin" | "hub">,
+): AgyEntryIo => {
+  const p = paths(deps as AdapterDeps);
+  return {
+    file: p.agyMcp,
+    settings: agySettingsFile(deps.home),
+    moved: p.agyPages,
+    write: (text) => {
+      target(p.agyMcp);
+      // Checked as it is read: a file that no longer parses is never written.
+      parseAgyMcp(text, p.agyMcp);
+      writeAtomic(p.agyMcp, text);
+    },
+    writeMoved: (data) => writeAtomic(p.agyPages, data, 0o600),
+    ...(movedHome(deps as AdapterDeps)
+      ? { busHome: movedHome(deps as AdapterDeps) as string }
+      : {}),
+  };
+};
+
+/** agy S5: main, and each added instance by its name (the --name form). */
+export const agyTargets = (
+  deps: Pick<AdapterDeps, "home" | "busHome" | "hub">,
+): AgyTarget[] => {
+  const out: AgyTarget[] = [];
+  const origin = (hub: string) => {
+    try {
+      return new URL(hub).origin;
+    } catch {
+      return undefined;
+    }
+  };
+  const main = deps.hub === undefined ? undefined : origin(deps.hub);
+  if (main !== undefined) out.push({ origin: main });
+  const bus = deps.busHome ?? join(deps.home, ".oa-bus");
+  for (const i of listInstances(bus)) {
+    if (i.main || i.hub === "") continue;
+    const o = origin(i.hub);
+    if (o !== undefined && o !== main) out.push({ origin: o, name: i.name });
+  }
+  return out;
+};
+
+/**
+ * agy S5: the instance's pages entries in agy's config go through the proxy,
+ * so a page an agy session publishes shows as that session. Never stops the install.
+ */
+function agyPagesStep(deps: AdapterDeps, notes: string[]) {
+  try {
+    notes.push(...installAgyEntries(agyEntryIo(deps), agyTargets(deps)).notes);
+  } catch (e) {
+    notes.push(
+      `could not set up the Open Artifacts entry in Antigravity's config: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
 }
 
 /** Writes `next` only when it differs; true if it did. */
@@ -828,6 +958,41 @@ const codexHere = (
 const OC_RESTARTED = "opencode service restarted";
 const OC_MANUAL = "opencode restart left to the user: running inside OpenCode";
 const OC_ISOLATED = "opencode restart left to the user: isolated install";
+const OC_V1_INSTALLED = "opencode v1 in-process plugin installed";
+
+/**
+ * #3577: tells the shared OpenCode v1 / CyberStrike plugin which origin is the
+ * approved instance so `_oa_agent_proof` only goes to that instance's MCP tools.
+ */
+function opencodeV1Origin(deps: AdapterDeps, notes: string[]) {
+  if (deps.hub === undefined) return;
+  try {
+    writeAtomic(
+      paths(deps).opencodeV1Origin,
+      `${JSON.stringify({ origin: new URL(deps.hub).origin })}\n`,
+      0o600,
+    );
+  } catch (e) {
+    notes.push(
+      `could not write ${paths(deps).opencodeV1Origin}: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+}
+
+/** Removes our managed v1 plugin file only when its digest still matches our receipt. */
+function removeManagedV1Plugin(busDir: string, file: string): boolean {
+  if (!present(file) || !lstatSync(file).isFile()) return false;
+  const rec = assetRecord(busDir, file);
+  if (!present(rec)) return false;
+  try {
+    if (readFileSync(rec, "utf8") !== digest(readFileSync(file, "utf8")))
+      return false;
+    rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * True when this ran from a shell OpenCode started: agent tool shells set
@@ -931,9 +1096,25 @@ const install: Record<Harness, Step> = {
       throw new Error(
         "could not read the OpenCode version from `opencode --version`; skipped OpenCode",
       );
-    if ((compareVersions(version, "2.0.0") ?? -1) < 0)
-      throw new Error(`The bus needs OpenCode v2; found ${version}`);
     const p = paths(deps);
+    if (!supportsPromptId(version)) {
+      if (!supportsOpenCodeV1(version))
+        throw new Error(
+          `The bus needs OpenCode ${MIN_OPENCODE_V1_VERSION} or newer; found ${version}`,
+        );
+      if (deps.assets.opencodeV1Plugin === undefined)
+        throw new Error("OpenCode v1 plugin asset is missing");
+      writeAdapterAsset(
+        p.busDir,
+        p.opencodeV1Plugin,
+        withHome(deps.assets.opencodeV1Plugin, movedHome(deps)),
+      );
+      opencodeV1Origin(deps, notes);
+      notes.push(OC_V1_INSTALLED);
+      return "done";
+    }
+    // Upgrading OpenCode v1 -> v2: remove our old v1 plugin if unmodified so v2 doesn't double-load it.
+    removeManagedV1Plugin(p.busDir, p.opencodeV1Plugin);
     const configPath =
       p.opencodeConfigs.find(present) ?? (p.opencodeConfigs[0] as string);
     const config = readJsonc(configPath);
@@ -972,7 +1153,7 @@ const install: Record<Harness, Step> = {
       pluginBefore = readFileSync(pluginFile, "utf8");
     } catch {}
     const touched = { changed: pluginBefore !== pluginText };
-    writeAtomic(pluginFile, pluginText, 0o644);
+    writeAdapterAsset(p.busDir, pluginFile, pluginText);
     if (
       saveText(configPath, config, nextConfig, (d) =>
         isDeepStrictEqual(servers(d)?.[NAME], server),
@@ -996,12 +1177,26 @@ const install: Record<Harness, Step> = {
     return "done";
   },
 
+  async cyberstrike(deps, notes) {
+    if (!hasCyberstrike(deps)) return "absent";
+    if (deps.assets.opencodeV1Plugin === undefined)
+      throw new Error("OpenCode v1 plugin asset is missing");
+    const p = paths(deps);
+    writeAdapterAsset(
+      p.busDir,
+      p.cyberstrikePlugin,
+      withHome(deps.assets.opencodeV1Plugin, movedHome(deps)),
+    );
+    opencodeV1Origin(deps, notes);
+    return "done";
+  },
+
   async pi(deps, notes) {
     if (!deps.which("pi")) return "absent";
-    writeAtomic(
+    writeAdapterAsset(
+      paths(deps).busDir,
       paths(deps).pi,
       withHome(deps.assets.pi, movedHome(deps)),
-      0o644,
     );
     await piEntry(deps, notes);
     return "done";
@@ -1012,10 +1207,10 @@ const install: Record<Harness, Step> = {
     ompOrigin(deps, notes);
     // Pi's step just wrote the one file both load.
     if (sharedFile(deps) && done.includes("pi")) return "done";
-    writeAtomic(
+    writeAdapterAsset(
+      paths(deps).busDir,
       paths(deps).omp,
       withHome(deps.assets.pi, movedHome(deps)),
-      0o644,
     );
     return "done";
   },
@@ -1048,6 +1243,20 @@ const install: Record<Harness, Step> = {
       notes.push(CODEX_NO_BIN);
     }
     await codexEntryStep(deps, notes);
+    const hooksPath = codexHooks(deps.home, deps.env ?? {});
+    if (habitsOff(p.busDir) || !CODEX_HOOK_ENABLED) {
+      const hook = uninstallCodexHook(hooksPath, p.codexHookOwner);
+      if (hook.note) notes.push(hook.note);
+    } else {
+      const hook = installCodexHook(
+        hooksPath,
+        codexHookCommand(deps.busBin, deps.home, p.busDir),
+        p.codexHookOwner,
+      );
+      if (hook.note) notes.push(hook.note);
+      if (hook.status === "added" || hook.status === "updated")
+        notes.push(CODEX_HOOK_TRUST_LINE);
+    }
     return "done";
   },
 
@@ -1063,30 +1272,36 @@ const install: Record<Harness, Step> = {
 
   // agy's mcp_config.json is JSONC: only our entry is edited, the rest stays
   // byte for byte. `agy mcp add` would rewrite the whole file.
-  async antigravity(deps) {
-    if (!agyOn(deps.env) || !hasAgy(deps)) return "absent";
+  async antigravity(deps, notes) {
     const p = paths(deps);
-    const text = readAgy(p.agyMcp);
-    const server = agyServer(deps.busBin);
-    // agy S2b: pinned like the hook, default home too, so the oa_bus tools
-    // read the conversation file the hook wrote, whatever agy's own env says.
-    const home = agyHookHome(deps);
-    const next = upsertAgyMcp(text, NAME, server, home);
-    target(p.agyMcp);
-    const record = readRecord(p.record);
-    const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
-    if (made.length > 0 && record[p.agyMcp] === undefined)
-      writeRecord(p.record, record, { ...record, [p.agyMcp]: made });
-    saveAgy(p.agyMcp, text, next, (d) => agyEntryIs(d, server, home));
-    // agy S2: the plugin whose SessionStart hook joins each conversation.
-    installAgyPlugin(deps.home, agyPluginFiles(deps.busBin, agyHookHome(deps)));
-    // agy S3: the one always-allow rule, for exactly the watcher's line.
-    installAgyRule(
-      deps.home,
-      p.busDir,
-      agyWatchCommand(deps.busBin, agyHookHome(deps)),
-    );
-    return "done";
+    if (!hasAgy(deps)) return "absent";
+    return withAgyConfigLock(deps.home, () => {
+      const text = readAgy(p.agyMcp);
+      const server = agyServer(deps.busBin);
+      // agy S2b: pinned like the hook, default home too, so the oa_bus tools
+      // read the conversation file the hook wrote, whatever agy's own env says.
+      const home = agyHookHome(deps);
+      const next = upsertAgyMcp(text, NAME, server, home);
+      target(p.agyMcp);
+      const record = readRecord(p.record);
+      const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
+      if (made.length > 0 && record[p.agyMcp] === undefined)
+        writeRecord(p.record, record, { ...record, [p.agyMcp]: made });
+      saveAgy(p.agyMcp, text, next, (d) => agyEntryIs(d, server, home));
+      // agy S2: the plugin whose SessionStart hook joins each conversation.
+      installAgyPlugin(
+        deps.home,
+        agyPluginFiles(deps.busBin, agyHookHome(deps)),
+      );
+      // agy S3: the one always-allow rule, for exactly the watcher's line.
+      installAgyRule(
+        deps.home,
+        p.busDir,
+        agyWatchCommand(deps.busBin, agyHookHome(deps)),
+      );
+      agyPagesStep(deps, notes);
+      return "done" as const;
+    });
   },
 };
 
@@ -1171,10 +1386,21 @@ const uninstall: Record<Harness, Step> = {
     writeRecord(p.record, record, left);
     const hadPlugin = existsSync(p.opencodePlugin);
     rmSync(p.opencodePlugin, { recursive: true, force: true });
-    if (!saved.some(Boolean) && !hadPlugin && !restored) return "none";
-    if (deps.which("opencode")) await restartOpencode(deps, notes, true);
-    // No config named Open Artifacts bus any more: only our plugin folder was left.
-    return saved.some(Boolean) || restored ? "done" : "folder";
+    const hadV1 = existsSync(p.opencodeV1Plugin);
+    rmSync(p.opencodeV1Plugin, { force: true });
+    const touchedV2 = saved.some(Boolean) || hadPlugin || restored;
+    if (!touchedV2 && !hadV1) return "none";
+    if (touchedV2 && deps.which("opencode"))
+      await restartOpencode(deps, notes, true);
+    // No config named Open Artifacts bus any more: only our v2 plugin folder was left.
+    return saved.some(Boolean) || restored || hadV1 ? "done" : "folder";
+  },
+
+  async cyberstrike(deps) {
+    const path = paths(deps).cyberstrikePlugin;
+    if (!existsSync(path)) return "none";
+    rmSync(path, { force: true });
+    return "done";
   },
 
   async pi(deps, notes) {
@@ -1227,6 +1453,12 @@ const uninstall: Record<Harness, Step> = {
         saved = true;
       }
     }
+    const hook = uninstallCodexHook(
+      codexHooks(deps.home, deps.env ?? {}),
+      p.codexHookOwner,
+    );
+    if (hook.note) notes.push(hook.note);
+    if (hook.removed) saved = true;
     // The config first: the pin goes only once the entry is gone.
     const pinned = present(p.codexBin);
     rmSync(p.codexBin, { force: true });
@@ -1241,35 +1473,48 @@ const uninstall: Record<Harness, Step> = {
     return uninstallOpenclaw(deps, notes);
   },
 
-  async antigravity(deps) {
+  async antigravity(deps, notes) {
     const p = paths(deps);
-    // Only our marked folder goes; a folder not ours stays as it is.
-    const folder = uninstallAgyPlugin(deps.home);
-    // agy S3: our rule, and only ours, leaves agy's settings.
-    const rule = uninstallAgyRule(
-      deps.home,
-      p.busDir,
-      agyWatchCommand(deps.busBin, agyHookHome(deps)),
-    );
-    const plugin = folder || rule;
-    if (!present(p.agyMcp)) return plugin ? "done" : "none";
-    const before = readAgy(p.agyMcp);
-    const record = readRecord(p.record);
-    const next = (record[p.agyMcp] ?? []).reduce(
-      removeAgyIfEmpty,
-      removeAgyMcp(before, NAME),
-    );
-    const saved = saveAgy(
-      p.agyMcp,
-      before,
-      next,
-      (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
-    );
-    if (record[p.agyMcp] !== undefined) {
-      const { [p.agyMcp]: _, ...left } = record;
-      writeRecord(p.record, record, left);
-    }
-    return saved || plugin ? "done" : "none";
+    return withAgyConfigLock(deps.home, (): "done" | "none" => {
+      // Only our marked folder goes, and only when this bus home owns it (#3201).
+      const folder = uninstallAgyPlugin(deps.home, agyHookHome(deps));
+      // agy S5: the user's pages entries go back first, byte for byte.
+      let put = false;
+      try {
+        const r = restoreAgyEntries(agyEntryIo(deps));
+        put = r.restored.length > 0;
+        notes.push(...r.notes);
+      } catch (e) {
+        notes.push(
+          `could not put your Open Artifacts entry back in ${p.agyMcp}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+      // agy S3: our rule, and only ours, leaves agy's settings.
+      const rule = uninstallAgyRule(
+        deps.home,
+        p.busDir,
+        agyWatchCommand(deps.busBin, agyHookHome(deps)),
+      );
+      const plugin = folder || rule;
+      if (!present(p.agyMcp)) return plugin || put ? "done" : "none";
+      const before = readAgy(p.agyMcp);
+      const record = readRecord(p.record);
+      const next = (record[p.agyMcp] ?? []).reduce(
+        removeAgyIfEmpty,
+        removeAgyMcp(before, NAME),
+      );
+      const saved = saveAgy(
+        p.agyMcp,
+        before,
+        next,
+        (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
+      );
+      if (record[p.agyMcp] !== undefined) {
+        const { [p.agyMcp]: _, ...left } = record;
+        writeRecord(p.record, record, left);
+      }
+      return saved || put || plugin ? "done" : "none";
+    });
   },
 };
 
@@ -1310,6 +1555,7 @@ export const unshownNotes = (notes: string[]) =>
       n !== OC_RESTARTED &&
       n !== OC_MANUAL &&
       n !== OC_ISOLATED &&
+      n !== OC_V1_INSTALLED &&
       !n.startsWith(RESTART_FAILED) &&
       !n.startsWith("removed oa_bus from "),
   );
@@ -1325,6 +1571,8 @@ export async function installAdapters(
     absent,
     skipped,
     notes,
+    opencodeV1: done.includes("opencode") && notes.includes(OC_V1_INSTALLED),
+    cyberstrikeRestart: done.includes("cyberstrike"),
     opencodeRestarted: notes.includes(OC_RESTARTED),
     opencodeRestartByUser:
       notes.includes(OC_MANUAL) || notes.includes(OC_ISOLATED),
@@ -1378,6 +1626,42 @@ export function opencodeProxyProblem(
   return undefined;
 }
 
+export function opencodeV1Configured(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env">,
+): boolean {
+  const p = paths(deps as AdapterDeps);
+  return homed(p.opencodeV1Plugin, movedHome(deps));
+}
+
+export function opencodeV2Configured(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env">,
+): boolean {
+  try {
+    const p = paths(deps as AdapterDeps);
+    const ob = movedHome(deps);
+    const homeOf = (env: unknown): string | undefined =>
+      typeof env === "object" && env !== null
+        ? ((env as Doc).OA_BUS_HOME as string | undefined)
+        : undefined;
+    return (
+      p.opencodeConfigs.filter(present).some((f) => {
+        const d = parseJsonc(readFileSync(f, "utf8"), f);
+        const e = (servers(d)?.[NAME] ?? (d.mcp as Doc | undefined)?.[NAME]) as
+          | Doc
+          | undefined;
+        return e !== undefined && homeOf(e.environment) === ob;
+      }) &&
+      listed(
+        parseJsonc(readFileSync(p.opencodeCli, "utf8"), p.opencodeCli),
+        p.opencodePlugin,
+      ) &&
+      homed(join(p.opencodePlugin, "tui.js"), ob)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type AdapterState = "configured" | "missing" | "absent";
 
 /** Read-only: whether each harness on PATH has Open Artifacts bus registered. Never execs. */
@@ -1404,25 +1688,20 @@ export function checkAdapters(
     typeof env === "object" && env !== null
       ? ((env as Doc).OA_BUS_HOME as string | undefined)
       : undefined;
-  const homed = (file: string) => {
-    if (!existsSync(file)) return false;
-    const first = readFileSync(file, "utf8").split("\n", 1)[0] ?? "";
-    const ob = movedHome(deps);
-    return ob === undefined
-      ? !first.startsWith("process.env.OA_BUS_HOME ||=")
-      : first === homeLine(ob);
-  };
+  const ob = movedHome(deps);
   const state = (h: Harness, ok: () => boolean): AdapterState =>
     !(h === "omp"
       ? hasOmp(deps)
       : h === "codex"
         ? codexHere(deps)
-        : h === "openclaw"
-          ? // Plugin commands are off in Nix mode: nothing here to wire.
-            deps.which(h) && !openclawNix(deps.env)
-          : h === "antigravity"
-            ? agyOn(deps.env) && hasAgy(deps)
-            : deps.which(h))
+        : h === "cyberstrike"
+          ? hasCyberstrike(deps)
+          : h === "openclaw"
+            ? // Plugin commands are off in Nix mode: nothing here to wire.
+              deps.which(h) && !openclawNix(deps.env)
+            : h === "antigravity"
+              ? hasAgy(deps)
+              : deps.which(h))
       ? "absent"
       : safely(ok)
         ? "configured"
@@ -1437,20 +1716,22 @@ export function checkAdapters(
     opencode: state(
       "opencode",
       () =>
-        p.opencodeConfigs.filter(present).some((f) => {
+        homed(p.opencodeV1Plugin, ob) ||
+        (p.opencodeConfigs.filter(present).some((f) => {
           const d = parseJsonc(readFileSync(f, "utf8"), f);
           const e = (servers(d)?.[NAME] ??
             (d.mcp as Doc | undefined)?.[NAME]) as Doc | undefined;
           return e !== undefined && homeOf(e.environment) === movedHome(deps);
         }) &&
-        listed(
-          parseJsonc(readFileSync(p.opencodeCli, "utf8"), p.opencodeCli),
-          p.opencodePlugin,
-        ) &&
-        homed(join(p.opencodePlugin, "tui.js")),
+          listed(
+            parseJsonc(readFileSync(p.opencodeCli, "utf8"), p.opencodeCli),
+            p.opencodePlugin,
+          ) &&
+          homed(join(p.opencodePlugin, "tui.js"), ob)),
     ),
-    pi: state("pi", () => homed(p.pi)),
-    omp: state("omp", () => homed(p.omp)),
+    cyberstrike: state("cyberstrike", () => homed(p.cyberstrikePlugin, ob)),
+    pi: state("pi", () => homed(p.pi, ob)),
+    omp: state("omp", () => homed(p.omp, ob)),
     codex: state("codex", () =>
       entryIs(
         codexEntryOf(readToml(p.codex).doc),
@@ -1569,6 +1850,137 @@ export function skippedProxyEntries(
       out.push({ harness: "OpenCode", note });
   } catch {}
   return out;
+}
+
+export type RefreshResult = { refreshed: Harness[]; skipped: Skipped[] };
+
+/**
+ * #3174: on daemon start (so after every auto-update restart), brings the
+ * wiring install copied up to this version: the Pi / oh-my-pi extension file,
+ * OpenCode's TUI plugin file, the Codex SessionStart hook, and the Hermes and
+ * OpenClaw plugin folders. Only what is already there and ours; never adds a
+ * harness, never edits a harness config, never restarts a service, never
+ * prompts. OpenCode's MCP entry runs `<busHome>/bin`, so it is new already.
+ * Never throws.
+ */
+export async function refreshAdapters(
+  deps: AdapterDeps,
+): Promise<RefreshResult> {
+  if (deps.busBin.length === 0) return { refreshed: [], skipped: [] };
+  const refreshed: Harness[] = [];
+  const skipped: Skipped[] = [];
+  const p = paths(deps);
+  const ob = movedHome(deps);
+  const refreshFile = (file: string, text: string, asset: string): boolean => {
+    if (!present(file) || !lstatSync(file).isFile()) return false;
+    const before = readFileSync(file, "utf8");
+    if (before === text) return false;
+    const record = assetRecord(p.busDir, file);
+    if (present(record)) {
+      if (readFileSync(record, "utf8") !== digest(before)) return false;
+    } else {
+      // Pre-record installs retain the prior release bundle on a successful switch.
+      const { current, previous } = readState(p.busDir);
+      if (
+        ![current, previous].some((version) => {
+          if (!version) return false;
+          const prior = join(versionDir(p.busDir, version), "assets", asset);
+          return (
+            existsSync(prior) &&
+            withHome(readFileSync(prior, "utf8"), ob) === before
+          );
+        })
+      )
+        return false;
+    }
+    writeAdapterAsset(p.busDir, file, text);
+    return true;
+  };
+  const step = async (
+    harness: Harness,
+    fn: () => Promise<boolean> | boolean,
+  ) => {
+    try {
+      if (await fn()) refreshed.push(harness);
+    } catch (e) {
+      skipped.push({
+        harness,
+        reason: e instanceof Error ? e.message : String(e),
+      });
+    }
+  };
+  await step("opencode", () => {
+    const v2 = refreshFile(
+      join(p.opencodePlugin, "tui.js"),
+      withHome(deps.assets.opencodePlugin, ob),
+      "opencode-tui/tui.js",
+    );
+    const v1 =
+      deps.assets.opencodeV1Plugin !== undefined &&
+      refreshFile(
+        p.opencodeV1Plugin,
+        withHome(deps.assets.opencodeV1Plugin, ob),
+        "opencode-v1/oa-bus.js",
+      );
+    return v2 || v1;
+  });
+  await step(
+    "cyberstrike",
+    () =>
+      deps.assets.opencodeV1Plugin !== undefined &&
+      refreshFile(
+        p.cyberstrikePlugin,
+        withHome(deps.assets.opencodeV1Plugin, ob),
+        "opencode-v1/oa-bus.js",
+      ),
+  );
+  await step("pi", () =>
+    refreshFile(p.pi, withHome(deps.assets.pi, ob), "oa-bus.ts"),
+  );
+  if (p.omp !== p.pi)
+    await step("omp", () =>
+      refreshFile(p.omp, withHome(deps.assets.pi, ob), "oa-bus.ts"),
+    );
+  await step("codex", () => {
+    if (!present(p.codex)) return false;
+    if (
+      !entryIs(
+        codexEntryOf(readToml(p.codex).doc),
+        codexEntry(deps.busBin, deps.home, p.busDir),
+        true,
+      )
+    )
+      return false;
+    const hooksPath = codexHooks(deps.home, deps.env ?? {});
+    if (habitsOff(p.busDir) || !CODEX_HOOK_ENABLED)
+      return uninstallCodexHook(hooksPath, p.codexHookOwner).removed;
+    const hook = installCodexHook(
+      hooksPath,
+      codexHookCommand(deps.busBin, deps.home, p.busDir),
+      p.codexHookOwner,
+    );
+    return hook.status === "added" || hook.status === "updated";
+  });
+  await step(
+    "hermes",
+    async () =>
+      deps.assets.hermes !== undefined &&
+      (await installHermes(deps, "refresh")) === "done",
+  );
+  await step("openclaw", () => {
+    if (!deps.which("openclaw") || openclawNix(deps.env)) return false;
+    const dest = openclawPluginDir(deps.home, deps.env ?? {});
+    const shipped = deps.assets.openclaw;
+    if (
+      !shipped ||
+      !ownsOpenclawPlugin(deps, dest) ||
+      openclawPluginState(dest, shipped) !== "stale"
+    )
+      return false;
+    writeManagedPlugin(dest, shipped, OPENCLAW_MARKER, true, deps);
+    return true;
+  });
+  return { refreshed, skipped };
 }
 
 /**

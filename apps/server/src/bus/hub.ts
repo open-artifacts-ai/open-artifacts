@@ -3,16 +3,22 @@ import { createHash } from "node:crypto";
 import {
   AGENT_CAP_MESSAGES,
   type AgentKind,
+  AgentRefSchema,
   type AgentUpFrame,
   BUS_CAPS,
+  BUS_MAX_CAPS_HEADER,
+  type BusCap,
   BusNameSchema,
   type ClientFrame,
+  CODEX_VERDICT_HEADER,
   CodexDirectCallIdSchema,
   CodexExecCallIdSchema,
   CodexItemIdSchema,
+  type CodexLinkReason,
   CodexThreadIdSchema,
   CodexToolNameSchema,
   candidateName,
+  type DeliverQueuedFrame,
   decodeClientFrame,
   droppedRefusedChars,
   encodeFrame,
@@ -25,11 +31,13 @@ import {
   impersonates,
   isFallbackName,
   isId,
+  LEGACY_MAX_CAPS,
   LIMITS,
   LinkProofHashSchema,
   MAILBOX_BYTES_CAP,
   MAILBOX_PENDING_CAP,
   MAILBOX_RETAIN_MS,
+  MAX_CAPS,
   MachineLabelSchema,
   type NameKind,
   type NoticeMeta,
@@ -37,6 +45,8 @@ import {
   newId,
   PING,
   PONG,
+  PRIOR_MAX_CAPS,
+  parseMaxCapsHeader,
   REFUSAL_REASONS,
   RENAME_MESSAGES,
   type RefusalReason,
@@ -45,8 +55,10 @@ import {
   semverGte,
   suffixName,
   utf8Bytes,
+  WAITING_PERMISSION_HEADER,
 } from "@oa/bus-protocol";
 import {
+  type AwayRoleAction,
   BUS_LINK_MAX,
   BUS_REACH_MAX,
   BUS_ROLE_MAX,
@@ -59,7 +71,7 @@ import {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
+import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
@@ -68,10 +80,11 @@ import {
   type BusCloseKind,
   busCloseKind,
   MAX_ACTIVE_MACHINES,
+  NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
-import { agentKey } from "../services/comment-agents.js";
+import { agentKey, roleKey } from "../services/comment-agents.js";
 import {
   artifactIdOf,
   follow,
@@ -86,9 +99,17 @@ import {
   namedRecorded,
   noteAgentNamed,
 } from "../services/onboarding-firsts.js";
-import { VERSION } from "../version.gen.js";
+import {
+  dropPermissionPush,
+  dropPermissionPushesForAgents,
+  dropRolePush,
+  queuePermissionPush,
+  queueRolePush,
+} from "../services/push.js";
+import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
+import { PendingVersionLinks, type VersionTarget } from "./late-version.js";
 import {
   decideLinkProposal,
   expireLinkProposalsOfMachine,
@@ -128,8 +149,10 @@ import {
   viewReachProposal,
 } from "./reach-proposals.js";
 import {
+  closeStalePendingProposals,
   type DecideResult,
   decideProposal,
+  decideProposalById,
   expireByCredential,
   expireProposals,
   listProposals,
@@ -137,20 +160,37 @@ import {
   type ProposeInput,
   type ProposeResult,
   propose,
+  refuseFreedRoleProposals,
   type ViewResult,
   viewProposal,
 } from "./role-proposals.js";
 import {
+  type AgentNameRow,
+  claimNameRole,
+  closeStaleProposalsForRole,
   deleteRole,
+  foldAutoRoleInto,
   formerReservedSql,
+  type HandOverResult,
+  handOver,
   listRoles,
+  type MoveAudit,
+  moveNotices,
+  type PutRoleEffects,
+  type PutRoleOptions,
   type PutRoleResult,
+  pendingMoveAudits,
   putRole,
+  type RoleFaceRow,
   type RoleMove,
   resolveRoleAnywhere,
   resolveRoleIn,
+  roleFaces,
   roleForward,
+  roleHasReach,
+  roleIntervals,
   roleTakenSql,
+  settleMoveAudits,
 } from "./roles.js";
 import {
   AGENT_COLS,
@@ -164,19 +204,32 @@ import { HUB_SCHEMA, migrateHub } from "./schema.js";
 import {
   applyDueStatus,
   applyStatus,
+  applyWaiting,
   clearStatus,
+  dueWaitingNotifications,
   nextStatusDue,
+  nextWaitingNotifyDue,
   STATUS_CLEAR,
   type StatusChange,
   statusWire,
+  WAITING_NOTIFY_MS,
+  waitingWire,
 } from "./status.js";
 import {
+  firstReleaseObservation,
+  LAG_NOTICE_MS,
   markStopped,
   noteHello,
+  noteMachineVersion,
+  RELEASE_LAG_HUB,
+  type ReleaseDeadline,
   readUpdateState,
+  reconcileReleaseLag,
   recordReport,
+  refreshMachineLag,
+  releaseOf,
+  releaseOfferOwners,
   STOPPED_AFTER_MS,
-  soakEnds,
   targetFor,
   type UpdateState,
 } from "./updates.js";
@@ -235,8 +288,6 @@ const CLOSE_CLEAR = `${STATUS_CLEAR}, proof_hash = null`;
 const REVOKED_AT_KEY = "revoked_at";
 /** meta key: when the earliest `switching` report's 5 minutes end (ms); absent: none waits (#2552). */
 const UPDATE_DUE_KEY = "update_due";
-/** meta: when the default release's 24 h soak ends (#2552): the alarm then re-tells the sockets. */
-const SOAK_DUE_KEY = "update_soak_due";
 /**
  * Latest alarm time ever asked of workerd, which throws past year 2189. A
  * later deadline is clamped here (and re-checked when this alarm fires).
@@ -323,7 +374,11 @@ type ErrorCode = Extract<ServerFrame, { type: "error" }>["code"];
  * processed and its close runs no bookkeeping.
  */
 type Attachment = {
+  waitingPermission?: true;
+  /** #3242: cap ceiling declared by the client via BUS_MAX_CAPS_HEADER on upgrade. */
+  clientMaxCaps?: number;
   machineId: string;
+  codexVerdicts?: true;
   replaced?: true;
   revoked?: true;
   /**
@@ -366,8 +421,11 @@ const idsGated = (ws: WebSocket | null): boolean => {
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.ids);
 };
 
-/** What this hub supports, listed in `hello_ok.caps` to a hello that listed ids. */
-const HUB_CAPS = [
+/**
+ * Base 16 caps always listed in `hello_ok.caps` to any cap'd hello (fits
+ * pre-#2759 daemons whose decoder caps hello_ok.caps at LEGACY_MAX_CAPS = 16).
+ */
+const BASE_HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.rename,
   BUS_CAPS.roles,
   BUS_CAPS.ids,
@@ -384,12 +442,41 @@ const HUB_CAPS = [
   BUS_CAPS.ackConfirm,
   BUS_CAPS.runVersion,
   BUS_CAPS.noticeMeta,
+];
+const BASE_HUB_CAP_SET = new Set<string>(BASE_HUB_CAPS);
+
+/**
+ * What this hub supports. Caps beyond BASE_HUB_CAPS are echoed in
+ * `hello_ok.caps` only when the client requested them (and within the client's
+ * cap ceiling), so adding future caps never breaks older 16-cap or 32-cap daemons.
+ */
+const HUB_CAPS: readonly BusCap[] = [
+  ...BASE_HUB_CAPS,
   BUS_CAPS.ownerAway,
   BUS_CAPS.guest,
   BUS_CAPS.mailExpiry,
   BUS_CAPS.sessionsGone,
   BUS_CAPS.codexCheck,
+  BUS_CAPS.waitingPermission,
+  BUS_CAPS.deliveryMeta,
 ];
+const HUB_CAP_SET = new Set<string>(HUB_CAPS);
+
+/** #3539: `deliver.sent_at`, `send.replace_key`, and `active_turn` `receipt_update` go only to `BUS_CAPS.deliveryMeta` sockets. */
+const deliveryMetaGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.deliveryMeta);
+};
+
+/** #3363: waiting_permission status goes to sockets that advertised the upgrade header or hello cap. */
+const waitingPermissionGated = (ws: WebSocket): boolean => {
+  const att = attachmentOf(ws);
+  if (att?.waitingPermission) return true;
+  return (
+    Array.isArray(att?.caps) &&
+    hasCap({ caps: att.caps }, BUS_CAPS.waitingPermission)
+  );
+};
 
 /** #2793 S3b: guest frames and deliveries go only to a socket whose hello listed BUS_CAPS.guest. */
 const guestGated = (ws: WebSocket): boolean => {
@@ -403,6 +490,19 @@ const CODEX_CHECK_WINDOW_MS = 60_000;
 const CODEX_ITEM_LINKS = 50;
 const CODEX_MISS_MS = 5_000;
 const CODEX_MAP_MAX = 2048;
+
+/** #3393: bounds for the event-driven `agent_up` waiter in `agentByNativeRef`. */
+const NATIVE_WAIT_MISS_MS = 60_000;
+const NATIVE_WAIT_MISS_MAX = 256;
+const NATIVE_WAITERS_MAX = 64;
+const nativeWaitKey = (kind: string, nativeRef: string) =>
+  `${kind}\0${nativeRef}`;
+
+/** #3290: bounds for the event-driven `link_bind` waiter after `proof_seen`. */
+const PROOF_GUEST_WAIT_MS = 1_800;
+const PROOF_WAIT_MISS_MS = 5_000;
+const PROOF_WAIT_MISS_MAX = 256;
+const PROOF_WAITERS_MAX = 64;
 
 /** #3108: `codex_call_check` goes to, and `codex_call_checked` comes from, only a socket whose hello listed BUS_CAPS.codexCheck. */
 const codexCheckGated = (ws: WebSocket): boolean => {
@@ -1159,7 +1259,7 @@ function nameTaken(
 ): boolean {
   const lname = name.toLowerCase();
   const scope = global ? "" : "and (a.namespace = ? or a.global = 1)";
-  const role = roleTakenSql(OWNER_ORG_ID, lname, namespace, global);
+  const role = roleTakenSql(OWNER_ORG_ID, lname, namespace, global, selfId);
   const former = formerReservedSql(
     OWNER_ORG_ID,
     lname,
@@ -1391,7 +1491,51 @@ type Assigned = {
   mint: { lname: string; name: string; lbase: string } | null;
   /** #1742: the away agent whose reservation of `name` the newcomer takes over (takeAwayName). */
   reclaim?: string;
+  /**
+   * #3132: the session (live or away) that holds the chosen name asked for.
+   * The newcomer gets a session name it is not offered by and asks to take
+   * the name's role over, never taking it silently (Leo, 2026-11-26).
+   */
+  pending?: { holderId: string; asked: string };
 };
+
+/**
+ * #3132: another session in scope that holds `lname` as its name (live, or
+ * away under its kept reservation), or null.
+ */
+function nameHolder(
+  sql: SqlStorage,
+  namespace: string,
+  lname: string,
+  global: boolean,
+  selfId: string,
+): string | null {
+  if (!global) {
+    const role = one<{ holder: string | null }>(
+      sql,
+      "select agent_id as holder from roles where org_id = ? and namespace = ? and lname = ?",
+      OWNER_ORG_ID,
+      namespace,
+      lname,
+    );
+    if (role) return role.holder === selfId ? null : role.holder;
+  }
+
+  return (
+    one<{ id: string }>(
+      sql,
+      `select id from agents where org_id = ? and lower(name) = ? and id <> ?
+         ${global ? "" : "and namespace = ? and global = 0"}
+         and (live = 1 or exists (select 1 from former_names f where f.agent_id = agents.id
+           and f.kind = 'away' and f.lname = lower(agents.name)))
+       order by live desc limit 1`,
+      OWNER_ORG_ID,
+      lname,
+      selfId,
+      ...(global ? [] : [namespace]),
+    )?.id ?? null
+  );
+}
 
 /**
  * #1916: the name a harness proposal asks for. A harness-made title that reads
@@ -1441,8 +1585,10 @@ function assignName(
   selfId: string,
   now: number,
   kind: NameKind = "chosen",
-  reclaim?: { kind: string },
+  reclaim?: { kind: string; away?: boolean },
   harness = false,
+  /** #3132: a chosen name held by another session asks for its role (pending). */
+  takeover = false,
 ): Assigned {
   if (kind === "default")
     return mintName(sql, namespace, proposed, global, selfId, now);
@@ -1451,11 +1597,34 @@ function assignName(
   const asked = harnessAsked(sql, namespace, proposed, global, selfId, harness);
   for (const base of new Set([asked, FALLBACK_BUS_NAME])) {
     if (free(base)) return { name: base, mint: null };
+    // #3132: a chosen name another session holds is never reclaimed or
+    // suffixed into the address: the newcomer gets a session name and asks.
+    const holder =
+      takeover &&
+      !global &&
+      reclaim &&
+      base === asked &&
+      !droppedRefusedChars(proposed, { harness }) &&
+      !isFallbackName(asked, reclaim.kind) &&
+      !isDefaultAgentName(asked, reclaim.kind, false)
+        ? nameHolder(sql, namespace, asked.toLowerCase(), global, selfId)
+        : null;
+    if (holder !== null)
+      for (let n = 2; n <= MAX_NAME_SUFFIX; n++) {
+        const next = suffixName(base, n);
+        if (free(next))
+          return {
+            name: next,
+            mint: null,
+            pending: { holderId: holder, asked },
+          };
+      }
     // #1742: only the exact chosen name is ever taken back, never a suffix.
     // #1480: and never one reached by dropping refused characters: `OA Manager!`
     // is not `OA Manager`.
     if (
       reclaim &&
+      reclaim.away !== false &&
       base === asked &&
       !droppedRefusedChars(proposed, { harness })
     ) {
@@ -1551,6 +1720,17 @@ function awayHolder(
   // Nothing else holds it: no live agent, no role, and no minted name (the
   // old agent's own included, which nameTaken skips for it).
   if (nameTaken(sql, namespace, name, global, r.agentId, now)) return null;
+  // A project role stays with its holder until the member decides the move.
+  if (
+    !global &&
+    one(
+      sql,
+      "select 1 from roles where org_id = ? and agent_id = ? limit 1",
+      OWNER_ORG_ID,
+      r.agentId,
+    )
+  )
+    return null;
   // #1346: mail that crossed a namespace boundary (admitted by a reach grant,
   // which may be gone by now) waits for its holder: the newcomer may hold no
   // such grant. Pending in-session mail from another namespace blocks the
@@ -1613,6 +1793,7 @@ function takeAwayName(
   namespace: string,
   global: boolean,
   now: number,
+  closedProposals?: string[],
 ): string[] {
   sql.exec(
     "delete from former_names where agent_id = ? and kind = 'away' and lname = ? and global = ? and (global = 1 or namespace = ?)",
@@ -1621,17 +1802,30 @@ function takeAwayName(
     global ? 1 : 0,
     namespace,
   );
-  sql.exec(
+  const movedRoles = all<{ id: string }>(
+    sql,
     `update roles set agent_id = ? where org_id = ? and agent_id = ?
        and (? = 1 or roles.namespace = ?)
+       and not exists (select 1 from roles cur where cur.org_id = roles.org_id and cur.agent_id = ?)
        and not exists (select 1 from reach_grants g
-                        where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)`,
+                        where g.org_id = roles.org_id and g.role_ns = roles.namespace and g.lname = roles.lname)
+     returning id`,
     toId,
     OWNER_ORG_ID,
     fromId,
     global ? 1 : 0,
     namespace,
+    toId,
   );
+  for (const r of movedRoles) {
+    const closed = closeStaleProposalsForRole(
+      sql,
+      OWNER_ORG_ID,
+      { kind: "role", roleId: r.id },
+      now,
+    );
+    if (closedProposals) closedProposals.push(...closed);
+  }
   while (deleteDeliveredBodies(sql, fromId, 500) >= 500) {
     // Next page.
   }
@@ -2003,6 +2197,7 @@ function agentUp(
   machineId: string,
   frame: AgentUpFrame,
   now: number,
+  replacement = false,
 ): {
   reply: ServerFrame;
   change: RosterChange;
@@ -2010,6 +2205,10 @@ function agentUp(
   arms: number[];
   /** #1742: msg_ids that moved to this agent from an away row it took the name from. */
   moved: string[];
+  /** #3524: pending role proposals closed when roles folded or moved on reclaim. */
+  closedProposals: string[];
+  /** #3132: the name it asked for is another session's: it asks for the role. */
+  pending?: { holderId: string; asked: string };
 } {
   const existing = one<{
     id: string;
@@ -2055,18 +2254,99 @@ function agentUp(
     existing !== null &&
     (existing.global !== (frame.global ? 1 : 0) ||
       (!frame.global && existing.namespace !== frame.namespace));
-  const f: AgentUpFrame =
-    existing && moves && !renameAllowed(sql, existing.id, now)
-      ? {
-          ...frame,
-          namespace: existing.namespace,
-          global: existing.global === 1,
-          proposed_name: existing.name,
-          name_kind: undefined,
-        }
-      : frame;
-  if (f !== frame)
+  const moveKept = existing && moves && !renameAllowed(sql, existing.id, now);
+  let f: AgentUpFrame = moveKept
+    ? {
+        ...frame,
+        namespace: existing.namespace,
+        global: existing.global === 1,
+        proposed_name: existing.name,
+        name_kind: undefined,
+      }
+    : frame;
+  if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
+  // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both
+  // non-global and global holders). Only a provably auto-created role
+  // (auto_name = 1, no reach) alongside a single assigned role in the same
+  // namespace folds here; pre-#3389 or multi-role sessions whose roles all have
+  // auto_name = 0 stay untouched until a member picks. Renames run through
+  // assignName + #rekeyFollows so D1 follows, former-name grace, away state and
+  // full collision checks all apply.
+  let roleSynced = false;
+  const closedProposals: string[] = [];
+  if (existing) {
+    let heldRoles = all<{
+      id: string;
+      namespace: string;
+      name: string;
+      lname: string;
+      autoName: number;
+    }>(
+      sql,
+      "select id, namespace, name, lname, auto_name as autoName from roles where org_id = ? and agent_id = ? order by auto_name asc, set_at desc, rowid desc",
+      OWNER_ORG_ID,
+      existing.id,
+    );
+    if (heldRoles.length > 1) {
+      const nonAuto = heldRoles.filter(
+        (r) =>
+          r.autoName !== 1 ||
+          roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const autos = heldRoles.filter(
+        (r) =>
+          r.autoName === 1 &&
+          !roleHasReach(sql, OWNER_ORG_ID, r.namespace, r.lname),
+      );
+      const keep = nonAuto.length === 1 ? nonAuto[0] : undefined;
+      if (
+        keep !== undefined &&
+        autos.length > 0 &&
+        autos.every((a) => a.namespace === keep.namespace)
+      ) {
+        for (const auto of autos) {
+          closedProposals.push(
+            ...foldAutoRoleInto(sql, OWNER_ORG_ID, auto, keep, now),
+          );
+        }
+        heldRoles = [keep];
+      }
+    }
+    const heldRole = heldRoles.length === 1 ? heldRoles[0] : undefined;
+    if (
+      heldRole !== undefined &&
+      (f.global || heldRole.namespace === f.namespace)
+    ) {
+      const superseded =
+        one<{ s: string | null }>(
+          sql,
+          "select superseded_name as s from agents where id = ?",
+          existing.id,
+        )?.s ?? null;
+      const proposedLname = candidateName(f.proposed_name).toLowerCase();
+      const existingLname = existing.name.toLowerCase();
+      const unsynced =
+        heldRole.autoName === 0 && existingLname !== heldRole.lname;
+      const shouldSync =
+        (existingLname === heldRole.lname &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            (superseded !== null && proposedLname === superseded))) ||
+        (unsynced &&
+          (f.name_chosen !== true ||
+            f.name_kind === "default" ||
+            proposedLname === existingLname ||
+            (superseded !== null && proposedLname === superseded)));
+      if (
+        shouldSync &&
+        !nameTaken(sql, f.namespace, heldRole.name, f.global, existing.id, now)
+      ) {
+        f = { ...f, proposed_name: heldRole.name, name_kind: undefined };
+        roleSynced = true;
+      }
+    }
+  }
   let counted = false;
   // A repeat agent_up for a live agent may rename it (#1323).
   let assigned = assignName(
@@ -2077,19 +2357,27 @@ function agentUp(
     id,
     now,
     f.name_kind,
-    { kind: f.kind },
+    { kind: f.kind, away: !replacement },
     // #1916: agent_up carries the harness's title (the daemon sends renames,
     // user-made, as `rename` frames). An agent keeping its own current name
     // is not a new title, so neither rule touches it. Claude Code only writes a
-    // session name from /rename or /fork, never an auto prose title, so its
-    // agent_up is the user's choice (a fork title is still cut to "<parent>
-    // fork" by candidateName itself).
-    f.kind !== "claude-code" &&
+    // session name from /rename or /fork, never an auto prose title, and
+    // #3386: any harness whose agent_up explicitly carries `name_chosen: true`
+    // (such as an Antigravity `/rename` or Codex `/rename`) is likewise the
+    // person's choice, so neither prose rule clobbers it (a fork title is still
+    // cut to "<parent> fork" by candidateName itself).
+    !roleSynced &&
+      f.kind !== "claude-code" &&
+      f.name_chosen !== true &&
       !(
         existing &&
         candidateName(f.proposed_name).toLowerCase() ===
           existing.name.toLowerCase()
       ),
+    // #3132/#3143 (Leo 2026-11-26 18:57Z): only a name a person gave is a
+    // role, so only it asks the holder to move; a self-picked collision is a
+    // hidden session name, never a card.
+    f.name_chosen === true,
   );
   const wasLive = existing?.live === 1;
   const to: Scope = { namespace: f.namespace, global: f.global };
@@ -2154,19 +2442,22 @@ function agentUp(
   // served to it (fetch, flush, ack and the inbox cap take rowid > it).
   if (existing)
     sql.exec(
-      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
       f.namespace,
       name,
       f.kind,
       f.global ? 1 : 0,
       now,
       awayKept ? 1 : 0,
+      now,
+      now,
+      awayKept ? 1 : 0,
       id,
     );
   else
     sql.exec(
-      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_start_rowid)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, (select coalesce(max(rowid), 0) from receipts))`,
+      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, session_start_rowid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
       id,
       OWNER_ORG_ID,
       f.namespace,
@@ -2176,10 +2467,33 @@ function agentUp(
       f.agent_ref,
       f.global ? 1 : 0,
       now,
+      now,
     );
   // #2311: the harness says a user or a peer named this session. Never undone here.
-  if (f.name_chosen === true)
+  if (f.name_chosen === true && f.name_kind !== "default")
     sql.exec("update agents set name_chosen = 1 where id = ?", id);
+  // #3389: when lazy role sync renamed a pre-#3389 holder onto its role name,
+  // record its old title in superseded_name, mark name_chosen, and merge any
+  // unbound waiting notices from the old name onto the role name.
+  if (
+    roleSynced &&
+    existing &&
+    existing.name.toLowerCase() !== name.toLowerCase()
+  ) {
+    sql.exec(
+      "update agents set name_chosen = 1, superseded_name = coalesce(superseded_name, ?) where id = ?",
+      existing.name.toLowerCase(),
+      id,
+    );
+    moveNotices(
+      sql,
+      existing.namespace,
+      existing.name.toLowerCase(),
+      f.namespace,
+      name.toLowerCase(),
+      true,
+    );
+  }
   if (existing && existing.live !== 1)
     sql.exec(
       "update agents set proof_hash = (select hash from agent_proofs where agent_id = agents.id order by seq desc limit 1) where id = ?",
@@ -2201,6 +2515,7 @@ function agentUp(
           f.namespace,
           f.global,
           now,
+          closedProposals,
         );
   // #1295: an `away` row the reopen did not take back (another name or
   // scope) falls back to the 1 h hold a close used to leave.
@@ -2233,6 +2548,8 @@ function agentUp(
     rowChanged,
     arms,
     moved,
+    closedProposals,
+    ...(assigned.pending ? { pending: assigned.pending } : {}),
     reply: {
       v: 1,
       id: f.id,
@@ -2245,24 +2562,37 @@ function agentUp(
 }
 
 /**
- * #1295: the daemon says `agent_ref` is the old `replaces` session of the same
- * live process (a /clear). The old ref's agent row is re-keyed to the new ref,
- * so the agent_up that follows reopens it: same name and former names, and its
- * pending mail (kept or flushed) instead of `<name>-2`. Only an agent of this
- * same machine, only when the new ref is not already known; otherwise nothing
- * changes and the new ref registers as any other. An old session still open
- * is closed first into `away` (its address kept), so the agent_up always
- * takes the reopen path: the old session's delivered bodies go, its pending
- * mail stays.
+ * Harnesses whose daemon shares one predecessor lookup for `/clear` and
+ * switching to a distinct conversation in the same process (notably
+ * Antigravity's `agySwitchedFrom`). They must not carry a role or its pending
+ * mail via `replaces`, so the existing holder and `#3132` consent flow stay
+ * intact (even against older daemons).
  */
-function takeOver(
+const AMBIGUOUS_SWITCH_KINDS = new Set<string>(["antigravity"]);
+
+/**
+ * Read-only verification for #1295 / #3424 `agent_up.replaces`. Returns the
+ * existing row (`{ id, live }`) when `oldRef` may be re-keyed to `f.agent_ref`:
+ *   - same machine, same org, `oldRef !== f.agent_ref`, `f.agent_ref` not in `agents`,
+ *   - same harness `kind`,
+ *   - and if `old` holds any role(s):
+ *     - `old.kind` is not in `AMBIGUOUS_SWITCH_KINDS`,
+ *     - same scope (`global` and, when non-global, `namespace`),
+ *     - `old` is still live or holds an unexpired `away` reservation (not `gone`/expired),
+ *     - if the new frame carries a person-chosen name (`name_chosen: true`, not
+ *       `default`), it matches `old.name`, `old.superseded_name`, or a held role.
+ * Otherwise returns null so the caller enforces full capacity and falls through
+ * to #3132 consent/handover.
+ */
+function takeOverCandidate(
   sql: SqlStorage,
   machineId: string,
   oldRef: string,
-  newRef: string,
+  f: AgentUpFrame,
   now: number,
-): void {
-  if (oldRef === newRef) return;
+): { id: string; live: number } | null {
+  const newRef = f.agent_ref;
+  if (oldRef === newRef) return null;
   if (
     one(
       sql,
@@ -2271,19 +2601,83 @@ function takeOver(
       newRef,
     ) !== null
   )
-    return;
-  const taken = one<{ id: string; live: number }>(
+    return null;
+  const old = one<{
+    id: string;
+    name: string;
+    kind: string;
+    namespace: string;
+    global: number;
+    live: number;
+    supersededName: string | null;
+  }>(
     sql,
-    "update agents set native_ref = ? where machine_id = ? and native_ref = ? and org_id = ? returning id, live",
-    newRef,
+    "select id, name, kind, namespace, global, live, superseded_name as supersededName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     oldRef,
     OWNER_ORG_ID,
   );
-  if (!taken) return;
+  if (!old || old.kind !== f.kind) return null;
+  const roles = all<{ lname: string }>(
+    sql,
+    "select lname from roles where org_id = ? and agent_id = ?",
+    OWNER_ORG_ID,
+    old.id,
+  );
+  if (roles.length > 0) {
+    if (AMBIGUOUS_SWITCH_KINDS.has(old.kind)) return null;
+    const sameScope =
+      old.global === (f.global ? 1 : 0) &&
+      (f.global || old.namespace === f.namespace);
+    if (!sameScope) return null;
+    const stillActive =
+      old.live === 1 ||
+      one(
+        sql,
+        "select 1 as x from former_names indexed by former_names_agent where agent_id = ? and expires_at > ? and kind = 'away' limit 1",
+        old.id,
+        now,
+      ) !== null;
+    if (!stillActive) return null;
+    if (f.name_chosen === true && f.name_kind !== "default") {
+      const asked = candidateName(f.proposed_name).toLowerCase();
+      const matchesOld =
+        asked === old.name.toLowerCase() ||
+        (old.supersededName !== null && asked === old.supersededName) ||
+        roles.some((r) => r.lname === asked);
+      if (!matchesOld) return null;
+    }
+  }
+  return { id: old.id, live: old.live };
+}
+
+/**
+ * Applies a verified `takeOverCandidate`: re-keys `oldId` from `oldRef` to
+ * `newRef`, drops the old session's link proofs, and closes a live row into an
+ * unexpired `away` state so the immediately following `agentUp` reopens the
+ * exact same row with its roles and pending mail intact.
+ */
+function applyTakeOver(
+  sql: SqlStorage,
+  machineId: string,
+  oldRef: string,
+  newRef: string,
+  oldId: string,
+  now: number,
+): boolean {
+  const taken = one<{ id: string; live: number }>(
+    sql,
+    "update agents set native_ref = ? where id = ? and machine_id = ? and native_ref = ? and org_id = ? returning id, live",
+    newRef,
+    oldId,
+    machineId,
+    oldRef,
+    OWNER_ORG_ID,
+  );
+  if (!taken) return false;
   // The old session's proofs end here: the new session binds its own.
   dropProofs(sql, JSON.stringify([taken.id]));
-  if (taken.live !== 1) return;
+  if (taken.live !== 1) return true;
   sql.exec(
     `update agents set live = 0, last_name = name, updated_at = ?, away_since = ?, ${CLOSE_CLEAR} where id = ?`,
     now,
@@ -2291,6 +2685,7 @@ function takeOver(
     taken.id,
   );
   awayNames(sql, JSON.stringify([taken.id]), now);
+  return true;
 }
 
 /** Closes an open agent (its session ended); returns it, or null. */
@@ -2356,6 +2751,7 @@ function roster(
   withLinks = false,
   withReach = false,
   withWaiting = false,
+  withWaitingPermission = false,
 ): ServerFrame {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -2498,6 +2894,7 @@ function roster(
         // The key is omitted, never null, if a row's machine has no label.
         ...(label === undefined ? {} : { machine_label: label }),
         ...statusWire(r),
+        ...waitingWire(r, withWaitingPermission),
         ...(former === undefined ? {} : { former_names: former }),
       };
     }),
@@ -2648,12 +3045,25 @@ function byNamespaceName(
 }
 
 const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.kind,
+  a.identity_id as identityId,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
-  a.updated_at as updatedAt, m.label as machineLabel, a.status,
+  a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
   a.status_label as statusLabel, a.status_at as statusAt, a.away_since as awaySince,
-  a.name_chosen as nameChosen,
-  exists (select 1 from minted_names mn where mn.agent_id = a.id and mn.lname = lower(a.name)) as minted,
-  exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id) as roleHolder`;
+  a.waiting_kind as waitingKind, a.waiting_label as waitingLabel, a.waiting_since as waitingSince,
+  a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
+  exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id) as roleHolder,
+  (select ro.name from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleName,
+  (select ro.id from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleId,
+  (select ro.auto_name from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
+     and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleAutoName,
+  (exists (select 1 from role_moves rm where rm.org_id = a.org_id and rm.from_agent_id = a.id)
+     and not exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id)) as handedOver,
+  (select p.name from role_proposals p where p.org_id = a.org_id and p.agent_id = a.id
+     and p.status = 'pending' and p.action = 'repoint'
+     and not exists (select 1 from roles ro where ro.id = p.role_id and ro.agent_id = a.id)
+     order by p.created_at desc limit 1) as pendingRole`;
 
 /**
  * The dashboard's agent list (snapshot, GET /api/v1/bus/agents). Open agents
@@ -2700,8 +3110,8 @@ function agentList(
       .slice(0, cap);
   }
   // #1295 part C: away agents (closed, name still reserved) are listed only on
-  // request (the @ menu); Roster.tsx and ShareNotices would show them as Queued
-  // or offer them as targets, so every other reader gets open agents only.
+  // request (the @ menu); Roster.tsx would show them as Queued, so every
+  // other reader gets open agents only.
   if (withAway) {
     const away = all<AgentWithMachine>(
       sql,
@@ -2791,6 +3201,29 @@ function liveVisibleIn(
     lname,
     ns,
     ...(identity ? [identity] : []),
+  );
+}
+
+// A colon cannot occur in a session name. Role IDs are case sensitive.
+const roleNoticeName = (id: string) => `:${id}`;
+
+/** Resolve held mail on each delivery, so a later holder receives it. */
+function noticeRecipient(
+  sql: SqlStorage,
+  ns: string,
+  name: string,
+  identity?: string | null,
+) {
+  if (!name.startsWith(":")) return liveVisibleIn(sql, ns, name, identity);
+  return one<AgentRow>(
+    sql,
+    `select ${AGENT_COLS} from agents where id = (
+    select agent_id from roles where id = ? and org_id = ? and namespace = ?)
+    and live = 1 and (namespace = ? or global = 1)`,
+    name.slice(1),
+    OWNER_ORG_ID,
+    ns,
+    ns,
   );
 }
 
@@ -2971,20 +3404,32 @@ function nameOutside(
   now: number,
   sender: string,
 ): boolean {
+  const holderId =
+    one<{ id: string | null }>(
+      sql,
+      "select agent_id as id from roles where org_id = ? and namespace = ? and lname = ?",
+      OWNER_ORG_ID,
+      ns,
+      lname,
+    )?.id ?? "";
   return (
     one<{ x: number }>(
       sql,
-      `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1)
+      `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1 and id != ?)
            or exists (select 1 from former_names f indexed by former_names_lname left join agents a on a.id = f.agent_id
                        where f.org_id = ? and f.lname = ? and f.expires_at > ? and f.agent_id != ?
+                         and not (f.agent_id = ? and (f.global = 1 or f.namespace = ?))
                          and (f.kind in ('chosen', 'held', 'away')
                            or (a.live = 1 and a.global = 0 and a.namespace != ? and f.global = 0 and f.namespace = a.namespace)))) as x`,
       OWNER_ORG_ID,
       lname,
+      holderId,
       OWNER_ORG_ID,
       lname,
       now,
       sender,
+      holderId,
+      ns,
       ns,
     )?.x === 1
   );
@@ -3210,7 +3655,13 @@ function resolveTarget(
  * bytes, counted across every session of the agent (live or away). Bounded
  * by the cap: the count stops at MAILBOX_PENDING_CAP rows (receipts_to).
  */
-function inboxFull(sql: SqlStorage, agent: AgentRow, size: number): boolean {
+function inboxFull(
+  sql: SqlStorage,
+  agent: AgentRow,
+  size: number,
+  freedCount = 0,
+  freedBytes = 0,
+): boolean {
   const row = one<{ n: number; b: number }>(
     sql,
     `select count(*) as n, coalesce(sum(size), 0) as b
@@ -3222,8 +3673,8 @@ function inboxFull(sql: SqlStorage, agent: AgentRow, size: number): boolean {
     MAILBOX_PENDING_CAP,
   );
   return (
-    (row?.n ?? 0) >= MAILBOX_PENDING_CAP ||
-    (row?.b ?? 0) + size > MAILBOX_BYTES_CAP
+    Math.max(0, (row?.n ?? 0) - freedCount) >= MAILBOX_PENDING_CAP ||
+    Math.max(0, (row?.b ?? 0) - freedBytes) + size > MAILBOX_BYTES_CAP
   );
 }
 
@@ -3294,8 +3745,9 @@ function payloadHash(f: SendFrame, sender: AgentRow): string {
   // a different send, never the earlier receipt. Without one the hash is
   // unchanged, so keys stored before to_id still match.
   const to = f.to_id === undefined ? "" : `\n${f.to_id}`;
+  const rk = f.replace_key === undefined ? "" : `\nrk:${f.replace_key}`;
   return createHash("sha256")
-    .update(`${f.to_name.toLowerCase()}\n${ns}\n${body}${to}`)
+    .update(`${f.to_name.toLowerCase()}\n${ns}\n${body}${to}${rk}`)
     .digest("hex");
 }
 
@@ -3826,6 +4278,7 @@ function senderRef(f: ClientFrame): string | null {
     f.type === "list" ||
     f.type === "fetch" ||
     f.type === "status" ||
+    f.type === "agent_waiting" ||
     f.type === "follow" ||
     f.type === "unfollow" ||
     f.type === "following"
@@ -3858,6 +4311,7 @@ type NoticeRow = {
   toNs: string;
   toLname: string;
   ckey: string;
+  id: string;
   text: string;
   ack: string | null;
   foldN: number;
@@ -3867,9 +4321,11 @@ type NoticeRow = {
   toIdentity: string | null;
   /** #2768: the notice's structured fields as JSON (NoticeMeta); null: none. */
   meta: string | null;
+  /** #3539: when the notice became due (epoch ms), for `deliver.sent_at` age-stamping. */
+  notBefore?: number;
 };
 const NOTICE_COLS =
-  "to_ns as toNs, to_lname as toLname, ckey, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta";
+  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta, not_before as notBefore";
 
 /** #1752: folded targets a waiting notice keeps; older ones settle as gone at once. */
 const NOTICE_FOLD_MAX = 50;
@@ -4044,6 +4500,7 @@ function noticeFrame(
   text: string,
   meta?: NoticeMeta,
   expiresAt?: number,
+  sentAt?: number,
 ): ServerFrame {
   return {
     v: 1,
@@ -4057,6 +4514,9 @@ function noticeFrame(
     ...(meta ? { meta } : {}),
     ...(expiresAt !== undefined
       ? { expires_at: new Date(expiresAt).toISOString() }
+      : {}),
+    ...(sentAt !== undefined
+      ? { sent_at: new Date(sentAt).toISOString() }
       : {}),
   };
 }
@@ -4090,6 +4550,11 @@ export class BusHub extends DurableObject<Env> {
   /** Tests only, like setTestClock: holds queued follow work until `gate` settles. */
   static setTestFollowGate(hub: BusHub, gate: Promise<void> | null): void {
     hub.#followGate = gate;
+  }
+
+  /** Tests only, like setTestClock: number of in-flight native-ref `agent_up` waiters. */
+  static nativeWaiterCount(hub: BusHub): number {
+    return hub.#nativeWaiterCount;
   }
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -4131,7 +4596,7 @@ export class BusHub extends DurableObject<Env> {
       `select (exists (select 1 from receipts where state = 'pending')
             or exists (select 1 from mail)
             or exists (select 1 from send_keys)
-            or exists (select 1 from receipts where notified_at is null and state != 'pending')
+            or exists (select 1 from receipts indexed by receipts_unnotified_final where notified_at is null and state != 'pending' and final_at is not null and rowid < (select max(rowid) from receipts))
             or exists (select 1 from agents indexed by agents_closed where live = 0)
             or exists (select 1 from agents indexed by agents_status_due where status_due is not null)
             or exists (select 1 from former_names)
@@ -4260,7 +4725,8 @@ export class BusHub extends DurableObject<Env> {
    */
   async snapshot(opts?: {
     away?: boolean;
-  }): Promise<{ connected: string[]; agents: BusAgent[] }> {
+    roles?: boolean;
+  }): Promise<{ connected: string[]; agents: BusAgent[]; roles?: BusRole[] }> {
     const connected = all<StoredMachine>(
       this.ctx.storage.sql,
       `select ${MACHINE_COLS} from machines where org_id = ? and revoked_at is null`,
@@ -4271,6 +4737,15 @@ export class BusHub extends DurableObject<Env> {
     return {
       connected,
       agents: agentList(this.ctx, undefined, opts?.away === true),
+      ...(opts?.roles
+        ? {
+            roles: listRoles(
+              this.ctx.storage.sql,
+              OWNER_ORG_ID,
+              this.#maxRoles,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -4291,16 +4766,90 @@ export class BusHub extends DurableObject<Env> {
     return listRoles(this.ctx.storage.sql, OWNER_ORG_ID, this.#maxRoles);
   }
 
+  /** #3389: callbacks passed into putRole / handOver / decideProposal for route minting and global name checks. */
+  #roleOpts(now: number, replace?: boolean): PutRoleOptions {
+    const sql = this.ctx.storage.sql;
+    return {
+      ...(replace ? { replace: true } : {}),
+      mintRoute: (agent) => {
+        const route = mintName(
+          sql,
+          agent.namespace,
+          agent.kind,
+          agent.global,
+          agent.id,
+          now,
+        );
+        commitName(
+          sql,
+          agent.id,
+          route,
+          { namespace: agent.namespace, global: agent.global },
+          now,
+        );
+        return route.name;
+      },
+      nameTaken: (ns, name, global, selfId) =>
+        nameTaken(sql, ns, name, global, selfId, now),
+    };
+  }
+
+  /** #3389: applies live rename frames, roster notices, follow rekeys and role moves after a role write. */
+  #afterRoleEffects(
+    effects: PutRoleEffects | undefined,
+    moved: RoleMove | null,
+    roleId?: string,
+  ): void {
+    if (effects) {
+      for (const t of effects.arms) this.#arm(t);
+      for (const rn of effects.renames) {
+        if (rn.rekeyFollows)
+          void this.#rekeyFollows(
+            { namespace: rn.namespace, name: rn.fromName },
+            { namespace: rn.namespace, name: rn.toName },
+          );
+        if (rn.live) {
+          const ws = liveSocket(this.ctx, rn.machineId);
+          if (ws)
+            trySendFrame(ws, {
+              v: 1,
+              id: frameId(),
+              type: "renamed",
+              agent_ref: rn.nativeRef,
+              bus_name: rn.toName,
+              ...(rn.keepFormer ? { former: rn.fromName } : {}),
+            });
+          notifyRoster(this.ctx, {
+            namespaces: [rn.namespace],
+            global: rn.global,
+          });
+        }
+      }
+    }
+    if (moved !== null) this.#roleMoved(moved, effects?.followMove ?? null);
+    else if (roleId) this.#wakeRoleNotices(roleId);
+  }
+
+  /** #3524: drops queued browser pushes for proposals closed by a role change. */
+  async #dropRolePushes(ids: readonly string[] | undefined): Promise<void> {
+    if (!ids?.length) return;
+    const owner = this.#userId();
+    if (!owner) return;
+    for (const id of new Set(ids)) await dropRolePush(this.env, owner, id);
+  }
+
   /**
-   * #1296: sets, re-points or (agentId null) vacates role (namespace, name),
-   * creating it if needed (roles.ts putRole). Mail already sent stays with
-   * the agent it resolved to; only later sends follow. Worker only.
+   * #1296, #3389: sets, re-points or (agentId null) vacates role (namespace,
+   * name), creating it if needed (roles.ts putRole). Mail already sent stays
+   * with the agent it resolved to; only later sends follow. Worker only.
    */
   async putRole(
     namespace: string,
     name: string,
     agentId: string | null,
+    opts?: { replace?: boolean },
   ): Promise<PutRoleResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       putRole(
         this.ctx.storage.sql,
@@ -4308,15 +4857,391 @@ export class BusHub extends DurableObject<Env> {
         namespace,
         name,
         agentId,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now, opts?.replace),
       ),
     );
     logEvent("role_set", r.ok ? { ok: 1 } : { reason: r.reason });
-    if (r.ok && agentId !== null) this.#noteNamed();
-    if (r.ok && r.moved !== null) this.#roleMoved(r.moved);
-    return r;
+    if (!r.ok) return r;
+    if (agentId !== null) this.#noteNamed();
+    await this.#dropRolePushes(r.effects?.closedProposals);
+    this.#afterRoleEffects(r.effects, r.moved, agentId ? r.role.id : undefined);
+    const { effects: _, ...out } = r;
+    return out;
+  }
+
+  /** A person's rename keeps the ID and held interval of their same-name role. */
+  #syncChosenRole(
+    before: { namespace: string; name: string } | null,
+    agent: AgentRow,
+    frame: {
+      proposed_name: string;
+      name_chosen?: boolean;
+      name_kind?: NameKind;
+    },
+  ): void {
+    if (
+      agent.global ||
+      frame.name_chosen !== true ||
+      frame.name_kind === "default" ||
+      candidateName(frame.proposed_name) !== agent.name ||
+      droppedRefusedChars(frame.proposed_name, { harness: false }) ||
+      isFallbackName(agent.name, agent.kind) ||
+      isDefaultAgentName(agent.name, agent.kind, false)
+    )
+      return;
+    const sql = this.ctx.storage.sql;
+    const old =
+      before?.namespace === agent.namespace ? before.name.toLowerCase() : null;
+    const next = agent.name.toLowerCase();
+    const role = one<{ id: string; name: string; lname: string }>(
+      sql,
+      `select r.id, r.name, r.lname from roles r join agents a on a.id = r.agent_id
+       where r.org_id = ? and r.namespace = ? and r.agent_id = ?
+         and (r.lname = ? or (r.id = a.takeover_role_id and a.takeover_route = ?))
+       order by (r.lname = ?) desc limit 1`,
+      OWNER_ORG_ID,
+      agent.namespace,
+      agent.id,
+      old,
+      before?.name ?? null,
+      old,
+    );
+    if (!role) {
+      if (
+        frame.name_chosen === true &&
+        !one(
+          sql,
+          "select 1 from agents where id = ? and takeover_route = name",
+          agent.id,
+        )
+      )
+        claimNameRole(
+          sql,
+          OWNER_ORG_ID,
+          agent,
+          this.#now(),
+          newId,
+          this.#maxRoles,
+        );
+      return;
+    }
+    if (
+      !before ||
+      old === null ||
+      before.name === agent.name ||
+      (role.lname !== next &&
+        one(
+          sql,
+          "select 1 from roles where org_id = ? and namespace = ? and lname = ?",
+          OWNER_ORG_ID,
+          agent.namespace,
+          next,
+        ))
+    )
+      return;
+    if (role.lname !== next) {
+      sql.exec(
+        "update role_moves set retired_from_name = 1 where role_id = ? and from_ns = ? and from_lname = ?",
+        role.id,
+        agent.namespace,
+        role.lname,
+      );
+    }
+    if (role.lname !== old) {
+      const now = this.#now();
+      // The old holder may still be online under the name it handed over.
+      // Give that session its own route before exposing the former role address.
+      const previous = all<{
+        id: string;
+        name: string;
+        kind: string;
+        ownsAddress: number;
+      }>(
+        sql,
+        `select a.id, a.name, a.kind, (a.live = 1 or exists (
+           select 1 from former_names f where f.agent_id = a.id and f.lname = lower(a.name)
+           and f.namespace = a.namespace and f.kind = 'away' and f.expires_at > ?)) as ownsAddress
+         from agents a where a.org_id = ? and a.namespace = ? and a.global = 0 and lower(a.name) = ?
+           and a.id in (select from_agent_id from role_moves where role_id = ?)`,
+        now,
+        OWNER_ORG_ID,
+        agent.namespace,
+        role.lname,
+        role.id,
+      );
+      for (const prior of previous) {
+        const route = mintName(
+          sql,
+          agent.namespace,
+          prior.kind,
+          false,
+          prior.id,
+          now,
+        );
+        sql.exec(
+          "update agents set name = ?, name_chosen = 0 where id = ?",
+          route.name,
+          prior.id,
+        );
+        commitName(
+          sql,
+          prior.id,
+          route,
+          { namespace: agent.namespace, global: false },
+          now,
+        );
+        if (prior.ownsAddress) {
+          sql.exec(
+            `update role_moves set personal_route = ?, route_retired_at = ? where id = (
+              select id from role_moves where role_id = ? and from_agent_id = ?
+                and from_ns = ? and from_lname = ? order by at desc, rowid desc limit 1
+            ) and route_retired_at is null`,
+            route.name,
+            now,
+            role.id,
+            prior.id,
+            agent.namespace,
+            role.lname,
+          );
+          void this.#rekeyFollows(
+            { namespace: agent.namespace, name: prior.name },
+            { namespace: agent.namespace, name: route.name },
+          );
+        }
+      }
+      sql.exec(
+        `delete from former_names where namespace = ? and lname = ? and global = 0
+        and agent_id in (select from_agent_id from role_moves where role_id = ? and from_ns = ? and from_lname = ?)`,
+        agent.namespace,
+        role.lname,
+        role.id,
+        agent.namespace,
+        role.lname,
+      );
+      // The private routing alias occupied this rename's former-name slot.
+      sql.exec(
+        "delete from former_names where agent_id = ? and namespace = ? and lname in (?, ?)",
+        agent.id,
+        agent.namespace,
+        old,
+        role.lname,
+      );
+      if (role.lname !== next) {
+        const until = now + LIMITS.formerNameGraceMs;
+        sql.exec(
+          "insert into former_names (agent_id, org_id, name, lname, kind, expires_at, namespace, global) values (?, ?, ?, ?, 'chosen', ?, ?, 0)",
+          agent.id,
+          OWNER_ORG_ID,
+          role.name,
+          role.lname,
+          until,
+          agent.namespace,
+        );
+        this.#arm(until);
+      }
+    }
+    sql.exec(
+      "update agents set takeover_role_id = null, takeover_route = null, superseded_name = null where id = ?",
+      agent.id,
+    );
+    const now = this.#now();
+    const closedProposals: string[] = [];
+    this.#withReachNotice(() => {
+      sql.exec(
+        "update roles set name = ?, lname = ? where id = ?",
+        agent.name,
+        next,
+        role.id,
+      );
+      sql.exec(
+        "update reach_grants set role_name = ?, lname = ? where org_id = ? and role_ns = ? and lname = ?",
+        agent.name,
+        next,
+        OWNER_ORG_ID,
+        agent.namespace,
+        role.lname,
+      );
+      if (role.lname !== next) {
+        closedProposals.push(
+          ...closeStaleProposalsForRole(
+            sql,
+            OWNER_ORG_ID,
+            {
+              kind: "renamed",
+              roleId: role.id,
+              namespace: agent.namespace,
+              lname: next,
+            },
+            now,
+          ),
+        );
+      }
+    });
+    if (closedProposals.length > 0)
+      this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
+  }
+
+  /**
+   * #3132 (Leo, 2026-11-26: "The name is the role, automatically"; a second
+   * session "never makes a new role (no -2): it asks the holder, or you if
+   * the holder is gone"). The name `asked` is held by session `holderId`:
+   * the name becomes a role held by it (if no role has it yet), and `a`
+   * proposes to take the role over. The live holder is told how to hand it
+   * over (proposeRole); a gone one leaves the member's card. `a` is told it
+   * waits. Never moves anything itself. A pending ask is not repeated.
+   */
+  #askTakeover(
+    a: AgentRow,
+    p: { holderId: string; asked: string; namespace?: string },
+  ): void {
+    const sql = this.ctx.storage.sql;
+    const holder = one<{
+      id: string;
+      namespace: string;
+      name: string;
+      global: number;
+    }>(
+      sql,
+      "select id, namespace, name, global from agents where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      p.holderId,
+    );
+    if (!holder) return;
+    const namespace = p.namespace ?? a.namespace;
+    if (!a.global && a.namespace !== namespace) return;
+    if (!holder.global && holder.namespace !== namespace) return;
+    if (p.namespace === undefined && (holder.global || a.global)) return;
+    if (
+      p.namespace === undefined &&
+      holder.name.toLowerCase() === p.asked.toLowerCase()
+    )
+      this.#withReachNotice(() =>
+        claimNameRole(
+          sql,
+          OWNER_ORG_ID,
+          holder,
+          this.#now(),
+          newId,
+          this.#maxRoles,
+        ),
+      );
+    const role = one<{ id: string; name: string; agentId: string | null }>(
+      sql,
+      "select id, name, agent_id as agentId from roles where org_id = ? and namespace = ? and lname = ?",
+      OWNER_ORG_ID,
+      namespace,
+      p.asked.toLowerCase(),
+    );
+    if (
+      !role ||
+      role.agentId === a.id ||
+      (p.namespace !== undefined && role.agentId !== p.holderId)
+    )
+      return;
+    if (
+      p.namespace === undefined &&
+      a.name.toLowerCase() !== role.name.toLowerCase()
+    )
+      sql.exec(
+        "update agents set takeover_role_id = ?, takeover_route = ? where id = ?",
+        role.id,
+        a.name,
+        a.id,
+      );
+    const waiting = one(
+      sql,
+      `select 1 as x from role_proposals where org_id = ? and role_id = ? and agent_id = ?
+         and status = 'pending'`,
+      OWNER_ORG_ID,
+      role.id,
+      a.id,
+    );
+    if (waiting === null) {
+      const r = propose(
+        sql,
+        OWNER_ORG_ID,
+        {
+          action: "set",
+          namespace,
+          name: role.name,
+          agent: a.name,
+          credential: null,
+        },
+        newId() + newId(),
+        this.#now(),
+        newId,
+        this.#maxRoles,
+      );
+      logEvent("role_takeover_asked", r.ok ? { ok: 1 } : { reason: r.reason });
+      if (!r.ok) return;
+      const q = r.proposal;
+      if (q.priorAgentId && q.agentName)
+        this.#say(
+          q.priorAgentId,
+          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
+        );
+      this.ctx.waitUntil(this.#notifyAwayTakeover(q));
+    }
+    this.#say(
+      a.id,
+      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+    );
+  }
+
+  /**
+   * #3132: the role's live holder, the session linked as `identityId`, hands
+   * it to its open agent `agent` at once (roles.ts handOver). not_holder:
+   * that session doesn't hold the role, so nothing changed. Worker only, from the
+   * MCP bus_role_propose of a linked session.
+   */
+  async handOverRole(
+    identityId: string,
+    namespace: string,
+    name: string,
+    agent: string,
+  ): Promise<HandOverResult> {
+    const now = this.#now();
+    const r = this.#withReachNotice(() =>
+      handOver(
+        this.ctx.storage.sql,
+        OWNER_ORG_ID,
+        identityId,
+        namespace,
+        name,
+        agent,
+        now,
+        newId,
+        this.#maxRoles,
+        this.#roleOpts(now),
+      ),
+    );
+    if (!r.ok && r.reason === "not_holder") return r;
+    logEvent("role_handed_over", r.ok ? { ok: 1 } : { reason: r.reason });
+    if (!r.ok) return r;
+    this.#noteNamed();
+    await this.#dropRolePushes(r.effects?.closedProposals);
+    this.#afterRoleEffects(r.effects, r.moved, r.role.id);
+    const { effects: _, ...out } = r;
+    return out;
+  }
+
+  /**
+   * #3132: the oldest role moves whose bus.role.moved audit row D1 does not
+   * have yet (roles.ts pendingMoveAudits). Worker only.
+   */
+  async pendingRoleMoveAudits(max = 20): Promise<MoveAudit[]> {
+    return pendingMoveAudits(this.ctx.storage.sql, OWNER_ORG_ID, max);
+  }
+
+  /** #3132: settles move audits (roles.ts settleMoveAudits). Worker only. */
+  async settleRoleMoveAudits(
+    done: string[],
+    held: { id: string; cred: { kind: string; id: string | null } | null }[],
+  ): Promise<void> {
+    settleMoveAudits(this.ctx.storage.sql, OWNER_ORG_ID, done, held);
   }
 
   /**
@@ -4372,11 +5297,112 @@ export class BusHub extends DurableObject<Env> {
     return out;
   }
 
+  async actOnAwayRole(
+    action: AwayRoleAction,
+  ): Promise<{ ok: boolean; moved: RoleMove | null }> {
+    const sql = this.ctx.storage.sql;
+    const role = one<{ name: string; namespace: string; lname: string }>(
+      sql,
+      `select r.name, r.namespace, r.lname from roles r left join agents a on a.id = r.agent_id
+       where r.org_id = ? and r.id = ? and r.agent_id = ? and (a.id is null or a.live = 0)`,
+      OWNER_ORG_ID,
+      action.roleId,
+      action.holderId,
+    );
+    if (!role) return { ok: false, moved: null };
+    if (action.targetId !== null) {
+      const target = one<{ machineId: string }>(
+        sql,
+        "select machine_id as machineId from agents where org_id = ? and id = ? and live = 1 and (namespace = ? or global = 1)",
+        OWNER_ORG_ID,
+        action.targetId,
+        role.namespace,
+      );
+      if (!target || !liveSocket(this.ctx, target.machineId))
+        return { ok: false, moved: null };
+      const result = await this.putRole(
+        role.namespace,
+        role.name,
+        action.targetId,
+      );
+      return { ok: result.ok, moved: result.ok ? result.moved : null };
+    }
+    const now = this.#now();
+    const effects: PutRoleEffects = {
+      renames: [],
+      arms: [],
+      followMove: null,
+      closedProposals: [],
+    };
+    const mintRoute = this.#roleOpts(now).mintRoute;
+    this.#withReachNotice(() => {
+      sql.exec(
+        `delete from former_names where org_id = ? and lname = ? and (namespace = ? or global = 1)
+         and (agent_id = ? or agent_id in (
+           select from_agent_id from role_moves where org_id = ? and from_ns = ? and from_lname = ? and role_id = ?
+         ))`,
+        OWNER_ORG_ID,
+        role.lname,
+        role.namespace,
+        action.holderId,
+        OWNER_ORG_ID,
+        role.namespace,
+        role.lname,
+        action.roleId,
+      );
+      effects.closedProposals.push(
+        ...refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, now),
+      );
+      sql.exec(
+        "insert into freed_role_names (namespace, lname, freed_at) values (?, ?, ?) on conflict (namespace, lname) do update set freed_at = excluded.freed_at",
+        role.namespace,
+        role.lname,
+        now,
+      );
+      // Unbound notices already held for this address belong to its old
+      // occupant. Notices parked on the deleted role ID can never resolve.
+      for (const held of all<{ lname: string; ckey: string }>(
+        sql,
+        "select to_lname as lname, ckey from notices where to_ns = ? and (to_lname = ? or (to_lname = ? and to_identity is null))",
+        role.namespace,
+        roleNoticeName(action.roleId),
+        role.lname,
+      ))
+        this.#dropHeld(role.namespace, held.lname, held.ckey);
+      deleteRole(sql, OWNER_ORG_ID, action.roleId, {
+        now,
+        mintRoute,
+        effects,
+        forceFree: true,
+      });
+    });
+    await this.#dropRolePushes(effects.closedProposals);
+    this.#afterRoleEffects(effects, null);
+    return { ok: true, moved: null };
+  }
+
   /** #1296: removes role `id` (its name is free at once); false when unknown. Worker only. */
   async deleteRole(id: string): Promise<boolean> {
-    return this.#withReachNotice(() =>
-      deleteRole(this.ctx.storage.sql, OWNER_ORG_ID, id),
+    const now = this.#now();
+    const effects: PutRoleEffects = {
+      renames: [],
+      arms: [],
+      followMove: null,
+      closedProposals: [],
+    };
+    const mintRoute = this.#roleOpts(now).mintRoute;
+    const deleted = this.#withReachNotice(() =>
+      deleteRole(this.ctx.storage.sql, OWNER_ORG_ID, id, {
+        now,
+        mintRoute,
+        effects,
+      }),
     );
+    if (deleted) {
+      await this.#dropRolePushes(effects.closedProposals);
+      this.#afterRoleEffects(effects, null);
+    }
+    return deleted;
   }
 
   // ------------------------------------------------------------------ links
@@ -4476,6 +5502,7 @@ export class BusHub extends DurableObject<Env> {
     namespace: string;
     name: string;
     identityId?: string;
+    roleId?: string;
     artifactId: string;
     threadId: string;
     commentIds: string[];
@@ -4566,6 +5593,14 @@ export class BusHub extends DurableObject<Env> {
                 names.map((n) => agentKey(a.artifactId, userId, n)),
               ),
             );
+      if (a.roleId) {
+        addrs.clear();
+        addrs.set(a.roleId, [a.namespace, roleNoticeName(a.roleId)]);
+        if (keys && userId) {
+          keys.clear();
+          keys.add(await roleKey(a.artifactId, userId, a.namespace, a.roleId));
+        }
+      }
       const keyOk = (k: string) => keys === null || keys.has(k);
       const askerPrefix = `${a.artifactId}:${a.threadId}:asker:`;
       const replyPrefix = `${a.artifactId}:${a.threadId}:thread_reply:`;
@@ -4603,9 +5638,11 @@ export class BusHub extends DurableObject<Env> {
           return null;
         }
       };
-      const agent = byIdentity
-        ? `i:${identityId}`
-        : `n:${a.namespace}\u0000${a.name.toLowerCase()}`;
+      const agent = a.roleId
+        ? `r:${a.roleId}`
+        : byIdentity
+          ? `i:${identityId}`
+          : `n:${a.namespace}\u0000${a.name.toLowerCase()}`;
       const found: Array<Withdrawn & { whole: number }> = [];
       this.ctx.storage.transactionSync(() => {
         for (const [ns, lname] of addrs.values()) {
@@ -4825,6 +5862,265 @@ export class BusHub extends DurableObject<Env> {
     return found ?? asGuest;
   }
 
+  #nativeWaiters = new Map<string, Set<(reason: "up" | "gone") => void>>();
+  #nativeWaiterCount = 0;
+  #nativeWaitMiss = new Map<string, number>();
+
+  #hasLiveDaemon(except?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws === except) continue;
+      const a = attachmentOf(ws);
+      if (
+        ws.readyState === OPEN &&
+        a !== null &&
+        !a.replaced &&
+        !a.revoked &&
+        !a.rateLimited
+      )
+        return true;
+    }
+    return false;
+  }
+
+  #lookupNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): {
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+  } {
+    const sql = this.ctx.storage.sql;
+    const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
+      sql,
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind
+         from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (rows.length > 1) return { identity: null, why: "ambiguous" };
+    const hit = rows[0];
+    if (hit) {
+      let identityId = hit.identityId;
+      if (identityId === null) {
+        const minted = randomHex(32);
+        sql.exec(
+          "update agents set identity_id = ? where id = ? and identity_id is null",
+          minted,
+          hit.id,
+        );
+        identityId =
+          one<{ identityId: string | null }>(
+            sql,
+            "select identity_id as identityId from agents where id = ?",
+            hit.id,
+          )?.identityId ?? minted;
+      }
+      return {
+        identity: {
+          identityId,
+          namespace: hit.namespace,
+          name: hit.name,
+          kind: hit.kind,
+        },
+      };
+    }
+    const any = all<{ live: number; revoked: number | null }>(
+      sql,
+      `select a.live, m.revoked_at as revoked
+         from agents a
+         left join machines m on m.id = a.machine_id
+        where a.org_id = ? and a.kind = ? and a.native_ref = ?
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+    );
+    if (any.length === 0) return { identity: null, why: "unbound" };
+    if (any.every((r) => r.revoked !== null))
+      return { identity: null, why: "revoked" };
+    return { identity: null, why: "closed" };
+  }
+
+  #waitNativeRef(key: string): Promise<"up" | "gone" | "timeout"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (reason: "up" | "gone" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.#nativeWaiters.get(key);
+        if (set?.delete(onWake)) {
+          this.#nativeWaiterCount--;
+          if (set.size === 0) this.#nativeWaiters.delete(key);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason: "up" | "gone") => done(reason);
+      let set = this.#nativeWaiters.get(key);
+      if (!set) {
+        set = new Set();
+        this.#nativeWaiters.set(key, set);
+      }
+      set.add(onWake);
+      this.#nativeWaiterCount++;
+      timer = setTimeout(() => done("timeout"), NATIVE_ARRIVE_WAIT_MS);
+    });
+  }
+
+  #wakeNativeWaiters(kind: string, nativeRef: string): void {
+    const key = nativeWaitKey(kind, nativeRef);
+    this.#nativeWaitMiss.delete(key);
+    const set = this.#nativeWaiters.get(key);
+    if (!set) return;
+    for (const wake of [...set]) wake("up");
+  }
+
+  #wakeAllNativeWaiters(): void {
+    for (const set of [...this.#nativeWaiters.values()]) {
+      for (const wake of [...set]) wake("gone");
+    }
+  }
+
+  /**
+   * #3393: direct lookup of a live session by harness-set native_ref
+   * (Antigravity, Codex, OpenCode) in this member's own hub. Fails closed
+   * unless exactly one live eligible row on an unrevoked machine matches.
+   * When an unknown-but-well-formed ID arrives while a daemon is connected
+   * (e.g. a fresh session's first write beating `agent_up`), waits event-driven
+   * on `agent_up` for up to `NATIVE_ARRIVE_WAIT_MS` before returning `unbound`.
+   * Mints `identity_id` on first link if not yet set. Worker only.
+   */
+  async agentByNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    waited?: true;
+  }> {
+    if (
+      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
+      !AgentRefSchema.safeParse(nativeRef).success
+    )
+      return { identity: null, why: "other" };
+    const first = this.#lookupNativeRef(kind, nativeRef);
+    if (first.identity !== null || first.why !== "unbound") return first;
+
+    // Fast-path guards: never wait if this ref is already live under another
+    // harness, no daemon is connected, a recent wait for this key already timed
+    // out, or the hub's concurrent waiter cap is reached.
+    const otherKind = one<{ ok: number }>(
+      this.ctx.storage.sql,
+      `select 1 as ok from agents
+        where org_id = ? and native_ref = ? and kind != ? and live = 1
+        limit 1`,
+      OWNER_ORG_ID,
+      nativeRef,
+      kind,
+    );
+    if (otherKind !== null) return first;
+    if (!this.#hasLiveDaemon()) return first;
+
+    const key = nativeWaitKey(kind, nativeRef);
+    const now = this.#now();
+    const missUntil = this.#nativeWaitMiss.get(key);
+    if (missUntil !== undefined) {
+      if (missUntil > now) return first;
+      this.#nativeWaitMiss.delete(key);
+    }
+    if (this.#nativeWaiterCount >= NATIVE_WAITERS_MAX) return first;
+
+    const reason = await this.#waitNativeRef(key);
+    const after = this.#lookupNativeRef(kind, nativeRef);
+    if (after.identity !== null)
+      return { identity: after.identity, waited: true };
+    if (reason === "timeout" && after.why === "unbound") {
+      this.#nativeWaitMiss.delete(key);
+      this.#nativeWaitMiss.set(key, this.#now() + NATIVE_WAIT_MISS_MS);
+      if (this.#nativeWaitMiss.size > NATIVE_WAIT_MISS_MAX) {
+        const oldest = this.#nativeWaitMiss.keys().next().value;
+        if (oldest !== undefined) this.#nativeWaitMiss.delete(oldest);
+      }
+    }
+    return after;
+  }
+
+  #proofWaiters = new Map<string, Set<(reason: "bound" | "gone") => void>>();
+  #proofWaiterCount = 0;
+  #proofWaitMiss = new Map<string, number>();
+
+  #hasLiveGuestDaemon(except?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws === except) continue;
+      const a = attachmentOf(ws);
+      if (
+        ws.readyState === OPEN &&
+        a !== null &&
+        !a.replaced &&
+        !a.revoked &&
+        !a.rateLimited &&
+        guestGated(ws)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  #sendProofSeen(hash: string): number {
+    let n = 0;
+    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
+      if (ws.readyState !== OPEN || isReplaced(ws) || !guestGated(ws)) continue;
+      if (trySendFrame(ws, { v: 1, id: frameId(), type: "proof_seen", hash }))
+        n++;
+    }
+    return n;
+  }
+
+  #waitProofHash(hash: string): Promise<"bound" | "gone" | "timeout"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (reason: "bound" | "gone" | "timeout") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.#proofWaiters.get(hash);
+        if (set?.delete(onWake)) {
+          this.#proofWaiterCount--;
+          if (set.size === 0) this.#proofWaiters.delete(hash);
+        }
+        resolve(reason);
+      };
+      const onWake = (reason: "bound" | "gone") => done(reason);
+      let set = this.#proofWaiters.get(hash);
+      if (!set) {
+        set = new Set();
+        this.#proofWaiters.set(hash, set);
+      }
+      set.add(onWake);
+      this.#proofWaiterCount++;
+      timer = setTimeout(() => done("timeout"), PROOF_GUEST_WAIT_MS);
+    });
+  }
+
+  #wakeProofWaiters(hash: string): void {
+    this.#proofWaitMiss.delete(hash);
+    const set = this.#proofWaiters.get(hash);
+    if (!set) return;
+    for (const wake of [...set]) wake("bound");
+  }
+
+  #wakeAllProofWaiters(): void {
+    for (const set of [...this.#proofWaiters.values()]) {
+      for (const wake of [...set]) wake("gone");
+    }
+  }
+
   /**
    * #2793 S3b: a tools/call by this member carried a proof that resolved to no
    * session. Tells this member's own daemons (this hub is theirs alone, so no
@@ -4834,13 +6130,48 @@ export class BusHub extends DurableObject<Env> {
    */
   async proofSeen(hash: string): Promise<number> {
     if (!LinkProofHashSchema.safeParse(hash).success) return 0;
-    let n = 0;
-    for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
-      if (ws.readyState !== OPEN || isReplaced(ws) || !guestGated(ws)) continue;
-      if (trySendFrame(ws, { v: 1, id: frameId(), type: "proof_seen", hash }))
-        n++;
+    return this.#sendProofSeen(hash);
+  }
+
+  /**
+   * #3290: on a tools/call whose proof resolved to no session, sends
+   * `proof_seen` to this member's connected guest-capable daemons and waits
+   * event-driven (up to `PROOF_GUEST_WAIT_MS`) for `link_bind` on `hash`, so a
+   * session's very first write on a second instance links immediately under
+   * its own name. Returns immediately with `sent: 0` when no guest-capable
+   * daemon is connected. Worker only.
+   */
+  async awaitProofLink(hash: string): Promise<{
+    identity: AgentIdentity | null;
+    sent: number;
+    waited?: true;
+  }> {
+    if (!LinkProofHashSchema.safeParse(hash).success)
+      return { identity: null, sent: 0 };
+    const already = await this.agentByProof(hash);
+    if (already) return { identity: already, sent: 0 };
+    const sent = this.#sendProofSeen(hash);
+    if (sent === 0) return { identity: null, sent: 0 };
+    const now = this.#now();
+    const missUntil = this.#proofWaitMiss.get(hash);
+    if (missUntil !== undefined) {
+      if (missUntil > now) return { identity: null, sent };
+      this.#proofWaitMiss.delete(hash);
     }
-    return n;
+    if (this.#proofWaiterCount >= PROOF_WAITERS_MAX)
+      return { identity: null, sent };
+    const reason = await this.#waitProofHash(hash);
+    const after = await this.agentByProof(hash);
+    if (after) return { identity: after, sent, waited: true };
+    if (reason === "timeout") {
+      this.#proofWaitMiss.delete(hash);
+      this.#proofWaitMiss.set(hash, this.#now() + PROOF_WAIT_MISS_MS);
+      if (this.#proofWaitMiss.size > PROOF_WAIT_MISS_MAX) {
+        const oldest = this.#proofWaitMiss.keys().next().value;
+        if (oldest !== undefined) this.#proofWaitMiss.delete(oldest);
+      }
+    }
+    return { identity: null, sent };
   }
 
   // ------------------------------------------------- #3108 Codex call check
@@ -4852,11 +6183,46 @@ export class BusHub extends DurableObject<Env> {
    */
   #codexPending = new Map<
     string,
-    { ws: WebSocket; done: (ok: boolean) => void }
+    {
+      ws: WebSocket;
+      ticket?: string;
+      done: (ok: boolean) => Promise<void> | undefined;
+    }
   >();
+  #versions = new PendingVersionLinks<WebSocket>(
+    async (ticket, target, identity) => {
+      const owner = this.#userId();
+      if (!owner) return;
+      await this.env.DB.prepare(
+        "update versions set agent_identity = ? where artifact_id = ? and version = ? and created_by = ? and agent_identity = ?",
+      )
+        .bind(
+          JSON.stringify(identity ?? { reason: "timeout" }),
+          target.artifactId,
+          target.version,
+          owner,
+          JSON.stringify({ reason: "timeout", ticket }),
+        )
+        .run();
+    },
+    (ws) => ws.readyState === OPEN && !isReplaced(ws) && !isRevokedSocket(ws),
+  );
+
+  async codexVersionTarget(
+    ticket: string,
+    target: VersionTarget | null,
+  ): Promise<void> {
+    if (target) await this.#versions.bind(ticket, target);
+    else {
+      for (const [id, frame] of this.#codexPending)
+        if (frame.ticket === ticket) this.#codexPending.delete(id);
+      await this.#versions.finish(ticket);
+    }
+  }
+
   #codexStarts: number[] = [];
   #codexMiss = new Map<string, number>();
-  #codexFlight = new Map<string, Promise<AgentIdentity | null>>();
+  #codexFlight = new Set<string>();
   #codexAdmitted = new Set<string>();
   #codexItems = new Map<string, number>();
 
@@ -4871,6 +6237,35 @@ export class BusHub extends DurableObject<Env> {
    * Worker only.
    */
   async codexCallCheck(check: unknown): Promise<AgentIdentity | null> {
+    return (await this.codexCallDecision(check)).identity;
+  }
+
+  /** Notify only the machine registered for this thread. Diagnostics never grant identity. */
+  codexCallVerdict(thread: string, reason: CodexLinkReason): void {
+    const rows = this.ctx.storage.sql
+      .exec<{ machine_id: string; name: string }>(
+        "select machine_id, name from agents where native_ref = ? and kind = 'codex' and live = 1 and org_id = ? limit 2",
+        thread,
+        OWNER_ORG_ID,
+      )
+      .toArray();
+    if (rows.length !== 1 || !rows[0]) return;
+    const ws = liveSocket(this.ctx, rows[0].machine_id);
+    if (ws && attachmentOf(ws)?.codexVerdicts && codexCheckGated(ws))
+      trySendFrame(ws, {
+        v: 1,
+        id: frameId(),
+        type: "codex_call_verdict",
+        name: rows[0].name,
+        reason,
+      });
+  }
+
+  async codexCallDecision(
+    check: unknown,
+    ticket?: string,
+  ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }> {
+    const miss = (reason: CodexLinkReason) => ({ identity: null, reason });
     const c = check as {
       thread_id?: unknown;
       tool?: unknown;
@@ -4883,80 +6278,123 @@ export class BusHub extends DurableObject<Env> {
     } | null;
     const thread = CodexThreadIdSchema.safeParse(c?.thread_id);
     const tool = CodexToolNameSchema.safeParse(c?.tool);
-    if (!thread.success || !tool.success || !c?.mode) return null;
+    if (!thread.success || !tool.success || !c?.mode)
+      return miss("invalid_check");
     let mode:
       | { kind: "direct"; call_id: string; args_sha256: string }
       | { kind: "code"; call_id: string; item_id: string };
     if (c.mode.kind === "code") {
       const call = CodexExecCallIdSchema.safeParse(c.mode.call_id);
       const item = CodexItemIdSchema.safeParse(c.mode.item_id);
-      if (!call.success || !item.success) return null;
+      if (!call.success || !item.success) return miss("invalid_check");
       mode = { kind: "code", call_id: call.data, item_id: item.data };
     } else if (c.mode.kind === "direct") {
       const call = CodexDirectCallIdSchema.safeParse(c.mode.call_id);
       const hash = LinkProofHashSchema.safeParse(c.mode.args_sha256);
-      if (!call.success || !hash.success) return null;
+      if (!call.success || !hash.success) return miss("invalid_check");
       mode = { kind: "direct", call_id: call.data, args_sha256: hash.data };
-    } else return null;
+    } else return miss("invalid_check");
     // `once` is the (thread, call) that links at most once; `key` also binds
     // the tool and the args hash or item, so another tool or args never joins
     // a running check nor shares its miss.
-    const once = `${thread.data}\n${mode.call_id}`;
+    const once = `codex\n${thread.data}\n${mode.call_id}`;
     const key = `${once}\n${tool.data}\n${mode.kind === "code" ? mode.item_id : mode.args_sha256}`;
     const now = this.#now();
-    if (this.#codexAdmitted.has(once)) return null;
+    if (this.#codexAdmitted.has(once)) return miss("already_used");
+    if (this.#versions.hasCall(once)) return miss("in_flight");
     if (
       mode.kind === "code" &&
       (this.#codexItems.get(mode.item_id) ?? 0) >= CODEX_ITEM_LINKS
     )
-      return null;
+      return miss("item_limit");
     const missUntil = this.#codexMiss.get(key);
-    if (missUntil !== undefined && missUntil > now) return null;
+    if (missUntil !== undefined && missUntil > now) return miss("cached_miss");
     // A duplicate in flight is unlinked: the identity goes to the first only.
-    if (this.#codexFlight.has(key)) return null;
+    if (this.#codexFlight.has(key)) return miss("in_flight");
     this.#codexStarts = this.#codexStarts.filter(
       (t) => t > now - CODEX_CHECK_WINDOW_MS,
     );
     if (this.#codexStarts.length >= CODEX_CHECKS_PER_WINDOW) {
       logInfo("bus_codex_check_none", { reason: "rate" });
-      return null;
+      return miss("hub_rate_limit");
     }
     this.#codexStarts.push(now);
-    const p = this.#codexAsk(thread.data, tool.data, mode).then(
-      (id) => {
-        if (id) {
-          // Another check for this (thread, call) linked first.
-          if (this.#codexAdmitted.has(once)) return null;
-          this.#codexAdmitted.add(once);
-          if (this.#codexAdmitted.size > CODEX_MAP_MAX)
-            this.#codexAdmitted.delete(
-              this.#codexAdmitted.values().next().value as string,
-            );
-          if (mode.kind === "code") {
-            this.#codexItems.set(
-              mode.item_id,
-              (this.#codexItems.get(mode.item_id) ?? 0) + 1,
-            );
-            if (this.#codexItems.size > CODEX_MAP_MAX)
-              this.#codexItems.delete(
-                this.#codexItems.keys().next().value as string,
-              );
-          }
-        } else {
-          this.#codexMiss.set(key, this.#now() + CODEX_MISS_MS);
-          if (this.#codexMiss.size > CODEX_MAP_MAX)
-            this.#codexMiss.delete(
-              this.#codexMiss.keys().next().value as string,
+    const owner =
+      ticket && tool.data === "publish_artifact"
+        ? this.ctx.storage.sql
+            .exec<{ machine_id: string }>(
+              "select machine_id from agents where native_ref = ? and kind = 'codex' and live = 1 and org_id = ? limit 2",
+              thread.data,
+              OWNER_ORG_ID,
+            )
+            .toArray()
+        : [];
+    const socket =
+      owner.length === 1 && owner[0]
+        ? liveSocket(this.ctx, owner[0].machine_id)
+        : null;
+    const pending =
+      ticket &&
+      socket &&
+      codexCheckGated(socket) &&
+      this.#versions.start(ticket, socket, once)
+        ? { ticket, socket }
+        : undefined;
+    const admit = (decision: {
+      identity: AgentIdentity | null;
+      reason: CodexLinkReason;
+    }) => {
+      if (decision.identity) {
+        // Another check for this (thread, call) linked first.
+        if (this.#codexAdmitted.has(once)) return miss("already_used");
+        if (
+          mode.kind === "code" &&
+          (this.#codexItems.get(mode.item_id) ?? 0) >= CODEX_ITEM_LINKS
+        )
+          return miss("item_limit");
+        this.#codexAdmitted.add(once);
+        if (this.#codexAdmitted.size > CODEX_MAP_MAX)
+          this.#codexAdmitted.delete(
+            this.#codexAdmitted.values().next().value as string,
+          );
+        if (mode.kind === "code") {
+          this.#codexItems.set(
+            mode.item_id,
+            (this.#codexItems.get(mode.item_id) ?? 0) + 1,
+          );
+          if (this.#codexItems.size > CODEX_MAP_MAX)
+            this.#codexItems.delete(
+              this.#codexItems.keys().next().value as string,
             );
         }
-        return id;
+      } else {
+        this.#codexMiss.set(key, this.#now() + CODEX_MISS_MS);
+        if (this.#codexMiss.size > CODEX_MAP_MAX)
+          this.#codexMiss.delete(this.#codexMiss.keys().next().value as string);
+      }
+      return decision;
+    };
+    const p = this.#codexAsk(thread.data, tool.data, mode, pending, admit).then(
+      async (raw) => {
+        const decision = admit(raw);
+        if (pending && decision.reason !== "lookup_timeout") {
+          if (decision.identity && raw.socket === pending.socket)
+            await this.#versions.prove(
+              pending.ticket,
+              pending.socket,
+              decision.identity,
+            );
+          else await this.#versions.finish(pending.ticket);
+        }
+        return { identity: decision.identity, reason: decision.reason };
       },
       (e) => {
+        if (pending) this.ctx.waitUntil(this.#versions.finish(pending.ticket));
         logError("bus_codex_check_failed", e);
-        return null;
+        return miss("lookup_error");
       },
     );
-    this.#codexFlight.set(key, p);
+    this.#codexFlight.add(key);
     void p.finally(() => this.#codexFlight.delete(key));
     return p;
   }
@@ -4967,13 +6405,23 @@ export class BusHub extends DurableObject<Env> {
     mode:
       | { kind: "direct"; call_id: string; args_sha256: string }
       | { kind: "code"; call_id: string; item_id: string },
-  ): Promise<AgentIdentity | null> {
+    pending: { ticket: string; socket: WebSocket } | undefined,
+    admit: (decision: {
+      identity: AgentIdentity | null;
+      reason: CodexLinkReason;
+    }) => { identity: AgentIdentity | null; reason: CodexLinkReason },
+  ): Promise<{
+    identity: AgentIdentity | null;
+    reason: CodexLinkReason;
+    socket?: WebSocket;
+  }> {
+    let retained: string | undefined;
     const asked: WebSocket[] = [];
     const waits: Promise<WebSocket | null>[] = [];
     const frameIds: string[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((r) => {
-      timer = setTimeout(() => r(null), PROOF_LOOKUP_MS);
+    const late = new Promise<"timeout">((r) => {
+      timer = setTimeout(() => r("timeout"), PROOF_LOOKUP_MS);
     });
     try {
       for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
@@ -4983,7 +6431,10 @@ export class BusHub extends DurableObject<Env> {
         const answered = new Promise<WebSocket | null>((resolve) => {
           this.#codexPending.set(id, {
             ws,
-            done: (ok) => resolve(ok ? ws : null),
+            done: (ok) => {
+              resolve(ok ? ws : null);
+              return undefined;
+            },
           });
         });
         if (
@@ -5005,7 +6456,7 @@ export class BusHub extends DurableObject<Env> {
       }
       if (waits.length === 0) {
         logInfo("bus_codex_check_none", { reason: "no_daemon" });
-        return null;
+        return { identity: null, reason: "no_daemon" };
       }
       // The first ok from an asked socket wins; every "no" must arrive to give up early.
       const first = new Promise<WebSocket | null>((resolve) => {
@@ -5017,39 +6468,70 @@ export class BusHub extends DurableObject<Env> {
           });
       });
       const ws = await Promise.race([first, late]);
-      if (!ws) {
-        logInfo("bus_codex_check_none", { reason: "refused_or_timeout" });
-        return null;
+      if (ws === "timeout" && pending) {
+        const index = asked.indexOf(pending.socket);
+        const id = frameIds[index];
+        if (id && this.#codexPending.has(id)) {
+          retained = id;
+          this.#codexPending.set(id, {
+            ws: pending.socket,
+            ticket: pending.ticket,
+            done: (ok) => {
+              const identity = ok
+                ? admit(this.#codexIdentity(pending.socket, thread)).identity
+                : null;
+              return identity
+                ? this.#versions.prove(pending.ticket, pending.socket, identity)
+                : this.#versions.finish(pending.ticket);
+            },
+          });
+        } else await this.#versions.finish(pending.ticket);
       }
-      const machineId = attachmentOf(ws)?.machineId;
-      if (!machineId || isReplaced(ws) || ws.readyState !== OPEN) return null;
-      // A Codex session that never bound a proof has no identity yet; mint it
-      // here, as bindProof does at a first bind (the hub's own row, one write).
-      this.ctx.storage.sql.exec(
-        `update agents set identity_id = ? where machine_id = ? and native_ref = ?
+      if (!ws || ws === "timeout") {
+        logInfo("bus_codex_check_none", { reason: "refused_or_timeout" });
+        return {
+          identity: null,
+          reason: ws === "timeout" ? "lookup_timeout" : "daemon_refused",
+        };
+      }
+      return { ...this.#codexIdentity(ws, thread), socket: ws };
+    } finally {
+      clearTimeout(timer);
+      for (const id of frameIds)
+        if (id !== retained) this.#codexPending.delete(id);
+    }
+  }
+
+  #codexIdentity(
+    ws: WebSocket,
+    thread: string,
+  ): { identity: AgentIdentity | null; reason: CodexLinkReason } {
+    const machineId = attachmentOf(ws)?.machineId;
+    if (!machineId || isReplaced(ws) || ws.readyState !== OPEN)
+      return { identity: null, reason: "no_daemon" };
+    // A Codex session that never bound a proof has no identity yet; mint it
+    // here, as bindProof does at a first bind (the hub's own row, one write).
+    this.ctx.storage.sql.exec(
+      `update agents set identity_id = ? where machine_id = ? and native_ref = ?
             and kind = 'codex' and live = 1 and org_id = ? and identity_id is null`,
-        randomHex(32),
-        machineId,
-        thread,
-        OWNER_ORG_ID,
-      );
-      const id = one<AgentIdentity>(
-        this.ctx.storage.sql,
-        `select a.identity_id as identityId, a.namespace, a.name, a.kind
+      randomHex(32),
+      machineId,
+      thread,
+      OWNER_ORG_ID,
+    );
+    const id = one<AgentIdentity>(
+      this.ctx.storage.sql,
+      `select a.identity_id as identityId, a.namespace, a.name, a.kind
            from agents a
           where a.machine_id = ? and a.native_ref = ? and a.kind = 'codex'
             and a.live = 1 and a.org_id = ? and a.identity_id is not null
             and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)`,
-        machineId,
-        thread,
-        OWNER_ORG_ID,
-      );
-      if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });
-      return id;
-    } finally {
-      clearTimeout(timer);
-      for (const id of frameIds) this.#codexPending.delete(id);
-    }
+      machineId,
+      thread,
+      OWNER_ORG_ID,
+    );
+    if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });
+    return { identity: id, reason: id ? "attested" : "no_agent" };
   }
 
   /**
@@ -5060,7 +6542,9 @@ export class BusHub extends DurableObject<Env> {
    */
   async proofMissReason(
     hash: string,
-  ): Promise<"unbound" | "closed" | "unlinked" | "revoked" | "other"> {
+  ): Promise<
+    "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
+  > {
     if (!LinkProofHashSchema.safeParse(hash).success) return "other";
     const r = one<{
       live: number;
@@ -5077,15 +6561,39 @@ export class BusHub extends DurableObject<Env> {
       hash,
       OWNER_ORG_ID,
     );
-    if (!r) return "unbound";
-    if (r.revoked !== null) return "revoked";
-    if (r.identity === null) return "unlinked";
-    if (
-      r.live !== 1 &&
-      (r.away === null || r.away <= this.#now() - PROOF_AWAY_GRACE_MS)
-    )
-      return "closed";
-    return "other";
+    if (r) {
+      if (r.revoked !== null) return "revoked";
+      if (r.identity === null) return "unlinked";
+      if (
+        r.live !== 1 &&
+        (r.away === null || r.away <= this.#now() - PROOF_AWAY_GRACE_MS)
+      )
+        return "closed";
+      return "other";
+    }
+    const g = one<{ identity: string | null; revoked: number | null }>(
+      this.ctx.storage.sql,
+      `select g.identity_id as identity, m.revoked_at as revoked
+         from agent_proofs p join guests g on g.id = p.agent_id
+         left join machines m on m.id = g.machine_id
+        where p.hash = ? limit 1`,
+      hash,
+    );
+    if (g) {
+      if (g.revoked !== null) return "revoked";
+      if (g.identity === null) return "unlinked";
+      return "other";
+    }
+    const mach = one<{ total: number; active: number | null }>(
+      this.ctx.storage.sql,
+      `select count(*) as total,
+              sum(case when revoked_at is null then 1 else 0 end) as active
+         from machines where org_id = ?`,
+      OWNER_ORG_ID,
+    );
+    if (mach && mach.total > 0 && (mach.active ?? 0) === 0) return "revoked";
+    if (!this.#hasLiveDaemon()) return "daemon_offline";
+    return "unbound";
   }
 
   /**
@@ -5099,25 +6607,26 @@ export class BusHub extends DurableObject<Env> {
     name: string,
   ): Promise<{ identityId: string; kind: string } | null> {
     if (typeof namespace !== "string" || typeof name !== "string") return null;
-    return one<{ identityId: string; kind: string }>(
+    const row = one<{ identityId: string | null; kind: string }>(
       this.ctx.storage.sql,
-      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? and identity_id is not null order by live desc, updated_at desc, rowid desc limit 1",
+      "select identity_id as identityId, kind from agents where org_id = ? and namespace = ? and name = ? order by live desc, updated_at desc, rowid desc limit 1",
       OWNER_ORG_ID,
       namespace,
       name,
     );
+    return row?.identityId
+      ? { identityId: row.identityId, kind: row.kind }
+      : null;
   }
 
   /**
    * #1889: the current bus name of each agent identity in `identityIds`, from
    * this member's own hub only (an id of another member's agent is not here,
-   * so it returns nothing). Returns ONLY `{identityId, name}`: no namespace,
-   * kind, machine or state (one row per identity). At most
+   * so it returns nothing). Includes holding intervals for dated authorship.
+   * A purged session can have intervals without a current name. At most
    * NAMES_OF_MAX ids are read. Worker only.
    */
-  async namesOf(
-    identityIds: string[],
-  ): Promise<{ identityId: string; name: string }[]> {
+  async namesOf(identityIds: string[]): Promise<AgentNameRow[]> {
     if (!Array.isArray(identityIds)) return [];
     const ids = [
       ...new Set(identityIds.filter((x) => typeof x === "string" && x !== "")),
@@ -5132,14 +6641,38 @@ export class BusHub extends DurableObject<Env> {
         ...ids,
       )
       .toArray();
-    const seen = new Set<string>();
-    const out: { identityId: string; name: string }[] = [];
-    for (const r of rows) {
-      if (seen.has(r.identityId)) continue;
-      seen.add(r.identityId);
-      out.push({ identityId: r.identityId, name: r.name });
+    const names = new Map<string, string>();
+    for (const row of rows)
+      if (!names.has(row.identityId)) names.set(row.identityId, row.name);
+    const out: AgentNameRow[] = [];
+    for (const identityId of ids) {
+      const name = names.get(identityId);
+      const intervals = roleIntervals(
+        this.ctx.storage.sql,
+        OWNER_ORG_ID,
+        identityId,
+      );
+      if (name || intervals.length)
+        out.push({
+          identityId,
+          ...(name && { name }),
+          ...(intervals.length && { intervals }),
+        });
     }
     return out;
+  }
+
+  /**
+   * #3335: the current name and holder of each role id in `roleIds`, from this
+   * member's own hub only. At most NAMES_OF_MAX ids are read. Worker only.
+   */
+  async rolesOf(roleIds: string[]): Promise<RoleFaceRow[]> {
+    if (!Array.isArray(roleIds)) return [];
+    const ids = [
+      ...new Set(roleIds.filter((x) => typeof x === "string" && x !== "")),
+    ].slice(0, NAMES_OF_MAX);
+    if (ids.length === 0) return [];
+    return roleFaces(this.ctx.storage.sql, OWNER_ORG_ID, ids);
   }
 
   /**
@@ -5194,6 +6727,147 @@ export class BusHub extends DurableObject<Env> {
       if (!out.has(r.identityId))
         out.set(r.identityId, Number(r.since ?? this.#now()));
     return [...out].map(([identityId, since]) => ({ identityId, since }));
+  }
+
+  /**
+   * #3425: which of the requested agents in this member's hub are currently
+   * live on a connected, unrevoked machine (so an unacked notice is waiting
+   * for the agent's current step, not an away/offline session), plus when they
+   * started working (`since`, ms) if `status = 'working'`. At most
+   * NAMES_OF_MAX per category. Worker only.
+   */
+  async busyOf(query: {
+    identities?: string[];
+    roles?: string[];
+    names?: string[];
+  }): Promise<{
+    identities: { id: string; since?: number }[];
+    roles: { id: string; since?: number }[];
+    names: { name: string; since?: number }[];
+  }> {
+    const clean = (xs: string[] | undefined) =>
+      Array.isArray(xs)
+        ? [
+            ...new Set(xs.filter((x) => typeof x === "string" && x !== "")),
+          ].slice(0, NAMES_OF_MAX)
+        : [];
+    const identityIds = clean(query?.identities);
+    const roleIds = clean(query?.roles);
+    const names = [...new Set(clean(query?.names).map((n) => n.toLowerCase()))];
+    const online = new Map<string, boolean>();
+    const isOnline = (machineId: string): boolean => {
+      let on = online.get(machineId);
+      if (on === undefined) {
+        on = machineOnline(this.ctx, machineId);
+        online.set(machineId, on);
+      }
+      return on;
+    };
+    const sinceOf = (status: string | null, statusAt: number | null) =>
+      status === "working" &&
+      statusAt !== null &&
+      Number.isFinite(Number(statusAt))
+        ? Number(statusAt)
+        : undefined;
+    const merge = (
+      map: Map<string, number | undefined>,
+      key: string,
+      since: number | undefined,
+    ) => {
+      if (!map.has(key)) {
+        map.set(key, since);
+        return;
+      }
+      const prev = map.get(key);
+      if (since !== undefined && (prev === undefined || since < prev)) {
+        map.set(key, since);
+      }
+    };
+
+    const sql = this.ctx.storage.sql;
+    const idMap = new Map<string, number | undefined>();
+    if (identityIds.length > 0) {
+      const rows = sql
+        .exec<{
+          id: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select a.identity_id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from agents a join machines m on m.id = a.machine_id
+            where a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and a.identity_id in (${identityIds.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          ...identityIds,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(idMap, r.id, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    const roleMap = new Map<string, number | undefined>();
+    if (roleIds.length > 0) {
+      const rows = sql
+        .exec<{
+          id: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select ro.id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from roles ro
+             join agents a on a.id = ro.agent_id
+             join machines m on m.id = a.machine_id
+            where ro.org_id = ? and a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and ro.id in (${roleIds.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          OWNER_ORG_ID,
+          ...roleIds,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(roleMap, r.id, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    const nameMap = new Map<string, number | undefined>();
+    if (names.length > 0) {
+      const rows = sql
+        .exec<{
+          lname: string;
+          machineId: string;
+          status: string | null;
+          statusAt: number | null;
+        }>(
+          `select lower(a.name) as lname, a.machine_id as machineId, a.status, a.status_at as statusAt
+             from agents a join machines m on m.id = a.machine_id
+            where a.org_id = ? and a.live = 1 and m.revoked_at is null
+              and lower(a.name) in (${names.map(() => "?").join(",")})`,
+          OWNER_ORG_ID,
+          ...names,
+        )
+        .toArray();
+      for (const r of rows) {
+        if (!isOnline(r.machineId)) continue;
+        merge(nameMap, r.lname, sinceOf(r.status, r.statusAt));
+      }
+    }
+
+    return {
+      identities: [...idMap].map(([id, since]) =>
+        since !== undefined ? { id, since } : { id },
+      ),
+      roles: [...roleMap].map(([id, since]) =>
+        since !== undefined ? { id, since } : { id },
+      ),
+      names: [...nameMap].map(([name, since]) =>
+        since !== undefined ? { name, since } : { name },
+      ),
+    };
   }
 
   /** #1299: answers true. Reads no member data and arms no alarm (the constructor still creates the schema); the hosted canary's liveness probe. */
@@ -5389,7 +7063,70 @@ export class BusHub extends DurableObject<Env> {
       this.#maxRoles,
     );
     logEvent("role_proposed", r.ok ? { ok: 1 } : { reason: r.reason });
+    // The proposal identifies the intended holder. Its caller may be unlinked.
+    const p = r.ok ? r.proposal : null;
+    if (p?.action === "repoint" && p.priorAgentId && p.agentName)
+      this.#say(
+        p.priorAgentId,
+        `A proposal would move your role "${p.name}" in ${p.namespace} to ${p.agentName}. Nothing moves until the person confirms it in their browser.`,
+      );
+    if (p) await this.#notifyAwayTakeover(p);
     return r;
+  }
+
+  /**
+   * #3314: when the previous holder is away and a takeover needs the member,
+   * deliver one browser push through the existing #3024 push preferences and
+   * delivery path. A live holder handles the request directly (no push).
+   */
+  async #notifyAwayTakeover(p: BusRoleProposal): Promise<void> {
+    if (p.action !== "repoint" || !p.priorAgentId) return;
+    const sql = this.ctx.storage.sql;
+    const prior = one<{ live: number }>(
+      sql,
+      "select live from agents where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      p.priorAgentId,
+    );
+    if (prior?.live === 1) return;
+    const owner = this.#userId();
+    if (!owner) return;
+    const targetMachine = p.agentId
+      ? (one<{ label: string | null }>(
+          sql,
+          "select m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id = ?",
+          OWNER_ORG_ID,
+          p.agentId,
+        )?.label ?? null)
+      : null;
+    const excerpt = targetMachine
+      ? `A new session on the ${targetMachine} wants to take over ${p.name}`
+      : `${p.agentName ?? "An agent"} wants to take over ${p.name}`;
+    try {
+      await queueRolePush(this.env, owner, {
+        proposalId: p.id,
+        agentName: p.agentName ?? "An agent",
+        excerpt,
+      });
+    } catch (e) {
+      logWarn("bus_role_push_failed", e, { proposalId: p.id });
+    }
+  }
+
+  /**
+   * #3132: a short text from the hub to agent `agentId` while it is live,
+   * from the reserved sender. Best effort: never held for a closed agent.
+   */
+  #say(agentId: string, text: string): void {
+    const agent = one<AgentRow>(
+      this.ctx.storage.sql,
+      `select ${AGENT_COLS} from agents where org_id = ? and id = ? and live = 1`,
+      OWNER_ORG_ID,
+      agentId,
+    );
+    if (!agent) return;
+    const ws = liveSocket(this.ctx, agent.machineId);
+    if (ws && noticeGated(ws)) trySendFrame(ws, noticeFrame(agent, text));
   }
 
   /** #1372: the proposal behind `tokenHash`, for the confirm page; decides nothing but expiry. Worker only. */
@@ -5413,22 +7150,73 @@ export class BusHub extends DurableObject<Env> {
     tokenHash: string,
     decision: "confirm" | "reject",
   ): Promise<DecideResult> {
+    const now = this.#now();
     const r = this.#withReachNotice(() =>
       decideProposal(
         this.ctx.storage.sql,
         OWNER_ORG_ID,
         tokenHash,
         decision,
-        this.#now(),
+        now,
         newId,
         this.#maxRoles,
+        this.#roleOpts(now),
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
+    await this.#dropRolePushes([
+      ...(r.proposal ? [r.proposal.id] : []),
+      ...(r.ok ? (r.effects?.closedProposals ?? []) : []),
+    ]);
+    if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
-    if (r.ok && r.proposal.action !== "clear") this.#noteNamed();
-    if (r.ok && r.moved !== null) this.#roleMoved(r.moved);
-    return r;
+    if (r.proposal.action !== "clear") this.#noteNamed();
+    this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      r.role?.agentId ? r.role.id : undefined,
+    );
+    const { effects: _, ...out } = r;
+    return out;
+  }
+
+  /**
+   * #3132: the dashboard card's answer: confirms or rejects role proposal
+   * `id`, once. Worker only, and only from POST R.busRoleProposal(id) (a
+   * member's browser session). Applies as decideRoleProposal does, and the
+   * hub checks again that the role is still as proposed.
+   */
+  async decideRoleProposalById(
+    id: string,
+    decision: "confirm" | "reject",
+  ): Promise<DecideResult> {
+    const now = this.#now();
+    const r = this.#withReachNotice(() =>
+      decideProposalById(
+        this.ctx.storage.sql,
+        OWNER_ORG_ID,
+        id,
+        decision,
+        now,
+        newId,
+        this.#maxRoles,
+        this.#roleOpts(now),
+      ),
+    );
+    logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
+    await this.#dropRolePushes([
+      ...(r.proposal ? [r.proposal.id] : []),
+      ...(r.ok ? (r.effects?.closedProposals ?? []) : []),
+    ]);
+    if (!r.ok) return r;
+    if (r.proposal.action !== "clear") this.#noteNamed();
+    this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      r.role?.agentId ? r.role.id : undefined,
+    );
+    const { effects: _, ...out } = r;
+    return out;
   }
 
   /**
@@ -5436,9 +7224,52 @@ export class BusHub extends DurableObject<Env> {
    * to follow while it held the role move to the new holder (its other
    * follows stay its own); its later notices forward via roleForward.
    */
-  #roleMoved(m: RoleMove): void {
+  #roleMoved(
+    m: RoleMove,
+    followMove: PutRoleEffects["followMove"] = null,
+  ): void {
     logEvent("role_moved", {});
-    void this.#moveFollowRows(m.from, m.to, m.heldFrom, m.at, m.roleId);
+    this.#wakeRoleNotices(m.roleId);
+    const move = followMove ?? {
+      from: m.from,
+      to: m.to,
+      heldFrom: m.heldFrom,
+      at: m.at,
+      roleId: m.roleId,
+    };
+    void this.#moveFollowRows(
+      move.from,
+      move.to,
+      move.heldFrom,
+      move.at,
+      move.roleId,
+    );
+    // The old session, if still open, is told it no longer holds the role.
+    const role = one<{ name: string }>(
+      this.ctx.storage.sql,
+      "select name from roles where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      m.roleId,
+    );
+    if (role)
+      this.#say(
+        m.fromAgentId,
+        `Your role "${role.name}" moved to ${m.to.name}. What you began while you held it (open asks, followed pages) and new mentions of you go there now.`,
+      );
+  }
+
+  #wakeRoleNotices(roleId: string): void {
+    const sql = this.ctx.storage.sql;
+    const row = one<{ namespace: string }>(
+      sql,
+      "select namespace from roles where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      roleId,
+    );
+    if (!row) return;
+    const agent = noticeRecipient(sql, row.namespace, roleNoticeName(roleId));
+    const socket = agent && liveSocket(this.ctx, agent.machineId);
+    if (agent && socket) this.#flushNoticesFor(socket, agent);
   }
 
   /**
@@ -5506,10 +7337,199 @@ export class BusHub extends DurableObject<Env> {
   async listRoleProposals(): Promise<{
     proposals: BusRoleProposal[];
     expired: ProposalAudit[];
+    /** #3132: where each pending proposal's current holder is: live now, or away since a time (ms). */
+    holders: Record<string, { live: boolean; since: number | null }>;
+    /** #3314: hub-side move context per pending repoint proposal, for D1 asks/pages + queued mentions counts. */
+    transferContext: Record<
+      string,
+      {
+        roleId: string;
+        namespace: string;
+        priorName: string;
+        priorNamespace: string;
+        priorIdentity: string | null;
+        heldFrom: number;
+        carriedPages: string[];
+        priorMoves: {
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }[];
+        mentions: number;
+      }
+    >;
   }> {
     const sql = this.ctx.storage.sql;
-    const expired = expireProposals(sql, OWNER_ORG_ID, this.#now());
-    return { proposals: listProposals(sql, OWNER_ORG_ID), expired };
+    const now = this.#now();
+    const expired = expireProposals(sql, OWNER_ORG_ID, now);
+    const staleClosed = closeStalePendingProposals(sql, OWNER_ORG_ID, now);
+    if (staleClosed.length > 0) await this.#dropRolePushes(staleClosed);
+    const proposals = listProposals(sql, OWNER_ORG_ID);
+    const ids = [
+      ...new Set(
+        proposals.flatMap((p) =>
+          p.status === "pending"
+            ? [p.priorAgentId, p.agentId].filter(
+                (id): id is string => id !== null,
+              )
+            : [],
+        ),
+      ),
+    ];
+    const holders: Record<string, { live: boolean; since: number | null }> = {};
+    const labels = new Map<string, string>();
+    const agentMeta = new Map<
+      string,
+      { name: string; namespace: string; identityId: string | null }
+    >();
+    for (const a of ids.length
+      ? sql
+          .exec<{
+            id: string;
+            name: string;
+            namespace: string;
+            identity_id: string | null;
+            live: number;
+            since: number | null;
+            label: string | null;
+          }>(
+            "select a.id, a.name, a.namespace, a.identity_id, a.live, coalesce(a.away_since, a.updated_at) as since, m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id in (select value from json_each(?))",
+            OWNER_ORG_ID,
+            JSON.stringify(ids),
+          )
+          .toArray()
+      : []) {
+      if (a.label) labels.set(a.id, a.label);
+      agentMeta.set(a.id, {
+        name: a.name,
+        namespace: a.namespace,
+        identityId: a.identity_id,
+      });
+      holders[a.id] = {
+        live: a.live === 1,
+        since: a.live === 1 ? null : a.since,
+      };
+    }
+    const transferContext: Record<
+      string,
+      {
+        roleId: string;
+        namespace: string;
+        priorName: string;
+        priorNamespace: string;
+        priorIdentity: string | null;
+        heldFrom: number;
+        carriedPages: string[];
+        priorMoves: {
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }[];
+        mentions: number;
+      }
+    > = {};
+    for (const p of proposals) {
+      if (
+        p.status !== "pending" ||
+        p.action !== "repoint" ||
+        !p.roleId ||
+        !p.priorAgentId
+      )
+        continue;
+      const role = one<{
+        id: string;
+        namespace: string;
+        lname: string;
+        setAt: number;
+      }>(
+        sql,
+        "select id, namespace, lname, set_at as setAt from roles where org_id = ? and id = ?",
+        OWNER_ORG_ID,
+        p.roleId,
+      );
+      const prior = agentMeta.get(p.priorAgentId);
+      if (!role || !prior) continue;
+      const carriedPages = sql
+        .exec<{ a: string }>(
+          "select artifact_id as a from role_follows where role_id = ?",
+          role.id,
+        )
+        .toArray()
+        .map((r) => r.a);
+      const priorMoves = sql
+        .exec<{
+          fromNs: string;
+          fromLname: string;
+          fromIdentity: string | null;
+          heldFrom: number;
+          at: number;
+        }>(
+          "select from_ns as fromNs, from_lname as fromLname, from_identity as fromIdentity, held_from as heldFrom, at from role_moves where org_id = ? and role_id = ?",
+          OWNER_ORG_ID,
+          role.id,
+        )
+        .toArray();
+      // Only count queued mentions the successor can actually receive: notices
+      // parked on the role id or role name with no prior-identity pin
+      // (#identityMismatch drops any notice pinned to the prior holder's identity).
+      const noticeRows = sql
+        .exec<{ ack: string | null; fold_n: number }>(
+          `select ack, fold_n from notices
+           where expires_at > ? and ack is not null
+             and to_ns = ?
+             and to_identity is null
+             and (to_lname = ? or to_lname = ?)`,
+          now,
+          role.namespace,
+          roleNoticeName(role.id),
+          role.lname,
+        )
+        .toArray();
+      let mentions = 0;
+      for (const nr of noticeRows) {
+        if (!nr.ack) continue;
+        try {
+          const parsed = JSON.parse(nr.ack) as { k?: string };
+          if (parsed.k === "mention" || parsed.k === "reply") {
+            mentions += 1 + (nr.fold_n ?? 0);
+          }
+        } catch {
+          // ignore malformed ack
+        }
+      }
+      transferContext[p.id] = {
+        roleId: role.id,
+        namespace: role.namespace,
+        priorName: prior.name,
+        priorNamespace: prior.namespace,
+        priorIdentity: prior.identityId,
+        heldFrom: role.setAt,
+        carriedPages,
+        priorMoves,
+        mentions,
+      };
+    }
+    return {
+      proposals: proposals.map((p) => {
+        if (p.status !== "pending" || p.action !== "repoint") return p;
+        const since = p.priorAgentId ? holders[p.priorAgentId]?.since : null;
+        return {
+          ...p,
+          targetMachine: labels.get(p.agentId ?? ""),
+          priorMachine: labels.get(p.priorAgentId ?? ""),
+          ...(since != null
+            ? { awaySince: new Date(since).toISOString() }
+            : {}),
+        };
+      }),
+      expired,
+      holders,
+      transferContext,
+    };
   }
 
   /** When the last closeAll started (ms), or null. */
@@ -5565,6 +7585,10 @@ export class BusHub extends DurableObject<Env> {
     // The instance stays usable (empty), as on a first wake.
     this.ctx.storage.sql.exec(HUB_SCHEMA);
     migrateHub(this.ctx.storage.sql);
+    this.#nativeWaitMiss.clear();
+    this.#wakeAllNativeWaiters();
+    this.#proofWaitMiss.clear();
+    this.#wakeAllProofWaiters();
     logEvent("wiped");
     if (closed > 0) await this.#goneFromIndex();
   }
@@ -5601,6 +7625,8 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "access changed");
       n++;
     }
+    this.#wakeAllNativeWaiters();
+    this.#wakeAllProofWaiters();
     // #1350: a revocation's machines never come back: their offline clock
     // starts now (the sockets above are marked, so none counts as online),
     // and the 24 h reap closes their agents. Not at once: queued mail keeps
@@ -5662,6 +7688,8 @@ export class BusHub extends DurableObject<Env> {
       }
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
+    if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon()) this.#wakeAllProofWaiters();
 
     // The roster change is read while the agents are still open.
     const change = machineChange(sql, id);
@@ -5711,8 +7739,8 @@ export class BusHub extends DurableObject<Env> {
 
   /**
    * GET /bus/connect (bus/connect.ts) forwards a verified upgrade here, to
-   * CONNECT_DO_PATH, with only Upgrade, MACHINE_ID_HEADER,
-   * MACHINE_LABEL_HEADER and AUTHZ_AT_HEADER (never the client's headers).
+   * CONNECT_DO_PATH. The Worker supplies the verified machine identity and
+   * authorization time, and normalizes the optional verdict opt-in to 1.
    * The Worker checked the token in D1 (unrevoked), the member (active,
    * canConnect) and that this is their hub. Here: an upgrade authorized at
    * or before the last closeAll (+ SKEW_MS) is refused 429 (the daemon
@@ -5781,13 +7809,29 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeCodexSocket(old);
       closeSocket(old, 1000, "replaced");
     }
+    // #3514: park any notices sent to the previous (possibly half-open) socket
+    // that were never acked, so the reconnecting daemon's agent_up replays them.
+    this.#requeueUnackedNotices(machineId);
 
+    const clientMaxCaps = parseMaxCapsHeader(
+      req.headers.get(BUS_MAX_CAPS_HEADER),
+    );
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, machineId]);
-    server.serializeAttachment({ machineId } satisfies Attachment);
+    server.serializeAttachment({
+      machineId,
+      ...(clientMaxCaps !== undefined ? { clientMaxCaps } : {}),
+      ...(req.headers.get(WAITING_PERMISSION_HEADER) === "1"
+        ? { waitingPermission: true }
+        : {}),
+      ...(req.headers.get(CODEX_VERDICT_HEADER) === "1"
+        ? { codexVerdicts: true }
+        : {}),
+    } satisfies Attachment);
     // open-bus #422: online again; the offline clock stops.
     this.ctx.storage.sql.exec(
       "update machines set disconnected_at = null where id = ? and disconnected_at is not null",
@@ -5804,7 +7848,11 @@ export class BusHub extends DurableObject<Env> {
     // After the accept: a closeInstall that runs meanwhile finds this hub in
     // the index, and one that missed this report gets it on its later pass.
     await this.#reportToIndex();
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    return new Response(null, {
+      status: 101,
+      webSocket: pair[0],
+      headers: { [BUS_MAX_CAPS_HEADER]: String(MAX_CAPS) },
+    });
   }
 
   /** When this instance last reported to the socket index (ms; memory only). */
@@ -5992,6 +8040,8 @@ export class BusHub extends DurableObject<Env> {
       logEvent("rate_limited", { kind: "frames", machineId });
     }
     closeSocket(ws, LIMITS.rateLimitCloseCode, "rate limited");
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     return true;
   }
 
@@ -6087,6 +8137,12 @@ export class BusHub extends DurableObject<Env> {
       return;
     }
 
+    // #3363: as unknown as it is to an older hub without the cap.
+    if (f.type === "agent_waiting" && !waitingPermissionGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
     // Review Focus 1: a socket acts only for agents it registered itself.
     const ref = senderRef(f);
     // #2793 S3b: a guest binds its own proof; it is no agent and sends nothing else.
@@ -6112,9 +8168,12 @@ export class BusHub extends DurableObject<Env> {
         // replaces them. Other attachment fields are kept.
         {
           const { caps: _old, ...rest } = attachmentOf(ws) ?? { machineId };
+          // #3242: keep only caps this hub recognizes so up to MAX_CAPS (128)
+          // unknown/future tokens cannot blow Cloudflare DO's 2 KiB attachment limit.
+          const knownCaps = f.caps?.filter((c) => HUB_CAP_SET.has(c));
           ws.serializeAttachment({
             ...rest,
-            ...(f.caps === undefined ? {} : { caps: [...f.caps] }),
+            ...(knownCaps === undefined ? {} : { caps: knownCaps }),
             clientVersion: f.client_version,
           } satisfies Attachment);
         }
@@ -6124,47 +8183,50 @@ export class BusHub extends DurableObject<Env> {
           hasCap(f, BUS_CAPS.ownerAway) && this.#awayFresh()
             ? this.#away
             : undefined;
+        const att = attachmentOf(ws);
+        // Only to a hello that listed ids/newer caps (or upgrade cap headers):
+        // pre-ids clients (none, rename-only, roles-only) decode hello_ok strictly.
+        const wantsHelloCaps =
+          att?.clientMaxCaps !== undefined ||
+          att?.waitingPermission === true ||
+          (f.caps?.some(
+            (c) =>
+              c !== BUS_CAPS.rename &&
+              c !== BUS_CAPS.roles &&
+              HUB_CAP_SET.has(c),
+          ) ??
+            false);
+        const clientListedExtended =
+          att?.waitingPermission === true ||
+          (f.caps?.some(
+            (c) => !BASE_HUB_CAP_SET.has(c) && HUB_CAP_SET.has(c),
+          ) ??
+            false);
+        // #3242: cap hello_ok.caps to the client's ceiling (16 pre-#2759,
+        // 32 #2759..0.289.0, or explicit x-oa-bus-max-caps).
+        const clientMaxCaps = Math.min(
+          att?.clientMaxCaps ??
+            (clientListedExtended ? PRIOR_MAX_CAPS : LEGACY_MAX_CAPS),
+          MAX_CAPS,
+        );
+        const negotiatedCaps = wantsHelloCaps
+          ? HUB_CAPS.filter(
+              (c) =>
+                BASE_HUB_CAP_SET.has(c) ||
+                (c === BUS_CAPS.waitingPermission
+                  ? att?.waitingPermission === true || hasCap(f, c)
+                  : hasCap(f, c)),
+            ).slice(0, clientMaxCaps)
+          : undefined;
         sendFrame(ws, {
           v: 1,
           id: f.id,
           type: "hello_ok",
           machine_id: machine.id,
           machine_label: machine.label,
-          server_version: VERSION,
-          // Only to a hello that listed ids: any other client decodes hello_ok
-          // strictly, a rename-only one included.
-          ...(hasCap(f, BUS_CAPS.ids) ||
-          hasCap(f, BUS_CAPS.mailbox) ||
-          hasCap(f, BUS_CAPS.links) ||
-          hasCap(f, BUS_CAPS.reach) ||
-          hasCap(f, BUS_CAPS.follow) ||
-          hasCap(f, BUS_CAPS.noticeAck) ||
-          hasCap(f, BUS_CAPS.link) ||
-          hasCap(f, BUS_CAPS.waiting) ||
-          hasCap(f, BUS_CAPS.waitingQuery) ||
-          hasCap(f, BUS_CAPS.ackConfirm) ||
-          hasCap(f, BUS_CAPS.runVersion) ||
-          hasCap(f, BUS_CAPS.noticeMeta) ||
-          hasCap(f, BUS_CAPS.ownerAway) ||
-          hasCap(f, BUS_CAPS.guest) ||
-          hasCap(f, BUS_CAPS.mailExpiry) ||
-          hasCap(f, BUS_CAPS.sessionsGone) ||
-          hasCap(f, BUS_CAPS.codexCheck)
-            ? // Everything the hub always listed, plus caps added after 16
-              // only to a daemon that listed them: an older daemon decodes at
-              // most 16 caps, and HUB_CAPS outgrew that (#2759).
-              {
-                caps: HUB_CAPS.filter(
-                  (c) =>
-                    (c !== BUS_CAPS.ownerAway &&
-                      c !== BUS_CAPS.guest &&
-                      c !== BUS_CAPS.mailExpiry &&
-                      c !== BUS_CAPS.sessionsGone &&
-                      c !== BUS_CAPS.codexCheck) ||
-                    hasCap(f, c),
-                ),
-              }
-            : {}),
+          server_version: this.#serverVersion,
+          ...(negotiatedCaps !== undefined ? { caps: negotiatedCaps } : {}),
+          ...(att?.clientMaxCaps !== undefined ? { max_caps: MAX_CAPS } : {}),
           ...(awayUntil !== undefined
             ? {
                 owner_away_until:
@@ -6184,7 +8246,7 @@ export class BusHub extends DurableObject<Env> {
         {
           const updates = hasCap(f, BUS_CAPS.runVersion)
             ? this.#helloUpdates(ws, f.id, machineId)
-            : undefined;
+            : noteMachineVersion(this.env, machineId, f.client_version);
           if (!hasCap(f, BUS_CAPS.ownerAway)) return updates;
           const away = this.#helloOwnerAway(ws, awayUntil !== undefined);
           return updates === undefined
@@ -6238,21 +8300,43 @@ export class BusHub extends DurableObject<Env> {
           sendError(ws, f.id, "bad_frame", "Reserved namespace");
           return;
         }
-        const cap = capRefusal(sql, machineId, f.agent_ref);
-        if (cap !== null) {
-          logEvent("cap_refused", { kind: cap, machineId });
-          sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES[cap]);
-          return;
+        const now = this.#now();
+        // #1295 / #3424: verify `replaces` read-only before checking capacity.
+        // A verified live-to-live replacement reuses the same live row (zero
+        // additional live or closed slots); away-to-live still needs a live
+        // slot (and adds zero closed rows); unverified `replaces` adds a new
+        // row and requires full capacity before falling through to #3132.
+        const replacedRef = f.replaces;
+        const replacement =
+          replacedRef !== undefined && mailboxGated(ws)
+            ? takeOverCandidate(sql, machineId, replacedRef, f, now)
+            : null;
+        if (replacement?.live !== 1) {
+          const cap = capRefusal(sql, machineId, f.agent_ref);
+          if (cap !== null) {
+            logEvent("cap_refused", { kind: cap, machineId });
+            sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES[cap]);
+            return;
+          }
         }
-        if (!this.#roomForClosed(machineId, f.agent_ref)) {
+        if (
+          replacement === null &&
+          !this.#roomForClosed(machineId, f.agent_ref)
+        ) {
           logEvent("cap_refused", { kind: "closed", machineId });
           sendError(ws, f.id, "rate_limited", AGENT_CAP_MESSAGES.machine);
           return;
         }
-        // #1295: a /clear. The same process reports a new session; the new
-        // ref takes over the old one's agent row (address, former names, mail).
-        if (f.replaces !== undefined && mailboxGated(ws))
-          takeOver(sql, machineId, f.replaces, f.agent_ref, this.#now());
+        if (replacement !== null && replacedRef !== undefined) {
+          applyTakeOver(
+            sql,
+            machineId,
+            replacedRef,
+            f.agent_ref,
+            replacement.id,
+            now,
+          );
+        }
         // #1766: where this session's follows are, read before agentUp (a
         // reclaim deletes the away row). Only an address still this session's:
         // its row is live, or it holds an unexpired away reservation of its own
@@ -6270,16 +8354,31 @@ export class BusHub extends DurableObject<Env> {
           OWNER_ORG_ID,
           this.#now(),
         );
-        const { reply, change, arms, moved } = this.#withReachNotice(() =>
-          agentUp(sql, machineId, f, this.#now()),
-        );
+        const { reply, change, arms, moved, pending, closedProposals } =
+          this.#withReachNotice(() =>
+            agentUp(
+              sql,
+              machineId,
+              f,
+              this.#now(),
+              replacedRef !== undefined && mailboxGated(ws),
+            ),
+          );
+        if (closedProposals.length > 0)
+          this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
         for (const t of arms) this.#arm(t);
         this.#adoptHeld(moved, registeredAgent(sql, machineId, f.agent_ref));
         sendFrame(ws, reply);
         notifyRoster(this.ctx, change, ws);
         // #2478: the harness says a user or a peer named this session.
-        if (f.name_chosen === true) this.#noteNamed();
+        if (f.name_chosen === true && f.name_kind !== "default")
+          this.#noteNamed();
         const a = registeredAgent(sql, machineId, f.agent_ref);
+        // #3393: wake any in-flight `agentByNativeRef` waiting for this session.
+        if (a) this.#wakeNativeWaiters(a.kind, a.nativeRef);
+        // #3132: it asked for a name another session holds.
+        if (a && pending) this.#askTakeover(a, pending);
+        else if (a) this.#syncChosenRole(before, a, f);
         const rekeyed = a ? this.#rekeyFollows(before, a) : undefined;
         if (a) {
           // Its queued mail, then what it missed as a sender.
@@ -6319,11 +8418,15 @@ export class BusHub extends DurableObject<Env> {
               linksGated(ws),
               reachGated(ws),
               waitingGated(ws),
+              waitingPermissionGated(ws),
             ),
           );
         return;
       case "send":
         if (sender) this.#send(ws, f, sender);
+        return;
+      case "deliver_queued":
+        this.#deliverQueued(f, machineId);
         return;
       case "ack":
       case "refuse":
@@ -6359,6 +8462,9 @@ export class BusHub extends DurableObject<Env> {
       case "status":
         if (sender) this.#status(ws, f, sender);
         return;
+      case "agent_waiting":
+        if (sender) this.#waiting(ws, f, sender);
+        return;
       case "follow":
       case "unfollow":
       case "following":
@@ -6380,7 +8486,7 @@ export class BusHub extends DurableObject<Env> {
         const w = this.#codexPending.get(f.re);
         if (w && w.ws === ws) {
           this.#codexPending.delete(f.re);
-          w.done(f.ok);
+          return w.done(f.ok);
         }
         return;
       }
@@ -6428,6 +8534,7 @@ export class BusHub extends DurableObject<Env> {
       case "link_bind":
         if (guest) {
           bindGuestProof(sql, guest.id, f.hash);
+          this.#wakeProofWaiters(f.hash);
           sendFrame(ws, { v: 1, id: f.id, type: "link_bound" });
           return;
         }
@@ -6435,6 +8542,7 @@ export class BusHub extends DurableObject<Env> {
         // can bind a proof only for a session it hosts.
         if (sender) {
           bindProof(sql, sender.id, f.hash);
+          this.#wakeProofWaiters(f.hash);
           sendFrame(ws, { v: 1, id: f.id, type: "link_bound" });
         }
         return;
@@ -6592,19 +8700,25 @@ export class BusHub extends DurableObject<Env> {
   // ----------------------------------------------------- #2552 updates
 
   /** The update settings as last read. Stale after RUN_VERSION_TTL_MS. */
-  #updState: UpdateState = { named: null, paused: false, since: null };
+  #updState: UpdateState = { named: null, paused: false };
   #runVersionAt = -Infinity;
   /** The release this hub vouches for as the default; tests swap it. */
   #serverVersion: string = VERSION;
+  #previousRelease: string | null = PREVIOUS_RELEASE;
 
   /** Tests only, inside `runInDurableObject`: the server's own VERSION (null: the built-in). */
-  static setTestServerVersion(hub: BusHub, v: string | null): void {
+  static setTestServerVersion(
+    hub: BusHub,
+    v: string | null,
+    previous: string | null = PREVIOUS_RELEASE,
+  ): void {
+    hub.#previousRelease = previous;
     hub.#serverVersion = v ?? VERSION;
   }
 
   /**
    * What `ws` is told (#2552): paused or nothing to follow: null (clear);
-   * the named version; else the soaked default if newer than the machine.
+   * the named version; else the server's release if newer than the machine.
    * null is what a cleared setting always sent, and the daemon treats it as
    * "nothing the instance names": it drops the version it last heard and
    * swaps nothing in. It never moves a machine; "send nothing" would instead
@@ -6615,7 +8729,6 @@ export class BusHub extends DurableObject<Env> {
       this.#updState,
       this.#serverVersion,
       attachmentOf(ws)?.clientVersion,
-      this.#now(),
     );
   }
   #runVersionFresh(): boolean {
@@ -6641,14 +8754,22 @@ export class BusHub extends DurableObject<Env> {
       const fresh = this.#runVersionFresh();
       const sent = fresh ? this.#targetFor(ws) : undefined;
       await Promise.race([
-        noteHello(this.env, machineId, this.#now()),
+        Promise.all([
+          noteHello(this.env, machineId, this.#now()),
+          noteMachineVersion(
+            this.env,
+            machineId,
+            attachmentOf(ws)?.clientVersion,
+          ),
+        ]),
         new Promise((r) => setTimeout(r, REPORT_WRITE_MS)),
       ]).catch((e) => logError("bus_update_hello_failed", e));
+      const owner = this.#userId();
+      if (owner && PREVIOUS_RELEASE)
+        await refreshMachineLag(this.env, owner, PREVIOUS_RELEASE, this.#now());
       // #2719: a failed read leaves the cache stale; push nothing then.
       if (!fresh && !(await this.#refreshRunVersion())) return;
       if (this.#targetFor(ws) !== sent) this.#pushRunVersion(ws);
-      // The soak's alarm was armed by the read above, after this turn's commit.
-      await this.#commitArm();
     } finally {
       this.indexInFlight--;
     }
@@ -6656,13 +8777,8 @@ export class BusHub extends DurableObject<Env> {
 
   async #refreshRunVersion(): Promise<boolean> {
     try {
-      this.#updState = await readUpdateState(
-        this.env,
-        this.#serverVersion,
-        this.#now(),
-      );
+      this.#updState = await readUpdateState(this.env);
       this.#runVersionAt = this.#now();
-      this.#armSoak();
       return true;
     } catch (e) {
       // Keep what we had; a later hello asks again.
@@ -6699,7 +8815,7 @@ export class BusHub extends DurableObject<Env> {
       // Allowed: the person's own request (reason "requested"); a step back
       // (`to` below `from`, e.g. the bus's own after a failed start); else
       // only what the instance says now, read fresh: the named version, or
-      // (not paused, soaked, forward of `from`) the default. Paused refuses
+      // (not paused, forward of `from`) the default. Paused refuses
       // every instance-driven switch.
       let allowed =
         f.reason === "requested" ||
@@ -6709,16 +8825,11 @@ export class BusHub extends DurableObject<Env> {
           semverGte(f.from, f.to));
       if (!allowed) {
         try {
-          const st = await readUpdateState(
-            this.env,
-            this.#serverVersion,
-            this.#now(),
-          );
+          const st = await readUpdateState(this.env);
           this.#updState = st;
           this.#runVersionAt = this.#now();
           allowed =
-            f.to !== "" &&
-            targetFor(st, this.#serverVersion, f.from, this.#now()) === f.to;
+            f.to !== "" && targetFor(st, this.#serverVersion, f.from) === f.to;
         } catch (e) {
           logError("bus_run_version_read_failed", e);
         }
@@ -6781,56 +8892,121 @@ export class BusHub extends DurableObject<Env> {
    * this hub's connected sockets (null: none named now). The route calls this
    * on every member's hub.
    */
-  async runVersionChanged(): Promise<void> {
+  async runVersionChanged(release?: string): Promise<string | undefined> {
+    // A hibernatable socket can survive deployment. The observer names the
+    // release from the Worker probe even while an active hub is adopting code.
+    if (release !== undefined) {
+      if (releaseOf(release) !== release)
+        throw new Error("Invalid observed release");
+      this.#serverVersion = release;
+      if (!this.ctx.getWebSockets(DAEMON_TAG).some(runVersionGated))
+        return release;
+    }
     this.#runVersionAt = -Infinity;
-    await this.#refreshRunVersion();
+    if (!(await this.#refreshRunVersion()) && release !== undefined)
+      throw new Error("Could not read bus update settings");
+    const owner = this.#userId();
+    if (release === undefined && owner && PREVIOUS_RELEASE)
+      await refreshMachineLag(this.env, owner, PREVIOUS_RELEASE, this.#now());
     for (const ws of this.ctx.getWebSockets(DAEMON_TAG))
       this.#pushRunVersion(ws);
     await this.#commitArm();
+    return release;
   }
 
-  /** Remembers (meta, so an eviction forgets nothing) and arms the alarm for the end of the soak. */
-  #armSoak(): void {
-    const end = soakEnds(this.#updState, this.#serverVersion);
-    if (end === null || end <= this.#now()) return;
-    this.ctx.storage.sql.exec(
-      "insert into meta (org_id, key, value) values (?, ?, ?) on conflict(org_id, key) do update set value = excluded.value",
-      OWNER_ORG_ID,
-      SOAK_DUE_KEY,
-      String(end),
+  /** The reserved instance hub receives the first request event for a release. */
+  async observeRelease(
+    running = this.#serverVersion,
+    previous = this.#previousRelease,
+  ): Promise<void> {
+    const version = releaseOf(running);
+    if (this.ctx.id.name !== RELEASE_LAG_HUB || !version || !previous) return;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage;
+      const observed = await storage.get<string>("observedRelease");
+      if (observed === version) return;
+      const since = await firstReleaseObservation(
+        this.env,
+        version,
+        this.#now(),
+      );
+      const release = { version, previous, since };
+      if (observed && semverGte(observed, version))
+        await reconcileReleaseLag(this.env, release, "clear-resolved");
+      await storage.transaction(async (tx) => {
+        const pending = (await tx.get<ReleaseDeadline[]>("lagDeadlines")) ?? [];
+        // On rollback, a superseded newer release must never report lag.
+        const deadlines = pending.filter(
+          (d) => d.version !== version && semverGte(version, d.version),
+        );
+        deadlines.push(release);
+        await tx.put("lagDeadlines", deadlines);
+        await tx.put("observedRelease", version);
+        // Journal delivery before the first send. The alarm resumes it if this RPC stops.
+        await tx.put("releaseOffers", { version, after: "" });
+        await tx.setAlarm(this.#now());
+      });
+      await this.#releaseLagAlarm();
+    });
+  }
+
+  /** One bounded page per event. Advance only after every member acknowledged the release. */
+  async #offerReleasePage() {
+    const storage = this.ctx.storage;
+    const page = await storage.get<{ version: string; after: string }>(
+      "releaseOffers",
     );
-    this.#arm(end);
-  }
-
-  #soakDue(): number | null {
-    const v = one<{ value: string }>(
-      this.ctx.storage.sql,
-      "select value from meta where org_id = ? and key = ?",
-      OWNER_ORG_ID,
-      SOAK_DUE_KEY,
-    )?.value;
-    const n = v === undefined ? Number.NaN : Number(v);
-    return Number.isSafeInteger(n) ? n : null;
-  }
-
-  /** The alarm's part: the soak ended, so every connected machine is told its target again. */
-  async #soakEdge(now: number): Promise<void> {
-    const due = this.#soakDue();
-    if (due === null) return;
-    if (due > now) {
-      this.#arm(due);
-      return;
+    if (!page) return false;
+    const ns = this.env.BUS_HUB;
+    if (!ns) throw new Error("Bus hub binding unavailable");
+    const limit = 32;
+    const owners = await releaseOfferOwners(this.env, page.after, limit + 1);
+    await Promise.all(
+      owners.slice(0, limit).map(async (owner) => {
+        const hub = ns.get(ns.idFromName(busHubName(owner)));
+        if ((await hub.runVersionChanged(page.version)) !== page.version)
+          throw new Error("Member hub has not adopted release offers yet");
+      }),
+    );
+    if (owners.length > limit) {
+      await storage.put("releaseOffers", {
+        version: page.version,
+        after: owners[limit - 1],
+      });
+      return true;
     }
-    this.ctx.storage.sql.exec(
-      "delete from meta where org_id = ? and key = ?",
-      OWNER_ORG_ID,
-      SOAK_DUE_KEY,
-    );
+    await storage.delete("releaseOffers");
+    return false;
+  }
+
+  async #releaseLagAlarm() {
+    const now = this.#now();
+    const pending =
+      (await this.ctx.storage.get<ReleaseDeadline[]>("lagDeadlines")) ?? [];
+    const due = pending.filter((d) => d.since + LAG_NOTICE_MS <= now);
+    for (const d of due) await reconcileReleaseLag(this.env, d, "mark-overdue");
+    let nextOfferAt = Infinity;
     try {
-      await this.runVersionChanged();
-    } catch (e) {
-      logError("bus_update_soak_failed", e);
+      if (await this.#offerReleasePage()) nextOfferAt = now;
+    } catch (error) {
+      logError("bus_release_offer_retry", error);
+      nextOfferAt = now + 30_000;
     }
+    await this.ctx.storage.transaction(async (tx) => {
+      const current = (await tx.get<ReleaseDeadline[]>("lagDeadlines")) ?? [];
+      const remaining = current.filter(
+        (d) =>
+          !due.some(
+            (done) => done.version === d.version && done.since === d.since,
+          ),
+      );
+      await tx.put("lagDeadlines", remaining);
+      const next = Math.min(
+        nextOfferAt,
+        ...remaining.map((d) => d.since + LAG_NOTICE_MS),
+      );
+      if (Number.isFinite(next)) await tx.setAlarm(next);
+    });
   }
 
   #updateDue(): number | null {
@@ -7251,6 +9427,29 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     const global = agent.global === 1;
+    // #3389: only an explicit person rename (`name_chosen: true`) can rename a
+    // session holding a role (non-global or global); harness auto-titles and
+    // older daemons omitting `name_chosen` never overwrite a held role.
+    if (
+      f.name_chosen !== true &&
+      one(
+        sql,
+        "select 1 from roles where org_id = ? and agent_id = ? and (? = 1 or namespace = ?) limit 1",
+        OWNER_ORG_ID,
+        agent.id,
+        global ? 1 : 0,
+        agent.namespace,
+      ) !== null
+    ) {
+      sendFrame(ws, {
+        v: 1,
+        id: f.id,
+        type: "renamed",
+        agent_ref: f.agent_ref,
+        bus_name: agent.name,
+      });
+      return undefined;
+    }
     const assigned = assignName(
       sql,
       agent.namespace,
@@ -7260,8 +9459,12 @@ export class BusHub extends DurableObject<Env> {
       now,
       f.name_kind,
       { kind: agent.kind },
+      false,
+      // #3143: only a person's rename asks to take a held name over.
+      f.name_chosen === true,
     );
     const name = assigned.name;
+    const personNamed = f.name_chosen === true && f.name_kind !== "default";
     const reply = {
       v: 1,
       id: f.id,
@@ -7272,6 +9475,19 @@ export class BusHub extends DurableObject<Env> {
     // The exact no-op check (assignName writes nothing), then the rate
     // limit, then the commit: a no-op never counts, a refusal changes nothing.
     if (name === agent.name) {
+      if (personNamed && !assigned.pending) {
+        this.#syncChosenRole(agent, agent, f);
+        if (
+          one(
+            sql,
+            "update agents set name_chosen = 1 where id = ? and name_chosen = 0 returning id",
+            agent.id,
+          )
+        ) {
+          this.#noteNamed();
+          notifyRoster(this.ctx, { namespaces: [agent.namespace], global }, ws);
+        }
+      }
       sendFrame(ws, reply);
       return undefined;
     }
@@ -7293,16 +9509,15 @@ export class BusHub extends DurableObject<Env> {
     for (const t of recordRename(sql, agent.id, former, at, name, at, now))
       this.#arm(t);
     sql.exec(
-      "update agents set name = ?, updated_at = ?, name_chosen = case ? when 2 then name_chosen else ? end where id = ?",
+      "update agents set name = ?, updated_at = ?, name_chosen = ? where id = ?",
       name,
       now,
-      // A re-derived title (name_chosen false) leaves the flag; a default resets it.
-      f.name_kind !== "default" && f.name_chosen === false ? 2 : 0,
-      f.name_kind === "default" ? 0 : 1,
+      personNamed ? 1 : 0,
       agent.id,
     );
     commitName(sql, agent.id, assigned, at, now);
     // #1742: the name was an away row's; its queued mail is this agent's now.
+    const closedProposals: string[] = [];
     const moved =
       assigned.reclaim === undefined
         ? []
@@ -7314,15 +9529,21 @@ export class BusHub extends DurableObject<Env> {
             agent.namespace,
             global,
             now,
+            closedProposals,
           );
+    if (closedProposals.length > 0)
+      this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
     sendFrame(ws, { ...reply, former });
     notifyRoster(this.ctx, { namespaces: [agent.namespace], global }, ws);
-    // #2478: a rename that is not a default re-mint is a chosen name.
-    if (f.name_kind !== "default" && f.name_chosen !== false) this.#noteNamed();
+    if (personNamed) this.#noteNamed();
     if (moved.length > 0) {
       this.#adoptHeld(moved, agent);
       this.#flush(ws, agent);
     }
+    // #3132: it asked for a name another session holds.
+    if (assigned.pending)
+      this.#askTakeover({ ...agent, name }, assigned.pending);
+    else this.#syncChosenRole(agent, { ...agent, name }, f);
     return this.#rekeyFollows(agent, { namespace: agent.namespace, name });
   }
 
@@ -7352,6 +9573,35 @@ export class BusHub extends DurableObject<Env> {
     );
     if (r.applied) this.#statusChanged([sender], ws);
     else if (r.due !== null) this.#arm(r.due);
+  }
+
+  /** #3363: daemon-set waiting state, separate from self-reported status. */
+  #waiting(
+    ws: WebSocket,
+    f: Extract<ClientFrame, { type: "agent_waiting" }>,
+    sender: AgentRow,
+  ): void {
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    const prevSince =
+      f.waiting === null
+        ? (one<{ since: number | null }>(
+            sql,
+            "select waiting_since as since from agents where id = ? and live = 1",
+            sender.id,
+          )?.since ?? null)
+        : null;
+    if (!applyWaiting(sql, sender.id, f.waiting, now)) return;
+    this.#statusChanged([sender], ws);
+    if (f.waiting !== null) {
+      this.#arm(now + WAITING_NOTIFY_MS);
+    } else if (prevSince !== null) {
+      const owner = this.#userId();
+      if (owner)
+        this.ctx.waitUntil(
+          dropPermissionPush(this.env, owner, sender.id, prevSince),
+        );
+    }
   }
 
   /** Applied status changes: one roster_changed per namespace. */
@@ -7412,10 +9662,26 @@ export class BusHub extends DurableObject<Env> {
    * The machine's open agents flip to queued. They stay open: their sessions
    * may still be running (sessions{closed} and agent_down end them).
    */
+  #closeCodexSocket(ws: WebSocket): void {
+    this.ctx.waitUntil(this.#versions.close(ws));
+    for (const [id, frame] of this.#codexPending) {
+      if (frame.ws !== ws) continue;
+      this.#codexPending.delete(id);
+      const closed = frame.done(false);
+      if (closed) this.ctx.waitUntil(closed);
+    }
+  }
+
   #socketGone(ws: WebSocket): void {
+    this.#closeCodexSocket(ws);
+    if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
+    if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     const machineId = machineOf(ws);
     if (!machineId || isReplaced(ws)) return;
     if (machineOnline(this.ctx, machineId, ws)) return;
+    // #3514: park any unacked notices sent over the dead socket so they replay
+    // on reconnect (and fold cleanly with any newer notices that arrive offline).
+    this.#requeueUnackedNotices(machineId);
     const sql = this.ctx.storage.sql;
     const change = machineChange(sql, machineId);
     // open-bus #422: the offline clock starts (kept if already running); the
@@ -7588,13 +9854,49 @@ export class BusHub extends DurableObject<Env> {
     }
     const target = res.agent;
     const size = utf8Bytes(f.body);
-    if (inboxFull(sql, target, size) || this.#hubFull(size, now)) {
+    // #3539: if replace_key is set, find earlier pending mail from this sender
+    // to this target under the same key. Account for freed slots/bytes before
+    // enforcing mailbox caps, and mutate only after all cap checks pass.
+    const superseded =
+      f.replace_key !== undefined
+        ? all<{ id: string; size: number }>(
+            sql,
+            `select r.id, r.size from receipts r
+              where r.org_id = ? and r.from_agent = ? and r.to_agent = ?
+                and r.replace_key = ? and r.state = 'pending'
+                and ${NOT_GONE_QUEUED_SQL}`,
+            OWNER_ORG_ID,
+            sender.id,
+            target.id,
+            f.replace_key,
+            ...GONE_DRAIN_BINDS,
+          )
+        : [];
+    const freedCount = superseded.length;
+    const freedBytes = superseded.reduce((sum, r) => sum + r.size, 0);
+    if (
+      inboxFull(sql, target, size, freedCount, freedBytes) ||
+      this.#hubFull(size - freedBytes, now)
+    ) {
       refuseSend(ws, f.id, "mailbox_full");
       return;
     }
     if (!this.#roomForKey(sender.id)) {
       sendError(ws, f.id, "rate_limited", SEND_KEYS_MESSAGE);
       return;
+    }
+    for (const old of superseded) {
+      sql.exec(
+        "update receipts set state = 'expired', reason = 'superseded', notified_at = ?, final_at = ? where id = ? and state = 'pending'",
+        now,
+        now,
+        old.id,
+      );
+      finalizeKey(sql, old.id, now);
+      sql.exec("delete from mail where id = ?", old.id);
+      this.#release(old.id);
+      if (this.#hubBytes)
+        this.#hubBytes.n = Math.max(0, this.#hubBytes.n - old.size);
     }
 
     const msgId = newId();
@@ -7623,8 +9925,8 @@ export class BusHub extends DurableObject<Env> {
       !STORED_ON_PUSH_KINDS.has(target.kind) &&
       this.#fits(size);
     sql.exec(
-      `insert into receipts (id, org_id, namespace, to_agent, to_name, from_agent, from_name, state, reason, size, created_at, expires_at, acked_at, held_at)
-       values (?, ?, ?, ?, ?, ?, ?, 'pending', null, ?, ?, ?, null, ?)`,
+      `insert into receipts (id, org_id, namespace, to_agent, to_name, from_agent, from_name, state, reason, size, created_at, expires_at, acked_at, held_at, replace_key)
+       values (?, ?, ?, ?, ?, ?, ?, 'pending', null, ?, ?, ?, null, ?, ?)`,
       msgId,
       OWNER_ORG_ID,
       sender.namespace,
@@ -7636,6 +9938,7 @@ export class BusHub extends DurableObject<Env> {
       now,
       expiresAt,
       held ? now : null,
+      f.replace_key ?? null,
     );
     const viaRole = res.viaRole === true;
     insertSendKey(sql, sender.id, f.id, key.hash, msgId, now, viaRole);
@@ -7672,6 +9975,9 @@ export class BusHub extends DurableObject<Env> {
       namespace: sender.namespace,
       ...(mailExpiryGated(socket)
         ? { expires_at: new Date(expiresAt).toISOString() }
+        : {}),
+      ...(deliveryMetaGated(socket)
+        ? { sent_at: new Date(now).toISOString() }
         : {}),
     } as const;
     if (inline) sendFrame(socket, { ...head, body: f.body });
@@ -7838,6 +10144,39 @@ export class BusHub extends DurableObject<Env> {
     sql.exec("delete from mail where id = ?", f.msg_id);
   }
 
+  /** #3539: recipient daemon accepted the mail into an active turn queue; notify a capable sender without settling. */
+  #deliverQueued(f: DeliverQueuedFrame, machineId: string): void {
+    const sql = this.ctx.storage.sql;
+    const r = one<{ fromAgent: string }>(
+      sql,
+      `select r.from_agent as fromAgent from receipts r join agents a on a.id = r.to_agent
+       where r.id = ? and r.org_id = ? and a.machine_id = ?
+         and r.state = 'pending'
+         and r.rowid > a.session_start_rowid
+         and ${NOT_GONE_QUEUED_SQL}`,
+      f.msg_id,
+      OWNER_ORG_ID,
+      machineId,
+      ...GONE_DRAIN_BINDS,
+    );
+    if (!r) return;
+    const m = one<{ machineId: string }>(
+      sql,
+      "select machine_id as machineId from agents where id = ?",
+      r.fromAgent,
+    );
+    const socket = m && liveSocket(this.ctx, m.machineId);
+    if (!socket || !deliveryMetaGated(socket)) return;
+    sendFrame(socket, {
+      v: 1,
+      id: frameId(),
+      type: "receipt_update",
+      msg_id: f.msg_id,
+      state: "pending",
+      queued: f.reason,
+    });
+  }
+
   /** ack or refuse from `machineId`; tells the sender (now or on its next agent_up). */
   #settle(
     machineId: string,
@@ -7939,6 +10278,11 @@ export class BusHub extends DurableObject<Env> {
    */
   #closeSessions(agentIds: string[], capMail = false): void {
     if (agentIds.length === 0) return;
+    const owner = this.#userId();
+    if (owner)
+      this.ctx.waitUntil(
+        dropPermissionPushesForAgents(this.env, owner, agentIds),
+      );
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
@@ -8699,6 +11043,9 @@ export class BusHub extends DurableObject<Env> {
         ...(mailExpiryGated(ws)
           ? { expires_at: new Date(r.expiresAt).toISOString() }
           : {}),
+        ...(deliveryMetaGated(ws)
+          ? { sent_at: new Date(r.createdAt).toISOString() }
+          : {}),
       } as const;
       if (r.size > LIMITS.inlineBodyBytes) {
         sendFrame(ws, { ...head, notice: { size: r.size, msg_id: r.id } });
@@ -8816,6 +11163,7 @@ export class BusHub extends DurableObject<Env> {
     text: string,
     ack: string | null,
     metaJson: string | null,
+    replay: NoticeRow | null = null,
   ): boolean {
     const expiresAt = this.#now() + NOTICE_ACK_TTL_MS;
     const frame = noticeFrame(
@@ -8823,6 +11171,7 @@ export class BusHub extends DurableObject<Env> {
       text,
       noticeMetaGated(ws) ? parseNoticeMeta(metaJson) : undefined,
       mailExpiryGated(ws) ? expiresAt : undefined,
+      deliveryMetaGated(ws) ? (replay?.notBefore ?? this.#now()) : undefined,
     );
     if (!trySendFrame(ws, frame)) return false;
     if (ack !== null && !noticeAckGated(ws)) {
@@ -8840,14 +11189,19 @@ export class BusHub extends DurableObject<Env> {
         // a malformed target has nothing to settle
       }
     }
-    if (ack !== null && noticeAckGated(ws) && frame.type === "deliver") {
+    if (
+      (ack !== null || replay !== null) &&
+      noticeAckGated(ws) &&
+      frame.type === "deliver"
+    ) {
       const sql = this.ctx.storage.sql;
       sql.exec(
-        "insert or replace into notice_acks (msg_id, machine_id, ack, expires_at) values (?, ?, ?, ?)",
+        "insert or replace into notice_acks (msg_id, machine_id, ack, expires_at, replay) values (?, ?, ?, ?, ?)",
         frame.msg_id,
         agent.machineId,
-        ack,
+        ack ?? "",
         expiresAt,
+        replay ? JSON.stringify(replay) : null,
       );
       const over =
         (one<{ n: number }>(sql, "select count(*) as n from notice_acks")?.n ??
@@ -8870,6 +11224,146 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
+   * #3514: notices sent to a notice_ack socket that were never acked before
+   * the socket died or was replaced. Park them back in `notices` so the
+   * machine's next agent_up replays them (preserving fold state if a newer
+   * notice for the same key is already waiting).
+   */
+  #requeueUnackedNotices(machineId: string): void {
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    // #3514: scan newest-first (rowid desc) so when multiple unacked notices
+    // share (to_ns, to_lname, ckey), the newest supplies the parked body/meta
+    // and every older row folds into it (matching normal coalescing order).
+    const rows = all<{
+      msgId: string;
+      ack: string;
+      expiresAt: number;
+      replay: string | null;
+    }>(
+      sql,
+      `select msg_id as msgId, ack, expires_at as expiresAt, replay
+         from notice_acks
+        where machine_id = ? and replay is not null
+        order by rowid desc`,
+      machineId,
+    );
+    if (rows.length === 0) return;
+    for (const row of rows) {
+      sql.exec("delete from notice_acks where msg_id = ?", row.msgId);
+      if (row.expiresAt <= now) {
+        this.#settleAckRow(row.ack);
+        continue;
+      }
+      if (!row.replay) continue;
+      let r: NoticeRow;
+      try {
+        r = JSON.parse(row.replay) as NoticeRow;
+      } catch {
+        this.#settleAckRow(row.ack);
+        continue;
+      }
+      const key = [r.toNs, r.toLname, r.ckey] as const;
+      const existing = one<{
+        foldN: number;
+        foldRef: string | null;
+        foldAcks: string | null;
+        toIdentity: string | null;
+      }>(
+        sql,
+        "select fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity from notices where to_ns = ? and to_lname = ? and ckey = ?",
+        ...key,
+      );
+      if (existing) {
+        // #2238: never fold an older replay into a newer parked notice pinned
+        // to a different recipient identity. Settle the older holder's targets
+        // gone so acking the current holder's notice never marks them delivered.
+        let identityMismatch = false;
+        if (r.toIdentity !== null && existing.toIdentity !== null) {
+          identityMismatch = r.toIdentity !== existing.toIdentity;
+        } else if (r.toIdentity !== null && existing.toIdentity === null) {
+          const holder = noticeRecipient(sql, r.toNs, r.toLname, null);
+          identityMismatch =
+            !holder || identityOfAgent(sql, holder.id) !== r.toIdentity;
+        } else if (r.toIdentity === null && existing.toIdentity !== null) {
+          identityMismatch = true;
+        }
+        if (identityMismatch) {
+          this.#settleAckRow(row.ack);
+          continue;
+        }
+        // A newer notice for the same (to_ns, to_lname, ckey) is already
+        // waiting in `notices`: keep the newer text/meta/id, and fold this
+        // unacked older notice's targets into its fold_acks so they settle
+        // together when the newer notice is delivered.
+        const olderAcks = [r.ack, ...parseAcks(r.foldAcks)].filter(
+          (x): x is string => typeof x === "string",
+        );
+        const existingFolds = parseAcks(existing.foldAcks);
+        const combined = [...olderAcks, ...existingFolds];
+        if (combined.length > NOTICE_FOLD_MAX) {
+          this.#settleGone(
+            combined.slice(0, combined.length - NOTICE_FOLD_MAX),
+          );
+        }
+        const keptFolds = combined.slice(-NOTICE_FOLD_MAX);
+        let fallbackRef: string | null = null;
+        if (!existing.foldRef && !r.foldRef && r.ack) {
+          try {
+            const parsed = JSON.parse(r.ack) as { a?: unknown };
+            if (typeof parsed?.a === "string" && parsed.a.length > 0) {
+              fallbackRef = parsed.a;
+            }
+          } catch {
+            // ignore malformed ack
+          }
+        }
+        const foldRef = existing.foldRef ?? r.foldRef ?? fallbackRef;
+        const nextFoldN = foldRef
+          ? existing.foldN + r.foldN + 1
+          : existing.foldN;
+        const mergedIdentity = existing.toIdentity ?? r.toIdentity;
+        sql.exec(
+          "update notices set fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ? where to_ns = ? and to_lname = ? and ckey = ?",
+          nextFoldN,
+          foldRef,
+          keptFolds.length > 0 ? JSON.stringify(keptFolds) : null,
+          mergedIdentity,
+          ...key,
+        );
+        continue;
+      }
+      const held =
+        one<{ n: number }>(
+          sql,
+          "select count(*) as n from notices where parked < 2",
+        )?.n ?? 0;
+      if (held >= NOTICES_MAX) {
+        this.#settleAckRow(row.ack);
+        logEvent("notice_dropped", { reason: "cap" });
+        continue;
+      }
+      sql.exec(
+        `insert or replace into notices
+           (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
+         values (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+        ...key,
+        r.id,
+        r.text,
+        now,
+        row.expiresAt,
+        r.ack,
+        r.foldN,
+        r.foldRef,
+        r.foldAcks,
+        r.toIdentity,
+        r.meta,
+      );
+      this.#arm(row.expiresAt);
+    }
+  }
+
+  /**
    * #1752: an ack or refuse for a notice sent to `machineId`'s notice_ack
    * socket. Settles the comment target once (the row goes first, so a
    * duplicate or another machine's frame finds nothing). True when the id was
@@ -8889,12 +11383,13 @@ export class BusHub extends DurableObject<Env> {
     );
     if (!r) return false;
     sql.exec("delete from notice_acks where msg_id = ?", msgId);
-    let t: AckTarget & { more?: AckTarget[] };
+    let t: (AckTarget & { more?: AckTarget[] }) | null;
     try {
       t = JSON.parse(r.ack);
     } catch {
       return true;
     }
+    if (!t || typeof t !== "object") return true;
     // #1752: targets of notices this one replaced settle with it.
     for (const x of [t, ...(Array.isArray(t.more) ? t.more : [])])
       this.#settleTarget(x, outcome === "delivered" ? "delivered" : "gone");
@@ -8952,7 +11447,8 @@ export class BusHub extends DurableObject<Env> {
   /** #2082: a notice_acks row that will never be acked: its target and every folded one settle as gone. */
   #settleAckRow(ack: string): void {
     try {
-      const t = JSON.parse(ack) as AckTarget & { more?: AckTarget[] };
+      const t = JSON.parse(ack) as (AckTarget & { more?: AckTarget[] }) | null;
+      if (!t || typeof t !== "object") return;
       for (const x of [t, ...(Array.isArray(t.more) ? t.more : [])])
         this.#settleTarget(x, "gone");
     } catch {
@@ -9027,7 +11523,35 @@ export class BusHub extends DurableObject<Env> {
     // #3132: a notice for a session that handed its role on (an ask's answer,
     // a mention, a follow) goes to the role's live holder, as if sent there.
     // Once only: two sessions that swapped roles never bounce a notice.
-    if (!forwarded) {
+    const roleId = n.toRoleId;
+    if (
+      roleId &&
+      (n.toIdentity ||
+        !one(
+          sql,
+          "select id from roles where id = ? and org_id = ? and namespace = ?",
+          roleId,
+          OWNER_ORG_ID,
+          n.to.namespace,
+        ))
+    )
+      return "dropped";
+    if (!roleId && !forwarded) {
+      // An address-only answer cannot cross a Free. Older senders may omit
+      // the ask time, in which case the asker cannot be established either.
+      if (
+        n.toIdentity === undefined &&
+        (n.kind === "ask_answered" || n.kind === "ask_later") &&
+        one(
+          sql,
+          "select 1 from freed_role_names where namespace = ? and lname = ? and (? is null or freed_at >= ?)",
+          n.to.namespace,
+          n.to.name.toLowerCase(),
+          n.originAt ?? null,
+          n.originAt ?? null,
+        )
+      )
+        return "dropped";
       const holder = roleForward(
         sql,
         OWNER_ORG_ID,
@@ -9065,6 +11589,71 @@ export class BusHub extends DurableObject<Env> {
       // waiting row: the agent at the name is not who it was meant for.
       const at = liveVisibleIn(sql, n.to.namespace, sent, n.toIdentity);
       if (!at) {
+        // After a role-driven rename (taking a role or handing one on), a dated
+        // notice outside the original session's role-holding intervals still
+        // belongs to its verified identity (#3132, #3389).
+        if (!forwarded && n.originAt !== undefined) {
+          const personal = one<{ name: string }>(
+            sql,
+            `select a.name from agents a
+              where a.org_id = ? and a.live = 1 and a.identity_id = ?
+                and (a.namespace = ? or a.global = 1)
+                and not exists (
+                  select 1 from role_moves held
+                   where held.org_id = a.org_id and held.from_agent_id = a.id
+                     and held.held_from <= ? and ? < held.at)
+                and not exists (
+                  select 1 from roles cur
+                   where cur.org_id = a.org_id and cur.agent_id = a.id
+                     and coalesce(cur.held_since, cur.set_at) <= ?)
+                and (
+                  exists (
+                    select 1 from role_moves m
+                     where m.org_id = a.org_id and m.from_agent_id = a.id
+                       and m.from_ns = ? and m.from_lname = ?
+                       and ? <= m.route_retired_at
+                       and m.personal_route is not null)
+                  or (
+                    (lower(a.superseded_name) = ?
+                     or exists (
+                       select 1 from former_names f
+                        where f.org_id = a.org_id and f.agent_id = a.id
+                          and f.lname = ? and (f.global = 1 or f.namespace = ?)))
+                    and (
+                      exists (
+                        select 1 from roles cur
+                         where cur.org_id = a.org_id and cur.agent_id = a.id
+                           and ? < coalesce(cur.held_since, cur.set_at))
+                      or exists (
+                        select 1 from role_moves m
+                         where m.org_id = a.org_id and m.from_agent_id = a.id
+                           and m.from_ns = ? and ? < m.held_from)
+                    )
+                  )
+                )
+              limit 1`,
+            OWNER_ORG_ID,
+            n.toIdentity,
+            n.to.namespace,
+            n.originAt,
+            n.originAt,
+            n.originAt,
+            n.to.namespace,
+            sent,
+            n.originAt,
+            sent,
+            sent,
+            n.to.namespace,
+            n.originAt,
+            n.to.namespace,
+            n.originAt,
+          );
+          if (personal)
+            return this.#acceptNotice(
+              { ...n, to: { ...n.to, name: personal.name } },
+              true,
+            );
+        }
         // #2793 S3b: no agent holds it, but a guest of this member may: only
         // the three structured kinds reach it, now or never (nothing is held).
         const viaGuest = this.#guestNotice(n);
@@ -9074,12 +11663,15 @@ export class BusHub extends DurableObject<Env> {
       }
     }
     const byRole =
-      n.toIdentity !== undefined
+      roleId || n.toIdentity !== undefined
         ? null
         : resolveRoleIn(sql, OWNER_ORG_ID, n.to.namespace, sent);
     const liveNamed = liveVisibleIn(sql, n.to.namespace, sent, n.toIdentity);
     const former =
-      byRole !== null || liveNamed !== null || n.toIdentity !== undefined
+      roleId ||
+      byRole !== null ||
+      liveNamed !== null ||
+      n.toIdentity !== undefined
         ? []
         : liveFormer(sql, sent, now, { ns: n.to.namespace }, 2);
     const byAlias = byRole?.ok
@@ -9087,20 +11679,24 @@ export class BusHub extends DurableObject<Env> {
       : former.length === 1
         ? former[0]
         : undefined;
-    const lname = byAlias ? byAlias.name.toLowerCase() : sent;
+    const lname = roleId
+      ? roleNoticeName(roleId)
+      : byAlias
+        ? byAlias.name.toLowerCase()
+        : sent;
     const to = byAlias
       ? { namespace: byAlias.namespace, name: byAlias.name }
       : n.to;
     const agent =
-      byAlias ?? liveVisibleIn(sql, to.namespace, lname, n.toIdentity);
+      byAlias ?? noticeRecipient(sql, to.namespace, lname, n.toIdentity);
     const key = [to.namespace, lname, n.coalesceKey] as const;
     // No live session at the address: nothing is kept (and a waiting notice
     // for it is stale, so it goes too).
-    if (!agent) {
+    if (!agent && !roleId) {
       this.#dropHeld(...key);
       return "dropped";
     }
-    const live = liveSocket(this.ctx, agent.machineId);
+    const live = agent?.live ? liveSocket(this.ctx, agent.machineId) : null;
     // A socket that cannot decode a notice counts as offline (noticeGated).
     const socket = live && noticeGated(live) ? live : null;
     const notBefore = n.notBefore ?? now;
@@ -9116,7 +11712,10 @@ export class BusHub extends DurableObject<Env> {
     );
     // #2238: a waiting notice for another identity than this address holds now
     // is not this agent's: it settles as gone and never folds into this one.
-    if (old?.toIdentity && old.toIdentity !== identityOfAgent(sql, agent.id)) {
+    if (
+      old?.toIdentity &&
+      (!agent || old.toIdentity !== identityOfAgent(sql, agent.id))
+    ) {
       this.#settleGone([old.ack, ...parseAcks(old.foldAcks)]);
       sql.exec(
         "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
@@ -9134,7 +11733,7 @@ export class BusHub extends DurableObject<Env> {
       folds.splice(0, Math.max(0, folds.length - NOTICE_FOLD_MAX)),
     );
     const foldN = old && n.kind === "comment" ? old.foldN + 1 : 0;
-    if (socket && notBefore <= now) {
+    if (socket && agent && notBefore <= now) {
       // A socket that refuses the frame (#1752) leaves the notice held
       // (parked) for the next agent_up, never stored as delivered. An older
       // held notice of the key is folded in and goes only once this is sent.
@@ -9143,10 +11742,11 @@ export class BusHub extends DurableObject<Env> {
         toNs: to.namespace,
         toLname: lname,
         ckey: n.coalesceKey,
+        id: n.id,
         text: n.text,
         ack,
         foldN,
-        foldRef: foldN > 0 ? n.artifactId : null,
+        foldRef: foldN > 0 ? (n.artifactId ?? null) : null,
         foldAcks: folds.length > 0 ? JSON.stringify(folds) : null,
         toIdentity: heldIdentity,
         meta: noticeMetaOf(n),
@@ -9158,6 +11758,7 @@ export class BusHub extends DurableObject<Env> {
           noticeTextOf(merged),
           noticeSendAck(merged),
           merged.meta,
+          merged,
         )
       ) {
         sql.exec(
@@ -9247,22 +11848,33 @@ export class BusHub extends DurableObject<Env> {
     const now = this.#now();
     const rows = all<NoticeRow>(
       sql,
-      `select ${NOTICE_COLS} from notices where to_lname = ? and not_before <= ? and expires_at > ?
-         and (to_ns = ? or ?) order by not_before limit ?`,
+      `select ${NOTICE_COLS} from notices where ((to_lname = ? and (to_ns = ? or ?))
+         or (to_ns,to_lname) in (select namespace, ':' || id from roles where agent_id = ?))
+         and not_before <= ? and expires_at > ? order by not_before limit ?`,
       agent.name.toLowerCase(),
-      now,
-      now,
       agent.namespace,
       agent.global === 1 ? 1 : 0,
+      agent.id,
+      now,
+      now,
       NOTICE_FLUSH_BATCH,
     );
     for (const r of rows) {
       // The address resolves to this agent now, or the notice is not its.
-      if (liveVisibleIn(sql, r.toNs, r.toLname, r.toIdentity)?.id !== agent.id)
+      if (
+        noticeRecipient(sql, r.toNs, r.toLname, r.toIdentity)?.id !== agent.id
+      )
         continue;
       if (this.#identityMismatch(r, agent)) continue;
       if (
-        !this.#sendNotice(ws, agent, noticeTextOf(r), noticeSendAck(r), r.meta)
+        !this.#sendNotice(
+          ws,
+          agent,
+          noticeTextOf(r),
+          noticeSendAck(r),
+          r.meta,
+          r,
+        )
       )
         break;
       sql.exec(
@@ -9276,10 +11888,11 @@ export class BusHub extends DurableObject<Env> {
     // bounded steps to this live socket) instead of leaving them parked.
     if (rows.length >= NOTICE_FLUSH_BATCH) {
       sql.exec(
-        "update notices set parked = 0 where to_lname = ? and (to_ns = ? or ?) and parked > 0",
+        "update notices set parked = 0 where ((to_lname = ? and (to_ns = ? or ?)) or (to_ns,to_lname) in (select namespace, ':' || id from roles where agent_id = ?)) and parked > 0",
         agent.name.toLowerCase(),
         agent.namespace,
         agent.global === 1 ? 1 : 0,
+        agent.id,
       );
       this.#arm(now + NOTICE_PACE_MS);
     }
@@ -9291,7 +11904,7 @@ export class BusHub extends DurableObject<Env> {
    * the machine is offline (its agent_up sends them). True when the batch
    * was full.
    */
-  #sweepNotices(now: number): boolean {
+  #sweepNotices(now: number): { more: boolean; paced: boolean } {
     const sql = this.ctx.storage.sql;
     // #1828: an expired notice was never delivered: count it (ids and counts only).
     const expired = all<{
@@ -9353,7 +11966,7 @@ export class BusHub extends DurableObject<Env> {
         paced = true;
         break;
       }
-      const agent = liveVisibleIn(sql, r.toNs, r.toLname, r.toIdentity);
+      const agent = noticeRecipient(sql, r.toNs, r.toLname, r.toIdentity);
       if (agent && this.#identityMismatch(r, agent)) continue;
       const live = agent && liveSocket(this.ctx, agent.machineId);
       const socket = live && noticeGated(live) ? live : null;
@@ -9366,6 +11979,7 @@ export class BusHub extends DurableObject<Env> {
           noticeTextOf(r),
           noticeSendAck(r),
           r.meta,
+          r,
         )
       ) {
         sent++;
@@ -9375,7 +11989,7 @@ export class BusHub extends DurableObject<Env> {
           r.toLname,
           r.ckey,
         );
-      } else if (agent) {
+      } else if (agent || r.toLname.startsWith(":")) {
         // A live socket that cannot read it: old-daemon share; none: offline.
         // A capable socket that refused the frame (#1752) is offline-like (1).
         const tooOld = live && !socket;
@@ -9400,7 +12014,22 @@ export class BusHub extends DurableObject<Env> {
     }
     // A full step: the rest go out a pace later (#1752), not at once.
     if (paced) this.#arm(now + NOTICE_PACE_MS);
-    return gone || (!paced && due.length >= BATCH);
+    return { more: gone || (!paced && due.length >= BATCH), paced };
+  }
+
+  /** #3363: returns the subset of `permission:<agentId>:<since>` keys still live and waiting for that exact wait. */
+  activeWaitingKeys(keys: string[]): string[] {
+    if (keys.length === 0) return [];
+    const sql = this.ctx.storage.sql;
+    const rows = all<{ id: string; since: number }>(
+      sql,
+      `select a.id, a.waiting_since as since
+         from agents a join machines m on m.id = a.machine_id
+        where a.live = 1 and a.waiting_kind = 'permission'
+          and a.waiting_since is not null and m.revoked_at is null`,
+    );
+    const active = new Set(rows.map((r) => `permission:${r.id}:${r.since}`));
+    return keys.filter((k) => active.has(k));
   }
 
   // ------------------------------------------------------------------- alarm
@@ -9429,6 +12058,8 @@ export class BusHub extends DurableObject<Env> {
    * the earliest remaining deadline, or now + 1 if any batch was full.
    */
   override async alarm(): Promise<void> {
+    if (this.ctx.id.name === RELEASE_LAG_HUB)
+      return this.ctx.blockConcurrencyWhile(() => this.#releaseLagAlarm());
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     let more = false;
@@ -9522,7 +12153,28 @@ export class BusHub extends DurableObject<Env> {
     this.#statusChanged(statuses);
 
     // 5c. #1317: server notices due or expired.
-    if (this.#sweepNotices(now)) more = true;
+    const noticeSweep = this.#sweepNotices(now);
+    if (noticeSweep.more) more = true;
+
+    // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.
+    const dueWaits = dueWaitingNotifications(sql, now, BATCH);
+    if (dueWaits.length >= BATCH) more = true;
+    const owner = this.#userId();
+    if (owner && dueWaits.length > 0) {
+      for (const a of dueWaits) {
+        try {
+          await queuePermissionPush(this.env, owner, {
+            agentId: a.id,
+            agentName: a.name,
+            machineLabel: a.machineLabel,
+            label: a.waitingLabel,
+            since: a.waitingSince,
+          });
+        } catch (e) {
+          logWarn("bus_waiting_push_failed", e, { agentId: a.id });
+        }
+      }
+    }
 
     // 6. Housekeeping: B14 send keys
     // past SEND_KEY_RETAIN_MS, and final receipts told over 24 h ago (or never told, final over 24 h ago: keyed
@@ -9531,11 +12183,11 @@ export class BusHub extends DurableObject<Env> {
       [
         // Never the newest receipt (B11 L1): max(rowid) must never go back,
         // since session and close boundaries are receipts rowids.
-        "delete from receipts where rowid in (select rowid from receipts where notified_at is not null and notified_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
+        "delete from receipts where rowid in (select rowid from receipts indexed by receipts_notified where notified_at is not null and notified_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
         now - RETAIN_MS,
       ],
       [
-        "delete from receipts where rowid in (select rowid from receipts where notified_at is null and state != 'pending' and final_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
+        "delete from receipts where rowid in (select rowid from receipts indexed by receipts_unnotified_final where notified_at is null and state != 'pending' and final_at < ? and rowid < (select max(rowid) from receipts) limit ?) returning rowid",
         now - RETAIN_MS,
       ],
     ] as const)
@@ -9570,13 +12222,14 @@ export class BusHub extends DurableObject<Env> {
 
     // 7. #2552: a machine that reported `switching` and never said hello again.
     await this.#stoppedMachines(now);
-    await this.#soakEdge(now);
     // 8. #2759: the owner's quiet hours began or ended.
     await this.#ownerAwayEdge(now);
 
     const want = this.#armWant;
     this.#armWant = null;
-    const deadline = more ? now + 1 : this.#nextDeadline(want);
+    const deadline = more
+      ? now + 1
+      : this.#nextDeadline(want, { noticePaced: noticeSweep.paced, now });
     const at =
       deadline === null ? null : alarmTime(Math.max(deadline, now + 1));
     if (at === null) await this.ctx.storage.deleteAlarm();
@@ -9584,7 +12237,10 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** The earliest remaining deadline, each one indexed lookup; null if none. */
-  #nextDeadline(want: number | null): number | null {
+  #nextDeadline(
+    want: number | null,
+    opts: { noticePaced?: boolean; now?: number } = {},
+  ): number | null {
     const sql = this.ctx.storage.sql;
     const min = (
       q: string,
@@ -9600,7 +12256,6 @@ export class BusHub extends DurableObject<Env> {
     const ts = [
       want,
       this.#ownerAwayDue(),
-      this.#soakDue(),
       heldNext === null ? null : heldNext + LIMITS.ackTimeoutMs,
       one(
         sql,
@@ -9612,6 +12267,7 @@ export class BusHub extends DurableObject<Env> {
       min(
         `select r.held_at as t from receipts r indexed by receipts_held
           where r.state = 'pending' and r.held_at is not null
+            and not exists (select 1 from mail where mail.id = r.id)
             and ${NOT_GONE_QUEUED_SQL}
           order by r.held_at limit 1`,
         LIMITS.ackTimeoutMs,
@@ -9626,13 +12282,21 @@ export class BusHub extends DurableObject<Env> {
         ...GONE_DRAIN_BINDS,
       ),
       min("select min(expires_at) as t from mail"),
+      // #3582: match alarm() step 6's retention predicate (never the newest
+      // receipt, which preserves max(rowid); +1 matches strict `< now - RETAIN_MS`).
       min(
-        "select min(notified_at) as t from receipts where notified_at is not null",
-        RETAIN_MS,
+        `select notified_at as t from receipts indexed by receipts_notified
+          where notified_at is not null
+            and rowid < (select max(rowid) from receipts)
+          order by notified_at limit 1`,
+        RETAIN_MS + 1,
       ),
       min(
-        "select min(final_at) as t from receipts where notified_at is null and state != 'pending'",
-        RETAIN_MS,
+        `select final_at as t from receipts indexed by receipts_unnotified_final
+          where notified_at is null and state != 'pending' and final_at is not null
+            and rowid < (select max(rowid) from receipts)
+          order by final_at limit 1`,
+        RETAIN_MS + 1,
       ),
       min(
         "select min(created_at) as t from send_keys indexed by send_keys_final where final = 1",
@@ -9641,8 +12305,15 @@ export class BusHub extends DurableObject<Env> {
       this.#purgeDeadline(),
       this.#defaultPurgeDeadline(),
       nextStatusDue(sql),
+      nextWaitingNotifyDue(sql),
       min("select min(expires_at) as t from former_names"),
-      min("select min(not_before) as t from notices where parked = 0"),
+      opts.noticePaced
+        ? min(
+            "select min(not_before) as t from notices where parked = 0 and not_before > ?",
+            0,
+            opts.now ?? this.#now(),
+          )
+        : min("select min(not_before) as t from notices where parked = 0"),
       min("select min(expires_at) as t from notices"),
       min("select min(expires_at) as t from notice_acks"),
       min("select min(at) as t from notice_withdrawals", WITHDRAW_RECORD_MS),

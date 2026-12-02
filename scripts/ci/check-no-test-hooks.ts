@@ -16,6 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const HOOK_PATHS = [
   "/__test/session",
   "/__test/otp/latest",
+  "/__test/comment-email/latest",
   "/__test/oauth-client",
   "/__test/audit",
   "/__test/code-caps/reset",
@@ -91,7 +92,7 @@ async function main(): Promise<Result> {
             path,
           })),
           compatibilityDate: "2026-01-01",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
           d1Databases: ["DB"],
           kvNamespaces: ["OAUTH_KV"],
           r2Buckets: ["FILES"],

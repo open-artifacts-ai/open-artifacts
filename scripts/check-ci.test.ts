@@ -137,11 +137,112 @@ describe("ci.yml", () => {
     const report = w.jobs["e2e-report"];
     expect(report.needs).toEqual(["e2e-shard"]);
     expect(report.if).toBe("${{ !cancelled() }}");
+    const reportSteps = report.steps as {
+      id?: string;
+      if?: string;
+      run?: string;
+      uses?: string;
+      with?: { path?: string };
+    }[];
     expect(
-      (report.steps as { run?: string }[]).some(
-        (s) => s.run === "bash scripts/ci/e2e.sh merge",
-      ),
+      reportSteps.some((s) => s.run === "bash scripts/ci/e2e.sh merge"),
     ).toBe(true);
+    // #3414: download into a staging dir, validate ZIPs, and retry once on
+    // partial download so truncated archives never reach playwright merge-reports.
+    const dl = reportSteps.find((s) => s.id === "blobs");
+    expect(dl?.with?.path).toContain("blob-stage");
+    const retry = reportSteps.find((s) => s.id === "blobs_retry");
+    expect(retry?.if).toContain("steps.blobs.outcome != 'success'");
+    expect(
+      reportSteps.filter((s) => s.run?.includes("e2e.sh stage-blobs")).length,
+    ).toBe(2);
+  });
+  it("e2e.sh stage-blobs keeps intact ZIPs, drops truncated ones, and merges across retries (#3414)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oa-e2e-stage-"));
+    const blobs = join(tmp, "blobs");
+    const src1 = join(tmp, "stage1");
+    const src2 = join(tmp, "stage2");
+    const payload = join(tmp, "a.txt");
+    writeFileSync(payload, "ok\n");
+    const makeZip = (dest: string) => {
+      execFileSync("mkdir", ["-p", dirname(dest)]);
+      execFileSync("zip", ["-q", dest, payload]);
+    };
+    // Attempt 1: shard-1 intact, shard-2 truncated (missing EOCD).
+    makeZip(join(src1, "real", "shard-1.zip"));
+    makeZip(join(src1, "real", "shard-2.zip"));
+    const full = readFileSync(join(src1, "real", "shard-2.zip"));
+    writeFileSync(
+      join(src1, "real", "shard-2.zip"),
+      full.subarray(0, Math.floor(full.length / 2)),
+    );
+    const r1 = spawnSync(
+      "bash",
+      [join(root, "scripts/ci/e2e.sh"), "stage-blobs", src1],
+      {
+        env: { ...process.env, E2E_BLOB_DIR: blobs },
+        encoding: "utf8",
+      },
+    );
+    expect(r1.status).toBe(0);
+    expect(existsSync(join(blobs, "real", "shard-1.zip"))).toBe(true);
+    expect(existsSync(join(blobs, "real", "shard-2.zip"))).toBe(false);
+    expect(existsSync(src1)).toBe(false);
+    expect(r1.stderr).toContain("skipping incomplete archive real/shard-2.zip");
+
+    // Retry: shard-2 is now intact and joins shard-1.
+    makeZip(join(src2, "real", "shard-2.zip"));
+    const r2 = spawnSync(
+      "bash",
+      [join(root, "scripts/ci/e2e.sh"), "stage-blobs", src2],
+      {
+        env: { ...process.env, E2E_BLOB_DIR: blobs },
+        encoding: "utf8",
+      },
+    );
+    expect(r2.status).toBe(0);
+    expect(existsSync(join(blobs, "real", "shard-1.zip"))).toBe(true);
+    expect(existsSync(join(blobs, "real", "shard-2.zip"))).toBe(true);
+    expect(existsSync(src2)).toBe(false);
+  });
+  it("e2e.sh merge filters out truncated ZIPs before calling playwright merge-reports (#3414)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "oa-e2e-merge-"));
+    const blobs = join(tmp, "blobs");
+    const bin = join(tmp, "bin");
+    const log = join(tmp, "seen.txt");
+    const payload = join(tmp, "a.txt");
+    writeFileSync(payload, "ok\n");
+    execFileSync("mkdir", [
+      "-p",
+      bin,
+      join(blobs, "mock"),
+      join(blobs, "real"),
+    ]);
+    execFileSync("zip", ["-q", join(blobs, "mock", "shard-1.zip"), payload]);
+    writeFileSync(
+      join(blobs, "mock", "shard-2.zip"),
+      Buffer.from("PK\x03\x04truncated"),
+    );
+    writeFileSync(join(blobs, "real", "shard-1.zip"), Buffer.from("not-a-zip"));
+    // Stub pnpm: record the exact zip filenames passed to merge-reports.
+    const fakePnpm = join(bin, "pnpm");
+    writeFileSync(
+      fakePnpm,
+      `#!/usr/bin/env bash\ndir="\${@: -1}"\nls "$dir" >> "${log}"\n`,
+      { mode: 0o755 },
+    );
+    const r = spawnSync("bash", [join(root, "scripts/ci/e2e.sh"), "merge"], {
+      env: {
+        ...process.env,
+        E2E_BLOB_DIR: blobs,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(0);
+    expect(readFileSync(log, "utf8").trim()).toBe("shard-1.zip");
+    expect(r.stderr).toContain("skipping incomplete archive");
+    expect(r.stderr).toContain("no intact archives for real; skipping");
   });
   it("runs on merge_group so the merge queue gets its required checks", () => {
     expect(triggers(w)).toContain("merge_group");
@@ -235,6 +336,30 @@ describe("ci.yml", () => {
     ))
       expect([j.needs ?? []].flat(), `${name} needs`).not.toContain(
         "public-only",
+      );
+  });
+  // release-cadence reads main's required checks with its job token: a
+  // contents-read job token proves on every run that it can.
+  it("cadence-rules-read reads main's rules with a contents-read job token, and nothing needs it", () => {
+    const job = w.jobs["cadence-rules-read"];
+    expect(job.permissions).toEqual({ contents: "read" });
+    expect(job.if).toBeUndefined();
+    // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
+    const steps: any[] = job.steps;
+    expect(steps).toHaveLength(1);
+    expect(steps[0].env.GH_TOKEN).toBe(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "${{ github.token }}",
+    );
+    expect(steps[0].run).toContain("rules/branches/main");
+    // Every page, as the planner reads it.
+    expect(steps[0].run).toContain("gh api --paginate");
+    expect(steps[0].run).toContain('select(.type == "required_status_checks")');
+    for (const [name, j] of Object.entries<{ needs?: string | string[] }>(
+      w.jobs,
+    ))
+      expect([j.needs ?? []].flat(), `${name} needs`).not.toContain(
+        "cadence-rules-read",
       );
   });
   // #2568: the updater's tests on the lowest Node the bus allows. Informational:
@@ -609,6 +734,45 @@ describe("ci.yml", () => {
       expect(gate.run).toMatch(
         /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$PACKED" = success \]$/m,
       );
+      expect(JSON.stringify(job)).not.toContain("secrets.");
+    });
+    it("pack-bus pins the path filter, npm pack, bundle resolve check, empty-folder install, and --version (#2999)", () => {
+      const job = w.jobs["pack-bus"];
+      expect(job).toBeDefined();
+      const jobSteps = steps("pack-bus");
+      const [checkout] = jobSteps;
+      expect(String(checkout.uses)).toMatch(/^actions\/checkout@/);
+      expect(checkout.with["fetch-depth"]).toBe(0);
+      expect(checkout.with["persist-credentials"]).toBe(false);
+
+      const changed = jobSteps.find((s) => s.id === "changed");
+      expect(changed).toBeDefined();
+      expect(changed.run).toContain("packages/bus-");
+      expect(changed.run).toContain("packages/shared/");
+      expect(changed.run).toContain("pnpm-lock\\.yaml$");
+      expect(changed.run).toContain("\\.github/workflows/ci\\.yml$");
+      expect(changed.run).toContain("scripts/ci/check-bus-bundle\\.ts$");
+
+      const pack = jobSteps.find((s) =>
+        String(s.run ?? "").includes("npm pack"),
+      );
+      expect(pack).toBeDefined();
+      expect(pack.run).toContain('npm pkg set "version=0.0.0-pr"');
+      expect(pack.run).toContain("npm pack --pack-destination");
+      expect(pack.run).toContain('mkdir -p "$out" "$clean"');
+      expect(pack.run).toContain('cd "$clean"');
+      expect(pack.run).toContain("npm init -y");
+      expect(pack.run).toContain('npm install --ignore-scripts "$tgz"');
+      expect(pack.run).toContain(
+        "node --experimental-import-meta-resolve --experimental-strip-types",
+      );
+      expect(pack.run).toContain("scripts/ci/check-bus-bundle.ts");
+      expect(pack.run).toContain(
+        '--installed "$clean/node_modules/@open-artifacts/bus"',
+      );
+      expect(pack.run).toContain("./node_modules/.bin/oa-bus --version");
+      expect(pack.run).toContain("oa-bus 0.0.0-pr");
+      expect(pack.run).toContain("./node_modules/.bin/oa-bus doctor");
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
     it("each heavy job checks out full history, then runs the release-only step first", () => {
@@ -1609,7 +1773,6 @@ describe("prod and staging tokens never cross", () => {
       expect(guard.map((s) => s.run)).toEqual([
         "bash scripts/ci/prod-migration-guard.sh record",
         "bash scripts/ci/prod-migration-guard.sh verify",
-        "bash scripts/ci/prod-migration-guard.sh restore",
       ]);
       for (const s of guard) {
         expect(s.env?.CLOUDFLARE_API_TOKEN).toBe(tok);
@@ -1671,20 +1834,15 @@ describe("prod and staging tokens never cross", () => {
         expect(steps[i]?.if).toContain(
           "steps.migration.outputs.guarded == 'true'",
         );
-      const restore = steps[at("prod-migration-guard.sh restore")];
       const page = steps.find((s) => s.name?.startsWith("Page"));
-      expect(at("prod-migration-guard.sh restore")).toBeGreaterThan(ver);
-      expect(restore?.if).toBe(
-        "failure() && steps.migration.outputs.guarded == 'true' && steps.record.outcome == 'success' && inputs.restore_on_failure == true",
-      );
+      expect(steps.indexOf(page!)).toBeGreaterThan(ver);
       expect(page?.if).toBe(
-        "failure() && steps.migration.outputs.guarded == 'true' && steps.record.outcome == 'success' && inputs.restore_on_failure != true",
+        "failure() && steps.migration.outputs.guarded == 'true' && steps.record.outcome == 'success'",
       );
       expect(JSON.stringify(page?.env ?? {})).not.toContain("secrets.");
-      expect(w.on.workflow_dispatch.inputs.restore_on_failure).toMatchObject({
-        type: "boolean",
-        default: false,
-      });
+      expect(w.on.workflow_dispatch.inputs).not.toHaveProperty(
+        "restore_on_failure",
+      );
     });
     it("passes ANALYTICS_TOKEN to the upgrade step only", () => {
       const withA = steps.filter((s) =>
@@ -1842,19 +2000,18 @@ describe("release cadence", () => {
   const job = w.jobs.cadence;
   const steps: Step[] = job.steps;
 
-  it("runs on events only, never on a timer: after release-please and CI, on a push to main, and on dispatch (cloud #264)", () => {
+  it("runs on events only, never on a timer: after release-please and CI, and on dispatch (cloud #264)", () => {
     expect("schedule" in w.on).toBe(false);
+    // No drain to re-check, so no push or dequeue trigger: the release PR is
+    // queued at the front the moment its own CI goes green.
     expect(triggers(w).sort()).toEqual(
-      [
-        "pull_request_target",
-        "push",
-        "workflow_dispatch",
-        "workflow_run",
-      ].sort(),
+      ["workflow_dispatch", "workflow_run"].sort(),
     );
-    // A queued PR landing on main may drain the queue: re-check right then.
-    expect(w.on.push).toEqual({ branches: ["main"] });
-    expect(w.on.workflow_run.workflows).toEqual(["release-please", "CI"]);
+    expect(w.on.workflow_run.workflows).toEqual([
+      "release-please",
+      "CI",
+      "pr-title",
+    ]);
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.concurrency.group).toBe("release-cadence");
     expect(w.concurrency["cancel-in-progress"]).toBe(false);
@@ -1863,24 +2020,6 @@ describe("release cadence", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       "${{ github.repository == 'open-artifacts-ai/open-artifacts' }}",
     );
-  });
-
-  it("re-checks when a PR leaves the merge queue without merging, using main's code only", () => {
-    // The last queued PR can be removed by hand, or dropped before its
-    // merge-group CI starts: no push and no CI completion follow, so the
-    // dequeue itself is the event that says the queue may have drained.
-    expect(w.on.pull_request_target).toEqual({
-      types: ["dequeued"],
-      branches: ["main"],
-    });
-    // pull_request (not _target) would run the PR's own copy of this file and
-    // get no App secrets on a fork PR; only the trusted main copy may run.
-    expect("pull_request" in w.on).toBe(false);
-    // Nothing reads the PR's code or refs: the run plans from main's script
-    // against live GitHub state, whatever PR left the queue.
-    const text = read(".github/workflows/release-cadence.yml");
-    expect(text).not.toContain("github.event.pull_request");
-    expect(text).not.toContain("github.head_ref");
   });
 
   it("re-runs after every workflow whose checks the release PR needs", () => {
@@ -1895,7 +2034,9 @@ describe("release cadence", () => {
       if (!x.on || !("pull_request" in x.on) || named.has(x.name)) continue;
       others[f] = x.on.pull_request?.paths;
     }
-    expect(others).toEqual({ "landing-preview.yml": ["apps/landing/**"] });
+    expect(others).toEqual({
+      "landing-preview.yml": ["apps/landing/**"],
+    });
   });
 
   it("checks out the default branch only, without persisting credentials", () => {
@@ -1965,6 +2106,8 @@ describe("release cadence", () => {
       "pull-requests",
       "statuses",
     ]);
+    // The planner reads the release head's check runs on every event.
+    expect(p.checks).toBe("read");
     expect(p.contents).toBe("read");
     expect(p["pull-requests"]).toBe("read");
   });

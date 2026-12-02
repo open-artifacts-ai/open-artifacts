@@ -1,5 +1,5 @@
 // #2512 S5, #3024: browser push. Keys are generated here, per run; none is committed.
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,7 @@ import {
   DEFAULT_BODY,
   DEFAULT_HELD_BODY,
   DEFAULT_MENTION_BODY,
-  drainPush,
+  deliverMemberPush,
   HELD_PUSH_PREFIX,
   MAX_SUBSCRIPTIONS,
   queueAskPush,
@@ -246,6 +246,28 @@ async function seed(
         .run();
   }
 }
+/** Drive the queued fixture members at the test clock's exact deadline. */
+async function drainPush(e: Env, now: number) {
+  if (!pushOn(e)) return 0;
+  const { results } =
+    await e.DB.prepare(`select user_id from push_pending where send_after <= ?1
+    union select user_id from inbox_later where pushed_at is null and until <= ?1`)
+      .bind(now)
+      .all<{ user_id: string }>();
+  let sent = 0;
+  for (const { user_id } of results)
+    sent += (await deliverMemberPush(e, user_id, now)).sent;
+  return sent;
+}
+
+async function lastSent(userId: string, at: number | null = Date.now()) {
+  await env.DB.prepare(
+    "update push_subscriptions set last_sent_at = ? where user_id = ?",
+  )
+    .bind(at, userId)
+    .run();
+}
+
 const queuePush = async (e: Env, users: string[], it: QItem, now?: number) => {
   await seed(users, it);
   return rawQueuePush(e, users, it, now);
@@ -327,35 +349,59 @@ describe("the encrypted payload (RFC 8291) and the VAPID header (RFC 8292)", () 
     ).rejects.toThrow();
   });
 
-  it("the VAPID JWT is ES256 for the push service's origin, under a day, signed by the instance key", async () => {
-    const { E, keys } = await world();
-    const h = await vapidHeader(
-      E,
-      "https://fcm.googleapis.com/fcm/send/abc",
-      T0,
-    );
-    const m = /^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/.exec(h);
-    expect(m).not.toBeNull();
-    const [, hd, cl, sg, k] = m as RegExpExecArray;
-    expect(k).toBe(keys.VAPID_PUBLIC_KEY);
-    expect(JSON.parse(dec.decode(unb64u(hd as string)))).toEqual({
-      typ: "JWT",
-      alg: "ES256",
-    });
-    const claims = JSON.parse(dec.decode(unb64u(cl as string)));
-    expect(claims.aud).toBe("https://fcm.googleapis.com");
-    expect(claims.sub).toBe("https://app.localhost");
-    expect(claims.exp - T0 / 1000).toBeGreaterThan(0);
-    expect(claims.exp - T0 / 1000).toBeLessThanOrEqual(24 * 3600);
+  it("reuses a VAPID JWT for one hour across devices of one audience", async () => {
+    const { E } = await world();
+    const url = "https://web.push.apple.com/device";
+    const header = (e: Env, endpoint: string, at: number) =>
+      vapidHeader(e, endpoint, at);
+    const [first, concurrent] = await Promise.all([
+      header(E, url, T0),
+      header(E, `${url}-other`, T0),
+    ]);
+    expect(concurrent).toBe(first);
+    expect(await header(E, "https://fcm.googleapis.com/x", T0)).not.toBe(first);
+    expect(await header(E, url, T0 + 3_599_999)).toBe(first);
+    expect(await header(E, url, T0 + 3_600_000)).not.toBe(first);
     expect(
-      await crypto.subtle.verify(
-        { name: "ECDSA", hash: "SHA-256" },
-        keys.publicKey,
-        unb64u(sg as string),
-        enc.encode(`${hd}.${cl}`),
+      await header({ ...E, APP_HOST: "other.example" }, url, T0 + 3_600_000),
+    ).not.toBe(await header(E, url, T0 + 3_600_000));
+    expect(
+      await header(
+        { ...E, SESSION_SECRET: "different-rotation-secret" },
+        url,
+        T0,
       ),
-    ).toBe(true);
+    ).not.toBe(first);
   });
+
+  it.each(["https://web.push.apple.com", "https://fcm.googleapis.com"])(
+    "the VAPID JWT is ES256 for %s, under a day, signed by the instance key",
+    async (audience) => {
+      const { E, keys } = await world();
+      const h = await vapidHeader(E, `${audience}/device`, T0);
+      const m = /^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/.exec(h);
+      expect(m).not.toBeNull();
+      const [, hd, cl, sg, k] = m as RegExpExecArray;
+      expect(k).toBe(keys.VAPID_PUBLIC_KEY);
+      expect(JSON.parse(dec.decode(unb64u(hd as string)))).toEqual({
+        typ: "JWT",
+        alg: "ES256",
+      });
+      const claims = JSON.parse(dec.decode(unb64u(cl as string)));
+      expect(claims.aud).toBe(audience);
+      expect(claims.sub).toBe("https://app.localhost");
+      expect(claims.exp - T0 / 1000).toBeGreaterThan(0);
+      expect(claims.exp - T0 / 1000).toBeLessThanOrEqual(24 * 3600);
+      expect(
+        await crypto.subtle.verify(
+          { name: "ECDSA", hash: "SHA-256" },
+          keys.publicKey,
+          unb64u(sg as string),
+          enc.encode(`${hd}.${cl}`),
+        ),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("the derived VAPID key (#3024)", () => {
@@ -412,6 +458,62 @@ describe("the endpoint guard (SSRF)", () => {
 // ---------------------------------------------------------------- routes
 
 describe("the routes", () => {
+  it("re-enrollment with a rotated endpoint replaces only the same installation", async () => {
+    const { E } = await world();
+    const u = await mk("rotate");
+    const installationId = crypto.randomUUID();
+    const first = await browser();
+    const second = await browser();
+    const other = await browser();
+    const register = async (body: typeof first.body, device: string) => {
+      const r = await subscribe(E, u.cookie, {
+        ...body,
+        label: "Safari on this iPhone",
+        installationId: device,
+      });
+      expect(r.status).toBe(201);
+      return ((await r.json()) as { id: string }).id;
+    };
+    await register(first.body, installationId);
+    const distinct = await register(other.body, crypto.randomUUID());
+    const current = await register(second.body, installationId);
+    const list = (await (
+      await api(app, R.mePushSubscriptions, u.cookie, {}, E)
+    ).json()) as { items: { id: string }[] };
+    expect(list.items.map((r) => r.id).sort()).toEqual(
+      [distinct, current].sort(),
+    );
+  });
+
+  it("replaces a remembered legacy row only for the caller", async () => {
+    const { E } = await world();
+    const owner = await mk("legacy1");
+    const other = await mk("legacy2");
+    const legacy = await browser();
+    const old = (await (
+      await subscribe(E, owner.cookie, legacy.body)
+    ).json()) as { id: string };
+    const fresh = await browser();
+    const registration = { ...fresh.body, previousSubscriptionId: old.id };
+    expect((await subscribe(E, other.cookie, registration)).status).toBe(201);
+    const list = async () =>
+      (
+        (await (
+          await api(app, R.mePushSubscriptions, owner.cookie, {}, E)
+        ).json()) as { items: { id: string }[] }
+      ).items.map((row) => row.id);
+    expect(await list()).toEqual([old.id]);
+    const replacement = (await (
+      await subscribe(E, owner.cookie, {
+        ...registration,
+        ...(
+          await browser()
+        ).body,
+      })
+    ).json()) as { id: string };
+    expect(await list()).toEqual([replacement.id]);
+  });
+
   it("with no SESSION_SECRET push is off and no key derives", async () => {
     for (const s of [undefined, ""]) {
       const off = { ...(env as Env), SESSION_SECRET: s } as unknown as Env;
@@ -457,6 +559,10 @@ describe("the routes", () => {
     };
     expect(l.items).toHaveLength(1);
     expect(l.items[0]).toMatchObject({ id, label: "Laptop", lastSentAt: null });
+    expect(l.items[0]).toMatchObject({
+      lastProviderStatus: null,
+      lastProviderReason: null,
+    });
     // The same browser again: one row, new keys.
     const again = (await (await subscribe(E, u.cookie, b.body)).json()) as {
       id: string;
@@ -624,6 +730,115 @@ describe("the routes", () => {
 // ---------------------------------------------------------------- sending
 
 describe("sending", () => {
+  it("delivers a new ask on creation and arms one alarm for the next ask", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
+    const { sent } = fakePush();
+    const asker = JSON.stringify({
+      kind: "user",
+      ref: u.userId,
+      agent: { name: "Scout" },
+    });
+    const create = async (id: string) => {
+      await seed([u.userId], item(`ask:${id}`));
+      await queueAskPush(E, [u.userId], new Set(), PUB, "th1", id, {
+        question: "Ship?",
+        asker,
+      });
+    };
+    await create("event-first");
+    expect(sentTo(sent, b)).toHaveLength(1);
+    await create("event-second");
+    expect(sentTo(sent, b)).toHaveLength(1);
+    const device = await E.DB.prepare(
+      "select last_sent_at from push_subscriptions where user_id = ?",
+    )
+      .bind(u.userId)
+      .first<number>("last_sent_at");
+    const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBe(Number(device) + BUNDLE_MS);
+    vi.spyOn(Date, "now").mockReturnValue(Number(device) + BUNDLE_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sentTo(sent, b)).toHaveLength(2);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBeNull();
+  });
+
+  it("quiet hours arm one alarm for the exact local end and deliver the bundle once", async () => {
+    const night = Date.UTC(2099, 0, 1, 23);
+    const morning = Date.UTC(2099, 0, 2, 6, 30);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(night);
+    const { E } = await world();
+    const { u, b } = await enroll(E, {
+      quietHours: { start: "22:00", end: "07:30" },
+      timeZone: "Europe/Paris",
+    });
+    const { sent } = fakePush();
+    for (const id of ["quiet-a", "quiet-b"]) {
+      await seed([u.userId], item(`ask:${id}`));
+      await queueAskPush(E, [u.userId], new Set(), PUB, "th1", id, {
+        question: "Ship?",
+        asker: JSON.stringify({ ref: u.userId, agent: { name: "Scout" } }),
+      });
+    }
+    const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+    expect(sentTo(sent, b)).toHaveLength(0);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBe(morning);
+    clock.mockReturnValue(morning);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sentTo(sent, b)).toHaveLength(1);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)).count,
+    ).toBe(2);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBeNull();
+  });
+
+  it.each([403, 410])(
+    "logs the provider's HTTP %i and a bounded, redacted error preview",
+    async (status) => {
+      const { E } = await world();
+      const { u } = await enroll(E);
+      const body =
+        '{"reason":"VapidPkHashMismatch","token":"short-secret","url":"https://example.com/private","detail":"' +
+        "BadJwtToken ".repeat(30) +
+        '"}';
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () => new Response(body, { status }),
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await queuePush(E, [u.userId], item("ask:provider-log"), T0);
+      await drainPush(E, T0);
+      const record = warn.mock.calls
+        .map(([line]) => JSON.parse(String(line)))
+        .find((line) => line.evt === "push_send_failed");
+      expect(record).toMatchObject({
+        status,
+        providerBody: expect.stringContaining("BadJwtToken"),
+      });
+      if (status === 403) {
+        const list = (await (
+          await api(app, R.mePushSubscriptions, u.cookie, {}, E)
+        ).json()) as { items: unknown[] };
+        expect(list.items[0]).toMatchObject({
+          lastProviderStatus: 403,
+          lastProviderReason: "VapidPkHashMismatch",
+        });
+        expect(JSON.stringify(list)).not.toContain("short-secret");
+      }
+      expect(record.providerBody.length).toBeLessThanOrEqual(200);
+      expect(JSON.stringify(record)).not.toMatch(
+        /short-secret|example\.com|private/,
+      );
+    },
+  );
+
   it("the default text hides the question: one fixed line, a link to the ask, no actions", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E);
@@ -633,6 +848,7 @@ describe("sending", () => {
     expect(sent).toHaveLength(1);
     const s = sent[0] as Sent;
     expect(s.url).toBe(b.body.endpoint);
+    expect(s.headers.get("urgency")).toBe("high");
     expect(s.headers.get("content-encoding")).toBe("aes128gcm");
     expect(s.headers.get("authorization")).toMatch(/^vapid t=.+, k=.+$/);
     expect(Number(s.headers.get("ttl"))).toBeGreaterThan(0);
@@ -653,6 +869,10 @@ describe("sending", () => {
     ).json()) as {
       items: { lastSentAt: string | null }[];
     };
+    expect(l.items[0]).toMatchObject({
+      lastProviderStatus: 201,
+      lastProviderReason: null,
+    });
     expect(l.items[0]?.lastSentAt).toBe(new Date(T0).toISOString());
   });
 
@@ -889,10 +1109,9 @@ describe("sending", () => {
     ]);
   });
 
-  it("a stale row outside this tick's selection is deleted and logged per member", async () => {
+  it("a recipient event discards and logs even a stale row with a future deadline", async () => {
     const { E } = await world();
     const stale = await enroll(E);
-    const live = await enroll(E);
     fakePush();
     await env.DB.prepare(
       `insert into push_pending (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, send_after, created_at)
@@ -900,10 +1119,10 @@ describe("sending", () => {
     )
       .bind(newId(), stale.u.userId, PUB, T0 + 10 ** 9, T0 - 25 * 3600_000)
       .run();
-    await queuePush(E, [live.u.userId], item("ask:fresh"), T0);
+    await queuePush(E, [stale.u.userId], item("ask:fresh"), T0);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    await drainPush(E, T0);
-    expect(await pendingCount(stale.u.userId)).toBe(0);
+    await deliverMemberPush(E, stale.u.userId, T0);
+    expect(await pendingCount(stale.u.userId)).toBe(1); // the fresh ask shares the pre-existing future deadline
     const lines = log.mock.calls
       .map((c) => String(c[0]))
       .filter((l) => l.includes("push_dropped") && l.includes(stale.u.userId));
@@ -979,6 +1198,8 @@ describe("sending", () => {
       name: "Typer",
       typed: true,
     });
+    await lastSent(waiter.u.userId);
+    await lastSent(typer.u.userId);
     await queueAskPush(
       E,
       [typer.u.userId, waiter.u.userId, held.u.userId],
@@ -1500,7 +1721,9 @@ describe("a person's @mention back from Later (#3024)", () => {
     const { E } = await world();
     const e = await enroll(E, { browserAllAsks: false, ...over });
     const cid = `lm-${newId().slice(0, 6)}`;
+    await lastSent(e.u.userId);
     await writePersonMention(E, e.u.userId, cid);
+    await lastSent(e.u.userId, null);
     await env.DB.prepare("delete from push_pending where user_id = ?")
       .bind(e.u.userId)
       .run();
@@ -1555,11 +1778,12 @@ describe("a person's @mention back from Later (#3024)", () => {
     const { E } = await world();
     const { u, b } = await enroll(E, { browserAllAsks: false });
     const { sent } = fakePush();
+    await lastSent(u.userId);
     await writePersonMention(E, u.userId, "lm-away");
     const id = await inboxIdOf(u.userId, "lm-away");
     const until = Date.now() + 3_600_000;
     await putOff(u.userId, id, until);
-    await drainPush(E, Date.now() + 1000);
+    await drainPush(E, Date.now() + BUNDLE_MS);
     expect(sentTo(sent, b)).toHaveLength(0);
     expect(await pendingKeys(u.userId)).toEqual([]);
     await drainPush(E, until + 1000);
@@ -1585,6 +1809,7 @@ describe("a person's @mention back from Later (#3024)", () => {
     const { E } = await world();
     const { u, b } = await enroll(E, { browserAllAsks: false });
     const { sent } = fakePush();
+    await lastSent(u.userId);
     await writePersonMention(E, u.userId, "delayed");
     const id = await inboxIdOf(u.userId, "delayed");
     const until = Date.now() + 3_600_000;
@@ -1611,6 +1836,7 @@ describe("a person's @mention back from Later (#3024)", () => {
     await putOff(u.userId, "no-such-item", T0 - 1000);
     // Another member's item id in this member's Later row.
     const other = await enroll(E);
+    await lastSent(other.u.userId);
     await writePersonMention(E, other.u.userId, "lm-theirs");
     const theirs = await inboxIdOf(other.u.userId, "lm-theirs");
     await env.DB.prepare("delete from push_pending where user_id = ?")
@@ -1874,12 +2100,18 @@ describe("checked again at send time", () => {
 });
 
 describe("the topic and bad keys", () => {
-  it("the topic follows the payload's tag: Needs you only", async () => {
+  it("omits Topic for Apple while preserving the notification tag and the FCM Topic", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E);
+    const iphone = await browser("web.push.apple.com");
+    expect((await subscribe(E, u.cookie, iphone.body)).status).toBe(201);
     const { sent } = fakePush();
     await queuePush(E, [u.userId], item("ask:tp1"), T0);
     await drainPush(E, T0);
+    const apple = sent.find((x) => x.url === iphone.body.endpoint);
+    if (!apple) throw new Error("missing Apple push");
+    expect(apple.headers.has("topic")).toBe(false);
+    expect(JSON.parse(await decrypt(apple.body, iphone)).tag).toBe("needs-you");
     const mine = sent.filter((x) => x.url === b.body.endpoint);
     expect(mine.map((x) => x.headers.get("topic"))).toEqual(["needs-you"]);
   });
@@ -1931,7 +2163,7 @@ describe("the topic and bad keys", () => {
 });
 
 describe("the cron tick", () => {
-  it("self-host's RECOVERY_CRON sends what is due; an idle tick or push off adds nothing", async () => {
+  it("self-host recovery does not drain notifications", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E);
     const { sent } = fakePush();
@@ -1953,8 +2185,8 @@ describe("the cron tick", () => {
     const mine = () => sent.filter((x) => x.url === b.body.endpoint);
     expect(await run(off, T0)).toBe(base);
     expect(mine()).toHaveLength(0);
-    expect(await run(E, T0)).toBe(base + 1);
-    expect(mine()).toHaveLength(1);
+    expect(await run(E, T0)).toBe(base);
+    expect(mine()).toHaveLength(0);
   });
 });
 
@@ -1993,14 +2225,6 @@ describe("a person's @-mention of the member (#2781)", () => {
     const { u, b } = await enroll(E);
     const { sent } = fakePush();
     await mention(E, u.userId, "pm1");
-    expect(await pendingCount(u.userId)).toBe(1);
-    const row = await env.DB.prepare(
-      "select kind, key from push_pending where user_id = ?",
-    )
-      .bind(u.userId)
-      .first<{ kind: string; key: string }>();
-    expect(row).toEqual({ kind: "ask", key: "person:pm1" });
-    await drainPush(E, Date.now());
     expect(mineOf(sent, b)).toHaveLength(1);
     const p = await bodyOf(sent, b);
     expect(p.body).toBe(DEFAULT_MENTION_BODY);
@@ -2043,6 +2267,7 @@ describe("a person's @-mention of the member (#2781)", () => {
     });
     const { sent } = fakePush();
     const night = Date.UTC(2026, 10, 18, 23, 0);
+    vi.spyOn(Date, "now").mockReturnValue(night);
     await mention(E, u.userId, "pm4");
     await env.DB.prepare(
       "update push_pending set send_after = ? where user_id = ?",
@@ -2120,6 +2345,7 @@ describe("a person's @-mention of the member (#2781)", () => {
     })();
     const { sent } = fakePush();
     // The item is gone (its comment was deleted): nothing is sent.
+    await lastSent(u.userId);
     await mention(E, u.userId, "pm6", { artifactId: art });
     await forgetCommentItems(E, {
       artifactId: art,
@@ -2154,10 +2380,12 @@ describe("a person's @-mention of the member (#2781)", () => {
   });
 
   it("a bundle that holds a mention: 'N things need you', 'X asks, Y mentions', counts only, even with lock-screen detail", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(T0);
     const { E } = await world();
     for (const lockScreenDetail of [false, true]) {
       const { u, b } = await enroll(E, { lockScreenDetail });
       const { sent } = fakePush();
+      await lastSent(u.userId, T0);
       await queuePush(E, [u.userId], item("ask:pm9a"), T0);
       await queuePush(E, [u.userId], item("ask:pm9b"), T0);
       await queuePush(E, [u.userId], item("ask:pm9c"), T0);
@@ -2174,9 +2402,11 @@ describe("a person's @-mention of the member (#2781)", () => {
   });
 
   it("singular and mention-only bundles read right; an asks-only bundle uses the same format", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(T0);
     const { E } = await world();
     const { u, b } = await enroll(E);
     const { sent } = fakePush();
+    await lastSent(u.userId, T0);
     await queuePush(E, [u.userId], item("ask:pm10a"), T0);
     await mention(E, u.userId, "pm10");
     await env.DB.prepare("update push_pending set send_after = 0").run();

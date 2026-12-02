@@ -293,7 +293,7 @@ async function settled(s: Scene) {
 
 /** Session SID holds a B proof (homed on main) and has called B's tools. */
 async function holdAndUse(s: Scene, hash = HASH_B) {
-  expect(await proof(s.h, 4242, hash, "b")).toBe(false);
+  expect(await proof(s.h, 4242, hash, "b")).toBe(true);
   appendFileSync(transcript(s), toolUse("mcp__oa-b__publish_artifact"));
 }
 
@@ -381,7 +381,7 @@ describe("a guest joins only after using the instance's tools (#2793 S3b)", () =
 
   it("a session that never used B is unknown to B: proof_seen at connect, before any tool_use, makes no guest", async () => {
     const s = await setup();
-    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(false);
+    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(true);
     seenB(s);
     await settled(s);
     expect(s.hubB.of("guest_up")).toEqual([]);
@@ -423,7 +423,7 @@ describe("a guest joins only after using the instance's tools (#2793 S3b)", () =
     expect(s.hubs[1]?.of("guest_up")).toEqual([]);
     expect(s.hubB.of("guest_up")).toEqual([]);
     // And a hash held for C does nothing on B.
-    expect(await proof(s.h, 4242, HASH_C, "c")).toBe(false);
+    expect(await proof(s.h, 4242, HASH_C, "c")).toBe(true);
     seenB(s, HASH_C);
     await settled(s);
     expect(s.hubB.of("guest_up")).toEqual([]);
@@ -580,7 +580,7 @@ describe("a guest across a restart, an end, and a revoke (#2793 S3b)", () => {
     seenB(s);
     await vi.waitFor(() => expect(s.hubB.of("guest_up")).toHaveLength(1));
     // A second session also holds a B proof and used B, but never became a guest.
-    expect(await proof(s.h, 4545, HASH_C, "b")).toBe(false);
+    expect(await proof(s.h, 4545, HASH_C, "b")).toBe(true);
     await s.h.daemon.stop();
     const second = await setup({
       instances: ["b"],
@@ -815,8 +815,8 @@ describe("review fixes (#2893 Axe-3)", () => {
 
   it("L1: the same session has a different opaque ref on each instance", async () => {
     const s = await setup({ instances: ["b", "c"] });
-    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(false);
-    expect(await proof(s.h, 4242, HASH_C, "c")).toBe(false);
+    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(true);
+    expect(await proof(s.h, 4242, HASH_C, "c")).toBe(true);
     appendFileSync(
       transcript(s),
       toolUse("mcp__oa-b__x") + toolUse("mcp__oa-c__x"),
@@ -856,7 +856,7 @@ describe("review fixes (#2893 Axe-3)", () => {
   it("L2: stashes for an instance that was removed are not kept after a restart", async () => {
     const first = await setup({ instances: ["b", "c"] });
     await holdAndUse(first);
-    expect(await proof(first.h, 4242, HASH_C, "c")).toBe(false);
+    expect(await proof(first.h, 4242, HASH_C, "c")).toBe(true);
     await first.h.daemon.stop();
     // B is removed: only C remains.
     rmSync(join(first.home, "instances", "b.json"));
@@ -872,7 +872,7 @@ describe("review fixes (#2893 Axe-3)", () => {
       },
     });
     // Any save rewrites the file.
-    expect(await proof(second.h, 4242, M("d").repeat(4), "c")).toBe(false);
+    expect(await proof(second.h, 4242, M("d").repeat(4), "c")).toBe(true);
     await vi.waitFor(() =>
       expect(readFileSync(first.files.stash as string, "utf8")).not.toContain(
         HASH_B,
@@ -883,7 +883,7 @@ describe("review fixes (#2893 Axe-3)", () => {
 
   it("L5: an entry named <entry>__x does not count as <entry>", async () => {
     const s = await setup();
-    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(false);
+    expect(await proof(s.h, 4242, HASH_B, "b")).toBe(true);
     appendFileSync(transcript(s), toolUse("mcp__oa-b__x__publish_artifact"));
     seenB(s);
     await settled(s);

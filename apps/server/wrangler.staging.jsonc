@@ -9,7 +9,7 @@
       // a plain 404), but the workers.dev URL must still never be live.
       "workers_dev": false,
       "preview_urls": false,
-      "compatibility_flags": ["nodejs_compat"],
+      "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
       "routes": [
         { "pattern": "staging.open-artifacts.com", "custom_domain": true },
         {
@@ -116,6 +116,7 @@
         "SERVER_THUMBNAILS": "on",
         // Staging runs on Workers Paid: Paid data-doc and /mcp body limits.
         "PLAN": "paid",
+        "AUDIT_TEAM_WINDOW_DAYS": "30",
         "ACCESS_TEAM_DOMAIN": "leourbina.cloudflareaccess.com",
         "CF_ACCOUNT_ID": "26ac346086d4405f7a976d48747a2a75",
         "WORKER_NAME": "open-artifacts-staging",

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  MIN_PROMPT_ID_VERSION,
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import {
@@ -30,13 +31,18 @@ import {
 } from "../context.ts";
 import { readMachine } from "../machine.ts";
 import {
+  agyEntryIo,
   agyProblem,
+  agyTargets,
   checkAdapters,
   codexProxyProblem,
   type Harness,
   opencodeProxyProblem,
+  opencodeV1Configured,
+  opencodeV2Configured,
   skippedProxyEntries,
 } from "../steps/adapters.ts";
+import { agyPagesState } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import {
@@ -65,6 +71,7 @@ import {
   sandboxRisk,
 } from "../steps/codex.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
+import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
@@ -72,6 +79,7 @@ import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
+import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
 import { type Healthz, healthzBody, hostOf, updateTarget } from "./status.ts";
 
@@ -220,7 +228,7 @@ function codexChecks(
   const skill = codexSkillState({ home: ctx.userHome, env: ctx.env });
   if (skill.file && skill.block && skill.shared)
     out.warn(c.codexSkillSharedTwice());
-  else if (skill.file && skill.block)
+  else if (skill.file && skill.block && !skill.separate)
     out.warn(
       c.codexSkillTwice(tilde(ctx, skill.file), tilde(ctx, skill.block)),
     );
@@ -336,6 +344,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
   for (const h of [
     "claude",
     "opencode",
+    "cyberstrike",
     "pi",
     "omp",
     "codex",
@@ -359,6 +368,23 @@ export async function doctor(ctx: Ctx): Promise<number> {
       else fail(c.notWired(h));
       if (bad?.problem === "disabled" && wiring[h] === "configured")
         warn(c.agyDisabled());
+      say(ctx, `Antigravity — ${habitsLine(ctx)}`);
+      // agy S5: each Open Artifacts entry, and whether it links pages.
+      if (bad?.problem !== "malformed")
+        try {
+          const deps = {
+            home: ctx.userHome,
+            busHome: ctx.home,
+            env: ctx.env,
+            busBin: ctx.service.argv?.() ?? [],
+            ...(hub !== undefined ? { hub } : {}),
+          };
+          for (const l of agyPagesState(agyEntryIo(deps), agyTargets(deps)))
+            if (l.state === "linked")
+              pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
+            else if (l.state === "pending") warn(c.agyPagesPending(l.name));
+            else warn(c.agyPagesLeft(l.note));
+        } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
       // agy S3: the always-allow rule for exactly the watcher's line.
@@ -372,6 +398,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
             ? undefined
             : agyWatchCommand(bin, resolve(ctx.home)),
         );
+        if (rule.missingTools.length)
+          warn(c.agyToolsMissing(rule.missingTools));
         if (rule.state === "present") pass(c.agyRulePresent());
         else if (rule.state === "missing") warn(c.agyRuleMissing());
         else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
@@ -379,20 +407,29 @@ export async function doctor(ctx: Ctx): Promise<number> {
       continue;
     }
     let version: string | undefined;
+    let opencodeIsV1 = false;
     if (h === "opencode") {
-      // Checked before wiring: an OpenCode install skipped is not wired.
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
       version = await opencodeVersion(ctx.exec);
       if (version === undefined) {
         warn(c.opencodeUnknown());
         continue;
       }
-      if (!supportsPromptId(version)) {
-        warn(c.opencodeTooOld(version, MIN_PROMPT_ID_VERSION));
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
         continue;
       }
+      opencodeIsV1 = supportsOpenCodeV1(version);
     }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const wired =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
     if (
-      wiring[h] === "configured" &&
+      wired &&
       (h !== "hermes" ||
         (await hermesEnabled({
           home: ctx.userHome,
@@ -466,7 +503,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         else fail(ls);
       }
     }
-    if (h === "opencode") {
+    if (h === "opencode" && !opencodeIsV1) {
       const gone = opencodeProxyProblem({
         home: ctx.userHome,
         busHome: ctx.home,
@@ -520,6 +557,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
 
   // Not a pass or a warning: the habits are the user's choice either way.
   say(ctx, habitsLine(ctx));
+  if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
+    say(ctx, menubarLine(ctx));
 
   const allow = globalFile(ctx.home);
   const list = readGlobalDirs(allow);

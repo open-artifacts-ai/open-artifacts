@@ -1,14 +1,12 @@
 import { z } from "zod";
 
 // Collaboration suite, follows and notices (#1292): the bus address the
-// server stores for follows and share-notice picks, and the share-notice
-// setting's wire shape. The bus packages own the full name rules; these
-// match OpenBus's wire rules (names.ts NAME_RE, WireNamespaceSchema).
+// server stores for follows, and the bus notice shapes. The bus packages own
+// the full name rules; these match OpenBus's wire rules (names.ts NAME_RE,
+// WireNamespaceSchema).
 
 /** Follows one member may hold across all their agents. */
 export const FOLLOW_LIMIT = 200;
-/** Addresses one member may pick for share notices. */
-export const SHARE_NOTICE_MAX = 10;
 /**
  * The sender name of every server notice. Reserved: the bus refuses any
  * agent that proposes it or a look-alike (isNoticeSenderName). The same
@@ -21,13 +19,14 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `commented` (#682): a comment was added to an artifact the agent follows. */
 /** `ask_answered` (#1535): a person answered an ask the agent's member posted. */
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
+/** `github` (#2619): a verified fixed-template GitHub event for a followed PR or repo. */
 export type NoticeKind =
-  | "shared"
   | "changed"
   | "comment"
   | "commented"
   | "ask_answered"
-  | "ask_later";
+  | "ask_later"
+  | "github";
 
 /**
  * One notice for one address in one member's bus: the shape the server
@@ -35,14 +34,16 @@ export type NoticeKind =
  * Nothing in it is authored by a person or an agent.
  */
 export type BusNotice = {
+  /** A roster-verified role target survives changes of holder. */
+  toRoleId?: string;
   /** Random id, for receipts and logs. */
   id: string;
   kind: NoticeKind;
   /** Always NOTICE_SENDER. */
   from: typeof NOTICE_SENDER;
-  artifactId: string;
-  version: number;
-  /** `<origin>/a/<id>` */
+  artifactId?: string;
+  version?: number;
+  /** `<origin>/a/<id>` or canonical GitHub URL (`https://github.com/owner/repo/...`). */
   url: string;
   to: BusAddress;
   /**
@@ -107,12 +108,6 @@ export const BusAddressSchema = z.strictObject({
 });
 export type BusAddress = z.infer<typeof BusAddressSchema>;
 
-/** GET/PUT R.shareNotices. A repeated address is stored once. */
-export const ShareNoticeAgentsSchema = z.strictObject({
-  agents: z.array(BusAddressSchema).max(SHARE_NOTICE_MAX),
-});
-export type ShareNoticeAgents = z.infer<typeof ShareNoticeAgentsSchema>;
-
 /** Role addresses one member may hold (#1296). */
 export const BUS_ROLE_MAX = 100;
 
@@ -129,7 +124,14 @@ export const BusRoleSchema = z.strictObject({
   name: BusAddressSchema.shape.name,
   agentId: z.string().nullable(),
   holderName: z.string().nullable(),
+  /** True when auto-created from a session's person-chosen name (#3252, #3389). */
+  autoName: z.literal(true).optional(),
+  /** The holder uses an internal routing alias after a takeover. */
+  privateSessionName: z.literal(true).optional(),
   vacant: z.boolean(),
+  awayHolder: z.literal(true).optional(),
+  awayMachine: z.string().optional(),
+  awaySince: z.string().optional(),
   setAt: z.string(),
 });
 export type BusRole = z.infer<typeof BusRoleSchema>;
@@ -246,6 +248,8 @@ export type BusLinkProposed = z.infer<typeof BusLinkProposedSchema>;
 
 /** How long a role proposal's confirm link works (#1372). */
 export const BUS_ROLE_PROPOSAL_TTL_MS = 15 * 60_000;
+/** #3132: how long the proposal's card in the dashboard can still be answered (its expiresAt). */
+export const BUS_ROLE_PROPOSAL_CARD_TTL_MS = 24 * 3_600_000;
 /** Pending role proposals one member may have at once (#1372). */
 export const BUS_ROLE_PROPOSALS_PENDING_MAX = 20;
 /** The newest role proposals GET R.busRoles lists, pending or decided (#1372). */
@@ -281,6 +285,14 @@ export type BusRoleProposalStatus = z.infer<typeof BusRoleProposalStatusSchema>;
  * rename since refuses the confirm, `changed`). Never the
  * confirm link.
  */
+/** #3314: what a role handover moves to the successor (open asks, queued mentions, followed pages). */
+export const RoleTransferCountsSchema = z.strictObject({
+  asks: z.number().int().min(0),
+  mentions: z.number().int().min(0),
+  pages: z.number().int().min(0),
+});
+export type RoleTransferCounts = z.infer<typeof RoleTransferCountsSchema>;
+
 export const BusRoleProposalSchema = z.strictObject({
   id: z.string(),
   action: BusRoleProposalActionSchema,
@@ -291,6 +303,11 @@ export const BusRoleProposalSchema = z.strictObject({
   agentName: z.string().nullable(),
   priorAgentId: z.string().nullable(),
   priorHolderName: z.string().nullable(),
+  targetMachine: z.string().optional(),
+  priorMachine: z.string().optional(),
+  awaySince: z.string().optional(),
+  /** #3314: what moves with the role on handover (pending repoint proposals). */
+  transfer: RoleTransferCountsSchema.optional(),
   status: BusRoleProposalStatusSchema,
   /** Why it was refused: `rejected` (the member said no), `changed` (the role moved since), or a PUT R.busRoles refusal reason. */
   reason: z.string().nullable(),
@@ -317,8 +334,32 @@ export const BusRolePutSchema = z.strictObject({
   namespace: BusAddressSchema.shape.namespace,
   name: BusAddressSchema.shape.name,
   agentId: z.string().min(1).max(64).nullable(),
+  /** Confirmed replacement of another separately created role held by `agentId` (#3389). */
+  replace: z.boolean().optional(),
 });
+export const AwayRoleActionSchema = z.strictObject({
+  roleId: z.string().min(1).max(64),
+  holderId: z.string().min(1).max(64),
+  // null frees the name, otherwise move it to this live session.
+  targetId: z.string().min(1).max(64).nullable(),
+});
+export type AwayRoleAction = z.infer<typeof AwayRoleActionSchema>;
 export type BusRolePut = z.infer<typeof BusRolePutSchema>;
+
+/** POST R.busRoleProposal(id) (#3132): the member's answer on the handover card. */
+export const BusRoleProposalDecideSchema = z.strictObject({
+  decision: z.enum(["confirm", "reject"]),
+});
+export type BusRoleProposalDecide = z.infer<typeof BusRoleProposalDecideSchema>;
+
+/** The decided proposal, and the role as set (null after a clear or a refusal). */
+export const BusRoleProposalDecidedSchema = z.strictObject({
+  proposal: BusRoleProposalSchema,
+  role: BusRoleSchema.nullable(),
+});
+export type BusRoleProposalDecided = z.infer<
+  typeof BusRoleProposalDecidedSchema
+>;
 
 /**
  * MCP bus_role_propose (#1372): propose pointing the role (namespace, name)

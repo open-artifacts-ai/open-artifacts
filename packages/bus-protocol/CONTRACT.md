@@ -46,7 +46,7 @@ Keepalive is the bare string `ping` / `pong`, never a frame.
 | `POST /bus/device` | none | `DeviceCodeRequestSchema {machine_label?}` -> `DeviceCodeResponseSchema {device_code, user_code, verification_uri, expires_in: 600, interval: 5}` |
 | `POST /bus/device/token` | none | `DeviceTokenRequestSchema {device_code}` -> `DeviceTokenResponseSchema`: `{status: "pending"}`, `{status: "approved", machine_token}`, `{status: "denied"}` or `{status: "expired"}`. Consumed, expired and unknown codes all read `expired`. Polling faster than `interval` is HTTP 429 with `Retry-After`. |
 | `GET/POST /bus/approve` | Open Artifacts session and `canConnect` | The approval page. The person types the code their terminal shows (RFC 8628 section 5.4); `ApprovalBodySchema {decision, label?}` |
-| `GET /bus` | Open Artifacts session | The member's bus page: Machines (revoke) and share notices. The client prints `<instance>/bus` after sign-in. |
+| `GET /bus` | Open Artifacts session | The member's bus page: Machines (revoke). The client prints `<instance>/bus` after sign-in. |
 | `GET /bus/connect` | `Authorization: Bearer oa_machine_...` | WebSocket upgrade. A revoked token, an unknown one, a PAT or OAuth token, or a member who fails `canConnect`: 401. |
 
 `verification_uri` is exactly `<instance origin>/bus/approve`: https (http only
@@ -82,12 +82,14 @@ Client to hub (`CLIENT_FRAMES`):
 - `agent_up {agent_ref, kind, proposed_name, namespace, global, name_kind?}`
 - `agent_down {agent_ref}`
 - `sessions {open[], closed[], gone?[]}`: `gone` (`BUS_CAPS.sessionsGone`, #3208) is a distinct subset of `closed` naming sessions that will never reopen.
-- `send {from_ref, to_name, to_namespace?, to_id?, body}`: `to_id` (a reply, the answered mail's `from_id`) makes the hub deliver only to that agent; if `to_name` resolves to another agent or none, the send is refused `agent_gone`.
+- `send {from_ref, to_name, to_namespace?, to_id?, replace_key?, body}`: `to_id` (a reply, the answered mail's `from_id`) makes the hub deliver only to that agent; if `to_name` resolves to another agent or none, the send is refused `agent_gone`. `replace_key` (`BUS_CAPS.deliveryMeta`, #3539) supersedes earlier pending mail from this sender to the same recipient under the same key.
 - `ack {msg_id}`
+- `deliver_queued {msg_id, reason: "active_turn"}` (`BUS_CAPS.deliveryMeta`, #3539): recipient session is live and accepted the mail into an active turn queue; the hub pushes a non-final `receipt_update {state: "pending", queued: "active_turn"}` to a capable sender socket.
 - `refuse {msg_id, reason: "closed", detail}`
 - `list {from_ref}`
 - `fetch {from_ref, msg_id}`
 - `status {from_ref, state, label?}`: fire and forget.
+- `agent_waiting {from_ref, waiting}` (`BUS_CAPS.waitingPermission`, #3363): daemon-set waiting state (`{kind: "permission", label?}` or `null`), separate from self-reported `status`. `label` is a closed set (`PERMISSION_WAIT_LABELS`). Fire and forget.
 - `rename {agent_ref, proposed_name, name_kind?}`: rename a live agent; `proposed_name` 1..256 chars. Answered by `renamed` or `error`.
 - `follow {from_ref, artifact}`, `unfollow {from_ref, artifact}`, `following {from_ref}` (`BUS_CAPS.follow`, see Follows): `artifact` is an id or the page URL, 1..2048 chars.
 - `link_bind {agent_ref, hash}` (`BUS_CAPS.link`, see Session links).
@@ -96,10 +98,10 @@ Client to hub (`CLIENT_FRAMES`):
 
 Hub to client (`SERVER_FRAMES`):
 
-- `hello_ok {machine_id, machine_label, server_version}`
+- `hello_ok {machine_id, machine_label, server_version, caps?, max_caps?, run_version?, owner_away_until?}`
 - `agent_ok {agent_ref, bus_name}`
 - `receipt {msg_id, state, reason?, to_name?}`; `to_name` is the recipient's current name, only on a former-name hit to a `rename`-cap socket, or on a role hit to a `roles`-cap socket
-- `roster {agents: [{bus_name, kind, namespace, global, state, machine_label?, status?, status_label?, status_at?, former_names?}]}`; `kind` is any kind token.
+- `roster {agents: [{bus_name, kind, namespace, global, state, machine_label?, status?, status_label?, status_at?, waiting_permission?, former_names?}]}`; `kind` is any kind token. `waiting_permission` (`{kind: "permission", label?, since}`) is sent only to sockets that negotiated `BUS_CAPS.waitingPermission`.
 - `body {msg_id, body}`
 - `error {code, message}`; `code` is `bad_frame | not_registered | not_found | too_large | rate_limited | internal`, and `follow_limit` to a socket whose hello listed `follow`. Cap refusals of `agent_up` use the exact `AGENT_CAP_MESSAGES` strings.
 - `deliver {msg_id, to_ref, from_name, from_id?, namespace, body | notice, meta?}`; `from_id` is the sender's agent id. `meta` (#2768, `notice_meta`) is a server notice's structured fields as data: `{kind, artifact_id?, comment_id?, thread_id?, user_id?, until?}` (ids bounded `[A-Za-z0-9_.:-]`, `until` an ISO UTC time). Only from `from_name` `open-artifacts`, and only to a socket whose hello listed `notice_meta`; the hub lists it in `hello_ok.caps`.
@@ -112,6 +114,7 @@ Hub to client (`SERVER_FRAMES`):
 - `acked {msg_id}`: reply to a mail `ack` from a socket whose hello listed `ack_confirm` (never to a notice ack). Sent after the receipt is settled, or for an id that can no longer settle (a repeat, unknown, or not this machine's) with the same frame, so it says nothing about the id. Only on the link the ack came in on.
 - `run_version {run_version}`, `install_now {}`, `update_ack {ok}` (`BUS_CAPS.runVersion`, see Updates).
 - `guest_up {agent_ref, kind, proposed_name}` and `guest_down {agent_ref}` (`BUS_CAPS.guest`, #2793 S3b): a Claude Code session of another instance's home registers on this one as a guest only after it used this instance's tools. The hub gets the name and the kind (`claude-code`) and nothing else: no address, folder, namespace, global flag or role. A guest is on no roster and is reached by no name; `guest_up` is answered by `agent_ok`.
+- `codex_call_verdict` carries the final link reason to the connected daemon of a uniquely registered live thread that advertised `codex_check` and opted in with `x-oa-codex-link-verdict: 1` on WebSocket upgrade. Delivery is best effort. The event carries no request metadata.
 - `codex_call_check {thread_id, tool, mode}` and `codex_call_checked {re, ok}` (`BUS_CAPS.codex_check`, #3108): a `/mcp` tools/call signed in as this member carried no link proof but named a Codex thread and call. The hub asks only this member's own daemons whose hello listed `codex_check`, whether that exact call is open in a live Codex thread they hold. `mode` is `direct` (`call_id`, `args_sha256`: a plain function call, bound by its tool name and the sha256 of its canonical arguments) or `code` (`call_id` `exec-<uuid>`, `item_id`: a call inside a code-mode exec, bound by the open exec and the literal tool name in its script). The daemon answers `ok` only when it attests the call; the identity comes from the hub's own record of that daemon's session for the thread, never from the request.
 - `proof_seen {hash}` (`BUS_CAPS.guest`): a `tools/call` carried a link proof this hub resolves to no session. Sent only to the daemons of the member whose credential made the call, and only to a socket whose hello listed `guest`. The daemon matches the hash against what it holds for this instance. A notice's `meta.guest` (`reply`, `mention` or `answer`) marks the only deliveries a guest gets.
 - `owner_away {until}` (`BUS_CAPS.ownerAway`, #2759): `until` is an ISO 8601 UTC time (`OwnerAwayUntilSchema`, at most 40 chars) when the owner's quiet hours end, or `null` when they are not in quiet hours. Sent at the start and end of quiet hours and when the setting changes. `hello_ok.owner_away_until` carries the same value at connect. The hub sends the field and the frame only to a socket whose hello listed `owner_away` and lists it in `hello_ok.caps`; a strict older decoder would refuse either. A `hello_ok` without the field means unknown: a client treats it as not away. A client treats a time already past by its own clock as not away.
@@ -139,13 +142,13 @@ never moves a machine). What a machine is told, per socket:
    instance-driven `switching` is refused.
 2. A version the owner named (`bus_run_version`): that version, whatever the
    machine runs (a named lower version is a deliberate step back).
-3. Else the default, the server's own built-in release, only when it is a
-   strict `x.y.z` (a `-dev` or pre-release build has none), only once this
-   instance has run it for 24 h (`bus_version_since`; a named version skips
-   the soak), and only when strictly newer than the machine's
-   `hello.client_version` (forward only: the default never moves a machine
-   back). Otherwise `null`. The hub re-tells connected machines when the soak
-   ends (its alarm) and at every hello.
+3. Else the default, the server's own built-in release, offered as soon as
+   the instance runs it, only when it is a strict `x.y.z` (a `-dev` or
+   pre-release build has none), and only when strictly newer than the
+   machine's `hello.client_version` (forward only: the default never moves a
+   machine back). Otherwise `null`. The hub tells machines at every hello (a
+   deploy restarts the hub, so every machine reconnects and hears the new
+   default).
 
 The default comes from nothing a client sends. A version that stepped back on
 a machine is on its failed or refused list and the daemon's own check refuses
@@ -163,8 +166,8 @@ else) and the machine swaps only after `ok: true`; with no answer it holds and
 tries later. The hub lists `run_version` in `hello_ok.caps` only to a hello
 that listed it, and a daemon sends `update_report` only to a hub that listed
 it. The hub answers `ok: false` to a `switching` report whose `to` is not the
-version the instance tells that machine now (the named version, or the soaked
-forward default, never while paused), read fresh from the settings (not the 30
+version the instance tells that machine now (the named version, or the forward
+default, never while paused), read fresh from the settings (not the 30
 s cache), unless the move is a step back (`to` lower than `from`) or the person asked for
 it on the machine (`reason: "requested"`, `oa-bus update`). A read that fails
 is a no. `to`, `from` and `reason` are the daemon's own claims, so the veto
@@ -279,15 +282,27 @@ reservations are per member (one hub per member); there is no cross-member
 addressing.
 
 - Gate: a capability, not a version (the client reports 0.0.0 until #1308).
-  `hello.caps` is up to `MAX_CAPS` (32) distinct tokens matching
+  `hello.caps` is up to `MAX_CAPS` (128) distinct tokens matching
   `[a-z][a-z0-9_-]{0,31}`; consumers ignore unknown ones. `BUS_CAPS.rename`
   (`rename`): the hub sends roster `former_names` and a former-name receipt
   `to_name` only to a socket whose hello listed it (`hasCap`). A decoder
   older than these fields refuses them, failing the whole frame.
   `BUS_CAPS.noticeMeta` (`notice_meta`, #2768): the hub adds `deliver.meta` to
-  a server notice only for a socket whose hello listed it. `BUS_CAPS` has 17
-  tokens, so `MAX_CAPS` is 32; a daemon's own hello list stays at 16 or fewer
-  for older hubs.
+  a server notice only for a socket whose hello listed it.
+- Forward-compatible cap-limit negotiation (#3242): pre-#2759 peers decode at
+  most `LEGACY_MAX_CAPS` (16) caps and #2759..0.289.0 peers decode at most
+  `PRIOR_MAX_CAPS` (32). On `GET /bus/connect`, both sides advertise their cap
+  ceiling via `BUS_MAX_CAPS_HEADER` (`x-oa-bus-max-caps`, base-10 integer in
+  `16..1024`): the daemon sends it on the upgrade request (so the hub caps
+  `hello_ok.caps` to the client's ceiling and knows the client accepts
+  `hello_ok.max_caps`), and the hub sends it on the `101` upgrade response (so
+  the daemon sends up to `min(hubMaxCaps, MAX_CAPS)` caps in its initial
+  `hello`, 0-RTT). If the `101` response omits the header (an older hub, or a
+  stripping proxy), the daemon sends at most `LEGACY_MAX_CAPS` (16) core caps
+  in its first `hello`; if `hello_ok` then carries `max_caps > 16`, the daemon
+  sends one follow-up `hello` with the expanded cap list (1-RTT fallback).
+  Peers without `x-oa-bus-max-caps` never receive `hello_ok.max_caps` and
+  receive at most 16 (pre-#2759) or 32 (#2759..0.289.0) caps.
 - Client frames are strict, so a hub decoder older than this change refuses a
   `hello` with `caps`, an `agent_up` with `name_kind` and any `rename`. A
   client sends them only to hubs that accept them.

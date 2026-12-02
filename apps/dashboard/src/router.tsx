@@ -1,4 +1,9 @@
-import { AgentViaSchema, FormatSchema, type Role } from "@oa/shared";
+import {
+  AgentViaSchema,
+  AudienceFilterSchema,
+  FormatSchema,
+  type Role,
+} from "@oa/shared";
 import {
   createRootRoute,
   createRoute,
@@ -15,8 +20,10 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import type { AgentsTab } from "./bus/nav";
+import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
+import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
 import type { Scope } from "./library/useLibraryQuery";
@@ -26,9 +33,11 @@ import { RenderError } from "./pages/RenderError";
 import { SignIn } from "./pages/SignIn";
 import { useNoAgentsPage } from "./settings/AgentSetupCard";
 import { Connections } from "./settings/Agents";
+import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
 import { Instance } from "./settings/Instance";
+import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
 import { Login } from "./settings/Login";
 import { Members } from "./settings/Members";
 import { Notifications } from "./settings/Notifications";
@@ -76,11 +85,13 @@ const library = (path: string, scope: Scope) =>
       const format = FormatSchema.safeParse(s.format);
       const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
       const via = AgentViaSchema.safeParse(s.agentVia);
+      const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
         ...(format.success && { format: format.data }),
         ...(str(s.agent) && { agent: str(s.agent) }),
         ...(via.success && { agentVia: via.data }),
         ...(str(s.space) && { space: str(s.space) }),
+        ...(audience.success && { audience: audience.data }),
         ...(s.filter === "needs_answer" && { filter: s.filter }),
         ...(view && { view }),
       };
@@ -138,6 +149,20 @@ function DiffRoute() {
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
 }
 
+const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
+const inbox = createRoute({
+  getParentRoute: () => root,
+  path: "/inbox",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(typeof s.tab === "string" &&
+      INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
+  }),
+  component: function InboxRoute() {
+    const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
+    return <InboxPage tab={tab} />;
+  },
+});
+
 const search = createRoute({
   getParentRoute: () => root,
   path: "/search",
@@ -155,6 +180,11 @@ function TrashRoute() {
   if (state.me.user.role === "guest") return <NotFound />;
   return <Trash />;
 }
+const archived = createRoute({
+  getParentRoute: () => root,
+  path: "/archived",
+  component: Archived,
+});
 const trash = createRoute({
   getParentRoute: () => root,
   path: "/trash",
@@ -174,8 +204,9 @@ function BusRoute({ children }: { children: React.ReactNode }) {
 /**
  * #3533 slice 1: the Agents page's Namespaces and Roles and access tabs moved
  * to Settings › Agents. Their old links keep the destination they had: they
- * land on that section, and a namespace's page keeps `?ns=`. Anyone the bus
- * pages are closed to still gets Not found, and no bus call.
+ * land on that section, keep `?ns=` (a namespace's page), and a role's
+ * `?proposal=` (the link a handover push sends). Anyone the bus pages are
+ * closed to still gets Not found, and no bus call.
  */
 const movedTab = (path: string, hash: "projects" | "roles") =>
   createRoute({
@@ -183,16 +214,23 @@ const movedTab = (path: string, hash: "projects" | "roles") =>
     path,
     validateSearch: (s: Record<string, unknown>) => ({
       ...(str(s.ns) && { ns: str(s.ns) }),
+      ...(str(s.proposal) && { proposal: str(s.proposal) }),
     }),
     component: function MovedTabRoute() {
       const ok = useCanUseBus();
-      const q = useSearch({ strict: false }) as { ns?: string };
+      const q = useSearch({ strict: false }) as {
+        ns?: string;
+        proposal?: string;
+      };
       if (ok === null) return null;
       if (!ok) return <NotFound />;
       return (
         <Navigate
           to="/settings/agents"
-          search={q.ns ? { ns: q.ns } : {}}
+          search={{
+            ...(q.ns && { ns: q.ns }),
+            ...(q.proposal && { proposal: q.proposal }),
+          }}
           hash={hash}
           replace
         />
@@ -318,9 +356,56 @@ function UsageRoute() {
   );
 }
 const usage = createRoute({
-  getParentRoute: () => root,
+  getParentRoute: () => settings,
   path: "/settings/usage",
   component: UsageRoute,
+});
+
+/** #2458: owners & admins open the audit log; members & guests see a direct-link message (no redirect). */
+function AuditLogRoute() {
+  const state = useMe();
+  if (state.status !== "authed") return null;
+  const role = state.me.user.role;
+  if (role !== "owner" && role !== "admin")
+    return <AuditLogNoAccess guest={role === "guest"} />;
+  return <AuditLog />;
+}
+const auditLog = createRoute({
+  getParentRoute: () => settings,
+  path: "/settings/audit",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.actor) && { actor: str(s.actor) }),
+    ...(str(s.category) && { category: str(s.category) }),
+    ...(str(s.range) && { range: str(s.range) }),
+    ...(str(s.from) && { from: str(s.from) }),
+    ...(str(s.to) && { to: str(s.to) }),
+    ...(str(s.via) && { via: str(s.via) }),
+    ...(str(s.target) && { target: str(s.target) }),
+  }),
+  component: AuditLogRoute,
+});
+
+/** #2619: Settings > Integrations (self-hosted owner/admin). */
+const integrations = createRoute({
+  getParentRoute: () => settings,
+  path: "/settings/integrations",
+  validateSearch: (s: Record<string, unknown>): IntegrationsSearch => ({
+    ...(str(s.github) && { github: str(s.github) }),
+    ...(str(s.app_id) && { app_id: str(s.app_id) }),
+    ...(str(s.slug) && { slug: str(s.slug) }),
+    ...(str(s.github_error) && { github_error: str(s.github_error) }),
+  }),
+  component: function IntegrationsRoute() {
+    const q = useSearch({ strict: false }) as IntegrationsSearch;
+    return (
+      <Gate
+        allow={ADMINS}
+        redirects={{ guest: "/shared", member: "/settings/connections" }}
+      >
+        <Integrations search={q} />
+      </Gate>
+    );
+  },
 });
 
 const routeTree = root.addChildren([
@@ -328,12 +413,21 @@ const routeTree = root.addChildren([
   library("/mine", "mine"),
   library("/shared", "shared"),
   library("/team", "team"),
+  inbox,
   search,
+  archived,
   trash,
   agents("/agents"),
   movedTab("/agents/namespaces", "projects"),
   movedTab("/agents/roles", "roles"),
-  agents("/agents/share-notices"),
+  // #3293: Share notices are gone; old links land on Agents.
+  createRoute({
+    getParentRoute: () => root,
+    path: "/agents/share-notices",
+    beforeLoad: () => {
+      throw redirect({ to: "/agents", replace: true } as never);
+    },
+  }),
   route("/a/$id", ViewerRoute),
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),
@@ -370,19 +464,22 @@ const routeTree = root.addChildren([
       path: "/settings/agents",
       validateSearch: (s: Record<string, unknown>) => ({
         ...(str(s.ns) && { ns: str(s.ns) }),
+        ...(str(s.proposal) && { proposal: str(s.proposal) }),
       }),
       component: AgentsSettingsRoute,
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    integrations,
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),
+    auditLog,
+    usage,
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/machines",
       component: MachinesRoute,
     }),
   ]),
-  usage,
   route("/no-access", NoAccess),
   createRoute({
     getParentRoute: () => root,

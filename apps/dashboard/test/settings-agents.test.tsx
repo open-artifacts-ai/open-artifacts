@@ -275,16 +275,27 @@ describe("the Agents page's old tabs still land somewhere sensible", () => {
     ).toBeInTheDocument();
   });
 
-  it("the Agents page keeps its roster and share notices, and no moved tabs", async () => {
+  it("/agents/roles?proposal=… keeps the handover card it names (#3314)", async () => {
+    withBus();
+    const router = mount("/agents/roles?proposal=prop_2");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/agents"),
+    );
+    expect(router.state.location.search).toMatchObject({ proposal: "prop_2" });
+  });
+
+  it("the Agents page keeps its roster, with no strip left to draw", async () => {
     withBus();
     mount("/agents");
-    const nav = await screen.findByRole("navigation", {
-      name: "Agents sections",
-    });
-    const tabs = within(nav)
-      .getAllByRole("link")
-      .map((l) => l.textContent);
-    expect(tabs).toEqual(["Agents", "Share notices"]);
+    // The roster's own namespaces rail: the page still works. #3533 slice 1
+    // leaves one tab, so no strip; slice 2 rebuilds the page around the list.
+    expect(
+      await screen.findByRole("complementary", { name: "Namespaces" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Agents sections" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Share notices" })).toBeNull();
   });
 });
 

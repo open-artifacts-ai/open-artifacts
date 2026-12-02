@@ -50,6 +50,14 @@ describe("#1822 author face", () => {
     expect(c.textContent).toContain("not linked");
     expect(c.textContent).toContain("for Leo Urbina");
   });
+  it("forwards small to the agent tile so chips stay 16px (#3452)", () => {
+    const { container } = render(<AuthorFace a={linked} small />);
+    const f = container.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(f?.dataset.linked).toBe("true");
+    expect(f?.dataset.animal).toBe("duck");
+    expect(f?.className).toMatch(/\bsize-4\b/);
+    expect(f?.className).not.toMatch(/\bsize-6\b/);
+  });
   it("a person keeps initials in a circle and no agent line", () => {
     const c = face({ ...base, kind: "user", name: "Maya Singh" });
     const f = c.querySelector<HTMLElement>("[data-avatar]");
@@ -127,5 +135,66 @@ describe("#1822 author face", () => {
       "linked, for Leo Urbina",
     );
     expect(c.querySelector("[data-for] [role=img], [data-for] img")).toBeNull();
+  });
+});
+
+describe("#3132 an agent shown as its role", () => {
+  it("names the role; the session and who holds the role now are small print", () => {
+    const c = face({
+      ...linked,
+      name: "OA Platform",
+      session: "OA Platform L",
+      role: { name: "OA Platform", machine: "laptop" },
+    });
+    expect(c.querySelector("[data-role-session]")?.textContent).toBe(
+      "on the laptop · ",
+    );
+    const moved = face({
+      ...linked,
+      name: "OA Platform",
+      session: "OA Platform L",
+      role: {
+        name: "OA Platform",
+        machine: "laptop",
+        holder: "OA Platform W",
+        holderMachine: "workstation",
+      },
+    });
+    expect(moved.querySelector("[data-role-session]")?.textContent).toBe(
+      "was on the laptop, now on the workstation · ",
+    );
+    expect(moved.textContent).toContain("for Leo Urbina");
+  });
+
+  it("falls back to the app when no machine label is available", () => {
+    const c = face({
+      ...linked,
+      session: "OA Platform L",
+      role: { name: "OA Platform" },
+    });
+    expect(c.querySelector("[data-role-session]")?.textContent).toBe(
+      "on Claude Code · ",
+    );
+  });
+
+  it("an agent with no role shows no session line", () => {
+    expect(face(linked).querySelector("[data-role-session]")).toBeNull();
+  });
+
+  it("shows 'asked by <name>' in AuthorSub when askedBy is present (#2577 gap 3)", () => {
+    const { container } = render(<AuthorSub a={linked} askedBy="Dev Patel" />);
+    expect(container.querySelector("[data-for]")?.textContent).toBe(
+      "linked, Claude Code · for Leo Urbina · asked by Dev Patel",
+    );
+
+    const unlinkedView = render(<AuthorSub a={unlinked} askedBy="Dev" />);
+    expect(
+      unlinkedView.container.querySelector("[data-for]")?.textContent,
+    ).toBe("not linked · for Leo Urbina · asked by Dev");
+
+    const absent = render(<AuthorSub a={linked} />);
+    expect(
+      absent.container.querySelector("[data-for]")?.textContent,
+    ).not.toContain("asked by");
   });
 });

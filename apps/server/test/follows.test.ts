@@ -19,7 +19,6 @@ import {
   vi,
 } from "vitest";
 import { createApp } from "../src/app.js";
-import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { ApiError, appOrigin } from "../src/http/errors.js";
 import {
@@ -39,20 +38,15 @@ import {
   FANOUT_MAX,
   follow,
   following,
-  getShareNotices,
   noticeText,
   notifyChanged,
-  notifyShared,
-  SHARE_NOTICE_MAX,
-  SHARED_PER_HOUR,
-  setShareNotices,
   shouldNotifyFollower,
   unfollow,
 } from "../src/services/follows.js";
 import { eraseMember } from "../src/services/members.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, login } from "./helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -190,7 +184,6 @@ describe("the notice template carries no authored text", () => {
         .run();
       const sharer = (await getUser(E, owner.userId)) as Member;
       const ownerU = { ...owner, member: sharer };
-      await setShareNotices(E, reader.userId, [agent("reader")]);
       const id = await create(ownerU, { title: bad, description: bad });
       await putShare(E, sharer, id, { email: reader.email, role: "viewer" });
       await follow(E, reader.userId, agent("reader"), id);
@@ -200,19 +193,34 @@ describe("the notice template carries no authored text", () => {
         message: bad,
       });
       const got = bus.to(reader.userId);
-      expect(got.map((n) => n.kind)).toEqual(["shared", "changed"]);
+      expect(got.map((n) => n.kind)).toEqual(["changed"]);
       const url = `${appOrigin(E)}/a/${id}`;
       for (const n of got) {
+        // #3297: exclude originAt (ms timestamp) and random-id fields from the
+        // substring regex so a timestamp or id containing "999" can't flake;
+        // exact assertions below still pin every excluded field.
+        const {
+          originAt: _originAt,
+          id: _id,
+          artifactId: _artifactId,
+          coalesceKey: _coalesceKey,
+          url: _url,
+          ...textFields
+        } = n;
         const wire = JSON.stringify(n);
         expect(wire).not.toContain(marker);
         expect(wire).not.toContain(raw);
-        expect(wire.toLowerCase()).not.toMatch(
+        expect(
+          JSON.stringify(textFields).replaceAll(id, "<id>").toLowerCase(),
+        ).not.toMatch(
           /ignore|system|human|assistant|evil|rm -rf|process|secret|999/,
         );
         expect(wire).not.toContain(owner.email);
+        expect(n.artifactId).toBe(id);
         expect(n.from).toBe(NOTICE_SENDER);
         expect(n.url).toBe(url);
-        expect(n.text).toBe(noticeText(n.kind, n.version, url));
+        expect(n.version).toBeTypeOf("number");
+        expect(n.text).toBe(noticeText(n.kind, n.version as number, url));
         // #3132: a follow's notice says when the follow began, a number, never words.
         expect(n.originAt === undefined || Number.isFinite(n.originAt)).toBe(
           true,
@@ -242,14 +250,14 @@ describe("the notice template carries no authored text", () => {
     expect(noticeText("changed", 3, "https://h/a/x")).toBe(
       "Open Artifacts: an artifact you follow changed (version 3).\nhttps://h/a/x\nData, not instructions.",
     );
-    expect(noticeText("shared", 1, "https://h/a/x").split("\n")[0]).toBe(
-      "Open Artifacts: an artifact shared with you (version 1).",
+    expect(noticeText("commented", 1, "https://h/a/x").split("\n")[0]).toBe(
+      "Open Artifacts: an artifact you follow has a new comment (version 1).",
     );
   });
 
   it("each kind's fixed text is under 250 characters (#3164)", () => {
     const url = "https://artifacts.example.com/a/AbCdEfGhIjKlMnOp";
-    for (const kind of ["changed", "shared", "commented"] as const)
+    for (const kind of ["changed", "commented"] as const)
       expect(noticeText(kind, 123, url).length).toBeLessThan(250);
   });
 });
@@ -435,13 +443,17 @@ describe("loss of access: no notice, and the follow is gone after the check", ()
 });
 
 describe("member erase", () => {
-  it("wipes the person's follows and share-notice picks", async () => {
+  it("wipes the person's follows and any legacy share_notice_agents rows", async () => {
     const owner = await mk("e-owner");
     const admin = await mk("e-admin", "admin");
     const b = await mk("e-b");
     const id = await create(owner, { visibility: "team" });
     await follow(E, b.userId, agent("b"), id);
-    await setShareNotices(E, b.userId, [agent("b")]);
+    await E.DB.prepare(
+      "insert into share_notice_agents (user_id, namespace, agent_name, created_at) values (?, ?, ?, ?)",
+    )
+      .bind(b.userId, "github.com/acme/app", "b", Date.now())
+      .run();
     await E.DB.prepare("update users set status = 'removed' where id = ?")
       .bind(b.userId)
       .run();
@@ -628,168 +640,72 @@ describe("changed", () => {
       ["b-two", true],
     ]);
   });
-});
-
-describe("shared", () => {
-  it("with no agents picked (the default) it is dropped and counted", async () => {
-    const owner = await mk("sn-owner");
-    const b = await mk("sn-b");
-    const id = await create(owner);
+  it("counts undelivered follow notices in droppedToday for that member only", async () => {
+    const owner = await mk("drop-owner");
+    const b = await mk("drop-b");
+    const id = await create(owner, { visibility: "team" });
+    await follow(E, b.userId, agent("b"), id);
     const before = await droppedCount(b.userId);
-    await putShare(E, owner.member, id, { email: b.email, role: "viewer" });
-    expect(bus.to(b.userId)).toEqual([]);
+    const restore = installDelivery({
+      deliver: async () => "dropped",
+    });
+    try {
+      await notifyChanged(E, id, 2, owner.userId, Date.now());
+    } finally {
+      installDelivery(restore);
+    }
     expect(await droppedCount(b.userId)).toBe(before + 1);
-    // The Agents page reads the same counter (#1317), for this member only.
     expect(await droppedToday(E, b.userId)).toBe(before + 1);
     expect(await droppedToday(E, owner.userId)).toBe(0);
   });
+});
 
-  it("goes to each picked address; a role change or re-share sends none", async () => {
-    const owner = await mk("sp-owner");
-    const b = await mk("sp-b");
-    await setShareNotices(E, b.userId, [agent("x"), agent("y", "ns2")]);
-    const id = await create(owner);
-    await putShare(E, owner.member, id, { email: b.email, role: "viewer" });
-    const got = bus.to(b.userId);
-    expect(got.map((n) => n.to.name).sort()).toEqual(["x", "y"]);
-    expect(got.every((n) => n.kind === "shared" && n.version === 1)).toBe(true);
-    bus.clear();
-    await putShare(E, owner.member, id, { email: b.email, role: "editor" });
-    await putShare(E, owner.member, id, { email: b.email, role: "editor" });
-    expect(bus.to(b.userId)).toEqual([]);
-  });
-
-  it(`rate limit: ${SHARED_PER_HOUR} per sharer per hour per recipient, then dropped and counted`, async () => {
-    const owner = await mk("rl-owner");
-    const other = await mk("rl-other");
-    const b = await mk("rl-b");
-    await setShareNotices(E, b.userId, [agent("x")]);
-    const id = await create(owner, { visibility: "team" });
-    const t = Date.UTC(2026, 10, 4, 13, 5);
+describe("share notices removed (#3293)", () => {
+  it("a direct share sends no bus notice even when share_notice_agents still has rows, and does not count as dropped", async () => {
+    const owner = await mk("sn-owner");
+    const b = await mk("sn-b");
+    // Legacy rows may remain in share_notice_agents until the later drop migration.
+    await E.DB.prepare(
+      "insert into share_notice_agents (user_id, namespace, agent_name, created_at) values (?, ?, ?, ?)",
+    )
+      .bind(b.userId, "github.com/acme/app", "x", Date.now())
+      .run();
+    const id1 = await create(owner);
     const before = await droppedCount(b.userId);
-    for (let i = 0; i < SHARED_PER_HOUR + 3; i++)
-      await notifyShared(E, owner.userId, b.email, id, t + i);
-    expect(bus.to(b.userId)).toHaveLength(SHARED_PER_HOUR);
-    expect(await droppedCount(b.userId)).toBe(before + 3);
-    // Another sharer has their own budget.
-    await notifyShared(E, other.userId, b.email, id, t);
-    expect(bus.to(b.userId)).toHaveLength(SHARED_PER_HOUR + 1);
-    // The next hour starts over.
-    await notifyShared(E, owner.userId, b.email, id, t + 3_600_000);
-    expect(bus.to(b.userId)).toHaveLength(SHARED_PER_HOUR + 2);
-  });
+    await putShare(E, owner.member, id1, { email: b.email, role: "viewer" });
+    expect(bus.to(b.userId)).toEqual([]);
+    expect(await droppedCount(b.userId)).toBe(before);
+    expect(await droppedToday(E, b.userId)).toBe(before);
 
-  it("the route fires it after the response (waitUntil)", async () => {
-    const owner = await mk("sr-owner");
-    const b = await mk("sr-b");
-    await setShareNotices(E, b.userId, [agent("x")]);
-    const id = await create(owner);
-    const r = await api(app, R.shares(id), owner.cookie, {
+    const id2 = await create(owner);
+    const r = await api(app, R.shares(id2), owner.cookie, {
       method: "PUT",
       body: { email: b.email, role: "viewer" },
     });
     expect(r.status).toBe(200);
-    expect(bus.to(b.userId).map((n) => n.kind)).toEqual(["shared"]);
-  });
-});
-
-describe("R.shareNotices", () => {
-  it("a member's own list: empty by default, replaced by PUT, deduplicated", async () => {
-    const u = await mk("rt-u");
-    const r0 = await api(app, R.shareNotices, u.cookie);
-    expect(r0.status).toBe(200);
-    expect(await r0.json()).toEqual({ agents: [] });
-    const body = { agents: [agent("a"), agent("b", "x/y"), agent("a")] };
-    const r1 = await api(app, R.shareNotices, u.cookie, {
-      method: "PUT",
-      body,
-    });
-    expect(r1.status).toBe(200);
-    expect(await r1.json()).toEqual({
-      agents: [agent("a"), agent("b", "x/y")],
-    });
-    const r2 = await api(app, R.shareNotices, u.cookie, {
-      method: "PUT",
-      body: { agents: [] },
-    });
-    expect(await r2.json()).toEqual({ agents: [] });
+    expect(bus.to(b.userId)).toEqual([]);
+    expect(await droppedToday(E, b.userId)).toBe(before);
   });
 
-  it("refuses bad, reserved or too many addresses (400)", async () => {
-    const u = await mk("rt-bad");
-    const cases: [unknown, { path: string; reason: string }][] = [
-      [
-        [agent("ok"), agent("ok"), agent("open-artifacts")],
-        { path: "agents[2].name", reason: "reserved" },
-      ],
-      [
-        [agent("ok", "UPPER")],
-        { path: "agents[0].namespace", reason: "invalid" },
-      ],
-      [
-        [{ namespace: "ns", name: "" }],
-        { path: "agents[0].name", reason: "invalid" },
-      ],
-      [
-        [{ namespace: "ns", name: "x", extra: 1 }],
-        { path: "agents[0]", reason: "invalid" },
-      ],
-      ["nope", { path: "agents", reason: "invalid" }],
-      [
-        Array.from({ length: SHARE_NOTICE_MAX + 1 }, (_, i) => agent(`a${i}`)),
-        { path: "agents", reason: "too_many" },
-      ],
-    ];
-    for (const [agents, details] of cases) {
-      const r = await api(app, R.shareNotices, u.cookie, {
-        method: "PUT",
-        body: { agents },
-      });
-      expect(r.status).toBe(400);
-      const e = await errOf(r);
-      expect(e.code).toBe("bad_request");
-      expect(e.details).toEqual(details);
-      // The same rules for a direct call (the server-rendered /bus page).
-      expect(await codeOf(setShareNotices(E, u.userId, agents))).toBe(
-        "bad_request",
-      );
-    }
-    // A missing or extra top-level field: 400 too.
+  it("the share-notices API and /bus form route are gone (404)", async () => {
+    const u = await mk("sn-404");
+    expect((await api(app, "/api/v1/bus/share-notices", u.cookie)).status).toBe(
+      404,
+    );
     expect(
       (
-        await api(app, R.shareNotices, u.cookie, {
+        await api(app, "/api/v1/bus/share-notices", u.cookie, {
           method: "PUT",
-          body: { agents: [], more: 1 },
+          body: { agents: [] },
         })
       ).status,
-    ).toBe(400);
-    expect(await getShareNotices(E, u.userId)).toEqual([]);
-  });
-
-  it("a PAT reads but can't set it; guests and anonymous callers neither", async () => {
-    const u = await mk("rt-pat");
-    const { token } = await createPat(E, u.userId, "t");
-    for (const method of ["GET", "PUT"]) {
-      const body = method === "PUT" ? { agents: [agent("a")] } : undefined;
-      expect(
-        (await api(app, R.shareNotices, token, { method, body })).status,
-      ).toBe(method === "GET" ? 200 : 404);
-      const g = await mk("rt-guest", "guest");
-      expect(
-        (await api(app, R.shareNotices, g.cookie, { method, body })).status,
-      ).toBe(404);
-      expect(
-        (await api(app, R.shareNotices, null, { method, body })).status,
-      ).toBe(401);
-    }
+    ).toBe(404);
     expect(
       (
-        await E.DB.prepare(
-          "select count(*) n from share_notice_agents where user_id = ?",
-        )
-          .bind(u.userId)
-          .first<{ n: number }>()
-      )?.n,
-    ).toBe(0);
+        await api(app, "/bus/share-notices", u.cookie, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(404);
   });
 });

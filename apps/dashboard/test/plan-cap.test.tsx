@@ -557,7 +557,7 @@ it("agents: both revokes stay enabled for a locked admin", async () => {
   cleanup();
   lockedAdmin("/settings/connections");
   const agents = await screen.findByRole("region", {
-    name: "Connected agents",
+    name: "Connected apps",
   });
   fireEvent.pointerDown(
     within(agents).getByRole("button", { name: /^More for / }),

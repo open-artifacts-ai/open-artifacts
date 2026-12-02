@@ -1,9 +1,9 @@
 // #1299 (PR 2): the billing gate on the bus's configuration surfaces. Under a
 // plan cap (hosted billing's lock on a non-owner) existing machines keep
-// working, but approving a machine, confirming a role or a link, proposing
-// either, and saving share notices are refused; revoking and every read stay
-// open. A suspension blocks more: canConnect is false, so the member's
-// machines are refused at connect too (401) and their share notices stop. The owner, an uncapped member and a
+// working, but approving a machine, confirming a role or a link, and
+// proposing either are refused; revoking and every read stay open. A
+// suspension blocks more: canConnect is false, so the member's machines are
+// refused at connect too (401). The owner, an uncapped member and a
 // self-hosted install (no plan at all) are unchanged.
 //
 // The bus is off on hosted until the gate lift (busOn needs HOSTED != "1" or
@@ -15,7 +15,7 @@ import {
   decodeServerFrame,
   newMachineToken,
 } from "@oa/bus-protocol";
-import { type BusNotice, newId, R } from "@oa/shared";
+import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import {
@@ -30,8 +30,6 @@ import { busConfigCap, busConfigRefusal } from "../../src/bus/cap.js";
 import { ROLE_CONFIRM_SCOPE } from "../../src/bus/role-confirm.js";
 import { APPROVE_SCOPE } from "../../src/bus/routes.js";
 import { formCsrf } from "../../src/http/pages.js";
-import { installDelivery } from "../../src/services/bus-delivery.js";
-import { setShareNotices } from "../../src/services/follows.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import {
   type BillingRow,
@@ -276,12 +274,6 @@ const proposeReach = async (who: U) =>
     props,
   );
 
-const SHARE = "bus-share-notices";
-const saveShareNotices = async (who: U) =>
-  formPost("/bus/share-notices", who, {
-    csrf: await formCsrf(H, SHARE, who.userId, "share-notices"),
-  });
-
 const proposeRoleMcp = async (who: U) => {
   const pat = (await createPat(env, who.userId, "agent")).token;
   const client = await connect(pat, { env: H, props });
@@ -366,18 +358,6 @@ describe.each(Object.entries(LOCKS))(
       expect(textOf(r)).toMatch(/^plan_(required|read_only):/);
     });
 
-    it("cannot save share notices (page and REST)", async () => {
-      const r = await saveShareNotices(member);
-      expect(r.status).toBe(303);
-      expect(r.headers.get("location")).toBe("/bus?error=plan");
-      const rest = await send(props, R.shareNotices, member.cookie, {
-        method: "PUT",
-        body: { addresses: [] },
-        e: H,
-      });
-      expect(rest.status).toBe(403);
-    });
-
     it("can still revoke a machine, and read the bus page and machine list", async () => {
       expect((await revokeMachine(member)).status).toBe(204);
       expect(
@@ -448,46 +428,6 @@ describe.each(Object.entries(LOCKS))(
       expect(got.body).toBe("still working");
       d.close();
     });
-
-    it("an existing share notice still delivers to the member's agent", async () => {
-      // The server decides who gets a notice and hands it to the delivery
-      // seam (services/bus-delivery.ts); the hub's delivery is not installed
-      // yet, so a recording one stands in.
-      const sent: { userId: string; notice: BusNotice }[] = [];
-      const prev = installDelivery({
-        async deliver(_e, userId, notice) {
-          sent.push({ userId, notice });
-          return "delivered";
-        },
-      });
-      try {
-        const email = `bn-${newId().slice(0, 8)}@a.com`;
-        const own = await login(email, "member");
-        const to = { namespace: ns("gate"), name: uniq("n") };
-        // The notice was picked before the lock; it is not touched now.
-        await setShareNotices(env as never, own.userId, [to]);
-        const created = await send(props, R.artifacts, owner.cookie, {
-          method: "POST",
-          body: { title: "shared", format: "markdown", content: "hi" },
-          e: H,
-        });
-        expect(created.status).toBe(201);
-        const id = ((await created.json()) as { id: string }).id;
-        const shared = await send(props, R.shares(id), owner.cookie, {
-          method: "PUT",
-          body: { email, role: "viewer" },
-          e: H,
-        });
-        expect(shared.status).toBe(200);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]?.userId).toBe(own.userId);
-        expect(sent[0]?.notice.kind).toBe("shared");
-        expect(sent[0]?.notice.to).toEqual(to);
-        expect(sent[0]?.notice.artifactId).toBe(id);
-      } finally {
-        installDelivery(prev);
-      }
-    });
   },
 );
 
@@ -555,7 +495,7 @@ describe.each(Object.entries(LOCKS))(
 describe("a suspended member (an operator's stop)", () => {
   beforeAll(() => lockTo(SUSPENDED));
 
-  it("cannot approve, confirm, propose or save share notices; nothing changes", async () => {
+  it("cannot approve, confirm, or propose; nothing changes", async () => {
     const { r, code } = await approveDecide(member);
     expect(r.status).toBeGreaterThanOrEqual(400);
     expect(await approvedAt(code)).toBeNull();
@@ -567,9 +507,6 @@ describe("a suspended member (an operator's stop)", () => {
     expect(
       (await proposeRoleMcp(member).catch(() => ({ isError: true }))).isError,
     ).toBe(true);
-    expect((await saveShareNotices(member)).headers.get("location")).not.toBe(
-      "/bus?done=saved",
-    );
   });
 
   it("can still revoke", async () => {
@@ -621,9 +558,6 @@ describe("who the gate leaves alone", () => {
     expect(textOf(await proposeRoleMcp(owner))).not.toMatch(
       /plan_(required|read_only)/,
     );
-    expect((await saveShareNotices(owner)).headers.get("location")).toBe(
-      "/bus?done=saved",
-    );
   });
 
   it("an expired form token is a card that keeps the secret, with the real reason, on every flow", async () => {
@@ -653,9 +587,6 @@ describe("who the gate leaves alone", () => {
     expect((await proposeReach(member)).status).not.toBe(403);
     expect(textOf(await proposeRoleMcp(member))).not.toMatch(
       /plan_(required|read_only)/,
-    );
-    expect((await saveShareNotices(member)).headers.get("location")).toBe(
-      "/bus?done=saved",
     );
     await lockTo(LOCKS.lapsed as BillingRow);
   });
@@ -721,7 +652,6 @@ describe("FEATURES bus", () => {
       ["POST", "/bus/approve"],
       ["GET", BUS_ROUTES.connect],
       ["GET", "/bus"],
-      ["POST", "/bus/share-notices"],
       ["GET", "/bus/roles/confirm"],
       ["POST", "/bus/roles/confirm"],
       ["GET", "/bus/links/confirm"],

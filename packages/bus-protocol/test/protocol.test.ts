@@ -161,10 +161,12 @@ describe("frames", () => {
       "sessions",
       "send",
       "ack",
+      "deliver_queued",
       "refuse",
       "list",
       "fetch",
       "status",
+      "agent_waiting",
       "rename",
       "follow",
       "unfollow",
@@ -199,6 +201,7 @@ describe("frames", () => {
       "owner_away",
       "proof_seen",
       "codex_call_check",
+      "codex_call_verdict",
     ]);
   });
   it("formats a rejection with the frame id when there is one", () => {

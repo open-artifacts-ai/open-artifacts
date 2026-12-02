@@ -23,6 +23,10 @@ export const CommentAuthorSchema = z.object({
   id: z.string().optional(),
   /** An agent's own name (never the person's), a guest's name, or a user's name. */
   name: z.string(),
+  handle: z.string().optional(),
+  mentionedAs: z.string().optional(),
+  /** #3565: true when this member was invited by email and has not signed in yet (`invited_at is not null and last_seen_at is null`). Absent for active members and outsiders. */
+  invited: z.boolean().optional(),
   /** An agent only: the person it acts for, by public name (never an email). */
   for: z.string().optional(),
   /** An agent only: a bus-linked agent (#1822). False for a connection the server cannot tell apart. */
@@ -35,6 +39,26 @@ export const CommentAuthorSchema = z.object({
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })
     .optional(),
+  /**
+   * A linked agent only (#3132): the role its session holds, or held before
+   * the role moved on. The role is the address to @-mention; `holder` is the
+   * session that holds it now, when that is another one ("now <holder>").
+   * Never shown to a guest or an outsider.
+   */
+  role: z
+    .object({
+      name: z.string(),
+      holder: z.string().optional(),
+      machine: z.string().optional(),
+      holderMachine: z.string().optional(),
+      holderProduct: z.string().optional(),
+    })
+    .optional(),
+  /**
+   * With `role` (#3132): `name` is the role, and this is the session's own
+   * bus name, for the small print.
+   */
+  session: z.string().optional(),
   /** @deprecated Old "via <label>"; the server no longer sets it (`kind: "agent"` carries the name). */
   agent: z.string().optional(),
   me: z.boolean(),
@@ -234,6 +258,10 @@ export const CommentMentionSchema = z.object({
   for: z.string().optional(),
   /** Members only (#2004): an outsider gets no delivery state of an agent. */
   delivery: MentionDeliverySchema.optional(),
+  /** #3425: when `delivery` is "queued" and the agent is live on a connected machine (busy in its current step, not away/offline). */
+  busy: z.boolean().optional(),
+  /** #3425: ISO timestamp of when the agent started working (`status_at`), when known. */
+  busySince: z.string().optional(),
 });
 export type CommentMention = z.infer<typeof CommentMentionSchema>;
 /** A thread agent a reply also told: members only, so the delivery is always there. */
@@ -367,6 +395,10 @@ export const ThreadAgentSchema = z.object({
   ...partyFace,
   /** The person the agent acts for. */
   for: z.string().optional(),
+  /** #3335: for a role participant, the session holding it now (members only, never guests/outsiders). */
+  session: z.string().optional(),
+  /** #3335: for a role participant, the holding session's short machine name (owner only). */
+  machine: z.string().optional(),
   canRemove: z.boolean(),
   /** #2174: a person took it out of this thread; it gets no replies until an @-mention or Undo. Absent when it is notified. */
   removed: z.boolean().optional(),
@@ -480,6 +512,11 @@ export const AskInputSchema = z
      * one is posted.
      */
     replaces: z.union([key, ReplacesRefSchema]).optional(),
+    /** #2536: optional `[data-oa-ask="<key>"]` slot on this same page; 409 slot_taken if already occupied. */
+    slot: z
+      .string()
+      .regex(/^[a-z0-9-]{1,64}$/)
+      .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg);
 export type AskInput = z.infer<typeof AskInputSchema>;
@@ -496,6 +533,11 @@ const extras = {
    * causes at most 200 such items a day; over it the comment posts and no more items are written.
    */
   people: z.array(key).max(MENTIONS_MAX).optional(),
+  /**
+   * #3376 part 2: grant share access to mentioned people who can't read the
+   * artifact yet before posting. Interactive browser session + share permission only.
+   */
+  sharePeople: z.enum(["commenter", "viewer"]).optional(),
 };
 
 /** POST R.comments body. */
@@ -507,6 +549,13 @@ export const NewThreadBodySchema = z
     ...extras,
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
+    /**
+     * #2610: `false` means this thread does not notify the page's publishing
+     * agent (and does not add it as a participant). Left out, a note, a comment
+     * on selected text and a pin all notify it (R.artifact's `pageAgent`).
+     * An @mention still works.
+     */
+    notifyPageAgent: z.boolean().optional(),
   })
   .refine((v) => v.body.length > 0 || (v.pictures?.length ?? 0) > 0, {
     path: ["body"],
@@ -555,7 +604,10 @@ export type AnswerChallenge = z.infer<typeof AnswerChallengeSchema>;
 /** GET R.artifactAgents: the agents that follow or publish to the artifact. */
 export const ArtifactAgentSchema = z.object({
   key,
+  /** #3132: the role it holds, when it holds one (then `session` is its own name). */
   name: z.string(),
+  /** #3132: with a role as `name`, the session's own bus name, for the small print. */
+  session: z.string().optional(),
   /** `state === "online"`; kept for readers that predate `state`. */
   online: z.boolean(),
   /** The session itself: online (live now) or away (listed on the bus, not live). Ended sessions are not listed. */
@@ -564,6 +616,20 @@ export const ArtifactAgentSchema = z.object({
   lastActiveAt: z.string().nullable().optional(),
   /** The machine's short name, for the viewer's own agents only; null otherwise. */
   machine: z.string().nullable().optional(),
+  /** #3452: true when the session (or role's live holder) has a verified bus identity. */
+  linked: z.boolean().optional(),
+  /** #3143: the app the agent runs ("Claude Code", "Codex", "pi"...); absent when unknown. */
+  product: z.string().optional(),
+  /** #3143: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
+  appKind: z.string().optional(),
+  /** #3452: the linked session's (or role's live holder's) animal tile, from its bus identity. */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
+  /** #3143: short project folder/repo name, for the viewer's own agents only; null otherwise. */
+  folder: z.string().nullable().optional(),
+  /** #3143: when the current session started (ISO), for the viewer's own agents only; null otherwise. */
+  startedAt: z.string().nullable().optional(),
   /** The owner's public name for another member's agent; null for the viewer's own. */
   owner: z.string().nullable().optional(),
   /** #2577: what asking this agent does for the viewer here and now: "listening" (it hears them: their own agents always, or an owner who lists them), "held" (the request waits for the owner to allow it), "off" (the owner's agents hear nobody outside; a mention is refused). Absent for a guest or signed-out viewer. */
@@ -577,12 +643,19 @@ export const MENTION_CANDIDATES_Q_MAX = 40;
 export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
-  q: z.string().min(1).max(MENTION_CANDIDATES_Q_MAX),
+  q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
-/** The answer to POST R.artifactMentionCandidates (#2770): people who can read the artifact, as faces (kind user, id, name; never an email). */
+/** One candidate from POST R.artifactMentionCandidates (#2770, #3376 part 2). */
+export const MentionCandidateSchema = CommentAuthorSchema.extend({
+  /** #3376 part 2: whether this member can read the artifact right now. Absent on older servers (treat as true). */
+  canRead: z.boolean().optional(),
+});
+export type MentionCandidate = z.infer<typeof MentionCandidateSchema>;
+/** The answer to POST R.artifactMentionCandidates (#2770, #3376, #3565): members matching q (readers first), as faces (kind user, id, name; unnamed pending invitees carry their address and `invited: true` for inside members). */
 export const MentionCandidatesSchema = z.object({
-  items: z.array(CommentAuthorSchema).max(MENTION_CANDIDATES_MAX),
+  items: z.array(MentionCandidateSchema).max(MENTION_CANDIDATES_MAX),
 });
 export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
 
@@ -605,6 +678,13 @@ export const ListCommentsInputSchema = z.strictObject({
   commentId: z.string().min(1).max(128).optional(),
   /** #3168: opaque cursor from an earlier list_comments; only threads changed after it. */
   since: z.string().optional(),
+  /** #3473: true returns all threads without the default 10 KiB MCP size cap. */
+  verbose: z
+    .boolean()
+    .optional()
+    .describe(
+      "true returns all matching threads without the default 10 KiB MCP size cap",
+    ),
 });
 export type ListCommentsInput = z.infer<typeof ListCommentsInputSchema>;
 

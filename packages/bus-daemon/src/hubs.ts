@@ -31,6 +31,10 @@ export class Lane {
   sessionsGone = false;
   /** #3108: this hub listed the codex check cap: codex_call_check frames come. */
   codexCheck = false;
+  /** #3363: this hub listed waiting_permission: daemon may send `agent_waiting` frames. */
+  waitingPermission = false;
+  /** #3539: this hub listed delivery_meta: daemon may send `replace_key` and `deliver_queued`. */
+  deliveryMeta = false;
   ever = false;
   droppedAt?: number;
   /** The hub refused this instance's token; its link stays closed. */
@@ -66,6 +70,8 @@ export class Lane {
     this.guest = has(BUS_CAPS.guest);
     this.sessionsGone = has(BUS_CAPS.sessionsGone);
     this.codexCheck = has(BUS_CAPS.codexCheck);
+    this.waitingPermission = has(BUS_CAPS.waitingPermission);
+    this.deliveryMeta = has(BUS_CAPS.deliveryMeta);
     this.helloed = true;
   }
 
@@ -88,6 +94,8 @@ export class Lane {
     this.guest = false;
     this.sessionsGone = false;
     this.codexCheck = false;
+    this.waitingPermission = false;
+    this.deliveryMeta = false;
   }
 }
 

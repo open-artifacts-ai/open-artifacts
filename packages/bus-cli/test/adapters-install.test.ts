@@ -168,6 +168,7 @@ describe("installAdapters", () => {
     expect(out.absent).toEqual([
       "claude",
       "opencode",
+      "cyberstrike",
       "omp",
       "codex",
       "hermes",
@@ -176,7 +177,7 @@ describe("installAdapters", () => {
     ]);
     expect(calls).toEqual([]);
     expect(existsSync(join(h, ".config"))).toBe(false);
-    expect(existsSync(join(h, ".oa-bus"))).toBe(false);
+    expect(readdirSync(join(h, ".oa-bus"))).toEqual(["adapter-assets"]);
   });
 
   it("creates the opencode files when missing", async () => {
@@ -344,14 +345,17 @@ describe("installAdapters", () => {
     expect(readJ(p.oc(y.h))).toEqual({ mcp: "nope" });
   });
 
-  it("skips OpenCode older than v2", async () => {
+  it("skips OpenCode older than v1", async () => {
     const { h, deps } = setup(["opencode"]);
     deps.exec = fakeExec({
-      "opencode --version": { code: 0, stdout: "1.19.4" },
+      "opencode --version": { code: 0, stdout: "0.9.4" },
     }).exec;
     const out = await installAdapters(deps);
     expect(out.skipped).toEqual([
-      { harness: "opencode", reason: expect.stringMatching(/v2.*1\.19\.4/) },
+      {
+        harness: "opencode",
+        reason: expect.stringMatching(/1\.0\.0.*0\.9\.4/),
+      },
     ]);
     expect(existsSync(join(h, ".config"))).toBe(false);
   });

@@ -14,7 +14,7 @@
 // else: never a prefix, never a wildcard. Only our string is added or
 // removed; every other byte of the file stays as it was.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { TOOLS } from "@oa/bus-adapter-claude-code";
 import {
   jsoncValue,
   parseJsonc,
@@ -44,6 +45,22 @@ const reEscape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 /** The rule for exactly this command line: anchored, every character literal. */
 export const agyWatchRule = (line: string): string =>
   `command(regex:^${reEscape(line)}$)`;
+
+// Only these approved tools from the agy MCP server receive grants. New tools
+// require their own decision before an installer can grant them.
+const approvedTools = new Set([
+  "fetch",
+  "follow",
+  "following",
+  "list_agents",
+  "self",
+  "send_message",
+  "set_status",
+  "unfollow",
+]);
+const toolRules = TOOLS.filter(({ name }) => approvedTools.has(name)).map(
+  ({ name }) => `mcp(oa_bus/${name})`,
+);
 
 type Lists = { allow: string[]; ask: string[]; deny: string[] };
 
@@ -79,7 +96,13 @@ function lists(text: string, file: string): Lists {
   };
 }
 
-type Recorded = { file: string; rule: string; made: string[][] };
+type Recorded = {
+  file: string;
+  rule: string;
+  previousRules?: string[];
+  toolRules: string[];
+  made: string[][];
+};
 
 function readRecorded(busDir: string): Recorded | undefined {
   try {
@@ -90,6 +113,8 @@ function readRecorded(busDir: string): Recorded | undefined {
       return {
         file: v.file,
         rule: v.rule,
+        previousRules: v.previousRules && strings(v.previousRules),
+        toolRules: strings(v.toolRules).filter((r) => toolRules.includes(r)),
         made: Array.isArray(v.made) ? v.made : [],
       };
   } catch {}
@@ -130,6 +155,106 @@ function without(text: string, rule: string, file: string): string {
   }
 }
 
+const routinePageTools = [
+  "publish_artifact",
+  "add_comment",
+  "get_artifact",
+  "list_artifacts",
+  "search_artifacts",
+  "list_versions",
+  "list_comments",
+  "edit_comment",
+  "resolve_comment",
+  "withdraw_ask",
+  "get_comment_picture",
+  "create_upload",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "artifact_data_set",
+  "artifact_data_update",
+  "artifact_data_delete",
+  "bus_role_propose",
+  "list_spaces",
+] as const;
+
+/** Called under the agy config lock. Each generated alias shares one ownership
+ * record across bus homes. Only allow entries the installer added are removed. */
+export function setAgyPageGrants(
+  file: string,
+  name: string,
+  homeRecord: string,
+  operation: "claim" | "release" | "invalidate",
+  currentDigest: string | undefined,
+) {
+  // Names containing rule syntax cannot safely form an exact permission.
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) return;
+  const stamp =
+    file +
+    ".oa-pages-" +
+    createHash("sha256").update(name).digest("hex") +
+    ".json";
+  const data = readText(stamp);
+  const enable = operation === "claim";
+  if (!enable && data === undefined) return;
+  const record: {
+    digest?: string;
+    homes: string[];
+    tools: string[];
+    made: string[][];
+  } =
+    data === undefined ? { homes: [], tools: [], made: [] } : JSON.parse(data);
+  // A change of entry invalidates every claim tied to its old contents. A
+  // stale home must also leave a newer, independently claimed entry intact.
+  const changed =
+    record.digest !== undefined
+      ? record.digest !== currentDigest
+      : operation === "invalidate";
+  if (!enable && !changed && !record.homes.includes(homeRecord)) return;
+  const text = readText(file) ?? "";
+  let out = text;
+  let homes = changed ? [] : record.homes.filter((h) => h !== homeRecord);
+  if (enable) {
+    homes = changed
+      ? [homeRecord]
+      : [...new Set([...record.homes, homeRecord])];
+    record.digest = currentDigest;
+    const perms = lists(text, file);
+    if (!data)
+      record.made = [["permissions", "allow"], ["permissions"]].filter(
+        (p) => jsoncValue(text, p) === undefined,
+      );
+    const raw = jsoncValue(text, ["permissions", "allow"]);
+    let next = Array.isArray(raw) ? raw.length : 0;
+    for (const tool of routinePageTools) {
+      const rule = `mcp(${name}/${tool})`;
+      if (
+        perms.allow.includes(rule) ||
+        perms.ask.includes(rule) ||
+        perms.deny.includes(rule)
+      )
+        continue;
+      out = setJsoncValue(out, ["permissions", "allow", next++], rule);
+      if (!record.tools.includes(tool)) record.tools.push(tool);
+    }
+  } else if (!homes.length) {
+    for (const tool of [...routinePageTools].reverse()) {
+      if (!record.tools.includes(tool)) continue;
+      const raw = jsoncValue(out, ["permissions", "allow"]);
+      const i = Array.isArray(raw) ? raw.indexOf(`mcp(${name}/${tool})`) : -1;
+      if (i >= 0) out = removeJsoncValue(out, ["permissions", "allow", i]);
+    }
+    for (const path of record.made) out = removeIfEmpty(out, path);
+  }
+  // Journal additions before settings publication. On final removal retain
+  // the last claim until settings commit, so uninstall can be retried.
+  const nextRecord = JSON.stringify({ ...record, homes }) + "\n";
+  if (homes.length && data !== nextRecord)
+    writeAtomic(stamp, nextRecord, 0o600);
+  if (out !== text) writeAtomic(file, out, 0o600);
+  if (!homes.length) rmSync(stamp, { force: true });
+}
+
 /**
  * Saves our rule for `line`; true when the file changed. A rule an earlier
  * install saved for another line (a moved bus) is replaced, nothing else is.
@@ -144,8 +269,16 @@ export function installAgyRule(
   const text = readText(file) ?? "";
   const old = readRecorded(busDir);
   let out = text;
-  if (old && old.file === file && old.rule !== rule)
-    out = without(out, old.rule, file);
+  const previousRules = new Set<string>();
+  if (old?.file === file) {
+    const allowed = lists(text, file).allow;
+    for (const previous of [old.rule, ...(old.previousRules ?? [])]) {
+      if (previous !== rule && allowed.includes(previous)) {
+        previousRules.add(previous);
+        out = without(out, previous, file);
+      }
+    }
+  }
   const made =
     old?.file === file
       ? old.made
@@ -157,11 +290,26 @@ export function installAgyRule(
     const n = Array.isArray(raw) ? raw.length : 0;
     out = setJsoncValue(out, ["permissions", "allow", n], rule);
   }
-  if (out !== text) writeAtomic(file, out, 0o600);
+  const owned = new Set(old?.file === file ? old.toolRules : []);
+  const allow = jsoncValue(out, ["permissions", "allow"]) as unknown[];
+  let next = allow.length;
+  for (const grant of toolRules) {
+    if (allow.includes(grant)) continue;
+    out = setJsoncValue(out, ["permissions", "allow", next++], grant);
+    owned.add(grant);
+  }
   mkdirSync(busDir, { recursive: true });
-  const rec: Recorded = { file, rule, made };
-  if (JSON.stringify(old) !== JSON.stringify(rec))
-    writeAtomic(agyRuleRecord(busDir), `${JSON.stringify(rec)}\n`, 0o600);
+  const rec: Recorded = { file, rule, toolRules: [...owned], made };
+  // Until settings are atomically replaced, either watcher's rule may be on disk.
+  const pending = previousRules.size
+    ? { ...rec, previousRules: [...previousRules] }
+    : rec;
+  const recordFile = agyRuleRecord(busDir);
+  if (JSON.stringify(old) !== JSON.stringify(pending))
+    writeAtomic(recordFile, `${JSON.stringify(pending)}\n`, 0o600);
+  if (out !== text) writeAtomic(file, out, 0o600);
+  if (previousRules.size)
+    writeAtomic(recordFile, `${JSON.stringify(rec)}\n`, 0o600);
   return out !== text;
 }
 
@@ -178,11 +326,22 @@ export function uninstallAgyRule(
   const file = agySettingsFile(home);
   const rec = readRecorded(busDir);
   const rules = new Set<string>();
-  if (rec?.file === file) rules.add(rec.rule);
+  if (rec?.file === file) {
+    rules.add(rec.rule);
+    for (const previous of rec.previousRules ?? []) rules.add(previous);
+  }
   if (line !== undefined) rules.add(agyWatchRule(line));
   const text = readText(file);
   let out = text;
   if (text !== undefined) {
+    if (rec?.file === file) {
+      for (const grant of [...rec.toolRules].reverse()) {
+        const allow = jsoncValue(out as string, ["permissions", "allow"]);
+        const i = Array.isArray(allow) ? allow.indexOf(grant) : -1;
+        if (i >= 0)
+          out = removeJsoncValue(out as string, ["permissions", "allow", i]);
+      }
+    }
     for (const r of rules) out = without(out as string, r, file);
     if (out !== text)
       for (const p of [...(rec?.made ?? [])].sort(
@@ -206,14 +365,17 @@ export function agyRuleState(
   home: string,
   busDir: string,
   line: string | undefined,
-): { state: AgyRuleState; file: string } {
+): { state: AgyRuleState; file: string; missingTools: string[] } {
   const file = agySettingsFile(home);
   let l: Lists;
   try {
     l = lists(readText(file) ?? "", file);
   } catch {
-    return { state: "altered", file };
+    return { state: "altered", file, missingTools: [...toolRules] };
   }
+  const missingTools = toolRules.filter(
+    (r) => !l.allow.includes(r) || l.ask.includes(r) || l.deny.includes(r),
+  );
   const rec = readRecorded(busDir);
   const want = line === undefined ? rec?.rule : agyWatchRule(line);
   const watcherRule = (r: string) => /agy-watch/.test(r);
@@ -221,7 +383,15 @@ export function agyRuleState(
   if (want !== undefined && l.allow.includes(want)) {
     const elsewhere = l.ask.includes(want) || l.deny.includes(want);
     const others = all.filter((r) => watcherRule(r) && r !== want);
-    return { state: elsewhere || others.length ? "altered" : "present", file };
+    return {
+      state: elsewhere || others.length ? "altered" : "present",
+      file,
+      missingTools,
+    };
   }
-  return { state: all.some(watcherRule) ? "altered" : "missing", file };
+  return {
+    state: all.some(watcherRule) ? "altered" : "missing",
+    file,
+    missingTools,
+  };
 }

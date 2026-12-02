@@ -13,6 +13,7 @@ import {
   FOLLOW_OLD_DAEMON,
   followingText,
   followText,
+  formatAgeStamp,
   linkedLiveNamespace,
   messageHeader,
   movedName,
@@ -31,6 +32,7 @@ import {
   statusSaysText,
   statusSetText,
   stripTerminalControls,
+  suggestNames,
   unconfirmedText,
   unfollowText,
 } from "@oa/bus-ipc";
@@ -67,6 +69,7 @@ async function fakeDaemon(
     conns.push(conn);
     sockets.push(sock);
     let buf = "";
+    sock.on("error", () => {});
     sock.on("close", () => {
       conn.closed = true;
     });
@@ -99,7 +102,9 @@ async function fakeDaemon(
                       global: false,
                     },
                   }
-                : undefined));
+                : f.type === "habits"
+                  ? { type: "habits", rules: null }
+                  : undefined));
         if (out) sock.write(`${JSON.stringify({ v: 1, id: f.id, ...out })}\n`);
       }
     });
@@ -257,7 +262,11 @@ describe("pi extension asset", () => {
 
   it("says hello at session start as the Pi session, with its UTC process start", async () => {
     const { d } = await started();
-    await vi.waitFor(() => expect(d.conns[0].frames).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(d.conns[0].frames.filter((f) => f.type === "hello")).toHaveLength(
+        1,
+      ),
+    );
     const hello = d.conns[0].frames[0];
     expect(hello).toMatchObject({
       v: 1,
@@ -704,6 +713,9 @@ describe("the asset's own copy matches the shared copy", () => {
   it.each(["oa-team-e0", long])("receipts for %s", (to) => {
     const cases: [Parameters<typeof receiptText>[0], number | undefined][] = [
       [{ state: "pending" }, undefined],
+      [{ state: "pending", queued: "active_turn" }, undefined],
+      [{ state: "pending", queued: "offline" }, undefined],
+      [{ state: "pending", queued: "away" }, undefined],
       [{ state: "delivered" }, undefined],
       [{ state: "expired" }, undefined],
       [{ state: "expired", reason: "recipient_closed" }, undefined],
@@ -740,6 +752,46 @@ describe("the asset's own copy matches the shared copy", () => {
     );
     const roster = [`${to}-3`, `${to}-2`, `${to}-2x`, "other"];
     expect(copy.movedName(to, roster)).toBe(movedName(to, roster));
+    const hints = [
+      "OA Efficiency L - stuck prompt notice",
+      "OA Efficiency L - queued worker",
+    ];
+    expect(
+      copy.receiptText(
+        { state: "refused", reason: "unknown_agent" },
+        to,
+        undefined,
+        "hi",
+        undefined,
+        undefined,
+        hints,
+      ),
+    ).toBe(
+      receiptText(
+        { state: "refused", reason: "unknown_agent" },
+        to,
+        undefined,
+        "hi",
+        undefined,
+        undefined,
+        hints,
+      ),
+    );
+    const activeRoster = [
+      {
+        name: "OA Efficiency L - stuck prompt notice",
+        namespace: "ns",
+        state: "live",
+      },
+      { name: "OA Efficiency L - away", namespace: "ns", state: "away" },
+      { name: "Other Efficiency", namespace: "ns", state: "live" },
+    ];
+    expect(copy.suggestNames("OA Efficiency L", activeRoster, "ns")).toEqual(
+      suggestNames("OA Efficiency L", activeRoster, "ns"),
+    );
+    expect(copy.suggestNames("Efficiency", activeRoster, "ns")).toEqual(
+      suggestNames("Efficiency", activeRoster, "ns"),
+    );
   });
   it("excerpts", () => {
     for (const body of [
@@ -766,6 +818,25 @@ describe("the asset's own copy matches the shared copy", () => {
       };
       expect(copy.deliveredText(m)).toBe(deliveredText(m));
       expect(copy.messageHeader(m)).toBe(messageHeader(m));
+      const aged = {
+        ...m,
+        sentAt: 1_700_000_000_000,
+        now: 1_700_000_000_000 + 22 * 60_000,
+      };
+      expect(copy.deliveredText(aged)).toBe(deliveredText(aged));
+      expect(copy.messageHeader(aged)).toBe(messageHeader(aged));
+    }
+    for (const delta of [
+      0,
+      60_000,
+      60_001,
+      22 * 60_000,
+      90 * 60_000,
+      26 * 3600_000,
+    ]) {
+      expect(
+        copy.formatAgeStamp(1_700_000_000_000, 1_700_000_000_000 + delta),
+      ).toBe(formatAgeStamp(1_700_000_000_000, 1_700_000_000_000 + delta));
     }
     expect(copy.oversizedText(5, ID)).toBe(oversizedText(5, ID));
   });
@@ -891,7 +962,11 @@ describe("one file for Pi and oh-my-pi (C23b)", () => {
     const d = await fakeDaemon(home);
     const o = ompHost();
     await o.emit("session_start", ompCtx("omp-root", "main", ""));
-    await vi.waitFor(() => expect(d.conns[0]?.frames).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(d.conns[0]?.frames.filter((f) => f.type === "hello")).toHaveLength(
+        1,
+      ),
+    );
     expect(d.conns[0]?.frames[0]).toMatchObject({
       type: "hello",
       kind: "omp",
@@ -906,7 +981,11 @@ describe("one file for Pi and oh-my-pi (C23b)", () => {
     const p = fakePi();
     oa_bus(p.pi as never);
     await p.emit("session_start", ctx("pi-sess-1", ""));
-    await vi.waitFor(() => expect(d.conns[0]?.frames).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(d.conns[0]?.frames.filter((f) => f.type === "hello")).toHaveLength(
+        1,
+      ),
+    );
     expect(d.conns[0]?.frames[0]).toMatchObject({
       kind: "pi",
       proposed_name: "pi",
@@ -948,7 +1027,9 @@ describe("set_status", () => {
     }),
   ) => started((f) => (f.type === "set_status" ? answer(f) : undefined));
   const sent = (d: Awaited<ReturnType<typeof started>>["d"]) =>
-    d.conns[0].frames.filter((f) => f.type !== "hello").map((f) => f.type);
+    d.conns[0].frames
+      .filter((f) => f.type !== "hello" && f.type !== "habits")
+      .map((f) => f.type);
 
   it("Pi registers set_status before any session, and no card tool", async () => {
     const p = fakePi();
@@ -1065,7 +1146,7 @@ describe("follow tools (#1317)", () => {
         : undefined,
     );
   const sent = (d: Awaited<ReturnType<typeof started>>["d"]) =>
-    d.conns[0].frames.filter((f) => f.type !== "hello");
+    d.conns[0].frames.filter((f) => f.type !== "hello" && f.type !== "habits");
 
   it("registers the three tools with the shared descriptions", () => {
     const p = fakePi();
@@ -1154,7 +1235,7 @@ describe("propose_reach tool (#1346)", () => {
   const at = (answer: (f: Frame) => Record<string, unknown>) =>
     started((f) => (f.type === "propose_reach" ? answer(f) : undefined));
   const sent = (d: Awaited<ReturnType<typeof started>>["d"]) =>
-    d.conns[0].frames.filter((f) => f.type !== "hello");
+    d.conns[0].frames.filter((f) => f.type !== "hello" && f.type !== "habits");
   const url = `https://x.test/bus/reach/confirm#${"A".repeat(43)}`;
 
   it("sends the namespaces only, whatever else the caller names", async () => {

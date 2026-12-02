@@ -22,6 +22,33 @@ body {
   color: var(--oa-text);
   font: 400 var(--oa-text-sm) / 1.45 var(--oa-font-sans);
 }
+/* #3438: iOS Safari zooms the page when focusing a text field under 16px and
+   never zooms back out. Keep every focusable text field >= 16px on touch
+   devices and phone viewports while keeping pinch zoom (no maximum-scale=1)
+   and desktop typography intact. Unlayered so it beats Tailwind font-size
+   utilities; wrapped in :where() (specificity 0) so larger unlayered fields
+   such as .oa-doc-title keep their size. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  :where(
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="color"],
+      [type="file"],
+      [type="hidden"],
+      [type="button"],
+      [type="submit"],
+      [type="reset"],
+      [type="image"]
+    ),
+    textarea,
+    select,
+    [contenteditable]:not([contenteditable="false"])
+  ) {
+    font-size: max(16px, 1rem);
+  }
+}
 /* The one page gutter in the shell; pages add no side padding of their own. */
 .oa-page {
   --oa-page-gutter: var(--oa-space-6);
@@ -225,15 +252,6 @@ body {
   font-size: 13px;
   color: var(--oa-text-muted);
 }
-.oa-split-mark {
-  position: absolute;
-  right: -90px;
-  bottom: -90px;
-  width: 360px;
-  height: 360px;
-  opacity: 0.08;
-  pointer-events: none;
-}
 .oa-split-form {
   display: flex;
   align-items: center;
@@ -322,7 +340,6 @@ body {
     font-size: 14px;
   }
   .oa-split-foot,
-  .oa-split-mark,
   .oa-split-formmark {
     display: none !important;
   }
@@ -348,4 +365,33 @@ body {
    dark fill leaves muted detail text under 4.5:1: use the second text color. */
 [data-for-you-ask] [data-option] .text-muted-foreground {
   color: var(--oa-text-2);
+}
+/* Formation replaces the cropped watermark while the form remains available. */
+.oa-split-identity {
+  margin-block: 28px;
+}
+.oa-split-identity .oa-split-pitch {
+  margin: 32px 0 0;
+}
+.oa-formation {
+  width: 256px;
+  max-width: 100%;
+}
+@media (max-width: 860px) {
+  .oa-split-identity {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    margin: 24px 0 0;
+  }
+  .oa-formation {
+    width: 72px;
+    flex: 0 0 72px;
+  }
+  .oa-split-identity .oa-split-pitch {
+    margin: 0;
+  }
+  .oa-split-identity .oa-split-pitch h2 {
+    font-size: 20px;
+  }
 }

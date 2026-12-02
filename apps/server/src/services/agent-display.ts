@@ -120,6 +120,7 @@ const PRODUCTS: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "pi",
   omp: "oh-my-pi",
   hermes: "Hermes",
@@ -133,6 +134,12 @@ const APP_KIND_MAX = 32;
 /** The product a hub kind runs ("Claude Code"), or undefined for a kind it doesn't know. */
 export const productOf = (kind: string): string | undefined =>
   Object.hasOwn(PRODUCTS, kind) ? PRODUCTS[kind] : undefined;
+
+/** A kind token tidied for a letter tile when the server has no product for it (agy S6, #3143). */
+export const appKindOf = (kind: string | undefined): string | undefined =>
+  !kind || productOf(kind)
+    ? undefined
+    : (cleanName([...kind].slice(0, APP_KIND_MAX).join("")) ?? undefined);
 
 /**
  * The product a grant's self-asserted client name stands for: only an exact
@@ -353,6 +360,126 @@ export const linkedFields = (
     animal: faceOf(identity.identityId),
   };
 };
+
+/** Parsed `versions.agent_identity` when the version proved a bus session. */
+export type StoredVersionIdentity = {
+  identityId: string;
+  kind: string;
+  name: string | null;
+  namespace?: string;
+};
+
+/**
+ * Parses `versions.agent_identity` JSON. Returns null for absent, malformed,
+ * or pending/failed timeout records (`{ reason: "timeout", ticket? }`).
+ */
+export function parseVersionIdentity(
+  raw: string | null | undefined,
+): StoredVersionIdentity | null {
+  if (!raw) return null;
+  try {
+    const i = JSON.parse(raw) as {
+      identityId?: unknown;
+      kind?: unknown;
+      name?: unknown;
+      namespace?: unknown;
+    };
+    if (typeof i.identityId !== "string" || typeof i.kind !== "string")
+      return null;
+    return {
+      identityId: i.identityId,
+      kind: i.kind,
+      name: typeof i.name === "string" ? i.name : null,
+      ...(typeof i.namespace === "string" ? { namespace: i.namespace } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Live bus face snippet needed to resolve a version's current session or role name. */
+export type VersionLiveFace = {
+  name?: string;
+  intervals?: { role: string; since: number; until: number | null }[];
+};
+
+/**
+ * #3527: display name of a bus-linked agent on a version or publish event.
+ * Matches comments' resolution order: the role held at publish time (at its
+ * current role name), else the session's current bus name, else the stored
+ * bus name, sanitized through `cleanName` and `plainAgentName` (#1894).
+ */
+export function linkedAgentName(
+  identity: { name: string | null; kind: string },
+  live?: VersionLiveFace,
+  at?: number | null,
+): string {
+  const product = productOf(identity.kind);
+  const role =
+    typeof at === "number" && Number.isFinite(at)
+      ? live?.intervals?.find(
+          (r) => r.since <= at && (r.until === null || at < r.until),
+        )?.role
+      : undefined;
+  const raw = role ?? live?.name ?? identity.name ?? "";
+  return plainAgentName(cleanName(raw) ?? product ?? "Agent", product);
+}
+
+/**
+ * #3527: the `AgentRef` a version (or artifact `lastAgent`) shows to a viewer.
+ * - Outsiders (`outsider` / `hidesAgents`) always get null (#2610).
+ * - Scrubbed rows (`r:`) stay masked even if an identity column exists (#829).
+ * - Bus-linked rows show the resolved session/role name and linked face fields
+ *   (never the raw OAuth client string or PAT label, never masked).
+ * - Unlinked rows fall back to `agentFor` (#1800 / #1894).
+ */
+export function versionAgentRef(
+  row: {
+    agentName: string | null;
+    agentVersion: string | null;
+    agentVia: string | null;
+    agentIdentity: string | null;
+    createdAt?: number | null;
+  },
+  publisher: { id: string; name: string | null; email: string },
+  viewerId: string | null,
+  outsider: boolean,
+  opts?: {
+    face?: VersionLiveFace;
+    /** True on VersionInfo (`linked: false` when unlinked); false on ArtifactSummary.lastAgent. */
+    markUnlinked?: boolean;
+  },
+): AgentRef | null {
+  if (row.agentName == null || outsider) return null;
+  if (row.agentVia === SCRUBBED_VIA) {
+    return {
+      ...agentFor(
+        { name: row.agentName, version: row.agentVersion },
+        row.agentVia,
+        publisher,
+        viewerId,
+      ),
+      ...(opts?.markUnlinked ? { linked: false } : {}),
+    };
+  }
+  const identity = parseVersionIdentity(row.agentIdentity);
+  if (identity) {
+    return {
+      name: linkedAgentName(identity, opts?.face, row.createdAt),
+      version: row.agentVersion,
+      ...linkedFields(identity, false),
+    };
+  }
+  return {
+    ...agentFor(
+      { name: row.agentName, version: row.agentVersion },
+      row.agentVia,
+      publisher,
+      viewerId,
+    ),
+    ...(opts?.markUnlinked ? { linked: false } : {}),
+  };
+}
 
 /**
  * An agent-written comment's author as `v` sees it, from the stored actor.

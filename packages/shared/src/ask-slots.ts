@@ -35,8 +35,8 @@ export const AskSlotSchema = z.object({
   note: z.string().max(ASK_SLOT_NOTE_MAX).optional(),
   placer: z
     .object({
-      /** The person whose agent placed it, when known. */
-      id: z.string().optional(),
+      /** Display name for the placer (agent name, else user display name). Never a raw user id. */
+      name: z.string(),
       /** The agent that placed it, as it named itself. */
       agent: z.string().optional(),
     })
@@ -47,3 +47,26 @@ export type AskSlot = z.infer<typeof AskSlotSchema>;
 /** GET /artifacts/:id/ask-slots: the slots this viewer may see, [] when none. */
 export const AskSlotListSchema = z.array(AskSlotSchema);
 export type AskSlotList = z.infer<typeof AskSlotListSchema>;
+
+/** PUT /artifacts/:id/ask-slots/:key body (#2536): place an existing ask in a page's slot. */
+export const PlaceAskBodySchema = z.object({
+  homeArtifactId: z.string().min(1),
+  threadId: z.string().min(1),
+  commentId: z.string().min(1),
+  note: z.string().trim().max(ASK_SLOT_NOTE_MAX).optional(),
+});
+export type PlaceAskBody = z.infer<typeof PlaceAskBodySchema>;
+
+/** MCP place_ask (#2536): place an existing ask into a page's [data-oa-ask] slot. */
+export const PlaceAskInputSchema = PlaceAskBodySchema.extend({
+  id: z.string().min(1),
+  key: AskSlotKeySchema,
+});
+export type PlaceAskInput = z.infer<typeof PlaceAskInputSchema>;
+
+/** MCP remove_ask_slot (#2536): remove a placed ask from a page's slot. */
+export const RemoveAskSlotInputSchema = z.object({
+  id: z.string().min(1),
+  key: AskSlotKeySchema,
+});
+export type RemoveAskSlotInput = z.infer<typeof RemoveAskSlotInputSchema>;

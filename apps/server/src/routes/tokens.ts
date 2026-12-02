@@ -7,8 +7,14 @@ import {
   TokenCreateInputSchema,
   TokenPatchSchema,
 } from "@oa/shared";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { requireUser } from "../auth/authz.js";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { canConnect } from "../auth/agents.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { tokens } from "../db/schema.js";
@@ -37,12 +43,14 @@ const toToken = (r: {
   createdAt: number;
   lastUsedAt: number | null;
   versionsPublished: number;
+  githubReads: number;
 }): Token => ({
   id: r.id,
   label: r.label,
   createdAt: iso(r.createdAt),
   lastUsedAt: r.lastUsedAt == null ? null : iso(r.lastUsedAt),
   versionsPublished: r.versionsPublished,
+  githubReads: r.githubReads === 1,
 });
 
 export function mountTokens(app: AppType): void {
@@ -55,6 +63,7 @@ export function mountTokens(app: AppType): void {
         createdAt: tokens.createdAt,
         lastUsedAt: tokens.lastUsedAt,
         versionsPublished: tokens.versionsPublished,
+        githubReads: tokens.githubReads,
       })
       .from(tokens)
       .where(and(eq(tokens.userId, user.id), isNull(tokens.revokedAt)))
@@ -102,22 +111,43 @@ export function mountTokens(app: AppType): void {
       createdAt: iso(now),
       lastUsedAt: null,
       versionsPublished: 0,
+      githubReads: false,
       token,
     };
     return c.json(out, 201);
   });
 
-  // The caller's own live token only (else 404); a label of 1-80 characters.
+  // The caller's own live token only (else 404). Toggling `githubReads` needs
+  // a browser session so a PAT cannot elevate its own GitHub read access.
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch("/api/v1/tokens/:id", async (c) => {
     const user = requireUser(c);
     // Renaming is for callers who may hold tokens: a capped caller only revokes.
     if (!orgCan(user, "tokens.create"))
       throw new ApiError("not_found", "Not found");
-    const { label } = await jsonBody(c, TokenPatchSchema);
+    const patch = await jsonBody(c, TokenPatchSchema);
+    if (patch.githubReads !== undefined) {
+      if (c.var.tokenId || !interactiveSession(c)) {
+        throw new ApiError(
+          "forbidden",
+          "Browser session required to change GitHub repo read access",
+        );
+      }
+      if (
+        patch.githubReads &&
+        (!canConnect(user) ||
+          !orgCan(user, "github.read", { cap: capOfCaller(caller(c)) }))
+      ) {
+        throw new ApiError("not_found", "Not found");
+      }
+    }
+    const updates: Partial<{ label: string; githubReads: number }> = {};
+    if (patch.label !== undefined) updates.label = patch.label;
+    if (patch.githubReads !== undefined)
+      updates.githubReads = patch.githubReads ? 1 : 0;
     const [row] = await getDb(c.env)
       .update(tokens)
-      .set({ label })
+      .set(updates)
       .where(
         and(
           eq(tokens.id, c.req.param("id")),
@@ -131,8 +161,23 @@ export function mountTokens(app: AppType): void {
         createdAt: tokens.createdAt,
         lastUsedAt: tokens.lastUsedAt,
         versionsPublished: tokens.versionsPublished,
+        githubReads: tokens.githubReads,
       });
     if (!row) throw new ApiError("not_found", "Not found");
+    if (patch.githubReads !== undefined) {
+      await audit(
+        c.env,
+        "github.grant",
+        { type: "token", id: row.id },
+        userActor(user.id),
+        {
+          detail: {
+            label: auditText(row.label),
+            githubReads: patch.githubReads,
+          },
+        },
+      ).run();
+    }
     return c.json(toToken(row));
   });
 

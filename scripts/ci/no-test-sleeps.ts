@@ -1,285 +1,792 @@
-// Guards the anti-flake rule Leo set: tests control time with fake timers or
-// wait on a signal, never sleep. Scans test files for the bare-wait idioms
-// (a setTimeout promise, a `sleep` helper or call, Playwright's
-// `waitForTimeout`) and fails when one is added. Existing ones are listed in
-// `test-sleep-baseline.json`, which only shrinks: retire one and take it out
-// of that file in the same change.
+// Guards the anti-flake rule: tests control time with fake timers or wait on
+// a signal, never sleep. Zero sleeps in tests, no baseline, no exemptions (#3115).
 //
-// A line that genuinely must wait may say why, on itself or the line above:
-//   // sleep-ok: the socket has no event this test can observe (see #1234)
-// The reason must be at least ten characters; "TODO" is not a reason.
-//
-// Usage: node --experimental-strip-types scripts/ci/no-test-sleeps.ts [--update]
-//   --update rewrites the baseline from what is in the tree now.
+// Usage: node --experimental-strip-types scripts/ci/no-test-sleeps.ts
 
-import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const BASELINE = join(root, "scripts/ci/test-sleep-baseline.json");
-const MARK = /sleep-ok:\s*(\S.{9,})/i;
+const JS_TEST_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const TEST_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|sh)$/;
+const SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "dist-assets",
+  ".wrangler",
+  ".git",
+  ".next",
+  ".turbo",
+  "coverage",
+]);
+const GLOBALS = new Set(["globalThis", "window", "global", "self"]);
 
-/** Test files: a folder named test or e2e, or a *.test / *.spec file. */
-export const isTest = (path: string) =>
-  /\/(test|e2e)\//.test(path) ||
-  /\.(test|spec)\.(ts|tsx|mts)$/.test(path) ||
-  /\/tests\/[^/]+\.(ts|tsx)$/.test(path);
-
-/** The idioms that wait without a signal; the first that matches names the line. */
-export const RULES: [name: string, re: RegExp][] = [
-  ["sleep", /\bawait\s+sleep\w*\(|\b(?:const|function)\s+sleep\w*\s*[=(]/],
-  ["waitForTimeout", /\.waitForTimeout\(/],
-  [
-    "setTimeout promise",
-    /new Promise\s*(?:<[^>]*>)?\s*\(\s*\(?\s*\w*\s*\)?\s*=>\s*setTimeout\(/,
-  ],
-];
-
-const SKIP = /\/(node_modules|dist|dist-assets|\.wrangler)\//;
-
-/**
- * This checker's own test: it holds the idioms as data to prove they are
- * caught, so it is the one file where they are not a wait.
- */
-const SELF_TEST = "scripts/ci/no-test-sleeps.test.ts";
+/** Test files: a folder named test/tests/e2e, or a *.test / *.spec / test_* / *_test file. */
+export const isTest = (path: string): boolean => {
+  const norm = path.replaceAll("\\", "/");
+  if (!TEST_EXT.test(norm)) return false;
+  return (
+    /(^|\/)(test|tests|e2e)\//.test(norm) ||
+    /(^|\/)[^/]+\.(test|spec)\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(norm) ||
+    /(^|\/)(test_[^/]+|[^/]+_test)\.(py|sh)$/.test(norm)
+  );
+};
 
 export type Hit = { file: string; line: number; why: string; text: string };
+type ScheduleApi = "setTimeout" | "setInterval";
+type FnNode = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
+type FnMap = Map<string, FnNode>;
 
-/** Every bare wait in `text`, in line order; `// sleep-ok: <why>` exempts one. */
-export function scanText(text: string, file = ""): Hit[] {
-  const lines = text.split("\n");
-  const out: Hit[] = [];
-  lines.forEach((line, i) => {
-    if (/^\s*(\/\/|\*)/.test(line)) return; // a comment about the rule, not a call
-    const why = RULES.find(([, re]) => re.test(line))?.[0];
-    if (!why) return;
-    // The reason may sit on the line itself or the one above it.
-    const allowed = MARK.test(line) || (i > 0 && MARK.test(lines[i - 1] ?? ""));
-    if (allowed) return;
-    out.push({ file, line: i + 1, why, text: line.trim() });
+const isSleepName = (s: string) => /^sleep\w*$/.test(s);
+const isTimersPromises = (s: string) =>
+  s === "node:timers/promises" || s === "timers/promises";
+const isTimersMod = (s: string) =>
+  s === "node:timers" || s === "timers" || isTimersPromises(s);
+const isFn = (
+  n: ts.Node | undefined,
+): n is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration =>
+  !!n &&
+  (ts.isArrowFunction(n) ||
+    ts.isFunctionExpression(n) ||
+    ts.isFunctionDeclaration(n));
+
+function unwrap(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isNonNullExpression(cur) ||
+    ts.isTypeAssertionExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function visit(node: ts.Node, fn: (n: ts.Node) => boolean | undefined): void {
+  if (fn(node) === false) return;
+  ts.forEachChild(node, (c) => visit(c, fn));
+}
+
+const propKey = (
+  name: ts.PropertyName | undefined,
+  fallback?: string,
+): string | undefined =>
+  !name
+    ? fallback
+    : ts.isIdentifier(name) || ts.isStringLiteral(name)
+      ? name.text
+      : undefined;
+
+function isModImport(expr: ts.Expression, match: (s: string) => boolean) {
+  const u = unwrap(expr);
+  const inner = ts.isAwaitExpression(u) ? unwrap(u.expression) : u;
+  return (
+    ts.isCallExpression(inner) &&
+    (inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(inner.expression) &&
+        inner.expression.text === "require")) &&
+    !!inner.arguments[0] &&
+    ts.isStringLiteral(inner.arguments[0]) &&
+    match(inner.arguments[0].text)
+  );
+}
+
+function timerCalleeName(
+  expr: ts.Expression,
+  timerAliases: Map<string, string>,
+): string | undefined {
+  const u = unwrap(expr);
+  if (ts.isIdentifier(u)) return timerAliases.get(u.text) ?? u.text;
+  if (ts.isPropertyAccessExpression(u)) {
+    const recv = unwrap(u.expression);
+    if (
+      isModImport(recv, isTimersMod) ||
+      (ts.isIdentifier(recv) &&
+        (GLOBALS.has(recv.text) || timerAliases.get(recv.text) === "*"))
+    ) {
+      return u.name.text;
+    }
+  }
+  return undefined;
+}
+
+const isAbortSignalTimeout = (expr: ts.Expression): boolean => {
+  const u = unwrap(expr);
+  return (
+    ts.isCallExpression(u) &&
+    ts.isPropertyAccessExpression(u.expression) &&
+    u.expression.name.text === "timeout" &&
+    ts.isIdentifier(u.expression.expression) &&
+    u.expression.expression.text === "AbortSignal"
+  );
+};
+
+function collectAliases(sf: ts.SourceFile) {
+  const timers = new Map<string, string>();
+  const timerDecls = new Map<string, ts.Node>();
+  const fns: FnMap = new Map();
+  visit(sf, (n) => {
+    if (ts.isFunctionDeclaration(n) && n.name) fns.set(n.name.text, n);
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer
+    ) {
+      const init = unwrap(n.initializer);
+      if (isFn(init)) fns.set(n.name.text, init);
+      else if (isModImport(init, isTimersMod)) timers.set(n.name.text, "*");
+      else {
+        const t = timerCalleeName(init, timers);
+        if (
+          t === "setTimeout" ||
+          t === "clearTimeout" ||
+          t === "setInterval" ||
+          t === "clearInterval"
+        ) {
+          timers.set(n.name.text, t);
+          timerDecls.set(
+            n.name.text,
+            (ts.isIdentifier(init) && timerDecls.get(init.text)) || n,
+          );
+        }
+      }
+    }
+    if (
+      ts.isImportDeclaration(n) &&
+      ts.isStringLiteral(n.moduleSpecifier) &&
+      isTimersMod(n.moduleSpecifier.text) &&
+      n.importClause
+    ) {
+      if (n.importClause.name) timers.set(n.importClause.name.text, "*");
+      const nb = n.importClause.namedBindings;
+      if (nb && ts.isNamespaceImport(nb)) timers.set(nb.name.text, "*");
+      else if (nb && ts.isNamedImports(nb)) {
+        for (const el of nb.elements) {
+          timers.set(el.name.text, el.propertyName?.text ?? el.name.text);
+          timerDecls.set(el.name.text, n);
+        }
+      }
+    }
+    return undefined;
   });
-  return out;
+  return { timers, timerDecls, fns };
+}
+
+function findDeclInScope(ident: ts.Identifier): ts.Node | undefined {
+  for (let cur: ts.Node | undefined = ident.parent; cur; cur = cur.parent) {
+    if (ts.isBlock(cur) || ts.isSourceFile(cur)) {
+      for (const s of cur.statements) {
+        if (ts.isVariableStatement(s)) {
+          for (const d of s.declarationList.declarations) {
+            if (ts.isIdentifier(d.name) && d.name.text === ident.text) return d;
+          }
+        } else if (
+          ts.isImportDeclaration(s) &&
+          s.importClause?.namedBindings &&
+          ts.isNamedImports(s.importClause.namedBindings) &&
+          s.importClause.namedBindings.elements.some(
+            (e) => e.name.text === ident.text,
+          )
+        ) {
+          return s;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function isMockedTimerCall(
+  expr: ts.Expression,
+  site: ts.Node,
+  api: ScheduleApi,
+  timerDecls: Map<string, ts.Node>,
+): boolean {
+  if (!hasFakeTimer(site, api)) return false;
+  const u = unwrap(expr);
+  if (ts.isIdentifier(u) && timerDecls.has(u.text)) {
+    let decl = findDeclInScope(u);
+    const seen = new Set<ts.Node>();
+    while (
+      decl &&
+      !seen.has(decl) &&
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer &&
+      ts.isIdentifier(unwrap(decl.initializer))
+    ) {
+      seen.add(decl);
+      const next = findDeclInScope(unwrap(decl.initializer) as ts.Identifier);
+      if (!next) break;
+      decl = next;
+    }
+    if (decl) return hasFakeTimer(decl, api);
+  }
+  return true;
+}
+
+function resolveFn(arg: ts.Expression | undefined, fns: FnMap) {
+  if (!arg) return undefined;
+  const u = unwrap(arg);
+  if (isFn(u)) return u;
+  return ts.isIdentifier(u) ? fns.get(u.text) : undefined;
+}
+
+function fakesApi(
+  arg: ts.Expression | undefined,
+  key: "apis" | "toFake",
+  api: ScheduleApi,
+): boolean {
+  if (!arg) return true;
+  const u = unwrap(arg);
+  if (!ts.isObjectLiteralExpression(u)) return false;
+  for (const p of u.properties) {
+    if (!ts.isPropertyAssignment(p)) return false;
+    if (propKey(p.name) === key) {
+      return (
+        ts.isArrayLiteralExpression(p.initializer) &&
+        p.initializer.elements.some(
+          (el) => ts.isStringLiteral(el) && el.text === api,
+        )
+      );
+    }
+  }
+  return true;
+}
+
+function fakeTimerToggle(call: ts.CallExpression, api: ScheduleApi) {
+  const e = call.expression;
+  if (!ts.isPropertyAccessExpression(e)) return undefined;
+  const m = e.name.text;
+  if (
+    ts.isPropertyAccessExpression(e.expression) &&
+    e.expression.name.text === "timers"
+  ) {
+    if (m === "enable")
+      return fakesApi(call.arguments[0], "apis", api) ? "enable" : undefined;
+    if (m === "reset") return "disable";
+  }
+  if (
+    ts.isIdentifier(e.expression) &&
+    (e.expression.text === "vi" ||
+      e.expression.text === "jest" ||
+      e.expression.text === "sinon")
+  ) {
+    if (m === "useFakeTimers")
+      return fakesApi(call.arguments[0], "toFake", api) ? "enable" : undefined;
+    if (m === "useRealTimers") return "disable";
+  }
+  return undefined;
+}
+
+const isConditional = (n: ts.Node) =>
+  ts.isIfStatement(n) ||
+  ts.isConditionalExpression(n) ||
+  ts.isSwitchStatement(n) ||
+  ts.isForStatement(n) ||
+  ts.isForInStatement(n) ||
+  ts.isForOfStatement(n) ||
+  ts.isWhileStatement(n) ||
+  ts.isDoStatement(n) ||
+  ts.isCatchClause(n);
+
+function hasFakeTimer(node: ts.Node, api: ScheduleApi): boolean {
+  const layers: Array<{ stmts: readonly ts.Statement[]; stop: ts.Statement }> =
+    [];
+  for (let c: ts.Node = node, p = node.parent; p; c = p, p = p.parent) {
+    if (ts.isBlock(p) || ts.isSourceFile(p)) {
+      const stop = p.statements.find(
+        (s) => s === c || (s.pos <= c.pos && c.end <= s.end),
+      );
+      if (stop) layers.push({ stmts: p.statements, stop });
+    }
+  }
+  layers.reverse();
+  let active = false;
+  const walk = (n: ts.Node, cond: boolean) => {
+    if (isFn(n)) {
+      if (
+        !cond &&
+        n.parent &&
+        ts.isCallExpression(n.parent) &&
+        ts.isIdentifier(n.parent.expression) &&
+        (n.parent.expression.text === "beforeEach" ||
+          n.parent.expression.text === "beforeAll") &&
+        n.parent.arguments[0] === n
+      ) {
+        ts.forEachChild(n, (ch) => walk(ch, false));
+      }
+      return;
+    }
+    if (ts.isCallExpression(n)) {
+      const t = fakeTimerToggle(n, api);
+      if (t === "enable" && !cond) active = true;
+      else if (t === "disable") active = false;
+    }
+    const nextCond = cond || isConditional(n);
+    ts.forEachChild(n, (ch) => walk(ch, nextCond));
+  };
+  for (const { stmts, stop } of layers) {
+    for (const s of stmts) {
+      if (s === stop) break;
+      walk(s, false);
+    }
+  }
+  return active;
+}
+
+function assignedTimerName(call: ts.CallExpression): string | undefined {
+  let cur: ts.Node = call;
+  while (
+    cur.parent &&
+    ((ts.isPropertyAccessExpression(cur.parent) &&
+      cur.parent.expression === cur) ||
+      (ts.isCallExpression(cur.parent) && cur.parent.expression === cur) ||
+      ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent))
+  ) {
+    cur = cur.parent;
+  }
+  const p = cur.parent;
+  if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name))
+    return p.name.text;
+  if (
+    p &&
+    ts.isBinaryExpression(p) &&
+    p.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    p.right === cur &&
+    ts.isIdentifier(p.left)
+  ) {
+    return p.left.text;
+  }
+  return undefined;
+}
+
+function hasClearOutside(
+  scope: ts.Node,
+  timerCall: ts.CallExpression,
+  timerVar: string,
+  timers: Map<string, string>,
+): boolean {
+  let hit = false;
+  visit(scope, (n) => {
+    if (hit || n === timerCall) return false;
+    if (ts.isCallExpression(n)) {
+      const name = timerCalleeName(n.expression, timers);
+      if (
+        (name === "clearTimeout" || name === "clearInterval") &&
+        n.arguments[0] &&
+        ts.isIdentifier(n.arguments[0]) &&
+        n.arguments[0].text === timerVar
+      ) {
+        hit = true;
+        return false;
+      }
+    }
+    return undefined;
+  });
+  return hit;
+}
+
+function callbackRefs(
+  cbExpr: ts.Expression | undefined,
+  names: Set<string>,
+  fns: FnMap,
+  deferred?: Set<string>,
+  deferredProp?: "resolve" | "reject",
+): boolean {
+  if (!cbExpr || (!names.size && !deferred?.size)) return false;
+  const check = (rootNode: ts.Node): boolean => {
+    let hit = false;
+    visit(rootNode, (n) => {
+      if (hit) return false;
+      if (
+        deferred?.size &&
+        deferredProp &&
+        ts.isPropertyAccessExpression(n) &&
+        n.name.text === deferredProp &&
+        ts.isIdentifier(n.expression) &&
+        deferred.has(n.expression.text)
+      ) {
+        hit = true;
+        return false;
+      }
+      if (ts.isIdentifier(n) && names.has(n.text)) {
+        const p = n.parent;
+        const isPropName =
+          p &&
+          ((ts.isPropertyAccessExpression(p) && p.name === n) ||
+            (ts.isPropertyAssignment(p) && p.name === n));
+        if (!isPropName) {
+          hit = true;
+          return false;
+        }
+      }
+      return undefined;
+    });
+    return hit;
+  };
+  if (check(cbExpr)) return true;
+  const fn = resolveFn(cbExpr, fns);
+  return fn?.body ? check(fn.body) : false;
+}
+
+const isPromiseCtor = (expr: ts.Expression): boolean => {
+  const u = unwrap(expr);
+  return (
+    (ts.isIdentifier(u) && u.text === "Promise") ||
+    (ts.isPropertyAccessExpression(u) &&
+      u.name.text === "Promise" &&
+      ts.isIdentifier(u.expression) &&
+      GLOBALS.has(u.expression.text))
+  );
+};
+
+/**
+ * Checks `new Promise(exec)`:
+ * - `setTimeout`/`setInterval` calling `resolve` without active fake timers is banned unconditionally.
+ * - A `reject` deadline guard is allowed only when cleared by `clearTimeout`/`clearInterval` outside the timer call.
+ */
+function isBareTimeoutPromise(
+  node: ts.NewExpression,
+  timers: Map<string, string>,
+  timerDecls: Map<string, ts.Node>,
+  fns: FnMap,
+): boolean {
+  const exec = resolveFn(node.arguments?.[0], fns);
+  const body = exec?.body;
+  if (!body) return false;
+  const resolves = new Set<string>();
+  const rejects = new Set<string>();
+  if (exec.parameters[0] && ts.isIdentifier(exec.parameters[0].name))
+    resolves.add(exec.parameters[0].name.text);
+  if (exec.parameters[1] && ts.isIdentifier(exec.parameters[1].name))
+    rejects.add(exec.parameters[1].name.text);
+
+  let bad = false;
+  visit(body, (n) => {
+    if (bad || !ts.isCallExpression(n)) return undefined;
+    const api = timerCalleeName(n.expression, timers);
+    if (api !== "setTimeout" && api !== "setInterval") return undefined;
+    if (isMockedTimerCall(n.expression, n, api, timerDecls)) return undefined;
+    if (callbackRefs(n.arguments[0], resolves, fns)) {
+      bad = true;
+      return false;
+    }
+    const tv = assignedTimerName(n);
+    if (!tv || !hasClearOutside(body, n, tv, timers)) {
+      bad = true;
+      return false;
+    }
+    return undefined;
+  });
+  return bad;
+}
+
+/**
+ * Checks `Promise.withResolvers()` in its enclosing block:
+ * - `setTimeout`/`setInterval` calling `resolve`/`d.resolve` without active fake timers is banned unconditionally.
+ * - `setTimeout`/`setInterval` calling `reject`/`d.reject` requires `clearTimeout`/`clearInterval` outside the timer call.
+ */
+function isBareWithResolvers(
+  call: ts.CallExpression,
+  timers: Map<string, string>,
+  timerDecls: Map<string, ts.Node>,
+  fns: FnMap,
+): boolean {
+  const resolves = new Set<string>();
+  const rejects = new Set<string>();
+  const deferred = new Set<string>();
+  const decl = call.parent;
+  if (decl && ts.isVariableDeclaration(decl) && decl.initializer === call) {
+    if (ts.isIdentifier(decl.name)) deferred.add(decl.name.text);
+    else if (ts.isObjectBindingPattern(decl.name)) {
+      for (const el of decl.name.elements) {
+        if (!ts.isIdentifier(el.name)) continue;
+        const k = propKey(el.propertyName, el.name.text);
+        if (k === "resolve") resolves.add(el.name.text);
+        else if (k === "reject") rejects.add(el.name.text);
+      }
+    }
+  }
+  if (!resolves.size && !rejects.size && !deferred.size) return false;
+  let scope: ts.Node | undefined = call.parent;
+  while (scope && !ts.isBlock(scope) && !ts.isSourceFile(scope))
+    scope = scope.parent;
+  if (!scope) return false;
+
+  let bad = false;
+  visit(scope, (n) => {
+    if (bad || !ts.isCallExpression(n)) return undefined;
+    const api = timerCalleeName(n.expression, timers);
+    if (api !== "setTimeout" && api !== "setInterval") return undefined;
+    const callsRes = callbackRefs(
+      n.arguments[0],
+      resolves,
+      fns,
+      deferred,
+      "resolve",
+    );
+    const callsRej = callbackRefs(
+      n.arguments[0],
+      rejects,
+      fns,
+      deferred,
+      "reject",
+    );
+    if (!callsRes && !callsRej) return undefined;
+    if (isMockedTimerCall(n.expression, n, api, timerDecls)) return undefined;
+    if (callsRes) {
+      bad = true;
+      return false;
+    }
+    const tv = assignedTimerName(n);
+    if (!tv || !hasClearOutside(scope, n, tv, timers)) {
+      bad = true;
+      return false;
+    }
+    return undefined;
+  });
+  return bad;
+}
+
+function scanPython(text: string, file: string): Hit[] {
+  const raw = text.split("\n");
+  const stripped = text
+    .replace(/("""[\s\S]*?"""|'''[\s\S]*?''')/g, (m) =>
+      m.replace(/[^\n]/g, " "),
+    )
+    .replace(/(["'])(?:\\.|(?!\1)[^\\\n])*\1/g, (m) => " ".repeat(m.length))
+    .replace(/#[^\n]*/g, (m) => " ".repeat(m.length));
+  const hasImportSleep =
+    /\bfrom\s+(?:time|asyncio|trio|anyio)\s+import\s+[\s\S]*?\bsleep\b/.test(
+      stripped,
+    );
+  return stripped.split("\n").flatMap((line, i) =>
+    /\b(?:time|asyncio|trio|anyio)\.sleep\s*\(/.test(line) ||
+    /\bawait\s+sleep\s*\(/.test(line) ||
+    (hasImportSleep && /(?:^|[^.\w])sleep\s*\(/.test(line))
+      ? [
+          {
+            file,
+            line: i + 1,
+            why: "python sleep",
+            text: (raw[i] ?? "").trim(),
+          },
+        ]
+      : [],
+  );
+}
+
+function scanShell(text: string, file: string): Hit[] {
+  return text.split("\n").flatMap((raw, i) => {
+    const masked = raw
+      .replace(/'[^']*'/g, "''")
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/(^|\s)#.*$/, "");
+    return /(?:^|[;&|(]|\b(?:if|then|elif|else|do|env|exec|command)\s+)(?:\s*[A-Za-z_]\w*=\S+\s+)*\s*sleep\s+\S/.test(
+      masked,
+    )
+      ? [{ file, line: i + 1, why: "shell sleep", text: raw.trim() }]
+      : [];
+  });
+}
+
+const scriptKindFor = (f: string) =>
+  f.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : f.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : /\.(js|mjs|cjs)$/.test(f)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+
+/** Every bare wait in `text`, in line order. No exemptions (#3115). */
+export function scanText(text: string, file = ""): Hit[] {
+  if (file.endsWith(".py")) return scanPython(text, file);
+  if (file.endsWith(".sh")) return scanShell(text, file);
+  if (file && !JS_TEST_EXT.test(file)) return [];
+
+  const raw = text.split("\n");
+  const isCjs = file.endsWith(".cjs") || file.endsWith(".cts");
+  const sf = ts.createSourceFile(
+    file || "test.ts",
+    isCjs ? text : `${text}\nexport {};\n`,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(file),
+  );
+  const { timers, timerDecls, fns } = collectAliases(sf);
+  const isTimeoutSignalRef = (expr: ts.Expression | undefined): boolean => {
+    if (!expr) return false;
+    const u = unwrap(expr);
+    if (isAbortSignalTimeout(u)) return true;
+    if (!ts.isIdentifier(u)) return false;
+    const decl = findDeclInScope(u);
+    return !!(
+      decl &&
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer &&
+      isAbortSignalTimeout(decl.initializer)
+    );
+  };
+  const byLine = new Map<number, Hit>();
+  const add = (node: ts.Node, why: string) => {
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    if (!byLine.has(line))
+      byLine.set(line, { file, line, why, text: (raw[line - 1] ?? "").trim() });
+  };
+
+  visit(sf, (n) => {
+    if (
+      ts.isImportDeclaration(n) &&
+      ts.isStringLiteral(n.moduleSpecifier) &&
+      (isTimersPromises(n.moduleSpecifier.text) ||
+        (isTimersMod(n.moduleSpecifier.text) &&
+          n.importClause?.namedBindings &&
+          ts.isNamedImports(n.importClause.namedBindings) &&
+          n.importClause.namedBindings.elements.some(
+            (el) => (el.propertyName?.text ?? el.name.text) === "promises",
+          )))
+    ) {
+      add(n, "timers/promises");
+    } else if (ts.isCallExpression(n) && isModImport(n, isTimersPromises)) {
+      add(n, "timers/promises");
+    } else if (
+      ts.isPropertyAccessExpression(n) &&
+      n.name.text === "promises" &&
+      (isModImport(n.expression, isTimersMod) ||
+        (ts.isIdentifier(n.expression) &&
+          timers.get(n.expression.text) === "*"))
+    ) {
+      add(n, "timers/promises");
+    } else if (
+      ts.isCallExpression(n) &&
+      ((ts.isIdentifier(n.expression) && n.expression.text === "promisify") ||
+        (ts.isPropertyAccessExpression(n.expression) &&
+          n.expression.name.text === "promisify")) &&
+      n.arguments[0] &&
+      timerCalleeName(n.arguments[0], timers) === "setTimeout" &&
+      !isMockedTimerCall(n.arguments[0], n, "setTimeout", timerDecls)
+    ) {
+      add(n, "promisify(setTimeout)");
+    } else if (
+      (ts.isFunctionDeclaration(n) && n.name && isSleepName(n.name.text)) ||
+      (ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        isSleepName(n.name.text) &&
+        n.initializer &&
+        isFn(unwrap(n.initializer))) ||
+      (ts.isAwaitExpression(n) &&
+        ts.isCallExpression(n.expression) &&
+        ts.isIdentifier(n.expression.expression) &&
+        isSleepName(n.expression.expression.text))
+    ) {
+      add(n, "sleep");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "waitForTimeout"
+    ) {
+      add(n, "waitForTimeout");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      n.expression.expression.text === "Atomics" &&
+      (n.expression.name.text === "wait" ||
+        n.expression.name.text === "waitAsync") &&
+      n.arguments.length >= 4 &&
+      !((arg) =>
+        (ts.isIdentifier(arg) &&
+          (arg.text === "Infinity" || arg.text === "undefined")) ||
+        ts.isVoidExpression(arg) ||
+        (ts.isPropertyAccessExpression(arg) &&
+          ts.isIdentifier(arg.expression) &&
+          arg.expression.text === "Number" &&
+          arg.name.text === "POSITIVE_INFINITY"))(unwrap(n.arguments[3]))
+    ) {
+      add(n, "Atomics.wait");
+    } else if (
+      ts.isCallExpression(n) &&
+      ((ts.isIdentifier(n.expression) && n.expression.text === "once") ||
+        (ts.isPropertyAccessExpression(n.expression) &&
+          n.expression.name.text === "once")) &&
+      isTimeoutSignalRef(n.arguments[0]) &&
+      n.arguments[1] &&
+      ts.isStringLiteral(n.arguments[1]) &&
+      n.arguments[1].text === "abort"
+    ) {
+      add(n, "AbortSignal.timeout wait");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "addEventListener" &&
+      isTimeoutSignalRef(n.expression.expression) &&
+      n.arguments[0] &&
+      ts.isStringLiteral(n.arguments[0]) &&
+      n.arguments[0].text === "abort"
+    ) {
+      add(n, "AbortSignal.timeout wait");
+    } else if (
+      ts.isNewExpression(n) &&
+      isPromiseCtor(n.expression) &&
+      isBareTimeoutPromise(n, timers, timerDecls, fns)
+    ) {
+      add(n, "setTimeout promise");
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "withResolvers" &&
+      isPromiseCtor(n.expression.expression) &&
+      isBareWithResolvers(n, timers, timerDecls, fns)
+    ) {
+      add(n, "Promise.withResolvers timer");
+    }
+    return undefined;
+  });
+
+  return [...byLine.entries()].sort(([x], [y]) => x - y).map(([, h]) => h);
 }
 
 const walk = (dir: string): string[] => {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (SKIP.test(p)) continue;
-    if (e.isDirectory()) out.push(...walk(p));
-    else if (/\.(ts|tsx|mts)$/.test(e.name)) out.push(p);
+    if (e.isDirectory()) {
+      if (!SKIP_DIRS.has(e.name)) out.push(...walk(join(dir, e.name)));
+    } else if (TEST_EXT.test(e.name)) {
+      out.push(join(dir, e.name));
+    }
   }
   return out;
 };
 
-/** The bare waits in the tree, by file. */
-export function scan(root: string): Hit[] {
+/** Every bare wait in the tree (including root-level test files). */
+export function scan(baseDir: string): Hit[] {
   const hits: Hit[] = [];
-  for (const dir of ["apps", "packages", "scripts", "tests"]) {
-    let files: string[];
-    try {
-      files = walk(join(root, dir));
-    } catch {
-      continue; // a checkout without that folder
-    }
-    for (const file of files) {
-      const rel = relative(root, file);
-      if (!isTest(rel) || rel === SELF_TEST) continue;
-      hits.push(...scanText(readFileSync(file, "utf8"), rel));
-    }
+  for (const file of walk(baseDir)) {
+    const rel = relative(baseDir, file);
+    if (isTest(rel)) hits.push(...scanText(readFileSync(file, "utf8"), rel));
   }
   return hits;
 }
 
-/** Why the check failed, or nothing when the tree matches the baseline. */
-export function check(
-  hits: Hit[],
-  baseline: Record<string, number>,
-): { added: string[]; stale: string[] } {
-  const counted = new Map<string, number>();
-  for (const h of hits) counted.set(h.file, (counted.get(h.file) ?? 0) + 1);
-  const added: string[] = [];
-  const stale: string[] = [];
-  for (const [file, n] of counted) {
-    const was = baseline[file] ?? 0;
-    if (n > was)
-      for (const h of hits.filter((x) => x.file === file))
-        added.push(`${h.file}:${h.line}: ${h.why}: ${h.text}`);
-  }
-  for (const [file, was] of Object.entries(baseline)) {
-    const n = counted.get(file) ?? 0;
-    if (n < was) stale.push(`${file}: ${was - n} gone (baseline says ${was})`);
-  }
-  return { added, stale };
-}
-
-/**
- * The baseline at `ref` (the pull request's base), from git: the file in the
- * tree may only lower a count, never raise one or add a path, so a hand edit or
- * an `--update` cannot quietly grow the list. Missing ref (a shallow or
- * detached checkout, a push build): nothing to compare against.
- */
-export function baseBaseline(ref: string): Record<string, number> | null {
-  const git = (args: string[]) =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  try {
-    git(["rev-parse", "--verify", `${ref}^{commit}`]);
-  } catch {
-    return null; // no such ref: the caller fails rather than skipping
-  }
-  try {
-    const text = git(["show", `${ref}:scripts/ci/test-sleep-baseline.json`]);
-    return JSON.parse(text) as Record<string, number>;
-  } catch {
-    // The ref is there, the file is not: the base branch predates the check,
-    // so it had no bare waits on its list to compare against.
-    return {};
-  }
-}
-
-/**
- * Whether the rule itself changed since `ref`. The only reason a count may grow
- * is a rule that finds more waits; every other growth is a hand edit growing
- * the list, which is what this check is for.
- */
-export function ruleChanged(ref: string, cwd = root): boolean {
-  try {
-    execFileSync(
-      "git",
-      ["diff", "--quiet", ref, "--", "scripts/ci/no-test-sleeps.ts"],
-      {
-        cwd,
-        stdio: "ignore",
-      },
-    );
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-export type Growth = { file: string; message: string };
-
-/** Keys raised above the base's count, or added since it. */
-export function grown(
-  tree: Record<string, number>,
-  base: Record<string, number>,
-): Growth[] {
-  const out: Growth[] = [];
-  for (const [file, n] of Object.entries(tree)) {
-    const was = base[file] ?? 0;
-    if (n > was)
-      out.push({
-        file,
-        message:
-          was === 0
-            ? `${file}: ${n} added (not in the baseline on the base branch)`
-            : `${file}: ${n}, was ${was} on the base branch`,
-      });
-  }
-  return out;
-}
-
-/**
- * Which growth is allowed. Only a file this change did not touch may grow, and
- * only when the rule changed: a rule that finds more waits legitimately raises
- * counts in files nobody edited, while a sleep added in the same change is
- * exactly what this check exists to refuse (#3090 review).
- */
-export function allowedGrowth(
-  grew: Growth[],
-  o: { ruleChanged: boolean; untouched: (file: string) => boolean },
-): { allowed: string[]; denied: string[] } {
-  const allowed: string[] = [];
-  const denied: string[] = [];
-  for (const g of grew) {
-    if (o.ruleChanged && o.untouched(g.file)) allowed.push(g.message);
-    else denied.push(g.message);
-  }
-  return { allowed, denied };
-}
-
-/** Whether `file` is byte-identical to `ref`'s copy. */
-export function fileUnchanged(ref: string, file: string, cwd = root): boolean {
-  try {
-    execFileSync("git", ["diff", "--quiet", ref, "--", file], {
-      cwd,
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const main = () => {
   const hits = scan(root);
-  const counted: Record<string, number> = {};
-  for (const h of hits) counted[h.file] = (counted[h.file] ?? 0) + 1;
-  const sorted = Object.fromEntries(
-    Object.entries(counted).sort(([a], [b]) => (a < b ? -1 : 1)),
-  );
-  if (process.argv.includes("--update")) {
-    writeFileSync(BASELINE, `${JSON.stringify(sorted, null, 2)}\n`);
-    const total = Object.values(sorted).reduce((n, x) => n + x, 0);
+  if (hits.length > 0) {
+    for (const h of hits)
+      console.log(`no-test-sleeps: ${h.file}:${h.line}: ${h.why}: ${h.text}`);
     console.log(
-      `no-test-sleeps: baseline written, ${total} in ${Object.keys(sorted).length} files`,
-    );
-    return;
-  }
-  let baseline: Record<string, number> = {};
-  try {
-    baseline = JSON.parse(readFileSync(BASELINE, "utf8")) as Record<
-      string,
-      number
-    >;
-  } catch {
-    console.log("no-test-sleeps: no baseline; run with --update");
-    process.exitCode = 1;
-    return;
-  }
-  const { added, stale } = check(hits, baseline);
-  for (const line of added) console.log(`no-test-sleeps: NEW ${line}`);
-  for (const line of stale)
-    console.log(`no-test-sleeps: STALE ${line}, lower the baseline`);
-  // The baseline itself may only shrink (#3090 review).
-  const at = process.argv.indexOf("--base");
-  const ref = at === -1 ? undefined : process.argv[at + 1];
-  const base = ref ? baseBaseline(ref) : null;
-  if (ref && !base) {
-    console.log(
-      `no-test-sleeps: cannot read the baseline at ${ref}; the base commit has to be fetched (only-shrinks is checked against it)`,
+      "no-test-sleeps: tests control time with fake timers or wait on a signal, never sleep (zero sleeps, no exemptions).",
     );
     process.exitCode = 1;
     return;
   }
-  const grew = base ? grown(baseline, base) : [];
-  const { allowed, denied } = allowedGrowth(grew, {
-    ruleChanged: !!ref && ruleChanged(ref),
-    untouched: (file) => !!ref && fileUnchanged(ref, file),
-  });
-  for (const line of allowed)
-    console.log(
-      `no-test-sleeps: GREW (the rule changed, file untouched) ${line}`,
-    );
-  for (const line of denied) console.log(`no-test-sleeps: RAISED ${line}`);
-  if (added.length > 0 || stale.length > 0 || denied.length > 0) {
-    console.log(
-      "no-test-sleeps: tests control time with fake timers or wait on a signal, never sleep. Add `// sleep-ok: <why>` if a wait is the only way.",
-    );
-    process.exitCode = 1;
-    return;
-  }
-  const total = Object.values(sorted).reduce((n, x) => n + x, 0);
-  console.log(
-    `no-test-sleeps: ok, ${total} known in ${Object.keys(sorted).length} files`,
-  );
+  console.log("no-test-sleeps: ok, 0 sleeps");
 };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

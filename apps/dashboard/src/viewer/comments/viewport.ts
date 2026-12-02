@@ -138,10 +138,11 @@ export function trackViewportVar(): () => void {
       watched = header;
     }
     // The doc toolbar's top edge: the visible area's top, panned or not.
-    root.style.setProperty(
-      "--oa-vv-top",
-      `${Math.max(0, window.visualViewport?.offsetTop ?? 0)}px`,
-    );
+    const vvTop = Math.max(0, window.visualViewport?.offsetTop ?? 0);
+    root.style.setProperty("--oa-vv-top", `${vvTop}px`);
+    // #3442: only render the .oa-bare::before status-bar cap when panned.
+    if (vvTop > 0) root.dataset.oaVvPanned = "";
+    else delete root.dataset.oaVvPanned;
   };
   if (users++ === 0) {
     if (typeof ResizeObserver === "function")
@@ -177,6 +178,7 @@ export function trackViewportVar(): () => void {
     root.style.removeProperty("--oa-vvh");
     root.style.removeProperty("--oa-kb");
     root.style.removeProperty("--oa-vv-top");
+    delete root.dataset.oaVvPanned;
     root.style.removeProperty("--oa-bar-top");
     root.style.removeProperty("--oa-vv-bottom");
   };

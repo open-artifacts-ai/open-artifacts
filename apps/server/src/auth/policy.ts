@@ -53,6 +53,7 @@ export type PolicyAction =
   | "data.reset"
   | "move"
   | "transfer"
+  | "copy"
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
@@ -84,6 +85,10 @@ export type OrgAction =
   | "directory.manage"
   /** Disconnect the directory (R.directoryDisconnect): the org owner, in a cookie session (the handler refuses bearer auth). */
   | "directory.disconnect"
+  /** Connect, configure, and disconnect GitHub repositories (#2619): org owner or admin. */
+  | "github.manage"
+  /** List verified fixed-field GitHub events for accessible connected repositories (#2619): active uncapped team members. */
+  | "github.read"
   /** Probe the auth and directory brokers (R.adminBrokerCheck): the org owner. */
   | "broker.check"
   /** Name (or clear) the version the instance's bus machines run (R.busRunVersion, #2552): the org owner, in a cookie session. */
@@ -147,11 +152,10 @@ export type CanCtx = {
    * to editor level and up (fail closed).
    */
   dataWriters?: DataWriters;
-  /**
-   * The caller holds a "commenter" share on this artifact. A guest cap still
-   * refuses every write, except a comment or a reply for this caller.
-   */
-  commenterShare?: boolean;
+  /** Direct page grant, independent of any space role. */
+  shareRole?: DecisionInput["shareRole"];
+  /** A space, team or public grant independently lets this caller comment. */
+  inheritedCommentAccess?: boolean;
   /** Viewer-only first thumbnail: via a share or team access, and none stored yet. */
   firstThumbnail?: boolean;
   /**
@@ -220,6 +224,7 @@ const VIEW_ONLY_REFUSED: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "publish",
   "restore",
   "upload",
+  "copy",
   "data.write",
   "data.reset",
   "data.seed",
@@ -231,6 +236,10 @@ export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
   if (ctx.plan === "viewOnly" && VIEW_ONLY_REFUSED.has(action)) return true;
+  // Copying reads the source and creates in the target space: plan-capped
+  // callers are refused by `!capped` in can() (403 via allowedUncapped), and
+  // the uncapped owner's target shared space is checked by requireTeamPlan.
+  if (action === "copy") return false;
   if (PLAN_EXEMPT.has(action) && !(ctx.suspended && action === "visibility"))
     return false;
   if (!ctx.personal) return true;
@@ -257,13 +266,6 @@ export const isCommenterRole = (role: string): boolean => role === "commenter";
 
 /** The guest role, for the few data decisions that key on it. */
 export const isGuestRole = (role: Role): boolean => role === "guest";
-
-/**
- * A plain member: neither guest nor admin nor owner. The only role an invited
- * address outside the domains may sign in by code with (codeRule, and the
- * middleware's recheck of that session).
- */
-export const isMemberRole = (role: Role): boolean => role === "member";
 
 const SPACE_RANK: Record<SpaceRole, number> = {
   viewer: 1,
@@ -418,7 +420,7 @@ export function can(
       if (capped)
         return (
           ctx.cap === "guest" &&
-          ctx.commenterShare === true &&
+          ctx.shareRole === "commenter" &&
           ctx.dataWriters === "viewers" &&
           !ctx.anonymous
         );
@@ -426,15 +428,17 @@ export function can(
         return !ctx.anonymous && level !== "viewer";
       // Anonymous callers only reach a level on a public artifact.
       return true;
-    // Anyone who can open it comments (a signed-out caller reaches a level
-    // only on a public artifact), except a capped caller (read-only on the
-    // whole API, readOnlyCap).
     case "comments.write":
-      // A guest cap refuses it, except for a guest holding a commenter share.
-      return !capped || (ctx.cap === "guest" && ctx.commenterShare === true);
+      // A Viewer grant limits members to reading unless they also have higher access.
+      return capped
+        ? ctx.cap === "guest" && ctx.shareRole === "commenter"
+        : level !== "viewer" ||
+            ctx.shareRole !== "viewer" ||
+            ctx.inheritedCommentAccess === true;
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
     case "storage":
+    case "copy":
       return !capped && !ctx.anonymous;
     case "thumbnail.write":
       if (capped || ctx.anonymous) return false;
@@ -563,6 +567,7 @@ export function orgCan(
     case "onboarding.own":
       return TEAM_ROLES.includes(m.role) && (opts.read === true || !capped);
     case "teammates.read":
+    case "github.read":
       return TEAM_ROLES.includes(m.role) && !capped;
     case "directory.manage":
     // Disconnect: owner only too (the route also needs a cookie session).

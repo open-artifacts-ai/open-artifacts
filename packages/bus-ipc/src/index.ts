@@ -1,11 +1,25 @@
-export { BRIEF_RULES, BUS_CMD, LINK_PROOF_HEADER } from "@oa/bus-protocol";
+export {
+  BRIEF_RULES,
+  BUS_CMD,
+  LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+  type LinkProofReason,
+  ReplaceKeySchema,
+} from "@oa/bus-protocol";
 export {
   connectDaemon,
   type DaemonClient,
   DaemonSilentError,
+  daemonHabits,
   daemonLinkProof,
+  daemonLinkProofResult,
+  daemonRegisterLaunch,
+  daemonRestoreState,
+  daemonSetWaiting,
   daemonStatus,
   HelloRefused,
+  type LinkProofReply,
+  type RegisterLaunchResult,
 } from "./client.ts";
 export {
   AWAY_RECENT_MS,
@@ -21,9 +35,12 @@ export {
   fitName,
   followingText,
   followText,
+  formatAgeStamp,
   hiddenAwayLine,
   lateDeliveredText,
   linkedLiveNamespace,
+  linkIssueText,
+  MAIL_AGE_STAMP_MS,
   messageHeader,
   movedName,
   neutralizeBody,
@@ -43,6 +60,7 @@ export {
   statusSaysText,
   statusSetText,
   stripTerminalControls,
+  suggestNames,
   unconfirmedText,
   unfollowText,
 } from "./copy.ts";

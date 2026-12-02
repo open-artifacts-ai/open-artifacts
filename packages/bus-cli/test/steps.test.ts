@@ -85,6 +85,7 @@ describe("checkAdapters", () => {
     expect(checkAdapters({ home: h, which: all })).toEqual({
       claude: "missing",
       opencode: "missing",
+      cyberstrike: "absent",
       pi: "missing",
       omp: "missing",
       codex: "missing",
@@ -95,6 +96,7 @@ describe("checkAdapters", () => {
     expect(checkAdapters({ home: h, which: () => false })).toEqual({
       claude: "absent",
       opencode: "absent",
+      cyberstrike: "absent",
       pi: "absent",
       omp: "absent",
       codex: "absent",
@@ -122,6 +124,7 @@ describe("checkAdapters", () => {
     expect(checkAdapters({ home: h, which: all })).toEqual({
       claude: "configured",
       opencode: "configured",
+      cyberstrike: "absent",
       pi: "configured",
       omp: "configured",
       codex: "configured",

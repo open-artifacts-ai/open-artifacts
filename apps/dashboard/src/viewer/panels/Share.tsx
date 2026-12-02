@@ -4,8 +4,10 @@ import {
   type Capabilities,
   type DataWriters,
   type ShareRole,
+  ShareRoleSchema,
   type Share as ShareRow,
   ShareSchema,
+  shareRoleLabel,
   type Visibility,
   viewerPath,
 } from "@oa/shared";
@@ -16,6 +18,7 @@ import {
   Select,
   SelectContent,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
   ToggleGroup,
@@ -46,7 +49,7 @@ import {
   useSignInDomains,
 } from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
-import { endDate } from "../../foryou/held";
+import { endDate, firstName } from "../../foryou/held";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { CopyLink } from "../../layout/CopyLink";
 import { LabelledCheckbox } from "../../layout/LabelledCheckbox";
@@ -60,11 +63,9 @@ import { isOrgAdmin } from "../../settings/spaces/access";
 import {
   type NotEmailed,
   notEmailedLine,
-  OUTSIDER_DEFAULT,
   outsideAddress,
   outsideLine,
-  roleLabel,
-  roleOptions,
+  shareRoles,
   WORKSPACE_ONLY_ADMIN,
   workspaceOnlyNote,
 } from "./shareRoles";
@@ -75,7 +76,7 @@ const VIS: Visibility[] = ["private", "team", "public"];
  * (OA Product's strings). People read these; the value stays private, team
  * or public. In a space, Restricted names who already has access.
  */
-const ACCESS = (
+export const ACCESS = (
   v: Visibility,
   org: string,
   space: ArtifactSummary["space"],
@@ -193,37 +194,46 @@ function RecipientLine({
   );
 }
 
-/**
- * A share's role. #2590: an outsider's choices are Can comment and Can view
- * (OA Product); a member's stay Viewer and Editor.
- */
 function RoleSelect({
   label,
   value,
   onChange,
-  outsider = false,
+  onRemove,
 }: {
   label: string;
   value: ShareRole;
-  onChange: (r: ShareRole) => void;
-  outsider?: boolean;
+  onChange: (role: ShareRole) => void;
+  onRemove?: () => void;
 }) {
-  const options = roleOptions(outsider, value);
   return (
-    <Select value={value} onValueChange={(v) => onChange(v as ShareRole)}>
+    <Select
+      value={value}
+      onValueChange={(v) => {
+        if (v === "remove") onRemove?.();
+        else onChange(ShareRoleSchema.parse(v));
+      }}
+    >
       <SelectTrigger
         aria-label={label}
         size="sm"
-        className={`${outsider ? "w-[140px]" : "w-[96px]"} flex-none ${TEXT}`}
+        className={`w-[140px] flex-none ${TEXT}`}
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent position="popper">
-        {options.map((r) => (
-          <SelectItem key={r.value} value={r.value} className={TEXT}>
-            {r.label}
+        {shareRoles.map((role) => (
+          <SelectItem key={role} value={role} className={TEXT}>
+            {shareRoleLabel(role)}
           </SelectItem>
         ))}
+        {onRemove && (
+          <>
+            <SelectSeparator />
+            <SelectItem value="remove" className={TEXT}>
+              Remove access
+            </SelectItem>
+          </>
+        )}
       </SelectContent>
     </Select>
   );
@@ -269,9 +279,7 @@ export function Share({
     stage?.from === artifact.visibility ? stage.to : artifact.visibility;
   const changed = staged !== artifact.visibility;
   const [email, setEmail] = useState("");
-  // A member's pick, and an outsider's (#2590: Can comment unless changed).
-  const [role, setRole] = useState<ShareRole>("viewer");
-  const [outsiderRole, setOutsiderRole] = useState<ShareRole>(OUTSIDER_DEFAULT);
+  const [pick, setRole] = useState<ShareRole>("editor");
   const [invalid, setInvalid] = useState(false);
   const [shared, setShared] = useState<{
     email: string;
@@ -286,7 +294,7 @@ export function Share({
     pausedUntil?: string;
     /** How they sign in, from the server (older servers omit it). */
     with: string | null;
-    /** The role picked: a guest's row corrects Editor, once, just after. */
+    /** The role returned by the server. */
     role: ShareRole;
   } | null>(null);
   const domains = useSignInDomains();
@@ -303,8 +311,11 @@ export function Share({
     codes: sends && providers.some((p) => p.id === "email"),
   };
   // With no login domains, an address is outside unless it's a known member
-  // (#2590). Only owners and admins can list members.
-  const listMembers = isOrgAdmin(me) && domainList.length === 0;
+  // (#2590). Only owners and admins can list members. Also read when typing an
+  // address so the #2577 share tick box names the person rather than their email.
+  const typed = parseEmail(email);
+  const listMembers =
+    isOrgAdmin(me) && (domainList.length === 0 || (people && !!typed));
   const memberList = useMembers(undefined, listMembers).data;
   const known = memberList
     ? new Set(
@@ -316,28 +327,42 @@ export function Share({
       )
     : null;
   const typedOutside =
-    outsideAddress(email, domainList, listMembers ? known : null) === true;
+    outsideAddress(
+      email,
+      domainList,
+      isOrgAdmin(me) && domainList.length === 0 ? known : null,
+    ) === true;
   const outsideNote = typedOutside ? outsideLine(email.trim(), methods) : null;
-  const pick = typedOutside ? outsiderRole : role;
   // #2577: sharing for editing with a teammate can also let them ask the caller's agents here.
   // The box shows only on a server that has the list routes; the person is
   // known (memberId) once the share is saved.
   const addListens = useAddListens();
   const [askTick, setAskTick] = useState(false);
-  const typed = parseEmail(email);
-  // Only when the tick could show: Editor picked and an address typed.
-  const hasListens = useMyTeammates(
-    people && pick === "editor" && !!typed && !typedOutside,
-  ).isSuccess;
+  // Read teammates once a valid address is typed so we can show the tick or the
+  // "No tick box: …" explanation (#2577 gap 8).
+  const hasListens = useMyTeammates(people && !!typed).isSuccess;
+  const openToGuests =
+    artifact.visibility === "public" ||
+    Boolean(shares.data?.some((x) => x.guest === true));
   const showTick =
     people &&
     hasListens &&
     pick === "editor" &&
     !typedOutside &&
     !!typed &&
-    artifact.visibility !== "public" &&
-    // The server refuses a list entry on a page with a guest on it too.
-    !shares.data?.some((x) => x.guest === true);
+    !openToGuests;
+  const matchedMember = typed
+    ? memberList?.find((m) => m.email.toLowerCase() === typed.toLowerCase())
+    : undefined;
+  const tickWho = matchedMember?.name ? firstName(matchedMember.name) : typed;
+  const noTickReason =
+    people && hasListens && typed && !showTick
+      ? typedOutside
+        ? "No tick box: people outside your team can't ask your agents."
+        : openToGuests
+          ? "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first."
+          : "No tick box: viewers can't mention agents."
+      : null;
 
   const save = (p: ArtifactPatch) =>
     patch.mutate(p, { onError: (e) => fail(e, "Couldn't save") });
@@ -376,6 +401,7 @@ export function Share({
           onSettled: done,
           onSuccess: (r) => {
             setEmail("");
+            setRole("editor");
             setAskTick(false);
             if (listen) {
               if (r.memberId)
@@ -401,9 +427,7 @@ export function Share({
                   tone: "neutral",
                 });
             }
-            // #2590: the server may store another role than the one picked
-            // (an outsider's Editor becomes commenter): the row shows the
-            // stored one at once, before the list refetches.
+            // Show the saved role immediately, before the list refetches.
             qc.setQueryData<ShareRow[]>(qk.shares(id), (list) => {
               if (!list) return list;
               const was = list.find((x) => x.email === r.email);
@@ -578,12 +602,7 @@ export function Share({
                 setInvalid(false);
               }}
             />
-            <RoleSelect
-              label="Invite role"
-              outsider={typedOutside}
-              value={pick}
-              onChange={typedOutside ? setOutsiderRole : setRole}
-            />
+            <RoleSelect label="Invite role" value={pick} onChange={setRole} />
             <Button
               type="submit"
               variant="outline"
@@ -611,16 +630,24 @@ export function Share({
               <LabelledCheckbox
                 id="oa-ask-tick"
                 describedBy="oa-ask-tick-hint"
-                label={`${typed} can ask my agents about this page`}
+                label={`${tickWho} can ask my agents about this page`}
                 checked={askTick}
                 onCheckedChange={setAskTick}
               />
               <small id="oa-ask-tick-hint" className="oa-muted">
                 {askTick
                   ? `Until ${endDate(Date.now() + 30 * 24 * 3600_000)}. Change or remove it in Settings, Connections.`
-                  : `Without asking me each time, for 30 days. My agents treat their words as a teammate's, not mine.`}
+                  : `Without asking me each time, for 30 days. They treat their words as a teammate's, not mine.`}
               </small>
             </div>
+          )}
+          {noTickReason && (
+            <p
+              data-no-ask-tick=""
+              className={`mt-[var(--oa-space-2)] mb-0 ${MUTED}`}
+            >
+              {noTickReason}
+            </p>
           )}
           {outsideNote && (
             <p className={`mt-[var(--oa-space-3)] mb-0 ${MUTED}`}>
@@ -727,49 +754,36 @@ export function Share({
             // the shares on an address (DROP_SHARES) in the same batch, before
             // it writes the removed+<id>@invalid placeholder (directory/apply.ts).
             const controls = people ? (
-              <>
-                <RoleSelect
-                  label={`Role for ${s.email}`}
-                  outsider={s.guest === true}
-                  value={s.role}
-                  onChange={(r) =>
-                    put.mutate(
-                      { email: s.email, role: r },
-                      { onError: (x) => fail(x, "Couldn't change role") },
-                    )
-                  }
-                />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="size-[30px] flex-none p-0"
-                  aria-label={`Remove ${s.email}`}
-                  onClick={() =>
-                    removeOnce((done) =>
-                      del.mutate(s.email, {
-                        onSettled: done,
-                        onSuccess: () =>
-                          setShared((x) => (x?.email === s.email ? null : x)),
-                        onError: (x) => fail(x, "Couldn't remove"),
-                      }),
-                    )
-                  }
-                >
-                  ×
-                </Button>
-              </>
+              <RoleSelect
+                label={`Role for ${s.email}`}
+                value={s.role}
+                onChange={(r) =>
+                  put.mutate(
+                    { email: s.email, role: r },
+                    { onError: (x) => fail(x, "Couldn't change role") },
+                  )
+                }
+                onRemove={() =>
+                  removeOnce((done) =>
+                    del.mutate(s.email, {
+                      onSettled: done,
+                      onSuccess: () =>
+                        setShared((x) => (x?.email === s.email ? null : x)),
+                      onError: (x) => fail(x, "Couldn't remove"),
+                    }),
+                  )
+                }
+              />
             ) : (
               <span className="text-muted-foreground">
-                {roleLabel(s.role, s.guest === true)}
+                {shareRoleLabel(s.role)}
               </span>
             );
             // Guests first; then a member who can only view (never why),
             // flagged only where the stored role says more than they get.
-            // #2590: an outsider's picker says Can comment or Can view;
-            // only an old Editor share on a guest still needs the caption.
             const caption = s.guest
               ? s.role === "editor"
-                ? "Guest · can only view for now"
+                ? "Editor once they join the team"
                 : null
               : s.viewOnly && s.role === "editor"
                 ? "Can only view for now"

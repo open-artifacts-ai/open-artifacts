@@ -32,6 +32,7 @@ import {
 import { follow } from "../src/services/follows.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -100,6 +101,10 @@ beforeAll(async () => {
   editor = await mk("tr-editor");
   viewer = await mk("tr-viewer");
   await listenEachOther(E, [owner.userId, editor.userId, viewer.userId]);
+  await connectBusAgents(owner.userId, [
+    { identityId: "id-pub-secret-1", namespace: "ns-owner", name: "Claude" },
+    { identityId: "id-pi-tr-1", namespace: "ns-owner", name: "Pi" },
+  ]);
 });
 
 /** Owner follows with Claude and Pi; the editor with Codex. */
@@ -529,11 +534,16 @@ describe("thread_reply notices (#1900)", () => {
         `Open Artifacts: ${who} replied in a comment thread you're in (version 1).`,
         threadReplies()[0]?.notice.url,
         `Thread ${tid}, comment ${cid}.`,
-        // #3139: your user's typed words, then the one-thread read.
+        // #3139, #3225: your user's typed words + reply call, else the one-thread read.
         ...(words !== undefined
-          ? [`Their words: ${JSON.stringify(words)}`]
-          : []),
-        `Read just this thread: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+          ? [
+              `Their words: ${JSON.stringify(words)}`,
+              `Reply: add_comment ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, body: "..." })}`,
+              `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+            ]
+          : [
+              `Read just this thread: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+            ]),
         tail,
       ].join("\n");
 
@@ -681,11 +691,18 @@ describe("the publishing agent joins page-wide threads (#1968)", () => {
     expect(names()).toEqual(["Claude"]);
   });
 
-  it("text-anchored threads add nobody", async () => {
+  it("text-anchored threads add the publisher too (#2610), unless notifyPageAgent is false", async () => {
     const s = await setup({}, LINKED);
     const r = await post(s.id, viewer, { anchor: TEXT });
     expect(r.status).toBe(201);
-    const t = (await r.json()) as Thread;
+    expect(toNames()).toEqual(["Claude"]);
+    bus.clear();
+    const off = await post(s.id, viewer, {
+      anchor: TEXT,
+      notifyPageAgent: false,
+    });
+    expect(off.status).toBe(201);
+    const t = (await off.json()) as Thread;
     await reply(s.id, t.id, viewer);
     expect(bus.sent).toHaveLength(0);
   });

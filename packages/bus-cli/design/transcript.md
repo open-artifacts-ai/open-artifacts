@@ -646,7 +646,7 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Claude Code wired
 No Claude Code entry for bus.example.com.
    Agents using a connector or another client aren't checked.
-[[warning]]![[/warning]]  OpenCode 1.4.2 is too old for the plugin (needs 2.0.0 or newer)
+[[warning]]![[/warning]]  OpenCode 0.9.2 is too old for the plugin (needs 1.0.0 or newer)
    Run opencode upgrade, then npx @open-artifacts/bus install again.
 [[danger]]×[[/danger]]  Pi is not wired
    Run npx @open-artifacts/bus to wire it.

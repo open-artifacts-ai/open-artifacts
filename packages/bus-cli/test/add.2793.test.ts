@@ -319,3 +319,95 @@ describe("oa-bus add (#2793 S1)", () => {
     });
   });
 });
+
+// agy S5: add gives Antigravity's entry at the
+// new instance's address the --name form; without it the file stays as it is.
+// A scratch HOME and a hand-written agy config only: no real agy runs.
+describe("oa-bus add: Antigravity's entry (agy S5)", () => {
+  const PAT = `oa_pat_${"c".repeat(40)}`;
+  const agyConfig = `{
+  "mcpServers": {
+    "oa-work": {
+      "headers": { "Authorization": "Bearer ${PAT}" },
+      "serverUrl": "https://a.example.com/mcp"
+    }
+  }
+}
+`;
+  const run = async (present: boolean, config = agyConfig) => {
+    const ctx = fakeCtx(
+      {
+        fetch: approvalServer("https://a.example.com"),
+        stdinIsTTY: true,
+        which: (c) => present && c === "agy",
+      },
+      true,
+    );
+    writeMain(ctx.home);
+    const file = join(ctx.userHome, ".gemini", "config", "mcp_config.json");
+    mkdirSync(join(file, ".."), { recursive: true });
+    if (config) writeFileSync(file, config);
+    else {
+      const dir = join(ctx.userHome, ".open-artifacts/pats");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, encodeURIComponent("https://a.example.com")),
+        PAT,
+      );
+    }
+    expect(
+      await add(
+        { address: "https://a.example.com/", name: "work", noOpen: true },
+        ctx,
+      ),
+    ).toBe(0);
+    return readFileSync(file, "utf8");
+  };
+
+  it("does not bind the main origin's slug-only PAT on add", async () => {
+    const ctx = fakeCtx(
+      {
+        fetch: approvalServer("https://a.example.com"),
+        stdinIsTTY: true,
+        which: (c) => c === "agy",
+      },
+      true,
+    );
+    writeMain(ctx.home, "https://a-example.com");
+    const dir = join(ctx.userHome, ".open-artifacts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "a-example-com-pat-token"), PAT);
+    expect(
+      await add(
+        { address: "https://a.example.com", name: "work", noOpen: true },
+        ctx,
+      ),
+    ).toBe(0);
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(ctx.userHome, ".gemini/config/mcp_config.json"),
+          "utf8",
+        ),
+      ).mcpServers["open-artifacts-work"],
+    ).toEqual({ serverUrl: "https://a.example.com/mcp" });
+    expect(ctx.all().join("\n")).not.toContain(PAT);
+  });
+  it("creates a direct native HTTP entry when add finds no agy config, even with a PAT file (#3393)", async () => {
+    const config = JSON.parse(await run(true, ""));
+    expect(config.mcpServers["open-artifacts-work"]).toEqual({
+      serverUrl: "https://a.example.com/mcp",
+    });
+  });
+  it("leaves an existing direct HTTP PAT entry intact without swapping to a proxy (#3393)", async () => {
+    const e = JSON.parse(await run(true)).mcpServers["oa-work"];
+    expect(e).toEqual({
+      serverUrl: "https://a.example.com/mcp",
+      headers: { Authorization: `Bearer ${PAT}` },
+    });
+  });
+
+  it("leaves the entry alone when agy is absent", async () => {
+    expect(await run(false)).toBe(agyConfig);
+  });
+});

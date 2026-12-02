@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { connectDaemon } from "@oa/bus-ipc";
 import { CodexProxy } from "./codex-proxy.ts";
+import { Forwarder } from "./forward.ts";
 import { busHome } from "./session.ts";
 import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
@@ -68,6 +69,49 @@ export async function startCodexProxy(opts: {
     CallToolRequestSchema,
     async (req, extra) =>
       (await proxy.call(req.params, extra.signal)) as { content: never[] },
+  );
+  await server.connect(new StdioServerTransport());
+}
+
+/**
+ * #3393: binary-only upgrade compatibility transport for legacy
+ * `mcp-proxy --for antigravity` entries still in `~/.gemini/config/mcp_config.json`
+ * before `oa-bus install` migrates them to direct HTTP. Pure stdio-to-HTTP
+ * forwarder: never mints link proofs or dials the daemon; Antigravity's native
+ * `_meta["antigravity.google/conversation_id"]` passes straight through in
+ * `tools/call` params so the server links the session natively.
+ */
+export async function startAgyCompatProxy(opts: {
+  instance: string;
+  tokenEnv?: string;
+  tokenFile?: string;
+}): Promise<void> {
+  const fwd = new Forwarder({
+    instance: opts.instance,
+    token: () =>
+      (opts.tokenEnv
+        ? process.env[opts.tokenEnv]?.trim() || undefined
+        : undefined) ?? readTokenFile(opts.tokenFile),
+    clientName: "oa-bus-agy-proxy",
+    redirectHint: "Check the instance URL in Antigravity's mcp_config.json.",
+  });
+  const instructions = await fwd
+    .hello(AbortSignal.timeout(3000))
+    .then((h) => h.instructions)
+    .catch(() => undefined);
+  const server = new Server(
+    { name: "open-artifacts", version: "0.1.0" },
+    { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
+  );
+  server.setRequestHandler(
+    ListToolsRequestSchema,
+    async (req, extra) =>
+      (await fwd.list(req.params, extra.signal)) as { tools: never[] },
+  );
+  server.setRequestHandler(
+    CallToolRequestSchema,
+    async (req, extra) =>
+      (await fwd.call(req.params, extra.signal)) as { content: never[] },
   );
   await server.connect(new StdioServerTransport());
 }

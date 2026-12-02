@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { busHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
@@ -108,7 +109,10 @@ export function agyPluginFiles(
     timeout: AGY_HOOK_TIMEOUT_S,
   };
   const hooks = {
-    [AGY_HOOK_NAME]: { SessionStart: [handler], PreInvocation: [handler] },
+    [AGY_HOOK_NAME]: {
+      SessionStart: [handler],
+      PreInvocation: [handler],
+    },
   };
   return {
     ...Object.fromEntries(
@@ -175,12 +179,19 @@ export function agyPluginState(
   const dir = agyPluginDir(home);
   if (!present(dir)) return "absent";
   if (!isDir(dir) || !present(join(dir, AGY_PLUGIN_MARKER))) return "foreign";
-  if (files === undefined)
-    // The bus's argv unknown: only that the hook runs `agy-hello`, pinned to
-    // a home (an earlier build's unpinned hook is stale, agy S2b).
-    return parseAgyPluginHome(readOr(join(dir, "hooks.json")) ?? "")?.pinned
-      ? "current"
-      : "stale";
+  if (files === undefined) {
+    // The bus's argv unknown: check that the hook runs `agy-hello`, pinned to
+    // a home (agy S2b), and no longer carries the removed PreToolUse hook (#3393).
+    const raw = readOr(join(dir, "hooks.json")) ?? "";
+    if (!parseAgyPluginHome(raw)?.pinned) return "stale";
+    try {
+      const doc = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+      if (doc?.[AGY_HOOK_NAME]?.PreToolUse !== undefined) return "stale";
+    } catch {
+      return "stale";
+    }
+    return "current";
+  }
   return Object.entries(files).every(
     ([name, text]) => readOr(join(dir, name)) === text,
   )
@@ -209,12 +220,24 @@ export function installAgyPlugin(
 
 /**
  * Removes our files and the marker, then the folder once it is empty. A
- * folder without the marker is not ours: false, nothing touched.
+ * folder without the marker is not ours: false, nothing touched. When
+ * `ownerBusHome` is given (#3201), also checks `parseAgyPluginHome(hooks.json)`
+ * so uninstalling one bus home never removes the global plugin owned by another.
  */
-export function uninstallAgyPlugin(home: string): boolean {
+export function uninstallAgyPlugin(
+  home: string,
+  ownerBusHome?: string,
+): boolean {
   const dir = agyPluginDir(home);
-  if (agyPluginState(home, undefined) === "absent") return false;
-  if (agyPluginState(home, undefined) === "foreign") return false;
+  const state = agyPluginState(home, undefined);
+  if (state === "absent" || state === "foreign") return false;
+  if (ownerBusHome !== undefined) {
+    const raw = readOr(join(dir, "hooks.json"));
+    const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
+    if (!route || route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
+      return false;
+    }
+  }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
   rmSync(join(dir, AGY_PLUGIN_MARKER), { force: true });

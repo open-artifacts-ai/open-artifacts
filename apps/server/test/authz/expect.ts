@@ -307,6 +307,7 @@ export function expected(
   // Comments: as data writes under "viewers" (a capped caller is read-only).
   if (action === "comments.write") return yes(writer || !t.session);
   if (action === "storage") return yes(writer);
+  if (action === "copy") return yes(writer);
   if (action === "thumbnail.write")
     // A viewer is eligible for the first thumbnail only, through a share or
     // a team role on a team artifact (never public visibility alone); the
@@ -336,6 +337,7 @@ const ADMIN_ACTIONS = new Set([
   "settings.manage",
   "usage.read",
   "audit.read",
+  "github.manage",
   "billing.manage",
 ]);
 
@@ -432,11 +434,11 @@ function guardExpected(
       return yes(t.team);
     case "tokens.create":
     // #1291: bus agents (GET R.busAgents), as canConnect.
-    // #1292 share-notice picks: who may connect agents. PUT also needs a
-    // cookie session (follows.test.ts; the matrix probes writes by cookie).
     case "mcp.connect":
     // #2577: the team picker's list, members uncapped.
     case "teammates.read":
+    // #2619: fixed-field GitHub events list, active uncapped team members only.
+    case "github.read":
       return yes(t.team && !t.capped);
     case "artifact.create":
       return yes(!t.capped);

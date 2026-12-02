@@ -1,20 +1,29 @@
 // agy S2: the oa-bus agy plugin (SessionStart hook) and `oa-bus agy-hello`.
 // A fake agy (deps.which, a fake process table) and a scratch HOME only.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { busHome, readAgyConversation } from "@oa/bus-adapter-claude-code";
+import { fileURLToPath } from "node:url";
+import {
+  busHome,
+  daemonSocketPath,
+  readAgyConversation,
+} from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
-import { HelloRefused } from "@oa/bus-ipc";
-import { describe, expect, it, vi } from "vitest";
+import { HelloRefused, serveDaemon } from "@oa/bus-ipc";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { agyCall } from "../src/commands/agy-call.ts";
+import * as helloCommand from "../src/commands/agy-hello.ts";
 import { AGY_HELLO_EVENT, agyHello } from "../src/commands/agy-hello.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
@@ -33,17 +42,18 @@ import {
   agyPluginDir,
   agyPluginFiles,
   agyPluginProblem,
+  uninstallAgyPlugin,
 } from "../src/steps/antigravity.ts";
+import { setHabitsOptOut } from "../src/steps/habits.ts";
 import { leftoverTargets } from "../src/steps/leftovers.ts";
 import { type Fake, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
 const BIN = ["/opt/node/bin/node", "/h/.oa-bus/bin/oa-bus.js"];
-const ON = { OA_BUS_EXPERIMENTAL_AGY: "1" };
 const REF = "0b7e6a9c-1f2d-4c3b-9a8e-7d6c5b4a3f21";
 /** The default-home hook command an earlier build wrote: no pin, so it followed the agy process's OA_BUS_HOME. */
 const LEGACY_HOOK = `f="\${OA_BUS_HOME:-$HOME/.oa-bus}/antigravity/$PPID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null; then echo '{}'; else exec '/opt/node/bin/node' '/h/.oa-bus/bin/oa-bus.js' 'agy-hello'; fi`;
 
-function setup(env: Record<string, string> = ON): {
+function setup(env: Record<string, string> = {}): {
   h: string;
   deps: AdapterDeps;
   dir: string;
@@ -63,10 +73,10 @@ const read = (p: string) => readFileSync(p, "utf8");
 const hooksOf = (dir: string) => JSON.parse(read(join(dir, "hooks.json")));
 
 describe("the oa-bus agy plugin (agy S2)", () => {
-  it("is off without OA_BUS_EXPERIMENTAL_AGY=1", async () => {
+  it("is installed when agy is present without a flag", async () => {
     const { deps, dir } = setup({});
     await installAdapters(deps);
-    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(dir)).toBe(true);
   });
 
   it("install writes plugin.json and a root hooks.json whose SessionStart runs agy-hello", async () => {
@@ -84,7 +94,10 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       timeout: 15,
     };
     expect(hooksOf(dir)).toEqual({
-      "oa-bus": { SessionStart: [handler], PreInvocation: [handler] },
+      "oa-bus": {
+        SessionStart: [handler],
+        PreInvocation: [handler],
+      },
     });
     expect(checkAdapters(deps).antigravity).toBe("configured");
   });
@@ -291,7 +304,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     expect(read(join(dir, "plugin.json"))).toBe('{"name":"mine"}');
   });
 
-  it("uninstall removes only our files, even with the switch off; the user's stay", async () => {
+  it("uninstall removes only our files; the user's stay", async () => {
     const { deps, dir } = setup();
     await installAdapters(deps);
     const r = await uninstallAdapters({ ...deps, env: {} });
@@ -318,7 +331,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
 function make(over: Partial<Ctx> = {}): Fake {
   const ctx = fakeCtx({
     which: (c) => c === "agy",
-    env: { ...ON },
+    env: {},
     service: {
       kind: "launchd" as const,
       ensure: vi.fn(async () => ({})),
@@ -344,6 +357,39 @@ function make(over: Partial<Ctx> = {}): Fake {
 }
 
 describe("install, doctor and uninstall --purge with the plugin (agy S2)", () => {
+  it("wires a no-service install and reports it on reinstall", async () => {
+    const ctx = make();
+    const opts = { label: LABEL, hub: HUB, noService: true };
+    const doctorOutput = async () => {
+      const start = ctx.all().length;
+      await doctor(ctx);
+      return ctx.all().slice(start).join("\n");
+    };
+    expect(await install(opts, ctx)).toBe(0);
+    ctx.env = {};
+    expect(await doctorOutput()).toContain("Antigravity wired");
+    expect(await install(opts, ctx)).toBe(0);
+    expect(await doctorOutput()).toContain("Antigravity wired");
+    expect(ctx.service.ensure).not.toHaveBeenCalled();
+  });
+  it.each([false, true])(
+    "doctor shows Antigravity habits without a shell flag (opt-out %s)",
+    async (optedOut) => {
+      const ctx = make();
+      await install({ label: LABEL, hub: HUB }, ctx);
+      setHabitsOptOut(ctx.home, optedOut, new Date().toISOString());
+      ctx.env = {};
+      await doctor(ctx);
+      expect(ctx.all()).toContain(
+        "[[success]]✓[[/success]]  Antigravity wired",
+      );
+      expect(ctx.all()).toContain(
+        optedOut
+          ? "Antigravity — Habits: off (you opted out)"
+          : "Antigravity — Habits: on, sent by the bus",
+      );
+    },
+  );
   it("doctor reports the plugin; purge leaves no agy folder install made", async () => {
     const ctx = make();
     expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
@@ -416,7 +462,8 @@ const payload = JSON.stringify({
   cwd: "/w/app",
   workspacePaths: ["/w"],
   transcriptPath: "/t",
-  hookEventName: "SessionStart",
+  // agy S4: SessionStart also prints the rules (antigravity-rules.test.ts).
+  hookEventName: "PreInvocation",
 });
 const events = (ctx: Ctx) =>
   read(join(ctx.home, "logs", "events.log"))
@@ -449,7 +496,7 @@ describe("oa-bus agy-hello (agy S2)", () => {
         title: async () => undefined,
         hello: async (h) => {
           hellos.push(h);
-          return "agy";
+          return { name: "agy" };
         },
         ppid: 300,
       }),
@@ -480,26 +527,93 @@ describe("oa-bus agy-hello (agy S2)", () => {
     });
   });
 
-  it("names the session from agy's title when there is one", async () => {
+  it("names the session from agy's title when there is one, without marking it chosen", async () => {
     const ctx = fakeCtx();
-    let name: unknown;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
     await agyHello(ctx, {
       stdin: async () => payload,
       proc: (pid) => TABLE[pid] ?? null,
       procStart: () => "t0",
       title: async () => "Bus Check",
       hello: async (h) => {
-        name = h.proposed_name;
-        return "bus-check";
+        seen = h;
+        return { name: "bus-check" };
       },
       ppid: 300,
     });
-    expect(name).toBe("bus-check");
+    expect(seen?.proposed_name).toBe("bus-check");
+    expect(seen?.name_chosen).toBeUndefined();
+    expect(readAgyConversation(ctx.home, 200)?.nameChosen).toBeUndefined();
+  });
+
+  it("prefers a person's /rename over the automatic title and marks name_chosen (#3386)", async () => {
+    const ctx = fakeCtx();
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      renamed: () => "OA Routes - title check",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "OA Routes - title check" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("OA Routes - title check");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "OA Routes - title check",
+      nameChosen: true,
+    });
+  });
+
+  it("resolves a pre-conversation /rename (id-less history.jsonl + annotations/<id>.pbtxt) through default renamed reader", async () => {
+    const agyData = mkdtempSync(join(tmpdir(), "ob-agy-prehello-"));
+    mkdirSync(join(agyData, "annotations"), { recursive: true });
+    writeFileSync(
+      join(agyData, "history.jsonl"),
+      `${JSON.stringify({
+        display: "/rename agy link demo",
+        timestamp: Date.now(),
+        workspace: "/w/app",
+        type: "slash_command",
+      })}\n`,
+    );
+    writeFileSync(
+      join(agyData, "annotations", `${REF}.pbtxt`),
+      'title:"agy link demo"',
+    );
+    const ctx = fakeCtx();
+    ctx.env.ANTIGRAVITY_APP_DATA_DIR = agyData;
+    let seen: { proposed_name?: string; name_chosen?: boolean } | undefined;
+    const title = vi.fn(async () => "Automatic Summary");
+    await agyHello(ctx, {
+      stdin: async () => payload,
+      proc: (pid) => TABLE[pid] ?? null,
+      procStart: () => "t0",
+      title,
+      hello: async (h) => {
+        seen = h;
+        return { name: "agy link demo" };
+      },
+      ppid: 300,
+    });
+    expect(seen?.proposed_name).toBe("agy link demo");
+    expect(seen?.name_chosen).toBe(true);
+    expect(title).not.toHaveBeenCalled();
+    expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+      name: "agy link demo",
+      nameChosen: true,
+    });
   });
 
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {
     const ctx = fakeCtx();
-    const hello = vi.fn(async () => "x");
+    const hello = vi.fn(async () => ({ name: "x" }));
     expect(
       await agyHello(ctx, {
         stdin: async () => payload,
@@ -522,7 +636,7 @@ describe("oa-bus agy-hello (agy S2)", () => {
       proc: (pid) => TABLE[pid] ?? null,
       procStart: () => "t0",
       title: async () => undefined,
-      hello: async () => "x",
+      hello: async () => ({ name: "x" }),
       ppid: 300,
     });
     expect(events(bad).at(-1)).toMatchObject({ reason: "bad_payload" });
@@ -549,5 +663,223 @@ describe("oa-bus agy-hello (agy S2)", () => {
     expect(events(refused).at(-1)).toMatchObject({ reason: "refused" });
     // Not recorded: the hook's shell tries again at the next model call.
     expect(readAgyConversation(refused.home, 200)).toBeUndefined();
+  });
+});
+
+describe("legacy agy-call PreToolUse upgrade path (#3393)", () => {
+  let bundleDir = "";
+  let cliBundle = "";
+
+  beforeAll(async () => {
+    bundleDir = mkdtempSync(join(tmpdir(), "ob-agy-call-cli-"));
+    cliBundle = join(bundleDir, "cli.mjs");
+    await build({
+      entryPoints: [fileURLToPath(new URL("../src/cli.ts", import.meta.url))],
+      outfile: cliBundle,
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      mainFields: ["module", "main"],
+      banner: {
+        js: [
+          'import { createRequire as __obCreateRequire } from "node:module";',
+          "const require = __obCreateRequire(import.meta.url);",
+        ].join("\n"),
+      },
+      alias: {
+        "@oa/shared/harness-skills": fileURLToPath(
+          new URL("../../shared/src/harness-skills.ts", import.meta.url),
+        ),
+        "@oa/shared/secrets": fileURLToPath(
+          new URL("../../shared/src/secrets.ts", import.meta.url),
+        ),
+      },
+      define: { __OA_BUS_VERSION__: JSON.stringify("0.0.0-test") },
+      external: ["bufferutil", "utf-8-validate"],
+      logLevel: "warning",
+    });
+  }, 30_000);
+
+  afterAll(() => {
+    if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
+  });
+
+  it("keeps an older ~/.gemini PreToolUse hook allowing calls with zero daemon IPC until oa-bus install removes it", async () => {
+    const { h, deps, dir } = setup();
+    await installAdapters(deps);
+
+    // Seed the older hooks.json that still invokes `oa-bus agy-call` on PreToolUse.
+    const handler = {
+      type: "command",
+      command: agyHookCommand(BIN, join(h, ".oa-bus")),
+      timeout: 15,
+    };
+    const oldHooks = {
+      "oa-bus": {
+        SessionStart: [handler],
+        PreInvocation: [handler],
+        PreToolUse: [
+          {
+            matcher: "call_mcp_tool",
+            hooks: [
+              {
+                ...handler,
+                command: `export OA_BUS_HOME='${join(h, ".oa-bus")}'; exec '${BIN[0]}' '${BIN[1]}' 'agy-call'`,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    writeFileSync(
+      join(dir, "hooks.json"),
+      `${JSON.stringify(oldHooks, null, 2)}\n`,
+    );
+
+    // Doctor/check flags the old PreToolUse hook as stale whether or not busBin is known.
+    expect(checkAdapters(deps).antigravity).toBe("missing");
+    expect(checkAdapters({ ...deps, busBin: undefined }).antigravity).toBe(
+      "missing",
+    );
+
+    // Before `oa-bus install` runs, invoking the upgraded CLI via the old hook
+    // still returns `{"decision":"allow"}` with exit 0 and touches no daemon socket,
+    // including for a >256 KiB publish payload and empty stdin.
+    const sockHome = mkdtempSync(
+      join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oa-ac-"),
+    );
+    let ipcCalls = 0;
+    const srv = await serveDaemon({
+      path: daemonSocketPath(sockHome),
+      onHello: () => {
+        ipcCalls++;
+        return { error: "unexpected" };
+      },
+      onFrame: () => {
+        ipcCalls++;
+        return undefined;
+      },
+      onLinkProof: () => {
+        ipcCalls++;
+        return { bound: false };
+      },
+    });
+    const runHook = (stdinPayload: string) =>
+      new Promise<{ code: number | null; out: string; err: string }>(
+        (resolve, reject) => {
+          const child = spawn(process.execPath, [cliBundle, "agy-call"], {
+            env: { ...process.env, HOME: h, OA_BUS_HOME: sockHome },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          child.stdin.on("error", () => {});
+          let out = "";
+          let err = "";
+          child.stdout.on("data", (d) => {
+            out += d;
+          });
+          child.stderr.on("data", (d) => {
+            err += d;
+          });
+          child.on("error", reject);
+          child.on("close", (code) =>
+            resolve({ code, out: out.trim(), err: err.trim() }),
+          );
+          child.stdin.end(stdinPayload);
+        },
+      );
+    try {
+      const bigEvent = JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: REF,
+        stepIdx: 1,
+        toolCall: {
+          name: "call_mcp_tool",
+          id: "call_123456789abc",
+          args: {
+            ServerName: "open-artifacts",
+            ToolName: "publish_artifact",
+            Arguments: { content: "x".repeat(270 * 1024) },
+          },
+        },
+      });
+      for (const payload of [bigEvent, "{}"]) {
+        const res = await runHook(payload);
+        expect(res.code, res.err).toBe(0);
+        expect(JSON.parse(res.out)).toEqual({ decision: "allow" });
+      }
+      expect(ipcCalls).toBe(0);
+    } finally {
+      await srv.close();
+      rmSync(sockHome, { recursive: true, force: true });
+    }
+
+    // Running `oa-bus install` removes PreToolUse while keeping SessionStart + PreInvocation.
+    await installAdapters(deps);
+    expect(hooksOf(dir)).toEqual({
+      "oa-bus": {
+        SessionStart: [handler],
+        PreInvocation: [handler],
+      },
+    });
+    expect(checkAdapters(deps).antigravity).toBe("configured");
+    expect(checkAdapters({ ...deps, busBin: undefined }).antigravity).toBe(
+      "configured",
+    );
+  });
+
+  it("agyCall unit shim always allows without reading stdin or touching configs", async () => {
+    const ctx = fakeCtx();
+    const stdin = vi.spyOn(helloCommand, "readStdin");
+    try {
+      expect(await agyCall(ctx)).toBe(0);
+      expect(ctx.out().map((line) => JSON.parse(line))).toEqual([
+        { decision: "allow" },
+      ]);
+      expect(stdin).not.toHaveBeenCalled();
+    } finally {
+      stdin.mockRestore();
+    }
+  });
+
+  it("uninstall removes the global agy plugin only when its hook is pinned to this bus home (#3201)", async () => {
+    const { h, deps, dir } = setup();
+    const moved = join(h, ".oa-bus-moved");
+    const defaultBus = join(h, ".oa-bus");
+
+    // Layout 1: moved home owns the plugin; uninstalling the default home must leave it untouched.
+    await installAdapters({ ...deps, busHome: moved });
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(parseAgyPluginHome(read(join(dir, "hooks.json")))).toEqual({
+      home: moved,
+      pinned: true,
+    });
+
+    // Uninstalling the owning moved home removes the plugin.
+    await uninstallAdapters({ ...deps, busHome: moved });
+    expect(existsSync(dir)).toBe(false);
+
+    // Layout 2: default home owns the plugin; uninstalling a moved home leaves it untouched,
+    // and uninstalling the default home removes it.
+    await installAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, moved)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters({ ...deps, busHome: moved });
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+
+    // Malformed hooks.json (null route) is never deleted when ownerBusHome is checked.
+    await installAdapters(deps);
+    writeFileSync(join(dir, "hooks.json"), "{not-json");
+    expect(uninstallAgyPlugin(h, defaultBus)).toBe(false);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
+    await uninstallAdapters(deps);
+    expect(existsSync(join(dir, "hooks.json"))).toBe(true);
   });
 });

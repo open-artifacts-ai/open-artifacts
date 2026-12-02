@@ -128,6 +128,12 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
       mkdtempSync(join(tmpdir(), "ob-an-")),
       "announced.json",
     ),
+    // #3530: never the real ~/.oa-bus/restore-sessions.json: a temp one, unless
+    // a test brings its own (a restart test shares one across two runs).
+    restoreFile: join(
+      mkdtempSync(join(tmpdir(), "ob-rs-")),
+      "restore-sessions.json",
+    ),
     // A queued send answers at once unless a test waits for delivered (C17).
     deliveredWaitMs: 0,
     ...over,
@@ -152,6 +158,7 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
         mkdtempSync(join(tmpdir(), "ob-cl-")),
         "claude-links.json",
       ),
+      pendingDir: mkdtempSync(join(tmpdir(), "ob-cpend-")),
       // #2793 S3b: never the real guests file, transcripts or Claude settings.
       guestsFile: join(
         mkdtempSync(join(tmpdir(), "ob-cg-")),
@@ -181,6 +188,7 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
     // Never the user's `codex` or ~/.codex.
     codex: {
       home: mkdtempSync(join(tmpdir(), "ob-cx-")),
+      discover: false,
       resolveBin: () => undefined,
       run: async () => {
         throw new Error("no codex in tests");
@@ -197,8 +205,9 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
       ),
       ...over.codex,
     },
-    // agy S2: never the real ~/.oa-bus/antigravity-agents.json.
+    // agy S2: never the real ~/.oa-bus/antigravity-agents.json or ~/.gemini/antigravity-cli.
     antigravity: {
+      cliHome: mkdtempSync(join(tmpdir(), "ob-agcli-")),
       agentsFile: join(
         mkdtempSync(join(tmpdir(), "ob-ag-")),
         "antigravity-agents.json",

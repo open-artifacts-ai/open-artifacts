@@ -35,12 +35,22 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import {
+  fitItemsToBudget,
+  type OversizedDataDocSummary,
+  summarizeOversizedDoc,
+} from "../mcp/size-budget.js";
+import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
   THREAD_REPLY_NOTICES_MAX,
 } from "../services/comment-rules.js";
+import {
+  deliverMemberPush,
+  type PushItem,
+  queuePush,
+} from "../services/push.js";
 import { indexVersionOrThrow } from "../services/search.js";
 import {
   captureThumbnail,
@@ -70,6 +80,8 @@ import {
   heldOf,
   heldScan,
   heldTargets,
+  type ImportThread,
+  importThreads,
   insertComment,
   insertExtras,
   insertThread,
@@ -1001,6 +1013,54 @@ export class ArtifactRuntime extends DurableObject<Env> {
     };
   }
 
+  /** #3473 P3: byte-budgeted variant of `list()` for default MCP `artifact_data_list` calls. */
+  listBudgeted(
+    collection: string,
+    cursor: string | undefined,
+    limit: number,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    const c = dataName(collection, "collection");
+    const n = limitOf(limit);
+    const cur = decodeCursor(cursor, ["u", "i"] as const);
+    const params: SqlParam[] = cur
+      ? [c, cur.u, cur.u, cur.i, n + 1]
+      : [c, n + 1];
+    const rows = this.sql
+      .exec<DocRow>(
+        `select id, data, updated_at, updated_by, outsider from docs where collection = ?
+         ${cur ? "and (updated_at > ? or (updated_at = ? and id > ?))" : ""}
+         order by updated_at, id limit ?`,
+        ...params,
+      )
+      .toArray();
+    const items = rows.slice(0, n);
+    const docs = items.map(toDoc);
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(docs, 160, maxBytes, summarizeOversizedDoc);
+    if (trimmed || oversized) {
+      const lastKept = items[kept.length - 1];
+      return {
+        items: kept,
+        nextCursor:
+          rows.length > kept.length && lastKept
+            ? encodeCursor({ u: lastKept.updated_at, i: lastKept.id })
+            : null,
+      };
+    }
+    const last = items[items.length - 1];
+    return {
+      items: docs,
+      nextCursor:
+        rows.length > n && last
+          ? encodeCursor({ u: last.updated_at, i: last.id })
+          : null,
+    };
+  }
+
   /** Typed equality filter, ordered by (orderBy value | updated_at, id), keyset-paginated. */
   query(collection: string, q: DataQueryInput): Page<DataDoc> {
     const c = dataName(collection, "collection");
@@ -1655,6 +1715,47 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (cur === null || cur > t) await this.ctx.storage.setAlarm(t);
   }
 
+  /** Requests held by whenIndexed, each waiting for its version's index job to settle. */
+  private indexWaiters = new Set<{ version: number; done: () => void }>();
+
+  private indexPending(version: number): boolean {
+    return this.pendingIndex()?.version === version;
+  }
+
+  /** The index job a waiter holds on is gone or was replaced: they answer. */
+  private notifyIndexWaiters(): void {
+    for (const w of [...this.indexWaiters])
+      if (!this.indexPending(w.version)) w.done();
+  }
+
+  /**
+   * GET versions `wait`: resolves true once `version`'s index job is no longer
+   * pending (indexed, given up, or replaced by a newer version), false when
+   * `ms` (at most LIMITS.indexWaitMaxMs) pass first. Woken by the job's own end,
+   * never by a timer poll; the timer is only the bound. No side effects.
+   */
+  async whenIndexed(version: number, ms: number): Promise<boolean> {
+    if (!Number.isSafeInteger(version) || version < 1)
+      fail("bad_request", "invalid version");
+    if (!this.indexPending(version)) return true;
+    const bound = Math.min(Math.max(0, Math.floor(ms)), LIMITS.indexWaitMaxMs);
+    return await new Promise<boolean>((resolve) => {
+      const waiter = {
+        version,
+        done: () => {
+          clearTimeout(timer);
+          this.indexWaiters.delete(waiter);
+          resolve(true);
+        },
+      };
+      const timer = setTimeout(() => {
+        this.indexWaiters.delete(waiter);
+        resolve(false);
+      }, bound);
+      this.indexWaiters.add(waiter);
+    });
+  }
+
   /**
    * Queues search indexing of `version` (C3): one pending job per artifact.
    * A newer version replaces the job (attempts reset, due INDEX_DELAY_MS from
@@ -1692,6 +1793,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       version,
       due,
     );
+    // A newer version replaced the job: a request held on the older one answers.
+    if (this.indexWaiters.size > 0) this.notifyIndexWaiters();
     if (thumb && serverThumbnails(this.env))
       this.sql.exec(
         `insert into thumb_job (id, artifact_id, version, attempts, due, state)
@@ -1845,6 +1948,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
       : null;
   }
 
+  /** A reserved name in the existing binding gives each member one delivery queue and one alarm. */
+  private delivery: Promise<void> = Promise.resolve();
+
+  async pushEvent(
+    userId: string,
+    item?: PushItem,
+    wakeAt?: number,
+  ): Promise<void> {
+    if (this.ctx.id.name !== `push:${userId}`)
+      throw new Error("Wrong push recipient");
+    return this.runPush(userId, item, wakeAt);
+  }
+
+  private runPush(userId: string, item?: PushItem, wakeAt?: number) {
+    const work = this.delivery.then(async () => {
+      // The name can be absent when an alarm wakes a hibernated object.
+      await this.ctx.storage.put("pushRecipient", userId);
+      if (wakeAt !== undefined) return this.armAt(wakeAt);
+      const now = this.now();
+      if (item) await queuePush(this.env, [userId], item, now);
+      try {
+        const { next } = await deliverMemberPush(this.env, userId, now);
+        if (next === null) await this.ctx.storage.deleteAlarm();
+        else await this.ctx.storage.setAlarm(next);
+      } catch (error) {
+        // On an event there is no firing alarm to retry an interrupted database operation.
+        if (item) await this.armAt(now + 1000);
+        throw error;
+      }
+    });
+    this.delivery = work.catch(() => {});
+    return work;
+  }
+
   /**
    * One alarm, multiplexed by the next due time of both kinds of work:
    * - Socket lifetime: closes sockets older than LIMITS.signedUrlTtlSec (minus
@@ -1862,6 +1999,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * Re-arms for the oldest remaining socket or the pending job.
    */
   override async alarm(): Promise<void> {
+    const name = this.ctx.id.name;
+    const recipient = name
+      ? name.startsWith("push:")
+        ? name.slice(5)
+        : null
+      : await this.ctx.storage.get<string>("pushRecipient");
+    if (recipient) return this.runPush(recipient);
     const sockets = this.ctx.getWebSockets();
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
@@ -1908,6 +2052,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           );
       }
     }
+    // The job ended (indexed, or dropped after its attempts): held requests answer.
+    if (indexDue && this.indexWaiters.size > 0) this.notifyIndexWaiters();
     if (!indexDue && thumb && (thumb.attempts === 0 || thumb.due <= now))
       await this.runThumbnail(thumb);
     // #2851: the hold retry shares this alarm; it never waits on or delays the other work.
@@ -2315,7 +2461,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
-    request?: { commentId: string; key: string };
+    request?: { commentId: string; key: string; sessionKey?: string };
   }): StoredComment {
     this.checkBody(a.body, a.allowEmpty);
     this.ensureSchema();
@@ -2353,6 +2499,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
             a.request.commentId,
             a.actor,
             a.request.key,
+            a.request.sessionKey,
           )
         : undefined;
       if (askedBy) extras = { ...extras, askedBy };
@@ -3127,6 +3274,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return out;
   }
 
+  /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
+  commentsImport(threads: ImportThread[]): void {
+    if (threads.length === 0) return;
+    this.ensureSchema();
+    this.ctx.storage.transactionSync(() => {
+      importThreads(this.sql, threads);
+    });
+  }
+
   /** Wipes all data (called by purge). The schema is recreated lazily on next use. */
   async destroy(): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) {
@@ -3146,6 +3302,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 type RpcMethods =
   | "get"
   | "list"
+  | "listBudgeted"
   | "count"
   | "capUsage"
   | "query"
@@ -3197,6 +3354,7 @@ type RpcMethods =
   | "commentsStatus"
   | "commentsEdit"
   | "commentsDelete"
+  | "commentsImport"
   | "destroy";
 
 /**

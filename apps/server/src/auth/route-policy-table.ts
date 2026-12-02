@@ -117,6 +117,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /__oa/oauth-store/copy": {
     public: "OAuth store copy; 404 unless OAUTH_COPY_KEY is set",
   },
+  "GET /api/v1/me/handle": { user: "the caller" },
   "GET /api/v1/me": { user: "the caller" },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
@@ -138,9 +139,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
   "DELETE /api/v1/me/push/subscriptions/:id": { user: "the caller" },
-  // #1292: the caller's own share-notice picks; PUT browser sessions only (handler).
-  "GET /api/v1/bus/share-notices": { org: "mcp.connect" },
-  "PUT /api/v1/bus/share-notices": { org: "mcp.connect" },
   "GET /api/v1/members": { org: "members.manage" },
   "POST /api/v1/members": { org: "members.manage" },
   "PATCH /api/v1/members/:id": { org: "members.manage" },
@@ -228,6 +226,48 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // Probes the auth and directory brokers through the real transport: the
   // org owner only (admins too get 404).
   "POST /api/v1/admin/broker-check": { org: "broker.check" },
+  // #2619 GitHub events integration: signed HMAC webhook (no session), owner/admin
+  // repo management, and active non-guest member scoped event read.
+  "POST /webhooks/github": {
+    signed: "GitHub X-Hub-Signature-256 HMAC-SHA256 over raw body",
+  },
+  "GET /api/v1/integrations/github/app": { org: "github.manage" },
+  "POST /api/v1/integrations/github/app/manifest": { org: "github.manage" },
+  "GET /api/v1/integrations/github/app/callback": {
+    user: "owner/admin interactive browser session (the handler); refusals redirect cleanly",
+  },
+  "POST /api/v1/integrations/github/app/verify": { org: "github.manage" },
+  "DELETE /api/v1/integrations/github/app": { org: "github.manage" },
+  "GET /api/v1/integrations/github/repos": { org: "github.manage" },
+  "PUT /api/v1/integrations/github/repos": { org: "github.manage" },
+  "GET /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "PATCH /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+    org: "github.manage",
+  },
+  "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+    org: "github.manage",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/checks": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/releases": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/contents": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/repos/:owner/:name/diff": {
+    org: "github.read",
+  },
+  "GET /api/v1/integrations/github/events": { org: "github.read" },
   // Parity 2: dismiss a notice (R.noticeDismiss). guest_shares: one's own,
   // any non-guest member; guest_summary: install-wide, the org owner only.
   "POST /api/v1/notices/guest_shares/dismiss": { org: "notices.own" },
@@ -260,6 +300,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
+  // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
+  [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),
@@ -314,6 +356,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #2426 B, #2536: the asks a viewer may see in a page's slots. Read access to
   // the page is the floor; the handler filters by access to each ask's home.
   [`GET ${ARTS}/ask-slots`]: art("comments.read"),
+  // #2536: placing or removing an ask slot on a page: editor or owner only;
+  // placing also checks comments.read on the ask's home artifact.
+  [`PUT ${ARTS}/ask-slots/:key`]: art("publish", signedIn),
+  [`DELETE ${ARTS}/ask-slots/:key`]: art("publish", signedIn),
   // #682 comments: the floor is read access; the handler applies comments_off,
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
@@ -452,10 +498,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /bus/machines/:id/revoke": {
     public: "revoke; form CSRF, the caller's own machine only",
   },
-  // #1299: as PUT R.shareNotices, a plan cap refuses the save.
-  "POST /bus/share-notices": {
-    public: "share notices; form CSRF, checks canConnect, plan cap refuses",
-  },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
   // #2552 the version the instance names: owner only, cookie session only (handler).
   "PUT /api/v1/bus/run-version": { org: "bus.run_version" },
@@ -470,8 +512,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/bus/agents": { org: "mcp.connect" },
   // #1296 role addresses; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/roles": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles": { org: "mcp.connect" },
   "PUT /api/v1/bus/roles": { org: "mcp.connect" },
   "DELETE /api/v1/bus/roles/:id": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/proposals/:id": { org: "mcp.connect" },
   // #1567 project links; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/links": { org: "mcp.connect" },
   "PUT /api/v1/bus/links": { org: "mcp.connect" },
@@ -643,7 +687,15 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   resolve_comment: art("comments.write"),
   withdraw_ask: art("comments.write"),
   edit_comment: art("comments.write"),
+  place_ask: art("publish"),
+  remove_ask_slot: art("publish"),
   list_spaces: { user: "the caller's own publishable spaces" },
   // #1372: proposes only (the caller's own hub); offered while the bus is on.
   bus_role_propose: { org: "mcp.connect" },
+  // #2619 Step 2: shared read-only GitHub App tools (repo access checked per call).
+  github_get_pr: { org: "github.read" },
+  github_get_checks: { org: "github.read" },
+  github_list_releases: { org: "github.read" },
+  github_get_file: { org: "github.read" },
+  github_get_diff: { org: "github.read" },
 };

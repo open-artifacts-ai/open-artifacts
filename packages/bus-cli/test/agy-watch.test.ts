@@ -20,6 +20,7 @@ import {
   agyMailboxHas,
   agyStateDir,
   agyWatchLive,
+  ProcStartUnknownError,
   readAgyWatch,
   writeAgyConversation,
   writeAgyWatch,
@@ -785,7 +786,7 @@ describe("oa-bus agy-watch (agy S3)", () => {
       proc: (p) => table[p] ?? null,
       procStart: (p) => starts.get(p) ?? null,
       title: async () => undefined,
-      hello: async () => "agy",
+      hello: async () => ({ name: "agy" }),
       ppid: SHELL,
       watcherLive: (agy, s) =>
         agyWatchLive(ctx.home, agy, s, (p) => starts.get(p) ?? null),
@@ -860,6 +861,95 @@ describe("oa-bus agy-watch (agy S3)", () => {
     const line = "/h/.oa-bus/bin/oa-bus agy-watch";
     expect(agyWatchStep(line)).toContain("BypassSandbox: true");
     expect(agyWatchStep(line).endsWith(line)).toBe(true);
+  });
+
+  it("#3583: survives transient ProcStartUnknownError on liveness ticks, keeps delivering, and still exits on genuine exit or PID reuse", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { ctx, h, calls, send, acked, inBox, agyTakes } = await setup();
+      let psMode: "ok" | "timeout" | "gone" | "reused" = "ok";
+      const logs: string[] = [];
+      const run = agyWatch(ctx, {
+        proc: (p) => table[p] ?? null,
+        procStart: (p) => {
+          if (p === AGY) {
+            if (psMode === "timeout") throw new ProcStartUnknownError(p);
+            if (psMode === "gone") return null;
+            if (psMode === "reused") return "t-reused";
+          }
+          return starts.get(p) ?? null;
+        },
+        ppid: SHELL,
+        pid: W1,
+        env: ENV,
+        send: async (bin, conversation, text): Promise<SendResult> => {
+          agyTakes(bin, conversation, text);
+          return { ok: true };
+        },
+        mailbox: () => "absent",
+        now: () => 1_000_000,
+        connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+        rejoin: async (hello) => {
+          (await connectDaemon({ path: h.socketPath, hello })).close();
+        },
+        log: (l) => logs.push(l),
+        onStop: () => {},
+      });
+      await vi.waitFor(() => expect(readAgyWatch(ctx.home, AGY)?.pid).toBe(W1));
+
+      // Transient ps timeout on liveness tick: watcher stays alive and delivers messages.
+      psMode = "timeout";
+      expect(() => vi.advanceTimersByTime(10_000)).not.toThrow();
+      psMode = "ok";
+      const id = send("after laptop wake");
+      await vi.waitFor(() => expect(acked(id)).toBe(1));
+      expect(calls).toHaveLength(1);
+      expect(inBox(id)).toBe(1);
+
+      // Genuine parent exit: exits cleanly.
+      psMode = "gone";
+      vi.advanceTimersByTime(10_000);
+      expect(await run).toBe(0);
+      expect(logs.join("\n")).toMatch(/Antigravity session ended/);
+
+      // Second watcher: survives a transient timeout, then exits cleanly on PID reuse.
+      psMode = "ok";
+      const logs2: string[] = [];
+      const run2 = agyWatch(ctx, {
+        proc: (p) => table[p] ?? null,
+        procStart: (p) => {
+          if (p === AGY) {
+            if (psMode === "timeout") throw new ProcStartUnknownError(p);
+            if (psMode === "reused") return "t-reused";
+          }
+          return starts.get(p) ?? null;
+        },
+        ppid: SHELL,
+        pid: W2,
+        env: ENV,
+        send: async (bin, conversation, text): Promise<SendResult> => {
+          agyTakes(bin, conversation, text);
+          return { ok: true };
+        },
+        mailbox: () => "absent",
+        now: () => 1_000_000,
+        connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+        rejoin: async (hello) => {
+          (await connectDaemon({ path: h.socketPath, hello })).close();
+        },
+        log: (l) => logs2.push(l),
+        onStop: () => {},
+      });
+      await vi.waitFor(() => expect(readAgyWatch(ctx.home, AGY)?.pid).toBe(W2));
+      psMode = "timeout";
+      expect(() => vi.advanceTimersByTime(10_000)).not.toThrow();
+      psMode = "reused";
+      vi.advanceTimersByTime(10_000);
+      expect(await run2).toBe(0);
+      expect(logs2.join("\n")).toMatch(/Antigravity session ended/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

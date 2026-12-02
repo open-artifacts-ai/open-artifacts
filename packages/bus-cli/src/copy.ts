@@ -15,6 +15,7 @@ const MIN = 10 * 60_000;
 export type HarnessName =
   | "claude"
   | "opencode"
+  | "cyberstrike"
   | "pi"
   | "omp"
   | "codex"
@@ -24,6 +25,7 @@ export type HarnessName =
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   codex: "Codex",
@@ -35,6 +37,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
 export const KIND_LABEL: Record<AgentKind, string> = {
   "claude-code": "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   hermes: "Hermes",
@@ -226,7 +229,7 @@ export function copy(
       done(`Token saved to ${path}`, tokenTail(token, more)),
     /**
      * After approval: the instance, and its /bus page, where this machine is
-     * revoked and share notices are picked. One line when it fits in 80.
+     * revoked. One line when it fits in 80.
      */
     connected: (origin: string) => {
       const page = `${origin}${BUS_ROUTES.page}`;
@@ -290,6 +293,12 @@ export function copy(
     // After the configured line, when the Hermes plugin was copied and enabled.
     hermesRestart: () =>
       next("Restart running Hermes sessions and gateways to load the plugin."),
+    // After the configured line, when OpenCode v1's in-process plugin was written.
+    opencodeV1Restart: () =>
+      next("Restart running OpenCode sessions to load the plugin."),
+    // After the configured line, when CyberStrike's in-process plugin was written.
+    cyberstrikeRestart: () =>
+      next("Restart running CyberStrike sessions to load the plugin."),
     // After uninstall removed the Hermes plugin folder with no hermes binary to disable it.
     hermesNoCli: (config: string) => [
       warn("Hermes isn't on PATH, so oa-bus may still be enabled in Hermes."),
@@ -578,6 +587,9 @@ export function copy(
       "  skill        Save this instance's skill for your harnesses (--check only reports)",
       "  uninstall    Remove what install added",
       "  status       Who is on the bus, from this folder",
+      "  restore      Reopen saved sessions from this machine in terminal tabs",
+      "  start        Start a new role in a terminal tab",
+      "  menubar      on, off, status or run: macOS menu-bar icon for the bus",
       "  logs         The daemon log",
       "  doctor       Check the install and say what to fix",
       "  daemon       Run the daemon in this terminal",
@@ -597,6 +609,8 @@ export function copy(
       "               --check            only report what is set up; change nothing",
       "               --habits | --no-habits | --show-habits",
       "                                  turn the rules the bus sends to sessions on or off, or show them",
+      "               --menubar | --no-menubar",
+      "                                  turn the macOS menu-bar icon on or off",
       "               --no-service       skip the launchd or systemd step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
@@ -608,9 +622,17 @@ export function copy(
       "  add          --name <name>      the local name for the instance (default: from its address)",
       "               --no-open          do not open a browser for approval",
       "  use          --none             turn down the instance this repo suggests",
+      "  status       --agents           all agents, full status text",
+      "               --messages         today's late deliveries",
+      "               --instances        instances and folder mappings",
+      "               --links            live Claude session link status",
+      "               --json             machine-readable JSON on stdout (v: 1; fields: v, version, verdict,",
+      "                                  machine, daemon, instances, folders, attention, project,",
+      "                                  other_projects, messages, links, agents_page_url)",
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
+      "  start        --name <role>, --app <claude|codex|pi>, --dir <folder>, --message <text>",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
     ],
     skipped: (h: HarnessName, reason: string) => [
@@ -812,6 +834,27 @@ export function copy(
       fail(`Antigravity is not wired: ${clip(file, 33)} isn't valid JSON`),
       next(`Fix that file, then run ${bus} again.`),
     ],
+    // #3393, doctor: an Open Artifacts entry in agy's config links sessions directly.
+    agyPagesLinked: (name: string, host: string, instance?: string) =>
+      done(
+        `Antigravity's ${clip(name, 32)} entry links sessions directly (${clip(host, 40)}${instance ? `, instance ${instance}` : ""})`,
+      ),
+    // #3393, doctor: a legacy agy proxy entry is still in agy's config; install migrates it.
+    agyPagesPending: (name: string) => [
+      warn(
+        `Antigravity's ${clip(name, 32)} entry still uses the removed oa-bus proxy`,
+      ),
+      next(
+        `Run ${bus} to restore direct linking, then start a new agy session.`,
+      ),
+    ],
+    // Doctor: a legacy proxy entry belongs to another bus home.
+    agyPagesLeft: (note: string) => [
+      warn(
+        "An Antigravity Open Artifacts entry still uses another bus's proxy",
+      ),
+      next(note),
+    ],
     // Doctor, when ~/.gemini/config/plugins/oa-bus is a folder install didn't make.
     agyPluginForeign: (dir: string) => [
       fail(`Antigravity is not wired: ${clip(dir, 33)} isn't oa-bus's`),
@@ -825,6 +868,14 @@ export function copy(
     // agy S3, doctor: the one rule that lets a session start its watcher without asking.
     agyRulePresent: () =>
       done("Antigravity may start the bus watcher without asking"),
+    agyToolsMissing: (rules: string[]) => [
+      warn(
+        `Antigravity bus tool grants missing or restricted: ${rules.join(", ")}`,
+      ),
+      next(
+        `Run ${bus} to restore missing grants. Review any explicit ask or deny entries in Antigravity settings.`,
+      ),
+    ],
     agyRuleMissing: () => [
       warn("Antigravity will ask before it starts the bus watcher"),
       next(
@@ -1195,13 +1246,11 @@ export function copy(
     autoUpdateOff: () => "Auto-update is off.",
     autoUpdateOn: () => "Auto-update is on.",
     autoUpdateStatusOff: () => "Auto-update: off",
-    updateNotATerminal: () =>
-      "Run this yourself in a terminal. It's not for an agent to run.",
     updateNothingStaged: (l: string) => `${l}. Nothing is waiting to install.`,
     updateOff: () =>
       `Auto-update is off. Turn it on with ${bus} auto-update on.`,
     updateFailedVersion: (v: string) =>
-      `${v} failed on this machine before, so it won't be installed. The next version will be.`,
+      `${v} failed its last check. The bus will retry automatically.`,
     updatePrompt: (v: string) =>
       `Install ${v} now? The bus restarts for a few seconds. Type yes to continue: `,
     updateDeclined: () => "Nothing was installed.",
@@ -1398,6 +1447,69 @@ export function copy(
       warn("Pi uses the bus extension, not an MCP server."),
       next(`Run ${bus} to install the extension.`),
     ],
+
+    // 15. restore and start (#3530, terminal slice 1)
+    restoreCounts: (running: number, toRestore: number) =>
+      `${running} running · ${toRestore} to restore`,
+    restoreNoDaemon: () => [
+      fail("The daemon is not running."),
+      next(`Start it with ${bus} daemon (or ${bus} install), then try again.`),
+    ],
+    restoreNone: () => "No saved sessions to restore.",
+    restoreChoose: (machine: string) =>
+      `Choose sessions to reopen on ${machine}`,
+    restoreNeedTty: () => [
+      fail("Restoring sessions needs an interactive terminal."),
+      next(`Run ${bus} restore in a terminal.`),
+    ],
+    restoreLater: () => "Later. Nothing was started.",
+    restoreNoUnavailable: () =>
+      "All saved sessions here are available to resume.",
+    restoreEmptySelection: () => "Choose at least one saved session.",
+    restoreBadInput: (max: number) =>
+      `Enter numbers between 1 and ${max} to toggle, Enter to restore selected, or "Later".`,
+    restoreReopened: () =>
+      done(
+        "Selected sessions checked. Reopened sessions keep their role, mentions, asks and follows.",
+      ),
+    restoreReplacementStarted: (role: string, app: string, dir: string) =>
+      done(
+        `Starting replacement for ${role} (${app}) in ${dir} — holding the same role in a new conversation.`,
+      ),
+    startNeedTty: () => [
+      fail("Starting a role interactively needs a terminal."),
+      next(
+        `Run ${bus} start in a terminal, or pass --name, --app, --dir and --message.`,
+      ),
+    ],
+    startBadApp: (given: string) =>
+      fail(
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+      ),
+    startMissingFields: () =>
+      fail("Enter a role name, folder and first message."),
+    startBadRole: (name: string) =>
+      fail(
+        `Invalid role name "${name}". Start with a letter or digit and use at most 64 characters.`,
+      ),
+    startNotDir: (dir: string) => fail(`${dir} is not a directory.`),
+    startRoleExists: () =>
+      fail("That role already exists. Choose another name."),
+    startLaunched: (role: string, app: string, dir: string) =>
+      done(`Started ${role} (${app}) in ${dir}.`),
+
+    // 16. macOS menu-bar helper (#3531, slice 2)
+    menubarMacOnly: () => "The menu-bar icon is only available on macOS.",
+    menubarPrompt: () =>
+      "Show the Open Artifacts icon in your macOS menu bar to restore and start agents? [Y/n]: ",
+    menubarEnabledOnInstall: () =>
+      done(`Menu-bar icon: on. Turn it off anytime with ${bus} menubar off.`),
+    menubarOnRunning: () =>
+      done("Menu-bar icon: on. Running with the bus daemon."),
+    menubarOnPending: () =>
+      done("Menu-bar icon: on. It will appear when the bus daemon runs."),
+    menubarOff: () =>
+      `Menu-bar icon: off. Turn it back on anytime with ${bus} menubar on.`,
   };
   return all;
 }

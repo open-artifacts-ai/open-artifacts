@@ -64,7 +64,7 @@ describe("MCP auth: PAT", () => {
     const { id, token } = await createPat(env, u.userId, "rev");
     const c = await connect(token);
     // 21 plus the bus's bus_role_propose: the test pool binds BUS_HUB (#1372).
-    expect((await c.listTools()).tools.length).toBe(25);
+    expect((await c.listTools()).tools.length).toBe(32);
     await c.close();
     await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
       .bind(Date.now(), id)
@@ -335,6 +335,93 @@ describe("MCP auth: OAuth", () => {
     expect(as.authorization_endpoint).toBe(`${APP}/oauth/authorize`);
     expect(as.token_endpoint).toBe(`${APP}/oauth/token`);
     expect(as.registration_endpoint).toBe(`${APP}/oauth/register`);
+    expect(as.client_id_metadata_document_supported).toBe(true);
+  });
+
+  it("CIMD: advertises support, completes consent + token + MCP call, and fails closed on bad metadata", async () => {
+    const cimdId = "https://cimd-client.example/oauth/metadata.json";
+    const badCimdId = "https://cimd-bad.example/oauth/metadata.json";
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url === cimdId) {
+          return new Response(
+            JSON.stringify({
+              client_id: cimdId,
+              client_name: "CIMD Test Agent",
+              redirect_uris: [REDIRECT],
+              grant_types: ["authorization_code", "refresh_token"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        if (url === badCimdId) {
+          return new Response("upstream error", { status: 502 });
+        }
+        return realFetch(input, init);
+      });
+    onTestFinished(() => fetchSpy.mockRestore());
+
+    const m = await login(`oauth-cimd-${tag}@x.com`);
+    const { verifier, challenge } = await pkce();
+
+    // 1. Bad CIMD metadata fails closed with 400 ("This app could not be verified.").
+    const badRes = await callWorker(
+      new Request(authorizeUrl(badCimdId, challenge), {
+        headers: { cookie: m.cookie },
+      }),
+    );
+    expect(badRes.status).toBe(400);
+    expect(await badRes.text()).toContain("This app could not be verified.");
+
+    // 2. Valid CIMD metadata renders consent with the document's client_name and completes token exchange.
+    const page = await consentPage(authorizeUrl(cimdId, challenge), m.cookie);
+    expect(page.r.status).toBe(200);
+    expect(page.body).toContain("CIMD Test Agent");
+
+    const approved = await decide([m.cookie, ...page.cookies].join("; "), {
+      csrf: page.csrf,
+      request: page.request,
+      decision: "approve",
+    });
+    expect(approved.status).toBe(302);
+    const code = new URL(
+      approved.headers.get("location") ?? "",
+    ).searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const tokRes = await callWorker(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "cf-connecting-ip": nextIp(),
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: code ?? "",
+          redirect_uri: REDIRECT,
+          client_id: cimdId,
+          code_verifier: verifier,
+        }),
+      }),
+    );
+    expect(tokRes.status).toBe(200);
+    const { access_token } = (await tokRes.json()) as { access_token: string };
+    expect(access_token).toBeTruthy();
+    expect((await listTools(`Bearer ${access_token}`)).status).toBe(200);
   });
 
   it("full flow: register, consent as a member, token, tools/list; agent = client_name + clientInfo.version", async () => {
@@ -343,7 +430,7 @@ describe("MCP auth: OAuth", () => {
       modern: true,
       clientInfo: { name: "self-reported", version: "4.5.6" },
     });
-    expect((await c.listTools()).tools).toHaveLength(25);
+    expect((await c.listTools()).tools).toHaveLength(32);
     const pub = (
       await tool(c, "publish_artifact", {
         title: "oauth",

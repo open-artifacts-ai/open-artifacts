@@ -113,6 +113,8 @@ describe("purgeDeleted", () => {
       "fulfilled", // checkLatestRelease (B3)
       "fulfilled", // expirePending (P3 T12 directory confirm)
       "fulfilled", // sweepAuditEvents (400-day audit retention)
+      "fulfilled", // sweepGithubData (#2619)
+      "fulfilled", // checkGithubAppPermissions (#2619 Step 2; null when unconfigured)
       "fulfilled", // sendSetupReminders (#2632)
       "fulfilled", // backfillActivation (#2879)
       "fulfilled", // lapseHeld (#2577)

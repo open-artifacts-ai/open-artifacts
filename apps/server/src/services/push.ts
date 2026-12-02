@@ -3,12 +3,13 @@
 // A subscription row is one enrolled device (an address, keys, a label); an
 // endpoint belongs to one member at a time. A new Needs-you item (or one back
 // from Later) is queued for a member whose account Needs you is on and who has a
-// device, and the cron tick sends what is due to every device: held for the
+// device, and its delivery event sends what is due to every device: held for the
 // 10-minute bundle and for quiet hours, one notification for everything due.
 // Updates never push. The text is written here and never taken from a client:
 // by default only "An agent is waiting for your answer"; the asker and the
 // question show only with lockScreenDetail.
 import {
+  BUS_PERMISSION_WAIT_LABELS,
   newId,
   type PushPayload,
   type PushSubscribeBody,
@@ -23,7 +24,7 @@ import { stmt } from "../db/stmt.js";
 import { orgName } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logInfo, logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
@@ -36,9 +37,8 @@ import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 export const BUNDLE_MS = 10 * 60_000;
 /** Browsers one member may have; the oldest is dropped past it. */
 export const MAX_SUBSCRIPTIONS = 10;
-/** Members one tick sends to, and rows it reads. */
-const TICK_MEMBERS = 50;
-const TICK_ROWS = 500;
+/** Max rows per delivery event. Remaining due rows get an immediate continuation. */
+const DELIVERY_ROWS = 500;
 /** A pending row older than this is stale and dropped unsent. */
 const STALE_MS = 24 * 3600_000;
 
@@ -52,7 +52,7 @@ export async function listSubscriptions(
 ): Promise<PushSubscriptions> {
   const { results } = await stmt(
     env.DB,
-    "select id, label, created_at, last_sent_at from push_subscriptions where user_id = ?1 order by created_at, id",
+    "select id, label, created_at, last_sent_at, last_provider_status, last_provider_reason from push_subscriptions where user_id = ?1 order by created_at, id",
   )
     .bind(userId)
     .all<{
@@ -60,11 +60,15 @@ export async function listSubscriptions(
       label: string | null;
       created_at: number;
       last_sent_at: number | null;
+      last_provider_status: number | null;
+      last_provider_reason: string | null;
     }>();
   return {
     items: results.map((r) => ({
       id: r.id,
       label: r.label,
+      lastProviderStatus: r.last_provider_status,
+      lastProviderReason: r.last_provider_reason,
       createdAt: new Date(r.created_at).toISOString(),
       lastSentAt: r.last_sent_at
         ? new Date(r.last_sent_at).toISOString()
@@ -104,18 +108,30 @@ export async function addSubscription(
   const id = newId();
   const now = Date.now();
   // Enrolling a device never touches the member's account choices.
-  const [, , row] = await env.DB.batch([
+  const [, , , row] = await env.DB.batch([
     // Axe 1: gone from anyone else.
     stmt(
       env.DB,
       "delete from push_subscriptions where endpoint = ?1 and user_id <> ?2",
     ).bind(body.endpoint, userId),
+    // Replace the previous endpoint atomically, including legacy rows remembered by this browser.
     stmt(
       env.DB,
-      `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, label, created_at)
-       values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+      `delete from push_subscriptions where user_id = ?1 and endpoint <> ?2
+      and (installation_id = ?3 or id = ?4)`,
+    ).bind(
+      userId,
+      body.endpoint,
+      body.installationId ?? null,
+      body.previousSubscriptionId ?? null,
+    ),
+    stmt(
+      env.DB,
+      `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, label, created_at, installation_id)
+       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
        on conflict (endpoint) do update set
          p256dh = excluded.p256dh, auth = excluded.auth,
+         installation_id = coalesce(excluded.installation_id, installation_id),
          label = coalesce(excluded.label, label)`,
     ).bind(
       id,
@@ -125,6 +141,7 @@ export async function addSubscription(
       body.keys.auth,
       label,
       now,
+      body.installationId ?? null,
     ),
     stmt(env.DB, "select id from push_subscriptions where endpoint = ?1").bind(
       body.endpoint,
@@ -226,8 +243,11 @@ async function pendingInsert(
   now: number,
   later?: LaterRow,
 ): Promise<D1PreparedStatement> {
-  const next =
-    to.waiting ?? (to.last === null ? now : Math.max(now, to.last + BUNDLE_MS));
+  const next = Math.max(
+    now,
+    to.waiting ?? now,
+    to.last === null ? now : to.last + BUNDLE_MS,
+  );
   const quiet = quietState(await getPrefs(env, to.id), now);
   return stmt(
     env.DB,
@@ -282,6 +302,27 @@ export async function queuePush(
   }
 }
 
+/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */
+export async function deliverPushEvent(
+  env: Env,
+  people: string[],
+  item: PushItem,
+) {
+  if (!pushOn(env)) return;
+  for (let i = 0; i < people.length; i += IN_CHUNK) {
+    for (const member of await recipients(env, people.slice(i, i + IN_CHUNK))) {
+      try {
+        await env.ARTIFACT_RUNTIME.getByName(`push:${member.id}`).pushEvent(
+          member.id,
+          item,
+        );
+      } catch (error) {
+        logWarn("push_queue_failed", error, { userId: member.id });
+      }
+    }
+  }
+}
+
 /**
  * A new ask: queue it for each person it waits on, except the person who just
  * wrote it (a human's own ask). Held asks (#2577) are not queued.
@@ -305,7 +346,7 @@ export async function queueAskPush(
   const to = people.filter(
     (u) => !held.has(u) && !(u === actor.ref && !actor.agent),
   );
-  await queuePush(env, to, {
+  await deliverPushEvent(env, to, {
     key: `ask:${commentId}`,
     kind: "ask",
     artifactId,
@@ -352,6 +393,40 @@ export const DEFAULT_HELD_BODY = "A request is waiting for you to allow it";
 const isHeldPush = (r: { key: string }): boolean =>
   r.key.startsWith(HELD_PUSH_PREFIX);
 
+/** #3363: an agent waiting on a permission prompt for 5+ min: key is "permission:<agent id>:<since>". */
+export const PERMISSION_PUSH_PREFIX = "permission:";
+export const DEFAULT_PERMISSION_BODY = "An agent is waiting for your OK";
+export const isPermissionPush = (r: { key: string }): boolean =>
+  r.key.startsWith(PERMISSION_PUSH_PREFIX);
+
+/** #3314: a role takeover waiting for the member because the previous holder is away: key is "role:<proposal id>". */
+export const ROLE_PUSH_PREFIX = "role:";
+export const DEFAULT_ROLE_BODY = "An agent wants to take over a role";
+export const isRolePush = (r: { key: string }): boolean =>
+  r.key.startsWith(ROLE_PUSH_PREFIX);
+
+const ALLOWED_PERMISSION_LABELS = new Set<string>(BUS_PERMISSION_WAIT_LABELS);
+
+/**
+ * #3363: formats the stuck-agent push body strictly from agent name, machine
+ * label, and the fixed permission-wait enum (never prompt text or arguments).
+ */
+export function permissionPushBody(
+  agentName: string,
+  machineLabel: string,
+  label?: string | null,
+): string {
+  const name = stripNameControls(agentName).trim() || "An agent";
+  const machine = stripNameControls(machineLabel).trim() || "your machine";
+  const safeLabel =
+    typeof label === "string" && ALLOWED_PERMISSION_LABELS.has(label)
+      ? label
+      : undefined;
+  return safeLabel
+    ? `${name} is waiting for your OK on ${machine} (${safeLabel})`
+    : `${name} is waiting for your OK on ${machine}`;
+}
+
 /** A Needs-you item of a person @mentioned (#2770, #2781): its key is "person:<comment id>". */
 const isPersonMention = (r: { key: string }): boolean =>
   r.key.startsWith("person:");
@@ -382,10 +457,14 @@ export function pushPayload(
   let body: string;
   let heading = title;
   const mentions = items.filter(isMention).length;
+  const waiting = items.filter(isPermissionPush).length;
+  const roles = items.filter(isRolePush).length;
   if (n > 1) {
     // Design v10, "Several at once": counts only, safe on a lock screen too.
-    const asks = n - mentions;
+    const asks = n - mentions - waiting - roles;
     const parts = [
+      waiting > 0 ? `${waiting} waiting for OK` : "",
+      roles > 0 ? `${roles} ${roles === 1 ? "handover" : "handovers"}` : "",
       asks > 0 ? `${asks} ${asks === 1 ? "ask" : "asks"}` : "",
       mentions > 0
         ? `${mentions} ${mentions === 1 ? "mention" : "mentions"}`
@@ -401,81 +480,77 @@ export function pushPayload(
         : `${lead.asker_name} asks: ${lead.excerpt}`
       : "";
     // One item (several are the counts above).
-    body = isHeldPush(lead)
-      ? DEFAULT_HELD_BODY
-      : detail
-        ? asks
-        : mention
-          ? DEFAULT_MENTION_BODY
-          : DEFAULT_BODY;
+    body = isPermissionPush(lead)
+      ? detail
+        ? lead.excerpt
+        : DEFAULT_PERMISSION_BODY
+      : isRolePush(lead)
+        ? detail && lead.excerpt
+          ? lead.excerpt
+          : DEFAULT_ROLE_BODY
+        : isHeldPush(lead)
+          ? DEFAULT_HELD_BODY
+          : detail
+            ? asks
+            : mention
+              ? DEFAULT_MENTION_BODY
+              : DEFAULT_BODY;
   }
+  const href = isPermissionPush(lead)
+    ? "/agents"
+    : isRolePush(lead)
+      ? `/agents/roles?proposal=${encodeURIComponent(lead.key.slice(ROLE_PUSH_PREFIX.length))}`
+      : lead.thread_id
+        ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
+        : viewerPath(lead.artifact_id);
   return {
     v: 1,
     title: heading,
     body: [...body].slice(0, 200).join(""),
-    href: lead.thread_id
-      ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
-      : viewerPath(lead.artifact_id),
+    href,
     tag: "needs-you",
     ...(n > 1 ? { count: n } : {}),
   };
 }
 
-/**
- * Sends what is due (the cron tick; one read when nothing is). Per member:
- * account Needs you off drops their rows (and a queued Update is always
- * dropped); quiet hours hold them to when quiet ends; otherwise their rows are
- * claimed (deleted) and sent as one notification to each enrolled device:
- * under Needs you every ask, held request and mention interrupts (browserAllAsks
- * no longer narrows push). A row dropped unsent logs one push_dropped line per
- * member per tick with counts by reason. A 404 or 410 removes the device;
- * other failures are logged and dropped. Never throws. Resolves to the
- * notifications sent.
- */
-export async function drainPush(env: Env, now = Date.now()): Promise<number> {
-  if (!pushOn(env)) return 0;
+/** Drain this recipient only and return their next actual deadline, if any. */
+export async function deliverMemberPush(env: Env, userId: string, now: number) {
+  await queueLaterReturns(env, now, userId);
+  const stale = await stmt(
+    env.DB,
+    "delete from push_pending where user_id = ?1 and created_at < ?2",
+  )
+    .bind(userId, now - STALE_MS)
+    .run();
+  if (stale.meta.changes) logDrops(userId, { stale: stale.meta.changes });
+  const { results } = await stmt(
+    env.DB,
+    `select id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, created_at
+    from push_pending where user_id = ?1 and send_after <= ?2 order by created_at limit ?3`,
+  )
+    .bind(userId, now, DELIVERY_ROWS)
+    .all<Pending>();
   let sent = 0;
-  try {
-    await queueLaterReturns(env, now);
-    const { results } = await stmt(
-      env.DB,
-      `select id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, created_at
-         from push_pending where send_after <= ?1 order by user_id, created_at limit ?2`,
-    )
-      .bind(now, TICK_ROWS)
-      .all<Pending>();
-    if (results.length === 0) return 0;
-    // Every stale row goes, not just those in this tick's selection; each is counted per member.
-    const gone = await stmt(
-      env.DB,
-      "delete from push_pending where created_at < ?1 returning user_id",
-    )
-      .bind(now - STALE_MS)
-      .all<{ user_id: string }>();
-    const stale = new Map<string, number>();
-    for (const g of gone.results)
-      stale.set(g.user_id, (stale.get(g.user_id) ?? 0) + 1);
-    const byUser = new Map<string, Pending[]>();
-    for (const r of results) {
-      if (r.created_at < now - STALE_MS) continue;
-      const l = byUser.get(r.user_id) ?? [];
-      l.push(r);
-      byUser.set(r.user_id, l);
-    }
-    for (const [userId, n] of stale) logDrops(userId, { stale: n });
+  if (results.length) {
     const settings = await getSettings(env).catch(() => null);
-    const title = orgName(settings?.name, env.APP_HOST);
-    for (const [userId, rows] of [...byUser].slice(0, TICK_MEMBERS)) {
-      try {
-        sent += await drainMember(env, userId, rows, title, now);
-      } catch (e) {
-        logError("push_member_failed", e);
-      }
-    }
-  } catch (e) {
-    logError("push_drain_failed", e);
+    sent = await drainMember(
+      env,
+      userId,
+      results,
+      orgName(settings?.name, env.APP_HOST),
+      now,
+    );
   }
-  return sent;
+  const next = await stmt(
+    env.DB,
+    `select min(due) as due from (
+    select min(send_after) as due from push_pending where user_id = ?1
+    union all select min(until) from inbox_later where user_id = ?1 and pushed_at is null and until > ?2
+  )`,
+  )
+    .bind(userId, now - LATER_WINDOW_MS)
+    .first<number>("due");
+  return { sent, next };
 }
 
 /** One structured line per member per tick for rows dropped unsent; nothing when none. */
@@ -512,11 +587,13 @@ async function stillWanted(
   if (!user || capsReads(capOfCaller(callerOf(user)))) return [];
   const caller = callerOf(user);
   const readable = new Set<string>();
-  for (const id of new Set(rows.map((r) => r.artifact_id))) {
+  for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
     if (lvl?.artifact) readable.add(id);
   }
-  const kept = rows.filter((r) => readable.has(r.artifact_id));
+  const kept = rows.filter(
+    (r) => isPermissionPush(r) || isRolePush(r) || readable.has(r.artifact_id),
+  );
   // "ask:<comment id>" and "later:ask:<comment id>:<until>" both wait on an open ask.
   const cid = (r: Pending): string =>
     r.kind === "later" ? (r.key.split(":")[2] ?? "") : r.key.slice(4);
@@ -524,7 +601,9 @@ async function stillWanted(
     (r) =>
       (r.kind === "ask" || r.kind === "later") &&
       !isMention(r) &&
-      !isHeldPush(r),
+      !isHeldPush(r) &&
+      !isPermissionPush(r) &&
+      !isRolePush(r),
   );
   // A held request waits on its own items: at least one still held and in time.
   const stillHeld = new Set<string>();
@@ -593,9 +672,50 @@ async function stillWanted(
     }
   }
   const out: Pending[] = [];
+  // #3363: revalidate permission pushes against the member's BusHub at send
+  // time so a wait cleared or closed during quiet hours/bundling never sends,
+  // and a later wait (different `since`) cannot revive an old notice.
+  const permRows = kept.filter(isPermissionPush);
+  const activePerm = new Set<string>();
+  if (permRows.length > 0 && env.BUS_HUB) {
+    try {
+      const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
+      const keys = await hub.activeWaitingKeys(permRows.map((r) => r.key));
+      for (const k of keys) activePerm.add(k);
+    } catch (e) {
+      logWarn("push_waiting_revalidate_failed", e, { userId });
+    }
+  }
+  // #3314: revalidate role handover pushes against BusHub at send time so an
+  // answered/expired proposal or a holder that came back live never sends.
+  const roleRows = kept.filter(isRolePush);
+  const activeRoles = new Set<string>();
+  if (roleRows.length > 0 && env.BUS_HUB) {
+    try {
+      const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
+      const { proposals, holders } = await hub.listRoleProposals();
+      for (const p of proposals) {
+        if (
+          p.status === "pending" &&
+          Date.parse(p.expiresAt) > now &&
+          (p.action !== "repoint" ||
+            !p.priorAgentId ||
+            !holders[p.priorAgentId]?.live)
+        ) {
+          activeRoles.add(`${ROLE_PUSH_PREFIX}${p.id}`);
+        }
+      }
+    } catch (e) {
+      logWarn("push_role_revalidate_failed", e, { userId });
+    }
+  }
   for (const r of kept) {
     if (r.kind === "update") continue;
-    if (isHeldPush(r)) {
+    if (isPermissionPush(r)) {
+      if (activePerm.has(r.key)) out.push(r);
+    } else if (isRolePush(r)) {
+      if (activeRoles.has(r.key)) out.push(r);
+    } else if (isHeldPush(r)) {
       if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
     } else if (isPersonMention(r)) {
       const m = byKey.get(r.key);
@@ -721,20 +841,43 @@ async function drainMember(
       logWarn("push_send_failed", e, { subscription: s.id });
       continue;
     }
-    if (r === "sent") {
+    if (typeof r === "object" && r.providerBody === null) {
       ok++;
       await stmt(
         env.DB,
-        "update push_subscriptions set last_sent_at = ?1 where id = ?2",
+        "update push_subscriptions set last_sent_at = ?1, last_provider_status = ?3, last_provider_reason = null where id = ?2",
       )
-        .bind(now, s.id)
+        .bind(now, s.id, r.status)
         .run();
-    } else if (r === "gone" || r === "unusable") {
-      await stmt(env.DB, "delete from push_subscriptions where id = ?1")
-        .bind(s.id)
-        .run();
-      removed++;
-    } else logWarn("push_send_failed", undefined, { subscription: s.id });
+      continue;
+    }
+    if (typeof r === "object") {
+      logWarn("push_send_failed", undefined, {
+        subscription: s.id,
+        status: r.status,
+        providerBody: r.providerBody,
+      });
+      if (r.status !== 404 && r.status !== 410) {
+        // Prefer the APNs reason code, retaining only the already sanitized preview for other providers.
+        const preview = r.providerBody ?? "";
+        const reason =
+          /"reason"\s*:\s*"([^"]*)"/u.exec(preview)?.[1] ?? preview;
+        await stmt(
+          env.DB,
+          "update push_subscriptions set last_provider_status = ?1, last_provider_reason = ?2 where id = ?3",
+        )
+          .bind(r.status, reason || null, s.id)
+          .run();
+        continue;
+      }
+    } else if (r === "failed") {
+      logWarn("push_send_failed", undefined, { subscription: s.id });
+      continue;
+    }
+    await stmt(env.DB, "delete from push_subscriptions where id = ?1")
+      .bind(s.id)
+      .run();
+    removed++;
   }
   // No device took it: the notification is gone, so say so in the same line.
   if (ok === 0) {
@@ -795,15 +938,19 @@ async function returningItem(
   };
 }
 
-/** Mark each due return in the same transaction that queues it. A failed write can retry on the next tick. */
-export async function queueLaterReturns(env: Env, now: number): Promise<void> {
+/** Mark each due return in the same transaction that queues it. A failed write can retry on the next alarm. */
+export async function queueLaterReturns(
+  env: Env,
+  now: number,
+  member?: string,
+): Promise<void> {
   try {
     const { results } = await stmt(
       env.DB,
       `select user_id, item_id, until from inbox_later
-        where pushed_at is null and until <= ?1 and until > ?2 order by until limit 50`,
+        where pushed_at is null and until <= ?1 and until > ?2 ${member ? "and user_id = ?3" : ""} order by until limit 50`,
     )
-      .bind(now, now - LATER_WINDOW_MS)
+      .bind(now, now - LATER_WINDOW_MS, ...(member ? [member] : []))
       .all<LaterRow>();
     for (const row of results) {
       const finish = stmt(
@@ -822,6 +969,7 @@ export async function queueLaterReturns(env: Env, now: number): Promise<void> {
     }
   } catch (e) {
     logWarn("push_later_failed", e);
+    if (member) throw e;
   }
 }
 
@@ -835,11 +983,124 @@ export const queueMentionPush = (
   env: Env,
   userId: string,
   item: Omit<PushItem, "kind" | "askerRef" | "agentKey">,
-  now = Date.now(),
 ): Promise<void> =>
-  queuePush(
-    env,
-    [userId],
-    { ...item, kind: "ask", askerRef: null, agentKey: null },
-    now,
-  );
+  deliverPushEvent(env, [userId], {
+    ...item,
+    kind: "ask",
+    askerRef: null,
+    agentKey: null,
+  });
+
+/**
+ * #3363: queues one Needs-you browser push when an agent has been waiting for
+ * permission for 5 minutes. Covered by Settings > Notifications "Needs you",
+ * quiet hours, and bundling; keyed by (agentId, since) so at most one per wait.
+ */
+export const queuePermissionPush = (
+  env: Env,
+  userId: string,
+  opts: {
+    agentId: string;
+    agentName: string;
+    machineLabel: string;
+    label?: string | null;
+    since: number;
+  },
+): Promise<void> =>
+  deliverPushEvent(env, [userId], {
+    key: `${PERMISSION_PUSH_PREFIX}${opts.agentId}:${opts.since}`,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: opts.agentName,
+    excerpt: permissionPushBody(opts.agentName, opts.machineLabel, opts.label),
+    askerRef: null,
+    agentKey: null,
+  });
+
+/** #3363: drops a queued (e.g. quiet-hours-held) permission push once the wait clears. */
+export async function dropPermissionPush(
+  env: Env,
+  userId: string,
+  agentId: string,
+  since: number,
+): Promise<void> {
+  try {
+    await stmt(
+      env.DB,
+      "delete from push_pending where user_id = ?1 and key = ?2",
+    )
+      .bind(userId, `${PERMISSION_PUSH_PREFIX}${agentId}:${since}`)
+      .run();
+  } catch (e) {
+    logWarn("push_drop_permission_failed", e, { userId });
+  }
+}
+
+/** #3363: drops any queued permission pushes for closed/revoked sessions. */
+export async function dropPermissionPushesForAgents(
+  env: Env,
+  userId: string,
+  agentIds: readonly string[],
+): Promise<void> {
+  if (agentIds.length === 0) return;
+  try {
+    await env.DB.batch(
+      agentIds.map((agentId) =>
+        stmt(
+          env.DB,
+          "delete from push_pending where user_id = ?1 and key >= ?2 and key < ?3",
+        ).bind(
+          userId,
+          `${PERMISSION_PUSH_PREFIX}${agentId}:`,
+          `${PERMISSION_PUSH_PREFIX}${agentId};`,
+        ),
+      ),
+    );
+  } catch (e) {
+    logWarn("push_drop_permission_failed", e, { userId });
+  }
+}
+
+/**
+ * #3314: queues one Needs-you browser push when a role takeover needs the
+ * member because the previous holder is away. Covered by Settings >
+ * Notifications "Needs you", quiet hours, and bundling; keyed by proposalId.
+ */
+export const queueRolePush = (
+  env: Env,
+  userId: string,
+  opts: {
+    proposalId: string;
+    agentName: string;
+    excerpt: string;
+  },
+): Promise<void> =>
+  deliverPushEvent(env, [userId], {
+    key: `${ROLE_PUSH_PREFIX}${opts.proposalId}`,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: stripNameControls(opts.agentName).trim() || "An agent",
+    excerpt: stripNameControls(opts.excerpt).trim() || DEFAULT_ROLE_BODY,
+    askerRef: null,
+    agentKey: null,
+  });
+
+/** #3314: drops a queued (e.g. quiet-hours-held) role takeover push once answered. */
+export async function dropRolePush(
+  env: Env,
+  userId: string,
+  proposalId: string,
+): Promise<void> {
+  try {
+    await stmt(
+      env.DB,
+      "delete from push_pending where user_id = ?1 and key = ?2",
+    )
+      .bind(userId, `${ROLE_PUSH_PREFIX}${proposalId}`)
+      .run();
+  } catch (e) {
+    logWarn("push_drop_role_failed", e, { userId });
+  }
+}

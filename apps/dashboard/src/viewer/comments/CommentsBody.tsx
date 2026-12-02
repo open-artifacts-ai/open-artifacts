@@ -6,11 +6,12 @@ import {
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
+  type MentionCandidate,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, FileText } from "lucide-react";
+import { Check, FileText, Mail } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -29,13 +30,16 @@ import {
   TooManyMentions,
   useArtifactAgents,
   useCommentErrorCtx,
+  useCommentNotice,
   useCreateThread,
   useDeleteComment,
   useEditComment,
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
+import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
+import { firstName } from "../../foryou/held";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
@@ -81,6 +85,7 @@ import {
 import { MentionMirror } from "./MentionMirror";
 import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
+import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import {
   isPersonKey,
   mentionsWithPeople,
@@ -454,6 +459,15 @@ function LostDrafts({ api }: { api: CommentsApi }) {
   );
 }
 
+/** #3432: true when a thread has any other human participant (author or mentioned person). */
+function threadHasOtherPeople(t: CommentThread): boolean {
+  const isOther = (a: CommentAuthor) =>
+    a.kind === "user" && !a.me && Boolean(a.id);
+  return t.comments.some(
+    (c) => isOther(c.author) || (c.people ?? []).some(isOther),
+  );
+}
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
 function Composer({
   placeholder,
@@ -485,7 +499,10 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
+  mentionThreadId,
 }: {
+  /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
+  mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
   /**
@@ -518,8 +535,13 @@ function Composer({
   float?: boolean;
   /** The new-comment layout: Cancel and the accent submit at the right. */
   buttonsRight?: boolean;
-  /** Shown at the left of the button row (a guest's Sign in link). */
-  lead?: React.ReactNode;
+  /**
+   * Shown at the left of the button row (a guest's Sign in link). A function
+   * is told whether an agent is @mentioned in the box (people don't count).
+   */
+  lead?:
+    | React.ReactNode
+    | ((s: { agentMentioned: boolean }) => React.ReactNode);
   /** Called when the box gains or loses text the reader typed. */
   onDirty?: (dirty: boolean, unmounting?: boolean) => void;
   placeholder: string;
@@ -614,51 +636,101 @@ function Composer({
     mentionable && wantAgents && api.canMention && api.canComment,
   );
   const agents = agentsQ.data;
+  const agentsNotFound =
+    agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
   // stays at the sheet's bottom for a long thread too. The outlet carries the
   // surface, the padding and the safe-area inset; the card keeps it elsewhere.
   const slot = useActionRowSlot(float && open);
   const retryAgents = () => {
     if (!wantAgents) setWantAgents(true);
-    if (
-      agentsQ.isError &&
-      !agentsQ.isFetching &&
-      !(agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404)
-    )
+    if (agentsQ.isError && !agentsQ.isFetching && !agentsNotFound)
       void agentsQ.refetch();
   };
-  // People join the agents in one list. The server
-  // answers only for the owner and editors (everyone else gets none).
+  // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
-  const [picked, setPicked] = useState<CommentAuthor[]>([]);
+  const [picked, setPicked] = useState<MentionCandidate[]>([]);
+  const [shareConfirm, setShareConfirm] = useState(false);
   const query =
     agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
-  const candidates = useMentionCandidates(
-    api.artifactId,
-    peopleOn && !menuOff ? query : null,
-    peopleOn,
-  );
+  const { items: candidates, settled: candidatesSettled } =
+    useMentionCandidates(
+      api.artifactId,
+      peopleOn && !menuOff ? query : null,
+      peopleOn,
+      mentionThreadId,
+    );
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
   );
+  // #3479: whenever the @ picker opens or reopens in this composer, bypass the
+  // 30s cache and fetch a fresh roster before offering agent rows, so a session
+  // that just exited cannot reappear from stale cached data.
+  const pickerWanted =
+    peopleOn && query !== null && !menuOff && matchAgents(pool, query) !== null;
+  const [wasPickerWanted, setWasPickerWanted] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [settledNonce, setSettledNonce] = useState(0);
+  if (pickerWanted !== wasPickerWanted) {
+    setWasPickerWanted(pickerWanted);
+    if (pickerWanted && !agentsNotFound) {
+      if (!wantAgents) setWantAgents(true);
+      if (agentsQ.data !== undefined || agentsQ.isError) {
+        setRefreshNonce((n) => n + 1);
+      }
+    }
+  }
+  const refetchAgentsRef = useRef(agentsQ.refetch);
+  refetchAgentsRef.current = agentsQ.refetch;
+  useEffect(() => {
+    if (refreshNonce === 0) return;
+    const n = refreshNonce;
+    void refetchAgentsRef.current().finally(() => {
+      if (mounted.current) setSettledNonce((s) => (s < n ? n : s));
+    });
+  }, [refreshNonce]);
+  const waitingForFreshAgents = refreshNonce !== settledNonce;
+  const pickerAgents =
+    waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
+  const unreadablePicked = picked.filter(
+    (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
+  );
+  const invitedPicked = picked.filter(
+    (p) => p.invited === true && mentionedNow.includes(personAsAgent(p).key),
+  );
+  const unreadableNonInvited = unreadablePicked.filter((p) => !p.invited);
   const atCap = mentionedNow.length >= MENTIONS_MAX;
   const found = (() => {
     if (query === null || menuOff) return null;
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const list = [
-      ...(matchAgents(agents ?? [], query) ?? []),
+      ...(matchAgents(pickerAgents, query) ?? []),
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
-    return list.length > 0 || agents?.length ? list : null;
+    if (list.length > 0) return list;
+    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    if (
+      query.trim() !== "" &&
+      !waitingForFreshAgents &&
+      (!peopleOn || candidatesSettled)
+    )
+      return list;
+    return pickerAgents.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
+  // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
+  // menu footer offers "N agents not named yet · Name them".
+  const busAgents = useBusAgents(canMention && Boolean(found));
+  const unnamedCount = (busAgents.data?.agents ?? []).filter(
+    (a) => a.state === "live" && a.unnamed === true && !a.role,
+  ).length;
   // #2577: the active row is never an agent whose person turned asking off (a reset to 0 lands on the first pickable row).
   const firstOk = matches.findIndex((a) => a.askState !== "off");
   const activeIdx =
@@ -676,7 +748,9 @@ function Composer({
           cur.some((p) => personAsAgent(p).key === a.key) ? cur : [...cur, who],
         );
     }
-    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
     setText(`${before}@${a.name} ${text.slice(caret)}`);
     const at = before.length + a.name.length + 2;
     setCaret(at);
@@ -684,6 +758,35 @@ function Composer({
     setActiveOpt(0);
     pickedAt.current = at;
   };
+  const mentionOwner = (owner: string) => {
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
+    setText(`${before}@${owner} ${text.slice(caret)}`);
+    const at = before.length + owner.length + 2;
+    setCaret(at);
+    setMenuOff(false);
+    setActiveOpt(0);
+    pickedAt.current = at;
+  };
+  // #2577 gap 2: owners whose agent will hold the mention until allowed.
+  const heldOwners = useMemo(() => {
+    const keys = new Set(mentionedKeys(text, pool));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const a of pool) {
+      if (
+        keys.has(a.key) &&
+        a.owner &&
+        a.askState === "held" &&
+        !seen.has(a.owner)
+      ) {
+        seen.add(a.owner);
+        out.push(a.owner);
+      }
+    }
+    return out;
+  }, [text, pool]);
   // Put the caret after the picked name in the same commit as the new text. A
   // frame later is too late: keys typed in between land before it (#1795).
   useLayoutEffect(() => {
@@ -751,8 +854,9 @@ function Composer({
     onDirty?.(body !== "");
     return () => onDirty?.(false, true);
   }, [body, onDirty]);
-  const go = async () => {
+  const submitNow = async (sharePeople?: "commenter" | "viewer") => {
     if (!canSend || once.current) return;
+    setShareConfirm(false);
     once.current = true;
     setError(null);
     try {
@@ -778,6 +882,7 @@ function Composer({
           await onSubmit(body, {
             mentions,
             ...(people.length ? { people } : {}),
+            ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
         } catch (e) {
@@ -794,6 +899,7 @@ function Composer({
       await onSubmit(body, {
         mentions,
         ...(people.length ? { people } : {}),
+        ...(sharePeople ? { sharePeople } : {}),
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText("");
@@ -807,6 +913,14 @@ function Composer({
         setBusy(false);
       }
     }
+  };
+  const go = async () => {
+    if (!canSend || once.current) return;
+    if (api.canShare && unreadablePicked.length > 0 && !shareConfirm) {
+      setShareConfirm(true);
+      return;
+    }
+    await submitNow();
   };
   // Words, an error or a seed keep the box grown.
   const shut =
@@ -829,6 +943,7 @@ function Composer({
   const cancel = () => {
     setText(initial);
     setError(null);
+    setShareConfirm(false);
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
   };
@@ -916,6 +1031,7 @@ function Composer({
             setText(e.target.value);
             setCaret(e.target.selectionStart);
             setMenuOff(false);
+            setShareConfirm(false);
             setActiveOpt(0);
           }}
           aria-describedby={card && !coarse && !shut ? hintId : undefined}
@@ -1026,9 +1142,13 @@ function Composer({
         <MentionMenu
           id={menuId}
           matches={matches}
-          all={agents}
+          all={pickerAgents}
           active={activeIdx}
+          query={query ?? ""}
           onPick={pick}
+          onMentionOwner={mentionOwner}
+          unnamedCount={unnamedCount}
+          anchorRef={ref}
         />
       )}
       {found && atCap && (
@@ -1041,8 +1161,111 @@ function Composer({
         <MentionChips
           text={text}
           agents={pool}
-          onRemove={(a) => setText((t) => removeMention(t, a.name, pool))}
+          onRemove={(a) => {
+            setShareConfirm(false);
+            setText((t) => removeMention(t, a.name, pool));
+          }}
         />
+      )}
+      {heldOwners.length > 0 && (
+        <p
+          role="status"
+          data-held-hint=""
+          className={`m-0 ${TXT} text-muted-foreground`}
+        >
+          {heldOwners
+            .map((owner) => `${owner}'s agent answers once ${owner} allows it.`)
+            .join(" ")}
+        </p>
+      )}
+      {invitedPicked.length > 0 &&
+        (() => {
+          const readable = invitedPicked.filter((p) => p.canRead !== false);
+          const unreadable = invitedPicked.filter((p) => p.canRead === false);
+          const readNames = readable.map((p) => p.name).join(", ");
+          const unreadNames = unreadable.map((p) => p.name).join(", ");
+          return (
+            <p
+              role="status"
+              data-invited-note=""
+              className={`m-0 flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 ${TXT} text-muted-foreground`}
+            >
+              <Mail aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+              <span className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
+                {readable.length > 0 && (
+                  <span>
+                    {readNames} {readable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in yet. They'll get this by email and can read it
+                    once they sign in.
+                  </span>
+                )}
+                {unreadable.length > 0 && (
+                  <span>
+                    {unreadNames} {unreadable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in and can't open this page.{" "}
+                    {!api.canShare ? (
+                      "Ask the owner to share it."
+                    ) : shareConfirm ? (
+                      "Share it so they get this by email."
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[var(--oa-accent-fg)] underline underline-offset-2 hover:opacity-80"
+                          onClick={() => setShareConfirm(true)}
+                        >
+                          Share it
+                        </button>{" "}
+                        so they get this by email.
+                      </>
+                    )}
+                  </span>
+                )}
+              </span>
+            </p>
+          );
+        })()}
+      {!api.canShare && unreadableNonInvited.length > 0 && (
+        <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+          {unreadableNonInvited.map((p) => p.name).join(", ")} can't see this
+          page. Ask the owner to share it.
+        </p>
+      )}
+      {shareConfirm && api.canShare && unreadablePicked.length > 0 && (
+        <section
+          aria-label="Share before commenting"
+          className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+        >
+          <p className={`m-0 font-medium ${TXT}`}>
+            Share with {unreadablePicked.map((p) => p.name).join(", ")}?
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="xs"
+              className="bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]"
+              disabled={busy}
+              onClick={() => void submitNow("commenter")}
+            >
+              Share as commenter
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void submitNow("viewer")}
+            >
+              Share as viewer
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void submitNow(undefined)}
+            >
+              Mention without sharing
+            </Button>
+          </div>
+        </section>
       )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
@@ -1068,7 +1291,11 @@ function Composer({
             >
               <div className="flex flex-wrap items-center gap-2">
                 {attach && <AttachButton d={pics} />}
-                {lead}
+                {typeof lead === "function"
+                  ? lead({
+                      agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                    })
+                  : lead}
                 {attach && <UploadStatus d={pics} />}
                 {card && !(attach && pics.uploading > 0) && (
                   <SendHint id={hintId} />
@@ -1181,11 +1408,13 @@ function Who({
   at,
   edited,
   hideTime = false,
+  askedBy,
 }: {
   a: CommentAuthor;
   at: string;
   edited: boolean;
   hideTime?: boolean;
+  askedBy?: string;
 }) {
   const isAgent = a.kind === "agent";
   return (
@@ -1199,6 +1428,7 @@ function Who({
             title={hideTime ? `${a.name}, ${exactDate(at)}` : a.name}
           >
             {a.name}
+            {a.handle && ` @${a.handle}`}
           </b>
           {isAgent && (
             <span
@@ -1217,10 +1447,24 @@ function Who({
           </span>
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
-        <AuthorSub a={a} />
+        <AuthorSub a={a} askedBy={askedBy} />
       </div>
     </div>
   );
+}
+
+const RATE_LIMIT_NOTICE =
+  "That's a lot of mentions. Try again in a few minutes.";
+
+/** #2577 gap 6: turns the server's generic hourly-limit notice into the named 10/hour line when an owner is known. */
+function formatCommentNotice(notice: string, c: CommentT): string {
+  if (notice !== RATE_LIMIT_NOTICE) return notice;
+  const owner = (c.mentions ?? []).find((m) => m.for)?.for;
+  if (!owner) {
+    return "You've asked other people's agents 10 times this hour. Try again in a few minutes.";
+  }
+  const name = firstName(owner);
+  return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
 function CommentRow({
@@ -1241,6 +1485,8 @@ function CommentRow({
   replyHere: () => void;
 }) {
   const nextAsk = nextAskFor(api, thread.id);
+  const storedNotice = useCommentNotice(c.id);
+  const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
   const del = useDeleteComment(api.artifactId, api.guest);
@@ -1285,7 +1531,7 @@ function CommentRow({
             <div className="flex min-w-0 flex-col self-center">
               <AskFrom c={c} when className="m-0 min-w-0" />
               {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} />
+              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
             </div>
           </div>
         ) : (
@@ -1294,6 +1540,7 @@ function CommentRow({
             at={c.createdAt}
             edited={c.editedAt !== null}
             hideTime={tight.stage >= 1}
+            askedBy={c.askedBy?.name}
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
@@ -1301,6 +1548,7 @@ function CommentRow({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
+              requestFacts={c.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -1342,6 +1590,7 @@ function CommentRow({
                 size="xs"
                 variant="outline"
                 onClick={() => {
+                  setDelError(null);
                   setMode("delete");
                   setMenu(false);
                 }}
@@ -1349,6 +1598,50 @@ function CommentRow({
                 Delete
               </Button>
             )}
+          </div>
+        )}
+        {mode === "delete" && (
+          <div
+            role="alertdialog"
+            aria-label="Delete"
+            className="flex flex-col gap-2 pb-1"
+          >
+            <p className={TXT}>
+              {root
+                ? "Delete this thread? Its replies go too."
+                : "Delete this reply?"}
+            </p>
+            {delError != null && (
+              <p role="alert" className={`${TXT} text-destructive`}>
+                {commentError(delError, api.capped, errCtx)}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={del.isPending}
+                onClick={() => {
+                  setDelError(null);
+                  del.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setDelError },
+                  );
+                }}
+              >
+                Delete
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setDelError(null);
+                  setMode("view");
+                }}
+              >
+                Keep
+              </Button>
+            </div>
           </div>
         )}
         {mode === "edit" ? (
@@ -1395,6 +1688,7 @@ function CommentRow({
                   <MentionedText
                     body={c.body}
                     mentions={mentionsWithPeople(c)}
+                    requestFacts={c.requestFacts}
                     guest={api.guest}
                     marks={marks}
                     createdAt={c.createdAt}
@@ -1410,6 +1704,7 @@ function CommentRow({
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
                   guest={api.guest}
                   marks={marks}
                   createdAt={c.createdAt}
@@ -1428,43 +1723,22 @@ function CommentRow({
           guest={api.guest}
           problems={api.guest ? [] : (problems ?? [])}
         />
-        {mode === "delete" && (
-          <div
-            role="alertdialog"
-            aria-label="Delete"
-            className="flex flex-col gap-2"
-          >
-            <p className={TXT}>
-              {root
-                ? "Delete this thread? Its replies go too."
-                : "Delete this reply?"}
-            </p>
-            {delError != null && (
-              <p role="alert" className={`${TXT} text-destructive`}>
-                {commentError(delError, api.capped, errCtx)}
-              </p>
-            )}
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                variant="destructive"
-                disabled={del.isPending}
-                onClick={() => {
-                  setDelError(null);
-                  del.mutate(
-                    { thread: thread.id, comment: c.id },
-                    { onError: setDelError },
-                  );
-                }}
-              >
-                Delete
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setMode("view")}>
-                Keep
-              </Button>
-            </div>
-          </div>
+        {notice && (
+          <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+            {formatCommentNotice(notice, c)}
+          </p>
         )}
+        {!api.guest &&
+          !api.capped &&
+          c.author.kind === "agent" &&
+          (c.mentions ?? []).some((m) => m.for && m.for !== c.author.for) && (
+            <p
+              data-agent-no-ask=""
+              className={`m-0 ${TXT} text-muted-foreground`}
+            >
+              Agents can't ask other people's agents.
+            </p>
+          )}
       </div>
     </li>
   );
@@ -1754,6 +2028,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               mentionPlaceholder="Reply. Type @ to mention an agent or a person."
               submit="Reply"
               mentionable
+              mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
               pictures
               float
               instant
@@ -1870,6 +2145,8 @@ function NewThread({
   flat?: boolean;
 }) {
   const create = useCreateThread(api.artifactId, api.guest);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   const last = useRef("");
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
@@ -1901,7 +2178,14 @@ function NewThread({
             <QuoteBar>{draft.anchor.exact}</QuoteBar>
           )
         }
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         seed={api.draftSeed}
@@ -1924,6 +2208,7 @@ function NewThread({
             body,
             ...extrasBody(x),
             ...guest,
+            ...notify.bodyFor(x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
@@ -1945,6 +2230,7 @@ function NewThread({
                       anchor: { kind: "note" },
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
+                      ...notify.bodyFor(),
                     })
                     .then(
                       (t) => {
@@ -1984,6 +2270,8 @@ function NoteComposer({ api }: { api: CommentsApi }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   return (
     <div className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
@@ -1997,7 +2285,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         keepOnEsc
         pictures
         actions={ACTIONS_PLAIN}
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         collapse={compact}
@@ -2005,12 +2300,16 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onLost={lost.onLost}
         onSubmit={(body, x) => {
           lost.clear();
+          const optOut = notify.bodyFor(x);
+          // The next thread starts with the chip again.
+          notify.reset();
           return create
             .mutateAsync({
               anchor: { kind: "note" },
               body,
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
+              ...optOut,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it
