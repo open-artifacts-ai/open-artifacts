@@ -1298,6 +1298,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       all.length > LINK_HASHES_MAX
         ? [all[0] as string, ...all.slice(-(LINK_HASHES_MAX - 1))]
         : all;
+    // #3593: when the proof the session's connection is using was taken.
+    rec.linkedAt = Date.now();
     return true;
   };
   const persistLinks = () => {
@@ -2045,6 +2047,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     proofIssues.delete(rec.pid);
     for (const h of hit.hashes)
       rec.linkHashes = withLinkHash(rec.linkHashes, h);
+    rec.linkedAt = Date.now();
     persistLinks();
     for (const h of hit.hashes) sendLink(rec, h);
   };
@@ -2122,6 +2125,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : "proof_refused";
   const unboundProofs: {
     at: number;
+    /** #3593: which process asked. A pid, never a proof or a hash. */
+    pid?: number;
     cause:
       | "no_live_record"
       | "process_mismatch"
@@ -2133,7 +2138,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     cause: (typeof unboundProofs)[number]["cause"],
     pid?: number,
   ) => {
-    unboundProofs.push({ at: Date.now(), cause });
+    unboundProofs.push({
+      at: Date.now(),
+      cause,
+      ...(pid === undefined ? {} : { pid }),
+    });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
     if (pid !== undefined) {
       proofIssues.delete(pid);
@@ -2191,6 +2200,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           sendLink(rec, hash);
         }
+        rec.linkedAt = Date.now();
         persistLinks();
       }
     }
@@ -4096,6 +4106,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
+        rec.linkedAt = Date.now();
         persistLinks();
         sendLink(rec, req.hash);
         return { bound: true };
@@ -4264,6 +4275,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               name: stripTerminalControls(a.busName),
               cwd: stripTerminalControls(a.cwd),
               state,
+              // #3593: a pid, so doctor can tie a failed proof attempt to the
+              // session it belongs to. Never a proof or a hash.
+              pid: a.pid,
+              ...(a.linkedAt === undefined ? {} : { linked_at: a.linkedAt }),
               ...(state === "unlinked"
                 ? {
                     cause: statusProofCause(proofIssues.get(a.pid)),
