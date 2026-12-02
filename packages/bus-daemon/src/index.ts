@@ -1390,7 +1390,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
   const platform = cx.platform ?? process.platform;
   const relockEvery = cx.relockEvery ?? 15;
-  const lockEvery = cx.lockEvery ?? lockEveryFor(platform);
+  // An explicit relockEvery keeps its old meaning (one tick for both), so an
+  // operator or a test that set it is not silently outranked on Darwin.
+  const lockEvery = cx.lockEvery ?? cx.relockEvery ?? lockEveryFor(platform);
   let codexTicks = 0;
   /** #3192: the liveness lock-check tick, apart from `codexTicks` (discovery). */
   let lockTicks = 0;

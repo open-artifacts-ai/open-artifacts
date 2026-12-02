@@ -164,7 +164,7 @@ describe("Codex lock-check cadence (#3192)", () => {
   });
 
   it("a faster liveness check does not also speed up reviving a dropped thread", async () => {
-    const { d, w } = await harness("linux", { relockEvery: 15 });
+    const { d, w } = await harness("linux", { lockEvery: 1, relockEvery: 15 });
     // Away on the first sync: that is the liveness cadence.
     await vi.advanceTimersByTimeAsync(SYNC_MS);
     await d.quiet();
@@ -178,6 +178,15 @@ describe("Codex lock-check cadence (#3192)", () => {
     await vi.advanceTimersByTimeAsync(SYNC_MS * 13);
     await d.quiet();
     expect(d.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
+  it("an existing relockEvery override still gates the lock check, on any platform", async () => {
+    // The one tick it used to be: a test or operator that set relockEvery
+    // expects it to decide liveness too, not be outranked on Darwin.
+    const { d } = await harness("darwin", { relockEvery: 1 });
+    await vi.advanceTimersByTimeAsync(SYNC_MS);
+    await d.quiet();
+    expect(d.daemon.agents.byRef(THREAD)?.live).toBe(false);
   });
 
   it("a lock still held keeps the thread live across every sync", async () => {
