@@ -292,6 +292,11 @@ export function Share({
     limit?: number;
     /** With sender_paused (#2662, #2741): when the sharer's pause ends (ISO). */
     pausedUntil?: string;
+    /**
+     * How many ways in the server listed (0: nothing admits them, #3620).
+     * Null when the server didn't say (older than `reach`).
+     */
+    ways: number | null;
     /** How they sign in, from the server (older servers omit it). */
     with: string | null;
     /** The role returned by the server. */
@@ -451,6 +456,9 @@ export function Share({
               ...(r.notEmailed ? { notEmailed: r.notEmailed } : {}),
               ...(r.limit !== undefined ? { limit: r.limit } : {}),
               ...(r.pausedUntil ? { pausedUntil: r.pausedUntil } : {}),
+              // #3620: an empty reach.ways is a real answer (nothing admits
+              // them), told apart from an older server's silence.
+              ways: r.reach ? r.reach.ways.length : null,
               with: signInWith(r.signInMethods),
               role: r.role,
             });
@@ -462,6 +470,18 @@ export function Share({
   };
   // location.origin is the app host, which is where viewerPath lives.
   const link = location.origin + viewerPath(id);
+  /**
+   * Why the box after a share warns instead of promising a way in (#3620).
+   * The server's recipient reason first; then an empty `reach.ways`, the same
+   * answer from a server that names no reason (a removed member: `ways` [],
+   * `signInMethods` [], no recipient, while the box said they'd get a
+   * one-time code). Both lists must be empty: `ways` names guest ways only, so
+   * it is [] on an Access install whose `signInMethods` still admits them.
+   * Absent `reach` is an older server, not an answer about them.
+   */
+  const cantSignIn =
+    shared?.recipient?.reason ??
+    (shared && shared.ways === 0 && !shared.with ? "no_sign_in_method" : null);
   const copy = () => {
     const failed = () =>
       toast({
@@ -663,7 +683,7 @@ export function Share({
       )}
 
       <section>
-        {shared?.recipient?.reason === "workspace_only" ? (
+        {shared && cantSignIn === "workspace_only" ? (
           // #2590: a note, not a warning: the share is saved and works if
           // the address is a Google account; the link is worth sending.
           <div className="mb-[var(--oa-space-4)] [&_p]:mb-[var(--oa-space-2)]">
@@ -685,7 +705,7 @@ export function Share({
               <CopyLink link={link} label="Artifact link" />
             </Notice>
           </div>
-        ) : shared?.recipient ? (
+        ) : shared && cantSignIn ? (
           // They can't sign in yet: one warning box, and no link that won't work for them.
           <div className="mb-[var(--oa-space-4)]">
             <Notice
@@ -696,7 +716,7 @@ export function Share({
               <p>
                 <RecipientLine
                   email={shared.email}
-                  reason={shared.recipient.reason as ShareRecipient["reason"]}
+                  reason={cantSignIn as ShareRecipient["reason"]}
                   admin={isOrgAdmin(me)}
                   domains={domains}
                 />
