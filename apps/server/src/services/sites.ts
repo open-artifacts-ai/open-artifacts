@@ -1,0 +1,114 @@
+// #3313: the custom-domain site registry. SITE_HOSTS (a Worker var) is the
+// infrastructure allowlist; this table is the mutable mapping of a hostname to
+// the artifact it serves and how. Every read here is a live D1 read: a site
+// removed, or an artifact made private or deleted, stops serving at once.
+import { stmt } from "../db/stmt.js";
+import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
+
+export type SiteMode = "single" | "hub";
+
+export type Site = {
+  host: string;
+  artifactId: string;
+  mode: SiteMode;
+  createdAt: number;
+  updatedAt: number;
+};
+
+type Row = {
+  host: string;
+  artifactId: string;
+  mode: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+const SELECT = `select host, artifact_id as artifactId, mode, created_at as createdAt, updated_at as updatedAt from sites`;
+
+const toSite = (r: Row): Site => ({
+  host: r.host,
+  artifactId: r.artifactId,
+  mode: r.mode === "hub" ? "hub" : "single",
+  createdAt: r.createdAt,
+  updatedAt: r.updatedAt,
+});
+
+/** Every site this install serves, by hostname. */
+export async function listSites(env: Env): Promise<Site[]> {
+  const { results } = await stmt(env.DB, `${SELECT} order by host`).all<Row>();
+  return results.map(toSite);
+}
+
+/** One host's row, or null: the siteApp looks this up on every request. */
+export async function siteByHost(env: Env, host: string): Promise<Site | null> {
+  const r = await stmt(env.DB, `${SELECT} where host = ?1`)
+    .bind(host)
+    .first<Row>();
+  return r ? toSite(r) : null;
+}
+
+/**
+ * Point `host` at `artifactId` (#3313). Refuses an artifact the caller cannot
+ * serve publicly: it must be public, not deleted, and html for a single site;
+ * a hub site also needs live data the owner writes (db + viewer capabilities,
+ * dataWriters "editors").
+ */
+export async function upsertSite(
+  env: Env,
+  userId: string,
+  host: string,
+  input: { artifactId: string; mode: SiteMode },
+  now: number,
+): Promise<Site> {
+  // The row as it is now: a site may only serve what is public and present.
+  const art = await stmt(
+    env.DB,
+    `select visibility, format, deleted_at as deletedAt, capabilities
+       from artifacts where id = ?1`,
+  )
+    .bind(input.artifactId)
+    .first<{
+      visibility: string;
+      format: string;
+      deletedAt: number | null;
+      capabilities: string;
+    }>();
+  if (!art || art.deletedAt !== null)
+    throw new ApiError("not_found", "No such artifact");
+  if (art.visibility !== "public")
+    throw new ApiError("bad_request", "A site must serve a public artifact");
+  if (art.format !== "html")
+    throw new ApiError("bad_request", "A site must serve an HTML artifact");
+  let caps: { db?: boolean; viewer?: boolean } = {};
+  try {
+    caps = JSON.parse(art.capabilities) as { db?: boolean; viewer?: boolean };
+  } catch {
+    // A malformed value reads as no capabilities, so a hub site is refused.
+  }
+  if (input.mode === "hub" && !(caps.db === true && caps.viewer === true))
+    throw new ApiError(
+      "bad_request",
+      "A hub site needs an artifact with live data and a viewer",
+    );
+  await stmt(
+    env.DB,
+    `insert into sites (host, artifact_id, mode, created_by, created_at, updated_at)
+     values (?1, ?2, ?3, ?4, ?5, ?5)
+     on conflict(host) do update set
+       artifact_id = excluded.artifact_id,
+       mode = excluded.mode,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(host, input.artifactId, input.mode, userId, now)
+    .run();
+  const site = await siteByHost(env, host);
+  if (!site) throw new ApiError("internal", "The site did not save");
+  return site;
+}
+
+/** Removes the row; false when there was none (DELETE stays idempotent). */
+export async function deleteSite(env: Env, host: string): Promise<boolean> {
+  const r = await stmt(env.DB, "delete from sites where host = ?1").bind(host).run();
+  return (r.meta.changes ?? 0) > 0;
+}

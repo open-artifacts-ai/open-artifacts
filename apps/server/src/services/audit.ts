@@ -358,6 +358,7 @@ const TARGETS = new Set([
   "settings",
   "audit",
   "ask",
+  "site",
 ]);
 
 const sqlEnumList = (vals: Iterable<string>) =>

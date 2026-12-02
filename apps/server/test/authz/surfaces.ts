@@ -2631,6 +2631,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
+  // #3313: a site write. Refusal sends an invalid body (400 after the org
+  // check); real mode points a host at a public html artifact (200).
+  "PUT /api/v1/sites/:host": {
+    refuse: invalid(),
+    real: {
+      needs: ["artifact"],
+      req: (r) => ({
+        path: "/docs.example.com",
+        body: { artifactId: r.artifact, mode: "single" },
+      }),
+      allow: ok(200),
+    },
+  },
+  // #3313: idempotent, so a real delete of a host that is not there is 204.
+  "DELETE /api/v1/sites/:host": {
+    refuse: invalid(),
+    real: { req: () => ({ path: "/docs.example.com" }), allow: ok(204) },
+  },
   "PUT /api/v1/bus/run-version": {
     refuse: invalid(),
     real: {
@@ -3019,6 +3037,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
   ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
+  // #3313: custom-domain sites. Owner or admin; writes also need a cookie
+  // session (the handler), so a PAT gets 404 while the org rule allows.
+  ["GET /api/v1/sites", org("sites.manage"), [200]],
+  ["PUT /api/v1/sites/:host", org("sites.manage")],
+  ["DELETE /api/v1/sites/:host", org("sites.manage")],
   // #1567: project links; writes also need a cookie session (the handler).
   ["GET /api/v1/bus/links", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/run-version", org("bus.run_version")],
