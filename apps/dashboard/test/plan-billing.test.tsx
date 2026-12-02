@@ -271,13 +271,13 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
   const PAID = { ...TRIAL, soloTrialEndsAt: null, hasCustomer: true };
   const manage = () => screen.queryByRole("button", { name: "Manage billing" });
   const pay = () => screen.queryByRole("button", { name: "Pay $1/month" });
-  const pinNovember = () => {
+  beforeAll(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-09T12:00:00.000Z"));
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-  };
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
   const payShown = async () => {
     expect(
       await screen.findByRole("button", { name: "Pay $1/month" }),
@@ -509,7 +509,6 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(screen.queryByText(/First charge on/)).toBeNull();
   });
   it("a Solo whose free month has passed counts as paid", async () => {
-    pinNovember();
     mountHosted("/settings/plan", {
       billing: {
         ...PAID,
@@ -522,7 +521,6 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(pay()).toBeNull();
   });
   it("trialing Solo with a customer: Pay buttons, no Manage billing", async () => {
-    pinNovember();
     mountHosted("/settings/plan", { billing: { ...TRIAL, hasCustomer: true } });
     await payShown();
   });

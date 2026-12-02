@@ -347,6 +347,68 @@ describe("in the viewer", () => {
     });
   });
 
+  it("#3610: a picture-only note shows no Notifying chip and no pending agent (the server notifies nobody for it)", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      ...uploads(),
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...fixtures.artifacts.find((x) => x.id === OWNED),
+          pageAgent: {
+            key: "agent:0123456789abcdef0123456789abcdef",
+            name: "OA Design",
+            for: "Ada Lovelace",
+            me: true,
+          },
+        }),
+      ),
+      http.post(`*${R.comments(OWNED)}`, async () => {
+        await held;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "x" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const posts = calls("POST");
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const card = noteCard(c);
+    const chip = () => card.querySelector("[data-notify-chip]");
+    await waitFor(() => expect(chip()).not.toBeNull());
+    const input = card.querySelector("[data-attach-input]") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [png()] } });
+    await waitFor(() =>
+      expect(
+        card.querySelector('[data-attached-picture="done"]'),
+      ).not.toBeNull(),
+    );
+    // A picture and no words: the chip goes.
+    expect(chip()).toBeNull();
+    try {
+      fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
+      await waitFor(() =>
+        expect(posts.some((x) => x.path === R.comments(OWNED))).toBe(true),
+      );
+      // In flight: the thread shows the person only.
+      expect(
+        await within(c).findByRole("button", {
+          name: "1 person in this thread",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(c).queryByRole("button", {
+          name: "1 person and 1 agent in this thread",
+        }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("no picture button for a guest", async () => {
     mountHosted(viewerPath(OWNED), true, (m) => ({
       ...m,

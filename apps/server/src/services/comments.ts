@@ -162,6 +162,7 @@ import {
   recordDecisionItems,
   refreshCommentItems,
 } from "./inbox-items.js";
+import { mutedSet } from "./inbox-mutes.js";
 import {
   isGuestMember,
   isOutsideMember,
@@ -825,6 +826,8 @@ const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
+  /** #2921: the identities the viewer muted, read only when one of their own agents is listed. */
+  muted: ReadonlySet<string>,
 ): ThreadAgent => {
   const isOwner = viewer.userId !== null && viewer.userId === p.owner;
   const masked = faceViewer(viewer).outsider;
@@ -868,6 +871,14 @@ const threadAgentView = (
     ...(session ? { session } : {}),
     ...(machine ? { machine } : {}),
     canRemove: viewer.owner === true || viewer.userId === p.owner,
+    // #2921: the viewer's own agent, by the identity stored when it joined (a
+    // role's holder changes: none). Never the identity id itself.
+    ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
+      ? {
+          canMute: true as const,
+          ...(muted.has(p.identity.identityId) ? { muted: true as const } : {}),
+        }
+      : {}),
     ...(p.removed ? { removed: true } : {}),
   };
 };
@@ -911,6 +922,13 @@ async function threadViews(
       agents: threads.flatMap(rows),
     },
   );
+  // #2921: the viewer's agent mutes, only when one of their own agents is in a thread.
+  const viewerId = viewer.userId;
+  const muted =
+    viewerId !== null &&
+    threads.some((t) => rows(t).some((p) => p.owner === viewerId && p.identity))
+      ? (await mutedSet(env, viewerId)).agents
+      : new Set<string>();
   const out: Thread[] = threads.map((t) => ({
     id: t.id,
     anchor: t.anchor,
@@ -926,7 +944,7 @@ async function threadViews(
       ? {
           agents: rows(t)
             .filter((p) => !shadowedByRole(p, rows(t), users))
-            .map((p) => threadAgentView(p, viewer, users)),
+            .map((p) => threadAgentView(p, viewer, users, muted)),
         }
       : {}),
   }));
@@ -2296,12 +2314,23 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  const [view, faces] = await Promise.all([
-    busView(env, row.userId, { roles: true }),
-    typeof id.identityId === "string"
-      ? agentFacesOf(env, row.userId, [id.identityId])
-      : Promise.resolve(new Map<string, AgentFaceRow>()),
-  ]);
+  const read = () =>
+    Promise.all([
+      busView(env, row.userId, { roles: true }),
+      typeof id.identityId === "string"
+        ? agentFacesOf(env, row.userId, [id.identityId])
+        : Promise.resolve(new Map<string, AgentFaceRow>()),
+    ]);
+  let [view, faces] = await read();
+  // #3610: a sleeping hub can miss the lookup's bound on its first read (that
+  // read wakes it). A miss is asked once more, so a cold hub never drops the
+  // page agent from the composer's chip or from the first note's notice. A
+  // gone agent misses twice and stays none.
+  if (
+    !view.read ||
+    (typeof id.identityId === "string" && !faces.has(id.identityId))
+  )
+    [view, faces] = await read();
   if (!view.read) return null;
   const face =
     typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
@@ -2733,7 +2762,7 @@ async function resolveExtras(
               .map((a) => storedAgent(a)),
           }
         : {}),
-      ...(people.length ? { people, personLabels } : {}),
+      ...(people.length ? { people, personLabels, unsharedPeople } : {}),
       ...(held.length ? { held } : {}),
     },
     held,
@@ -3882,6 +3911,30 @@ export async function takeBackAsk(
     );
   invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
+}
+
+/**
+ * #2921: the identity of one of `userId`'s own agents in a thread's agents
+ * list, by its key, as stored when it joined; null for another member's agent,
+ * a role (its holder changes), one with no proven identity, or no such key.
+ * The caller checked that `userId` can read the artifact.
+ */
+export async function ownThreadAgentIdentity(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  key: string,
+  userId: string,
+): Promise<{ identityId: string; name: string } | null> {
+  if (roleIdFromKey(key)) return null;
+  const rows = new Map(
+    await call(() =>
+      stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
+    ),
+  );
+  const p = (rows.get(threadId) ?? []).find((x) => x.key === key);
+  if (!p || p.owner !== userId || !p.identity) return null;
+  return { identityId: p.identity.identityId, name: p.name };
 }
 
 /**

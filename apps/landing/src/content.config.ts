@@ -1,21 +1,12 @@
 import { defineCollection } from "astro:content";
-import { REPO_URL } from "@oa/shared";
 import { glob, type Loader } from "astro/loaders";
 import { z } from "astro/zod";
-import { LIMIT_PLACEHOLDERS } from "./lib/limits";
-import { planWarningsTable } from "./lib/plan-warnings";
+import { docsPlaceholders, fillPlaceholders } from "./lib/placeholders";
 
-// Docs write {REPO_URL} (and {LATEST_RELEASE_API}, derived from it) so the
-// repo URL is defined only in @oa/shared, {LIMIT_*} for LIMITS, and
-// {PLAN_WARNINGS_TABLE} for scripts/setup's warning strings.
-const PLACEHOLDERS: Record<string, string> = {
-  ...LIMIT_PLACEHOLDERS,
-  "{PLAN_WARNINGS_TABLE}": await planWarningsTable(),
-  "{REPO_URL}": REPO_URL,
-  "{LATEST_RELEASE_API}": `${REPO_URL.replace("https://github.com/", "https://api.github.com/repos/")}/releases/latest`,
-};
-const fill = (body: string) =>
-  Object.entries(PLACEHOLDERS).reduce((b, [k, v]) => b.replaceAll(k, v), body);
+// The placeholder list lives in ./lib/placeholders so scripts/site-sync fills
+// the same values when it copies the docs to docs.open-artifacts.com.
+const PLACEHOLDERS = await docsPlaceholders();
+const fill = (body: string) => fillPlaceholders(body, PLACEHOLDERS);
 // This wraps the glob loader to fill it in before rendering.
 function docsLoader(): Loader {
   const base = glob({ pattern: "*.md", base: "./src/content/docs" });

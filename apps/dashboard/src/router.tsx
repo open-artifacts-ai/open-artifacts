@@ -8,6 +8,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  Navigate,
   type RouterHistory,
   redirect,
   useParams,
@@ -18,7 +19,6 @@ import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
-import type { AgentsTab } from "./bus/nav";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
@@ -33,6 +33,7 @@ import { SignIn } from "./pages/SignIn";
 import { useNoAgentsPage } from "./settings/AgentSetupCard";
 import { Connections } from "./settings/Agents";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
+import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
 import { Instance } from "./settings/Instance";
 import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
@@ -199,24 +200,73 @@ function BusRoute({ children }: { children: React.ReactNode }) {
   return ok ? children : <NotFound />;
 }
 
-/** #1293: the Agents sidebar page's tabs; `?in=` scopes the roster, `?ns=` opens a namespace. */
-const agents = (path: AgentsTab) =>
+/**
+ * #3533 slice 1: the Agents page's Namespaces and Roles and access tabs moved
+ * to Settings › Agents. Their old links keep the destination they had: they
+ * land on that section, keep `?ns=` (a namespace's page), and a role's
+ * `?proposal=` (the link a handover push sends). Anyone the bus pages are
+ * closed to still gets Not found, and no bus call.
+ */
+const movedTab = (path: string, hash: "projects" | "roles") =>
   createRoute({
     getParentRoute: () => root,
     path,
     validateSearch: (s: Record<string, unknown>) => ({
-      ...(str(s.in) && { in: str(s.in) }),
       ...(str(s.ns) && { ns: str(s.ns) }),
+      ...(str(s.proposal) && { proposal: str(s.proposal) }),
     }),
-    component: function AgentsRoute() {
-      const q = useSearch({ strict: false }) as { in?: string; ns?: string };
+    component: function MovedTabRoute() {
+      const ok = useCanUseBus();
+      const q = useSearch({ strict: false }) as {
+        ns?: string;
+        proposal?: string;
+      };
+      if (ok === null) return null;
+      if (!ok) return <NotFound />;
       return (
-        <BusRoute>
-          <AgentsPage tab={path} scope={q.in} ns={q.ns} />
-        </BusRoute>
+        <Navigate
+          to="/settings/agents"
+          search={{
+            ...(q.ns && { ns: q.ns }),
+            ...(q.proposal && { proposal: q.proposal }),
+          }}
+          hash={hash}
+          replace
+        />
       );
     },
   });
+
+/**
+ * #3533 slice 2: the Agents page, one list with its details panel. `?in=`
+ * still scopes the list to a project: Settings › Agents › Projects links here
+ * with "See its agents".
+ */
+const agents = createRoute({
+  getParentRoute: () => root,
+  path: "/agents",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.in) && { in: str(s.in) }),
+  }),
+  component: function AgentsRoute() {
+    const q = useSearch({ strict: false }) as { in?: string };
+    return (
+      <BusRoute>
+        <AgentsPage scope={q.in} />
+      </BusRoute>
+    );
+  },
+});
+
+/** Settings › Agents (#3533): empty for anyone the bus pages are closed to. */
+function AgentsSettingsRoute() {
+  const q = useSearch({ strict: false }) as { ns?: string };
+  return (
+    <BusRoute>
+      <AgentsSettings ns={q.ns} />
+    </BusRoute>
+  );
+}
 
 /** Settings › Machines: full, revoke-only for a capped member with a machine left (#1447), else Not found. */
 function MachinesRoute() {
@@ -368,9 +418,9 @@ const routeTree = root.addChildren([
   search,
   archived,
   trash,
-  agents("/agents"),
-  agents("/agents/namespaces"),
-  agents("/agents/roles"),
+  agents,
+  movedTab("/agents/namespaces", "projects"),
+  movedTab("/agents/roles", "roles"),
   // #3293: Share notices are gone; old links land on Agents.
   createRoute({
     getParentRoute: () => root,
@@ -407,18 +457,17 @@ const routeTree = root.addChildren([
       path: "/settings/connections",
       component: ConnectionsRoute,
     }),
-    // #1293: Settings › Agents is now Connections; old links keep working.
+    // #3533: Settings › Agents is a page again, holding what the Agents page
+    // no longer carries. It was #1293's redirect to Connections until now;
+    // Connections itself is unchanged.
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/agents",
-      beforeLoad: ({ location }) => {
-        throw redirect({
-          to: "/settings/connections",
-          search: location.search,
-          hash: location.hash,
-          replace: true,
-        } as never);
-      },
+      validateSearch: (s: Record<string, unknown>) => ({
+        ...(str(s.ns) && { ns: str(s.ns) }),
+        ...(str(s.proposal) && { proposal: str(s.proposal) }),
+      }),
+      component: AgentsSettingsRoute,
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
     integrations,

@@ -15,6 +15,7 @@ const MIN = 10 * 60_000;
 export type HarnessName =
   | "claude"
   | "opencode"
+  | "cyberstrike"
   | "pi"
   | "omp"
   | "codex"
@@ -24,6 +25,7 @@ export type HarnessName =
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   codex: "Codex",
@@ -35,6 +37,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
 export const KIND_LABEL: Record<AgentKind, string> = {
   "claude-code": "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   hermes: "Hermes",
@@ -290,6 +293,12 @@ export function copy(
     // After the configured line, when the Hermes plugin was copied and enabled.
     hermesRestart: () =>
       next("Restart running Hermes sessions and gateways to load the plugin."),
+    // After the configured line, when OpenCode v1's in-process plugin was written.
+    opencodeV1Restart: () =>
+      next("Restart running OpenCode sessions to load the plugin."),
+    // After the configured line, when CyberStrike's in-process plugin was written.
+    cyberstrikeRestart: () =>
+      next("Restart running CyberStrike sessions to load the plugin."),
     // After uninstall removed the Hermes plugin folder with no hermes binary to disable it.
     hermesNoCli: (config: string) => [
       warn("Hermes isn't on PATH, so oa-bus may still be enabled in Hermes."),

@@ -94,6 +94,67 @@ describe("doctor, live Claude sessions", () => {
     expect(ctx.all().join("\n")).not.toContain("is not linked");
   });
 
+  // #3593: the daemon's "linked" is its own binding. A proof attempt for the
+  // same process that failed after that binding means the connection Claude is
+  // holding carries no proof, which is what the server reported while doctor
+  // said every session was linked.
+  it("fails when a linked session's own process failed to prove itself after binding", async () => {
+    const now = 1_800_000_000_000;
+    const ctx = ctxWith(
+      status({
+        claude_sessions: [
+          { ...session("a-1", "linked"), pid: 501, linked_at: now - 60_000 },
+        ],
+        unbound_proofs: [
+          { at: now - 30_000, cause: "no_live_record", pid: 501 },
+        ],
+      }),
+      { now: () => now },
+    );
+    expect(await doctor(ctx)).toBe(1);
+    const all = ctx.all().join("\n");
+    expect(all).toContain(
+      "Claude Code: the session a-1 in /work/app is linked on the bus but its open connection carries no proof.",
+    );
+    expect(all).toContain("/mcp");
+    expect(all).toContain("Reconnect");
+    expect(all).not.toContain("all 1 live sessions are linked");
+  });
+
+  it("still passes when the failed attempt is for another process, or predates the binding (#3593)", async () => {
+    const now = 1_800_000_000_000;
+    const other = ctxWith(
+      status({
+        claude_sessions: [
+          { ...session("a-1", "linked"), pid: 501, linked_at: now - 60_000 },
+        ],
+        unbound_proofs: [
+          { at: now - 30_000, cause: "no_live_record", pid: 999 },
+        ],
+      }),
+      { now: () => now },
+    );
+    await doctor(other);
+    expect(other.all().join("\n")).toContain(
+      "Claude Code: the live session is linked.",
+    );
+    const older = ctxWith(
+      status({
+        claude_sessions: [
+          { ...session("a-1", "linked"), pid: 501, linked_at: now - 10_000 },
+        ],
+        unbound_proofs: [
+          { at: now - 30_000, cause: "no_live_record", pid: 501 },
+        ],
+      }),
+      { now: () => now },
+    );
+    await doctor(older);
+    expect(older.all().join("\n")).toContain(
+      "Claude Code: the live session is linked.",
+    );
+  });
+
   it("fails for an unlinked live session with its name, folder, cause and fix", async () => {
     const ctx = ctxWith(
       status({

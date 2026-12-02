@@ -18,6 +18,7 @@ import {
 } from "@oa/bus-protocol";
 import type { z } from "zod";
 import type { AgentTable } from "./agents.ts";
+import { isSocketOpenCodeHello } from "./attest.ts";
 import { UNMAPPED_FOLDER_MESSAGE } from "./folders.ts";
 import type { HubConnection } from "./hub.ts";
 import { REACH_COPY, type ReachResult } from "./reach.ts";
@@ -388,7 +389,10 @@ export function routeLocal(
     case "rename":
       // An adapter that did not list the cap was never told to send one.
       if (
-        (hello.kind !== "pi" && hello.kind !== "omp") ||
+        (hello.kind !== "pi" &&
+          hello.kind !== "omp" &&
+          hello.kind !== "cyberstrike" &&
+          !isSocketOpenCodeHello(hello)) ||
         !hello.caps?.includes(ADAPTER_CAPS.rename) ||
         !ctx.renamed
       )

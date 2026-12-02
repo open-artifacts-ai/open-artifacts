@@ -1332,7 +1332,9 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       );
     return null;
   };
+  let outsideSharing = !!o.selfHosted || billing.tier !== "business";
   const settingsView = () => ({
+    outsideSharing,
     name: me.instance.name,
     defaultVisibility: me.instance.defaultVisibility,
     spaceManagerMappings,
@@ -2425,7 +2427,16 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         if (!isAdmin()) return notFound();
         const r = await c.body(request, SettingsPatchSchema);
         if (r.error) return r.error;
-        const { spaceManagerMappings: next, ...rest } = r.data;
+        const {
+          spaceManagerMappings: next,
+          outsideSharing: outside,
+          ...rest
+        } = r.data;
+        if (outside !== undefined) {
+          if (me.user.role !== "owner" || cap() !== null)
+            return err("owner_only", "Only the owner can change this");
+          outsideSharing = outside;
+        }
         Object.assign(me.instance, rest);
         if (next !== undefined && next !== spaceManagerMappings) {
           spaceManagerMappings = next;

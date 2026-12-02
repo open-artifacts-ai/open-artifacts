@@ -8,6 +8,7 @@ export const HARNESSES = [
   "claude",
   "codex",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",
@@ -38,6 +39,11 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
   },
   opencode: {
     skillPath: "~/.config/opencode/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `oa_bus_${tool}`,
+  },
+  // OpenCode v1 fork using the same in-process plugin and `oa_bus_` tool prefix.
+  cyberstrike: {
+    skillPath: "~/.config/cyberstrike/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `oa_bus_${tool}`,
   },
   // The extension's tools carry an `oabus_` prefix (packages/bus-adapter-pi/assets/oa-bus.ts, #1448).

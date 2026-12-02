@@ -324,6 +324,7 @@ const SKILL_HARNESSES: readonly Harness[] = [
   "claude",
   "codex",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",

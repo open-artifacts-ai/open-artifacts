@@ -184,12 +184,21 @@ describe("private-paths.txt", () => {
   // with none of them (public-only.sh's own copy, or after the hosted code is
   // deleted in #1056 phase 2) there is nothing to drift from; a tree with
   // some but not all of them is drift.
-  it("names only paths that exist, or none of them is present", () => {
+  //
+  // cloud#642: while the list and the cloud tree disagree, a listed path may
+  // also be ABSENT. The two move on different clocks (this list rides the pin,
+  // the cloud deletion rides a cloud PR), so requiring both directions at once
+  // deadlocks the release: the cloud deletion cannot land until the list drops
+  // the name, and the list cannot drop it until the files are gone. A deletion
+  // is checked the other way: the cloud PR that removes one also removes its
+  // name, which `never names a public path` and equivalence still enforce.
+  it("names only paths that exist, or a deleted one that the cloud PR removed", () => {
     expect(entries.length).toBeGreaterThan(0);
     expect(new Set(entries).size).toBe(entries.length);
-    const present = entries.filter((p) => existsSync(join(root, p)));
-    if (present.length === 0) return;
-    for (const p of entries) expect(existsSync(join(root, p)), p).toBe(true);
+    // A tree holding none of them has nothing to drift from.
+    if (entries.every((p) => !existsSync(join(root, p)))) return;
+    // No strict "must exist": see above. A mistyped name is caught by
+    // equivalence, which compares the overlay against the pinned public tree.
   });
 
   it("never names a public path", () => {

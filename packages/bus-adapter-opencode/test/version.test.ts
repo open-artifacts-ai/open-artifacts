@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  MIN_OPENCODE_V1_VERSION,
   MIN_PROMPT_ID_VERSION,
   opencodeVersion,
   parseOpencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "../src/version.ts";
 
@@ -82,5 +84,26 @@ describe("supportsPromptId", () => {
     ["garbage", false],
   ])("%s -> %s", (v, ok) => {
     expect(supportsPromptId(v)).toBe(ok);
+  });
+});
+
+describe("supportsOpenCodeV1", () => {
+  it("spans 1.0.0 up to (but excluding) 2.0.0", () => {
+    expect(MIN_OPENCODE_V1_VERSION).toBe("1.0.0");
+  });
+  it.each([
+    ["1.0.0", true],
+    ["1.1.16", true],
+    ["1.4.2", true],
+    ["1.19.4", true],
+    ["2.0.0-beta.2", true],
+    ["2.0.0", false],
+    ["2.0.32", false],
+    ["0.9.9", false],
+    ["0.0.0-dev-202610221304", false],
+    [undefined, false],
+    ["garbage", false],
+  ])("%s -> %s", (v, ok) => {
+    expect(supportsOpenCodeV1(v)).toBe(ok);
   });
 });

@@ -225,14 +225,14 @@ describe("install: transcript state 1, first run", () => {
     );
   });
 
-  it("prints the upgrade line for an OpenCode below 2.0.0", async () => {
+  it("prints the upgrade line for an OpenCode below 1.0.0", async () => {
     const ctx = fakeCtx({
       fetch: hub([approved]),
       ...allHarnesses({
         which: (c) => c === "opencode",
         exec: vi.fn(async () => ({
           code: 0,
-          stdout: "opencode v1.4.2",
+          stdout: "opencode v0.9.2",
           stderr: "",
         })),
       }),
@@ -240,7 +240,7 @@ describe("install: transcript state 1, first run", () => {
     expect(await run(ctx)).toBe(0);
     // The same two lines as doctor's (transcript state 8).
     const doctor = transcript("## 8. doctor")[1] as string[];
-    const i = doctor.findIndex((l) => l.includes("OpenCode 1.4.2"));
+    const i = doctor.findIndex((l) => l.includes("OpenCode 0.9.2"));
     expect(ctx.out()).toEqual(expect.arrayContaining(doctor.slice(i, i + 2)));
   });
 

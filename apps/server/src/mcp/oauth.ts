@@ -704,6 +704,19 @@ async function listClients(
 }
 
 /** The caller's grant named by :grantId (a direct lookup, not a listing), or 404. */
+/** #2921: one of `userId`'s own grants as Settings lists it, or null (bad shape, absent, or another member's). */
+export async function ownGrantClient(
+  env: Env,
+  userId: string,
+  grantId: string,
+): Promise<OAuthClient | null> {
+  if (!GRANT_ID.test(grantId)) return null;
+  const g = await lookupUserGrant(env, userId, grantId);
+  if (!g) return null;
+  const usage = await grantUsage(env, userId, [g.id]);
+  return toClient(g, usage.get(g.id));
+}
+
 async function ownGrant(
   c: Context<AppEnv>,
 ): Promise<{ user: Member; grant: OAuthClient }> {
