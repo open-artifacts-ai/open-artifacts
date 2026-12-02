@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.309.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.0...v0.309.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **doctor:** fail when a linked session's connection carries no proof ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3636](https://github.com/open-artifacts-ai/open-artifacts/issues/3636)) ([481be63](https://github.com/open-artifacts-ai/open-artifacts/commit/481be63cc515e8ce583344fadad423542aa3cf2b))
+* **viewer:** the server names the sharer to a guest viewer ([#3619](https://github.com/open-artifacts-ai/open-artifacts/issues/3619)) ([#3622](https://github.com/open-artifacts-ai/open-artifacts/issues/3622)) ([c0e1b18](https://github.com/open-artifacts-ai/open-artifacts/commit/c0e1b18b10a70db7a49a816f3673e5fd28449be2))
+
 ## [0.309.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.308.0...v0.309.0) (2026-12-02)
 
 
