@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.306.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.1...v0.306.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **comments:** deliver outstanding person mentions after sharing ([#3567](https://github.com/open-artifacts-ai/open-artifacts/issues/3567)) ([#3600](https://github.com/open-artifacts-ai/open-artifacts/issues/3600)) ([1e6253d](https://github.com/open-artifacts-ai/open-artifacts/commit/1e6253d54c68ca1ad920c08b358170d3d4efab66))
+
 ## [0.306.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.0...v0.306.1) (2026-12-02)
 
 
