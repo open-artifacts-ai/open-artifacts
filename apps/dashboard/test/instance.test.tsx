@@ -33,6 +33,56 @@ describe("instance settings", () => {
     );
   });
 
+  it.each([true, false])(
+    "saves the opposite of the server's outside-sharing value (%s)",
+    async (initial) => {
+      const sent = patches();
+      server.use(
+        http.get(`*${R.settings}`, () =>
+          HttpResponse.json({
+            name: "Example",
+            defaultVisibility: "private",
+            outsideSharing: initial,
+          }),
+        ),
+      );
+      mount("/settings/instance");
+      const toggle = await screen.findByRole("switch", {
+        name: "Outside sharing",
+        checked: initial,
+      });
+      expect(toggle).toHaveAccessibleDescription(
+        /immediately removes access for guests/i,
+      );
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: /save/i }));
+      await waitFor(() => expect(sent).toEqual([{ outsideSharing: !initial }]));
+    },
+  );
+
+  it("hides outside sharing from an admin", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          user: { ...fixtures.me.user, role: "admin" },
+        }),
+      ),
+      http.get(`*${R.settings}`, () =>
+        HttpResponse.json({
+          name: "Example",
+          defaultVisibility: "private",
+          outsideSharing: true,
+        }),
+      ),
+    );
+    mount("/settings/instance");
+    await nameInput();
+    expect(
+      screen.queryByRole("switch", { name: "Outside sharing" }),
+    ).toBeNull();
+  });
+
   it("PATCH sends only changed fields", async () => {
     const sent = patches();
     mount("/settings/instance");

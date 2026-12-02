@@ -15,6 +15,7 @@ import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { instanceUpdate, isSelfHostAdmin } from "../layout/update";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { Switch } from "./spaces/Switch";
 import {
   CARD,
   errorText,
@@ -60,12 +61,14 @@ export function Instance() {
         </Notice>
       )}
       {isSelfHostAdmin(me) && <VersionCard update={latest} />}
-      <InstanceSettings />
+      <InstanceSettings
+        owner={me?.user.role === "owner" && me.auth?.cap == null}
+      />
     </div>
   );
 }
 
-function InstanceSettings() {
+function InstanceSettings({ owner }: { owner: boolean }) {
   const settings = useSettings();
   const update = useUpdateSettings();
   // Only edited fields live here; everything else reads through from the server.
@@ -101,6 +104,14 @@ function InstanceSettings() {
     draft.defaultVisibility !== server.defaultVisibility
   )
     patch.defaultVisibility = draft.defaultVisibility;
+  const outsideSharing = server.outsideSharing;
+  const canEditOutsideSharing = owner && outsideSharing !== undefined;
+  if (
+    canEditOutsideSharing &&
+    draft.outsideSharing !== undefined &&
+    draft.outsideSharing !== outsideSharing
+  )
+    patch.outsideSharing = draft.outsideSharing;
   const dirty = Object.keys(patch).length > 0;
   const valid = nameOk && SettingsSchema.partial().safeParse(patch).success;
   const save = () => {
@@ -201,6 +212,29 @@ function InstanceSettings() {
                 <p className={muted}>{HELP[visibility]}</p>
               </div>
             </div>
+            {canEditOutsideSharing && (
+              <div className={FIELD}>
+                <div className={HINT}>
+                  <Label htmlFor="oa-inst-outside" className={LABEL}>
+                    Outside sharing
+                  </Label>
+                  <p id="oa-inst-outside-help" className={muted}>
+                    Turning this off immediately removes access for guests who
+                    joined through a shared page.
+                  </p>
+                </div>
+                <Switch
+                  id="oa-inst-outside"
+                  label="Outside sharing"
+                  describedBy="oa-inst-outside-help"
+                  checked={draft.outsideSharing ?? outsideSharing}
+                  disabled={saving}
+                  onChange={(outsideSharing) =>
+                    setDraft({ ...draft, outsideSharing })
+                  }
+                />
+              </div>
+            )}
           </WriteLock>
         </CardContent>
         <CardFooter
