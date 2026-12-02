@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.306.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.0...v0.306.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **inbox:** mention quotes count 120 characters as the server does ([#2570](https://github.com/open-artifacts-ai/open-artifacts/issues/2570)) ([#3598](https://github.com/open-artifacts-ai/open-artifacts/issues/3598)) ([f678c20](https://github.com/open-artifacts-ai/open-artifacts/commit/f678c205008f6a6f0ee67802021d980ef3f06cc2))
+
 ## [0.306.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.305.0...v0.306.0) (2026-12-02)
 
 
