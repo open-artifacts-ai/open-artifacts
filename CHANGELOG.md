@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.304.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.304.0...v0.304.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **bus:** catch transient ProcStartUnknownError in agy-watch liveness check ([#3583](https://github.com/open-artifacts-ai/open-artifacts/issues/3583)) ([#3584](https://github.com/open-artifacts-ai/open-artifacts/issues/3584)) ([72ac5a7](https://github.com/open-artifacts-ai/open-artifacts/commit/72ac5a71d3cd3f10c84f4b422e077bfab37aeaaa))
+
 ## [0.304.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.303.1...v0.304.0) (2026-12-01)
 
 
