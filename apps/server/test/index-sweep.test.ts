@@ -19,7 +19,7 @@ import {
 } from "../src/services/artifacts.js";
 import { putExtractedText } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
-import { drainAll } from "./drain.js";
+import { backgroundWork } from "./drain.js";
 import { login, runIndex } from "./helpers.js";
 
 // Publish, restore and undelete enqueue indexing in waitUntil (the artifact
@@ -76,12 +76,8 @@ const gate = () => {
   return { p, open };
 };
 const ctxOf = () => {
-  const pending: Promise<unknown>[] = [];
-  return {
-    pending,
-    ctx: { waitUntil: (p: Promise<unknown>) => void pending.push(p) },
-    drain: () => drainAll(pending),
-  };
+  const work = backgroundWork();
+  return { ctx: work.ctx, drain: work.drain, pending: work.jobs };
 };
 const inDo = <T>(
   id: string,

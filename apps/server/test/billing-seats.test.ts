@@ -21,7 +21,7 @@ import {
   H,
   send,
 } from "./billing-helpers.js";
-import { drainAll } from "./drain.js";
+import { backgroundWork } from "./drain.js";
 import { login } from "./helpers.js";
 import { pinMiddayUtc } from "./midday.js";
 
@@ -310,14 +310,10 @@ describe("daily reconcile", () => {
   });
 
   it("the cron tick runs it", async () => {
-    const pending: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (p: Promise<unknown>) => pending.push(p),
-      passThroughOnException() {},
-      props,
-    } as unknown as ExecutionContext;
+    const work = backgroundWork();
+    const ctx = { ...work.ctx, props } as unknown as ExecutionContext;
     await scheduled({ cron: DIRECTORY_SYNC_CRON }, H, ctx);
-    await drainAll(pending);
+    await work.drain();
     expect(seatCalls().length).toBe(1);
   });
 });

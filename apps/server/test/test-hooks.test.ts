@@ -35,7 +35,7 @@ import { userActor } from "../src/services/audit.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { type TestHoldIo, testHold } from "../src/test-hooks/held.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
-import { drainAll } from "./drain.js";
+import { backgroundWork } from "./drain.js";
 import { login } from "./helpers.js";
 
 // P2 Task 14: test hooks for P5's cross-tenant suite.
@@ -136,7 +136,7 @@ async function call(
     headers?: Record<string, string>;
   } = {},
 ) {
-  const waits: Promise<unknown>[] = [];
+  const work = backgroundWork();
   const r = await worker.fetch(
     new Request(
       `${init.scheme ?? "http"}://${init.host ?? "app.localhost"}${path}`,
@@ -153,11 +153,11 @@ async function call(
     ) as never,
     e,
     {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      waitUntil: work.ctx.waitUntil,
       passThroughOnException() {},
     } as never,
   );
-  await drainAll(waits);
+  await work.drain();
   return r;
 }
 /** test_otps rows holding `code` (0 when the table doesn't exist). */
