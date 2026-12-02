@@ -210,7 +210,8 @@ describe("hub CMS", () => {
     expect(html).toContain("Pinning only changes what the site shows.");
     // A pinned row says where it stands. The editor runs in the viewer's
     // sandboxed frame: no cookie, no /api, so it may not call the instance.
-    expect(html).toContain("Behind: newest is v");
+    expect(html).toContain("Behind: the newest recorded is v");
+    expect(html).toContain("the newest recorded at the last sync");
     expect(html).toContain("artifactVersion");
     expect(html).not.toContain("/api/v1/");
   });

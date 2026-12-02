@@ -568,10 +568,10 @@
           versionHint.textContent =
             raw !== "" && Number.isInteger(newest) && newest > 0
               ? n < newest
-                ? `Behind: newest is v${newest}. Left out of site search.`
+                ? `Behind: the newest recorded is v${newest}. Left out of site search.`
                 : n === newest
-                  ? `Pinned at the newest version, v${newest}. Search sees it.`
-                  : `Ahead of the newest (v${newest}): the site serves it once it is published.`
+                  ? `Pinned at v${newest}, the newest recorded at the last sync. A newer version published since would leave it out of site search.`
+                  : `Ahead of the newest recorded (v${newest}). The site serves it once v${newest + 1} is published.`
               : `Pinned to v${n}. A page behind the newest version is left out of site search.`;
         };
         pinned.addEventListener("change", showStanding);
