@@ -141,15 +141,17 @@ const shot = async (page: Page, name: string) => {
     fullPage: true,
   });
 };
-const needs = (page: Page) =>
-  page.getByRole("switch", { name: "Needs you in this browser" });
+/** #3024 step 3: this device's banner, which is the only place it gets its own words. */
+const banner = (page: Page) => page.locator("[data-banner]");
+const turnOn = (page: Page) =>
+  banner(page).getByRole("button", { name: "Turn on" });
 
 test("off, then on from the click; the prompt waits for it", async ({
   page,
 }) => {
   await stub(page, { answer: "granted" });
   await page.goto("/settings/notifications?mock=foryou");
-  await expect(needs(page)).toHaveAttribute("aria-checked", "false");
+  await expect(banner(page)).toHaveAttribute("data-banner", "off");
   // Nothing was asked on load.
   expect(
     await page.evaluate(
@@ -162,21 +164,17 @@ test("off, then on from the click; the prompt waits for it", async ({
   const sub = page.waitForRequest(
     (r) => r.method() === "POST" && r.url().endsWith("/me/push/subscriptions"),
   );
-  await needs(page).click();
+  await turnOn(page).click();
   expect((await sub).postDataJSON()).toMatchObject({
     endpoint: "https://push.example.com/abc",
   });
-  await expect(needs(page)).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByText(/^On for /)).toBeVisible();
+  await expect(banner(page)).toHaveAttribute("data-banner", "on");
   expect(
     await page.evaluate(
       () =>
         (window as unknown as { __oaSwRegistered: unknown[] }).__oaSwRegistered,
     ),
   ).toEqual([["/sw.js", "/notifications/sw/"]]);
-  await expect(
-    page.getByRole("switch", { name: "Updates in this browser" }),
-  ).toHaveCount(0);
   await shot(page, "p2-settings-on");
   await axe(page);
 });

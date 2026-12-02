@@ -1,21 +1,21 @@
 /**
- * Settings › Notifications for For you (#2512 slice 2), Design's screen 4:
- * where each level reaches you, quiet hours, what may interrupt, lock
- * screens, and the muted list. Prefs are R.meNotificationPrefs (PUT whole);
- * mutes are R.meInboxMutes. The browser switch is slice 3: a stub for now.
+ * Settings › Notifications, rebuilt for #3024 step 3 from the approved mock
+ * (https://artifacts.leourbina.com/a/xzjpm4gQSC4S8cgX). One page, no matrix:
+ * what interrupts this account, this device's banner, every device, a pause and
+ * quiet hours, the lock screen, and the muted list. Everything always lands in
+ * the Inbox; these settings decide only what interrupts you.
  */
-import type {
-  InboxMutes,
-  NotificationPrefs,
-  PushSubscriptions,
+import {
+  type InboxMutes,
+  type NotificationPrefs,
+  type PushSubscriptions,
+  PushTestResultSchema,
+  R,
 } from "@oa/shared";
-
-type PushSubscriptionItem = PushSubscriptions["items"][number];
-
 import { Button } from "@oa/ui/shadcn";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useOwnerName } from "../api/myOnboarding";
+import { api } from "../api/client";
 import { useMe } from "../auth/useMe";
 import {
   browserTimeZone,
@@ -27,7 +27,6 @@ import {
 import { muteErrorCopy } from "../foryou/prefsContract";
 import {
   iosNeedsHomeScreen,
-  NOTIF_WORDS,
   PermissionRefused,
   PUSH_WORDS,
   permission,
@@ -40,17 +39,20 @@ import {
   usePatchSubscription,
   usePushKey,
   usePushSubscriptions,
-  useThisBrowserOn,
 } from "../foryou/push";
 import { toast } from "../layout/toast";
-import { useInstanceName } from "../layout/useDocumentTitle";
 import { OptionSelect } from "./OptionSelect";
-import { isOrgAdmin } from "./spaces/access";
 import { Switch } from "./spaces/Switch";
 import { muted } from "./ui";
 
-/** Quiet hours when turned on: Design's 22:00 to 07:30. */
-export const QUIET_DEFAULT = { start: "22:00", end: "07:30" };
+const MUTED_SM = "text-[12.5px] text-[var(--oa-text-muted)]";
+const BOX =
+  "rounded-[12px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-3.5 py-3 text-[length:var(--oa-text-sm)]";
+const ROW =
+  "flex items-center justify-between gap-[var(--oa-space-3)] border-t border-[var(--oa-divider)] py-2.5 first:border-t-0 max-[600px]:flex-wrap";
+
+/** Quiet hours when turned on: 22:00 to 08:00. */
+export const QUIET_DEFAULT = { start: "22:00", end: "08:00" };
 
 /** Every half hour, "00:00" to "23:30". */
 export const HALF_HOURS = Array.from({ length: 48 }, (_, i) => {
@@ -58,55 +60,61 @@ export const HALF_HOURS = Array.from({ length: 48 }, (_, i) => {
   return { value: t, label: t };
 });
 
-export { thisBrowser } from "../foryou/push";
+/** How long a pause lasts, in the words of the button that sets it. */
+export const PAUSE_CHOICES = [
+  { key: "30m", label: "30 min", ms: 30 * 60_000 },
+  { key: "1h", label: "1 h", ms: 60 * 60_000 },
+  { key: "tomorrow", label: "Until tomorrow", ms: 0 },
+] as const;
 
-const MUTED_SM = "text-[12.5px] text-[var(--oa-text-muted)]";
-const BOX =
-  "rounded-[12px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-3.5 py-3 text-[length:var(--oa-text-sm)]";
-const ROW =
-  "flex items-center justify-between gap-[var(--oa-space-3)] border-t border-[var(--oa-divider)] py-2 first:border-t-0 max-[600px]:flex-wrap";
-
-/** The no-push-keys line for this viewer: an owner or admin can fix it, anyone else is told who can. */
-export function useNoKeyLine(): string {
-  const site = useInstanceName();
-  const state = useMe();
-  const owner = useOwnerName();
-  const admin = state.status === "authed" && isOrgAdmin(state.me);
-  return admin
-    ? NOTIF_WORDS.noKeyAdmin(site)
-    : NOTIF_WORDS.noKeyOther(site, owner.name);
+/** The time a pause ends: 30 minutes, an hour, or 08:00 tomorrow, in the browser's zone. */
+export function pauseUntil(key: string, now = Date.now()): number {
+  if (key !== "tomorrow") {
+    const c = PAUSE_CHOICES.find((x) => x.key === key);
+    return now + (c?.ms || 30 * 60_000);
+  }
+  const d = new Date(now);
+  d.setDate(d.getDate() + 1);
+  d.setHours(8, 0, 0, 0);
+  return d.getTime();
 }
+
+/** "14:30" in the browser's zone. */
+export const clock = (ms: number) =>
+  new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ms));
+
+/** The level in the words the rest of the page uses. */
+export const levelWords = (interrupt: NotificationPrefs["interrupt"]) =>
+  interrupt === "none"
+    ? "nothing"
+    : interrupt === "everything"
+      ? "everything for you"
+      : "asks and @-mentions";
 
 /** Shown only when the server has For you (Me.inbox). */
 export function ForYouPrefs() {
   const prefs = usePrefs(true);
   const mutes = useMutes(true);
-  // #2512 slice 3: no push key on the server: the browser column isn't shown.
   const key = usePushKey(true);
-  // Lifted here: Levels says it per cell, the account box says it once.
+  // Lifted here: the banner and the device list say the same thing about this browser.
   const [perm, setPerm] = useState(permission);
   if (!prefs.data || key.isPending) return null;
-  // #2943: these are per account and always saved. Push only decides whether a
-  // notification can reach this browser; the account box says so when it can't.
-  const cantReach =
-    !key.data || !pushSupported() || perm === "denied" || iosNeedsHomeScreen();
   return (
     <>
-      <Levels
-        prefs={prefs.data}
-        pushKey={key.data ?? null}
-        perm={perm}
-        setPerm={setPerm}
-      />
-      <Interrupts prefs={prefs.data} cantReach={cantReach} />
-      {mutes.data && mutes.data.items.length > 0 && (
-        <Muted items={mutes.data.items} />
-      )}
+      <DeviceBanner prefs={prefs.data} pushKey={key.data ?? null} perm={perm} />
+      <Level prefs={prefs.data} />
+      <Devices pushKey={key.data ?? null} perm={perm} setPerm={setPerm} />
+      <Schedule prefs={prefs.data} />
+      <LockScreen prefs={prefs.data} />
+      {mutes.data && <Muted items={mutes.data.items} />}
     </>
   );
 }
 
-/** What a save sends: the whole prefs, in the browser's zone ("morning" and quiet hours are in it). */
+/** What a save sends: the whole prefs, in the browser's zone (quiet hours are in it). */
 export const prefsToSave = (next: NotificationPrefs): NotificationPrefs => ({
   ...next,
   timeZone: browserTimeZone(),
@@ -121,261 +129,506 @@ function useSave() {
     });
 }
 
-function Levels({
-  prefs,
-  pushKey,
-  perm,
-  setPerm,
+/**
+ * #3024 step 3: "Send a test". One notification through the whole path to every
+ * enrolled device. The page then says what happened, and offers the checklist
+ * when nothing shows.
+ */
+function useSendTest() {
+  const [state, setState] = useState<
+    | { kind: "idle" }
+    | { kind: "sending" }
+    | { kind: "sent"; sent: number; devices: number }
+    | { kind: "failed" }
+  >({ kind: "idle" });
+  const send = async () => {
+    setState({ kind: "sending" });
+    try {
+      const r = await api.send(
+        "POST",
+        R.mePushTest,
+        undefined,
+        PushTestResultSchema,
+      );
+      setState({ kind: "sent", ...r });
+    } catch {
+      setState({ kind: "failed" });
+      toast({ title: "Couldn't send a test. Try again.", tone: "danger" });
+    }
+  };
+  return { state, send };
+}
+
+const CHECKLIST = [
+  "Is Focus or Do Not Disturb on? Turn it off and send again.",
+  "Is your browser allowed on this computer? Open System Settings, then Notifications.",
+  "Is this site allowed in your browser? Click the lock icon in the address bar.",
+  "Is Pause on? The banner would say Paused.",
+];
+
+/** After a test: what happened, and what to check when nothing shows. */
+function TestResult({
+  state,
 }: {
-  prefs: NotificationPrefs;
-  pushKey: string | null;
-  perm: ReturnType<typeof permission>;
-  setPerm: (p: NotificationPermission) => void;
+  state: ReturnType<typeof useSendTest>["state"];
 }) {
-  const supported = pushSupported();
-  const noKeyLine = useNoKeyLine();
-  // The cell says it short, the row under it says it in full.
-  const blocked = supported && perm === "denied";
-  // iPhone or iPad in a Safari tab: a person step, not "can't".
-  const ios = !supported && iosNeedsHomeScreen();
-  // This browser's own row, from the list (S5, #2774).
-  const subs = usePushSubscriptions(pushKey !== null && supported);
-  const userId = useMeId();
-  // #3024: On needs the key check verified (unknown shows off, never On); a device
-  // listed but made with another key can't be reached.
-  const [on] = useThisBrowserOn(
-    pushKey,
-    subs.isError ? [] : subs.data?.items,
-    userId,
-  );
-  const listed = thisSubscription(subs.data, userId);
-  const mine = on === true ? listed : undefined;
-  const note =
-    pushKey === null
-      ? noKeyLine
-      : ios
-        ? NOTIF_WORDS.iosHome
-        : !supported
-          ? PUSH_WORDS.cant
-          : blocked
-            ? PUSH_WORDS.blocked
-            : null;
-  // The cell for a reason that stops the switch; no key keeps its disabled switch.
-  const cantHere =
-    pushKey === null ? null : ios ? (
-      <span data-push="ios" className={MUTED_SM}>
-        {NOTIF_WORDS.iosCell}
-      </span>
-    ) : !supported ? (
-      <span data-push="unsupported" className={MUTED_SM}>
-        {PUSH_WORDS.notAvailable}
-      </span>
-    ) : blocked ? (
-      <span data-push="blocked" className={MUTED_SM}>
-        {PUSH_WORDS.blockedHere}
-      </span>
-    ) : null;
-  const th =
-    "px-3.5 py-2.5 text-left text-[12.5px] font-semibold text-[var(--oa-text-muted)] max-[600px]:px-2.5";
-  const td =
-    "border-t border-[var(--oa-divider)] px-3.5 py-3 align-top max-[600px]:px-2.5";
-  const sub = "mt-0.5 block text-[12.5px] text-[var(--oa-text-muted)]";
+  const [open, setOpen] = useState(false);
+  if (state.kind === "idle" || state.kind === "sending") return null;
+  if (state.kind === "failed") return null;
+  if (state.devices === 0)
+    return (
+      <p data-test-result="no-device" className={`m-0 pt-1 ${MUTED_SM}`}>
+        Nothing was sent: no device is on for this account yet.
+      </p>
+    );
+  if (state.sent === 0)
+    return (
+      <p data-test-result="refused" className={`m-0 pt-1 ${MUTED_SM}`}>
+        Sent, but no device took it. Check the list below.
+      </p>
+    );
   return (
-    <section aria-label="Where notifications reach you">
-      <table
-        data-notification-levels=""
-        className="w-full border-separate border-spacing-0 overflow-hidden rounded-[12px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] text-[14px]"
-      >
-        <thead>
-          <tr>
-            <td className={th} />
-            <th scope="col" className={th}>
-              {NOTIF_WORDS.inOA}
-            </th>
-            <th scope="col" className={th}>
-              This browser
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row" className={`${td} text-left font-normal`}>
-              <b className="font-semibold">Needs you</b>
-              <small className={sub}>
-                Asks for you, and an agent that's stuck
-              </small>
-            </th>
-            <td className={td}>Always</td>
-            <td className={td}>
-              {cantHere ?? (
-                <NeedsYouBrowser
-                  prefs={prefs}
-                  pushKey={pushKey}
-                  sub={sub}
-                  mine={mine}
-                  loading={subs.isPending && pushKey !== null && supported}
-                  onRefused={setPerm}
-                />
-              )}
-            </td>
-          </tr>
-          {note && (
-            // Design: the full line goes under the row, across the table.
-            <tr>
-              <td
-                colSpan={3}
-                data-push-note=""
-                className="border-t border-[var(--oa-divider)] bg-[var(--oa-surface-2,transparent)] px-3.5 py-2.5 text-[13px] text-[var(--oa-text-2)] max-[600px]:px-2.5"
-              >
-                {note}
-              </td>
-            </tr>
-          )}
-          <tr>
-            <th scope="row" className={`${td} text-left font-normal`}>
-              <b className="font-semibold">Updates</b>
-              <small className={sub}>
-                Replies, comments, shares, decisions, new versions
-              </small>
-            </th>
-            <td className={td}>Always</td>
-            <td className={td}>Inbox only</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    <div data-test-result="sent" className="pt-1">
+      <p className={`m-0 ${MUTED_SM}`}>
+        Sent. It should show in a few seconds.{" "}
+        <button
+          type="button"
+          className="underline"
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? "Hide what to check" : "Didn't see it? Here's what to check."}
+        </button>
+      </p>
+      {open && (
+        <ol className={`m-0 mt-1 grid list-none gap-1 p-0 ${MUTED_SM}`}>
+          {CHECKLIST.map((line, i) => (
+            <li key={line} className="flex gap-2">
+              <span aria-hidden="true">{i + 1}</span>
+              <span>{line}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
+type BannerState = "on" | "off" | "blocked" | "unsupported";
+
+/** The four states this device can be in, from the browser's own answer. */
+function bannerState({
+  on,
+  perm,
+  supported,
+  ios,
+}: {
+  on: boolean | undefined;
+  perm: NotificationPermission | "unsupported";
+  supported: boolean;
+  ios: boolean;
+}): BannerState {
+  if (perm === "denied") return "blocked";
+  if (ios || !supported) return "unsupported";
+  return on ? "on" : "off";
+}
+
 /**
- * #2512 slice 3 on S5 (#2774): "Needs you" in this browser. With a
- * subscription the switch is its own (needsYou, PATCH); without one, turning
- * it on asks the browser (from this click only) and subscribes. A server
- * with no push key leaves it off and disabled.
+ * This device's banner: the only place "this computer" gets its own words. Its
+ * switch and this browser's device row are the same setting.
  */
-function NeedsYouBrowser({
+function DeviceBanner({
   prefs,
   pushKey,
-  sub,
-  mine,
-  loading,
-  onRefused,
+  perm,
 }: {
   prefs: NotificationPrefs;
   pushKey: string | null;
-  sub: string;
-  mine: PushSubscriptionItem | undefined;
-  loading: boolean;
-  /** The browser's prompt answered: the row shows the blocked state. */
-  onRefused: (p: NotificationPermission) => void;
+  perm: NotificationPermission | "unsupported";
 }) {
-  const save = useSavePrefs();
-  const userId = useMeId();
+  const supported = pushSupported();
+  const ios = iosNeedsHomeScreen();
+  const subs = usePushSubscriptions(pushKey !== null && supported);
+  const meId = useMeId();
   const qc = useQueryClient();
-  const patch = usePatchSubscription();
+  // The banner and this browser's device row are the same setting: the row the
+  // server lists for this browser. Nothing here turns it on without a click.
+  const mine = thisSubscription(subs.data, meId);
+  const on = !!mine;
   const [busy, setBusy] = useState(false);
-  const [enrollmentFailed, setEnrollmentFailed] = useState(false);
-  const change = async (next: boolean) => {
-    if (mine && !enrollmentFailed) {
-      patch.mutate(
-        { id: mine.id, body: { needsYou: next } },
-        { onError: (e) => patchFailed(e, qc) },
-      );
-      return;
-    }
-    if (!next || !pushKey) return;
+  const { state, send } = useSendTest();
+  const level = levelWords(prefs.interrupt);
+  const state_ = bannerState({ on, perm, supported, ios });
+
+  const turnItOn = async () => {
+    if (!pushKey) return;
     setBusy(true);
     try {
-      await turnOn(pushKey, thisBrowser(), userId);
+      await turnOn(pushKey, thisBrowser(), meId);
       await qc.invalidateQueries({ queryKey: pushSubsKey });
-      if (!prefs.needsYou.browser)
-        await save.mutateAsync({
-          ...prefs,
-          needsYou: { ...prefs.needsYou, browser: true },
-          timeZone: browserTimeZone(),
-        });
-      setEnrollmentFailed(false);
     } catch (e) {
-      setEnrollmentFailed(true);
-      if (e instanceof PermissionRefused) onRefused(e.state);
+      if (e instanceof PermissionRefused) {
+        toast({
+          title: "Your browser is blocking notifications.",
+          tone: "danger",
+        });
+      } else {
+        toast({
+          title: "Couldn't turn on notifications. Try again.",
+          tone: "danger",
+        });
+      }
     } finally {
       setBusy(false);
     }
   };
-  const on = !enrollmentFailed && mine?.needsYou === true;
+
+  const title = {
+    on: "On for this computer",
+    off: "Off on this computer",
+    blocked: "Your browser blocks notifications",
+    unsupported: "This browser can't show notifications",
+  }[state_];
+  const line = {
+    on: `${thisBrowser()}. ${
+      prefs.interrupt === "none"
+        ? "Nothing interrupts you while Nothing is chosen."
+        : `Asks and @-mentions pop up here.`
+    }`,
+    off: `${thisBrowser()}. Turn it on to hear about ${level} as they happen.`,
+    blocked:
+      "You said no once. Your browser remembers. Change it here, then come back.",
+    unsupported: pushKey
+      ? "On iPhone and iPad, notifications work only from a Home Screen app."
+      : PUSH_WORDS.cant,
+  }[state_];
   return (
-    <>
-      <Switch
-        label="Needs you in this browser"
-        describedBy="oa-needs-browser"
-        checked={on}
-        disabled={pushKey === null || busy || loading}
-        onChange={(next) => void change(next)}
-      />
-      <small
-        id="oa-needs-browser"
-        aria-live="polite"
-        className={sub}
-        data-push={on ? "on" : "off"}
-      >
-        {pushKey === null
-          ? NOTIF_WORDS.noKeyCell
-          : enrollmentFailed
-            ? "Couldn't turn on notifications in this browser. Try again, or sign in again."
-            : mine && on
-              ? PUSH_WORDS.onFor(mine.label ?? thisBrowser())
-              : ""}
-      </small>
-    </>
+    <section
+      aria-labelledby="oa-device-banner"
+      data-banner={state_}
+      className={BOX}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-[var(--oa-space-3)]">
+        <div className="min-w-0">
+          <b id="oa-device-banner" className="block font-semibold">
+            {title}
+          </b>
+          <p className={`m-0 ${MUTED_SM}`}>{line}</p>
+          {state_ === "blocked" && (
+            <ol className={`m-0 mt-1 grid list-none gap-0.5 p-0 ${MUTED_SM}`}>
+              <li>Click the lock icon in the address bar.</li>
+              <li>Find Notifications and choose Allow.</li>
+              <li>Reload this page.</li>
+            </ol>
+          )}
+          {state_ === "unsupported" && ios && (
+            <ol className={`m-0 mt-1 grid list-none gap-0.5 p-0 ${MUTED_SM}`}>
+              <li>Open this site in Safari.</li>
+              <li>Tap the Share button.</li>
+              <li>Tap Add to Home Screen, then Add.</li>
+              <li>
+                Open it from your Home Screen, then turn notifications on.
+              </li>
+            </ol>
+          )}
+          <TestResult state={state} />
+        </div>
+        <div className="flex flex-none items-center gap-2">
+          {state_ === "on" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={state.kind === "sending"}
+              onClick={() => void send()}
+            >
+              Send a test
+            </Button>
+          )}
+          {state_ === "off" && pushKey !== null && (
+            <Button size="sm" disabled={busy} onClick={() => void turnItOn()}>
+              Turn on
+            </Button>
+          )}
+          {state_ === "blocked" && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                window.location.reload();
+              }}
+            >
+              Check again
+            </Button>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
-/** A switch that didn't save went back; a browser the server forgot is read again. */
-function patchFailed(e: unknown, qc: QueryClient) {
-  if ((e as { status?: number } | null)?.status === 404)
-    void qc.invalidateQueries({ queryKey: pushSubsKey });
-  toast({ title: "Couldn't save. Try again.", tone: "danger" });
+/** What interrupts this account: three choices, one default. */
+function Level({ prefs }: { prefs: NotificationPrefs }) {
+  const save = useSave();
+  const picked = prefs.interrupt ?? "mentions";
+  const options = [
+    {
+      value: "everything",
+      title: "Everything for me",
+      line: "Asks, @-mentions, replies in my threads and shares.",
+    },
+    {
+      value: "mentions",
+      title: "Asks and @-mentions",
+      line: "Asks, and when someone @-mentions you.",
+    },
+    {
+      value: "none",
+      title: "Nothing",
+      line: "No interruptions. Your Inbox still fills up.",
+    },
+  ] as const;
+  return (
+    <section aria-labelledby="oa-interrupt" className={BOX}>
+      <b id="oa-interrupt" className="block font-semibold">
+        Notify me about
+      </b>
+      <div className="mt-1 grid gap-1">
+        {options.map((o) => (
+          <label
+            key={o.value}
+            className="flex cursor-pointer items-start gap-2 rounded-lg px-1 py-1.5 hover:bg-[var(--oa-surface-2,transparent)]"
+          >
+            <input
+              type="radio"
+              name="oa-interrupt-level"
+              className="mt-1"
+              value={o.value}
+              checked={picked === o.value}
+              onChange={() =>
+                save({
+                  ...prefs,
+                  interrupt: o.value,
+                  needsYou: { inApp: true, browser: o.value !== "none" },
+                })
+              }
+            />
+            <span className="min-w-0">
+              <b className="font-medium">{o.title}</b>
+              {o.value === "mentions" && (
+                <span className={`ml-1 ${MUTED_SM}`}>Default</span>
+              )}
+              <span className={`block ${MUTED_SM}`}>{o.line}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <p className={`m-0 mt-1 ${MUTED_SM}`}>
+        Everything always lands in your Inbox.
+      </p>
+    </section>
+  );
 }
 
-function Interrupts({
-  prefs,
-  cantReach,
+/** Every device this account is on, with its state and a Remove (off deletes it). */
+function Devices({
+  pushKey,
+  perm,
+  setPerm,
 }: {
-  prefs: NotificationPrefs;
-  /** Push can't reach this browser (no key, blocked, can't, or not on the Home Screen): said once; nothing is disabled. */
-  cantReach: boolean;
+  pushKey: string | null;
+  perm: NotificationPermission | "unsupported";
+  setPerm: (p: NotificationPermission) => void;
 }) {
+  const supported = pushSupported();
+  const subs = usePushSubscriptions(pushKey !== null && supported);
+  const meId = useMeId();
+  const qc = useQueryClient();
+  const patch = usePatchSubscription();
+  const [busy, setBusy] = useState(false);
+  const mine = thisSubscription(subs.data, meId);
+  const items = subs.data?.items ?? [];
+
+  const remove = (id: string, name: string) =>
+    patch.mutate(
+      { id, body: { needsYou: false } },
+      {
+        onError: (e) => {
+          if ((e as { status?: number } | null)?.status === 404)
+            void qc.invalidateQueries({ queryKey: pushSubsKey });
+          toast({ title: "Couldn't remove that device.", tone: "danger" });
+        },
+        onSuccess: () => {
+          // This browser's row removed: its own push subscription goes too.
+          if (id === mine?.id)
+            void navigator.serviceWorker
+              ?.getRegistration()
+              .then((r) => r?.pushManager.getSubscription())
+              .then((s) => s?.unsubscribe())
+              .catch(() => false);
+          toast({ title: `${name} won't get notifications.` });
+        },
+      },
+    );
+
+  const turnThisOn = async () => {
+    if (!pushKey) return;
+    setBusy(true);
+    try {
+      await turnOn(pushKey, thisBrowser(), meId);
+      await qc.invalidateQueries({ queryKey: pushSubsKey });
+    } catch (e) {
+      if (e instanceof PermissionRefused) setPerm(e.state);
+      toast({
+        title: "Couldn't turn on notifications. Try again.",
+        tone: "danger",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="oa-devices" className={BOX}>
+      <b id="oa-devices" className="block font-semibold">
+        Your devices
+      </b>
+      {items.length === 0 && pushKey === null && (
+        <p className={`m-0 mt-1 ${MUTED_SM}`}>
+          This site can't send notifications yet. An owner can turn that on by
+          upgrading the instance.
+        </p>
+      )}
+      <ul className="m-0 mt-1 list-none p-0">
+        {items.map((d) => {
+          const here = d.id === mine?.id;
+          const name = d.label ?? thisBrowser();
+          const refused =
+            d.lastProviderStatus !== null &&
+            d.lastProviderStatus !== undefined &&
+            d.lastProviderStatus >= 400;
+          return (
+            <li key={d.id} className={ROW}>
+              <span className="min-w-0 break-words">
+                <b className="block font-medium">
+                  {name}
+                  {here && (
+                    <span className={`ml-1 ${MUTED_SM}`}>this computer</span>
+                  )}
+                </b>
+                {refused && d.lastProviderReason && (
+                  <span className={`block ${MUTED_SM}`}>
+                    The push service refused it: {d.lastProviderReason}
+                  </span>
+                )}
+                {!refused && d.lastSentAt && (
+                  <span className={`block ${MUTED_SM}`}>
+                    Last sent {new Date(d.lastSentAt).toLocaleString()}
+                  </span>
+                )}
+              </span>
+              <div className="flex flex-none items-center gap-2">
+                <span
+                  data-device="on"
+                  className="rounded-full border border-[var(--oa-divider)] px-2 py-0.5 text-[12px]"
+                >
+                  On
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Remove ${name}`}
+                  onClick={() => remove(d.id, name)}
+                >
+                  Remove
+                </Button>
+              </div>
+            </li>
+          );
+        })}
+        {items.length === 0 && pushKey !== null && supported && (
+          <li className={ROW}>
+            <span className="min-w-0">
+              <b className="block font-medium">No device yet</b>
+              <span className={`block ${MUTED_SM}`}>
+                {perm === "denied"
+                  ? "Your browser is blocking notifications."
+                  : "Turn notifications on for this computer below."}
+              </span>
+            </span>
+            <Button size="sm" disabled={busy} onClick={() => void turnThisOn()}>
+              Turn on
+            </Button>
+          </li>
+        )}
+      </ul>
+      <p className={`m-0 mt-1 ${MUTED_SM}`}>
+        {iosNeedsHomeScreen()
+          ? "Add your iPhone: open this site in Safari, tap Share, tap Add to Home Screen, then turn it on there."
+          : "Turn a device off and it is removed. Its notifications stop."}
+      </p>
+    </section>
+  );
+}
+
+/** A pause (a quick snooze) and quiet hours (every day). Both hold interruptions only. */
+function Schedule({ prefs }: { prefs: NotificationPrefs }) {
   const save = useSave();
   const quiet = prefs.quietHours;
-  const end = quiet?.end ?? QUIET_DEFAULT.end;
+  const pausedUntil = prefs.pausedUntil ? Date.parse(prefs.pausedUntil) : null;
+  const paused = pausedUntil !== null && pausedUntil > Date.now();
   return (
-    <section
-      aria-label="When to interrupt"
-      className={BOX}
-      data-interrupts="live"
-    >
+    <section aria-labelledby="oa-schedule" className={BOX}>
+      <b id="oa-schedule" className="block font-semibold">
+        Schedule
+      </b>
       <div className={ROW}>
         <div className="min-w-0">
-          <b className="font-semibold" id="oa-quiet-label">
-            Quiet hours
-          </b>
-          <p id="oa-quiet-hint" className={`m-0 ${muted}`}>
-            Nothing interrupts between these times. It waits in For you.
-            {quiet && (
-              <>
-                {" "}
-                Your own agents see "away until {end}" and can plan around it.
-              </>
-            )}
+          <b className="font-medium">Pause notifications</b>
+          <p className={`m-0 ${MUTED_SM}`}>
+            {paused
+              ? `Paused until ${clock(pausedUntil)}. Everything still lands in your Inbox.`
+              : "Snooze interruptions for a while. Everything still lands in your Inbox."}
           </p>
         </div>
-        <div className="flex flex-none items-center gap-2">
+        {paused ? (
+          <Button
+            size="sm"
+            onClick={() => save({ ...prefs, pausedUntil: null })}
+          >
+            Resume
+          </Button>
+        ) : (
+          <div className="flex flex-none flex-wrap gap-1.5">
+            {PAUSE_CHOICES.map((c) => (
+              <Button
+                key={c.key}
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  save({
+                    ...prefs,
+                    pausedUntil: new Date(pauseUntil(c.key)).toISOString(),
+                  })
+                }
+              >
+                {c.label}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className={ROW}>
+        <div className="min-w-0">
+          <b className="font-medium">Quiet hours</b>
+          <p className={`m-0 ${MUTED_SM}`}>
+            Nothing interrupts in this window, every day.
+          </p>
+        </div>
+        <div className="flex flex-none flex-wrap items-center gap-2">
           <Switch
             label="Quiet hours"
-            describedBy="oa-quiet-hint"
             checked={quiet !== null}
-            onChange={(on) =>
-              save({ ...prefs, quietHours: on ? QUIET_DEFAULT : null })
+            onChange={(next) =>
+              save({ ...prefs, quietHours: next ? QUIET_DEFAULT : null })
             }
           />
           <span className="w-[88px]">
@@ -389,63 +642,50 @@ function Interrupts({
               }
             />
           </span>
-          <span aria-hidden="true">to</span>
+          <span className={MUTED_SM}>to</span>
           <span className="w-[88px]">
             <OptionSelect
               label="Quiet hours end"
-              value={end}
+              value={quiet?.end ?? QUIET_DEFAULT.end}
               options={HALF_HOURS}
               disabled={!quiet}
-              onChange={(e) =>
-                quiet && save({ ...prefs, quietHours: { ...quiet, end: e } })
+              onChange={(end) =>
+                quiet && save({ ...prefs, quietHours: { ...quiet, end } })
               }
             />
           </span>
         </div>
       </div>
-      <div className={ROW}>
-        <div className="min-w-0">
-          <b className="font-semibold">Interrupt me for</b>
-          <p className={`m-0 ${muted}`}>
-            What may send a browser notification. Everything else waits in For
-            you.
-          </p>
-        </div>
-        <span className="w-[240px] flex-none max-[600px]:w-full">
-          <OptionSelect
-            label="Interrupt me for"
-            value={prefs.browserAllAsks ? "all" : "waiting"}
-            options={[
-              { value: "waiting", label: "Waiting asks and approvals" },
-              { value: "all", label: "Every ask put to me" },
-            ]}
-            onChange={(v) => save({ ...prefs, browserAllAsks: v === "all" })}
-          />
-        </span>
-      </div>
-      <div className={ROW}>
-        <b className="font-semibold">On lock screens</b>
-        <span className="w-[240px] flex-none max-[600px]:w-full">
-          <OptionSelect
-            label="On lock screens"
-            value={prefs.lockScreenDetail ? "show" : "hide"}
-            options={[
-              { value: "hide", label: "Hide details" },
-              { value: "show", label: "Show details" },
-            ]}
-            onChange={(v) => save({ ...prefs, lockScreenDetail: v === "show" })}
-          />
-        </span>
-      </div>
-      {cantReach && (
-        <p data-interrupts-later="" className={`m-0 pt-2 ${muted}`}>
-          {NOTIF_WORDS.applyLater}
-        </p>
-      )}
     </section>
   );
 }
 
+/** What a lock screen shows: the words, or just that someone asked. */
+function LockScreen({ prefs }: { prefs: NotificationPrefs }) {
+  const save = useSave();
+  return (
+    <section aria-labelledby="oa-lock" className={BOX}>
+      <b id="oa-lock" className="block font-semibold">
+        On lock screens
+      </b>
+      <div className={ROW}>
+        <div className="min-w-0">
+          <b className="font-medium">Show the text of the ask or comment</b>
+          <p className={`m-0 ${MUTED_SM}`}>
+            When off, a lock screen says "Someone asked you something".
+          </p>
+        </div>
+        <Switch
+          label="Show the text of the ask or comment"
+          checked={prefs.lockScreenDetail}
+          onChange={(on) => save({ ...prefs, lockScreenDetail: on })}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** What is muted now; muting itself lives on an agent's face menu and a page's menu. */
 function Muted({ items }: { items: InboxMutes["items"] }) {
   const unmute = useUnmute();
   return (
@@ -453,38 +693,55 @@ function Muted({ items }: { items: InboxMutes["items"] }) {
       <b id="oa-muted" className="block font-semibold">
         Muted
       </b>
-      <p className={`m-0 ${muted}`}>
-        Their asks still show in "For you". They don't interrupt.
-      </p>
-      <ul className="m-0 mt-1 list-none p-0">
-        {items.map((m) => (
-          <li key={`${m.kind}:${m.id}`} className={ROW}>
-            <span className="min-w-0 break-words">
-              {m.kind === "page" ? `"${m.name}"` : m.name}{" "}
-              <span className="text-[var(--oa-text-muted)]">{m.kind}</span>
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label={`Unmute ${m.name}`}
-              onClick={() =>
-                unmute.mutate(
-                  { kind: m.kind, id: m.id },
-                  {
-                    onError: (e) =>
-                      toast({
-                        title: muteErrorCopy(e, "unmute"),
-                        tone: "danger",
-                      }),
-                  },
-                )
-              }
-            >
-              Unmute
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {items.length === 0 ? (
+        <p className={`m-0 mt-1 ${MUTED_SM}`}>
+          Nothing muted. Mute an agent or a page from its menu.
+        </p>
+      ) : (
+        <ul className="m-0 mt-1 list-none p-0">
+          {items.map((m) => (
+            <li key={`${m.kind}:${m.id}`} className={ROW}>
+              <span className="min-w-0 break-words">
+                {m.kind === "page" ? `"${m.name}"` : m.name}{" "}
+                <span className={MUTED_SM}>
+                  {m.kind === "page" ? "Page" : "Agent"}
+                </span>
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={`Unmute ${m.name}`}
+                onClick={() =>
+                  unmute.mutate(
+                    { kind: m.kind, id: m.id },
+                    {
+                      onError: (e) =>
+                        toast({
+                          title: muteErrorCopy(e, "unmute"),
+                          tone: "danger",
+                        }),
+                    },
+                  )
+                }
+              >
+                Unmute
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
+
+/** Exported for tests: the level a save would send for a browser switch. */
+export const interruptFor = (browserOn: boolean, current: NotificationPrefs) =>
+  browserOn
+    ? current.interrupt === "none"
+      ? "mentions"
+      : (current.interrupt ?? "mentions")
+    : "none";
+
+/** Kept for the other callers of this module (the For you nudge reads it). */
+export { thisBrowser } from "../foryou/push";
+export type { PushSubscriptions };

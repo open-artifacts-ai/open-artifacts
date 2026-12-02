@@ -1,5 +1,6 @@
-// #2512 slice 2: Settings › Notifications for For you on mocks (?mock=foryou), at 1280 light (#2711):
-// axe, no sideways scroll, unmute, the browser stub. The server-without-it case is in test/for-you-settings.test.tsx.
+// #3024 step 3: Settings › Notifications, rebuilt from the approved mock
+// (https://artifacts.leourbina.com/a/xzjpm4gQSC4S8cgX): axe, no sideways
+// scroll, the mute list, and the page at desktop and phone, light and dark.
 // FOR_YOU_SHOTS_DIR picks where the PNGs go (none when unset).
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,8 +11,8 @@ const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js", {
 });
 const OUT = process.env.FOR_YOU_SHOTS_DIR;
 // Headless Chromium reports notifications "denied" whatever is granted: a
-// Notification at "default" here, so "Needs you in this browser" is the
-// switch, not "Blocked". e2e/push.spec.ts covers the live path.
+// Notification at "default" here, so the banner is Off, not Blocked.
+// e2e/push.spec.ts covers the live path.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() =>
     Object.defineProperty(window, "Notification", {
@@ -64,81 +65,87 @@ async function noSidewaysScroll(page: Page) {
   expect(r.sw).toBeLessThanOrEqual(r.iw);
 }
 
-const width = 1280;
-const theme = "light";
-test("notification settings at 1280 light", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: theme });
-  await page.setViewportSize({ width, height: 1000 });
-  await page.goto("/settings/notifications?mock=foryou");
-  const levels = page.locator("[data-notification-levels]");
-  await expect(levels).toBeVisible();
-  await expect(levels.getByRole("columnheader")).toHaveText([
-    "In Open Artifacts",
-    "This browser",
-  ]);
-  await expect(levels).toContainText("Asks for you, and an agent that's stuck");
-  await expect(levels).not.toContainText("failed payment");
-  await expect(
-    page.getByRole("switch", { name: "Needs you in this browser" }),
-  ).toHaveAttribute("aria-checked", "false");
-  await expect(
-    page.getByRole("switch", { name: "Updates in this browser" }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("combobox", { name: "Quiet hours start" }),
-  ).toHaveText("22:00");
-  await expect(
-    page.getByRole("combobox", { name: "Quiet hours end" }),
-  ).toHaveText("07:30");
-  await expect(
-    page.getByRole("combobox", { name: "Interrupt me for" }),
-  ).toHaveText("Waiting asks and approvals");
-  await expect(
-    page.getByRole("combobox", { name: "On lock screens" }),
-  ).toHaveText("Hide details");
-  const muted = page.getByRole("region", { name: "Muted" });
-  await expect(muted.getByRole("listitem")).toHaveCount(2);
-  // Today's email switch stays.
-  await expect(
-    page.getByRole("region", { name: "Notifications", exact: true }),
-  ).toBeVisible();
-  await axe(page);
-  await noSidewaysScroll(page);
-  if (OUT) {
-    mkdirSync(OUT, { recursive: true });
-    await settled(page);
-    await page.screenshot({
-      path: `${OUT}/s1-settings-${width}-${theme}.png`,
-      fullPage: true,
+for (const { width, theme } of [
+  { width: 1280, theme: "light" },
+  { width: 1280, theme: "dark" },
+  { width: 390, theme: "light" },
+  { width: 390, theme: "dark" },
+] as const) {
+  test(`notification settings at ${width} ${theme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto("/settings/notifications?mock=foryou");
+
+    // One page. The matrix is gone.
+    const banner = page.getByRole("region", {
+      name: "Off on this computer",
     });
-  }
+    await expect(banner).toBeVisible();
+    await expect(page.getByText("In Open Artifacts")).toHaveCount(0);
+    await expect(page.getByText("This browser", { exact: true })).toHaveCount(
+      0,
+    );
 
-  // Live: quiet hours, interrupts and lock screens are usable.
-  await expect(
-    page.getByRole("region", { name: "When to interrupt" }),
-  ).not.toContainText("Coming later");
-  await expect(page.getByRole("switch", { name: "Quiet hours" })).toBeEnabled();
-  for (const name of ["Interrupt me for", "On lock screens"])
-    await expect(page.getByRole("combobox", { name })).toBeEnabled();
-  // The Email card is as wide as the cards above it.
-  const w = async (sel: string) =>
-    (await page.locator(sel).first().boundingBox())?.width ?? 0;
-  expect(
-    Math.abs(
-      (await w("[data-notification-levels]")) -
-        (await w('section[aria-label="Notifications"]')),
-    ),
-  ).toBeLessThanOrEqual(1);
+    // What interrupts you: three choices, asks and @-mentions by default.
+    const mentions = page.getByRole("radio", { name: /Asks and @-mentions/ });
+    await expect(mentions).toBeChecked();
+    await expect(
+      page.getByRole("radio", { name: /Everything for me/ }),
+    ).toBeVisible();
+    await expect(page.getByRole("radio", { name: /^Nothing/ })).toBeVisible();
 
-  // Unmute.
-  await muted.getByRole("button", { name: "Unmute OA Polish" }).click();
-  await expect(muted.getByRole("listitem")).toHaveCount(1);
+    // Every device, the pause, quiet hours, the lock screen, the muted list.
+    await expect(
+      page.getByRole("region", { name: "Your devices" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "30 min" })).toBeVisible();
+    await expect(
+      page.getByRole("combobox", { name: "Quiet hours start" }),
+    ).toHaveText("22:00");
+    await expect(
+      page.getByRole("combobox", { name: "Quiet hours end" }),
+    ).toHaveText("07:30");
+    await expect(
+      page.getByRole("switch", {
+        name: "Show the text of the ask or comment",
+      }),
+    ).toBeVisible();
+    const muted = page.getByRole("region", { name: "Muted" });
+    await expect(muted.getByRole("listitem")).toHaveCount(2);
+    // Today's email switch stays.
+    await expect(
+      page.getByRole("region", { name: "Notifications", exact: true }),
+    ).toBeVisible();
 
-  if (OUT) {
-    await settled(page);
-    await page.screenshot({
-      path: `${OUT}/s2-settings-changed-${width}-${theme}.png`,
-      fullPage: true,
-    });
-  }
-});
+    await axe(page);
+    await noSidewaysScroll(page);
+    if (OUT) {
+      mkdirSync(OUT, { recursive: true });
+      await settled(page);
+      await page.screenshot({
+        path: `${OUT}/s1-settings-${width}-${theme}.png`,
+        fullPage: true,
+      });
+    }
+
+    // Live: a level, a pause and the mute list all work.
+    await page.getByRole("radio", { name: /Everything for me/ }).click();
+    await expect(
+      page.getByRole("radio", { name: /Everything for me/ }),
+    ).toBeChecked();
+    await page.getByRole("button", { name: "1 h" }).click();
+    await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+    await muted.getByRole("button", { name: "Unmute OA Polish" }).click();
+    await expect(muted.getByRole("listitem")).toHaveCount(1);
+    await axe(page);
+    await noSidewaysScroll(page);
+
+    if (OUT) {
+      await settled(page);
+      await page.screenshot({
+        path: `${OUT}/s2-settings-changed-${width}-${theme}.png`,
+        fullPage: true,
+      });
+    }
+  });
+}
