@@ -1328,7 +1328,7 @@ function Composer({
           >
             {unmatched.length > 0
               ? unmatchedMessage(unmatched)
-              : "Couldn't check which agents are on this page, so @names won't notify anyone. Send again to post anyway."}
+              : "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway."}
           </p>
         )}
       {error != null && (
@@ -1373,7 +1373,7 @@ function Composer({
                     disabled={!canSend || busy || waitingSubmit}
                     onClick={() => void go()}
                   >
-                    {checking || waitingSubmit ? "Checking agents…" : submit}
+                    {checking || waitingSubmit ? "Checking names…" : submit}
                   </Button>
                 </div>
               </div>
@@ -1390,7 +1390,7 @@ function Composer({
                 disabled={!canSend || busy || waitingSubmit}
                 onClick={() => void go()}
               >
-                {checking || waitingSubmit ? "Checking agents…" : submit}
+                {checking || waitingSubmit ? "Checking names…" : submit}
               </Button>
               {extra}
               {cancelBtn}

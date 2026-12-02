@@ -3908,13 +3908,13 @@ describe("an @name that notifies no one (#2306)", () => {
 
   it("words the line for one, two and more names", () => {
     expect(unmatchedMessage(["A"])).toBe(
-      "@A isn't an agent on this page, so they won't be notified.",
+      "@A won't be notified: no agent or person by that name is on this page.",
     );
     expect(unmatchedMessage(["A", "B"])).toBe(
-      "@A and @B aren't agents on this page, so they won't be notified.",
+      "@A and @B won't be notified: no agent or person by those names is on this page.",
     );
     expect(unmatchedMessage(["A", "B", "C", "D"])).toBe(
-      "@A, @B and 2 more aren't agents on this page, so they won't be notified.",
+      "@A, @B and 2 more won't be notified: no agent or person by those names is on this page.",
     );
   });
 
@@ -3941,7 +3941,7 @@ describe("an @name that notifies no one (#2306)", () => {
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@Zed look" } });
     expect(await within(c).findByRole("status")).toHaveTextContent(
-      "@Zed isn't an agent on this page, so they won't be notified.",
+      "@Zed won't be notified: no agent or person by that name is on this page.",
     );
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
@@ -3994,7 +3994,7 @@ describe("an @name that notifies no one (#2306)", () => {
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@Bob look" } });
     const send = await within(c).findByRole("button", {
-      name: "Checking agents…",
+      name: "Checking names…",
     });
     expect(send).toBeEnabled();
     fireEvent.keyDown(b, { key: "Enter", ctrlKey: true });
@@ -4027,7 +4027,7 @@ describe("an @name that notifies no one (#2306)", () => {
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@Bob look" } });
     const send = await within(c).findByRole("button", {
-      name: "Checking agents…",
+      name: "Checking names…",
     });
     expect(send).toBeEnabled();
     fireEvent.click(send);
@@ -4066,7 +4066,7 @@ describe("an @name that notifies no one (#2306)", () => {
     fireEvent.change(b, { target: { value: "@Bob look" } });
     fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
     expect(await within(c).findByRole("status")).toHaveTextContent(
-      "Couldn't check which agents are on this page, so @names won't notify anyone. Send again to post anyway.",
+      "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway.",
     );
     expect(hits).toBe(1);
     expect(posts()).toHaveLength(0);
@@ -4106,7 +4106,7 @@ describe("an @name that notifies no one (#2306)", () => {
     fireEvent.click(sendBtn);
     await waitFor(() => expect(hits).toBe(3));
     expect(await within(c).findByRole("status")).toHaveTextContent(
-      "Couldn't check which agents are on this page, so @names won't notify anyone. Send again to post anyway.",
+      "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway.",
     );
     expect(posts()).toHaveLength(0);
     fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));

@@ -38,9 +38,11 @@ for (const width of [1280, 390])
       await box.fill("@OA Manager hello, and @Zed Ops what do you think?");
       const line = scope.getByRole("status").filter({ hasText: "@Zed Ops" });
       await expect(line).toHaveText(
-        "@Zed Ops isn't an agent on this page, so they won't be notified.",
+        "@Zed Ops won't be notified: no agent or person by that name is on this page.",
       );
-      await expect(scope.getByText("@OA Manager isn't")).toHaveCount(0);
+      await expect(
+        scope.getByText("@OA Manager won't be notified"),
+      ).toHaveCount(0);
       await scope.getByRole("button", { name: "Comment", exact: true }).click();
       await expect(
         scope.getByText("@OA Manager hello, and @Zed Ops what do you think?"),
