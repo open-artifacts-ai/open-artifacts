@@ -3908,13 +3908,13 @@ describe("an @name that notifies no one (#2306)", () => {
 
   it("words the line for one, two and more names", () => {
     expect(unmatchedMessage(["A"])).toBe(
-      "@A won't be notified: no agent or person by that name is on this page.",
+      "@A won't be notified. To notify someone, pick them from the @ list.",
     );
     expect(unmatchedMessage(["A", "B"])).toBe(
-      "@A and @B won't be notified: no agent or person by those names is on this page.",
+      "@A and @B won't be notified. To notify someone, pick them from the @ list.",
     );
     expect(unmatchedMessage(["A", "B", "C", "D"])).toBe(
-      "@A, @B and 2 more won't be notified: no agent or person by those names is on this page.",
+      "@A, @B and 2 more won't be notified. To notify someone, pick them from the @ list.",
     );
   });
 
@@ -3941,7 +3941,7 @@ describe("an @name that notifies no one (#2306)", () => {
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@Zed look" } });
     expect(await within(c).findByRole("status")).toHaveTextContent(
-      "@Zed won't be notified: no agent or person by that name is on this page.",
+      "@Zed won't be notified. To notify someone, pick them from the @ list.",
     );
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
@@ -3975,6 +3975,44 @@ describe("an @name that notifies no one (#2306)", () => {
     );
     expect(b).toHaveValue("@Dana Whitfield ");
     expect(within(c).queryByRole("status")).toBeNull();
+  });
+
+  it("warns and does not notify a person typed by name without picking from the @ list", async () => {
+    const dana = {
+      kind: "user",
+      id: "usr_dana",
+      name: "Dana Whitfield",
+      me: false,
+      canRead: true,
+    };
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json([bob])),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [dana] }),
+      ),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
+    const menu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(menu).findByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    fireEvent.change(b, {
+      target: { value: "@Dana Whitfield check", selectionStart: 21 },
+    });
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "@Dana Whitfield won't be notified. To notify someone, pick them from the @ list.",
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const posted = posts()[0]?.body as
+      | { mentions?: unknown[]; people?: unknown[] }
+      | undefined;
+    expect(posted?.mentions ?? []).toEqual([]);
+    expect(posted?.people).toBeUndefined();
   });
 
   it("waits for a loading list on Ctrl+Enter, then posts once with the resolved mention without a second click", async () => {

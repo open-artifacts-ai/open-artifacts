@@ -38,7 +38,7 @@ for (const width of [1280, 390])
       await box.fill("@OA Manager hello, and @Zed Ops what do you think?");
       const line = scope.getByRole("status").filter({ hasText: "@Zed Ops" });
       await expect(line).toHaveText(
-        "@Zed Ops won't be notified: no agent or person by that name is on this page.",
+        "@Zed Ops won't be notified. To notify someone, pick them from the @ list.",
       );
       await expect(
         scope.getByText("@OA Manager won't be notified"),

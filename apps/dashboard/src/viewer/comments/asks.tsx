@@ -1630,14 +1630,14 @@ export function unmatchedMentions(
   return out;
 }
 
-/** #2306: inline status line for `@Name` tokens that match no listed agent or person. */
+/** #2306: inline status line for `@Name` tokens that match no listed agent or picked person. */
 export function unmatchedMessage(names: readonly string[]): string {
+  const tail =
+    "won't be notified. To notify someone, pick them from the @ list.";
   const [a, b] = names;
-  if (a && names.length === 1)
-    return `@${a} won't be notified: no agent or person by that name is on this page.`;
-  if (a && b && names.length === 2)
-    return `@${a} and @${b} won't be notified: no agent or person by those names is on this page.`;
-  return `@${a}, @${b} and ${names.length - 2} more won't be notified: no agent or person by those names is on this page.`;
+  if (a && names.length === 1) return `@${a} ${tail}`;
+  if (a && b && names.length === 2) return `@${a} and @${b} ${tail}`;
+  return `@${a}, @${b} and ${names.length - 2} more ${tail}`;
 }
 
 /** Drops every `@name` that `mentionedKeys` would count (same boundary), with a
