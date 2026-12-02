@@ -183,6 +183,106 @@ describe("the default page-agent chip (#2610)", () => {
     expect(p.list[0]?.body).not.toHaveProperty("notifyPageAgent");
   });
 
+  it("#3610: while the first note is in flight, its thread already shows the page agent, sending; the body never carries it", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        await held;
+        const b = (await request.json()) as { body: string };
+        const c = {
+          id: "c-3610",
+          body: b.body,
+          author: { kind: "user", id: "u", name: "Ada", me: true },
+          createdAt: new Date().toISOString(),
+          editedAt: null,
+          mentions: [{ ...AGENT, delivery: "delivered" }],
+        };
+        return HttpResponse.json(
+          {
+            id: "t-3610",
+            anchor: { kind: "note" },
+            version: 1,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: c.createdAt,
+            comments: [c],
+            agents: [{ ...AGENT, canRemove: true }],
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    try {
+      const p = posts();
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() => expect(chip()).not.toBeNull());
+      fireEvent.change(noteBox(c), { target: { value: "First note" } });
+      fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+      await waitFor(() => expect(p.list.length).toBe(1));
+      expect(p.list[0]?.body).not.toHaveProperty("pageAgent");
+      // In flight: the thread counts the agent (not "LU 1").
+      const pill = await within(c).findByRole("button", {
+        name: "1 person and 1 agent in this thread",
+      });
+      expect(pill).toBeTruthy();
+      release();
+      // Landed: the server's thread, still with the agent.
+      await waitFor(() =>
+        expect(
+          within(c).getAllByRole("button", {
+            name: "1 person and 1 agent in this thread",
+          }),
+        ).toHaveLength(1),
+      );
+    } finally {
+      release();
+    }
+  });
+
+  it("#3610: with the chip removed, the in-flight thread shows no agent", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
+      http.post(`*${R.comments(OWNED)}`, async () => {
+        await held;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "x" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const p = posts();
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() => expect(chip()).not.toBeNull());
+    fireEvent.click(
+      within(chip() as HTMLElement).getByRole("button", {
+        name: "Stop notifying OA Design",
+      }),
+    );
+    fireEvent.change(noteBox(c), { target: { value: "Quiet one" } });
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(p.list.length).toBe(1));
+    try {
+      expect(
+        await within(c).findByRole("button", {
+          name: "1 person in this thread",
+        }),
+      ).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("shows the linked agent's animal tile at chip size (including role-keyed publishers, #3452)", async () => {
     server.use(
       withPageAgent({

@@ -2209,6 +2209,7 @@ function NewThread({
             ...extrasBody(x),
             ...guest,
             ...notify.bodyFor(x),
+            pageAgent: notify.pendingFor(x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
@@ -2231,6 +2232,7 @@ function NewThread({
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
                       ...notify.bodyFor(),
+                      pageAgent: notify.pendingFor(),
                     })
                     .then(
                       (t) => {
@@ -2301,6 +2303,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onSubmit={(body, x) => {
           lost.clear();
           const optOut = notify.bodyFor(x);
+          const pageAgent = notify.pendingFor(x);
           // The next thread starts with the chip again.
           notify.reset();
           return create
@@ -2310,6 +2313,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
               ...optOut,
+              pageAgent,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it

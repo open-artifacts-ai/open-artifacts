@@ -2296,12 +2296,23 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  const [view, faces] = await Promise.all([
-    busView(env, row.userId, { roles: true }),
-    typeof id.identityId === "string"
-      ? agentFacesOf(env, row.userId, [id.identityId])
-      : Promise.resolve(new Map<string, AgentFaceRow>()),
-  ]);
+  const read = () =>
+    Promise.all([
+      busView(env, row.userId, { roles: true }),
+      typeof id.identityId === "string"
+        ? agentFacesOf(env, row.userId, [id.identityId])
+        : Promise.resolve(new Map<string, AgentFaceRow>()),
+    ]);
+  let [view, faces] = await read();
+  // #3610: a sleeping hub can miss the lookup's bound on its first read (that
+  // read wakes it). A miss is asked once more, so a cold hub never drops the
+  // page agent from the composer's chip or from the first note's notice. A
+  // gone agent misses twice and stays none.
+  if (
+    !view.read ||
+    (typeof id.identityId === "string" && !faces.has(id.identityId))
+  )
+    [view, faces] = await read();
   if (!view.read) return null;
   const face =
     typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
