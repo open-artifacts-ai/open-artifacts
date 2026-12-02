@@ -206,6 +206,12 @@ export interface Env {
    * Space-separated https origins allowed to frame /a/:id/full (and the
    * content host beneath it); unset/empty = none. Validated in http/embed.ts.
    */
+  /**
+   * #3313: custom-domain hostnames this Worker serves sites for (lowercase,
+   * comma-separated, no scheme). Empty means none; it fails closed when
+   * APP_HOST is unset, and never names APP_HOST, CONTENT_HOST or a loopback.
+   */
+  SITE_HOSTS?: string;
   EMBED_ORIGINS?: string;
   /**
    * "1" keeps EMBED_ORIGINS entries that are same-site with APP_HOST (they
