@@ -3996,8 +3996,10 @@ describe("an @name that notifies no one (#2306)", () => {
     const send = await within(c).findByRole("button", {
       name: "Checking agents…",
     });
-    expect(send).toBeDisabled();
+    expect(send).toBeEnabled();
     fireEvent.keyDown(b, { key: "Enter", ctrlKey: true });
+    expect(send).toBeDisabled();
+    expect(b).toHaveAttribute("readonly");
     expect(posts()).toHaveLength(0);
     expect(hits).toBe(1);
     release();
@@ -4006,6 +4008,45 @@ describe("an @name that notifies no one (#2306)", () => {
     expect(
       (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions,
     ).toEqual([{ key: "agent:bob" }]);
+  });
+
+  it("allows a pointer submit while the list loads, prevents edits while waiting, and posts once on resolution", async () => {
+    let hits = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        await gate;
+        return HttpResponse.json([bob]);
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    const send = await within(c).findByRole("button", {
+      name: "Checking agents…",
+    });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    expect(send).toBeDisabled();
+    expect(b).toHaveAttribute("readonly");
+    fireEvent.change(b, { target: { value: "@Bob look newer edit" } });
+    expect(b).toHaveValue("@Bob look");
+    expect(posts()).toHaveLength(0);
+    expect(hits).toBe(1);
+    release();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
+    expect(
+      posts()[0]?.body as { body?: string; mentions?: unknown[] } | undefined,
+    ).toMatchObject({
+      body: "@Bob look",
+      mentions: [{ key: "agent:bob" }],
+    });
+    expect(b).toHaveValue("");
   });
 
   it("after a 404 list, the first Send warns without retrying, and the second sends", async () => {

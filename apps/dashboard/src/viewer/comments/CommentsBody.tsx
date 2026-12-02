@@ -621,6 +621,7 @@ function Composer({
     };
   }, []);
   const [busy, setBusy] = useState(false);
+  const [waitingSubmit, setWaitingSubmit] = useState(false);
   const once = useRef(false);
   const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -753,6 +754,7 @@ function Composer({
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
   const pick = (a: ArtifactAgent) => {
+    if (waitingSubmit) return;
     // #2577: its person turned asking off; a mention would be refused.
     if (a.askState === "off") return;
     // Over the cap nothing more is added (the note under the list says so).
@@ -775,6 +777,7 @@ function Composer({
     pickedAt.current = at;
   };
   const mentionOwner = (owner: string) => {
+    if (waitingSubmit) return;
     const before = text
       .slice(0, caret)
       .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
@@ -874,6 +877,7 @@ function Composer({
     if (!canSend || once.current) return;
     setShareConfirm(false);
     once.current = true;
+    const rawAtSubmit = text;
     const epoch = cancelEpoch.current;
     let handedOff = false;
     setError(null);
@@ -881,6 +885,7 @@ function Composer({
       let list = agents;
       if (mentionOk && /(^|\s)@/.test(body) && !list && !listFailed) {
         if (!agentsNotFound) {
+          setWaitingSubmit(true);
           if (!wantAgents) setWantAgents(true);
           list = (await agentsQ.refetch({ cancelRefetch: false })).data;
         }
@@ -889,6 +894,7 @@ function Composer({
           setListFailed(true);
           return;
         }
+        setWaitingSubmit(false);
       }
       // Only agents whose @name is still in the text are mentioned.
       const sendPool =
@@ -906,7 +912,7 @@ function Composer({
       if (instant) {
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
-        setText("");
+        setText((cur) => (cur === rawAtSubmit ? "" : cur));
         setListFailed(false);
         setBusy(false);
         handedOff = true;
@@ -938,13 +944,14 @@ function Composer({
         ...(sharePeople ? { sharePeople } : {}),
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
-      setText("");
+      setText((cur) => (cur === rawAtSubmit ? "" : cur));
       setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
     } catch (e) {
       setError(e);
     } finally {
+      setWaitingSubmit(false);
       if (!handedOff) {
         once.current = false;
         setBusy(false);
@@ -979,6 +986,7 @@ function Composer({
   }, [collapse]);
   const cancel = () => {
     cancelEpoch.current++;
+    setWaitingSubmit(false);
     setText(initial);
     setError(null);
     setListFailed(false);
@@ -1047,6 +1055,7 @@ function Composer({
               : placeholder
           }
           value={text}
+          readOnly={waitingSubmit}
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
@@ -1054,6 +1063,7 @@ function Composer({
           onPaste={
             attach
               ? (e) => {
+                  if (waitingSubmit) return;
                   const f = filesOf(e.clipboardData);
                   if (!f.length) return;
                   e.preventDefault();
@@ -1067,6 +1077,7 @@ function Composer({
             retryAgents();
           }}
           onChange={(e) => {
+            if (waitingSubmit) return;
             setText(e.target.value);
             setCaret(e.target.selectionStart);
             setMenuOff(false);
@@ -1082,6 +1093,7 @@ function Composer({
           onKeyDown={(e) => {
             if (
               e.key === "Backspace" &&
+              !waitingSubmit &&
               !e.nativeEvent.isComposing &&
               !e.shiftKey &&
               !e.metaKey &&
@@ -1201,6 +1213,7 @@ function Composer({
           text={text}
           agents={pool}
           onRemove={(a) => {
+            if (waitingSubmit) return;
             setShareConfirm(false);
             setText((t) => removeMention(t, a.name, pool));
           }}
@@ -1357,10 +1370,10 @@ function Composer({
                   <Button
                     size="xs"
                     className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy || checking}
+                    disabled={!canSend || busy || waitingSubmit}
                     onClick={() => void go()}
                   >
-                    {checking ? "Checking agents…" : submit}
+                    {checking || waitingSubmit ? "Checking agents…" : submit}
                   </Button>
                 </div>
               </div>
@@ -1374,10 +1387,10 @@ function Composer({
               {attach && <UploadStatus d={pics} />}
               <Button
                 size="xs"
-                disabled={!canSend || busy || checking}
+                disabled={!canSend || busy || waitingSubmit}
                 onClick={() => void go()}
               >
-                {checking ? "Checking agents…" : submit}
+                {checking || waitingSubmit ? "Checking agents…" : submit}
               </Button>
               {extra}
               {cancelBtn}
