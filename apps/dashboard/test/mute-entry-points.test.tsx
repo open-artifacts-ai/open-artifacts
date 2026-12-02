@@ -119,6 +119,32 @@ describe("Mute in the viewer's page menu", () => {
     ).toBeInTheDocument();
   });
 
+  it("an older server's 204 still says Muted with an Undo that unmutes the page", async () => {
+    const dels = calls("DELETE");
+    forYou(
+      http.post(
+        `*${R.meInboxMutes}`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const menu = await openMenu();
+    fireEvent.click(
+      await within(menu).findByRole("menuitem", { name: "Mute" }),
+    );
+    expect(
+      await screen.findByText(
+        /Muted "Landing page"\. Its asks still show in For you\./,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(dels.some((c) => c.path === R.meInboxMute("page", OWNED))).toBe(
+        true,
+      ),
+    );
+  });
+
   it("a refused mute says why in plain words", async () => {
     forYou(
       http.post(`*${R.meInboxMutes}`, () =>
@@ -311,6 +337,32 @@ describe("#2921 Mute your own agent in a thread's agents list", () => {
       expect(dels.find((c) => c.path === R.meInboxMutes)?.body).toEqual(body),
     );
     expect(await screen.findByText("Unmuted Claude.")).toBeInTheDocument();
+  });
+
+  it("an older server's 204 for a thread agent says Muted, with no Undo (it has no id)", async () => {
+    forYou(
+      http.post(
+        `*${R.meInboxMutes}`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+    );
+    mount("/");
+    await waitFor(
+      () => expect(lastClient.getQueryData<Me>(qk.me)?.inbox).toBeDefined(),
+      { timeout: FIRST_LOAD_MS },
+    );
+    const { container } = show(lastClient);
+    fireEvent.click(
+      await within(container).findByRole("button", {
+        name: "Mute Claude in browser notifications",
+      }),
+    );
+    expect(
+      await screen.findByText(
+        "Muted Claude. Its asks to you still show in For you.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 
   it("offers Mute on the viewer's own agents only, posts the thread and key, reads the threads again, and stays muted after reopening", async () => {

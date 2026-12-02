@@ -67,29 +67,34 @@ export function useMuteToggle(target: MuteTarget | null, name: string) {
       onError: (e) =>
         toast({ title: muteErrorCopy(e, "mute"), tone: "danger" }),
       onSettled: () => target.changed?.(),
-      onSuccess: (m) => {
-        setLearned(m.id);
+      onSuccess: (got) => {
+        // An older server's 204 gives no id for a mute by `post`: no Undo then (the Muted list has it).
+        const m =
+          got ?? (target.id ? { kind: target.kind, id: target.id } : null);
+        if (m) setLearned(m.id);
         toast({
           title:
             target.kind === "page"
               ? `Muted "${name}". Its asks still show in For you.`
               : `Muted ${name}. Its asks to you still show in For you.`,
           tone: "neutral",
-          action: {
-            label: "Undo",
-            onClick: () =>
-              unmute.mutate(
-                { kind: m.kind, id: m.id },
-                {
-                  onError: (e) =>
-                    toast({
-                      title: muteErrorCopy(e, "unmute"),
-                      tone: "danger",
-                    }),
-                  onSettled: () => target.changed?.(),
-                },
-              ),
-          },
+          action: m
+            ? {
+                label: "Undo",
+                onClick: () =>
+                  unmute.mutate(
+                    { kind: m.kind, id: m.id },
+                    {
+                      onError: (e) =>
+                        toast({
+                          title: muteErrorCopy(e, "unmute"),
+                          tone: "danger",
+                        }),
+                      onSettled: () => target.changed?.(),
+                    },
+                  ),
+              }
+            : undefined,
         });
       },
     });
