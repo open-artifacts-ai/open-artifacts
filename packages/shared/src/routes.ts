@@ -21,7 +21,8 @@ export const R = {
   meInboxReadAll: "/api/v1/me/inbox/read-all",
   /** POST InboxLaterBody (`{ until: "hour" | "morning" }`) -> 200 InboxItem (the deferred item). Defers a needs-you item once; a second time is 409 later_used. */
   meInboxLater: (id: string) => `/api/v1/me/inbox/${seg(id)}/later`,
-  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind: "agent" | "page", id }`) -> 204 (404 for an id the caller can't see: a page they can't read, or an agent on none of their items; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind, id }`, or #2921's `{ kind: "agent", artifactId, threadId, agentKey }` and `{ kind: "agent", grantId }` for the caller's own agents and connections) -> 200 InboxMute (404 for what the caller can't see or doesn't own: a page they can't read, an agent on none of their items, another member's agent, a grant not theirs; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** DELETE InboxMuteBody (#2921: a thread agent's `{ kind: "agent", artifactId, threadId, agentKey }`, resolved as POST does) -> 204: unmutes one without its id. */
   meInboxMutes: "/api/v1/me/inbox/mutes",
   /** DELETE -> 204. Unmutes one agent or page. */
   meInboxMute: (kind: "agent" | "page", id: string) =>

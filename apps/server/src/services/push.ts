@@ -201,6 +201,22 @@ export async function removeSubscription(
 
 // ------------------------------------------------------------------ queue
 
+/**
+ * #2921: what a mute of the asking agent matches, space-separated: its proven
+ * identity, and the connection it came through (`g:<grantId>`). Null for a person.
+ */
+export function agentMuteKeys(
+  actor: StoredActor | null | undefined,
+): string | null {
+  const a = actor?.agent;
+  if (!a) return null;
+  const keys = [
+    a.identity?.identityId,
+    a.via?.startsWith("g:") ? a.via : undefined,
+  ].filter((k): k is string => !!k);
+  return keys.length > 0 ? keys.join(" ") : null;
+}
+
 export type PushItem = {
   /** One row per (member, key): "ask:<comment id>", "later:<item id>:<until>". */
   key: string;
@@ -213,6 +229,7 @@ export type PushItem = {
   excerpt: string;
   /** The asker, when it is an agent of the member: who waits on whom. */
   askerRef?: string | null;
+  /** What a mute of the asking agent matches (agentMuteKeys). */
   agentKey?: string | null;
 };
 
@@ -354,7 +371,7 @@ export async function queueAskPush(
     askerName: actor.agent?.name ?? actor.name ?? "Someone",
     excerpt: info.question,
     askerRef: actor.agent ? actor.ref : null,
-    agentKey: actor.agent?.identity?.identityId ?? null,
+    agentKey: agentMuteKeys(actor),
   });
 }
 
@@ -815,7 +832,7 @@ async function drainMember(
   let due = claimedRows.filter(
     (r) =>
       !muted.pages.has(r.artifact_id) &&
-      !(r.agent_key && muted.agents.has(r.agent_key)),
+      !(r.agent_key && r.agent_key.split(" ").some((k) => muted.agents.has(k))),
   );
   drops.muted = claimedRows.length - due.length;
   const muteKept = due.length;
@@ -934,7 +951,7 @@ async function returningItem(
     askerName: actor?.agent?.name ?? actor?.name ?? "Someone",
     excerpt: source.excerpt ?? "",
     askerRef: !mention && actor?.agent ? actor.ref : null,
-    agentKey: mention ? null : (actor?.agent?.identity?.identityId ?? null),
+    agentKey: mention ? null : agentMuteKeys(actor),
   };
 }
 
