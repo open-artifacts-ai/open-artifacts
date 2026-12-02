@@ -12,8 +12,10 @@ import {
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
+  type PageAgent,
   R,
   type ReplyBody,
+  type ThreadAgent,
 } from "@oa/shared";
 import {
   type QueryClient,
@@ -387,6 +389,30 @@ const knownIds = (list: CommentList | undefined) => {
 type NewThreadVars = NewThreadBody & {
   /** The shown version's hash, for a pin's temp anchor. Not sent. */
   contentHash?: string | null;
+  /**
+   * #3610: the page agent the server will add (the composer's "Notifying"
+   * chip). Not sent: the server adds it itself. The thread shows it, sending,
+   * while the post is in flight, so a slow first delivery never reads as
+   * "nobody notified".
+   */
+  pageAgent?: PageAgent | null;
+};
+
+/** #3610: the page agent on a thread that hasn't reached the server: a participant, and a mention being sent. */
+const pendingPageAgent = (a: PageAgent) => {
+  const face = {
+    key: a.key,
+    name: a.name,
+    ...(a.me ? {} : { for: a.for }),
+    ...(a.linked !== undefined ? { linked: a.linked } : {}),
+    ...(a.product ? { product: a.product } : {}),
+    ...(a.appKind ? { appKind: a.appKind } : {}),
+    ...(a.animal ? { animal: a.animal } : {}),
+  };
+  return {
+    agent: { ...face, canRemove: false } satisfies ThreadAgent,
+    mention: { ...face, delivery: "queued" as const },
+  };
 };
 
 /**
@@ -442,6 +468,20 @@ export const useCreateThread = (id: string, guest = false) =>
     (v) => v.mentions,
     () => null,
     (v, comment) => ({
+      ...(v.pageAgent
+        ? (() => {
+            const p = pendingPageAgent(v.pageAgent);
+            return {
+              agents: [p.agent],
+              comments: [
+                {
+                  ...comment,
+                  mentions: [...(comment.mentions ?? []), p.mention],
+                },
+              ],
+            };
+          })()
+        : { comments: [comment] }),
       id: tmpId(),
       anchor: (v.anchor.kind === "note"
         ? v.anchor
@@ -457,10 +497,9 @@ export const useCreateThread = (id: string, guest = false) =>
       resolvedBy: null,
       resolvedAt: null,
       createdAt: comment.createdAt,
-      comments: [comment],
     }),
     (v, x) => {
-      const { contentHash: _h, ...body } = v;
+      const { contentHash: _h, pageAgent: _p, ...body } = v;
       return api.send(
         "POST",
         R.comments(id),

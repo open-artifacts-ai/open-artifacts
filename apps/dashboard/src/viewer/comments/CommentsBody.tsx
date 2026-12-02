@@ -543,7 +543,11 @@ function Composer({
    */
   lead?:
     | React.ReactNode
-    | ((s: { agentMentioned: boolean }) => React.ReactNode);
+    | ((s: {
+        agentMentioned: boolean;
+        /** #3610: pictures and no text: the server notifies no page agent for it. */
+        picturesOnly: boolean;
+      }) => React.ReactNode);
   /** Called when the box gains or loses text the reader typed. */
   onDirty?: (dirty: boolean, unmounting?: boolean) => void;
   placeholder: string;
@@ -1358,6 +1362,8 @@ function Composer({
                 {typeof lead === "function"
                   ? lead({
                       agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                      picturesOnly:
+                        text.trim() === "" && attach && pics.items.length > 0,
                     })
                   : lead}
                 {attach && <UploadStatus d={pics} />}
@@ -2243,10 +2249,10 @@ function NewThread({
           )
         }
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned }) =>
+        lead={({ agentMentioned, picturesOnly }) =>
           api.guest ? (
             <SignInLink />
-          ) : notify.shown && !agentMentioned ? (
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
             <NotifyChip agent={notify.shown} onRemove={notify.remove} />
           ) : undefined
         }
@@ -2273,6 +2279,7 @@ function NewThread({
             ...extrasBody(x),
             ...guest,
             ...notify.bodyFor(x),
+            pageAgent: notify.pendingFor(body, x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
@@ -2295,6 +2302,9 @@ function NewThread({
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
                       ...notify.bodyFor(),
+                      pageAgent: notify.pendingFor(
+                        last.current || api.draftSeed?.text || "",
+                      ),
                     })
                     .then(
                       (t) => {
@@ -2350,10 +2360,10 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         pictures
         actions={ACTIONS_PLAIN}
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned }) =>
+        lead={({ agentMentioned, picturesOnly }) =>
           api.guest ? (
             <SignInLink />
-          ) : notify.shown && !agentMentioned ? (
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
             <NotifyChip agent={notify.shown} onRemove={notify.remove} />
           ) : undefined
         }
@@ -2365,6 +2375,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onSubmit={(body, x) => {
           lost.clear();
           const optOut = notify.bodyFor(x);
+          const pageAgent = notify.pendingFor(body, x);
           // The next thread starts with the chip again.
           notify.reset();
           return create
@@ -2374,6 +2385,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
               ...optOut,
+              pageAgent,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it
