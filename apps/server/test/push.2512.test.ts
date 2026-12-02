@@ -525,20 +525,21 @@ describe("the routes", () => {
 
   it("the key route answers 200 with the derived key and no legacy VAPID env at all (#3024)", async () => {
     const E = { ...(env as Env) } as Env;
-    expect(E.VAPID_PUBLIC_KEY).toBeUndefined();
-    expect(E.VAPID_PRIVATE_KEY).toBeUndefined();
+    // #3024 step 6: the env type has no push key fields any more.
+    const keysInEnv = Object.keys(E).filter((k) => k.startsWith("VAPID_"));
+    expect(keysInEnv).toEqual([]);
     const u = await mk("derived");
     const r = await api(app, R.mePushKey, u.cookie, {}, E);
     expect(r.status).toBe(200);
     const { publicKey } = (await r.json()) as { publicKey: string };
     expect(publicKey).toBe((await vapidKeys(E)).publicKey);
     expect(unb64u(publicKey)).toHaveLength(65);
-    // Legacy values are ignored, not echoed.
+    // A legacy env still carrying them is ignored, not echoed.
     const legacy = {
       ...E,
       VAPID_PUBLIC_KEY: "legacy-pub",
       VAPID_PRIVATE_KEY: "legacy-priv",
-    } as Env;
+    } as unknown as Env;
     const r2 = await api(app, R.mePushKey, u.cookie, {}, legacy);
     expect(await r2.json()).toEqual({ publicKey });
   });
