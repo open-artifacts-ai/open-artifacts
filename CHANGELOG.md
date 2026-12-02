@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.305.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.304.2...v0.305.0) (2026-12-02)
+
+
+### Features
+
+* **slugs:** signup-only reserved brand slugs (open-artifacts-cloud[#677](https://github.com/open-artifacts-ai/open-artifacts/issues/677)) ([#3592](https://github.com/open-artifacts-ai/open-artifacts/issues/3592)) ([a8980f2](https://github.com/open-artifacts-ai/open-artifacts/commit/a8980f249ae81d72ec2f5b65e0d0f635eb0fcaa4))
+
 ## [0.304.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.304.1...v0.304.2) (2026-12-02)
 
 
