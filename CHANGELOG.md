@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.307.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.2...v0.307.0) (2026-12-02)
+
+
+### Features
+
+* **notifications:** mute your own agent from a thread and a connection from Settings ([#2921](https://github.com/open-artifacts-ai/open-artifacts/issues/2921), [#2860](https://github.com/open-artifacts-ai/open-artifacts/issues/2860)) ([#3597](https://github.com/open-artifacts-ai/open-artifacts/issues/3597)) ([42a0eef](https://github.com/open-artifacts-ai/open-artifacts/commit/42a0eeffd28ac33380bb751fd1cdb57e9ebc8b4a))
+
 ## [0.306.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.306.1...v0.306.2) (2026-12-02)
 
 
