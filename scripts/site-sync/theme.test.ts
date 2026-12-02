@@ -206,6 +206,11 @@ describe("hub CMS", () => {
     expect(html).toMatch(/nextDoc\(undefined\)/);
     expect(html).toContain("pages.set(id, next)");
     expect(html).not.toMatch(/pinnedVersion:\s*undefined/);
+    // A pin is not a private draft: say so where it is set.
+    expect(html).toContain("Pinning only changes what the site shows.");
+    // A pinned row says where it stands, read from the page's own artifact.
+    expect(html).toContain("Behind: newest is v");
+    expect(html).toContain("/api/v1/artifacts/");
   });
 
   it("never opens a browser dialog", async () => {

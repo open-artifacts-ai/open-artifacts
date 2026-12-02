@@ -270,6 +270,8 @@
           Lowercase letters, digits and dashes. A page serves the newest
           version unless you pin one; a pinned page that is behind the newest
           version is left out of the site's search until you publish latest.
+          Pinning only changes what the site shows. Newer versions stay public
+          at the page's own /a/ link.
         </p>
         <div id="pages-empty" class="hide">
           <p class="status" data-kind="muted">
@@ -448,7 +450,10 @@
         pinned.value =
           data.pinnedVersion === undefined ? "" : String(data.pinnedVersion);
         pinned.setAttribute("aria-label", "Pinned version (blank for latest)");
-        versionCell.append(pinned);
+        const versionHint = document.createElement("p");
+        versionHint.className = "status small";
+        versionHint.dataset.kind = "muted";
+        versionCell.append(pinned, versionHint);
 
         const actions = document.createElement("td");
         const rowStatus = document.createElement("p");
@@ -541,6 +546,39 @@
           ask.append(question, yes, cancel);
           remove.replaceWith(ask);
         });
+        // A pinned row says where it stands, where it would be fixed. The
+        // newest version is the page artifact's own, read from the instance on
+        // APP_HOST (same origin, the viewer's session).
+        const showStanding = () => {
+          const n = Number(pinned.value.trim());
+          if (pinned.value.trim() === "") {
+            versionHint.textContent = "";
+            return;
+          }
+          versionHint.textContent = "Checking the newest version…";
+          fetch(`/api/v1/artifacts/${encodeURIComponent(data.artifactId)}`, {
+            headers: { accept: "application/json" },
+          })
+            .then(async (res) => {
+              if (!res.ok) throw new Error(String(res.status));
+              const doc = await res.json();
+              const newest = Number(doc?.currentVersion);
+              if (!Number.isInteger(newest)) throw new Error("no version");
+              versionHint.textContent =
+                n < newest
+                  ? `Behind: newest is v${newest}. Left out of site search.`
+                  : n === newest
+                    ? `Pinned at the newest version, v${newest}. Search sees it.`
+                    : `Ahead of the newest (v${newest}): the site serves it once it is published.`;
+            })
+            .catch(() => {
+              versionHint.textContent =
+                "Couldn't check the newest version from here.";
+            });
+        };
+        pinned.addEventListener("change", showStanding);
+        if (data.pinnedVersion !== undefined) showStanding();
+
         const line = document.createElement("div");
         line.className = "actions";
         line.append(save, latest, remove);
