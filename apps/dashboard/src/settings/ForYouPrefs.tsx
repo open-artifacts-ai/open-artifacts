@@ -559,7 +559,9 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
       <b id="oa-schedule" className="block font-semibold">
         Schedule
       </b>
-      <div className={ROW}>
+      <div
+        className={`${ROW} max-[600px]:flex-col max-[600px]:items-stretch max-[600px]:gap-2`}
+      >
         <div className="min-w-0">
           <b className="font-medium">Pause notifications</b>
           <p className={`m-0 ${MUTED_SM}`}>
@@ -576,7 +578,7 @@ function Schedule({ prefs }: { prefs: NotificationPrefs }) {
             Resume
           </Button>
         ) : (
-          <div className="flex flex-none flex-wrap gap-1.5">
+          <div className="flex flex-none flex-wrap gap-1.5 max-[600px]:justify-start">
             {PAUSE_CHOICES.map((c) => (
               <Button
                 key={c.key}

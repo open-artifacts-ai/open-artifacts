@@ -26,20 +26,21 @@ test.beforeEach(async ({ page }) => {
 });
 
 /**
- * The whole page in one shot (Design, #3615): the page scrolls inside the
- * shell on a phone, so the shot grows the viewport to the content instead of
- * using a full-page capture, which paints sticky bars mid-page.
+ * The whole page in one shot (Design, #3615): the shell scrolls inside
+ * #oa-main, so the viewport grows to that scroller's height instead of using a
+ * full-page capture (which paints sticky bars mid-page). Nothing about the
+ * layout is changed, so the shot is the page as it renders.
  */
 async function fullShot(page: Page, path: string, width: number) {
-  await page.addStyleTag({
-    content:
-      "*{position:static !important} #oa-main{overflow:visible !important; min-height:0 !important}",
-  });
   await page.evaluate(() => window.scrollTo(0, 0));
   await settled(page);
-  const height = await page.evaluate(
-    () => document.documentElement.scrollHeight,
-  );
+  const height = await page.evaluate(() => {
+    const main = document.getElementById("oa-main");
+    return Math.max(
+      main?.scrollHeight ?? 0,
+      document.documentElement.scrollHeight,
+    );
+  });
   await page.setViewportSize({ width, height: Math.min(height, 8000) });
   await page.evaluate(() => window.scrollTo(0, 0));
   await settled(page);
@@ -150,8 +151,15 @@ for (const { width, theme } of [
     await expect(
       page.getByRole("radio", { name: /Everything for me/ }),
     ).toBeChecked();
-    await page.getByRole("button", { name: "1 h" }).click();
-    await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+    // The pause chips stay visible in this shot: at 390 they sit under the
+    // label, never beside it (Design, #3615).
+    await expect(page.getByRole("button", { name: "1 h" })).toBeVisible();
+    for (const chip of ["30 min", "1 h", "Until tomorrow"])
+      expect(
+        (await page.getByRole("button", { name: chip }).boundingBox())?.y,
+      ).toBeGreaterThan(
+        (await page.getByText("Pause notifications").boundingBox())?.y ?? 0,
+      );
     await muted.getByRole("button", { name: "Unmute OA Polish" }).click();
     await expect(muted.getByRole("listitem")).toHaveCount(1);
     await axe(page);
