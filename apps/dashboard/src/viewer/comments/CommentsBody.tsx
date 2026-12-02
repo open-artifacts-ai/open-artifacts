@@ -64,6 +64,8 @@ import {
   nextAskFor,
   removeMention,
   showsAskBody,
+  unmatchedMentions,
+  unmatchedMessage,
 } from "./asks";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
@@ -649,6 +651,15 @@ function Composer({
   };
   // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
+  const mentionOk = peopleOn;
+  const hasAt = /(^|\s)@/.test(text);
+  // #2306: never resolve against a missing list. While it loads, Send waits;
+  // after a failure, the first Send retries once and warns if it still fails.
+  const checking = mentionOk && hasAt && agentsQ.isFetching && !agents;
+  const [listFailed, setListFailed] = useState(false);
+  useEffect(() => {
+    if (agents) setListFailed(false);
+  }, [agents]);
   const [picked, setPicked] = useState<MentionCandidate[]>([]);
   const [shareConfirm, setShareConfirm] = useState(false);
   const query =
@@ -664,6 +675,10 @@ function Composer({
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
+  );
+  const unmatched = useMemo(
+    () => (mentionOk && agents ? unmatchedMentions(text, pool) : []),
+    [mentionOk, agents, text, pool],
   );
   // #3479: whenever the @ picker opens or reopens in this composer, bypass the
   // 30s cache and fetch a fresh roster before offering agent rows, so a session
@@ -858,10 +873,30 @@ function Composer({
     if (!canSend || once.current) return;
     setShareConfirm(false);
     once.current = true;
+    let handedOff = false;
     setError(null);
     try {
+      let list = agents;
+      if (
+        mentionOk &&
+        /(^|\s)@/.test(body) &&
+        !list &&
+        !agentsNotFound &&
+        !listFailed
+      ) {
+        if (!wantAgents) setWantAgents(true);
+        list = (await agentsQ.refetch()).data;
+        if (!list) {
+          setListFailed(true);
+          return;
+        }
+      }
       // Only agents whose @name is still in the text are mentioned.
-      const keys = mentionedKeys(body, pool);
+      const sendPool =
+        list === agents
+          ? pool
+          : [...(list ?? []), ...picked.map(personAsAgent)];
+      const keys = mentionedKeys(body, sendPool);
       if (keys.length > MENTIONS_MAX) throw new TooManyMentions();
       const mentions = keys
         .filter((k) => !isPersonKey(k))
@@ -873,7 +908,9 @@ function Composer({
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
         setText("");
+        setListFailed(false);
         setBusy(false);
+        handedOff = true;
         setTimeout(() => {
           once.current = false;
         }, 0);
@@ -903,19 +940,20 @@ function Composer({
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText("");
+      setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
     } catch (e) {
       setError(e);
     } finally {
-      if (!instant) {
+      if (!handedOff) {
         once.current = false;
         setBusy(false);
       }
     }
   };
   const go = async () => {
-    if (!canSend || once.current) return;
+    if (!canSend || once.current || checking) return;
     if (api.canShare && unreadablePicked.length > 0 && !shareConfirm) {
       setShareConfirm(true);
       return;
@@ -943,6 +981,7 @@ function Composer({
   const cancel = () => {
     setText(initial);
     setError(null);
+    setListFailed(false);
     setShareConfirm(false);
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
@@ -1267,6 +1306,18 @@ function Composer({
           </div>
         </section>
       )}
+      {mentionOk &&
+        (unmatched.length > 0 || (listFailed && hasAt && !agents)) && (
+          <p
+            role="status"
+            data-unmatched-mention=""
+            className={`m-0 ${TXT} text-muted-foreground`}
+          >
+            {unmatched.length > 0
+              ? unmatchedMessage(unmatched)
+              : "Couldn't check which agents are on this page, so @names won't notify anyone. Send again to post anyway."}
+          </p>
+        )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
           {commentError(error, capped, errCtx)}
@@ -1306,10 +1357,10 @@ function Composer({
                   <Button
                     size="xs"
                     className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy}
+                    disabled={!canSend || busy || checking}
                     onClick={() => void go()}
                   >
-                    {submit}
+                    {checking ? "Checking agents…" : submit}
                   </Button>
                 </div>
               </div>
@@ -1323,10 +1374,10 @@ function Composer({
               {attach && <UploadStatus d={pics} />}
               <Button
                 size="xs"
-                disabled={!canSend || busy}
+                disabled={!canSend || busy || checking}
                 onClick={() => void go()}
               >
-                {submit}
+                {checking ? "Checking agents…" : submit}
               </Button>
               {extra}
               {cancelBtn}
