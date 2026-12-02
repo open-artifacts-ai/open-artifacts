@@ -179,20 +179,19 @@ test("off, then on from the click; the prompt waits for it", async ({
   await axe(page);
 });
 
-test("the nudge in For you, asked once", async ({ page }) => {
+test("the nudge in For you is a one-line link to Settings", async ({
+  page,
+}) => {
   await stub(page, { answer: "granted" });
   await page.goto("/?mock=foryou");
   await page.getByRole("button", { name: /^For you/ }).click();
   const nudge = page.locator("[data-push-nudge]");
-  await expect(nudge).toContainText(
-    /An agent waited \d+ minutes? for you today\. Get told the moment one is waiting\?/,
+  await expect(nudge).toHaveText(
+    "Get notified when something needs you · Settings",
   );
+  await expect(nudge).toHaveAttribute("href", "/settings/notifications");
   await shot(page, "p6-nudge");
   await axe(page);
-  const put = page.waitForRequest(
-    (r) => r.method() === "PUT" && r.url().endsWith("/me/notification-prefs"),
-  );
-  await nudge.getByRole("button", { name: "Turn on" }).click();
-  expect((await put).postDataJSON().needsYou.browser).toBe(true);
-  await expect(nudge).toHaveCount(0);
+  await nudge.click();
+  await expect(page).toHaveURL(/\/settings\/notifications/);
 });
