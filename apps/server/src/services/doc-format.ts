@@ -22,8 +22,12 @@ const bad = (path: string, reason: string, message: string) =>
   new ApiError("bad_request", message, { path, reason });
 
 /** The format the API reports for a stored row. */
-export const apiFormat = (format: string, doc: number): Format =>
-  doc === 1 ? "doc" : (format as Format);
+export const apiFormat = (format: string, doc: number, slides = 0): Format =>
+  doc === 1 ? "doc" : slides === 1 ? "slides" : (format as Format);
+
+/** Slides keep the existing HTML storage contract; identity is versioned separately. */
+export const storedFormat = (format: Format): string =>
+  format === "slides" ? "html" : format;
 
 /** A doc's sharing fields that don't apply (patch and publish): 400 bad_request with the next step. */
 export function refuseDocSettings(

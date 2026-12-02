@@ -46,7 +46,7 @@ import {
   versionEvent,
 } from "./artifacts.js";
 import { audit, userActor } from "./audit.js";
-import { docsNeedPaid, docsUnavailable } from "./doc-format.js";
+import { docsNeedPaid, docsUnavailable, storedFormat } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
 import type { ManifestEntry } from "./manifest.js";
@@ -146,7 +146,7 @@ export async function copyArtifact(
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;
   const srcVersion = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+    `select v.entry, v.manifest, v.language, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
@@ -347,7 +347,7 @@ export async function copyArtifact(
         spaceId,
         title,
         orig.id,
-        asDoc ? "markdown" : srcVersion.format,
+        asDoc ? "markdown" : storedFormat(srcVersion.format),
         visibility,
         asDoc
           ? '{"db":false,"viewer":false,"storage":false}'
@@ -366,7 +366,7 @@ export async function copyArtifact(
       ),
     ];
 
-    const bump = stmts.length;
+    const bump = stmts.length + 1;
     stmts.push(
       ...allocateVersion(env.DB, {
         id: newArtifactId,

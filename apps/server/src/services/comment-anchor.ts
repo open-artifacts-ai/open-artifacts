@@ -203,11 +203,16 @@ export async function verifyQuote(
   q: Quote,
 ): Promise<{ prefix: string; suffix: string } | null> {
   const row = await env.DB.prepare(
-    "select format, manifest, entry from versions where artifact_id = ? and version = ?",
+    "select case when slides = 1 then 'slides' else format end as format, manifest, entry from versions where artifact_id = ? and version = ?",
   )
     .bind(artifactId, version)
     .first<VersionRow & { entry: string }>();
   if (!row) throw notIn();
+  if ((row.format ?? artifactFormat) === "slides")
+    throw new ApiError(
+      "invalid_anchor",
+      "Slides support whole-deck notes only.",
+    );
   if ((row.format ?? artifactFormat) !== "html") return null;
   const unchecked = capContext(q);
   const entry = (
@@ -229,7 +234,7 @@ export async function versionFormat(
   version: number,
 ): Promise<string | null> {
   const row = await env.DB.prepare(
-    "select format from versions where artifact_id = ? and version = ?",
+    "select case when slides = 1 then 'slides' else format end as format from versions where artifact_id = ? and version = ?",
   )
     .bind(artifactId, version)
     .first<{ format: string | null }>();

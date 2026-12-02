@@ -239,6 +239,8 @@ export const mismatchHealth = () =>
 
 export type World = {
   ids: Record<ArtifactName, string>;
+  /** Presenter-only route targets; ordinary surfaces keep the HTML fixtures. */
+  slidesIds: Record<ArtifactName, string>;
   creds: Record<CallerName, Cred>;
   users: Partial<Record<CallerName, string>>;
   /** Shared space S, links-off space L, and another member's personal space. */
@@ -599,6 +601,47 @@ export async function buildWorld(): Promise<World> {
   for (const a of ARTIFACTS)
     editorsOnly[a] = await clone(a, { editorsOnly: true });
 
+  // Presenter notes are a Slides-only read. Isolate these copies so existing
+  // HTML quote, edit and content probes keep their original behavior. Each
+  // copy retains its original space, visibility, shares and trash state.
+  const slidesIds = {} as Record<ArtifactName, string>;
+  for (const a of ARTIFACTS) {
+    const id = await clone(a);
+    slidesIds[a] = id;
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!row) throw new Error("presenter fixture version");
+    const manifest = JSON.parse(row.manifest);
+    const content = JSON.stringify({
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: a, text: a, alt: [] }],
+    });
+    const key = `authz-slides/${id}/slides.json`;
+    await E.FILES.put(key, content, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    manifest.push({
+      path: "slides.json",
+      key,
+      size: new TextEncoder().encode(content).length,
+      contentType: "application/json",
+    });
+    await env.DB.batch([
+      env.DB.prepare("update artifacts set slides = 1 where id = ?").bind(id),
+      env.DB.prepare(
+        "update versions set slides = 1, presenter_notes = ?, manifest = ? where artifact_id = ? and version = 1",
+      ).bind(
+        JSON.stringify({ cover: "Private authz presenter note" }),
+        JSON.stringify(manifest),
+        id,
+      ),
+    ]);
+  }
+
   // The refusal-mode space mapping probe re-puts this one at its role.
   await run(
     "insert into group_mappings (space_id, group_id, group_email, role) values (?, ?, ?, 'viewer')",
@@ -773,6 +816,7 @@ export async function buildWorld(): Promise<World> {
 
   return {
     ids,
+    slidesIds,
     editorsOnly,
     artReal: { successorId: u("otherMember"), moveSpaceId: L },
     orgReal,

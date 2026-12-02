@@ -85,6 +85,8 @@ export type Surface = {
    */
   real?: Surface["probe"];
   realCopy?: "noThumbnail";
+  /** The authz matrix supplies an isolated Slides copy with the same ACLs. */
+  fixture?: "slides";
 };
 
 /** `s` with a real-mode probe (Surface.real). */
@@ -725,6 +727,15 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/versions/:v/files/*`],
     read((id) => `${A(id)}/versions/1/files/index.html`, 200),
   ),
+  {
+    ...rest(
+      "rest presenter notes",
+      "presenter.notes",
+      [`GET ${ARTS}/versions/:v/presenter-notes`],
+      read((id) => `${A(id)}/versions/1/presenter-notes`, 200),
+    ),
+    fixture: "slides",
+  },
   rest(
     "rest version text PUT",
     "version.text",

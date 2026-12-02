@@ -404,6 +404,7 @@ async function emailShare(
     title: string;
     format: string;
     doc: number;
+    slides: number;
   },
   email: string,
   role: ShareRole,
@@ -558,7 +559,7 @@ async function emailShare(
               appHost: env.APP_HOST,
               title: artifact.title,
               path: viewerPath(artifact.id),
-              format: apiFormat(artifact.format, artifact.doc),
+              format: apiFormat(artifact.format, artifact.doc, artifact.slides),
               role,
               signIn: reach.methods,
               cantSignIn: reach.recipient?.reason,

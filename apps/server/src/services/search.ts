@@ -4,6 +4,7 @@ import {
   LIMITS,
   type Page,
   type SearchHit,
+  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { and, desc, eq, type SQL, sql } from "drizzle-orm";
@@ -37,6 +38,7 @@ import {
   toSummary,
 } from "./artifacts.js";
 import type { ManifestEntry } from "./manifest.js";
+import { readSlidesManifest } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -330,7 +332,7 @@ const CURRENT =
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
  * Until then the FTS row matches on title/description only (seedSearchStmt
  * gives a new or undeleted artifact a row with an empty body; a new version
- * keeps the previous version's body).
+ * keeps the previous version's body except on Slides version changes).
  */
 
 /**
@@ -346,7 +348,7 @@ export async function indexVersionOrThrow(
   version: number,
 ): Promise<void> {
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -356,10 +358,18 @@ export async function indexVersionOrThrow(
   if (!row || row.cv !== version) return;
   let body = "";
   const pdf = row.format === "pdf";
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === row.entry,
-  );
-  if (row.format === "image") {
+  const files = JSON.parse(row.manifest) as ManifestEntry[];
+  const entry = files.find((e) => e.path === row.entry);
+  if (row.format === "slides") {
+    const manifest = files.find((file) => file.path === SLIDES_MANIFEST_PATH);
+    if (!manifest) throw new Error("The Slides version has no slides.json.");
+    const deck = await readSlidesManifest(env.FILES, manifest.key);
+    body = stripMarks(
+      deck.slides
+        .flatMap(({ title, text, alt }) => [title, text, ...alt])
+        .join("\n"),
+    );
+  } else if (row.format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
@@ -416,6 +426,23 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
        select rowid, id, ${UNMARKED}, '' from artifacts a
        where id = ? and deleted_at is null
          and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`,
+    )
+    .bind(id);
+
+/** Runs immediately after inserting a version, before its index job. */
+export const clearPreviousSlidesBodyStmt = (db: D1Database, id: string) =>
+  db
+    .prepare(
+      `update artifact_search set body = ''
+       where changes() = 1 and body <> '' and rowid = (
+         select a.rowid from artifacts a
+         where a.id = ? and (
+           a.slides = 1 or exists (
+             select 1 from versions v where v.artifact_id = a.id
+               and v.version = a.current_version - 1 and v.slides = 1
+           )
+         )
+       )`,
     )
     .bind(id);
 
