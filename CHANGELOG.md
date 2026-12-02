@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.306.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.305.0...v0.306.0) (2026-12-02)
+
+
+### Features
+
+* **agents:** Settings › Agents holds what the Agents page no longer carries ([#3533](https://github.com/open-artifacts-ai/open-artifacts/issues/3533) slice 1) ([#3590](https://github.com/open-artifacts-ai/open-artifacts/issues/3590)) ([2fd7a38](https://github.com/open-artifacts-ai/open-artifacts/commit/2fd7a38f0682961c0fc6197b60411e4190538c5e))
+* **dashboard:** let owners control outside sharing on every plan ([#3595](https://github.com/open-artifacts-ai/open-artifacts/issues/3595)) ([9f0fdac](https://github.com/open-artifacts-ai/open-artifacts/commit/9f0fdac86d7bdf62ad0fcae0f9e776335fe16c85))
+
+
+### Bug Fixes
+
+* **docs:** explain agent mentions and thread replies ([#1792](https://github.com/open-artifacts-ai/open-artifacts/issues/1792)) ([#3596](https://github.com/open-artifacts-ai/open-artifacts/issues/3596)) ([2903133](https://github.com/open-artifacts-ai/open-artifacts/commit/290313366c3ab5ee43fc6f1d0b62bd88f6fee4ca))
+* **runtime:** keep the pin Ask chip clickable during page load ([#3181](https://github.com/open-artifacts-ai/open-artifacts/issues/3181)) ([#3594](https://github.com/open-artifacts-ai/open-artifacts/issues/3594)) ([fc44d4e](https://github.com/open-artifacts-ai/open-artifacts/commit/fc44d4efb8ce9af1b3ac407f94001a8cba573d54))
+
 ## [0.305.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.304.2...v0.305.0) (2026-12-02)
 
 
