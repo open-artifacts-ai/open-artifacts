@@ -127,8 +127,8 @@ function NamespacePage({
       <SettingsCard
         flat
         id="oa-ns-roles-h"
-        title="Roles in this namespace"
-        subtitle="From Roles and access. Change them there."
+        title="Roles in this project"
+        subtitle="From Who can reach your agents. Change them there."
       >
         {roles === undefined ? (
           <p className={`m-0 ${muted}`}>Loading…</p>
@@ -205,7 +205,7 @@ export function Projects({ ns }: { ns?: string }) {
         flat
         id="oa-nss-h"
         title="Projects"
-        subtitle="Where your running agents started. A repo's namespace comes from its git remote; any other folder uses its name."
+        subtitle="Where your agents started. A code repository gives its name to the project. Any other folder uses the folder name."
       >
         {stacked ? (
           <ul aria-label="Namespaces" className="m-0 list-none p-0">

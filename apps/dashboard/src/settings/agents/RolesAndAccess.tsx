@@ -340,8 +340,8 @@ export function RolesAndAccess() {
       <SettingsCard
         flat
         id="oa-roles-h"
-        title="Roles and access"
-        subtitle="A message to a role goes to its holder at send time."
+        title="Who can reach your agents"
+        subtitle="Give a job a name, like OA Manager. One agent holds it at a time. A message to the role goes to that agent."
         action={
           <Button variant="outline" size="sm" onClick={() => setEditing("new")}>
             Add a role

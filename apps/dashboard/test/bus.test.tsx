@@ -1221,7 +1221,7 @@ describe("Settings › Agents › Projects (formerly Agents › Namespaces)", ()
       ),
     ).toBeInTheDocument();
     const roles = screen.getByRole("region", {
-      name: "Roles in this namespace",
+      name: "Roles in this project",
     });
     await waitFor(() =>
       expect(roles).toHaveTextContent("manager points at oa-manager."),
@@ -1456,7 +1456,7 @@ describe("Settings › Agents › Projects › Links (#1567)", () => {
   });
 });
 
-describe("Settings › Agents › Roles and access", () => {
+describe("Settings › Agents › Who can reach your agents", () => {
   it("a pending take-over shows as the handover card on the role's row, with Yes and No", async () => {
     server.use(...createHandlers({ bus: true, forYou: "handover" }));
     const sent = calls("POST");

@@ -49,7 +49,7 @@ export function AppsYouLetIn() {
       flat
       id="oa-apps-h"
       title="Apps you let in"
-      subtitle="The apps your agents run. An app can run many agents."
+      subtitle="Each app you approved, and the agents it runs now. An app can run many agents."
     >
       {q.isPending ? (
         <p className={`m-0 ${muted}`}>Loading…</p>

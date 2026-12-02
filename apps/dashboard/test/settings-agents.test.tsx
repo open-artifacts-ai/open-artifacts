@@ -91,7 +91,7 @@ describe("Settings › Agents", () => {
     ).toHaveAttribute("aria-current", "page");
     expect(await section("Apps you let in")).toBeInTheDocument();
     expect(await section("Projects")).toBeInTheDocument();
-    expect(await section("Roles and access")).toBeInTheDocument();
+    expect(await section("Who can reach your agents")).toBeInTheDocument();
   });
 
   it("no box inside the page: the sections are not cards", async () => {
@@ -108,7 +108,11 @@ describe("Settings › Agents", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Settings" }),
     ).toBeInTheDocument();
-    for (const name of ["Apps you let in", "Projects", "Roles and access"])
+    for (const name of [
+      "Apps you let in",
+      "Projects",
+      "Who can reach your agents",
+    ])
       expect(
         await screen.findByRole("heading", { level: 3, name }),
       ).toBeInTheDocument();
@@ -168,7 +172,7 @@ describe("Settings › Agents › Apps you let in", () => {
       await screen.findByText("Couldn't load your apps."),
     ).toBeInTheDocument();
     // The other sections still stand on their own.
-    expect(await section("Roles and access")).toBeInTheDocument();
+    expect(await section("Who can reach your agents")).toBeInTheDocument();
     const before = seen.filter((c) => c.path === R.busAgents).length;
     fireEvent.click(
       within(await section("Apps you let in")).getByRole("button", {
@@ -263,7 +267,7 @@ describe("the Agents page's old tabs still land somewhere sensible", () => {
     expect(await screen.findByText(OA)).toBeInTheDocument();
   });
 
-  it("/agents/roles lands on Settings › Agents › Roles and access", async () => {
+  it("/agents/roles lands on Settings › Agents › Who can reach your agents", async () => {
     withBus();
     const router = mount("/agents/roles");
     await waitFor(() =>
