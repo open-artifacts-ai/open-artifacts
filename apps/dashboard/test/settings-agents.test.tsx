@@ -288,13 +288,16 @@ describe("the Agents page's old tabs still land somewhere sensible", () => {
     expect(router.state.location.search).toMatchObject({ proposal: "prop_2" });
   });
 
-  it("the Agents page keeps its roster, with no strip left to draw", async () => {
+  it("the Agents page keeps its list, with no strip left to draw", async () => {
     withBus();
     mount("/agents");
-    // The roster's own namespaces rail: the page still works. #3533 slice 1
-    // leaves one tab, so no strip; slice 2 rebuilds the page around the list.
+    // #3533 slice 2: the page is the list and its details panel; the sections
+    // it used to carry are here, in Settings › Agents.
     expect(
-      await screen.findByRole("complementary", { name: "Namespaces" }),
+      await screen.findByRole("list", { name: "Agents in open-artifacts" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("complementary", { name: "Agent details" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("navigation", { name: "Agents sections" }),
