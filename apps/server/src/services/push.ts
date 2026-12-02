@@ -309,7 +309,7 @@ async function recipients(
        (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
      from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
      left join notification_prefs n on n.user_id = p.user_id
-     where coalesce(n.interrupt, 'mentions') ${everything ? "= 'everything'" : "<> 'none'"}`,
+     where coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`,
   )
     .bind(...ids)
     .all<Recipient>();
@@ -341,8 +341,13 @@ async function pendingInsert(
     `insert into push_pending
        (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, send_after, created_at)
      select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
-     where coalesce((select interrupt from notification_prefs where user_id = ?2), 'mentions')
-             ${isInboxUpdate(item) ? "= 'everything'" : "<> 'none'"}
+     where coalesce(
+             (select interrupt from notification_prefs where user_id = ?2),
+             case
+               when (select needs_you_browser from notification_prefs where user_id = ?2) = 0 then 'none'
+               else 'mentions'
+             end)
+           ${isInboxUpdate(item) ? "= 'everything'" : "<> 'none'"}
        and (?13 is null or exists (
          select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null))
      on conflict (user_id, key) do nothing`,
