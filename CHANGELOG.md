@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.327.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.0...v0.327.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** count auto-named Claude sessions as unnamed in status ([#3757](https://github.com/open-artifacts-ai/open-artifacts/issues/3757)) ([1eee826](https://github.com/open-artifacts-ai/open-artifacts/commit/1eee8264ec1d2da2dfda2c04128063413e93f616))
+
 ## [0.327.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.326.0...v0.327.0) (2026-12-03)
 
 
