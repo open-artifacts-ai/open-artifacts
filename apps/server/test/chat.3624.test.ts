@@ -57,21 +57,17 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
       pictureId: string;
     };
     const signed = new URL(url);
-    expect(
-      (
-        await fetchAndWait(
-          app,
-          new Request(
-            `http://app.localhost${signed.pathname}${signed.search}`,
-            {
-              method: "PUT",
-              headers: { "content-length": String(bytes.length) },
-              body: bytes as BodyInit,
-            },
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    const put = (query: string) =>
+      fetchAndWait(
+        app,
+        new Request(`http://app.localhost${signed.pathname}${query}`, {
+          method: "PUT",
+          headers: { "content-length": String(bytes.length) },
+          body: bytes as BodyInit,
+        }),
+      );
+    expect((await put("")).status).toBe(404);
+    expect((await put(signed.search)).status).toBe(200);
     const read = (cookie: string) =>
       api(app, R.chatPicture(id, pictureId), cookie);
     expect((await read(owner.cookie)).status).toBe(404);
