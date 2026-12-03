@@ -111,6 +111,10 @@ type Query = {
   opaqueTable: boolean;
   /** Source of the unresolved parts that set `opaque` or `opaqueTable`. */
   holes: string[];
+  /** `select *` or `a.*`: every column of the tables it names is read. */
+  wildcard: boolean;
+  /** Tables written by `insert into t values|select` with no column list. */
+  positional: Set<string>;
 };
 
 type Scan = {
@@ -201,6 +205,30 @@ export function drizzleIndex(code: File[]): DrizzleIndex {
  */
 const STATEMENT =
   /^\s*\(?\s*(select|insert|update|delete|replace|with|create|alter|drop|pragma|values)\b/i;
+
+/** SQL with quoted values and comments blanked, for shape tests. */
+const bare = (sql: string) =>
+  sql
+    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .replace(/'(?:''|[^'])*'/g, "''");
+
+/** `select *`, `select a.*, ...`; `count(*)` and `a * b` are not. */
+export function readsAll(sql: string): boolean {
+  const t = bare(sql).replace(/\bcount\s*\(\s*\*\s*\)/gi, " ");
+  return /(^|[\s,(])(?:[A-Za-z_][\w$]*\.|["`][^"`]+["`]\.)?\*(?=\s*(,|\bfrom\b|$))/i.test(
+    t,
+  );
+}
+
+/** Tables an `insert into t values|select` (no column list) writes in full. */
+export function positionalInserts(sql: string): Set<string> {
+  const out = new Set<string>();
+  const re =
+    /\b(?:insert|replace)\s+(?:or\s+[a-z]+\s+)?into\s+["`[]?([A-Za-z_][\w$]*)["`\]]?\s+(?:as\s+[A-Za-z_][\w$]*\s+)?(?:values|select|with|default)\b/gi;
+  for (const m of bare(sql).matchAll(re))
+    out.add((m[1] as string).toLowerCase());
+  return out;
+}
 
 /** Stands for a part of a composed string the scanner could not resolve. */
 const OPAQUE = "\u0000";
@@ -526,6 +554,8 @@ export function scanAll(code: File[]): Scanned {
             opaque,
             opaqueTable,
             holes,
+            wildcard: readsAll(plain),
+            positional: positionalInserts(plain),
           });
         }
       }
@@ -595,17 +625,30 @@ export function references(rev: string, code: Scanned, r: Removal): Hit[] {
           });
       continue;
     }
-    if (!s.sql.some((q) => q.ids.has(r.table))) continue;
-    for (const q of s.sql)
-      if (q.ids.has(r.column))
-        hits.push({ rev, path: f.path, line: q.line, why: "SQL" });
-      else if (q.opaque && q.ids.has(r.table))
-        hits.push({
-          rev,
-          path: f.path,
-          line: q.line,
-          why: `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
-        });
+    const column = r.column;
+    const mentions = s.sql.some((q) => q.ids.has(r.table));
+    const at = (q: Query, why: string) =>
+      hits.push({ rev, path: f.path, line: q.line, why });
+    for (const q of s.sql) {
+      const here = q.ids.has(r.table);
+      if (q.ids.has(column) && (mentions || q.opaqueTable))
+        // Named, in a file that queries the table or in a statement whose
+        // table is unresolved (a helper called with the table name).
+        at(
+          q,
+          q.opaqueTable && !mentions
+            ? `SQL naming ${column} with an unresolved table name: ${q.holes.join(", ")}`
+            : "SQL",
+        );
+      else if (q.positional.has(r.table))
+        at(q, "insert with no column list writes every column");
+      else if (q.wildcard && here) at(q, "select * reads every column");
+      else if (q.opaque && here)
+        at(
+          q,
+          `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
+        );
+    }
   }
   return hits;
 }

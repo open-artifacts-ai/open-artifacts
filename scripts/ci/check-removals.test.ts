@@ -333,6 +333,96 @@ describe("composed SQL", () => {
   });
 });
 
+// Review on 28b924b0: whole-row reads and writes, and helpers on a table name.
+describe("whole-row access", () => {
+  const W = [
+    m("0001_w.sql", "create table widgets (id text primary key, legacy text);"),
+  ];
+  const DROP_LEGACY = m(
+    "0002_drop.sql",
+    "alter table widgets drop column legacy;",
+  );
+  const both = (code: File[]) =>
+    check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: W,
+      targetMigrations: [...W, DROP_LEGACY],
+      tagCode: code,
+      targetCode: code,
+    });
+  const tagOnly = (code: File[]) =>
+    check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: W,
+      targetMigrations: [...W, DROP_LEGACY],
+      tagCode: code,
+      targetCode: [],
+    });
+  const cases: [string, string, string][] = [
+    [
+      "an insert with no column list",
+      'db.prepare("insert into widgets values (?, ?)").bind(id, legacy).run();',
+      "insert with no column list",
+    ],
+    [
+      "select * with a field read",
+      'const row = await db.prepare("select * from widgets where id = ?").bind(id).first();\nreturn row.legacy;',
+      "select * reads every column",
+    ],
+    [
+      "a qualified wildcard",
+      'db.prepare("select w.*, 1 as n from widgets w");',
+      "select * reads every column",
+    ],
+    [
+      "a helper given the table name",
+      'const legacyOf = (db, table: string) => db.prepare(`select legacy from ${table} where id = ?`);\nlegacyOf(db, "widgets");',
+      "SQL naming legacy with an unresolved table name: table",
+    ],
+  ];
+  for (const [name, src, why] of cases) {
+    it(`${name} fails at HEAD and in the previous release`, () => {
+      const at = both([c("w.ts", src)]);
+      expect(at).toHaveLength(1);
+      expect(at[0]).toContain(why);
+      const prev = tagOnly([c("w.ts", src)]);
+      expect(prev).toHaveLength(1);
+      expect(prev[0]).toContain(`v1.0.0:${CODE}/w.ts`);
+    });
+  }
+
+  it("count(*), multiplication, an insert with a column list and a helper for another table do not count", () => {
+    expect(
+      both([
+        c(
+          "w.ts",
+          [
+            'db.prepare("select count(*) as n, sum(id * 2) as s from widgets");',
+            'db.prepare("insert into widgets (id) values (?)");',
+            'db.prepare("insert or ignore into widgets (id) select id from other");',
+            "const idOf = (db, table: string) => db.prepare(`select id from ${table}`);",
+          ].join("\n"),
+        ),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("the two-release removal still passes", () => {
+    expect(
+      check({
+        tag: "v1.0.0",
+        target: "HEAD",
+        tagMigrations: W,
+        targetMigrations: [...W, DROP_LEGACY],
+        tagCode: [c("w.ts", 'db.prepare("select id from widgets");')],
+        targetCode: [c("w.ts", 'db.prepare("select id from widgets");')],
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("git end to end", () => {
   const script = join(
     dirname(fileURLToPath(import.meta.url)),
