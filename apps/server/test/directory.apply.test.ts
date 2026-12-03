@@ -173,6 +173,8 @@ const restrict = (gid: string) =>
 beforeEach(async () => {
   await resetDirectory();
   await env.DB.batch([
+    // Each directory fixture starts with its own single active owner.
+    env.DB.prepare("update users set role = 'member' where role = 'owner'"),
     env.DB.prepare("delete from org_group_mappings"),
     env.DB.prepare("delete from group_mappings"),
     env.DB.prepare("delete from restricted_groups"),
@@ -367,6 +369,93 @@ describe("users by identity", () => {
     expect(await sharesFor(bob)).toEqual([]);
     expect(await spaceRolesOf(nb?.id as string)).toEqual([]);
     expect((await spaceRolesOf(oldBob)).map((r) => r.space_id)).toEqual([s]);
+  });
+
+  it.each(["removed", "suspended"] as const)(
+    "offboards a promoted directory owner (%s), audits it and alerts the remaining owners",
+    async (status) => {
+      const mail = mailer();
+      e = directEnv(mail.env);
+      const email = uniq("offboard-owner");
+      const second = uniq("another-owner");
+      await login(second, "owner");
+      const sub = `g-${crypto.randomUUID()}`;
+      g.addUser({ id: sub, primaryEmail: email });
+      const t0 = Date.now();
+      await connected(t0);
+      const id = (await userByIdentity(sub))?.id as string;
+      await env.DB.prepare("update users set role = 'owner' where id = ?")
+        .bind(id)
+        .run();
+      const deleted = status === "removed";
+      Object.assign(
+        g.users.get(sub) as object,
+        deleted ? { deleted: true } : { suspended: true },
+      );
+      g.activity("admin", deleted ? "DELETE_USER" : "SUSPEND_USER", {
+        USER_EMAIL: email,
+      });
+      await drain(t0 + 2 * MIN);
+      expect(
+        await one("select role, status from users where id = ?", id),
+      ).toEqual({ role: "member", status });
+      expect(
+        await one(
+          "select actor_kind, json_extract(detail, '$.reason') as reason from audit_events where target_id = ? and action = 'user.status'",
+          id,
+        ),
+      ).toEqual({
+        actor_kind: "sync",
+        reason: deleted ? "directory_delete" : "directory_suspend",
+      });
+      expect(
+        await one(
+          "select json_extract(detail, '$.from') as old, json_extract(detail, '$.to') as current from audit_events where target_id = ? and action = 'user.role'",
+          id,
+        ),
+      ).toEqual({ old: "owner", current: "member" });
+      const recipients = mail.sent
+        .filter((m) => m.text.includes("offboarded an instance owner"))
+        .map((m) => m.to)
+        .sort();
+      expect(recipients).toEqual([owner.email, second].sort());
+    },
+  );
+
+  it("concurrent directory suspensions preserve the last active owner", async () => {
+    const second = await login(uniq("concurrent-owner"), "owner");
+    const ids = [owner.userId, second.userId];
+    await Promise.all(
+      ids.map((id) =>
+        setUserStatus(e, id, "suspended", "directory_suspend", SYSTEM_ACTOR),
+      ),
+    );
+    expect((await Promise.all(ids.map(statusOf))).sort()).toEqual([
+      "active",
+      "suspended",
+    ]);
+  });
+
+  it("the hosted billing contact keeps ownership through directory suspension and deletion", async () => {
+    await login(uniq("remaining-owner"), "owner");
+    const hosted = { ...e, HOSTED: "1", OWNER_EMAIL: owner.email };
+    await setUserStatus(
+      hosted,
+      owner.userId,
+      "suspended",
+      "directory_suspend",
+      SYSTEM_ACTOR,
+    );
+    await setUserStatus(
+      hosted,
+      owner.userId,
+      "removed",
+      "directory_delete",
+      SYSTEM_ACTOR,
+    );
+    expect(
+      await one("select role, status from users where id = ?", owner.userId),
+    ).toEqual({ role: "owner", status: "active" });
   });
 
   it("DELETE_USER: removed, placeholder email, shares and memberships gone, never the owner", async () => {
@@ -662,16 +751,24 @@ describe("onGoogleSignIn", () => {
     ).toEqual([gAdd, gDrop].sort());
   });
 
-  it("asserts Google sub == directory user id; suspended in Google refuses", async () => {
-    const me = await signedUp("si-susp");
-    const t0 = Date.now();
-    await connected(t0);
-    const u = await member(me.sub);
-    (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
-    expect(await statusOf(u.id)).toBe("suspended");
-    expect(g.adminCalls).toContain(`/users/${me.sub}`);
-  });
+  it.each(["member", "owner"] as const)(
+    "a suspended directory %s is refused on sign-in and loses ownership",
+    async (role) => {
+      const me = await signedUp("si-susp");
+      const t0 = Date.now();
+      await connected(t0);
+      const u = await member(me.sub);
+      await env.DB.prepare("update users set role = ? where id = ?")
+        .bind(role, u.id)
+        .run();
+      (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
+      await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+      expect(
+        await one("select role, status from users where id = ?", u.id),
+      ).toEqual({ role: "member", status: "suspended" });
+      expect(g.adminCalls).toContain(`/users/${me.sub}`);
+    },
+  );
 
   it("Google unreachable: proceeds (fail static), unless customer_mismatch", async () => {
     const me = await signedUp("si-down");

@@ -33,6 +33,8 @@ import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
 import {
   billingContactId,
+  canOffboardOwnerSql,
+  configuredOwnerEmail,
   contactIdSql,
   pinBillingContact,
 } from "../billing/contact.js";
@@ -46,6 +48,7 @@ import { startTrialAnswer } from "../billing/store.js";
 import { getDb } from "../db/client.js";
 import { shares, tokens, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
+import { alertOwners } from "../directory/alert.js";
 import { readBinding } from "../directory/store.js";
 import { emailEnabled, sendEmail } from "../email/send.js";
 import { inviteEmail, senderName } from "../email/templates.js";
@@ -584,7 +587,7 @@ function actorFor(why: AuditReason): AuditActor {
 }
 
 // One statement per status change. A removed row stays removed, and the
-// instance owner is never deactivated. Any change ends every session
+// last active owner and hosted billing contact stay active. Any change ends every session
 // (session_epoch), so a cookie minted before a suspension never comes back.
 // A lapsed guest (removed because their last share went, guest_lapsed = 1)
 // can still be removed for good: that clears guest_lapsed, so a later share
@@ -595,10 +598,27 @@ function actorFor(why: AuditReason): AuditActor {
 // Evaluated by the same write that changes the target's role or status.
 const OTHER_ACTIVE_OWNER = `exists (select 1 from users other
   where other.id <> ?1 and other.role = 'owner' and other.status = 'active')`;
+/** In the same batch immediately before directory suspension or removal. */
+export function auditDirectoryOwnerDemotion(
+  env: Env,
+  id: string,
+  why: AuditReason,
+) {
+  return audit(env, "user.role", { type: "user", id }, actorFor(why), {
+    reason: why,
+    detail: { from: "owner", to: "member" },
+    when: {
+      sql: `exists (select 1 from users, (select ? as target, ? as hosted, ? as ownerEmail) input
+        where users.id = input.target and role = 'owner' and status = 'active'
+        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")})`,
+      args: [id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env)],
+    },
+  });
+}
+
 const SET_STATUS = `update users set status = ?2, role = case when role = 'owner' then 'member' else role end, guest_lapsed = 0, status_changed_at = ?3,
   session_epoch = session_epoch + 1, removed_by_sync = ?5
-  where id = ?1 and (role <> 'owner' or (?6 = 1 and ?2 = 'removed' and ${OTHER_ACTIVE_OWNER}
-    and (?7 = 0 or id <> ${contactIdSql("?8")}))) and (role <> 'admin' or ?4 = 1)
+  where id = ?1 and (role <> 'owner' or (?6 = 1 and status = 'active' and ?2 in ('removed','suspended') and ${canOffboardOwnerSql("?1", "?7", "?8")})) and (role <> 'admin' or ?4 = 1)
   and ((status <> ?2 and status <> 'removed')
     or (?2 = 'removed' and status = 'removed' and guest_lapsed = 1))`;
 // Only for a deactivation, and only while the row now has that status (never
@@ -648,16 +668,31 @@ export async function setUserStatus(
     throw new ApiError("not_found", "Not found");
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
-  const out = await env.DB.batch([
+  const offboarding =
+    actor === SYSTEM_ACTOR &&
+    ((why === "directory_suspend" && status === "suspended") ||
+      (why === "directory_delete" && status === "removed"));
+  const roleAudit = offboarding
+    ? [auditDirectoryOwnerDemotion(env, userId, why)]
+    : [];
+  const batch = await env.DB.batch([
+    ...roleAudit,
     stmt(env.DB, SET_STATUS).bind(
       userId,
       status,
       Date.now(),
       admins,
       status === "removed" && why.startsWith("directory_") ? 1 : 0,
-      self && admins && extra?.interactive && why === "owner_leave" ? 1 : 0,
+      offboarding ||
+        (self &&
+          admins &&
+          extra?.interactive &&
+          why === "owner_leave" &&
+          status === "removed")
+        ? 1
+        : 0,
       billingOn(env) ? 1 : 0,
-      normalizeEmail(env.OWNER_EMAIL ?? "") ?? "",
+      configuredOwnerEmail(env),
     ),
     // Directly after the update: audited only when it changed the row.
     audit(env, "user.status", { type: "user", id: userId }, by, {
@@ -673,6 +708,12 @@ export async function setUserStatus(
     // Last: out[3] above stays the status read.
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
   ]);
+  const out = batch.slice(roleAudit.length);
+  if (offboarding && out[0]?.meta.changes && batch[0]?.meta.changes) {
+    await alertOwners(env, "owner_offboarded").catch((err) =>
+      logWarn("directory_owner_alert", err),
+    );
+  }
   if (!out[0]?.meta.changes) {
     await raceCheck(env, userId, admins);
     if (
@@ -779,7 +820,7 @@ export async function patchMember(
     admins,
     actorId,
     billingOn(env) ? 1 : 0,
-    normalizeEmail(env.OWNER_EMAIL ?? "") ?? "",
+    configuredOwnerEmail(env),
     interactive ? 1 : 0,
   ] as const;
   const pin =
@@ -1178,7 +1219,7 @@ export async function eraseMember(
   const row = await getRow(env, id);
   const admins = adminsOk(actor);
   checkTarget(row.role, admins);
-  const ownerEmail = normalizeEmail(env.OWNER_EMAIL ?? "") ?? "";
+  const ownerEmail = configuredOwnerEmail(env);
   const active = () =>
     new ApiError("member_active", "This member isn't removed");
   if (

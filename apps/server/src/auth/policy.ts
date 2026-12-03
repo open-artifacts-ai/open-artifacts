@@ -193,12 +193,6 @@ export const isInstanceOwner = (u: { role: string }): boolean =>
   u.role === "owner";
 
 /**
- * Hosted billing: who a plan lock caps (read-only): everyone but the org
- * owner, whose own artifacts stay writable.
- */
-export const planCapsRole = (role: Role): boolean => role !== "owner";
-
-/**
  * billing/creators.ts CREATOR: a data write at this level counts its writer
  * as a creator. Editor and up; a viewer's write (a poll vote) is free.
  */

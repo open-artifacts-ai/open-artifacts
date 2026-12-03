@@ -585,9 +585,12 @@ export type DirectoryAlert =
   | "scope_missing"
   | "break_glass"
   | "disconnected"
-  | "lifts_paused";
+  | "lifts_paused"
+  | "owner_offboarded";
 
 const DIRECTORY_ALERT_LINE: Record<DirectoryAlert, string> = {
+  owner_offboarded:
+    "Google Workspace offboarded an instance owner. Their owner role was removed. Check the audit log for the account and its new status.",
   unhealthy:
     "Google directory sync has been failing for 24 hours. People keep the access they had at the last successful sync until it recovers.",
   customer_mismatch:

@@ -46,7 +46,7 @@ it("keeps the hosted contact and both roles when a co-owner attempts billing han
   const payer = await login("payer@example.com", "owner");
   const second = await login("co-owner@example.com", "owner");
   const billing = fakeBilling();
-  const e = { ...H, OWNER_EMAIL: "payer@example.com" };
+  const e = { ...H, TIER: "business", OWNER_EMAIL: "payer@example.com" };
   const props = { BILLING: billing.gate };
   for (const actor of [second, payer]) {
     const response = await send(
