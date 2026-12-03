@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.312.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.1...v0.312.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** native-ref lookup honours the away grace with a daemon confirm ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3660](https://github.com/open-artifacts-ai/open-artifacts/issues/3660)) ([f307e01](https://github.com/open-artifacts-ai/open-artifacts/commit/f307e0137331f169b6dfeb9855feccf568aca011))
+* **share:** a share to someone who can't log in warns, not promises a code ([#3620](https://github.com/open-artifacts-ai/open-artifacts/issues/3620)) ([#3633](https://github.com/open-artifacts-ai/open-artifacts/issues/3633)) ([b664162](https://github.com/open-artifacts-ai/open-artifacts/commit/b66416232773059b9e08f0b31b65d98345d701dd))
+
 ## [0.312.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.0...v0.312.1) (2026-12-03)
 
 
