@@ -30,6 +30,9 @@ export function mountSites(app: AppType): void {
 
   app.put(`${R.sites}/:host`, async (c) => {
     const user = requireUser(c);
+    // #3313 (Leo's decision gqTvNx99vUZk2vDP): binding a domain is a person in
+    // a browser. A PAT or an OAuth grant gets 404, as with settings.
+    if (!interactiveSession(c)) throw notFound();
     const host = siteHost(c.req.param("host") ?? "");
     if (host === null) throw notFound();
     const body = await jsonBody(c, SitePutSchema);
@@ -46,6 +49,7 @@ export function mountSites(app: AppType): void {
 
   app.delete(`${R.sites}/:host`, async (c) => {
     const user = requireUser(c);
+    if (!interactiveSession(c)) throw notFound();
     const host = siteHost(c.req.param("host") ?? "");
     if (host === null) throw notFound();
     if (await deleteSite(c.env, host))
