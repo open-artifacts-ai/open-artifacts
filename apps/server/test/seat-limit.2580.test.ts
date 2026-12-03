@@ -21,9 +21,11 @@ import {
   readSeatLimit,
   SEAT_LIMIT_KEY,
   SEAT_LIMIT_MAILED_KEY,
+  SEAT_OK_SQL,
   seatLimitRefused,
   setSeatLimit,
 } from "../src/services/seat-limit.js";
+import { googleLinkStmts } from "../src/services/users.js";
 import { direct, mailer, seedUser, trial, uniq } from "./auth-helpers.js";
 import { fetchAndWait, login } from "./helpers.js";
 
@@ -128,7 +130,8 @@ describe("Google: a new member by the domain join", () => {
 describe("email code: a new member by the domain join", () => {
   // Trials ask for Turnstile; this one passes.
   beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    // A new Response each call: a body can be read once.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({
         success: true,
         hostname: "app.localhost",
@@ -139,7 +142,7 @@ describe("email code: a new member by the domain join", () => {
   afterEach(() => vi.restoreAllMocks());
   let n = 0;
   const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
-    const ip = `198.51.100.${90 + (n++ % 100)}`;
+    const ip = `10.${(n++ % 200) + 1}.1.9`;
     return fetchAndWait(
       app,
       new Request(`http://app.localhost${path}`, {
@@ -217,6 +220,157 @@ describe("email code: a new member by the domain join", () => {
   });
 });
 
+describe("the last seat, raced (#2580 review)", () => {
+  const codeEnv = (m: ReturnType<typeof mailer>) =>
+    ({ ...trial(), ...m.env }) as Env;
+  let n = 0;
+  const post = (e: Env, path: string, body: unknown, cookie?: string) =>
+    fetchAndWait(
+      app,
+      new Request(`http://app.localhost${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          "sec-fetch-site": "same-origin",
+          "cf-connecting-ip": `10.${20 + (n++ % 200)}.0.9`,
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+      e,
+    );
+  const pendingOf = (r: Response) =>
+    r.headers
+      .getSetCookie()
+      .find((c) => c.startsWith("oa_code="))
+      ?.split(";")[0];
+  beforeEach(() => {
+    // A new Response each call: a body can be read once.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        success: true,
+        hostname: "app.localhost",
+        action: "code_request",
+      }),
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+  const rowOf = (email: string) =>
+    env.DB.prepare("select 1 from users where email = ?").bind(email).first();
+
+  it("the insert itself refuses a member past the limit (the read is not the guard)", async () => {
+    await limitAt(0);
+    const maya = uniq("guard");
+    const out = await env.DB.batch(
+      googleLinkStmts(direct(), {
+        email: maya,
+        name: "M",
+        role: "member",
+        subject: `sub-${crypto.randomUUID()}`,
+        tenant: "a.com",
+        now: Date.now(),
+        seatGuard: SEAT_OK_SQL,
+      }),
+    );
+    expect(out[2]?.results).toEqual([]);
+    expect(await rowOf(maya)).toBeNull();
+  });
+
+  it("two Google joins, one seat: exactly one gets in", async () => {
+    await limitAt(1);
+    const before = await memberCount(env);
+    const e = direct();
+    const [a, b] = [uniq("ga"), uniq("gb")];
+    const rs = await Promise.all([
+      admit(e, authConfig(e), google(a)),
+      admit(e, authConfig(e), google(b)),
+    ]);
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    expect(rs.filter((r) => !r.ok)).toEqual([
+      { ok: false, reason: "seat_limit" },
+    ]);
+    const loser = rs[0]?.ok ? b : a;
+    expect(await rowOf(loser)).toBeNull();
+    expect(await memberCount(env)).toBe(before + 1);
+  });
+
+  it("a Google join and a code join, one seat: exactly one gets in", async () => {
+    await limitAt(1);
+    const m = mailer();
+    const e = codeEnv(m);
+    const viaCode = uniq("mixc");
+    const req = await post(e, AUTH.codeRequest, {
+      email: viaCode,
+      next: "/",
+      turnstileToken: "ok",
+    });
+    const before = await memberCount(env);
+    const viaGoogle = uniq("mixg");
+    const g = direct();
+    const [v, r] = await Promise.all([
+      post(e, AUTH.codeVerify, { code: m.codeFor(viaCode) }, pendingOf(req)),
+      admit(g, authConfig(g), google(viaGoogle)),
+    ]);
+    const codeIn = v.status === 200;
+    expect(codeIn !== r.ok).toBe(true);
+    if (codeIn) {
+      expect(r).toEqual({ ok: false, reason: "seat_limit" });
+      expect(await rowOf(viaGoogle)).toBeNull();
+    } else {
+      expect(v.status).toBe(401);
+      expect(await rowOf(viaCode)).toBeNull();
+    }
+    expect(await memberCount(env)).toBe(before + 1);
+  });
+
+  it("two code joins, one seat: exactly one gets in", async () => {
+    await limitAt(1);
+    const m = mailer();
+    const e = codeEnv(m);
+    const [a, b] = [uniq("ca"), uniq("cb")];
+    const ra = await post(e, AUTH.codeRequest, {
+      email: a,
+      next: "/",
+      turnstileToken: "ok",
+    });
+    const rb = await post(e, AUTH.codeRequest, {
+      email: b,
+      next: "/",
+      turnstileToken: "ok",
+    });
+    const before = await memberCount(env);
+    const [va, vb] = await Promise.all([
+      post(e, AUTH.codeVerify, { code: m.codeFor(a) }, pendingOf(ra)),
+      post(e, AUTH.codeVerify, { code: m.codeFor(b) }, pendingOf(rb)),
+    ]);
+    expect([va.status, vb.status].sort()).toEqual([200, 401]);
+    const loser = va.status === 200 ? b : a;
+    expect(await rowOf(loser)).toBeNull();
+    expect(await memberCount(env)).toBe(before + 1);
+  });
+
+  it("at the limit, an invited member still signs in by code", async () => {
+    await limitAt(0);
+    const m = mailer();
+    const e = codeEnv(m);
+    const inv = uniq("codeinv");
+    await seedUser(inv, "member");
+    const req = await post(e, AUTH.codeRequest, {
+      email: inv,
+      next: "/",
+      turnstileToken: "ok",
+    });
+    const v = await post(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(inv) },
+      pendingOf(req),
+    );
+    expect(v.status).toBe(200);
+  });
+});
+
 describe("the limit itself", () => {
   it("an install with none gets members + 10 the first time the join is used, and keeps it", async () => {
     expect(await readSeatLimit(env)).toBeNull();
@@ -234,11 +388,18 @@ describe("the limit itself", () => {
     const m = mailer();
     const e = { ...direct(), ...m.env } as Env;
     const now = Date.UTC(2026, 11, 3, 12);
+    // A fresh owner: every owner is mailed, and each address has a daily cap.
+    const fresh = await login(uniq("own-day", "x.com"), "owner");
     await Promise.all([
       seatLimitRefused(e, uniq("p1"), 5, now),
       seatLimitRefused(e, uniq("p2"), 5, now),
     ]);
-    const to = await ownerEmail();
+    const to =
+      (
+        await env.DB.prepare("select email from users where id = ?")
+          .bind(fresh.userId)
+          .first<{ email: string }>()
+      )?.email ?? "";
     expect(m.sent.filter((x) => x.to === to)).toHaveLength(1);
     // The next UTC day may tell them again.
     await seatLimitRefused(e, uniq("p3"), 5, now + 86_400_000);

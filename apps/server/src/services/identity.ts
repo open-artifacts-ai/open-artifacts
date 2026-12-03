@@ -19,7 +19,12 @@ import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
-import { seatLimitAllows, seatLimitRefused } from "./seat-limit.js";
+import {
+  ensureSeatLimit,
+  SEAT_OK_SQL,
+  seatLimitAllows,
+  seatLimitRefused,
+} from "./seat-limit.js";
 import { googleLinkStmts, inviteLoginName, toMember } from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
@@ -244,13 +249,17 @@ export async function admit(
     role = "guest";
   }
   // #2580: a new member made by the domain join (no row, not the owner)
-  // stops at the seat limit. Invites, guests and existing rows never do.
-  if (!existing && role === "member") {
+  // stops at the seat limit: read first, then enforced again in the insert
+  // itself (SEAT_OK_SQL), so two joins can't both take the last seat.
+  // Invites, guests and existing rows never do.
+  const joining = !existing && role === "member";
+  const refuse = async (limit: number): Promise<AdmitResult> => {
+    await seatLimitRefused(env, email, limit, now);
+    return { ok: false, reason: "seat_limit" };
+  };
+  if (joining) {
     const seats = await seatLimitAllows(env);
-    if (!seats.ok) {
-      await seatLimitRefused(env, email, seats.limit, now);
-      return { ok: false, reason: "seat_limit" };
-    }
+    if (!seats.ok) return refuse(seats.limit);
   }
 
   // An invited row (never seen) accepts its invite here: the audit statement
@@ -265,9 +274,12 @@ export async function admit(
       subject: id.subject,
       tenant: id.tenant ?? "",
       now,
+      ...(joining ? { seatGuard: SEAT_OK_SQL } : {}),
     }),
   ]);
   const row = results[2 + lead.length]?.results[0];
+  // The guarded insert found no seat left (a join raced for the last one).
+  if (!row && joining) return refuse(await ensureSeatLimit(env));
   if (!row) return { ok: false, reason: "no_access" };
   if (row.status !== "active") return { ok: false, reason: "removed" };
   if (row.subject !== id.subject)

@@ -71,8 +71,9 @@ it("check constraints reject bad values", async () => {
 });
 
 it("seeds settings and supports FTS", async () => {
+  // login.seat_limit is test/setup.ts's (#2580), not a seed.
   const rows = await DB.prepare(
-    "SELECT key,value FROM settings ORDER BY key",
+    "SELECT key,value FROM settings WHERE key <> 'login.seat_limit' ORDER BY key",
   ).all();
   expect(rows.results).toEqual([
     { key: "default_visibility", value: "private" },

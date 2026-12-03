@@ -6,7 +6,7 @@
 // invite, a guest, or anyone who already has a row; only a NEW member made by
 // the join (Google, or an email code at a login domain) is checked.
 import { SEAT_LIMIT_HEADROOM } from "@oa/shared";
-import { memberCount } from "../billing/seats.js";
+import { BILLED_MEMBER, memberCount } from "../billing/seats.js";
 import { stmt } from "../db/stmt.js";
 import { ownerEmails } from "../directory/alert.js";
 import { sendEmail } from "../email/send.js";
@@ -64,27 +64,45 @@ export async function setSeatLimit(
 }
 
 /**
- * Whether a new member may join by domain now: the members billed now are
- * fewer than the limit. An install that turned the join on before #2580 has
- * no limit: the default (members now + headroom) is stored the first time
- * the join is used, so it stays put afterwards.
+ * The stored limit, or, when there is none, the default (members now +
+ * headroom) stored and kept. An install that turned the join on before
+ * #2580 gets it the first time the join is used; turning the join on stores
+ * one before the platform is asked (routes/settings.ts).
+ */
+export async function ensureSeatLimit(env: Pick<Env, "DB">): Promise<number> {
+  const limit = await readSeatLimit(env);
+  if (limit !== null) return limit;
+  const members = await memberCount(env);
+  await stmt(
+    env.DB,
+    "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
+  )
+    .bind(SEAT_LIMIT_KEY, String(defaultSeatLimit(members)))
+    .run();
+  const stored = (await readSeatLimit(env)) ?? defaultSeatLimit(members);
+  logInfo("seat_limit_defaulted", { limit: stored });
+  return stored;
+}
+
+/**
+ * SQL true while a new member may join by domain: the billed members are
+ * fewer than the stored limit (no stored limit: false, fail closed). Put in
+ * the WHERE of the very insert that makes the member, so the check and the
+ * write are one statement: two joins racing for the last seat can't both
+ * pass. Both inserts set last_seen_at, so the new row counts at once.
+ */
+export const SEAT_OK_SQL = `(select count(*) from users where ${BILLED_MEMBER})
+  < coalesce((select cast(value as integer) from settings where key = '${SEAT_LIMIT_KEY}'), 0)`;
+
+/**
+ * Whether a new member may join by domain now (a read, ahead of the guarded
+ * insert, so a full install refuses before any other work).
  */
 export async function seatLimitAllows(
   env: Pick<Env, "DB">,
 ): Promise<{ ok: boolean; limit: number }> {
-  const members = await memberCount(env);
-  let limit = await readSeatLimit(env);
-  if (limit === null) {
-    await stmt(
-      env.DB,
-      "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
-    )
-      .bind(SEAT_LIMIT_KEY, String(defaultSeatLimit(members)))
-      .run();
-    limit = (await readSeatLimit(env)) ?? defaultSeatLimit(members);
-    logInfo("seat_limit_defaulted", { limit });
-  }
-  return { ok: members < limit, limit };
+  const limit = await ensureSeatLimit(env);
+  return { ok: (await memberCount(env)) < limit, limit };
 }
 
 /**
