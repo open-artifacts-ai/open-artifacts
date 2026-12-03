@@ -1039,7 +1039,9 @@ describe("Agents › the list", () => {
     expect(p).toHaveTextContent("oa-manager");
     expect(p).toHaveTextContent("AppClaude Code");
     expect(p).toHaveTextContent(`Machine${started.machineLabel}`);
-    expect(p).toHaveTextContent(`Folder${OA}`);
+    // #3533 option C: the short folder, and the path the bus records under it.
+    expect(p).toHaveTextContent("Folderopen-artifacts-ai/open-artifacts");
+    expect(p).toHaveTextContent(OA);
     expect(p).toHaveTextContent("Projectopen-artifacts");
     expect(p).toHaveTextContent("Started");
     expect(p).toHaveTextContent(started.statusLabel as string);
@@ -1234,9 +1236,7 @@ describe("Agents › the list", () => {
     const rows = rowEls().map((r) => r.textContent ?? "");
     expect(rows).toHaveLength(2);
     // Same name, same machine: the folder and the start time tell them apart.
-    expect(rows[0]).toContain(
-      "github.com/open-artifacts-ai/open-artifacts · started",
-    );
+    expect(rows[0]).toContain("open-artifacts-ai/open-artifacts · started");
     expect(rows[1]).toContain("open-artifacts-wt-1861 · started");
     // No silent "-2" anywhere (#3143 pick 5).
     expect(rows.join(" ")).not.toContain("oa-design-2");
@@ -1289,19 +1289,22 @@ describe("Agents › the list", () => {
       ),
     );
     mount("/agents");
-    await screen.findByRole("button", { name: "1 agent not named yet" });
+    const toggle = await screen.findByRole("button", {
+      name: "1 has no name yet · Show",
+    });
     expect(screen.queryByText("pi-9")).toBeNull();
-    fireEvent.click(
-      screen.getByRole("button", { name: "1 agent not named yet" }),
-    );
+    fireEvent.click(toggle);
     const unnamed = await screen.findByRole("list", {
       name: "Agents not named yet",
     });
     expect(unnamed).toHaveTextContent("pi-9");
     expect(unnamed).toHaveTextContent("not named yet");
+    // Calm, not italic: the row is an ordinary row with a quiet name.
+    const named = within(unnamed).getByText("pi-9");
+    expect(named).not.toHaveClass("italic");
     fireEvent.click(
       within(unnamed.closest("div") as HTMLElement).getByRole("button", {
-        name: "Hide",
+        name: "1 has no name yet · Hide",
       }),
     );
     expect(screen.queryByText("pi-9")).toBeNull();
@@ -1429,6 +1432,14 @@ describe("Agents › the project rail (#3533 option C)", () => {
   const rowEls = () => [
     ...document.querySelectorAll<HTMLElement>("[data-agent-row]"),
   ];
+  /** The row that carries `name`, once the list has drawn. */
+  const rowOf = async (name: string) => {
+    await waitFor(() => {
+      if (!rowEls().some((r) => r.textContent?.includes(name)))
+        throw new Error(`no row for ${name}`);
+    });
+    return rowEls().find((r) => r.textContent?.includes(name)) as HTMLElement;
+  };
   const rail = () =>
     screen.findByRole("navigation", {
       name: "Agents by project, machine and app",
@@ -1593,6 +1604,59 @@ describe("Agents › the project rail (#3533 option C)", () => {
     expect(
       screen.queryByRole("combobox", { name: "Show agents from" }),
     ).toBeNull();
+  });
+
+  it("every row's second line is its status, and the facts stay on the row", async () => {
+    withBus();
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    // A live agent that reported: the status words, then its own.
+    const manager = await rowOf("oa-manager");
+    expect(manager).toHaveTextContent(
+      "oa-managerLive · Reviewing the release candidate",
+    );
+    // The app, the machine and the project are still on the row, after it.
+    expect(manager).toHaveTextContent("Claude Code·leo-work·open-artifacts");
+    const text = manager.textContent ?? "";
+    expect(text.indexOf("Live ·")).toBeLessThan(text.indexOf("Claude Code"));
+    // An agent that said nothing still has a status line, never a blank one.
+    expect(await rowOf("memory")).toHaveTextContent("memoryLive");
+    // Queued and Waiting read as themselves.
+    expect(await rowOf("oa-product")).toHaveTextContent("oa-productQueued");
+    expect(await rowOf("planner")).toHaveTextContent("plannerLive");
+  });
+
+  it("an unnamed session is calm: no italics, and one line with the count", async () => {
+    withBus();
+    const m = agentNamed("oa-manager");
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [
+            m,
+            { ...m, id: "BaU1", name: "pi-9", unnamed: true },
+            { ...m, id: "BaU2", name: "pi-10", unnamed: true },
+          ],
+        }),
+      ),
+    );
+    mount("/agents");
+    // The exact line the page asks for: count, words, middot, verb.
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "2 have no name yet · Show",
+      }),
+    );
+    const unnamed = await screen.findByRole("list", {
+      name: "Agents not named yet",
+    });
+    for (const name of ["pi-9", "pi-10"])
+      expect(within(unnamed).getByText(name)).not.toHaveClass("italic");
+    // They are rows like any other: a quiet name, then their status line.
+    const row = within(unnamed).getByText("pi-9").closest("button");
+    expect(row).toHaveTextContent("pi-9not named yetLive");
+    expect(row).toHaveTextContent("Claude Code·leo-work·open-artifacts");
   });
 
   it("a machine shows its short host, and the full one only in the panel", async () => {

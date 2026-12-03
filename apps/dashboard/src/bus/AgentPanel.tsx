@@ -100,6 +100,15 @@ export function AgentPanel({
           >
             {info.folder}
           </span>
+          {/* #3533 option C: the short folder is the label; the path the bus
+              records sits under it, so a repository is one quiet line. */}
+          {info.folderFull !== info.folder && (
+            <span
+              className={`block font-mono text-[length:var(--oa-text-xs)] ${muted}`}
+            >
+              {info.folderFull}
+            </span>
+          )}
         </Row>
         <Row label="Project">{info.project}</Row>
         <Row label="Started">{info.started || "—"}</Row>

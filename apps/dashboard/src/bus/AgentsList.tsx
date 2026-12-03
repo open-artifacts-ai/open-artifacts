@@ -15,6 +15,8 @@ import {
   chipsAfter,
   type Group,
   roleChip,
+  statusLine,
+  unnamedToggle,
 } from "./agentRows";
 import { StatusBadge } from "./ui";
 
@@ -89,7 +91,8 @@ function Row({
             <span
               className={cn(
                 "min-w-0 truncate font-medium",
-                r.unnamed && "italic text-muted-foreground",
+                // #3533 option C: an unnamed session is calm, not italic.
+                r.unnamed && "text-muted-foreground",
               )}
             >
               {r.label}
@@ -103,7 +106,13 @@ function Row({
               </span>
             )}
           </span>
-          {/* A phone has no App or Machine column: the same facts sit here. */}
+          {/* The row's second line: what this agent is doing (#3533 option C).
+              Live, Away 3 h, Queued or Waiting for your OK, then its own
+              words when it reported any. */}
+          <span className={`min-w-0 truncate ${muted}`}>{statusLine(r)}</span>
+          {/* App, machine and project: the rail and the panel list them at every
+              width, so the row keeps them on one muted line instead of two
+              columns, and only where there is no column for them. */}
           <span
             className={`${FACTS} ${muted} ${compact ? "" : "min-[700px]:hidden"}`}
           >
@@ -124,7 +133,7 @@ function Row({
               apart by folder and start time, never by a silent "-2". */}
           {r.dup && (
             <span className={`truncate ${muted}`}>
-              {r.folder}
+              {r.folderShort}
               {r.started && ` · started ${r.started}`}
             </span>
           )}
@@ -350,17 +359,13 @@ export function AgentsList({
           {unnamedOpen ? (
             <>
               <h2 className="m-0 flex flex-wrap items-baseline gap-[8px] pt-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-semibold">
-                Not named yet
-                <span className={`font-normal ${muted}`}>
-                  Give each one a name to list it.{" "}
-                  <button
-                    type="button"
-                    className="underline underline-offset-2"
-                    onClick={() => onUnnamed(false)}
-                  >
-                    Hide
-                  </button>
-                </span>
+                <button
+                  type="button"
+                  className="text-left underline underline-offset-2"
+                  onClick={() => onUnnamed(false)}
+                >
+                  {unnamedToggle(unnamed.length, true)}
+                </button>
               </h2>
               <ul
                 aria-label="Agents not named yet"
@@ -383,8 +388,7 @@ export function AgentsList({
               className={`w-fit text-left underline underline-offset-2 ${muted}`}
               onClick={() => onUnnamed(true)}
             >
-              {unnamed.length} {unnamed.length === 1 ? "agent" : "agents"} not
-              named yet
+              {unnamedToggle(unnamed.length)}
             </button>
           )}
         </div>

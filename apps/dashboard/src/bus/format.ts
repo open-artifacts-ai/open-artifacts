@@ -1,5 +1,6 @@
 import type { BusAgent, BusRole } from "@oa/shared";
 import { appName } from "./AgentApp";
+import { parseNamespace } from "./namespaces";
 
 /**
  * The short machine name: a host label loses its domain, so
@@ -9,6 +10,19 @@ import { appName } from "./AgentApp";
  */
 export function shortMachine(label: string, fallback = "machine"): string {
   return label.split(".")[0]?.trim() || fallback;
+}
+
+/**
+ * The short folder: a repository's path loses its host, so
+ * "github.com/open-artifacts-ai/open-artifacts" reads as
+ * "open-artifacts-ai/open-artifacts" (#3533 option C: "The folder is short.
+ * ... with no github.com and no wrap"). Another host keeps its own name, as
+ * `shortName` does, and a plain folder keeps its own.
+ */
+export function shortFolder(ns: string, fallback = "folder"): string {
+  const p = parseNamespace(ns);
+  if (p.kind === "folder") return p.ns.trim() || fallback;
+  return `${p.owner}/${p.repo}`;
 }
 
 /** Label the session by its app and machine when its routing name is private. */

@@ -39,6 +39,15 @@ async function mockRoster(page: Page) {
                 { ...a, machineLabel: fqdn, role: a.name }
               : a,
         );
+        // One session with no name yet, behind the calm line the page asks
+        // for: "1 has no name yet · Show".
+        const { id: _id, ...unnamed } = body.agents[1];
+        body.agents.push({
+          ...unnamed,
+          id: "BaZ9nUnnamedScout",
+          name: "scout",
+          unnamed: true,
+        });
         return new Response(JSON.stringify(body), {
           status: res.status,
           headers: { "content-type": "application/json" },
@@ -56,6 +65,15 @@ const picker = (page: Page) =>
   page.getByRole("combobox", { name: "Show agents from" });
 const panel = (page: Page) =>
   page.getByRole("complementary", { name: "Agent details" });
+
+/** A shot from the top of the page: a sticky header photographed mid-scroll
+ * would otherwise land in the middle of the image. */
+async function shot(page: Page, path: string) {
+  if (!OUT) return;
+  mkdirSync(OUT, { recursive: true });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path, fullPage: true });
+}
 
 const WIDTHS = [
   { width: 1280, height: 900 },
@@ -90,6 +108,18 @@ for (const theme of ["light", "dark"] as const)
         manager.getByRole("img", { name: "Holds the role oa-manager" }),
       ).toBeVisible();
 
+      // (f) Every row's second line is its status; the app, the machine and
+      // the project follow it on the row instead of taking the second line.
+      const lines = (await manager.innerText())
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean);
+      expect(lines[0]).toContain("oa-manager");
+      expect(lines[1]).toMatch(
+        /^(Live|Away|Queued|Starting|Waiting for your OK)\b/,
+      );
+      expect(lines.slice(2).join(" ")).toContain(SHORT);
+
       // (e) Nothing scrolls sideways, before or after the rail is used.
       const sideways = () =>
         page.evaluate(
@@ -118,13 +148,7 @@ for (const theme of ["light", "dark"] as const)
       await expect(page.locator("ul[aria-label^='Agents in ']")).toHaveCount(1);
       expect(await sideways()).toBe(false);
 
-      if (OUT) {
-        mkdirSync(OUT, { recursive: true });
-        await page.screenshot({
-          path: `${OUT}/rail-c-${theme}-${width}-1-rail.png`,
-          fullPage: true,
-        });
-      }
+      await shot(page, `${OUT ?? ""}/rail-c-${theme}-${width}-1-rail.png`);
 
       // (b) Clicking a row still opens the details panel, details and all.
       // Back to every project first, so the row picked is the one on the
@@ -148,6 +172,15 @@ for (const theme of ["light", "dark"] as const)
         await expect(panel(page)).toContainText(word);
       // The panel keeps the host the bus records, under the short name.
       await expect(panel(page)).toContainText(FQDN);
+      // (g) The folder is short too, with the path the bus records under it.
+      await expect(
+        panel(page).getByText("open-artifacts-ai/open-artifacts", {
+          exact: true,
+        }),
+      ).toHaveCount(1);
+      await expect(panel(page)).toContainText(
+        "github.com/open-artifacts-ai/open-artifacts",
+      );
       // Details only, as #3607 left it.
       for (const name of ["Message", "Rename", "Stop"])
         await expect(panel(page).getByRole("button", { name })).toHaveCount(0);
@@ -163,13 +196,29 @@ for (const theme of ["light", "dark"] as const)
       }
       expect(await sideways()).toBe(false);
 
-      if (OUT) {
-        mkdirSync(OUT, { recursive: true });
-        await page.screenshot({
-          path: `${OUT}/rail-c-${theme}-${width}-2-panel.png`,
-          fullPage: true,
-        });
-      }
+      await shot(page, `${OUT ?? ""}/rail-c-${theme}-${width}-2-panel.png`);
+
+      // (h) An unnamed session is calm: one exact line opens it, and the rows
+      // it opens are ordinary rows, not italics.
+      const toggle = page.getByRole("button", {
+        name: "1 has no name yet · Show",
+      });
+      await expect(toggle).toBeVisible();
+      await expect(page.getByText("scout", { exact: true })).toHaveCount(0);
+      await toggle.click();
+      const scout = rows(page).filter({ hasText: "scout" }).first();
+      await expect(scout).toBeVisible();
+      await expect(scout.getByText("scout", { exact: true })).toHaveCSS(
+        "font-style",
+        "normal",
+      );
+      await expect(rows(page)).toHaveCount(9);
+      await expect(
+        page.getByRole("button", { name: "1 has no name yet · Hide" }),
+      ).toBeVisible();
+      expect(await sideways()).toBe(false);
+
+      await shot(page, `${OUT ?? ""}/rail-c-${theme}-${width}-3-unnamed.png`);
     });
 
 test("1280: the machine and app blocks scope the list, and only the rail lists them", async ({

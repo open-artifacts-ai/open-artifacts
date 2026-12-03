@@ -21,8 +21,10 @@ import {
   rowsOf,
   sameNameOnMachine,
   selectedRow,
+  statusLine,
+  unnamedToggle,
 } from "../src/bus/agentRows";
-import { shortMachine } from "../src/bus/format";
+import { shortFolder, shortMachine } from "../src/bus/format";
 
 const NOW = Date.parse("2026-01-03T12:00:00.000Z");
 
@@ -338,7 +340,8 @@ describe("picking one", () => {
       label: "oa-manager",
       app: "Claude Code",
       machine: "leo-work",
-      folder: "github.com/open-artifacts-ai/open-artifacts",
+      folder: "open-artifacts-ai/open-artifacts",
+      folderFull: "github.com/open-artifacts-ai/open-artifacts",
       project: "open-artifacts",
       started: "today at 8:10 AM",
       appAgents: 1,
@@ -471,5 +474,102 @@ describe("the role badge (#3533 option C)", () => {
     expect(roleChip({ label: "oa-design", role: "Design" })).toBe("Design");
     expect(roleChip({ label: "oa-design" })).toBeNull();
     expect(roleChip({ label: "oa-design", role: "" })).toBeNull();
+  });
+});
+
+// #3533 option C, the approved page's shared fixes: every row's second line is
+// the status, an unnamed session is calm rather than italic, and a folder is
+// shown short the way a machine host is.
+describe("the status line (#3533 option C)", () => {
+  it("is the honest status, never blank, for every state a row can be in", () => {
+    const line = (over: Partial<BusAgent>) =>
+      statusLine(rowsOf([agent(over)], NOW)[0]!);
+    expect(line({})).toBe("Live");
+    expect(line({ state: "queued" })).toBe("Queued");
+    expect(
+      line({
+        state: "away",
+        running: false,
+        since: new Date(NOW - 3 * 3600_000).toISOString(),
+      }),
+    ).toBe("Away 3 h");
+    expect(
+      line({
+        waiting: {
+          kind: "permission",
+          label: "run a command",
+          since: "2026-01-03T11:55:00.000Z",
+        },
+      }),
+    ).toBe("Waiting for your OK (run a command)");
+    // A session found before its first message has no words of its own yet.
+    expect(statusLine(rowsOf([agent({ status: "idle" })], NOW)[0]!)).toBe(
+      "Live",
+    );
+  });
+
+  it("carries the agent's own words after the status, when it reported any", () => {
+    const [row] = rowsOf(
+      [agent({ statusLabel: "Reviewing the release candidate" })],
+      NOW,
+    );
+    expect(statusLine(row!)).toBe("Live · Reviewing the release candidate");
+    // A starting session's own words are the bus's, not the agent's (agy S2b).
+    const [starting] = rowsOf(
+      [agent({ kind: "antigravity", status: "idle", statusLabel: "starting" })],
+      NOW,
+    );
+    expect(statusLine(starting!)).toBe("Starting");
+  });
+});
+
+describe("the unnamed toggle (#3533 option C)", () => {
+  it("says the count, the words, a middot and the verb", () => {
+    expect(unnamedToggle(1)).toBe("1 has no name yet · Show");
+    expect(unnamedToggle(15)).toBe("15 have no name yet · Show");
+    expect(unnamedToggle(2)).toBe("2 have no name yet · Show");
+    // Open, the same line closes them again.
+    expect(unnamedToggle(1, true)).toBe("1 has no name yet · Hide");
+    expect(unnamedToggle(15, true)).toBe("15 have no name yet · Hide");
+  });
+});
+
+describe("the short folder (#3533 option C)", () => {
+  it("a repository's path loses its host; a folder keeps its name", () => {
+    expect(shortFolder("github.com/open-artifacts-ai/open-artifacts")).toBe(
+      "open-artifacts-ai/open-artifacts",
+    );
+    expect(shortFolder("github.com/leourbina/jobs-paris")).toBe(
+      "leourbina/jobs-paris",
+    );
+    // Another host keeps its own name, as `shortName` does.
+    expect(shortFolder("gitlab.com/acme/site")).toBe("gitlab.com/acme/site");
+    expect(shortFolder("notes")).toBe("notes");
+    // A deeper path survives whole.
+    expect(shortFolder("github.com/owner/monorepo/packages/app")).toBe(
+      "owner/monorepo/packages/app",
+    );
+    // Nothing to show: a fallback, never an empty label.
+    expect(shortFolder("")).toBe("folder");
+    expect(shortFolder("  ", "a folder")).toBe("a folder");
+  });
+
+  it("the row carries both, and the panel says the short one and the path", () => {
+    const [row] = rowsOf(AGENTS, NOW);
+    expect(row?.folder).toBe("github.com/open-artifacts-ai/open-artifacts");
+    expect(row?.folderShort).toBe("open-artifacts-ai/open-artifacts");
+    expect(panelInfo(row!, [row!])).toMatchObject({
+      folder: "open-artifacts-ai/open-artifacts",
+      folderFull: "github.com/open-artifacts-ai/open-artifacts",
+      folderIsPath: true,
+    });
+    // A folder with no remote: short and full are the same, so it shows once.
+    const [folder] = rowsOf([agent({ namespace: "notes" })], NOW);
+    expect(folder?.folderShort).toBe("notes");
+    expect(panelInfo(folder!, [folder!])).toMatchObject({
+      folder: "notes",
+      folderFull: "notes",
+      folderIsPath: false,
+    });
   });
 });
