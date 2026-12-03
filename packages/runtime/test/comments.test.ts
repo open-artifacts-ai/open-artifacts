@@ -1,6 +1,7 @@
 import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEPT_MS, SELECTION_MS } from "../src/comments.js";
+import { elementPin } from "../src/element-pin.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -988,6 +989,58 @@ describe("the body can change under the frame (N3)", () => {
     await settle();
     expect(n()).toBe(before);
     vi.useRealTimers();
+  });
+});
+
+describe("HTML element pins", () => {
+  it("uses a unique bounded path for a heading in a deeply nested page", () => {
+    document.body.innerHTML =
+      "<div>".repeat(25) + "<h2>Deep heading</h2>" + "</div>".repeat(25);
+    const heading = document.querySelector("h2");
+    if (!heading) throw new Error("Missing heading fixture");
+    const pin = elementPin(heading, 0.5, 0.5);
+    expect(pin?.path).toBe("h2:nth-of-type(1)");
+  });
+  it("builds an anchor on click only after protocol 9 and measures the saved element", async () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
+    const heading = document.querySelectorAll("h2")[1];
+    if (!heading) throw new Error("Missing heading fixture");
+    vi.spyOn(heading, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
+    await start("pin");
+    const click = () =>
+      heading.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
+      );
+    await send({ type: "shell.protocol", protocol: 8 });
+    click();
+    await flush();
+    expect(last("comment.pin")).toBeUndefined();
+    await send({ type: "shell.protocol", protocol: 9 });
+    heading.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    expect(roots.at(-1)?.querySelector('[style*="outline"]')).toBeTruthy();
+    click();
+    await flush();
+    const pin = {
+      kind: "element",
+      path: "#report > h2:nth-of-type(2)",
+      label: "heading: Q4 revenue",
+      heading: "Q4 revenue",
+      x: 0.25,
+      y: 0.5,
+    };
+    expect(last("comment.pin")).toMatchObject({ pin, at: { x: 35, y: 110 } });
+    const threads = [{ id: "p", n: 1, anchor: { ...pin, version: 1 } }];
+    await send({ type: "comments.set", threads });
+    expect(last("comment.positions")).toMatchObject({
+      positions: [{ id: "p", x: 35, y: 110, top: 110 }],
+    });
+    heading.hidden = true;
+    await send({ type: "comments.set", threads });
+    expect(last("comment.positions")).toMatchObject({
+      positions: [{ id: "p", top: null }],
+    });
+    expect(roots.at(-1)?.querySelector(".pin")).toBeNull();
   });
 });
 

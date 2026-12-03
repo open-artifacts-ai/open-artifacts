@@ -2274,7 +2274,7 @@ function NewThread({
           const done = create.mutateAsync({
             anchor:
               "pin" in draft
-                ? { kind: "pin", version: api.version, ...draft.pin }
+                ? { kind: "pin", ...draft.pin, version: api.version }
                 : { ...draft.anchor, kind: "text", version: api.version },
             body,
             ...extrasBody(x),

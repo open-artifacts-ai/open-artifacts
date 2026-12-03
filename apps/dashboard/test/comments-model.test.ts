@@ -67,6 +67,25 @@ describe("frameThreads", () => {
     expect(json).not.toContain("private words");
     expect(json).not.toContain("Sam Secret");
   });
+  it("sends a numbered element only for its HTML version, without a badge or comment", () => {
+    const anchor = {
+      kind: "element",
+      path: "#heading",
+      label: "heading",
+      x: 0.5,
+      y: 0.5,
+      version: 2,
+    } as const;
+    const threads = [thread("one", anchor)];
+    const badge = () => ({
+      initials: "SS",
+      label: "Sam Secret",
+    });
+    expect(frameThreads(threads, null, null, badge, undefined, 1)).toEqual([]);
+    expect(frameThreads(threads, null, null, badge, undefined, 2)).toEqual([
+      { id: "one", anchor, n: 1 },
+    ]);
+  });
   it("marks resolved threads and skips ids the frame schema would refuse", () => {
     const out = frameThreads(
       [thread("a", text, { status: "resolved" }), thread("bad id!", text)],
