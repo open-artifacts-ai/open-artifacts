@@ -100,4 +100,36 @@ describe("#3593 openclaw proof durability", () => {
     s.hub.clients[0]?.drop();
     expect(s.live()).toHaveLength(0);
   });
+
+  for (const how of ["unbound reply", "rejection"] as const) {
+    it(`C: an older offer settling late (${how}) leaves the new link's retry armed`, async () => {
+      const s = setup();
+      s.hub.proofAnswer = "unbound";
+      await online(s.bus, caller({ runId: "run-1" }));
+      const l1 = s.hub.clients[0];
+      if (!l1) throw new Error("no link");
+      // Offer on link 1 (its first retry), reply held.
+      l1.hold = true;
+      await s.fire();
+      expect(s.hub.proofs).toHaveLength(2);
+      // Link 1 closes; a turn reopens link 2, whose offer is not taken and arms its retry.
+      l1.drop();
+      s.bus.buildPrompt(caller({ runId: "run-2" }));
+      await flush();
+      const l2 = s.hub.clients[1];
+      expect(s.hub.proofs).toHaveLength(3);
+      expect(s.live()).toHaveLength(1);
+      const armed = s.live()[0];
+      // Now the older offer settles.
+      if (how === "rejection") l1.fail();
+      else l1.settle(false);
+      await flush();
+      await flush();
+      expect(s.live()).toEqual([armed]);
+      // Fired with no new turn or tool call: link 2 gets its link_proof.
+      await s.fire();
+      expect(s.hub.proofs).toHaveLength(4);
+      expect(s.hub.proofs[3]?.client).toBe(l2);
+    });
+  }
 });

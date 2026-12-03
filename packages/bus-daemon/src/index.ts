@@ -1396,7 +1396,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       (e) =>
         e.ref === rec.ref &&
         e.pid === rec.pid &&
-        (start === null || e.procStart === start),
+        // #3593 review: replay only for the verified same process; an
+        // unknown start keeps the row (persist) but replays nothing. The
+        // adapter re-offers its own proof meanwhile.
+        start !== null &&
+        e.procStart === start,
     );
     if (!hit) return;
     rec.linkHashes = [...hit.hashes];

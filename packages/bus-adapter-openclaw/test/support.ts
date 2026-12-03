@@ -69,6 +69,16 @@ export class FakeClient {
     this.ncb = cb;
   }
   private ccb?: () => void;
+  /** #3593: while set, a link_proof reply waits until `settle` or `fail`. */
+  hold = false;
+  private deferred: { res: (v: unknown) => void; rej: (e: Error) => void }[] =
+    [];
+  settle(bound: boolean) {
+    this.deferred.shift()?.res({ type: "link_proofed", bound });
+  }
+  fail() {
+    this.deferred.shift()?.rej(new Error("closed"));
+  }
   onClose(cb: () => void) {
     this.ccb = cb;
   }
@@ -91,6 +101,8 @@ export class FakeClient {
         hash: String(f.hash),
         client: this,
       });
+      if (this.hold)
+        return new Promise((res, rej) => this.deferred.push({ res, rej }));
       if (this.hub.proofAnswer === "hang") return new Promise<never>(() => {});
       if (this.hub.proofAnswer === "error")
         return { type: "error", code: "bad_frame", message: "no" };

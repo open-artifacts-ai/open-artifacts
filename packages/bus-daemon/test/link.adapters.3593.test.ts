@@ -115,7 +115,7 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
     expect(bind).toMatchObject({ agent_ref: "A", hash: HASH });
   });
 
-  it("keeps the file through a restart while the start time cannot be read", async () => {
+  it("an unknown start keeps the saved row but replays nothing; a later other start drops it", async () => {
     const w = world();
     const one = await w.boot();
     const a = await one.adapter("A", hermes);
@@ -124,7 +124,7 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
 
     w.state.start = null;
     const two = await w.boot();
-    await two.adapter("A", hermes);
+    const a2 = await two.adapter("A", hermes);
     const up = await two.next("agent_up");
     two.toDaemon({
       id: up.id,
@@ -132,10 +132,28 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
       agent_ref: "A",
       bus_name: "a",
     });
-    expect((await two.next("link_bind")).hash).toBe(HASH);
+    // Fence: another agent's proof binds after A's register was handled.
+    const H2 = "c".repeat(64);
+    const b = await two.adapter("B", { ...hermes, pid: 4343 });
     expect(
-      JSON.parse(readFileSync(w.adapterLinksFile, "utf8")).links,
-    ).toHaveLength(1);
+      await b.request({ type: "link_proof", hash: H2 } as never),
+    ).toMatchObject({ bound: true });
+    // Retained, not replayed: the process could not be verified.
+    expect(two.of("link_bind").map((f) => f.hash)).toEqual([H2]);
+    const links = () =>
+      JSON.parse(readFileSync(w.adapterLinksFile, "utf8")).links as {
+        ref: string;
+      }[];
+    expect(links().map((l) => l.ref)).toContain("A");
+    void a2;
+
+    // The pid now shows another start: the next save drops A's row.
+    w.state.start = "t9";
+    const H3 = "d".repeat(64);
+    expect(
+      await b.request({ type: "link_proof", hash: H3 } as never),
+    ).toMatchObject({ bound: true });
+    expect(links().map((l) => l.ref)).not.toContain("A");
   });
 
   it("a reused pid (another start time) gets nothing", async () => {

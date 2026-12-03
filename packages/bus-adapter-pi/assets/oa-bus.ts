@@ -1671,15 +1671,10 @@ export default function oaBus(pi: Pi): void {
   };
   /** #3593: an offer the daemon did not take retries on the same open link: 1, 2, 4, 8 s, then every 15 s. */
   const armProof = (p: Proof) => {
+    // A stale offer settling late never touches the current offer's timer.
+    if (proof !== p) return;
     clearProofTimer();
-    if (
-      p.taken ||
-      proof !== p ||
-      p.link !== current ||
-      p.link.closed() ||
-      stopped
-    )
-      return;
+    if (p.taken || p.link !== current || p.link.closed() || stopped) return;
     const ms = PROOF_BACKOFF_MS[p.tries] ?? PROOF_BACKOFF_CAP_MS;
     p.tries++;
     proofTimer = setTimeout(() => {

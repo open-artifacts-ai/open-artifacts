@@ -26,6 +26,8 @@ function fakeLink(answers: { bound: boolean }) {
   let closeCb: (() => void) | undefined;
   let state: "open" | "closed" = "open";
   const hashes: string[] = [];
+  let hold = false;
+  const deferred: { res: (f: unknown) => void; rej: (e: Error) => void }[] = [];
   const client = {
     welcome: {
       v: 1,
@@ -43,6 +45,7 @@ function fakeLink(answers: { bound: boolean }) {
     request: async (f: { type: string; hash?: string }) => {
       if (f.type === "link_proof") {
         hashes.push(String(f.hash));
+        if (hold) return new Promise((res, rej) => deferred.push({ res, rej }));
         return { v: 1, id: "1", type: "link_proofed", bound: answers.bound };
       }
       if (f.type === "habits")
@@ -68,6 +71,13 @@ function fakeLink(answers: { bound: boolean }) {
   return {
     client,
     hashes,
+    /** The next link_proof reply waits until `settle` or `fail`. */
+    holdNext: () => {
+      hold = true;
+    },
+    settle: (bound: boolean) =>
+      deferred.shift()?.res({ v: 1, id: "1", type: "link_proofed", bound }),
+    fail: () => deferred.shift()?.rej(new Error("closed")),
     drop: () => {
       state = "closed";
       closeCb?.();
@@ -159,6 +169,10 @@ async function setup(answers = { bound: true }) {
   };
 }
 
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+};
+
 describe("#3593 v1 proof durability", () => {
   it("A: a closed link keeps attaching the last bound proof", async () => {
     const s = await setup();
@@ -233,4 +247,41 @@ describe("#3593 v1 proof durability", () => {
     expect(s.live()).toHaveLength(0);
     s.bus().closeAll();
   });
+
+  for (const how of ["unbound reply", "rejection"] as const) {
+    it(`C: an older offer settling late (${how}) leaves the new link's retry armed`, async () => {
+      const s = await setup({ bound: false });
+      await s.bus().ensure(s.root);
+      const l1 = s.links[0];
+      await settle();
+      // Offer 1: the first retry on link 1, its reply held.
+      l1?.holdNext();
+      const t1 = s.live()[0];
+      if (!t1) throw new Error("no retry timer");
+      t1.cancelled = true;
+      t1.fn();
+      while (l1?.hashes.length !== 2)
+        await new Promise<void>((r) => setImmediate(r));
+      // Link 1 closes, link 2 opens; offer 2 is not taken and arms its retry.
+      l1.drop();
+      await s.bus().ensure(s.root);
+      await settle();
+      const l2 = s.links[1];
+      expect(l2?.hashes).toHaveLength(1);
+      expect(s.live()).toHaveLength(1);
+      const armed = s.live()[0];
+      // Now offer 1 settles late.
+      if (how === "rejection") l1.fail();
+      else l1.settle(false);
+      for (let i = 0; i < 20; i++)
+        await new Promise<void>((r) => setImmediate(r));
+      expect(s.live()).toEqual([armed]);
+      // Fired with no turn or tool call: link 2 gets its link_proof.
+      if (armed) armed.cancelled = true;
+      armed?.fn();
+      while (l2?.hashes.length !== 2)
+        await new Promise<void>((r) => setImmediate(r));
+      s.bus().closeAll();
+    });
+  }
 });

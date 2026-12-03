@@ -380,6 +380,7 @@ export class V1Bus {
       clearTimeout(timer);
       offer.busy = false;
     }
+    if (b.offer !== offer) return;
     if (b.proof?.client === offer.client) this.disarmProof(b);
     else this.armProof(b, offer);
   }
@@ -395,8 +396,7 @@ export class V1Bus {
     b: SessionBox,
     offer: NonNullable<SessionBox["offer"]>,
   ): void {
-    b.proofCancel?.();
-    b.proofCancel = undefined;
+    // A stale offer settling late never touches the current offer's timer.
     if (
       b.deleted ||
       b.offer !== offer ||
@@ -405,6 +405,8 @@ export class V1Bus {
     ) {
       return;
     }
+    b.proofCancel?.();
+    b.proofCancel = undefined;
     const ms = PROOF_BACKOFF_MS[b.proofTries] ?? PROOF_BACKOFF_CAP_MS;
     b.proofTries++;
     const run = () => {

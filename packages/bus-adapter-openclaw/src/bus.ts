@@ -389,6 +389,7 @@ export class Bus {
       clearTimeout(timer);
       offer.busy = false;
     }
+    if (b.offer !== offer) return;
     if (b.proof?.client === offer.client) this.disarmProof(b);
     else this.armProof(b, offer);
   }
@@ -401,14 +402,15 @@ export class Bus {
 
   /** #3593: retries an untaken offer on the same open link: 1, 2, 4, 8 s, then every 15 s. */
   private armProof(b: Mailbox, offer: NonNullable<Mailbox["offer"]>): void {
-    b.proofCancel?.();
-    b.proofCancel = undefined;
     const current = () =>
       b.offer === offer &&
       b.client === offer.client &&
       offer.client.state === "open" &&
       b.proof?.client !== offer.client;
+    // A stale offer settling late never touches the current offer's timer.
     if (!current()) return;
+    b.proofCancel?.();
+    b.proofCancel = undefined;
     const ms = PROOF_BACKOFF_MS[b.proofTries] ?? PROOF_BACKOFF_CAP_MS;
     b.proofTries++;
     const run = () => {
