@@ -118,7 +118,7 @@ import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
-import { effectiveName, toUserRef } from "./users.js";
+import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 const CAPS = { db: false, viewer: false, storage: false };
@@ -1210,6 +1210,37 @@ export async function resolveCopiedDescriptions(
 /** #3292 S4: direct share count via covering PK lookup on shares(artifact_id, email). */
 export const shareCountSql = sql<number>`(select count(*) from shares sc where sc.artifact_id = "artifacts"."id")`;
 
+/**
+ * #3619: who shared this page with the caller, for a guest viewer only: the
+ * person whose share row let them in (shares.created_by). One PK read, and
+ * only for a guest who got here through a share. Null for everyone else, and
+ * for a guest who reached the page another way (a public link), so the guest
+ * bar never names someone who did not share it with them.
+ */
+async function sharedByName(
+  env: Env,
+  c: Caller,
+  id: string,
+  shareRole: ShareRole | null,
+): Promise<{ name: string } | null> {
+  if (c.kind !== "user" || !isGuestRole(c.user.role) || shareRole === null)
+    return null;
+  const email = normalizeEmail(c.user.email);
+  if (!email) return null;
+  const [row] = await getDb(env)
+    .select({
+      email: users.email,
+      name: users.name,
+      displayName: users.displayName,
+    })
+    .from(shares)
+    .innerJoin(users, eq(users.id, shares.createdBy))
+    .where(and(eq(shares.artifactId, id), eq(shares.email, email)))
+    .limit(1);
+  if (!row) return null;
+  return { name: shownEffectiveName(row) };
+}
+
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
@@ -1269,6 +1300,8 @@ export async function getSummary(
       .first<{ n: number }>();
     decorated.shareCount = row?.n ?? 0;
   }
+  const by = await sharedByName(env, caller, id, r.shareRole);
+  if (by) decorated.sharedBy = by;
   return decorated;
 }
 

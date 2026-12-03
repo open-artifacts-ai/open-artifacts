@@ -1,13 +1,13 @@
 // #2512 S5, #3024: browser push for what needs a member. One set of account
-// choices (notification prefs: Needs you, every ask, quiet hours, lock screen).
-// A subscription row is one enrolled device (an address, keys, a label); an
-// endpoint belongs to one member at a time. A new Needs-you item (or one back
-// from Later) is queued for a member whose account Needs you is on and who has a
-// device, and its delivery event sends what is due to every device: held for the
-// 10-minute bundle and for quiet hours, one notification for everything due.
-// Updates never push. The text is written here and never taken from a client:
-// by default only "An agent is waiting for your answer"; the asker and the
-// question show only with lockScreenDetail.
+// choices (notification prefs: what interrupts them, a pause, quiet hours, lock
+// screen). A subscription row is one enrolled device (an address, keys, a
+// label); an endpoint belongs to one member at a time. A new Needs-you item (or
+// one back from Later) is queued for a member whose account interrupts for it
+// and who has a device, and its delivery event sends what is due to every
+// device: held for the 10-minute bundle, for quiet hours and for a pause, one
+// notification for everything due. Replies in your threads and shares interrupt
+// only at the "everything" level. The text is written here and never taken from
+// a client. The asker and the question show only with lockScreenDetail.
 import {
   BUS_PERMISSION_WAIT_LABELS,
   newId,
@@ -15,6 +15,7 @@ import {
   type PushSubscribeBody,
   type PushSubscriptionPatchBody,
   type PushSubscriptions,
+  type PushTestResult,
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
@@ -29,7 +30,7 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
-import { getPrefs, quietState } from "./notification-prefs.js";
+import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
@@ -199,6 +200,77 @@ export async function removeSubscription(
   return (r.meta.changes ?? 0) > 0;
 }
 
+/** #3024 step 3: the one test notification: it proves the whole path and says nothing else. */
+export function testPayload(title: string): PushPayload {
+  return {
+    v: 1,
+    title,
+    body: "Test notification. It works.",
+    href: "/settings/notifications",
+    tag: "push-test",
+  };
+}
+
+/**
+ * #3024 step 3: "Send a test". One notification to every enrolled device of
+ * the caller, through the same send path as an ask (never queued, so a pause or
+ * quiet hours does not hold it: the person is asking right now). A device the
+ * push service refuses with 404 or 410 is removed; any other refusal is
+ * recorded on the device row for the settings page to show.
+ */
+export async function sendTestPush(
+  env: Env,
+  userId: string,
+  now = Date.now(),
+): Promise<PushTestResult> {
+  const settings = await getSettings(env).catch(() => null);
+  const payload = testPayload(orgName(settings?.name, env.APP_HOST));
+  const { results: subs } = await stmt(
+    env.DB,
+    "select id, endpoint, p256dh, auth from push_subscriptions where user_id = ?1",
+  )
+    .bind(userId)
+    .all<Sub>();
+  let sent = 0;
+  for (const s of subs) {
+    let r: Awaited<ReturnType<typeof sendPush>>;
+    try {
+      r = await sendPush(env, s, payload, now);
+    } catch (e) {
+      logWarn("push_test_failed", e, { subscription: s.id });
+      continue;
+    }
+    if (r === "unusable" || r === "failed") continue;
+    if (typeof r === "object" && r.providerBody === null) {
+      sent++;
+      await stmt(
+        env.DB,
+        "update push_subscriptions set last_sent_at = ?1, last_provider_status = ?3, last_provider_reason = null where id = ?2",
+      )
+        .bind(now, s.id, r.status)
+        .run();
+      continue;
+    }
+    if (typeof r === "object" && r.status !== 404 && r.status !== 410) {
+      // The provider's reason, already sanitized by sendPush.
+      const preview = r.providerBody ?? "";
+      const reason = /"reason"\s*:\s*"([^"]*)"/u.exec(preview)?.[1] ?? preview;
+      await stmt(
+        env.DB,
+        "update push_subscriptions set last_provider_status = ?1, last_provider_reason = ?2 where id = ?3",
+      )
+        .bind(r.status, reason || null, s.id)
+        .run();
+      continue;
+    }
+    // Gone (or failed): the device cannot be reached, so it is removed.
+    await stmt(env.DB, "delete from push_subscriptions where id = ?1")
+      .bind(s.id)
+      .run();
+  }
+  return { sent, devices: subs.length };
+}
+
 // ------------------------------------------------------------------ queue
 
 /**
@@ -238,7 +310,15 @@ const IN_CHUNK = 90;
 type Recipient = { id: string; waiting: number | null; last: number | null };
 type LaterRow = { user_id: string; item_id: string; until: number };
 
-async function recipients(env: Env, ids: string[]): Promise<Recipient[]> {
+/** #3024 step 3: a reply in my threads or a share is the "Everything for me" level; asks and mentions are not. */
+const isInboxUpdate = (r: { key: string }): boolean =>
+  r.key.startsWith("reply:") || r.key.startsWith("share:");
+
+async function recipients(
+  env: Env,
+  ids: string[],
+  everything = false,
+): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
@@ -246,7 +326,7 @@ async function recipients(env: Env, ids: string[]): Promise<Recipient[]> {
        (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
      from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
      left join notification_prefs n on n.user_id = p.user_id
-     where coalesce(n.needs_you_browser, 1) = 1`,
+     where coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`,
   )
     .bind(...ids)
     .all<Recipient>();
@@ -265,14 +345,28 @@ async function pendingInsert(
     to.waiting ?? now,
     to.last === null ? now : to.last + BUNDLE_MS,
   );
-  const quiet = quietState(await getPrefs(env, to.id), now);
+  const prefs = await getPrefs(env, to.id);
+  const quiet = quietState(prefs, now);
+  const paused = pauseState(prefs, now);
+  const due = quiet.quiet
+    ? Math.max(next, quiet.until)
+    : paused.paused
+      ? Math.max(next, paused.until)
+      : next;
   return stmt(
     env.DB,
     `insert into push_pending
        (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, send_after, created_at)
      select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
-     where ?13 is null or exists (
-       select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null)
+     where coalesce(
+             (select interrupt from notification_prefs where user_id = ?2),
+             case
+               when (select needs_you_browser from notification_prefs where user_id = ?2) = 0 then 'none'
+               else 'mentions'
+             end)
+           ${isInboxUpdate(item) ? "= 'everything'" : "<> 'none'"}
+       and (?13 is null or exists (
+         select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null))
      on conflict (user_id, key) do nothing`,
   ).bind(
     newId(),
@@ -285,7 +379,7 @@ async function pendingInsert(
     itemExcerpt(item.excerpt),
     item.askerRef ?? null,
     item.agentKey ?? null,
-    quiet.quiet ? Math.max(next, quiet.until) : next,
+    due,
     now,
     later?.item_id ?? null,
     later?.until ?? null,
@@ -309,7 +403,7 @@ export async function queuePush(
   try {
     for (let i = 0; i < userIds.length; i += IN_CHUNK) {
       const chunk = userIds.slice(i, i + IN_CHUNK);
-      for (const to of await recipients(env, chunk)) {
+      for (const to of await recipients(env, chunk, isInboxUpdate(item))) {
         const insert = await pendingInsert(env, to, item, now);
         await insert.run();
       }
@@ -319,15 +413,18 @@ export async function queuePush(
   }
 }
 
-/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */
-export async function deliverPushEvent(
+/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */ export async function deliverPushEvent(
   env: Env,
   people: string[],
   item: PushItem,
 ) {
   if (!pushOn(env)) return;
   for (let i = 0; i < people.length; i += IN_CHUNK) {
-    for (const member of await recipients(env, people.slice(i, i + IN_CHUNK))) {
+    for (const member of await recipients(
+      env,
+      people.slice(i, i + IN_CHUNK),
+      isInboxUpdate(item),
+    )) {
       try {
         await env.ARTIFACT_RUNTIME.getByName(`push:${member.id}`).pushEvent(
           member.id,
@@ -476,9 +573,11 @@ export function pushPayload(
   const mentions = items.filter(isMention).length;
   const waiting = items.filter(isPermissionPush).length;
   const roles = items.filter(isRolePush).length;
+  const replies = items.filter((r) => r.key.startsWith("reply:")).length;
+  const shares = items.filter((r) => r.key.startsWith("share:")).length;
   if (n > 1) {
     // Design v10, "Several at once": counts only, safe on a lock screen too.
-    const asks = n - mentions - waiting - roles;
+    const asks = n - mentions - waiting - roles - replies - shares;
     const parts = [
       waiting > 0 ? `${waiting} waiting for OK` : "",
       roles > 0 ? `${roles} ${roles === 1 ? "handover" : "handovers"}` : "",
@@ -486,9 +585,19 @@ export function pushPayload(
       mentions > 0
         ? `${mentions} ${mentions === 1 ? "mention" : "mentions"}`
         : "",
+      replies > 0 ? `${replies} ${replies === 1 ? "reply" : "replies"}` : "",
+      shares > 0 ? `${shares} ${shares === 1 ? "share" : "shares"}` : "",
     ].filter(Boolean);
     heading = `${n} things need you`;
     body = parts.join(", ");
+  } else if (isInboxUpdate(lead)) {
+    // #3024 step 3: a reply in my thread or a share, only at "Everything for me".
+    const what = lead.key.startsWith("reply:")
+      ? "replied in your thread"
+      : "shared a page with you";
+    body = detail
+      ? `${lead.asker_name} ${what}: ${lead.excerpt}`
+      : `${lead.asker_name} ${what}`;
   } else {
     const mention = isMention(lead);
     const asks = detail
@@ -620,7 +729,8 @@ async function stillWanted(
       !isMention(r) &&
       !isHeldPush(r) &&
       !isPermissionPush(r) &&
-      !isRolePush(r),
+      !isRolePush(r) &&
+      !isInboxUpdate(r),
   );
   // A held request waits on its own items: at least one still held and in time.
   const stillHeld = new Set<string>();
@@ -689,6 +799,24 @@ async function stillWanted(
     }
   }
   const out: Pending[] = [];
+  // #3024 step 3: a reply or a share waits on its own item: still there, still
+  // unread, on the same page (and thread, for a reply).
+  const updateRows = kept.filter(isInboxUpdate);
+  const liveUpdates = new Set<string>();
+  if (updateRows.length > 0) {
+    const { results } = await stmt(
+      env.DB,
+      `select key, artifact_id, thread_id from inbox_items
+        where user_id = ?1 and read_at is null and kind in ('reply', 'share')
+          and key in (select value from json_each(?2))`,
+    )
+      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)))
+      .all<{ key: string; artifact_id: string; thread_id: string | null }>();
+    for (const r of results)
+      liveUpdates.add(
+        JSON.stringify([r.key, r.artifact_id, r.thread_id ?? ""]),
+      );
+  }
   // #3363: revalidate permission pushes against the member's BusHub at send
   // time so a wait cleared or closed during quiet hours/bundling never sends,
   // and a later wait (different `since`) cannot revive an old notice.
@@ -730,6 +858,9 @@ async function stillWanted(
     if (r.kind === "update") continue;
     if (isPermissionPush(r)) {
       if (activePerm.has(r.key)) out.push(r);
+    } else if (isInboxUpdate(r)) {
+      if (liveUpdates.has(JSON.stringify([r.key, r.artifact_id, r.thread_id])))
+        out.push(r);
     } else if (isRolePush(r)) {
       if (activeRoles.has(r.key)) out.push(r);
     } else if (isHeldPush(r)) {
@@ -776,18 +907,38 @@ async function drainMember(
   now: number,
 ): Promise<number> {
   const prefs = await getPrefs(env, userId);
-  // The account's Needs you is the one switch: off drops the rows. An Update
-  // never sends, even one queued before Updates stopped pushing.
-  const live = rows.filter(
-    (r) => r.kind !== "update" && prefs.needsYou.browser,
-  );
-  const off = rows.filter((r) => !live.includes(r));
+  // The account's level is the one switch: Nothing drops the rows. A reply or a
+  // share only interrupts at "everything". An Update never sends, even one
+  // queued before Updates stopped pushing.
+  const wanted = (r: Pending): boolean =>
+    r.kind !== "update" &&
+    prefs.interrupt !== "none" &&
+    (!isInboxUpdate(r) || prefs.interrupt === "everything");
+  const live = rows.filter(wanted);
+  const off = rows.filter((r) => !wanted(r));
   if (off.length > 0) await dropRows(env, off);
+  const updates = off.filter((r) => r.kind === "update").length;
   const drops: Record<string, number> = {
-    needs_you_off: off.filter((r) => r.kind !== "update").length,
-    update: off.filter((r) => r.kind === "update").length,
+    needs_you_off: prefs.interrupt === "none" ? off.length - updates : 0,
+    interrupt_filtered:
+      prefs.interrupt === "mentions" ? off.length - updates : 0,
+    update: updates,
   };
   if (live.length === 0) {
+    logDrops(userId, drops);
+    return 0;
+  }
+  // A pause holds everything to when it ends, like quiet hours: nothing is lost.
+  const paused = pauseState(prefs, now);
+  if (paused.paused) {
+    await env.DB.batch(
+      live.map((r) =>
+        stmt(
+          env.DB,
+          "update push_pending set send_after = max(send_after, ?1) where id = ?2",
+        ).bind(paused.until, r.id),
+      ),
+    );
     logDrops(userId, drops);
     return 0;
   }

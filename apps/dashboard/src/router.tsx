@@ -19,7 +19,6 @@ import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
-import type { AgentsTab } from "./bus/nav";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
@@ -238,24 +237,26 @@ const movedTab = (path: string, hash: "projects" | "roles") =>
     },
   });
 
-/** #1293: the Agents sidebar page's tabs; `?in=` scopes the roster. */
-const agents = (path: AgentsTab) =>
-  createRoute({
-    getParentRoute: () => root,
-    path,
-    validateSearch: (s: Record<string, unknown>) => ({
-      ...(str(s.in) && { in: str(s.in) }),
-      ...(str(s.ns) && { ns: str(s.ns) }),
-    }),
-    component: function AgentsRoute() {
-      const q = useSearch({ strict: false }) as { in?: string };
-      return (
-        <BusRoute>
-          <AgentsPage tab={path} scope={q.in} />
-        </BusRoute>
-      );
-    },
-  });
+/**
+ * #3533 slice 2: the Agents page, one list with its details panel. `?in=`
+ * still scopes the list to a project: Settings › Agents › Projects links here
+ * with "See its agents".
+ */
+const agents = createRoute({
+  getParentRoute: () => root,
+  path: "/agents",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.in) && { in: str(s.in) }),
+  }),
+  component: function AgentsRoute() {
+    const q = useSearch({ strict: false }) as { in?: string };
+    return (
+      <BusRoute>
+        <AgentsPage scope={q.in} />
+      </BusRoute>
+    );
+  },
+});
 
 /** Settings › Agents (#3533): empty for anyone the bus pages are closed to. */
 function AgentsSettingsRoute() {
@@ -417,7 +418,7 @@ const routeTree = root.addChildren([
   search,
   archived,
   trash,
-  agents("/agents"),
+  agents,
   movedTab("/agents/namespaces", "projects"),
   movedTab("/agents/roles", "roles"),
   // #3293: Share notices are gone; old links land on Agents.

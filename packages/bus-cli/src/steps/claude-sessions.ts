@@ -155,23 +155,51 @@ export function sessionChecks(
     const live = st.claude_sessions ?? [];
     const judged = live.filter((s) => entryApplies(ctx, origin, s.cwd));
     const skipped = live.length - judged.length;
-    const bad = judged.filter((s) => s.state === "unlinked");
+    // #3593: a session can be "linked" and still be unlinked in practice. The
+    // daemon's view is its own binding; the proof a live connection carries is
+    // minted once, when that connection opens, and the client caches it. So a
+    // proof attempt for the session's own process that failed AFTER the last
+    // binding means the connection Claude is holding carries none, and every
+    // write says "this connection sent no link proof" until it reconnects.
+    const staleProof = (s: (typeof judged)[number]) =>
+      s.state === "linked" &&
+      s.pid !== undefined &&
+      (st.unbound_proofs ?? []).some(
+        (u) =>
+          u.pid === s.pid &&
+          u.at >= (s.linked_at ?? 0) &&
+          ctx.now() - u.at < DAY_MS,
+      );
+    const bad = judged.filter((s) => s.state === "unlinked" || staleProof(s));
     for (const s of bad)
-      out.push({
-        level: "fail",
-        head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is not linked.`,
-        notes: [
-          `What it posts can't be tied to it. Likely cause: ${s.cause === undefined ? CAUSE.no_helper_call : (CAUSE[s.cause] ?? `the daemon reports ${safeText(s.cause, 60)}`)}.`,
-          `Fix: restart the session; if it stays unlinked, start the bus in that folder, or update the daemon (${ctx.busCmd} install)`,
-        ],
-      });
+      out.push(
+        staleProof(s)
+          ? {
+              level: "fail",
+              head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is linked on the bus but its open connection carries no proof.`,
+              notes: [
+                "Its posts and asks aren't tied to it, and its answers won't reach it, until that connection is replaced.",
+                "Fix: in Claude Code run /mcp and Reconnect (or restart the session). A restart of the bus daemon does not replace it.",
+              ],
+            }
+          : {
+              level: "fail",
+              head: `Claude Code: the session ${safeText(s.name, 200)} in ${safeText(tilde(ctx, s.cwd), 200)} is not linked.`,
+              notes: [
+                `What it posts can't be tied to it. Likely cause: ${s.cause === undefined ? CAUSE.no_helper_call : (CAUSE[s.cause] ?? `the daemon reports ${safeText(s.cause, 60)}`)}.`,
+                `Fix: restart the session; if it stays unlinked, start the bus in that folder, or update the daemon (${ctx.busCmd} install)`,
+              ],
+            },
+      );
     if (bad.length > 0)
       out.push({
         level: "info",
         head: "Other causes the daemon can't see: the entry is signed in as a different member than this machine's owner, or CLAUDE_CONFIG_DIR differs between this shell and the chat.",
         notes: [],
       });
-    const linked = judged.filter((s) => s.state === "linked").length;
+    const linked = judged.filter(
+      (s) => s.state === "linked" && !staleProof(s),
+    ).length;
     if (bad.length === 0 && linked > 0)
       out.push({
         level: "pass",
