@@ -1,5 +1,5 @@
 // O1: self-host's one cron trigger (RECOVERY_CRON, every 2 min) runs the
-// lost index and thumbnail sweep each tick and the daily work on the first
+// lost index and thumbnail sweep on recovery turns and daily work on the first
 // tick in the daily slot (03:17 up to 03:30 UTC) that claims the UTC day; an
 // install still on DAILY_CRON (alone or with the tick) claims the same day,
 // so the daily work runs once a day. Each run logs cron_daily_ran
@@ -36,22 +36,30 @@ const ctxOf = () => {
     drain: () => Promise.all(pending),
   };
 };
-const ranDay = async () =>
-  (
-    await env.DB.prepare("select value from settings where key = ?")
-      .bind(DAILY_RAN_KEY)
-      .first<{ value: string }>()
-  )?.value ?? null;
+const ranDay = async () => {
+  const raw = await env.DB.prepare("select value from settings where key = ?")
+    .bind(DAILY_RAN_KEY)
+    .first<string>("value");
+  if (!raw) return null;
+  const claim = JSON.parse(raw);
+  expect(claim).toMatchObject({ state: "done", owner: expect.any(String) });
+  return claim.day as string;
+};
 
 /** One scheduled() call of `cron` at `t`; the waitUntil count once drained. */
 const fire = async (cron: string, t: number, e: Env = env as Env) => {
   const c = ctxOf();
-  await scheduled({ cron, scheduledTime: t }, e, c.ctx);
-  await c.drain();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(t);
+  try {
+    await scheduled({ cron, scheduledTime: t }, e, c.ctx);
+    await c.drain();
+  } finally {
+    clock.mockRestore();
+  }
   return c.pending.length;
 };
-// Sweep and run-version fan-out each register one task.
-const tickTasks = 2;
+// One aggregate waits for sweep, fan-out and the separate staged-maintenance RPC.
+const tickTasks = 1;
 const tick = (t: number) => fire(RECOVERY_CRON, t);
 const daily = (t: number, e?: Env) => fire(DAILY_CRON, t, e);
 
@@ -150,7 +158,7 @@ describe("the daily slot", () => {
 });
 
 describe("RECOVERY_CRON", () => {
-  it("an idle tick with thumbnails and push: the sweep and fan-out, four D1 statements, no daily work", async () => {
+  it("an idle tick with thumbnails and push: the sweep and fan-out, four parent statements and one staged boundary, no daily work", async () => {
     await scanDone();
     const { env: e, n } = counting({
       ...(env as Env),
@@ -167,15 +175,19 @@ describe("RECOVERY_CRON", () => {
     // settings read when no cursor is stored).
     // Far past every row this suite publishes: nothing to recover.
     expect(c.pending).toHaveLength(tickTasks);
-    await c.drain();
+    const [report] = (await c.drain()) as any[];
+    expect(report.complete).toBe(true);
+    expect(report.boundaries.map((r: any) => r.boundary)).toEqual(["stages"]);
+    expect(report.boundaries[0].census.statements).toBe(1);
+    expect(report.parent.census.statements).toBe(n.q);
     // The text and pdf-thumbnail windows (one indexed read each), the
     // drain's cursor read (#2719), the first-comment scan's marker read
-    // (#2953).
+    // (#2953), the upload protocol check, and the purge eligibility check.
     expect(n.q).toBe(4);
     expect(await ranDay()).toBeNull();
   });
 
-  it("an idle tick with push and without server thumbnails executes three D1 statements", async () => {
+  it("an idle tick with push and without server thumbnails executes three parent statements and one staged boundary", async () => {
     await scanDone();
     const { env: e, n } = counting(env as Env);
     const c = ctxOf();
@@ -185,7 +197,12 @@ describe("RECOVERY_CRON", () => {
       c.ctx,
     );
     await c.drain();
-    // Sweep, fan-out cursor and scan marker.
+    const report = (await Promise.all(c.pending))[0] as any;
+    expect(report.complete).toBe(true);
+    expect(report.boundaries.map((r: any) => r.boundary)).toEqual(["stages"]);
+    expect(report.boundaries[0].census.statements).toBe(1);
+    expect(report.parent.census.statements).toBe(n.q);
+    // Sweep, fan-out cursor and completed first-comment scan marker.
     expect(n.q).toBe(3);
   });
 
@@ -193,8 +210,8 @@ describe("RECOVERY_CRON", () => {
     const logs = await dailyLogs(async () => {
       expect(await tick(at(7, 3, 16))).toBe(tickTasks);
       expect(await ranDay()).toBeNull();
-      // All per-tick tasks and the daily job.
-      expect(await tick(at(7, 3, 18))).toBe(tickTasks + 1);
+      // The winning tick reserves its D1 budget for the daily job.
+      expect(await tick(at(7, 3, 18))).toBe(1);
       expect(await ranDay()).toBe("2026-01-07");
       // A repeated delivery of the same tick: the day is claimed.
       expect(await tick(at(7, 3, 18))).toBe(tickTasks);
@@ -204,15 +221,15 @@ describe("RECOVERY_CRON", () => {
     expect(logs[0]?.via).toBe("slot");
     expect(logs[0]?.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     // The next day's slot runs it again.
-    expect(await tick(at(8, 3, 18))).toBe(tickTasks + 1);
+    expect(await tick(at(8, 3, 18))).toBe(1);
     expect(await ranDay()).toBe("2026-01-08");
   });
 
   it("a missed 03:18 tick: 03:20 runs it; the slot's last tick, 03:28, would too", async () => {
-    expect(await tick(at(12, 3, 20))).toBe(tickTasks + 1);
+    expect(await tick(at(12, 3, 20))).toBe(1);
     expect(await ranDay()).toBe("2026-01-12");
     expect(await tick(at(12, 3, 22))).toBe(tickTasks);
-    expect(await tick(at(13, 3, 28))).toBe(tickTasks + 1);
+    expect(await tick(at(13, 3, 28))).toBe(1);
     expect(await ranDay()).toBe("2026-01-13");
   });
 
@@ -267,7 +284,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
 
   it("both triggers, 03:17 delivered late after the 03:18 tick: one run", async () => {
     const logs = await dailyLogs(async () => {
-      expect(await tick(at(17, 3, 18))).toBe(tickTasks + 1);
+      expect(await tick(at(17, 3, 18))).toBe(1);
       expect(await daily(at(17, 3, 17))).toBe(0);
     });
     expect(logs.map((l) => l.via)).toEqual(["slot"]);
@@ -280,30 +297,31 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
         daily(at(18, 3, 17)),
         tick(at(18, 3, 18)),
       ]);
-      // Both triggers share one daily claim.
-      expect(d + t).toBe(tickTasks + 1);
+      // Both triggers share one daily claim. The recovery tick only runs
+      // its normal tasks when the standalone trigger takes the daily job.
+      expect(d + t).toBe(d === 1 ? tickTasks + 1 : 1);
     });
     expect(logs).toHaveLength(1);
     expect(await ranDay()).toBe("2026-01-18");
   });
 
-  it("hosted (the scheduler's nightly call): runs every call, marks nothing", async () => {
+  it("hosted nightly retries share an owned completed-day claim", async () => {
     const e = { ...(env as Env), HOSTED: "1" };
     const logs = await dailyLogs(async () => {
       expect(await daily(at(19, 3, 17), e)).toBe(1);
-      expect(await daily(at(19, 3, 17), e)).toBe(1);
+      expect(await daily(at(19, 3, 17), e)).toBe(0);
     });
-    expect(logs.map((l) => l.via)).toEqual(["daily", "daily"]);
-    expect(await ranDay()).toBeNull();
+    expect(logs.map((l) => l.via)).toEqual(["daily"]);
+    expect(await ranDay()).toBe("2026-01-19");
   });
 
-  it("another non-oa: cron runs every call and marks the day, as before", async () => {
+  it("legacy non-oa: cron shares the same owned day and skips duplicates", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: at(20, 9, 0) });
     const logs = await dailyLogs(async () => {
       expect(await fire("0 9 * * *", at(20, 9, 0))).toBe(1);
-      expect(await fire("0 9 * * *", at(20, 9, 0))).toBe(1);
+      expect(await fire("0 9 * * *", at(20, 9, 0))).toBe(0);
     });
-    expect(logs).toHaveLength(2);
+    expect(logs).toHaveLength(1);
     expect(await ranDay()).toBe("2026-01-20");
   });
 });

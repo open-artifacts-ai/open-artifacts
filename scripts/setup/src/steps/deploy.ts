@@ -289,16 +289,48 @@ function planGuard(
  * non-deterministic bundle, a failed dry run or any missing piece gives
  * undefined, and an unknown hash never skips a deploy.
  */
-async function deployHash(ctx: Ctx): Promise<string | undefined> {
+export async function deployHash(
+  ctx: Pick<Ctx, "fs" | "root" | "wrangler">,
+  requireMaintenance = false,
+): Promise<string | undefined> {
   const fs = ctx.fs;
   const config = fs.read(join(ctx.root, CONFIG));
   if (config === null || !fs.hashTree || !fs.tempDir) return undefined;
+  if (requireMaintenance) {
+    const rendered = JSON.parse(stripComments(config));
+    if (
+      !rendered.durable_objects?.bindings?.some(
+        (b: { name: string; class_name: string }) =>
+          b.name === "DIRECTORY_SYNC" && b.class_name === "DirectorySync",
+      ) ||
+      !rendered.migrations?.some(
+        (m: { tag: string; new_sqlite_classes?: string[] }) =>
+          m.tag === "v3" && m.new_sqlite_classes?.includes("DirectorySync"),
+      )
+    )
+      return undefined;
+  }
   const bundle = async () => {
     const dir = fs.tempDir?.() as string;
     try {
       await ctx.wrangler(["deploy", "--dry-run", "--outdir", dir]);
       // Only the code: source maps embed the outdir and README.md a timestamp.
-      return fs.hashTree?.(dir, ["."], (rel) => /\.(m?js|wasm)$/.test(rel));
+      const found = new Set<string>();
+      const hash = fs.hashTree?.(dir, ["."], (rel) => {
+        const code = /\.(m?js|wasm)$/.test(rel);
+        if (requireMaintenance && /\.m?js$/.test(rel)) {
+          const text = fs.read(join(dir, rel)) ?? "";
+          for (const marker of [
+            "cron_daily_report",
+            "maintenance_statement_budget_exhausted",
+            "invalid_maintenance_request",
+          ])
+            if (text.includes(marker)) found.add(marker);
+          if (/maintenance\s*\(/.test(text)) found.add("entrypoint");
+        }
+        return code;
+      });
+      return requireMaintenance && found.size !== 4 ? undefined : hash;
     } finally {
       fs.removeTree?.(dir);
     }

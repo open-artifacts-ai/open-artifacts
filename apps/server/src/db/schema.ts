@@ -1123,24 +1123,76 @@ export const agentGrants = sqliteTable(
   (t) => [index("agent_grants_user_idx").on(t.userId)],
 );
 
-export const uploads = sqliteTable("uploads", {
-  id: text("id").primaryKey(),
-  artifactId: text("artifact_id").notNull(),
-  userId: text("user_id")
-    .notNull()
-    .references(() => users.id),
-  r2Key: text("r2_key").notNull(),
-  size: integer("size").notNull(),
-  contentType: text("content_type").notNull(),
-  path: text("path").notNull(),
-  createdAt: integer("created_at").notNull(),
-  consumed: integer("consumed").notNull().default(0),
-  // set once the signed PUT stored exactly `size` bytes
-  receivedAt: integer("received_at"),
-  // sha256 (hex) of the bytes the PUT stored; copied into the manifest digest at publish (#1490)
-  digest: text("digest"),
-  // Client-declared checksum; digest is populated only after R2 verifies the PUT.
-  expectedSha256: text("expected_sha256"),
+export const uploads = sqliteTable(
+  "uploads",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    r2Key: text("r2_key").notNull(),
+    size: integer("size").notNull(),
+    contentType: text("content_type").notNull(),
+    path: text("path").notNull(),
+    createdAt: integer("created_at").notNull(),
+    consumed: integer("consumed").notNull().default(0),
+    // set once the signed PUT stored exactly `size` bytes
+    receivedAt: integer("received_at"),
+    // sha256 (hex) of the bytes the PUT stored; copied into the manifest digest at publish (#1490)
+    digest: text("digest"),
+    // Client-declared checksum; digest is populated only after R2 verifies the PUT.
+    expectedSha256: text("expected_sha256"),
+    stageCell: integer("stage_cell"),
+    stageRevision: integer("stage_revision").notNull().default(0),
+    stagePhase: text("stage_phase"),
+    stageAttempt: text("stage_attempt"),
+    stageEtag: text("stage_etag"),
+    stageCharge: integer("stage_charge").notNull().default(0),
+    durableKey: text("durable_key"),
+  },
+  (t) => [
+    check(
+      "uploads_stage_cell_range",
+      sql`${t.stageCell} >= 0 and ${t.stageCell} < 2000`,
+    ),
+    check("uploads_stage_charge_nonnegative", sql`${t.stageCharge} >= 0`),
+    index("uploads_stage_member_idx")
+      .on(t.userId, t.stageCharge)
+      .where(sql`${t.stageCell} is not null`),
+    uniqueIndex("uploads_stage_cell_idx")
+      .on(t.userId, t.stageCell)
+      .where(sql`${t.stageCell} is not null`),
+    index("uploads_stage_artifact_idx")
+      .on(t.artifactId)
+      .where(sql`${t.stageCell} is not null`),
+    index("uploads_stage_reclaim_idx")
+      .on(t.id)
+      .where(sql`${t.stageCell} is not null`),
+    index("uploads_released_gc_idx")
+      .on(t.id)
+      .where(
+        sql`${t.stagePhase} = 'released' and ${t.consumed} = 2 and ${t.stageCell} is null`,
+      ),
+    uniqueIndex("uploads_durable_key_idx")
+      .on(t.durableKey)
+      .where(sql`${t.durableKey} is not null`),
+  ],
+);
+
+export const uploadLegacyGc = sqliteTable("upload_legacy_gc", {
+  r2Key: text("r2_key").primaryKey().notNull(),
+});
+
+export const uploadPurgeFences = sqliteTable("upload_purge_fences", {
+  artifactId: text("artifact_id").primaryKey().notNull(),
+  purgeNow: integer("purge_now").notNull().default(0),
+});
+
+export const uploadAdmissionRate = sqliteTable("upload_admission_rate", {
+  memberId: text("member_id").primaryKey().notNull(),
+  minute: integer("minute").notNull(),
+  starts: integer("starts").notNull(),
 });
 
 // ids handed out by create_upload before the first publish
@@ -1400,6 +1452,7 @@ export const githubRepos = sqliteTable(
     suspendedAt: integer("suspended_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    verificationGeneration: text("verification_generation"),
   },
   (t) => [
     index("github_repos_installation_idx").on(t.installationId),

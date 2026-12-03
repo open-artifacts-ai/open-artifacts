@@ -1,9 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import type { DirectoryMode, SyncStatus } from "@oa/shared";
+import { withoutBrokerProps } from "../auth/broker-transport.js";
 import { withoutCred } from "../auth/cred.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import type { AuditActor } from "../services/audit.js";
+import {
+  type MaintenanceJob,
+  type MaintenanceOptions,
+  runMaintenance,
+  validateMaintenance,
+} from "../services/maintenance.js";
 import * as otpWaitImpl from "../test-hooks/otp-wait.js";
 import {
   type KickReason,
@@ -35,10 +42,13 @@ const otpWait =
 export class DirectorySync extends DurableObject<Env> {
   private engine: SyncEngine;
   private box = new TokenBox();
+  private readonly maintenanceEnv: Env;
+  private maintenanceTail: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     // D1 reads retry on a storage failure (db/retry.ts), one wrapper per env.
     super(ctx, withRetries(env));
+    this.maintenanceEnv = env;
     this.engine = new SyncEngine(this.env, ctx.storage, ctx, this.box);
   }
 
@@ -132,6 +142,36 @@ export class DirectorySync extends DurableObject<Env> {
 
   enqueue(job: SyncJob): Promise<void> {
     return withoutCred(() => this.engine.enqueue(job));
+  }
+
+  async maintenance(job: MaintenanceJob, options: MaintenanceOptions) {
+    try {
+      validateMaintenance(job, options);
+    } catch {
+      return {
+        boundary: "invalid" as const,
+        error: "invalid_maintenance_request" as const,
+        invocation: crypto.randomUUID(),
+        complete: false,
+        census: { statements: 0, d1Calls: 0, failedCalls: 0, rejected: 1 },
+        r2Failures: 0,
+        progress: 0,
+      };
+    }
+    const work = this.maintenanceTail
+      .catch(() => {})
+      .then(() =>
+        withoutCred(() =>
+          withoutBrokerProps(() =>
+            runMaintenance(this.maintenanceEnv, job, options),
+          ),
+        ),
+      );
+    this.maintenanceTail = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
   }
 
   async alarm(): Promise<void> {

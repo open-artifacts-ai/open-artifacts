@@ -31,8 +31,8 @@ describe("RECOVERY_CRON idle tick CPU", () => {
       } as unknown as ExecutionContext;
       await scheduled({ cron: RECOVERY_CRON, scheduledTime: NOON }, e, ctx);
       await Promise.all(pending);
-      // Sweep and fan-out, outside the daily slot.
-      expect(pending).toHaveLength(2);
+      // Aggregate includes sweep, fan-out and the separately metered stages RPC.
+      expect(pending).toHaveLength(1);
     };
     const ms = await medianMs(idle);
     await budget(annotate, "idle RECOVERY_CRON tick", ms, 5);

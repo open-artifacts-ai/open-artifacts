@@ -1,8 +1,16 @@
 import { parseArgs } from "node:util";
+import { UPLOAD_MAINTENANCE_READY } from "../../../apps/server/src/maintenance-capability.ts";
 import { type Deps, makeApi, makeWrangler, realFs } from "./cf.ts";
 import { readState, writeState } from "./state.ts";
 import { NeedInput } from "./step.ts";
 import { withTokenFiles } from "./token-files.ts";
+import { uploadMaintenanceProof } from "./upload-maintenance-proof.ts";
+import {
+  claimUploadRollback,
+  enableUploadProtocol,
+  readUploadProtocol,
+  releaseUploadRollback,
+} from "./upload-protocol.ts";
 import { currentVersion } from "./worker.ts";
 
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
@@ -21,6 +29,11 @@ export async function rollbackCommand(
       "account-id": { type: "string" },
       "token-file": { type: "string" },
       json: { type: "boolean" },
+      "activate-upload-staging": { type: "boolean" },
+      "upload-drain-epoch": { type: "string" },
+      "upload-drained": { type: "boolean" },
+      "upload-compatible-version": { type: "string" },
+      "recover-upload-rollback": { type: "boolean" },
     },
   });
   const json = Boolean(v.json);
@@ -81,8 +94,109 @@ export async function rollbackCommand(
     report(ar ? "action_required" : "error", "args", (e as Error).message);
     return ar ? 2 : 1;
   }
+  const wrangler = makeWrangler(deps, root, () => accountId);
+  if (v["activate-upload-staging"] || v["recover-upload-rollback"]) {
+    if (argv.includes("--rollback")) {
+      report(
+        "error",
+        "upload_activation",
+        "Activation and rollback are separate commands.",
+      );
+      return 1;
+    }
+    if (v["activate-upload-staging"] && !UPLOAD_MAINTENANCE_READY) {
+      report(
+        "action_required",
+        "upload_activation",
+        "This staging-only build cannot activate uploads; install the validated scheduler repair first.",
+      );
+      return 2;
+    }
+    try {
+      const current = await readUploadProtocol(wrangler, name);
+      if (current.protocol === "2") {
+        report("ok", "upload_activation", "Staged uploads are already active.");
+        return 0;
+      }
+      const expected = v["upload-drain-epoch"];
+      const compatible = v["upload-compatible-version"];
+      if (!expected || !v["upload-drained"] || !compatible) {
+        report(
+          "action_required",
+          "upload_activation",
+          "Record this epoch, verify the serving Worker and drain incompatible invocations, then attest the proof with --upload-drain-epoch, --upload-compatible-version and --upload-drained.",
+          current,
+        );
+        return 2;
+      }
+      const serving = await currentVersion(
+        makeApi(deps, wrangler),
+        name,
+        accountId ?? "",
+      );
+      if (serving !== compatible) {
+        report(
+          "action_required",
+          "upload_activation",
+          "The currently serving version does not match the attested compatible version.",
+        );
+        return 2;
+      }
+      if (current.epoch !== expected) {
+        report(
+          "action_required",
+          "upload_activation",
+          "Rollback state changed. Recheck the serving Worker and obtain fresh drain evidence.",
+        );
+        return 2;
+      }
+      if (!v["activate-upload-staging"]) {
+        await releaseUploadRollback(wrangler, name, expected);
+        report(
+          "ok",
+          "upload_activation",
+          "Recovered rollback exclusion. Legacy upload protocol remains enabled.",
+        );
+        return 0;
+      }
+      const capability = await uploadMaintenanceProof({
+        fs,
+        root,
+        wrangler,
+        api: makeApi(deps, wrangler),
+        state,
+        name,
+        accountId: accountId ?? "",
+        compatible,
+      });
+      if (capability) {
+        report("action_required", "upload_activation", capability);
+        return 2;
+      }
+      if (
+        !(await enableUploadProtocol(
+          wrangler,
+          name,
+          expected,
+          Boolean(v["recover-upload-rollback"]),
+        ))
+      ) {
+        report(
+          "action_required",
+          "upload_activation",
+          "Rollback state changed. Recheck the serving Worker and obtain fresh drain evidence.",
+        );
+        return 2;
+      }
+      report("ok", "upload_activation", "Staged uploads activated.");
+      return 0;
+    } catch (e) {
+      report("error", "upload_activation", (e as Error).message);
+      return 1;
+    }
+  }
   const to = state.previousWorkerVersion;
-  const dashboard = `roll back in the dashboard: Workers → ${name} → Deployments`;
+  const dashboard = `inspect Workers → ${name} → Deployments and use the upload staging rollback procedure before changing the serving version`;
   if (!to) {
     report(
       "action_required",
@@ -91,7 +205,6 @@ export async function rollbackCommand(
     );
     return 2;
   }
-  const wrangler = makeWrangler(deps, root, () => accountId);
   let live: string | undefined;
   let readError: string | undefined;
   try {
@@ -110,6 +223,27 @@ export async function rollbackCommand(
     );
     return 2;
   }
+  // One primary D1 write both checks protocol and acquires exclusion.
+  // An ambiguous remote mutation keeps this lease until explicit recovery.
+  let lease: string | undefined;
+  try {
+    lease = await claimUploadRollback(wrangler, name);
+  } catch (e) {
+    report(
+      "action_required",
+      "rollback",
+      `Cannot acquire upload rollback exclusion: ${(e as Error).message}`,
+    );
+    return 2;
+  }
+  if (!lease) {
+    report(
+      "action_required",
+      "rollback",
+      "Staged uploads are active or a rollback needs recovery.",
+    );
+    return 2;
+  }
   try {
     await wrangler([
       "rollback",
@@ -121,7 +255,11 @@ export async function rollbackCommand(
       "-y",
     ]);
   } catch (e) {
-    report("error", "rollback", (e as Error).message);
+    report(
+      "error",
+      "rollback",
+      `Remote outcome is uncertain. Rollback exclusion remains held for recovery: ${(e as Error).message}`,
+    );
     return 1;
   }
   state.workerVersion = to;
@@ -129,6 +267,16 @@ export async function rollbackCommand(
   // The live code is no longer what the hash describes: the next run must deploy.
   state.deployHash = undefined;
   writeState(fs, root, state);
+  try {
+    await releaseUploadRollback(wrangler, name, lease);
+  } catch (e) {
+    report(
+      "action_required",
+      "rollback",
+      `Worker rolled back. Cannot confirm release of rollback exclusion: ${(e as Error).message}`,
+    );
+    return 2;
+  }
   report("ok", "rollback", `rolled ${name} back to ${to}`, { from: live, to });
   return 0;
 }
