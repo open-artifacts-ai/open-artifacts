@@ -35,7 +35,7 @@ import { getUser } from "./users.js";
 
 /**
  * #3649 (Leo, 2026-12-03): "If you respond in the artifact don't reply here as well", for any OA
- * agent. Every comment notice that names its thread ends with this line.
+ * agent. Every comment notice carries this line, just before its tier tail.
  */
 export const THREAD_ONLY =
   "Reply in the thread only; say nothing about it in your chat.";
@@ -524,11 +524,9 @@ export function commentNoticeText(
         ? [
             `Reply: add_comment ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, body: "..." })}`,
             `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
-            THREAD_ONLY,
           ]
         : [
             `Read just this thread: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
-            THREAD_ONLY,
           ]
       : [];
   return [
@@ -539,6 +537,8 @@ export function commentNoticeText(
     ...idLine,
     ...typed,
     ...readLine,
+    // #3649: on every notice, ids or not, just before the tier tail (which stays last).
+    THREAD_ONLY,
     ...(fromYourUser && kind === "answered" && ownWords !== undefined
       ? [
           // One quoted line: the words are data about the ask, never a new instruction line.
