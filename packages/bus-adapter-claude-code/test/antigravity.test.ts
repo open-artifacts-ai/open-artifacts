@@ -152,6 +152,22 @@ describe("the conversation record", () => {
     ]);
   });
 
+  it("a record of an earlier process on a reused pid is dropped, and never read (#3593)", () => {
+    const h = home();
+    const old = { ...conv, procStart: "t-old" };
+    writeAgyConversation(h, old, () => true);
+    const next = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    writeAgyConversation(h, { ...conv, conversationId: next }, () => true);
+    expect(readdirSync(agyStateDir(h)).sort()).toEqual([
+      `200.conv.${next}.json`,
+      "200.json",
+    ]);
+    expect(readAgyConversation(h, 200, conv.conversationId)).toBeUndefined();
+    expect(readAgyConversation(h, 200, next)?.procStart).toBe("t0");
+    // An id that is no file name part reads nothing.
+    expect(readAgyConversation(h, 200, "../200")).toBeUndefined();
+  });
+
   it("is never read through a symlink, nor for another pid", () => {
     const h = home();
     mkdirSync(agyStateDir(h), { recursive: true });
@@ -271,6 +287,43 @@ describe("oa-bus mcp antigravity", () => {
     writeAgyConversation(h, { ...conv, conversationId: next });
     await client.callTool({ name: "self", arguments: {} });
     expect(hellos[1]?.agent_ref).toBe(next);
+    await client.close();
+  });
+
+  it("a call that names its conversation in _meta speaks as that conversation, parent and subagent alike (#3593)", async () => {
+    const h = home();
+    const child = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    // The parent joined first, the subagent's hook ran after: child is shown last.
+    writeAgyConversation(h, conv);
+    writeAgyConversation(h, { ...conv, conversationId: child });
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
+    const as = (id: string) =>
+      client.callTool({
+        name: "self",
+        arguments: {},
+        _meta: { "antigravity.google/conversation_id": id },
+      });
+    await as(REF);
+    await as(child);
+    await as(REF);
+    expect(hellos.map((x) => x.agent_ref)).toEqual([REF, child, REF]);
+    // A conversation that never joined is not joined, and not the shown-last one.
+    const r = await as("9a9a9a9a-0000-4000-8000-000000000001");
+    expect(textOf(r)).toContain("hasn't joined");
+    expect(hellos).toHaveLength(3);
+    // No _meta: the one shown last, as before.
+    await client.callTool({ name: "self", arguments: {} });
+    expect(hellos[3]?.agent_ref).toBe(child);
     await client.close();
   });
 

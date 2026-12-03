@@ -219,7 +219,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     // packages/bus-daemon/test/antigravity.starting.test.ts copies this shape
     // (pinnedHook); a change here must change it there.
     expect(agyHookCommand(["/bin/oa-bus"], "/tmp/it's here/.oa-bus")).toBe(
-      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; } && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
+      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && w="$d/$PPID.watch.json" && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$w" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && s=$(sed -n 's/.*"agyStart":"\\([^"]*\\)".*/\\1/p' "$w" 2>/dev/null) && c=$(sed -n 's/.*"procStart":"\\([^"]*\\)".*/\\1/p' "$f" 2>/dev/null) && [ -n "$s" ] && [ "$s" = "$c" ] && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; }; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
     );
   });
 
@@ -301,6 +301,42 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       `${process.pid}.watch.json`,
     ]);
     expect(readdirSync(h).sort()).toEqual(["antigravity", "evil.json"]);
+  });
+
+  it("a record left by an earlier process on a reused pid never takes the fast path (#3593)", () => {
+    const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
+    const cmd = agyHookCommand(["/bin/echo", "ran"], h);
+    const run = (conv: string) =>
+      execFileSync("/bin/sh", ["-c", cmd], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: h,
+          ANTIGRAVITY_CONVERSATION_ID: conv,
+        },
+      }).trim();
+    // The old process's conversation record, left behind on this pid.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t-old",
+      conversationId: REF,
+      cwd: "/w",
+    });
+    // The new process (start t-new) has a live watcher of its own.
+    writeFileSync(
+      join(h, "antigravity", `${process.pid}.watch.json`),
+      `${JSON.stringify({ pid: process.pid, procStart: "w0", agyStart: "t-new" })}\n`,
+    );
+    expect(run(REF)).toBe("ran agy-hello");
+    // The shown-last file was not overwritten from the stale record either.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t-new",
+      conversationId: "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f",
+      cwd: "/w",
+    });
+    expect(run(REF)).toBe("ran agy-hello");
+    expect(readAgyConversation(h, process.pid)?.procStart).toBe("t-new");
   });
 
   it("conversations alternating on one agy process each hit their own fast path, and the shell keeps the shown-last record current (#3593)", () => {

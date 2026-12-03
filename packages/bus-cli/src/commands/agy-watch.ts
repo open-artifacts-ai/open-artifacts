@@ -360,8 +360,10 @@ export async function agyWatch(
   const hand = async (f: AgyDeliver, via: DaemonClient) => {
     const id = f.msg_id;
     if (handing.has(id)) return;
-    // Only the conversation the hook recorded for this agy process, ever.
-    const conv = readAgyConversation(ctx.home, agy);
+    // Only a conversation the hook recorded for this agy process, ever (#3593:
+    // any one it joined, not only the one shown last; the push names its
+    // conversation and agentapi sends to it by id).
+    const conv = readAgyConversation(ctx.home, agy, f.conversation_id);
     if (
       !conv ||
       conv.procStart !== agyStart ||

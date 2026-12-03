@@ -186,6 +186,16 @@ export function writeAgyConversation(
     renameSync(tmp, file);
   }
   for (const name of readdirSync(dir)) {
+    // #3593: a record of an earlier process on this reused pid is not trusted.
+    const cm = /^(\d+)\.conv\.[^/]+\.json$/.exec(name);
+    if (cm && Number(cm[1]) === c.pid) {
+      const old = readOwnJson(join(dir, name)) as
+        | { procStart?: unknown }
+        | undefined;
+      if (old?.procStart !== c.procStart)
+        rmSync(join(dir, name), { force: true });
+      continue;
+    }
     // agy S3: the watcher's files of a gone agy process go with its record.
     const m = /^(\d+)(?:\.watch|\.sent|\.conv\.[^/]+)?\.json$/.exec(name);
     if (m && Number(m[1]) !== c.pid && !alive(Number(m[1])))
@@ -200,11 +210,17 @@ export function writeAgyConversation(
 export function readAgyConversation(
   busHome: string,
   pid: number,
+  /** #3593: that conversation's own record, not the one shown last. */
+  conversationId?: string,
 ): AgyConversation | undefined {
   let fd: number;
   try {
     fd = openSync(
-      join(agyStateDir(busHome), `${pid}.json`),
+      conversationId === undefined
+        ? join(agyStateDir(busHome), `${pid}.json`)
+        : FILE_SAFE_ID.test(conversationId)
+          ? convFile(busHome, pid, conversationId)
+          : "/nonexistent-oa-agy-record",
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
@@ -223,6 +239,7 @@ export function readAgyConversation(
       doc.pid !== pid ||
       typeof doc.procStart !== "string" ||
       !ref.success ||
+      (conversationId !== undefined && ref.data !== conversationId) ||
       typeof doc.cwd !== "string" ||
       !isAbsolute(doc.cwd)
     )
@@ -653,6 +670,9 @@ export type AntigravityDeps = {
   ppid?: number;
 };
 
+/** The `_meta` key agy puts the calling conversation's id under (#3393). */
+export const AGY_META_CONVERSATION = "antigravity.google/conversation_id";
+
 /**
  * The bus tools for agy. Each call finds the agy process above this server,
  * reads the conversation its hook last reported, and says hello for it on a
@@ -674,7 +694,17 @@ export function antigravityServer(deps: AntigravityDeps): Server {
       const agy = findAgy(ppid, proc);
       if (agy === undefined) return refused(NOT_UNDER_AGY);
       const start = deps.procStart(agy);
-      const conv = readAgyConversation(deps.busHome(), agy);
+      // #3593: agy names the calling conversation in the call's _meta; that
+      // conversation's own record answers, so a parent and a subagent on one
+      // process each speak as themselves. Without it: the one shown last.
+      const named = (req.params._meta as Record<string, unknown> | undefined)?.[
+        AGY_META_CONVERSATION
+      ];
+      const conv = readAgyConversation(
+        deps.busHome(),
+        agy,
+        typeof named === "string" ? named : undefined,
+      );
       if (!conv || start === null || conv.procStart !== start)
         return refused(AGY_NOT_JOINED);
       const hello = agyHello(conv);

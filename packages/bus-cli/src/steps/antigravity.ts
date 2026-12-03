@@ -53,7 +53,8 @@ const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
  * so conversations alternating on one process each hit it; the shell then
  * copies that record over `<pid>.json`, the one shown last, which the
  * watcher and the MCP server read) AND the watcher its watch
- * file names still runs (agy S3). A watcher that died, even by SIGKILL, so
+ * file names still runs AND that file's agy start time is the record's (a
+ * reused pid's old records never match its new process) (agy S3). A watcher that died, even by SIGKILL, so
  * sends the next call to Node, which asks the session to start it again;
  * Node also checks the watcher's start time, which the shell can't.
  */
@@ -66,10 +67,14 @@ export function agyHookCommand(busBin: string[], busHome: string): string {
     `[ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && ` +
     `case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && ` +
     `grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && ` +
+    `w="$d/$PPID.watch.json" && ` +
+    `p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$w" 2>/dev/null) && ` +
+    `[ -n "$p" ] && kill -0 "$p" 2>/dev/null && ` +
+    `s=$(sed -n 's/.*"agyStart":"\\([^"]*\\)".*/\\1/p' "$w" 2>/dev/null) && ` +
+    `c=$(sed -n 's/.*"procStart":"\\([^"]*\\)".*/\\1/p' "$f" 2>/dev/null) && ` +
+    `[ -n "$s" ] && [ "$s" = "$c" ] && ` +
     `{ cmp -s "$f" "$d/$PPID.json" 2>/dev/null || ` +
-    `{ cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; } && ` +
-    `p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && ` +
-    `[ -n "$p" ] && kill -0 "$p" 2>/dev/null; ` +
+    `{ cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; }; ` +
     `then echo '{}'; else exec ${argv}; fi`
   );
 }
