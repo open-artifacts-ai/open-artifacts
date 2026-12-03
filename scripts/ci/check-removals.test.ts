@@ -415,9 +415,15 @@ describe("composed SQL", () => {
   it("a harmless batch passes", () => {
     expect(
       prevOnly(
-        'db.exec("select 1; select id from widgets; -- legacy; done\n");',
+        'db.exec("select 1; select id from widgets; -- legacy; done\\n");',
       ),
     ).toEqual([]);
+  });
+
+  it("a code file that does not parse fails closed with the guidance", () => {
+    expect(() => prevOnly("const x = ;")).toThrow(
+      /w\.ts does not parse.*Database migrations are additive/,
+    );
   });
 
   it("a generated column that is dropped while still read fails", () => {

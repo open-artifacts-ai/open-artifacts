@@ -330,6 +330,16 @@ function returns(n: ts.Node): ts.Expression[] | null {
 export function scanAll(code: File[]): Scanned {
   const drizzle = drizzleIndex(code);
   const sfs = code.map(parse);
+  // Fail closed: a file the parser cannot read could hide any query.
+  sfs.forEach((sf, i) => {
+    const diags = (sf as unknown as { parseDiagnostics?: ts.Diagnostic[] })
+      .parseDiagnostics;
+    const d = diags?.[0];
+    if (d)
+      throw new Error(
+        `${code[i]?.path} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")}), so its queries cannot be checked for removed columns. ${GUIDANCE}`,
+      );
+  });
   const local: Map<string, Decl | null>[] = sfs.map(() => new Map());
   const exported = new Map<string, Decl | null>();
   const put = (m: Map<string, Decl | null>, name: string, d: Decl) =>
