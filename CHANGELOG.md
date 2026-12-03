@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.324.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.324.0...v0.324.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **billing:** route Business inquiries to the recorded contact form ([#3730](https://github.com/open-artifacts-ai/open-artifacts/issues/3730)) ([eee76c1](https://github.com/open-artifacts-ai/open-artifacts/commit/eee76c191793c51f83619ff5cd93e88fba039afd))
+
 ## [0.324.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.323.1...v0.324.0) (2026-12-03)
 
 
