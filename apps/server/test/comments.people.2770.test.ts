@@ -24,7 +24,10 @@ import {
   editComment,
 } from "../src/services/comments.js";
 import { PERSON_MENTIONS_PER_DAY } from "../src/services/inbox-items.js";
-import { MENTION_SEARCHES_PER_MIN } from "../src/services/mention-candidates.js";
+import {
+  MENTION_SEARCHES_PER_MIN,
+  mentionCandidates,
+} from "../src/services/mention-candidates.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -472,6 +475,28 @@ describe("the candidates route", () => {
     );
   });
 
+  it("returns no directory candidates to a guest, even for an exact member email", async () => {
+    const id = await mkArtifact([sam, pat, guest]);
+    const search = (u: U) =>
+      mentionCandidates(E, id, u.member, view(u), pat.email);
+    expect((await search(sam)).items.map((item) => item.id)).toContain(
+      pat.userId,
+    );
+    expect(await search(guest)).toEqual({ items: [] });
+    expect(
+      await mentionCandidates(
+        E,
+        id,
+        guest.member,
+        view(guest),
+        pat.email,
+        undefined,
+        undefined,
+        {},
+      ),
+    ).toEqual({ items: [] });
+  });
+
   it("commenters see readers (owner included); guests and signed-out get none (#3376)", async () => {
     const id = await mkArtifact([sam, pat, guest]);
     // None: an empty answer, or the write refused for a caller who can't comment on this page.
@@ -481,7 +506,10 @@ describe("the candidates route", () => {
     expect(samHits.map((i) => i.id)).toEqual([pat.userId]);
     const ownerHits = await none(await find(id, sam, owner.email));
     expect(ownerHits.map((i) => i.id)).toContain(owner.userId);
-    expect(await none(await find(id, guest, "pat"))).toEqual([]);
+    const guestResponse = await find(id, guest, "pat");
+    expect([200, 403, 404]).toContain(guestResponse.status);
+    if (guestResponse.ok)
+      expect(await guestResponse.json()).toEqual({ items: [] });
     expect(
       (
         await api(app, R.artifactMentionCandidates(id), null, {

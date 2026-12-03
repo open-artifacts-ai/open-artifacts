@@ -26,7 +26,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
-import type { StoredAsk } from "../src/runtime/comments-store.js";
+import { askMembers, type StoredAsk } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -762,6 +762,142 @@ describe("deciders (#2381)", () => {
     return l.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask;
   };
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
+
+  it("counts a named agent and its person once toward the hand-off limit", () => {
+    const ask: StoredAsk = {
+      question: "Who decides?",
+      closed: false,
+      options: OPTS,
+      decider: "sam",
+      to: [
+        { kind: "agent", key: "agent:one", name: "One", owner: "maya" },
+        { kind: "user", key: "maya" },
+      ],
+    };
+    expect([...askMembers(ask, "leo")].sort()).toEqual(["leo", "maya", "sam"]);
+  });
+
+  it("passes a work ask back and forth at most three times, keeping the passer", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId]);
+    let expectedMoves = 0;
+    const pass = (from: U, to: U) =>
+      api(app, R.commentAskDecider(s.id, t.id, cidOf(t)), from.cookie, {
+        method: "POST",
+        body: { passTo: to.userId, reason: "Owns pricing", expectedMoves },
+      });
+    expect((await pass(viewer, editor)).status).toBe(403);
+    expect((await pass(owner, viewer)).status).toBe(400);
+    for (const [from, to] of [
+      [owner, editor],
+      [editor, owner],
+      [owner, editor],
+    ] as const) {
+      const r = await pass(from, to);
+      expect(r.status).toBe(200);
+      expectedMoves++;
+      const a = ((await r.json()) as Comment).ask;
+      expect(a?.decider?.id).toBe(to.userId);
+      expect(a?.to.map((p) => p.id)).toContain(from.userId);
+    }
+    expect((await pass(editor, owner)).status).toBe(409);
+    expect(await listAsk(s.id, owner, cidOf(t))).toMatchObject({
+      role: "weigh",
+      handoffs: Array.from({ length: 3 }, () => ({ reason: "Owns pricing" })),
+    });
+    const reclaimed = await takeBack(s.id, t.id, cidOf(t), owner);
+    expect(reclaimed.status).toBe(200);
+    const back = ((await reclaimed.json()) as Comment).ask;
+    expect(back?.handoffs?.at(-1)).toMatchObject({
+      takeBack: true,
+      from: { id: editor.userId },
+      to: { id: owner.userId },
+    });
+    expect(back?.canPass).toBeUndefined();
+  });
+
+  it("keeps a full ask at ten people and lets an existing editor decide", async () => {
+    const s = await setup({ visibility: "team" });
+    const extra = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => mk(`s4-full-${i}`)),
+    );
+    const t = await ask(s.id, [
+      owner.userId,
+      editor.userId,
+      ...extra.map((u) => u.userId),
+    ]);
+    await api(app, R.shares(s.id), owner.cookie, {
+      method: "PUT",
+      body: { email: stranger.email, role: "editor" },
+    });
+    const pass = (passTo: string) =>
+      api(app, R.commentAskDecider(s.id, t.id, cidOf(t)), owner.cookie, {
+        method: "POST",
+        body: { passTo, expectedMoves: 0 },
+      });
+    expect(t.comments[0]?.ask?.passWithin).toHaveLength(10);
+    const refused = await pass(stranger.userId);
+    expect(refused.status).toBe(400);
+    expect((await errOf(refused)).message).toContain("ten people");
+    expect((await pass(editor.userId)).status).toBe(200);
+    expect((await listAsk(s.id, editor, cidOf(t)))?.to).toHaveLength(10);
+  });
+
+  it("shows candidate editors only to the current decider of the named ask", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId]);
+    const choices = async (u: U, q: string) => {
+      const r = await api(app, R.artifactMentionCandidates(s.id), u.cookie, {
+        method: "POST",
+        body: { q, passFor: { threadId: t.id, commentId: cidOf(t) } },
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { items: { id: string }[] }).items.map(
+        (p) => p.id,
+      );
+    };
+    expect(await choices(owner, "")).toContain(editor.userId);
+    expect(await choices(owner, viewer.email)).toEqual([]);
+    expect(await choices(editor, owner.email)).toEqual([]);
+    expect(await choices(viewer, editor.email)).toEqual([]);
+  });
+
+  it("rejects risky, stale, token and post-decision hand-offs", async () => {
+    const s = await setup();
+    const risky = await ask(s.id, [owner.userId], {
+      recommended: undefined,
+      options: [
+        { id: "merge", label: "Merge", action: "merge" },
+        { id: "wait", label: "Wait" },
+      ],
+    });
+    const send = (t: Thread, auth: string, to: U, expectedMoves = 0) =>
+      api(app, R.commentAskDecider(s.id, t.id, cidOf(t)), auth, {
+        method: "POST",
+        body: { passTo: to.userId, expectedMoves },
+      });
+    expect((await send(risky, owner.cookie, editor)).status).toBe(403);
+    const t = await ask(s.id, [editor.userId]);
+    const pat = await createPat(E, owner.userId, "pass-ask");
+    expect((await send(t, pat.token, editor)).status).toBe(403);
+    await answer(s.id, t.id, cidOf(t), editor, "wide");
+    expect((await send(t, owner.cookie, editor)).status).toBe(200);
+    const reopened = await listAsk(s.id, editor, cidOf(t));
+    expect(reopened?.role).toBe("decide");
+    expect(reopened?.answer).toBeUndefined();
+    const row = await E.DB.prepare(
+      "select open from artifact_asks where comment_id=? and addressee=?",
+    )
+      .bind(cidOf(t), editor.userId)
+      .first();
+    expect(row?.open).toBe(1);
+    expect((await send(t, editor.cookie, owner, 1)).status).toBe(200);
+    expect((await send(t, owner.cookie, editor, 0)).status).toBe(409);
+    expect((await answer(s.id, t.id, cidOf(t), owner, "compact")).status).toBe(
+      200,
+    );
+    expect((await send(t, owner.cookie, editor, 2)).status).toBe(409);
+  });
 
   it("the asker's own user decides by default; the others weigh in", async () => {
     const s = await setup();
@@ -1869,6 +2005,35 @@ describe("ask_answered notice (#1535)", () => {
     expect(
       await yesFor({ name: "Other", version: null, via: via("tokA") }),
     ).toBe(false);
+  });
+
+  it("tells only the posting agent to read the new decider without carrying the reason", async () => {
+    const s = await setup();
+    const { t, cid } = await askFrom(owner, s.id);
+    bus.clear();
+    const response = await api(
+      app,
+      R.commentAskDecider(s.id, t.id, cid),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          passTo: editor.userId,
+          expectedMoves: 0,
+          reason: "private reason",
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    const notices = bus.sent.filter((n) => n.notice.kind === "ask_passed");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.notice).toMatchObject({
+      to: ASKER,
+      userId: editor.userId,
+      threadId: t.id,
+      commentId: cid,
+    });
+    expect(notices[0]?.notice.text).not.toContain("private reason");
   });
 
   it("delivers the teammate’s typed work choice to the posting agent only", async () => {

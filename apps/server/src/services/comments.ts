@@ -1,7 +1,9 @@
 import { Buffer } from "node:buffer";
 import {
+  type AccessLevel,
   type Anchor,
   type ArtifactAgent,
+  ASK_PASSES_MAX,
   ASK_TO_MAX,
   type AskInput,
   AskInputSchema,
@@ -22,8 +24,10 @@ import {
   isId,
   type KeyRef,
   MENTIONS_MAX,
+  type Member,
   type MentionDelivery,
   type PageAgent,
+  type PassAskBody,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -34,13 +38,16 @@ import {
   accessLevel,
   type Caller,
   callerOf,
+  capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  askMembers,
   bodyOk,
   type HeldAgent,
   type LatestActivity,
@@ -129,6 +136,7 @@ import {
   type DeliveryState,
   notifyAgent,
   notifyAnswered,
+  notifyAskPassed,
   observedAway,
   type RosterAgent,
   roleIdFromKey,
@@ -1297,6 +1305,10 @@ function userIds(c: StoredComment, into: Set<string>): void {
   for (const p of c.ask.to) into.add(p.kind === "user" ? p.key : p.owner);
   if (c.ask.answer?.by.kind === "user") into.add(c.ask.answer.by.ref);
   if (c.ask.decider) into.add(c.ask.decider);
+  for (const move of c.ask.handoffs ?? []) {
+    into.add(move.from);
+    into.add(move.to);
+  }
   for (const p of c.ask.history ?? [])
     if (p.by.kind === "user") into.add(p.by.ref);
 }
@@ -1485,10 +1497,41 @@ const deciderFields = (
 ) => {
   const who = ask.decider ?? c.author.ref;
   const role = roleOf(c, ask, viewer);
+  const moves = ask.handoffs ?? [];
+  const canPass =
+    role === "decide" &&
+    !viewer.readOnly &&
+    viewer.moderator &&
+    !outsider(viewer) &&
+    !ask.answer &&
+    !ask.closed &&
+    !ask.withdrawn &&
+    !ask.replacedBy &&
+    !ask.confirm &&
+    !ask.options.some((o) => o.action) &&
+    moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
+  const members = askMembers(ask, c.author.ref);
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
     decider: authorView({ kind: "user", ref: who }, viewer, users),
-    ...(named
+    ...(canPass
+      ? {
+          canPass: true,
+          ...(members.size >= ASK_TO_MAX ? { passWithin: [...members] } : {}),
+        }
+      : {}),
+    ...(moves.length
+      ? {
+          handoffs: moves.map((m) => ({
+            from: authorView({ kind: "user", ref: m.from }, viewer, users),
+            to: authorView({ kind: "user", ref: m.to }, viewer, users),
+            at: m.at,
+            ...(m.reason ? { reason: maskBody(m.reason, pairs) } : {}),
+            ...(m.takeBack ? { takeBack: true as const } : {}),
+          })),
+        }
+      : {}),
+    ...(named && !moves.length
       ? { chosenBy: authorView(c.author, viewer, users, c.createdAt) }
       : {}),
     ...(role ? { role } : {}),
@@ -1540,6 +1583,9 @@ const maskHeld = (v: Comment): Comment => {
             })),
             recommended: undefined,
             picks: [],
+            handoffs: undefined,
+            passWithin: undefined,
+            canPass: undefined,
             answer: undefined,
           },
         }
@@ -3951,6 +3997,113 @@ export async function answerAsk(
   return commentView(env, c, viewer);
 }
 
+async function tellAskerOfPass(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  c: StoredComment,
+  version: number,
+  decider: string,
+) {
+  const agent = await askingAddress(
+    env,
+    artifactId,
+    threadId,
+    c.author,
+    c.createdAt,
+  );
+  await notifyAskPassed(
+    env,
+    artifactId,
+    version,
+    threadId,
+    c.id,
+    c.author.ref,
+    agent,
+    decider,
+  );
+}
+
+export function eligibleDecider(
+  person: Member,
+  level: AccessLevel | undefined,
+): boolean {
+  return (
+    !isGuestRole(person.role) &&
+    !capsReads(capOfCaller(callerOf(person))) &&
+    !!level &&
+    meetsLevel(level, "editor")
+  );
+}
+
+export async function passAsk(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  body: PassAskBody,
+  after: Announce,
+) {
+  if (
+    who.kind !== "user" ||
+    who.agent ||
+    !who.typed ||
+    !viewer.moderator ||
+    outsider(viewer) ||
+    (await guestWho(env, who))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only the decider can pass this ask in the web app",
+    );
+  const before = await storedAsk(env, artifactId, threadId, commentId);
+  if (deciderOf(before.ask, before.author) !== who.id)
+    throw new ApiError(
+      "forbidden",
+      "Only the current decider can pass this ask",
+    );
+  const target = await getUser(env, body.passTo);
+  const level =
+    target && (await accessLevel(env, callerOf(target), artifactId));
+  if (!target || !eligibleDecider(target, level?.level))
+    throw new ApiError(
+      "bad_request",
+      "Choose a team member who can edit this page",
+    );
+  const c = await call(() =>
+    stub(env, artifactId).commentsPass({
+      ...body,
+      threadId,
+      commentId,
+      by: actorOf(who),
+      rate: rateKeyOf(who),
+    }),
+  );
+  if (c.ask) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
+    );
+    await indexAsk(
+      env,
+      artifactId,
+      threadId,
+      commentId,
+      [],
+      target.id,
+      askInfo(c),
+      held,
+    );
+    await inBackground(
+      after.ctx,
+      tellAskerOfPass(env, artifactId, threadId, c, after.version, target.id),
+    );
+  }
+  invalidateAskSlotsCache(artifactId);
+  return commentView(env, c, viewer);
+}
+
 /**
  * #2381: the asker's own user takes the decision back from the person the
  * asking agent named: 404 without an ask, 403 unless the caller is the ask's
@@ -3963,6 +4116,7 @@ export async function takeBackAsk(
   commentId: string,
   who: CommentWho,
   viewer: CommentViewer,
+  after?: Announce,
 ): Promise<Comment> {
   // The person's own browser session: never an agent or a token.
   if (who.kind !== "user" || who.agent || who.typed !== true)
@@ -3989,6 +4143,11 @@ export async function takeBackAsk(
       c.author.ref,
       deciderOf(before.ask, before.author),
       askInfo(c),
+    );
+  if (after && before.ask.handoffs?.length)
+    await inBackground(
+      after.ctx,
+      tellAskerOfPass(env, artifactId, threadId, c, after.version, who.id),
     );
   invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);

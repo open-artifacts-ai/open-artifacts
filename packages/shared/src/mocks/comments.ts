@@ -475,6 +475,7 @@ export function createCommentMock({
         to: [mine(), maya, other, priya, lee, dana],
         decider: mine(),
         role: "decide",
+        canPass: true,
         picks: [
           { by: maya, optionId: "a", at: at(50), typed: true },
           { by: other, optionId: "a", at: at(45), typed: true },
@@ -1217,6 +1218,21 @@ export function createCommentMock({
   const answer = `${A}/:tid/comments/:cid/answer`;
   const challenge = `${A}/:tid/comments/:cid/answer/challenge`;
   const handlers = [
+    ...(seedDeciders
+      ? [
+          http.post(
+            "*/api/v1/artifacts/:id/mention-candidates",
+            async ({ request }) => {
+              const { q } = (await request.json()) as { q: string };
+              return HttpResponse.json({
+                items: other.name.toLowerCase().includes(q.toLowerCase())
+                  ? [other]
+                  : [],
+              });
+            },
+          ),
+        ]
+      : []),
     http.post(challenge, async ({ params }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
       if (bad) return bad;
@@ -1327,22 +1343,53 @@ export function createCommentMock({
       emit(String(params.id), open(String(params.id)));
       return HttpResponse.json(c);
     }),
-    http.post(`${A}/:tid/comments/:cid/ask/decider`, ({ params }) => {
-      const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
-      if (bad) return bad;
-      const c = list(String(params.id))
-        .find((x) => x.id === params.tid)
-        ?.comments.find((x) => x.id === params.cid);
-      if (!c?.ask) return err("not_found", "Not found");
-      if (!c.ask.canTakeBack)
-        return err("forbidden", "Only the person who asked can take it back");
-      c.ask.decider = mine();
-      c.ask.role = "decide";
-      c.ask.chosenBy = undefined;
-      c.ask.canTakeBack = undefined;
-      emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(c);
-    }),
+    http.post(
+      `${A}/:tid/comments/:cid/ask/decider`,
+      async ({ params, request }) => {
+        const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+        if (bad) return bad;
+        const c = list(String(params.id))
+          .find((x) => x.id === params.tid)
+          ?.comments.find((x) => x.id === params.cid);
+        if (!c?.ask) return err("not_found", "Not found");
+        const body = (await request.json()) as {
+          passTo?: string;
+          reason?: string;
+          expectedMoves?: number;
+        };
+        if (body.passTo) {
+          if (
+            !c.ask.canPass ||
+            body.passTo !== other.id ||
+            body.expectedMoves !== (c.ask.handoffs?.length ?? 0)
+          )
+            return err("conflict", "Open the ask again");
+          c.ask.handoffs = [
+            ...(c.ask.handoffs ?? []),
+            {
+              from: mine(),
+              to: other,
+              at: new Date().toISOString(),
+              reason: body.reason,
+            },
+          ];
+          c.ask.decider = other;
+          c.ask.role = "weigh";
+          c.ask.canPass = undefined;
+          c.ask.chosenBy = undefined;
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(c);
+        }
+        if (!c.ask.canTakeBack)
+          return err("forbidden", "Only the person who asked can take it back");
+        c.ask.decider = mine();
+        c.ask.role = "decide";
+        c.ask.chosenBy = undefined;
+        c.ask.canTakeBack = undefined;
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      },
+    ),
     http.get(base, async ({ params, request }) => {
       await delay(0);
       const bad = guard(params.id);

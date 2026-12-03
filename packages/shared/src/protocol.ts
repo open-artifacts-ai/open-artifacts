@@ -46,7 +46,9 @@ import { utf8Exceeds } from "./utf8.js";
  * document x/y positions. Both ends gate them on the peer announcement.
  */
 export const PROTOCOL_ELEMENT_PINS = 9;
-export const PROTOCOL_VERSION = PROTOCOL_ELEMENT_PINS;
+/** A newer HTML version can re-find an earlier version’s element or use its heading. */
+export const PROTOCOL_ELEMENT_VERSIONS = 10;
+export const PROTOCOL_VERSION = PROTOCOL_ELEMENT_VERSIONS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -515,6 +517,7 @@ export const ShellToArtifactSchema = z.union([
           resolved: z.boolean().optional(),
           /** #1657: a pin whose page changed since it was placed (the card says so too). */
           changed: z.boolean().optional(),
+          earlierVersion: z.literal(true).optional(),
           /** #2019: what the pin's bubble shows (pins on images and pdfs only). */
           badge: PinBadgeSchema.optional(),
           /** #2426: an unanswered ask for this viewer: the mark is amber and says "Ask". */

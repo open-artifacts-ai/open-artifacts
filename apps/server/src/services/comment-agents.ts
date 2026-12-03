@@ -748,26 +748,17 @@ export async function notifyAskLater(
   /** The person who put it off, and when they will look (ms), with the time in their words ("tomorrow at 8:00"). */
   later: { userId: string; until: number; when: string },
 ): Promise<void> {
-  const targets = await askerAgents(env, artifactId, askerId, asker);
-  if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
-  const scope = newDeliveryScope();
-  for (const to of targets) {
-    const n: BusNotice = {
-      id: newId(),
+  await sendAskUpdate(
+    env,
+    artifactId,
+    version,
+    threadId,
+    commentId,
+    askerId,
+    asker,
+    {
       kind: "ask_later",
-      from: NOTICE_SENDER,
-      artifactId,
-      version,
-      url,
-      to: { namespace: to.namespace, name: to.name },
-      ...(to.roleId
-        ? { toRoleId: to.roleId }
-        : to.identityId
-          ? { toIdentity: to.identityId }
-          : {}),
-      ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      // Fixed words and the time only: no name, nothing a person typed.
       text: [
         `Open Artifacts: this ask was put off. It will be looked at ${later.when} (${new Date(later.until).toISOString()}).`,
         url,
@@ -776,11 +767,69 @@ export async function notifyAskLater(
       userId: later.userId,
       until: new Date(later.until).toISOString(),
       coalesceKey: `${artifactId}:${commentId}:later`,
+    },
+  );
+}
+
+export async function notifyAskPassed(
+  env: Env,
+  artifactId: string,
+  version: number,
+  threadId: string,
+  commentId: string,
+  askerId: string,
+  asker: AskerAddress | null,
+  userId: string,
+) {
+  await sendAskUpdate(
+    env,
+    artifactId,
+    version,
+    threadId,
+    commentId,
+    askerId,
+    asker,
+    {
+      kind: "ask_passed",
+      userId,
+      text: `The decider changed. Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
+      coalesceKey: `${artifactId}:${commentId}:passed`,
+    },
+  );
+}
+
+async function sendAskUpdate(
+  env: Env,
+  artifactId: string,
+  version: number,
+  threadId: string,
+  commentId: string,
+  askerId: string,
+  asker: AskerAddress | null,
+  update: Pick<BusNotice, "kind" | "text" | "userId" | "until" | "coalesceKey">,
+) {
+  const targets = await askerAgents(env, artifactId, askerId, asker);
+  const scope = newDeliveryScope();
+  for (const to of targets) {
+    const n: BusNotice = {
+      id: newId(),
+      ...update,
+      from: NOTICE_SENDER,
+      artifactId,
+      version,
+      url: appOrigin(env) + viewerPath(artifactId),
+      to: { namespace: to.namespace, name: to.name },
+      ...(to.roleId
+        ? { toRoleId: to.roleId }
+        : to.identityId
+          ? { toIdentity: to.identityId }
+          : {}),
+      ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
       threadId,
       commentId,
     };
     const out = await deliverNotice(env, askerId, n, scope);
-    logInfo("comment_notice", { artifactId, kind: "later", outcome: out });
+    logInfo("comment_notice", { artifactId, kind: update.kind, outcome: out });
   }
 }
 

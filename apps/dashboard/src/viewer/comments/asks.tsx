@@ -9,7 +9,7 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { viewerPath } from "@oa/shared";
+import { ASK_PASS_REASON_MAX, viewerPath } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
@@ -24,6 +24,7 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
+  usePassAsk,
   useTakeBackAsk,
 } from "../../api/comments";
 import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
@@ -45,7 +46,7 @@ import {
   optionsWithOwn,
   textOf,
 } from "./ownWords";
-import { isPersonKey } from "./people";
+import { isPersonKey, useMentionCandidates } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -875,6 +876,142 @@ function Fold({
   );
 }
 
+function PassAsk({
+  artifactId,
+  threadId,
+  commentId,
+  ask,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  ask: NonNullable<CommentT["ask"]>;
+}) {
+  const pass = usePassAsk(artifactId);
+  const [passing, setPassing] = useState(false);
+  const [search, setSearch] = useState("");
+  const [passTo, setPassTo] = useState("");
+  const [reason, setReason] = useState("");
+  const candidates = useMentionCandidates(
+    artifactId,
+    search,
+    passing,
+    threadId,
+    commentId,
+  );
+  const choices = candidates.items.filter(
+    (p) =>
+      p.id &&
+      p.id !== ask.decider?.id &&
+      (!ask.passWithin || ask.passWithin.includes(p.id)),
+  );
+  const recipient = choices.find((p) => p.id === passTo);
+  return (
+    <>
+      {passing ? (
+        <form
+          className="grid gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!recipient?.id || pass.isPending) return;
+            pass.reset();
+            pass.mutate(
+              {
+                thread: threadId,
+                comment: commentId,
+                passTo: recipient.id,
+                reason,
+                expectedMoves: ask.handoffs?.length ?? 0,
+              },
+              {
+                onSuccess: () => {
+                  setPassing(false);
+                  setSearch("");
+                  setPassTo("");
+                  setReason("");
+                },
+              },
+            );
+          }}
+        >
+          <label>
+            Who should decide?
+            <input
+              className="block rounded border p-1"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPassTo("");
+              }}
+              placeholder="Search by name"
+            />
+          </label>
+          {ask.passWithin && (
+            <p className={TXT}>
+              This ask has ten people. Choose someone already on it.
+            </p>
+          )}
+          <select
+            aria-label="New decider"
+            value={passTo}
+            onChange={(e) => setPassTo(e.target.value)}
+          >
+            <option value="">Choose an editor</option>
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <label>
+            Why (optional)
+            <input
+              className="block rounded border p-1"
+              maxLength={ASK_PASS_REASON_MAX}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <div>
+            <Button
+              type="submit"
+              size="xs"
+              disabled={!recipient || pass.isPending}
+            >
+              Pass to {recipient?.name ?? "teammate"}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="link"
+              onClick={() => setPassing(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <Button
+          type="button"
+          size="xs"
+          variant="link"
+          onClick={() => {
+            pass.reset();
+            setPassing(true);
+          }}
+        >
+          Not mine to decide
+        </Button>
+      )}{" "}
+      {pass.error && (
+        <p role="alert" className={TXT}>
+          {pass.error.message}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** The ask on a comment: question, options, recommendation, and the answer buttons for those it is addressed to. */
 export function AskBlock({
   artifactId,
@@ -1034,14 +1171,17 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
+  const lastMove = ask.handoffs?.at(-1);
   const deciderLine =
     !decider || risky
       ? null
       : ask.role === "decide"
         ? "You decide"
-        : ask.chosenBy
-          ? `${ask.chosenBy.me ? "You" : ask.chosenBy.name} asked ${decider.name} to decide`
-          : `${decider.name} decides`;
+        : lastMove && !lastMove.takeBack
+          ? `${decider.name} decides (passed on by ${lastMove.from.name})`
+          : ask.chosenBy
+            ? `${ask.chosenBy.me ? "You" : ask.chosenBy.name} asked ${decider.name} to decide`
+            : `${decider.name} decides`;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
   const weighers = ask.to
     .filter((p) => p.kind !== "agent" && p.id !== decider?.id)
@@ -1444,6 +1584,27 @@ export function AskBlock({
               Why{recIdx >= 0 && letters ? ` ${letter(recIdx)}` : ""}:{" "}
               {ask.recommended.why}
             </p>
+          )}
+          {ask.handoffs?.map((move) => (
+            <div
+              key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
+              className={TXT}
+            >
+              {move.takeBack
+                ? `${move.to.name} took the decision back`
+                : `${move.from.name} passed this to ${move.to.name}`}{" "}
+              · {versionDate(move.at)}
+              {move.reason && <p>{move.reason}</p>}
+            </div>
+          ))}
+          {ask.canPass && !risky && (
+            <PassAsk
+              key={ask.handoffs?.length ?? 0}
+              artifactId={artifactId}
+              threadId={thread.id}
+              commentId={c.id}
+              ask={ask}
+            />
           )}
           {weighing && myPick && !answer.isPending && (
             <p className={TXT} data-ask-answer="">

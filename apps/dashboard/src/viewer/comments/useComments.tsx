@@ -266,10 +266,15 @@ export function useCommentsController({
       older
         ? (all ?? []).filter(
             // A whole-page note isn't tied to a version: it shows on every one.
-            (t) => t.version === version || t.anchor.kind === "note",
+            (t) =>
+              t.version === version ||
+              t.anchor.kind === "note" ||
+              (requestedFormat === "html" &&
+                t.anchor.kind === "element" &&
+                t.anchor.version < version),
           )
         : (all ?? []),
-    [all, older, version],
+    [all, older, version, requestedFormat],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());

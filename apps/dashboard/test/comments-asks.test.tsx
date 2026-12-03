@@ -901,6 +901,54 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).getByText("You asked Sam to decide")).toBeInTheDocument();
   });
 
+  it("passes to an existing editor on a full ask with an optional reason", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: me,
+        role: "decide",
+        canPass: true,
+        passWithin: ["sam", "me"],
+      },
+    );
+    serveThreads(() => [t]);
+    let body: unknown;
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [sam, maya] }),
+      ),
+      http.post(
+        `*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          body = await request.json();
+          return HttpResponse.json(t.comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    expect(within(c).getByText(/This ask has ten people/)).toBeInTheDocument();
+    await within(c).findByRole("option", { name: "Sam" });
+    expect(within(c).queryByRole("option", { name: "Maya" })).toBeNull();
+    fireEvent.change(within(c).getByLabelText("New decider"), {
+      target: { value: "sam" },
+    });
+    fireEvent.change(within(c).getByLabelText("Why (optional)"), {
+      target: { value: "Sam owns pricing" },
+    });
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to Sam" }));
+    await waitFor(() =>
+      expect(body).toEqual({
+        passTo: "sam",
+        reason: "Sam owns pricing",
+        expectedMoves: 0,
+      }),
+    );
+  });
   it("'I'll decide this' shows only with canTakeBack and posts the take back", async () => {
     let body: unknown = null;
     serveThreads(() => [

@@ -18,6 +18,7 @@ import {
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
   PROTOCOL_ELEMENT_PINS,
+  PROTOCOL_ELEMENT_VERSIONS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -762,7 +763,10 @@ export function createBridge(opts: BridgeOptions) {
           .filter(
             (t) =>
               t.anchor.kind !== "element" ||
-              frameProtocol >= PROTOCOL_ELEMENT_PINS,
+              frameProtocol >=
+                (t.earlierVersion
+                  ? PROTOCOL_ELEMENT_VERSIONS
+                  : PROTOCOL_ELEMENT_PINS),
           )
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;

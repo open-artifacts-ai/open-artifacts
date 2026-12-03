@@ -80,6 +80,8 @@ export const OWN_WORDS_OPTION_ID = "other";
 /** #2895: an answer in the person's own words is 1 to 1,000 characters after trimming. */
 export const OWN_WORDS_MAX = 1000;
 export const ASK_TO_MAX = 10;
+export const ASK_PASSES_MAX = 3;
+export const ASK_PASS_REASON_MAX = 280;
 export const MENTIONS_MAX = 10;
 
 const key = z.string().regex(COMMENT_KEY_RE);
@@ -191,6 +193,20 @@ export const CommentAskSchema = z
     waitingSince: z.string().optional(),
     /** #2381: the asker's own user may say "I'll decide this" (decider is someone else, no decision yet). */
     canTakeBack: z.boolean().optional(),
+    canPass: z.boolean().optional(),
+    // On a full ask, only these existing participants may receive the decision.
+    passWithin: z.array(key).optional(),
+    handoffs: z
+      .array(
+        z.object({
+          from: CommentAuthorSchema,
+          to: CommentAuthorSchema,
+          at: z.string(),
+          reason: z.string().optional(),
+          takeBack: z.literal(true).optional(),
+        }),
+      )
+      .optional(),
     /** #2381: the latest pick of each person, oldest first. The decider's is the decision's source. */
     picks: z.array(AskPickSchema).optional(),
     /** #2323: the id of the ask this one replaces (a comment on this artifact, posted by the same asker). */
@@ -633,6 +649,12 @@ export type AnswerBody = z.infer<typeof AnswerBodySchema>;
 
 /** POST R.commentAskDecider body (#2381): the asker's own user takes the decision back. */
 export const TakeBackBodySchema = z.object({ takeBack: z.literal(true) });
+export const PassAskBodySchema = z.strictObject({
+  passTo: IdSchema,
+  reason: z.string().trim().max(ASK_PASS_REASON_MAX).optional(),
+  expectedMoves: z.number().int().nonnegative(),
+});
+export type PassAskBody = z.infer<typeof PassAskBodySchema>;
 export type TakeBackBody = z.infer<typeof TakeBackBodySchema>;
 /** POST R.commentAnswerChallenge response (#2263): WebAuthn PublicKeyCredentialRequestOptionsJSON. */
 export const AnswerChallengeSchema = z.object({
@@ -684,6 +706,7 @@ export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
