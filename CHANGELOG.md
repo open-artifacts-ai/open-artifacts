@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.324.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.323.1...v0.324.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** carry HTML pins across versions ([#3646](https://github.com/open-artifacts-ai/open-artifacts/issues/3646)) ([#3725](https://github.com/open-artifacts-ai/open-artifacts/issues/3725)) ([3577c28](https://github.com/open-artifacts-ai/open-artifacts/commit/3577c28fd197ca64b3f0f1f5161f8e91d9408642))
+* **comments:** let the decider pass a work ask to another editor ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3728](https://github.com/open-artifacts-ai/open-artifacts/issues/3728)) ([3a96881](https://github.com/open-artifacts-ai/open-artifacts/commit/3a96881a029eb899de583146e56eed4e8da997c8))
+
+
+### Bug Fixes
+
+* **landing:** show outside-sharing controls on every plan ([#3729](https://github.com/open-artifacts-ai/open-artifacts/issues/3729)) ([b02a66e](https://github.com/open-artifacts-ai/open-artifacts/commit/b02a66ef8048d97d9a149be5ac20a305af37fe24))
+
 ## [0.323.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.323.0...v0.323.1) (2026-12-03)
 
 
