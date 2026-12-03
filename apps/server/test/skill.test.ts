@@ -32,6 +32,7 @@ import {
 import {
   applyDocTools,
   busLine,
+  FOLLOW_PR_LINE,
   IMPORT_DOC_URI,
   renderSkill,
   renderSkillPart,
@@ -200,6 +201,7 @@ describe("skill.md drift", () => {
         version: VERSION,
         upgradeLine: upgradeLine(e),
         busPeers: busLine(busOn(e), skillOrigin(e.APP_HOST)),
+        followPr: busOn(e) ? FOLLOW_PR_LINE : "",
       };
       const fresh = applyDocTools(
         renderSkillTemplate(spaces),
@@ -503,6 +505,15 @@ describe("skill.md drift", () => {
       expect(md).not.toContain("To message agents, use the bus tools");
       expect(md).not.toContain("{{");
     }
+  });
+
+  it("tells the opener of a pull request how to follow it (#2619)", async () => {
+    expect(await skill()).toContain(
+      "When you open a pull request in a connected GitHub repository, call the bus `follow` tool with the pull request URL as `target` to get notices.",
+    );
+    expect(await skill(E({ BUS_HUB: undefined }))).not.toContain(
+      "bus `follow` tool",
+    );
   });
 
   it("renders one harness's bus tool names, and only when asked", async () => {
