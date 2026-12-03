@@ -8,7 +8,7 @@ import { runtimeStub } from "../src/runtime/do.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
 import type { Site } from "../src/services/sites.js";
 import { getUser } from "../src/services/users.js";
-import { serveHub } from "../src/site/hub.js";
+import { ftsHits, serveHub } from "../src/site/hub.js";
 import { parsePage } from "../src/site/hub-data.js";
 import { embedSrc, renderMarkdown } from "../src/site/hub-markdown.js";
 import { fill, snippetHtml } from "../src/site/hub-render.js";
@@ -360,6 +360,57 @@ describe("hub index, theme and feeds", () => {
     expect(await page.text()).toContain("<title>Hello · Bare</title>");
   });
 
+  it("frames only literal https origins from embedOrigins", async () => {
+    const h = await mkHub();
+    await setDoc(h, "config", "site", {
+      title: "E",
+      embedOrigins: [
+        "https://*.evil.example",
+        "https://ok.example.com",
+        "https://ok.example.com/path",
+        "http://plain.example.com",
+        "https://u:p@creds.example.com",
+        "https://ok.example.com",
+      ],
+    });
+    const csp =
+      (await get(h, "/")).headers.get("content-security-policy") ?? "";
+    expect(/frame-src ([^;]*)/.exec(csp)?.[1]).toBe(
+      "http://app.localhost https://ok.example.com",
+    );
+  });
+
+  it("sends a multi-file html home page to its slash URL, where its files resolve", async () => {
+    const h = await mkHub();
+    const site = await pub({
+      title: "Home app",
+      format: "html",
+      entry: "index.html",
+      files: {
+        "index.html": '<link rel="stylesheet" href="app.css"><p>home app</p>',
+        "app.css": "p{color:green}",
+      },
+      visibility: "public",
+    });
+    await setDoc(h, "config", "site", { title: "H", homeSlug: "app" });
+    await setDoc(h, "pages", "app", {
+      artifactId: site,
+      title: "App",
+      status: "published",
+    });
+    const r = await get(h, "/");
+    expect(r.status).toBe(302);
+    expect(r.headers.get("location")).toBe(`${ORIGIN}/app/`);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const page = await get(h, "/app/");
+    expect(await page.text()).toContain('href="app.css"');
+    // The stylesheet resolves against /app/ to the page's own file.
+    const css = await get(h, new URL("app.css", `${ORIGIN}/app/`).pathname);
+    expect(css.status).toBe(200);
+    expect(css.headers.get("content-type")).toMatch(/^text\/css/);
+    expect(await css.text()).toBe("p{color:green}");
+  });
+
   it("renders homeSlug at /", async () => {
     const h = await mkHub();
     await setDoc(h, "config", "site", { title: "Home", homeSlug: "hello" });
@@ -443,6 +494,37 @@ describe("hub search", () => {
       pinnedVersion: 2,
     });
     expect(await search(`pelican${tag}`, h)).toContain('<a href="/pinned">');
+  });
+
+  it("checks each pin against current_version in the FTS statement itself", async () => {
+    // As if loadHub had read the page while v1 was current: the statement
+    // still refuses it, and the unpinned page on the same artifact wins.
+    const base = {
+      artifactId: pinned,
+      title: "P",
+      summary: "",
+      tags: [],
+      status: "published" as const,
+    };
+    const m = `"pelican${tag}"*`;
+    expect(
+      await ftsHits(
+        env as Env,
+        [{ ...base, slug: "behind", pinnedVersion: 1 }],
+        m,
+      ),
+    ).toEqual([]);
+    const hits = await ftsHits(
+      env as Env,
+      [
+        { ...base, slug: "behind", pinnedVersion: 1 },
+        { ...base, slug: "latest" },
+        { ...base, slug: "current", pinnedVersion: 2 },
+      ],
+      m,
+    );
+    expect(hits.map((h) => h.page.slug)).toEqual(["latest"]);
+    expect(hits[0]?.snippet).toContain("secret");
   });
 
   it("escapes the query and snippet text", async () => {

@@ -264,11 +264,14 @@ async function htmlEntry(
   const v = await versionFiles(c.env, a.id, version);
   const e = v?.files.get(v.entry);
   if (!v || !e) return notFound();
-  if (!isHome && v.files.size > 1 && !path.endsWith("/")) {
+  // With sibling files, the entry must be served from /<slug>/ so its
+  // relative links resolve to pageAsset. A home page (homeSlug) with files
+  // goes there with a temporary redirect: the Hub may change homeSlug.
+  if (v.files.size > 1 && (isHome || !path.endsWith("/"))) {
     const to = new URL(`/${p.slug}/`, c.url);
     to.search = c.url.search;
     return new Response(null, {
-      status: 308,
+      status: isHome ? 302 : 308,
       headers: siteHeaders({ Location: to.href, "Cache-Control": "no-store" }),
     });
   }
@@ -318,43 +321,77 @@ async function theme(c: Ctx, rest: string): Promise<Response> {
   return serveEntry(c, e, false);
 }
 
-type SearchRow = { id: string; sb: string; sd: string; st: string };
+type SearchRow = {
+  id: string;
+  slug: string;
+  sb: string;
+  sd: string;
+  st: string;
+};
 
 /**
- * GET /search?q=: FTS over the Hub's searchable pages only. The page ids go
- * in as one JSON parameter (D1 binds at most 100), and the statement repeats
- * the public and not-deleted test itself.
+ * FTS hits among `pages` (reading order) for the MATCH expression `m`. The
+ * pages go in as one JSON parameter (D1 binds at most 100), and the
+ * statement repeats the public and not-deleted test and compares each pin
+ * with current_version itself: the FTS row holds only the newest version.
+ * One hit per artifact, under its first eligible page.
+ */
+export async function ftsHits(
+  env: Env,
+  pages: HubPage[],
+  m: string,
+): Promise<Array<{ page: HubPage; snippet: string }>> {
+  if (!pages.length) return [];
+  const bySlug = new Map(pages.map((p) => [p.slug, p]));
+  const eligible = pages.map((p, i) => ({
+    s: p.slug,
+    id: p.artifactId,
+    pin: p.pinnedVersion ?? null,
+    o: i,
+  }));
+  const { results } = await env.DB.prepare(
+    `select a.id, json_extract(j.value, '$.s') as slug,
+        snippet(artifact_search, 3, char(2), char(3), '…', 12) as sb,
+        snippet(artifact_search, 2, char(2), char(3), '…', 12) as sd,
+        snippet(artifact_search, 1, char(2), char(3), '…', 12) as st
+      from artifact_search
+      join artifacts a on a.rowid = artifact_search.rowid
+      join json_each(?1) j on json_extract(j.value, '$.id') = a.id
+      where artifact_search match ?2
+        and a.visibility = 'public' and a.deleted_at is null
+        and (json_extract(j.value, '$.pin') is null
+             or json_extract(j.value, '$.pin') = a.current_version)
+      order by bm25(artifact_search, 0, 10, 5, 1), a.id, json_extract(j.value, '$.o')
+      limit ?3`,
+  )
+    .bind(JSON.stringify(eligible), m, SEARCH_LIMIT * 4)
+    .all<SearchRow>();
+  const hits: Array<{ page: HubPage; snippet: string }> = [];
+  const seen = new Set<string>();
+  for (const r of results) {
+    const page = bySlug.get(r.slug);
+    if (!page || seen.has(r.id)) continue;
+    seen.add(r.id);
+    hits.push({
+      page,
+      snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
+    });
+    if (hits.length >= SEARCH_LIMIT) break;
+  }
+  return hits;
+}
+
+/**
+ * GET /search?q=: FTS over the Hub's searchable pages only (ftsHits).
  */
 async function search(c: Ctx): Promise<Response> {
   const q = (c.url.searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY);
-  const pages = searchable(c.hub, c.now);
-  const byArtifact = new Map<string, HubPage>();
-  for (const p of ordered(c.hub.config, pages))
-    if (!byArtifact.has(p.artifactId)) byArtifact.set(p.artifactId, p);
+  // Every listed page, in reading order, with the version its pin requires.
+  // The statement itself compares the pin with current_version, so a publish
+  // after loadHub's read can't put newer text under a pinned slug.
+  const pages = ordered(c.hub.config, searchable(c.hub, c.now));
   const m = q ? sanitizeQuery(q) : null;
-  let hits: Array<{ page: HubPage; snippet: string }> = [];
-  if (m && byArtifact.size) {
-    const { results } = await c.env.DB.prepare(
-      `select a.id,
-          snippet(artifact_search, 3, char(2), char(3), '…', 12) as sb,
-          snippet(artifact_search, 2, char(2), char(3), '…', 12) as sd,
-          snippet(artifact_search, 1, char(2), char(3), '…', 12) as st
-        from artifact_search join artifacts a on a.rowid = artifact_search.rowid
-        where artifact_search match ?2
-          and a.id in (select value from json_each(?1))
-          and a.visibility = 'public' and a.deleted_at is null
-        order by bm25(artifact_search, 0, 10, 5, 1), a.id
-        limit ?3`,
-    )
-      .bind(JSON.stringify([...byArtifact.keys()]), m, SEARCH_LIMIT)
-      .all<SearchRow>();
-    hits = results.flatMap((r) => {
-      const page = byArtifact.get(r.id);
-      return page
-        ? [{ page, snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? "") }]
-        : [];
-    });
-  }
+  const hits = m ? await ftsHits(c.env, pages, m) : [];
   const tpl = (await themeText(c, "layout.html")) ?? FALLBACK_LAYOUT;
   const results = searchHtml(q, hits);
   const body = fill(

@@ -73,6 +73,14 @@ export function httpsOrigin(v: unknown): string | null {
   try {
     const u = new URL(v);
     if (u.protocol !== "https:" || u.username || u.password) return null;
+    // A literal DNS name only: URL keeps "*" in a hostname, and a wildcard
+    // would reach the CSP's frame-src as a wildcard.
+    if (
+      !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(
+        u.hostname,
+      )
+    )
+      return null;
     return u.origin === v.replace(/\/$/, "") ? u.origin : null;
   } catch {
     return null;
@@ -108,10 +116,14 @@ export function parseConfig(raw: unknown): HubConfig {
       ? { llmsSummary: str(c.llmsSummary, 4000) }
       : {}),
     embedOrigins: Array.isArray(c.embedOrigins)
-      ? c.embedOrigins
-          .slice(0, 10)
-          .map(httpsOrigin)
-          .filter((o): o is string => o !== null)
+      ? [
+          ...new Set(
+            c.embedOrigins
+              .slice(0, 10)
+              .map(httpsOrigin)
+              .filter((o): o is string => o !== null),
+          ),
+        ]
       : [],
   };
 }
