@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.311.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.310.0...v0.311.0) (2026-12-03)
+
+
+### Features
+
+* **inbox:** the red dot counts what the list shows, and the unused kinds go ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 5) ([#3640](https://github.com/open-artifacts-ai/open-artifacts/issues/3640)) ([28dec48](https://github.com/open-artifacts-ai/open-artifacts/commit/28dec487ba68c83b3393b89440421c0b1a982ae5))
+* **setup:** no push key step, no VAPID env ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 6) ([#3641](https://github.com/open-artifacts-ai/open-artifacts/issues/3641)) ([f7d7178](https://github.com/open-artifacts-ai/open-artifacts/commit/f7d7178fe433f95236b4b82a24a680971590c89b))
+
 ## [0.310.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.1...v0.310.0) (2026-12-03)
 
 
