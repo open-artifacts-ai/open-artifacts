@@ -304,6 +304,9 @@ importers:
       lib0:
         specifier: ^0.2.120
         version: 0.2.120
+      markdown-it:
+        specifier: ^14.3.3
+        version: 14.3.3
       parse5:
         specifier: 8.0.1
         version: 8.0.1
@@ -350,6 +353,9 @@ importers:
       '@oa/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+      '@types/markdown-it':
+        specifier: ^14.2.0
+        version: 14.2.0
       '@types/node':
         specifier: ^20.19.43
         version: 20.19.43

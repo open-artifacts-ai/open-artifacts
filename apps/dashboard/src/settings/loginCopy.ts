@@ -72,6 +72,31 @@ export const DOMAIN_ON = {
   confirm: "Log in again and turn on",
 } as const;
 
+/** #2580: the domain join's seat limit (OA Product's words on #2580). */
+export const SEAT_LIMIT = {
+  label: "Seat limit for people who join by themselves",
+  /** `price`: "$10" on Team, "$25" on Business. */
+  help: (price: string) =>
+    `When this many members is reached, new people from your domains have to be invited. Each member adds ${price} a month.`,
+  /** Under the field: how many members there are now. */
+  now: (n: number) => (n === 1 ? "1 member now." : `${n} members now.`),
+  /** After the limit, for an admin. */
+  ownerOnly: "Only the owner can change it.",
+  /** No limit saved (the join was on before #2580): for the owner, above the suggested number. */
+  unset:
+    "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+  /** The admin's line when no limit is saved. */
+  unsetAdmin: "No seat limit is set, so anyone at these domains can join.",
+  save: "Save limit",
+  saved: "Saved.",
+  failed: "Couldn't save the limit. Try again.",
+  invalid: "Enter a whole number of 1 or more.",
+} as const;
+
+/** #2580: the price a member adds, by plan. */
+export const seatPrice = (tier: string | null | undefined) =>
+  tier === "business" ? "$25" : "$10";
+
 /** The domains as one phrase: "acme.com", "acme.com and acme.io". */
 export const domainList = (domains: readonly string[]) => domains.join(" and ");
 

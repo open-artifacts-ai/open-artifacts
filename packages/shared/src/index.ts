@@ -23,6 +23,7 @@ export * from "./person-handle.js";
 export * from "./protocol.js";
 export * from "./released.js";
 export * from "./routes.js";
+export * from "./safe-url.js";
 export * from "./sandbox.js";
 export * from "./schemas.js";
 export * from "./secrets.js";

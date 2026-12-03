@@ -19,6 +19,12 @@ import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
+import {
+  readSeatLimit,
+  SEAT_OK_SQL,
+  seatLimitAllows,
+  seatLimitRefused,
+} from "./seat-limit.js";
 import { googleLinkStmts, inviteLoginName, toMember } from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
@@ -37,7 +43,9 @@ export type AdmitResult =
         /** Weak evidence for a first link to an existing row: the code step (slice 2) is not built, so refused. */
         | "needs_code"
         /** A never-signed-in invited row past its window (30 days, 7 for an admin). */
-        | "invite_expired";
+        | "invite_expired"
+        /** #2580: a new member by the domain join, past its seat limit. */
+        | "seat_limit";
     };
 
 type UserRow = {
@@ -240,6 +248,20 @@ export async function admit(
       return { ok: false, reason: "needs_code" };
     role = "guest";
   }
+  // #2580: a new member made by the domain join (no row, not the owner)
+  // stops at the seat limit: read first, then enforced again in the insert
+  // itself (SEAT_OK_SQL), so two joins can't both take the last seat.
+  // Invites, guests and existing rows never do.
+  const joining = !existing && role === "member";
+  const refuse = async (limit: number | null): Promise<AdmitResult> => {
+    // A refusal always has a saved limit; null never refuses (no limit).
+    if (limit !== null) await seatLimitRefused(env, email, limit, now);
+    return { ok: false, reason: "seat_limit" };
+  };
+  if (joining) {
+    const seats = await seatLimitAllows(env);
+    if (!seats.ok) return refuse(seats.limit);
+  }
 
   // An invited row (never seen) accepts its invite here: the audit statement
   // goes first, while last_seen_at is still null (the link sets it).
@@ -253,9 +275,15 @@ export async function admit(
       subject: id.subject,
       tenant: id.tenant ?? "",
       now,
+      ...(joining ? { seatGuard: SEAT_OK_SQL } : {}),
     }),
   ]);
   const row = results[2 + lead.length]?.results[0];
+  // The guarded insert found no seat left (a join raced for the last one).
+  if (!row && joining) {
+    const limit = await readSeatLimit(env);
+    if (limit !== null) return refuse(limit);
+  }
   if (!row) return { ok: false, reason: "no_access" };
   if (row.status !== "active") return { ok: false, reason: "removed" };
   if (row.subject !== id.subject)

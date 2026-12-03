@@ -668,7 +668,10 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
  * only a Google Workspace account at that address can sign in (#2590);
  * no_sign_in_method: nothing offered admits them, including a removed or
- * suspended person (#3620), whose row a code sign-in refuses.
+ * suspended person (#3620), whose row a sign-in refuses. For those, `status`
+ * says which, so the panel can say an admin restores them (Settings,
+ * Members). A separate optional field, not new `reason` values: an open
+ * tab's older dashboard parses this enum, and must keep accepting it.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -678,6 +681,8 @@ export const ShareRecipientSchema = z.object({
     "no_sign_in_method",
     "workspace_only",
   ]),
+  /** With no_sign_in_method: the address is a removed or suspended person. */
+  status: z.enum(["removed", "suspended"]).optional(),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;
 
@@ -2062,15 +2067,36 @@ export const LoginSettingsSchema = z.object({
   firstInviteSeen: z.boolean(),
   /** A change was accepted and is still being applied. */
   applying: z.boolean().optional(),
+  /**
+   * #2580: the most members the domain join fills; past it, new people at
+   * the domains need an invite. Null: none set yet (the server sets the
+   * default, members + SEAT_LIMIT_HEADROOM, when the join is next used).
+   */
+  seatLimit: z.number().int().positive().nullable(),
+  /** #2580: members billed now (owner, admins, members who have logged in). */
+  members: z.number().int().nonnegative(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
-/** PUT R.loginSettings body. */
+/** #2580: the largest seat limit an owner can set. */
+export const SEAT_LIMIT_MAX = 100_000;
+/** #2580: the default seat limit is the member count plus this. */
+export const SEAT_LIMIT_HEADROOM = 10;
+const SeatLimit = z.number().int().min(1).max(SEAT_LIMIT_MAX);
+
+/** PUT R.loginSettings body. `seatLimit` (#2580) is set with the join. */
 export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
+  seatLimit: SeatLimit.optional(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
+
+/** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
+export const LoginSeatLimitPutSchema = z.strictObject({
+  seatLimit: SeatLimit,
+});
+export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;
 
 /** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
 export const SiteSchema = z.strictObject({

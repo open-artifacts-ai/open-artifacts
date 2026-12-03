@@ -2150,6 +2150,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("reauth_required"),
     },
   },
+  // Refuse: a body that isn't a limit. Real: the owner sets one.
+  "PUT /api/v1/settings/login/seat-limit": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { seatLimit: 50 } }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/settings": {
     refuse: invalid(),
     // An empty patch: settings.manage, then nothing to change.
@@ -2918,6 +2926,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/settings/login", org("members.manage"), [200]],
   ["POST /api/v1/settings/login/first-invite-seen", org("members.manage")],
   ["PUT /api/v1/settings/login", org("login.manage")],
+  ["PUT /api/v1/settings/login/seat-limit", org("login.manage")],
   ["PATCH /api/v1/settings", org("settings.manage")],
   ["GET /api/v1/onboarding", org("onboarding.own"), [200]],
   ["PUT /api/v1/onboarding", org("onboarding.own")],
@@ -3204,6 +3213,9 @@ export const PUBLIC_ROUTES: readonly string[] = [
   // handler) and its confirm page (the same rules); covered by
   // bus/reach.proposals.test.ts.
   "POST /api/v1/bus/reach/proposals",
+  // #3593: the member's link report for doctor (a machine token only,
+  // checked by the handler); covered by bus/link-report.3593.test.ts.
+  "GET /api/v1/bus/link-report",
   "GET /bus/reach/confirm",
   "GET /bus/reach/confirm/:token",
   "POST /bus/reach/confirm/view",

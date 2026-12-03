@@ -23,6 +23,7 @@ import {
   reachLine,
   SAVE,
   saveLine,
+  seatPrice,
   WORKSPACE_ONLY_LINE,
 } from "../src/settings/loginCopy";
 import { calls, installHarness, lastRedirect, mountHosted } from "./harness";
@@ -219,6 +220,20 @@ describe("the domain join", () => {
       "Anyone in this Google Workspace can join. At a university or a shared mail provider, that can be many people.",
     );
     expect(d).toHaveTextContent("You will log in again to confirm it is you.");
+    // #2580: it asks for the seat limit, members (5) + 10 by default. The
+    // mock instance is on Business: a member adds $25.
+    const limit = within(d).getByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    expect(limit).toHaveValue(15);
+    expect(d).toHaveTextContent(
+      "When this many members is reached, new people from your domains have to be invited. Each member adds $25 a month. 5 members now.",
+    );
+    fireEvent.change(limit, { target: { value: "0" } });
+    expect(
+      within(d).getByRole("button", { name: "Log in again and turn on" }),
+    ).toBeDisabled();
+    fireEvent.change(limit, { target: { value: "20" } });
     fireEvent.click(
       within(d).getByRole("button", { name: "Log in again and turn on" }),
     );
@@ -226,7 +241,7 @@ describe("the domain join", () => {
     expect(lastRedirect.mock.calls[0]?.[0]).toMatch(/reauthed=1/);
     expect(
       JSON.parse(sessionStorage.getItem(DOMAIN_AFTER_REAUTH_KEY) ?? "{}").body,
-    ).toEqual({ autoJoin: true, domains: ["acme.com"] });
+    ).toEqual({ autoJoin: true, domains: ["acme.com"], seatLimit: 20 });
   });
 
   it("back from the login (L1): asks again, sends nothing until confirmed", async () => {
@@ -369,8 +384,91 @@ describe("the domain join", () => {
     );
     expect(screen.getByRole("switch", SWITCH)).toBeDisabled();
     expect(puts.map((c) => c.body)).toEqual([
-      { autoJoin: true, domains: ["acme.com"] },
+      { autoJoin: true, domains: ["acme.com"], seatLimit: 15 },
     ]);
+  });
+
+  it("#2580: with the join on, the owner changes the seat limit", async () => {
+    mountLogin("/settings/login", "owner-on");
+    const puts = calls("PUT");
+    const box = await screen.findByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    expect(box).toHaveValue(25);
+    expect(
+      screen.getByText(/Each member adds \$25 a month\. 18 members now\./),
+    ).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save limit" });
+    expect(save).toBeDisabled();
+    fireEvent.change(box, { target: { value: "40" } });
+    fireEvent.click(save);
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
+    expect(
+      puts
+        .filter((c) => c.path.endsWith("/settings/login/seat-limit"))
+        .map((c) => c.body),
+    ).toEqual([{ seatLimit: 40 }]);
+  });
+
+  it("#2580: an install that joined before the limit shows none set; the owner can save the suggested number", async () => {
+    mountLogin("/settings/login", "legacy-on");
+    const puts = calls("PUT");
+    expect(
+      await screen.findByText(
+        "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+      ),
+    ).toBeInTheDocument();
+    const box = screen.getByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    // A suggestion (members 18 + 10), not a saved limit: saving it is allowed.
+    expect(box).toHaveValue(28);
+    const save = screen.getByRole("button", { name: "Save limit" });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
+    expect(
+      puts
+        .filter((c) => c.path.endsWith("/settings/login/seat-limit"))
+        .map((c) => c.body),
+    ).toEqual([{ seatLimit: 28 }]);
+    // Saved now: the unset line goes and the same number can't be resent.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+        ),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Save limit" })).toBeDisabled();
+  });
+
+  it("#2580: an admin on an install with no saved limit is told none is set", async () => {
+    mountLogin("/settings/login", "admin-legacy");
+    expect(
+      await screen.findByText(
+        "No seat limit is set, so anyone at these domains can join. 18 members now. Only the owner can change it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/: 28\./)).not.toBeInTheDocument();
+  });
+
+  it("#2580: a member adds $10 on Team, $25 on Business", () => {
+    expect(seatPrice("team")).toBe("$10");
+    expect(seatPrice("trial")).toBe("$10");
+    expect(seatPrice("business")).toBe("$25");
+  });
+
+  it("#2580: an admin sees the seat limit and can't change it", async () => {
+    mountLogin("/settings/login", "admin");
+    expect(
+      await screen.findByText(
+        "Seat limit for people who join by themselves: 25. 18 members now. Only the owner can change it.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Save limit" }),
+    ).not.toBeInTheDocument();
   });
 
   it("domain_unproven for a personal account (provable null)", () => {

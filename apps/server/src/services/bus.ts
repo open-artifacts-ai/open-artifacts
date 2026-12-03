@@ -35,6 +35,7 @@ import {
   type RoleTransferCounts,
 } from "@oa/shared";
 import type { Cred } from "../auth/cred.js";
+import type { LinkReport, LinkVerdictArgs } from "../bus/link-creds.js";
 import type {
   LinkDecideResult,
   LinkProposalAction,
@@ -74,6 +75,7 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo } from "../log.js";
 import { lookupUserGrant } from "../mcp/oauth-api.js";
+import { WRITE_TOOLS } from "../mcp/write-tools.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
 import {
@@ -160,6 +162,10 @@ export type BusHubRpc = {
     ticket?: string,
   ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }>;
   codexCallVerdict(thread: string, reason: CodexLinkReason): Promise<void>;
+  /** #3593: records whether a call of credential `cred` linked; answers whether it is must-link. */
+  linkVerdict(args: LinkVerdictArgs): Promise<{ mustLink: boolean }>;
+  /** #3593: the credentials that linked and the recent proof-less write calls. */
+  linkReport(): Promise<LinkReport>;
   /** True; reads no member data and arms no alarm (the reserved ping hub). */
   ping(): Promise<true>;
   /** #1317: one server notice for one address, sent as the reserved sender; see services/bus-delivery.ts. */
@@ -412,8 +418,84 @@ export async function busPing(env: Env): Promise<boolean> {
   return (await within(hub.ping(), BUS_HUB_TIMEOUT_MS)) === true;
 }
 
-/** `p`, or null once `ms` passes (the promise keeps running; its rejection is logged). */
-async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+/**
+ * #3593: the most the link verdict RPC may delay a request. The proof
+ * lookup's own bound: under CI load 400 ms made "unknown" verdicts, which
+ * refuse writes. Paid only when the hub is slow.
+ */
+export const LINK_VERDICT_MS = 1_500;
+
+/** #3593: what the hub said about a credential: linked before, never linked, or no answer. */
+export type LinkVerdict = "must" | "never" | "unknown";
+
+/**
+ * #3593: tells the member's hub whether this call of credential `cred`
+ * ("grant:<id>" or "token:<id>") linked, and whether the credential is
+ * must-link (it has linked before). One RPC per request, skipped when there
+ * is nothing to record (not linked and not a write call). Never throws.
+ * A hub that does not answer (timeout, error) is "unknown", never "never":
+ * an unproven write is then refused as retryable, unless the member has no
+ * bus machine on this instance (nothing could ever have linked).
+ */
+export async function reportLink(
+  env: Env,
+  userId: string,
+  cred: string,
+  link: { identity?: AgentIdentity; why?: UnlinkedWhy; writeCall?: boolean },
+): Promise<LinkVerdict> {
+  if (!busOn(env)) return "never";
+  const linked = link.identity !== undefined;
+  const call = link.writeCall === true;
+  if (!linked && !call) return "never";
+  let answer: { mustLink: boolean } | null = null;
+  try {
+    const hub = busHub(env, userId);
+    if (!hub) return "never";
+    answer = await within(
+      hub.linkVerdict({
+        cred,
+        linked,
+        call,
+        ...(link.identity ? { ref: link.identity.identityId } : {}),
+        ...(link.why ? { why: link.why } : {}),
+      }),
+      LINK_VERDICT_MS,
+    );
+  } catch (e) {
+    logError("bus_link_verdict_failed", e);
+  }
+  if (answer) return answer.mustLink ? "must" : "never";
+  // A linked call needs no verdict to go ahead.
+  if (linked) return "unknown";
+  try {
+    return (await machineLinkState(env, userId)) === "none"
+      ? "never"
+      : "unknown";
+  } catch (e) {
+    logError("bus_link_state_failed", e);
+    return "unknown";
+  }
+}
+
+/** #3593: the member's link report (credentials that linked, recent proof-less writes), or null without the bus. */
+export async function linkReportOf(
+  env: Env,
+  userId: string,
+): Promise<LinkReport | null> {
+  if (!busOn(env)) return null;
+  const hub = busHub(env, userId);
+  return hub ? await hub.linkReport() : null;
+}
+
+/**
+ * `p`, or null once `ms` passes (the promise keeps running; its rejection is
+ * logged). `ms` null awaits `p` itself with no deadline (tests only, #2700).
+ */
+export async function within<T>(
+  p: Promise<T>,
+  ms: number | null,
+): Promise<T | null> {
+  if (ms === null) return await p;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => {
     timer = setTimeout(() => r(null), ms);
@@ -707,7 +789,7 @@ export async function agentIdentityOf(
           ? await hub.identityOf(address.namespace, address.name)
           : null;
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
   } catch (e) {
     logError("bus_identity_lookup_failed", e);
@@ -762,7 +844,7 @@ export async function agentFacesOf(
           await Promise.all(chunks.map((ids) => hub.namesOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const { identityId, ...face } of rows ?? []) out.set(identityId, face);
   } catch (e) {
@@ -797,7 +879,7 @@ export async function roleFacesOf(
           await Promise.all(chunks.map((ids) => hub.rolesOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const r of rows ?? []) out.set(r.roleId, r);
   } catch (e) {
@@ -827,7 +909,7 @@ export async function roleHolderFor(
         if (!hub) return null;
         return hub.roleHolderFor(identityId, originAt);
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
   } catch (e) {
     logError("bus_role_holder_lookup_failed", e);
@@ -860,7 +942,7 @@ export async function agentsWaitingOn(
           await Promise.all(chunks.map((ids) => hub.waitingOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const r of rows ?? []) out.set(r.identityId, r.since);
   } catch (e) {
@@ -907,7 +989,7 @@ export async function agentsBusyOn(
         if (!hub) return null;
         return hub.busyOf({ identities, roles, names });
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     if (!res) return out;
     for (const r of res.identities) out.identities.set(r.id, r.since);
@@ -921,6 +1003,14 @@ export async function agentsBusyOn(
 
 /** #1822: how long an identity or name lookup waits before it gives up. */
 export const LINK_LOOKUP_MS = 300;
+
+/**
+ * The bound the lookups above read at call time (#2700). Production never
+ * changes it, so a slow hub still fails soft after LINK_LOOKUP_MS. A test that
+ * asserts live faces sets `link` to null: the lookup then awaits the hub's
+ * actual reply, and the test runner's own timeout bounds a hung hub.
+ */
+export const lookupBounds: { link: number | null } = { link: LINK_LOOKUP_MS };
 
 /**
  * #2110: the most /mcp waits for a proof lookup (lookupProof only) before the
@@ -1126,6 +1216,25 @@ function takeProofArg(text: string): {
     // fail closed with a body the handler refuses (-32700), unlinked.
     logError("bus_link_reencode_failed", e);
     return { text: UNPARSEABLE, proof: null, poisoned: true };
+  }
+}
+
+/** #3593: whether a JSON-RPC body holds a tools/call of a write tool. Never throws. */
+function bodyHasWriteCall(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  try {
+    const msg: unknown = JSON.parse(text);
+    return (Array.isArray(msg) ? msg : [msg]).some((m) => {
+      if (m === null || typeof m !== "object") return false;
+      const r = m as { method?: unknown; params?: { name?: unknown } };
+      return (
+        r.method === "tools/call" &&
+        typeof r.params?.name === "string" &&
+        WRITE_TOOLS.has(r.params.name)
+      );
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -1503,6 +1612,8 @@ export async function linkRequest(
   identity?: AgentIdentity;
   why?: UnlinkedWhy;
   late?: LateVersion;
+  /** #3593: the body holds a tools/call of a write tool. */
+  writeCall?: boolean;
 }> {
   const header = req.headers.get(LINK_PROOF_HEADER);
   const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
@@ -1550,13 +1661,14 @@ export async function linkRequest(
   }
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
+  const writeCall = bodyHasWriteCall(bodyText);
   const proof = header !== null ? header : argProof;
   if (proof === undefined) {
     if (busOn(env)) {
       const r = await linkWithoutProof(env, userId, bodyText, ctx);
       if (!r.identity && linkWhy !== undefined)
-        return { req: out, why: linkWhy };
-      return { req: out, ...r };
+        return { req: out, why: linkWhy, writeCall };
+      return { req: out, ...r, writeCall };
     }
     return { req: out };
   }
@@ -1567,7 +1679,7 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
-  return { req: out, ...r };
+  return { req: out, ...r, writeCall };
 }
 
 /**

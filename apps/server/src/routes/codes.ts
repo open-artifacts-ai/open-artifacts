@@ -34,8 +34,15 @@ import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
 import {
+  readSeatLimit,
+  SEAT_OK_SQL,
+  seatLimitAllows,
+  seatLimitRefused,
+} from "../services/seat-limit.js";
+import {
   getUserWithEpoch,
   googleLinkStmts,
+  insertJoiningMember,
   insertUser,
 } from "../services/users.js";
 import { forgetTestOtp, noteTestOtp } from "../test-hooks/index.js";
@@ -330,15 +337,26 @@ async function ensureUser(
   c: Context<AppEnv>,
   email: string,
   role: "member" | "guest",
+  /** #2580: a new member by the domain join, made only while a seat is left. */
+  seatGuard = false,
 ): Promise<string | null> {
   const now = Date.now();
-  await insertUser(c.env, {
-    email,
-    name: email.slice(0, email.lastIndexOf("@")) || email,
-    role,
-    createdAt: now,
-    lastSeenAt: now,
-  }).onConflictDoNothing();
+  const name = email.slice(0, email.lastIndexOf("@")) || email;
+  if (seatGuard && role === "member")
+    await insertJoiningMember(c.env, {
+      email,
+      name,
+      now,
+      seatGuard: SEAT_OK_SQL,
+    }).run();
+  else
+    await insertUser(c.env, {
+      email,
+      name,
+      role,
+      createdAt: now,
+      lastSeenAt: now,
+    }).onConflictDoNothing();
   const row = await stmt(
     c.env.DB,
     "select id from users where email = ?1 and status = 'active'",
@@ -595,15 +613,39 @@ export function mountCodes(app: AppType): void {
       ]);
     }
     const first = r.ok ? await codeEligibility(c.env, cfg, email) : null;
+    // #2580: a new member by the domain join stops at the seat limit: read
+    // first, then enforced again in the insert (ensureUser's seat guard), so
+    // two joins can't both take the last seat. The mailbox is proven, so the
+    // refusal can say why.
+    const joining = first?.kind === "member" && first.userId === null;
+    const seatRefusal = async (limit: number | null) => {
+      if (limit !== null) await seatLimitRefused(c.env, email, limit);
+      logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
+      if (forgetOtp) await forgetOtp(c.env, email, p.ek);
+      return unauthorized({ reason: "seat_limit" }, [clearPending(c)]);
+    };
+    if (joining) {
+      const seats = await seatLimitAllows(c.env);
+      if (!seats.ok) return seatRefusal(seats.limit);
+    }
     // A new address gets its row now; role and link are then read again, so
     // a row that a concurrent sign-in or invite created is what's checked.
-    const elig =
+    const made =
       first && first.kind !== "none" && first.userId === null
-        ? (await ensureUser(
+        ? await ensureUser(
             c,
             email,
             first.kind === "guest" ? "guest" : "member",
-          )) && (await codeEligibility(c.env, cfg, email))
+            joining,
+          )
+        : null;
+    if (joining && made === null) {
+      const limit = await readSeatLimit(c.env);
+      if (limit !== null) return seatRefusal(limit);
+    }
+    const elig =
+      first && first.kind !== "none" && first.userId === null
+        ? made && (await codeEligibility(c.env, cfg, email))
         : first;
     if (!r.ok || !elig || elig.kind === "none") {
       const f = p.f + 1;

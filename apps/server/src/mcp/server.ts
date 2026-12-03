@@ -48,6 +48,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
+import { WRITE_TOOLS } from "./write-tools.js";
 
 export type McpContext = {
   env: Env;
@@ -394,6 +395,64 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
     set.every((k) => k === "id" || k === "visibility" || k === "message")
   );
 };
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  const a = t.agentNow();
+  if (!a) return null;
+  // #3593 review: a linked write whose must-link registration did not land
+  // (the verdict RPC failed) is refused too, so an acknowledged linked write
+  // always leaves durable must-link state behind it.
+  if (a.identity) {
+    if (!a.linkUnknown) return null;
+    const line = "not linked: the bus could not record this connection's link";
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `not_linked: This call's link proof was valid, but the bus could not record the link (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds.`,
+        },
+      ],
+      structuredContent: { notLinked: line, retryable: true },
+    };
+  }
+  if (!(a.mustLink || a.linkUnknown)) return null;
+  const line = a.mustLink
+    ? (unlinkedLine(a.unlinked) ??
+      "not linked: this call carried no link proof")
+    : "not linked: the bus could not confirm this connection's link state";
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `not_linked: ${a.mustLink ? "This session has linked before but this call carried no valid link proof" : "This call carried no valid link proof and the bus could not confirm whether this connection must link"} (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
+      },
+    ],
+    structuredContent: { notLinked: line, retryable: true },
+  };
+}
+/** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
+const PUBLISH_EXISTING = { artifact: "publish" } as const;
+/** #3593: `id` is this user's create_upload reservation with no artifact yet. */
+const ownReservation = async (
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<boolean> =>
+  (await env.DB.prepare(
+    "select 1 from reserved_artifacts r where r.id = ? and r.user_id = ? and not exists (select 1 from artifacts a where a.id = r.id)",
+  )
+    .bind(id, userId)
+    .first()) !== null;
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -423,6 +482,30 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
         );
       } catch (e) {
         return guard(() => Promise.reject(e));
+      }
+      const refused = notLinkedRefusal(name, t);
+      if (refused) {
+        // #3593: an authorization denial wins over the link refusal. Only
+        // publish_artifact targets an existing artifact behind an org-level
+        // gate; check the target as edit_doc does before refusing, so any
+        // inaccessible or unknown id gets one and the same denial. Exceptions,
+        // which get the retryable refusal: a visibility-only call (it already
+        // passed set_visibility above) and the caller's own outstanding
+        // create_upload reservation (no artifact row yet), as the publish
+        // service itself accepts.
+        const target = (args as { id?: unknown } | undefined)?.id;
+        if (
+          name === "publish_artifact" &&
+          p !== TOOL_POLICY.set_visibility &&
+          typeof target === "string" &&
+          !(await ownReservation(t.env, t.user.id, target))
+        )
+          try {
+            await enforce(PUBLISH_EXISTING, t.caller, t.env, () => target);
+          } catch (e) {
+            return guard(() => Promise.reject(e));
+          }
+        return refused;
       }
       const r = (await withUnlinkedNote(name, t, run(tool, args, ctx))) as
         | CallToolResult

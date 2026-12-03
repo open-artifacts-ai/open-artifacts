@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.318.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.317.0...v0.318.0) (2026-12-03)
+
+
+### Features
+
+* **bus:** [#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593) Phase 2: must-link credentials refuse proof-less writes; doctor reads server truth ([#3673](https://github.com/open-artifacts-ai/open-artifacts/issues/3673)) ([b2ca6df](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ca6df6e8fbe033f1974fab1eec8ba28178b6ae))
+* **login:** the domain join stops at a seat limit the owner sets ([#2580](https://github.com/open-artifacts-ai/open-artifacts/issues/2580)) ([#3670](https://github.com/open-artifacts-ai/open-artifacts/issues/3670)) ([9458832](https://github.com/open-artifacts-ai/open-artifacts/commit/945883238b1b2f3e508ef477d8e2adb68756cc30))
+
+## [0.317.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.1...v0.317.0) (2026-12-03)
+
+
+### Features
+
+* **sites:** hub mode for custom-domain sites ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313) Slice 2) ([#3665](https://github.com/open-artifacts-ai/open-artifacts/issues/3665)) ([046357a](https://github.com/open-artifacts-ai/open-artifacts/commit/046357a8887a12657498671f0ea0ef16a86db189))
+
+## [0.316.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.0...v0.316.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **share:** a removed or suspended recipient is told to be restored, not replaced ([#3633](https://github.com/open-artifacts-ai/open-artifacts/issues/3633) follow-up) ([#3682](https://github.com/open-artifacts-ai/open-artifacts/issues/3682)) ([9ed0832](https://github.com/open-artifacts-ai/open-artifacts/commit/9ed0832ea74b676f38243984a1d19e96eefa8bc0))
+
+## [0.316.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.1...v0.316.0) (2026-12-03)
+
+
+### Features
+
+* **migrations:** drop the four dead notification settings columns ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 8) ([#3688](https://github.com/open-artifacts-ai/open-artifacts/issues/3688)) ([2498ff7](https://github.com/open-artifacts-ai/open-artifacts/commit/2498ff72f860e1e706fc3d9cf207d1fbf3f35f3d))
+
+
+### Bug Fixes
+
+* **billing:** let POST /seats through the billing gate ([#2580](https://github.com/open-artifacts-ai/open-artifacts/issues/2580)) ([#3693](https://github.com/open-artifacts-ai/open-artifacts/issues/3693)) ([b155c21](https://github.com/open-artifacts-ai/open-artifacts/commit/b155c21a7312c9bc92088ff109a829bced3bff86))
+
+## [0.315.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.0...v0.315.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** role-holder-face waits for the hub reply, not a 300 ms clock ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3680](https://github.com/open-artifacts-ai/open-artifacts/issues/3680)) ([7841621](https://github.com/open-artifacts-ai/open-artifacts/commit/784162184cb47cfd79ba1a229e645732b6b8c512))
+
 ## [0.315.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.314.0...v0.315.0) (2026-12-03)
 
 
