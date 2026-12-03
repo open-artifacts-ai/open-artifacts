@@ -642,3 +642,104 @@ it.each([
     }
   },
 );
+
+it("fair held fallback expires old notes without resurrecting targets and still reaches a fresh page", async () => {
+  await E.DB.prepare(
+    "delete from settings where key like 'held:reconcile:%' or key='cron_held_reconcile_cursor'",
+  ).run();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now - 8 * DAY);
+  let old: Awaited<ReturnType<typeof held>>;
+  try {
+    old = await held();
+  } finally {
+    clock.mockRestore();
+  }
+  const fresh = await held();
+  for (const p of [old, fresh]) {
+    await wipe(p.id);
+    await runInDurableObject(
+      runtimeStub(E, p.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      async (_instance, state) => {
+        await state.storage.deleteAlarm();
+      },
+    );
+  }
+  await note(old.id, now - 8 * DAY);
+  await note(fresh.id, now);
+  for (let i = 0; i < 2; i++)
+    await reconcileHeld(E, now, { pages: 1, targets: 2, fair: true });
+  expect(await rowsOf(old.id)).toHaveLength(0);
+  expect(await noted(old.id)).toBe(false);
+  expect(await rowsOf(fresh.id)).toHaveLength(1);
+  expect(await noted(fresh.id)).toBe(false);
+});
+it("an old held cursor writer cannot overwrite newer progress after its work pauses", async () => {
+  await E.DB.prepare(
+    "delete from settings where key like 'held:reconcile:%' or key='cron_held_reconcile_cursor'",
+  ).run();
+  const p = await held();
+  await wipe(p.id);
+  await note(p.id);
+  let entered!: () => void, release!: () => void;
+  const gate = new Promise<void>((r) => {
+      entered = r;
+    }),
+    resume = new Promise<void>((r) => {
+      release = r;
+    });
+  const DB = new Proxy(E.DB, {
+    get(t, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          const wrap = (q: D1PreparedStatement): D1PreparedStatement =>
+            new Proxy(q, {
+              get(v, m) {
+                if (m === "bind")
+                  return (...args: unknown[]) => wrap(v.bind(...args));
+                if (
+                  m === "run" &&
+                  sql.startsWith("insert into settings(key,value)")
+                )
+                  return async () => {
+                    entered();
+                    await resume;
+                    return v.run();
+                  };
+                const x = Reflect.get(v, m, v);
+                return typeof x === "function" ? x.bind(v) : x;
+              },
+            });
+          return wrap(t.prepare(sql));
+        };
+      const v = Reflect.get(t, k, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const pending = reconcileHeld({ ...E, DB }, Date.now(), {
+    pages: 1,
+    targets: 2,
+    fair: true,
+  });
+  await Promise.race([
+    gate,
+    pending.then(() => {
+      throw Error("cursor gate was not reached");
+    }),
+  ]);
+  try {
+    await E.DB.prepare(
+      "insert into settings(key,value) values('cron_held_reconcile_cursor',?) on conflict(key) do update set value=excluded.value",
+    )
+      .bind("held:reconcile:newer-writer")
+      .run();
+  } finally {
+    release();
+  }
+  expect(await pending).toBe(1);
+  expect(
+    await E.DB.prepare(
+      "select value from settings where key='cron_held_reconcile_cursor'",
+    ).first("value"),
+  ).toBe("held:reconcile:newer-writer");
+});

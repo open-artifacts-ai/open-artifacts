@@ -1,5 +1,4 @@
 import { withBrokerProps } from "./auth/broker-transport.js";
-import { sweepLoginCodes } from "./auth/codes.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
@@ -9,51 +8,33 @@ import { withReadBudget, withRetries } from "./db/retry.js";
 import { stmt } from "./db/stmt.js";
 import { disconnectDirectory } from "./directory/connect.js";
 import { expirePending } from "./directory/store.js";
-import { sweepEmailCounters } from "./email/send.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
 import { UPLOAD_MAINTENANCE_READY } from "./maintenance-capability.js";
-import {
-  OAUTH_SWEEP_QUERIES,
-  oauthStoreMode,
-  sweepOAuthStore,
-} from "./mcp/oauth-store.js";
-import { sweepUngrantedClients } from "./mcp/registrations.js";
+import { oauthStoreMode } from "./mcp/oauth-store.js";
 import { socketIndexStub } from "./runtime/presence.js";
-import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
+import { reconcileHeld } from "./services/agent-requests.js";
 import {
   backfillActivation,
   backfillFirstComment,
 } from "./services/analytics.js";
-import {
-  purgeDeleted,
-  reindexStale,
-  sweepLostIndexJobs,
-  takePurgeTurn,
-} from "./services/artifacts.js";
-import { sweepAuditEvents } from "./services/audit.js";
+import { reindexStale, sweepLostIndexJobs } from "./services/artifacts.js";
 import { drainRunVersionFanout } from "./services/bus.js";
-import { sweepPictures } from "./services/comment-pictures.js";
 import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
-import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
+import { pullEmailEvents } from "./services/email-events.js";
 import { scanFirstComments } from "./services/first-comment-scan.js";
-import { sweepGithubData } from "./services/github.js";
 import {
   checkGithubAppPermissions,
   githubReadsConfigured,
 } from "./services/github-app.js";
-import { sweepInboxLater } from "./services/inbox-later.js";
 import type {
   MaintenanceJob,
   MaintenanceReport,
 } from "./services/maintenance.js";
 import { maintenanceBudget } from "./services/maintenance-budget.js";
 import { checkLatestRelease } from "./services/release.js";
-import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
-import { sweepStaging } from "./services/upload-staging.js";
-import { sweepUploads } from "./services/uploads.js";
 
 /**
  * Platform system jobs (hosted). The platform calls an install's
@@ -140,11 +121,82 @@ export function scheduled(
   env: Env,
   ctx: ExecutionContext,
 ): Promise<void> {
-  const budget = maintenanceBudget(env.DB);
+  const budget = maintenanceBudget(env.DB, 47);
   const counted = withRetries({ ...env, DB: budget.DB });
   return withReadBudget(() =>
     withBrokerProps(ctx, () =>
-      withPlanScope(counted, () => run(event, counted, ctx, budget)),
+      withPlanScope(counted, async () => {
+        if (event.cron !== RECOVERY_CRON && event.cron !== DIRECTORY_SYNC_CRON)
+          return run(event, counted, ctx, budget);
+        // One report waits for every parent task, including broker/billing work,
+        // and separately records the actual existing-DO maintenance boundary.
+        const pending: Promise<unknown>[] = [];
+        const tracked = {
+          waitUntil: (p: Promise<unknown>) => pending.push(p),
+          passThroughOnException: () => ctx.passThroughOnException(),
+        } as unknown as ExecutionContext;
+        let runFailed = false;
+        try {
+          await run(event, counted, tracked, budget);
+        } catch (error) {
+          runFailed = true;
+          throw error;
+        } finally {
+          ctx.waitUntil(
+            Promise.allSettled(pending).then((results) => {
+              // A winning recovery slot already has the full daily report and
+              // owner finalization. Preserve it rather than counting a second run.
+              const daily = results.find(
+                (r) =>
+                  r.status === "fulfilled" &&
+                  Array.isArray(r.value) &&
+                  "boundaries" in r.value,
+              );
+              if (daily?.status === "fulfilled") return daily.value;
+              const boundaries: MaintenanceReport[] = [];
+              const collect = (value: unknown): void => {
+                if (Array.isArray(value)) {
+                  for (const entry of value) collect(entry);
+                } else if (
+                  value &&
+                  typeof value === "object" &&
+                  "boundary" in value
+                )
+                  boundaries.push(value as MaintenanceReport);
+              };
+              for (const r of results)
+                if (r.status === "fulfilled") collect(r.value);
+              const parent = {
+                boundary: "parent",
+                census: { ...budget.census },
+              };
+              const complete =
+                !runFailed &&
+                results.every((r) => r.status === "fulfilled") &&
+                boundaries
+                  .map((r) => r.boundary)
+                  .sort()
+                  .join(",") === "stages" &&
+                boundaries.every((r) => r.complete) &&
+                parent.census.rejected === 0 &&
+                parent.census.failedCalls === 0;
+              logInfo("cron_recovery_report", {
+                cron: event.cron,
+                complete,
+                parentStatements: parent.census.statements,
+                parentD1Calls: parent.census.d1Calls,
+                boundaries: JSON.stringify(boundaries),
+              });
+              return Object.assign(results, {
+                complete,
+                parent,
+                boundaries,
+                tasks: [],
+              });
+            }),
+          );
+        }
+      }),
     ),
   );
 }

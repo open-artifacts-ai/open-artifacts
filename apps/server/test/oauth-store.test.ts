@@ -1002,7 +1002,7 @@ describe("#769 and revocation", () => {
       await env.DB.prepare(
         "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
       )
-        .bind(n, prefix, nowS() - 10)
+        .bind(n, prefix, 1)
         .run();
       const installationIds = Array.from({ length: 25 }, (_, i) => 300 + i);
       let githubEnv: Record<string, unknown> = {};
@@ -1168,7 +1168,11 @@ describe("#769 and revocation", () => {
           ),
         );
         expect(dailyReports?.parent.census.statements).toBeLessThanOrEqual(50);
-        expect(dailyReports?.boundaries).toHaveLength(4);
+        expect(
+          dailyReports?.boundaries.map((r: any) => r.boundary).sort(),
+        ).toEqual(
+          tickOnly ? ["stages"] : ["delivery", "purge", "retention", "uploads"],
+        );
         for (const report of dailyReports.boundaries)
           expect(report.census.statements).toBeLessThanOrEqual(50);
         expect(dailyReports.complete).toBe(true);
@@ -1176,7 +1180,21 @@ describe("#769 and revocation", () => {
           await assertVerification();
           await assertGithubRetention();
         }
-        if (backlog) {
+        if (backlog && tickOnly) {
+          expect(dailyReports.boundaries[0].progress).toBeGreaterThan(0);
+          expect((await remainingLeases()).results.length).toBeLessThan(
+            stageIds.length,
+          );
+          expect(await remainingMarkers()).toBeLessThan(orphanKeys.length);
+          expect(
+            await env.DB.prepare(
+              "select count(*) n from oauth_kv where key like ?",
+            )
+              .bind(`${prefix}%`)
+              .first("n"),
+          ).toBe(OAUTH_SWEEP_QUERIES * 1000 + 1);
+        }
+        if (backlog && !tickOnly) {
           expect(
             dailyReports.boundaries.find((r: any) => r.boundary === "uploads")
               .progress,

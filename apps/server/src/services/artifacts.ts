@@ -2828,16 +2828,22 @@ export async function purgeDeleted(
         /* Invalid old progress restarts a bounded scan. */
       }
     }
-    const page = await env.DB.prepare(
-      `select a.id, a.rowid as rid, a.purge_attempts as attempts, a.deleted_at as deletedAt,
+    const readPage = (after: number[]) =>
+      env.DB.prepare(
+        `select a.id, a.rowid as rid, a.purge_attempts as attempts, a.deleted_at as deletedAt,
          a.purge_after as after, coalesce(f.purge_now, 0) as purgeNow
        from artifacts a indexed by artifacts_deleted_idx
        left join upload_purge_fences f on f.artifact_id = a.id
        where a.deleted_at is not null and (a.deleted_at, a.rowid) > (?1, ?2)
        order by a.deleted_at, a.rowid limit 32`,
-    )
-      .bind(cursor[0], cursor[1])
-      .all<Candidate>();
+      )
+        .bind(after[0], after[1])
+        .all<Candidate>();
+    let page = await readPage(cursor);
+    // One bounded empty-tail lookahead avoids an idle purge day when a new
+    // eligible row sorts before a cursor left on a younger retained artifact.
+    if (!page.results.length && encoded)
+      page = await readPage([-8_640_000_000_000_000, 0]);
     results = [];
     let visited: number[] | undefined;
     for (const row of page.results) {
