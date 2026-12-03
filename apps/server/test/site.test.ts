@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import { createPat } from "../src/auth/pat.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { robotsBody } from "../src/site/app.js";
@@ -11,6 +12,7 @@ import { callWorker, E } from "./mcp-helpers.js";
 // artifact, and nothing else on that host. Every request re-reads D1, so a
 // takedown is immediate.
 
+const APP = "https://app.localhost";
 const HOST = "site.example.com";
 const SITE = `https://${HOST}`;
 const tag = newId().slice(0, 6).toLowerCase();
@@ -146,6 +148,90 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
     expect((await call("/", {}, HOSTS)).status).toBe(200);
     await env.DB.prepare("delete from sites where host = ?").bind(HOST).run();
     expect((await call("/", {}, HOSTS)).status).toBe(404);
+  });
+
+  it("answers a byte range with 206 and an impossible one with 416", async () => {
+    await point(HOST, await siteArtifact());
+    const ok = await call(
+      "/style.css",
+      { headers: { range: "bytes=0-3" } },
+      HOSTS,
+    );
+    expect(ok.status).toBe(206);
+    expect(ok.headers.get("content-range")).toBe("bytes 0-3/15");
+    expect(await ok.text()).toBe("body");
+    const bad = await call(
+      "/style.css",
+      { headers: { range: "bytes=99-" } },
+      HOSTS,
+    );
+    expect(bad.status).toBe(416);
+    expect(bad.headers.get("content-range")).toBe("bytes */15");
+  });
+
+  it("adds X-Robots-Tag when the site must not be indexed", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id, 0);
+    const r = await call("/", {}, HOSTS);
+    expect(r.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    await point(HOST, id, 1);
+    expect((await call("/", {}, HOSTS)).headers.get("x-robots-tag")).toBeNull();
+  });
+
+  it("serves this site's own version, never another artifact's (#3313 join)", async () => {
+    // B goes in first with the same version number; a join on `version` alone
+    // can pick B's row for A's site and serve B's entry instead of A's.
+    const b = await publish(
+      env,
+      owner.member,
+      {
+        title: "b",
+        format: "html",
+        visibility: "public",
+        entry: "b.html",
+        files: { "b.html": "<!doctype html><h1>B-artifact</h1>" },
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const a = await siteArtifact();
+    await point(HOST, a);
+    const body = await (await call("/", {}, HOSTS)).text();
+    expect(body).toContain("home");
+    expect(body).not.toContain("B-artifact");
+    // With A's own version row gone, the site must 404: a join on `version`
+    // alone would find B's row with the same number and serve B.
+    await env.DB.prepare("delete from versions where artifact_id = ?")
+      .bind(a)
+      .run();
+    expect((await call("/", {}, HOSTS)).status).toBe(404);
+    void b;
+  });
+
+  it("a PAT cannot bind or unbind a domain", async () => {
+    const id = await siteArtifact();
+    const pat = await createPat(env, owner.member.id, "agent");
+    const put = await callWorker(
+      new Request(`${APP}/api/v1/sites/${HOST}`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${pat.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ artifactId: id, mode: "single" }),
+      }),
+      E({}),
+    );
+    expect(put.status).toBe(404);
+    const del = await callWorker(
+      new Request(`${APP}/api/v1/sites/${HOST}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${pat.token}` },
+      }),
+      E({}),
+    );
+    expect(del.status).toBe(404);
   });
 
   it("never answers app routes on a site host", async () => {
