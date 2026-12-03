@@ -3,7 +3,7 @@
 // (a PAT or grant gets 404, as with settings and the bus version).
 import { R, SitePutSchema, SiteSchema } from "@oa/shared";
 import type { Context } from "hono";
-import { requireUser } from "../auth/authz.js";
+import { interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { audit, userActor } from "../services/audit.js";

@@ -148,6 +148,34 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
     expect((await call("/", {}, HOSTS)).status).toBe(404);
   });
 
+  it("answers a byte range with 206 and an impossible one with 416", async () => {
+    await point(HOST, await siteArtifact());
+    const ok = await call(
+      "/style.css",
+      { headers: { range: "bytes=0-3" } },
+      HOSTS,
+    );
+    expect(ok.status).toBe(206);
+    expect(ok.headers.get("content-range")).toBe("bytes 0-3/15");
+    expect(await ok.text()).toBe("body");
+    const bad = await call(
+      "/style.css",
+      { headers: { range: "bytes=99-" } },
+      HOSTS,
+    );
+    expect(bad.status).toBe(416);
+    expect(bad.headers.get("content-range")).toBe("bytes */15");
+  });
+
+  it("adds X-Robots-Tag when the site must not be indexed", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id, 0);
+    const r = await call("/", {}, HOSTS);
+    expect(r.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    await point(HOST, id, 1);
+    expect((await call("/", {}, HOSTS)).headers.get("x-robots-tag")).toBeNull();
+  });
+
   it("never answers app routes on a site host", async () => {
     await point(HOST, await siteArtifact());
     for (const path of [

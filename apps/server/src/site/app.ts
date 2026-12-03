@@ -9,6 +9,12 @@ import type { Env } from "../env.js";
 import { type Site, siteByHost } from "../services/sites.js";
 import { ARTIFACT_SANDBOX_CSP, IMAGE_CSP, siteHeaders } from "./csp.js";
 
+/** A site with robotsIndex off tells crawlers so on the response itself. */
+const withRobots = (headers: Headers, site: Site): Headers => {
+  if (!site.robotsIndex) headers.set("X-Robots-Tag", "noindex, nofollow");
+  return headers;
+};
+
 type ManifestEntry = {
   path: string;
   key: string;
@@ -32,7 +38,8 @@ async function liveVersion(env: Env, id: string): Promise<Version | null> {
   const row = await env.DB.prepare(
     `select a.visibility, a.deleted_at as deletedAt, a.format,
        v.entry, v.manifest
-     from artifacts a join versions v on v.version = a.current_version
+     from artifacts a join versions v
+       on v.version = a.current_version and v.artifact_id = a.id
      where a.id = ?1`,
   )
     .bind(id)
@@ -82,11 +89,34 @@ const resolvePath = (
 
 const isImage = (type: string): boolean => /^image\//.test(type);
 
+/** One `bytes=` range over `size`, or null when the header is absent or unusable. */
+const parseRange = (
+  header: string | null,
+  size: number,
+): { offset: number; length: number } | "unsatisfiable" | null => {
+  if (header === null) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const [, a, b] = m;
+  if (a === "" && b === "") return null;
+  if (a === "") {
+    const n = Number(b);
+    if (n === 0) return "unsatisfiable";
+    return { offset: Math.max(0, size - n), length: Math.min(n, size) };
+  }
+  const offset = Number(a);
+  if (offset >= size) return "unsatisfiable";
+  const end = b === "" ? size - 1 : Math.min(Number(b), size - 1);
+  if (end < offset) return "unsatisfiable";
+  return { offset, length: end - offset + 1 };
+};
+
 /** One file from R2, with the headers a site serves it under. */
 async function serveFile(
   env: Env,
   req: Request,
   file: ManifestEntry,
+  site: Site,
 ): Promise<Response> {
   const headers: Headers = new Headers({
     "Content-Type": file.contentType,
@@ -98,13 +128,26 @@ async function serveFile(
   if (/^text\/html/.test(file.contentType))
     headers.set("Content-Security-Policy", ARTIFACT_SANDBOX_CSP);
   else if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
-  const range = req.headers.get("range");
-  const obj = await env.FILES.get(file.key, range ? { range } : undefined);
+  const wanted = parseRange(req.headers.get("range"), file.size);
+  if (wanted === "unsatisfiable") {
+    headers.set("Content-Range", `bytes */${file.size}`);
+    headers.set("Cache-Control", "no-store");
+    return new Response(null, { status: 416, headers: siteHeaders(headers) });
+  }
+  const obj = await env.FILES.get(
+    file.key,
+    wanted ? { range: wanted } : undefined,
+  );
   if (!obj) return notFound();
-  const out = siteHeaders(headers);
+  if (wanted)
+    headers.set(
+      "Content-Range",
+      `bytes ${wanted.offset}-${wanted.offset + wanted.length - 1}/${file.size}`,
+    );
+  const out = withRobots(siteHeaders(headers), site);
   if (req.method === "HEAD")
-    return new Response(null, { status: 200, headers: out });
-  return new Response(obj.body, { status: 200, headers: out });
+    return new Response(null, { status: wanted ? 206 : 200, headers: out });
+  return new Response(obj.body, { status: wanted ? 206 : 200, headers: out });
 }
 
 /** The generated robots.txt: allow, or deny, per the site's robotsIndex. */
@@ -121,7 +164,7 @@ async function robots(
   version: Version,
 ): Promise<Response> {
   const own = version.files.get("robots.txt");
-  if (own) return serveFile(env, req, own);
+  if (own) return serveFile(env, req, own, site);
   const body = robotsBody(site);
   return new Response(body, {
     status: 200,
@@ -153,12 +196,12 @@ async function serveSingle(
       status: 308,
       headers: { Location: hit.redirect, "Cache-Control": "no-store" },
     });
-  if (hit) return serveFile(env, req, hit.file);
+  if (hit) return serveFile(env, req, hit.file, site);
 
   const fallback = version.files.get("404.html");
   if (fallback) {
-    const r = await serveFile(env, req, fallback);
-    const headers = new Headers(r.headers);
+    const r = await serveFile(env, req, fallback, site);
+    const headers = withRobots(new Headers(r.headers), site);
     headers.set("Cache-Control", "no-store");
     return new Response(r.body, { status: 404, headers });
   }
