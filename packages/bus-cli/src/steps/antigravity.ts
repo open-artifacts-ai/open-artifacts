@@ -63,6 +63,8 @@ export function agyHookCommand(busBin: string[], busHome: string): string {
     `export OA_BUS_HOME=${sh(busHome)}; ` +
     `d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; ` +
     `if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && ` +
+    `[ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && ` +
+    `case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && ` +
     `grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && ` +
     `{ cmp -s "$f" "$d/$PPID.json" 2>/dev/null || ` +
     `{ cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; } && ` +

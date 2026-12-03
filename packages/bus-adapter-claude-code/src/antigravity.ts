@@ -150,6 +150,9 @@ export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
 const convFile = (busHome: string, pid: number, conversationId: string) =>
   join(agyStateDir(busHome), `${pid}.conv.${conversationId}.json`);
 
+/** An id safe as a file name part; the hook's shell checks the same shape. */
+const FILE_SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 /** Whether a process exists: EPERM means it does. */
 export function pidAlive(pid: number): boolean {
   try {
@@ -173,7 +176,10 @@ export function writeAgyConversation(
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const file of [
     join(dir, `${c.pid}.json`),
-    convFile(busHome, c.pid, c.conversationId),
+    // Never a name from an id that could leave the directory (#3593).
+    ...(FILE_SAFE_ID.test(c.conversationId)
+      ? [convFile(busHome, c.pid, c.conversationId)]
+      : []),
   ]) {
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
