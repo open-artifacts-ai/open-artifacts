@@ -2798,15 +2798,68 @@ export async function purgeDeleted(
 ): Promise<number> {
   const staged = await stagingActive(env);
   const cutoff = now - LIMITS.softDeleteDays * DAY;
-  // Artifacts whose purge failed wait out their backoff and then queue behind
-  // never-failed ones, so permanently failing ones can't fill every run's window.
-  const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts from artifacts
-     where ${PURGE_ELIGIBLE}
-     order by purge_attempts, deleted_at limit ?`,
-  )
-    .bind(cutoff, now, scheduled ? 1 : staged ? 12 : PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number }>();
+  type Candidate = {
+    id: string;
+    rid: number;
+    attempts: number;
+    deletedAt?: number;
+    after?: number | null;
+    purgeNow?: number;
+  };
+  let results: Candidate[];
+  if (scheduled) {
+    const key = "upload_purge_artifact_cursor";
+    let cursor = [-8_640_000_000_000_000, 0];
+    const encoded = await env.DB.prepare(
+      "select value from settings where key = ?",
+    )
+      .bind(key)
+      .first<string>("value");
+    if (encoded) {
+      try {
+        const value: unknown = JSON.parse(encoded);
+        if (
+          Array.isArray(value) &&
+          value.length === 2 &&
+          value.every((n) => typeof n === "number" && Number.isSafeInteger(n))
+        )
+          cursor = value;
+      } catch {
+        /* Invalid old progress restarts a bounded scan. */
+      }
+    }
+    const page = await env.DB.prepare(
+      `select a.id, a.rowid as rid, a.purge_attempts as attempts, a.deleted_at as deletedAt,
+         a.purge_after as after, coalesce(f.purge_now, 0) as purgeNow
+       from artifacts a indexed by artifacts_deleted_idx
+       left join upload_purge_fences f on f.artifact_id = a.id
+       where a.deleted_at is not null and (a.deleted_at, a.rowid) > (?1, ?2)
+       order by a.deleted_at, a.rowid limit 32`,
+    )
+      .bind(cursor[0], cursor[1])
+      .all<Candidate>();
+    results = [];
+    let visited: number[] | undefined;
+    for (const row of page.results) {
+      visited = [row.deletedAt as number, row.rid];
+      if ((row.deletedAt as number) >= cutoff && row.purgeNow !== 1) continue;
+      if (row.after != null && row.after > now) continue;
+      results.push(row);
+      break;
+    }
+    await env.DB.prepare(
+      "insert into settings(key,value) values (?,?) on conflict(key) do update set value=excluded.value",
+    )
+      .bind(key, visited ? JSON.stringify(visited) : "")
+      .run();
+  } else {
+    results = (
+      await env.DB.prepare(`select id, rowid as rid, purge_attempts as attempts from artifacts
+      where ${PURGE_ELIGIBLE} order by purge_attempts, deleted_at limit ?`)
+        .bind(cutoff, now, staged ? 12 : PURGE_BATCH)
+        .all<Candidate>()
+    ).results;
+  }
   const budget: PurgeBudget = {
     // A scheduled turn bounds per-artifact D1 work: two selection reads,
     // four protocol/fence statements, five for legacy slots, up to 18

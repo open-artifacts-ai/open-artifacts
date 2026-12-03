@@ -1,7 +1,16 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type BusNotice, type Member, newId } from "@oa/shared";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { DAILY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import {
@@ -507,3 +516,129 @@ describe("paging past 200 held targets (#2851)", () => {
     expect(j).toMatchObject({ attempts: 1, cursor: null, failed: false });
   });
 });
+
+it("the actual daily parent reserves a held reconciliation slice independently of delivery", async () => {
+  await E.DB.prepare(
+    "delete from settings where key like 'held:reconcile:%' or key='cron_daily_ran'",
+  ).run();
+  const p = await held();
+  await wipe(p.id);
+  await note(p.id);
+  const f = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response("", { status: 429 }));
+  const waits: Promise<unknown>[] = [];
+  try {
+    await scheduled({ cron: DAILY_CRON, scheduledTime: Date.now() }, E, {
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      passThroughOnException() {},
+    } as unknown as ExecutionContext);
+    const values = await Promise.all(waits);
+    const report = values.find(
+      (v) => Array.isArray(v) && "boundaries" in v,
+    ) as any;
+    console.warn(
+      "RPC_PARENT_HELD",
+      JSON.stringify({
+        complete: report.complete,
+        parent: report.parent,
+        tasks: report.tasks,
+      }),
+    );
+    expect(report.complete).toBe(true);
+    expect((await rowsOf(p.id)).length).toBe(1);
+    expect(
+      report.tasks.find((t: any) => t.name === "held-reconcile").census
+        .statements,
+    ).toBeLessThanOrEqual(18);
+  } finally {
+    f.mockRestore();
+  }
+});
+
+it.each([
+  { counts: [8, 1], hosted: false },
+  { counts: [8, 1], hosted: true },
+  { counts: [3, 3, 3], hosted: false },
+  { counts: [3, 3, 3], hosted: true },
+])(
+  "daily fallback fairly recovers $counts with hosted=$hosted before seven days with normal DO retries unavailable",
+  async ({ counts, hosted }) => {
+    await E.DB.prepare(
+      "delete from settings where key like 'held:reconcile:%' or key in ('cron_daily_ran','cron_held_reconcile_cursor')",
+    ).run();
+    const pages = [];
+    for (const _n of counts) pages.push(await held());
+    pages.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // Force the eight-target artifact to be the lexical head of the raw keyset.
+    for (const [index, p] of pages.entries()) {
+      const n = counts[index];
+      for (let i = 1; i < n; i++)
+        await addThread(
+          E,
+          { id: p.id, format: "html", currentVersion: 1 } as never,
+          typed(editor),
+          view(editor),
+          {
+            anchor: { kind: "note" },
+            body: `recover-${i}`,
+            mentions: [{ key: p.key }],
+          },
+          { moderator: true },
+        );
+      await wipe(p.id);
+      await note(p.id);
+      await runInDurableObject(
+        runtimeStub(E, p.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        async (_instance, state) => {
+          await state.storage.deleteAlarm();
+        },
+      );
+    }
+    const now = Date.now();
+    const f = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("", { status: 429 }));
+    try {
+      for (let d = 0; d < 6; d++) {
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now + d * DAY);
+        const waits: Promise<unknown>[] = [];
+        try {
+          await scheduled(
+            { cron: DAILY_CRON, scheduledTime: now + d * DAY },
+            { ...E, HOSTED: hosted ? "1" : undefined },
+            {
+              waitUntil: (p: Promise<unknown>) => waits.push(p),
+              passThroughOnException() {},
+            } as unknown as ExecutionContext,
+          );
+          const values = await Promise.all(waits);
+          const report = values.find(
+            (v) => Array.isArray(v) && "boundaries" in v,
+          ) as any;
+          const rows = await Promise.all(pages.map((p) => rowsOf(p.id)));
+          console.warn(
+            "R3_HELD_DAY",
+            JSON.stringify({
+              counts,
+              hosted,
+              d,
+              parent: report.parent,
+              tasks: report.tasks,
+              recovered: rows.map((r) => r.length),
+            }),
+          );
+          expect(report.complete).toBe(true);
+          expect(report.parent.census.statements).toBeLessThanOrEqual(48);
+        } finally {
+          clock.mockRestore();
+        }
+      }
+      expect(
+        await Promise.all(pages.map(async (p) => (await rowsOf(p.id)).length)),
+      ).toEqual(counts);
+    } finally {
+      f.mockRestore();
+    }
+  },
+);

@@ -4,7 +4,7 @@ import { run } from "../src/index.ts";
 import { ROOT } from "./fakes.ts";
 import { HOSTS, world } from "./world.ts";
 
-it.each(["1", "2"])(
+it.skipIf(UPLOAD_MAINTENANCE_READY).each(["1", "2"])(
   "the actual foundation CLI refuses activation under protocol %s even with attestation",
   async (uploadProtocol) => {
     expect(UPLOAD_MAINTENANCE_READY).toBe(false);

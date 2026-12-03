@@ -696,14 +696,12 @@ export async function fencePurge(env: Env, id: string, cutoff: number) {
 }
 
 export async function preparePurgeStages(env: Env, id: string) {
-  await env.DB.prepare(
-    `update uploads set consumed = 2, stage_revision = stage_revision + 1
-     where artifact_id = ? and consumed = 0 and stage_cell is not null`,
-  )
-    .bind(id)
-    .run();
   const { results } = await env.DB.prepare(
-    "select * from uploads where artifact_id = ? and stage_cell is not null limit 3",
+    `update uploads set consumed = case consumed when 0 then 2 else consumed end,
+       stage_revision = stage_revision + 1
+     where id in (select id from uploads indexed by uploads_stage_artifact_idx
+       where artifact_id = ? and stage_cell is not null limit 3)
+     returning *`,
   )
     .bind(id)
     .all<StagedUpload>();

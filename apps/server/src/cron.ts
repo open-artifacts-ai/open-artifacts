@@ -5,13 +5,19 @@ import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
+import { withReadBudget, withRetries } from "./db/retry.js";
 import { stmt } from "./db/stmt.js";
 import { disconnectDirectory } from "./directory/connect.js";
 import { expirePending } from "./directory/store.js";
 import { sweepEmailCounters } from "./email/send.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
-import { OAUTH_SWEEP_QUERIES, sweepOAuthStore } from "./mcp/oauth-store.js";
+import { UPLOAD_MAINTENANCE_READY } from "./maintenance-capability.js";
+import {
+  OAUTH_SWEEP_QUERIES,
+  oauthStoreMode,
+  sweepOAuthStore,
+} from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -37,6 +43,11 @@ import {
   githubReadsConfigured,
 } from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
+import type {
+  MaintenanceJob,
+  MaintenanceReport,
+} from "./services/maintenance.js";
+import { maintenanceBudget } from "./services/maintenance-budget.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
@@ -129,10 +140,12 @@ export function scheduled(
   env: Env,
   ctx: ExecutionContext,
 ): Promise<void> {
-  // The scheduler's broker capabilities (ctx.props) for this invocation.
-  // Hosted: the billing plan, read once, for every features check.
-  return withBrokerProps(ctx, () =>
-    withPlanScope(env, () => run(event, env, ctx)),
+  const budget = maintenanceBudget(env.DB);
+  const counted = withRetries({ ...env, DB: budget.DB });
+  return withReadBudget(() =>
+    withBrokerProps(ctx, () =>
+      withPlanScope(counted, () => run(event, counted, ctx, budget)),
+    ),
   );
 }
 
@@ -144,6 +157,7 @@ async function run(
   event: ScheduledEvent,
   env: Env,
   ctx: ExecutionContext,
+  budget: ReturnType<typeof maintenanceBudget>,
 ): Promise<void> {
   // Hosted: this tick's plan, read once (lazily scoped), before any
   // features check.
@@ -156,8 +170,8 @@ async function run(
           sweepLostIndexJobs(env, at, "tick").catch((e) =>
             logError("cron_task_failed", e),
           ),
-          sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
-            (e) => logError("cron_task_failed", e),
+          remoteMaintenance(env, "stages", at).catch((e) =>
+            logError("cron_task_failed", e),
           ),
         ]),
       );
@@ -248,22 +262,18 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    const nightly = inDailySlot(at) && (await claimDaily(env, at));
+    const claim = inDailySlot(at) ? await claimDaily(env, at) : null;
     const now = Date.now();
     // The winning slot gets the daily D1 envelope. The next recovery tick
     // resumes indexing, fan-out and staged cleanup with its own budget.
-    if (nightly) return daily(env, ctx, now, false, "slot");
-    if (await takePurgeTurn(env, now, "recovery")) {
-      ctx.waitUntil(purgeDeleted(env, now, true));
-      return;
-    }
+    if (claim) return daily(env, ctx, now, "slot", budget, claim);
     ctx.waitUntil(
       Promise.all([
         sweepLostIndexJobs(env, at, "tick").catch((e) =>
           logError("cron_task_failed", e),
         ),
-        sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
-          (e) => logError("cron_task_failed", e),
+        remoteMaintenance(env, "stages", at).catch((e) =>
+          logError("cron_task_failed", e),
         ),
       ]),
     );
@@ -277,16 +287,8 @@ async function run(
     );
     return;
   }
-  if (env.HOSTED === "1") {
-    return daily(env, ctx, Date.now(), false, "daily");
-  }
-  if (event.cron === DAILY_CRON) {
-    // Self-host: the slot tick may have claimed the day already (a late
-    // 03:17 delivery), so DAILY_CRON claims it too; one run either way.
-    if (!(await claimDaily(env, event.scheduledTime ?? Date.now()))) return;
-    return daily(env, ctx, Date.now(), false, "daily");
-  }
-  return daily(env, ctx, Date.now(), true, "daily");
+  const claim = await claimDaily(env, event.scheduledTime ?? Date.now());
+  if (claim) return daily(env, ctx, Date.now(), "daily", budget, claim);
 }
 
 /**
@@ -327,91 +329,200 @@ export const inDailySlot = (t: number): boolean => {
 /** settings row: the UTC day (YYYY-MM-DD) the daily work last ran. */
 export const DAILY_RAN_KEY = "cron_daily_ran";
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
-const MARK_DAY = `insert into settings (key, value) values (?1, ?2)
-  on conflict (key) do update set value = excluded.value`;
-const CLAIM_DAY = `insert into settings (key, value) values (?1, ?2)
-  on conflict (key) do update set value = excluded.value
-  where settings.value <> excluded.value`;
+export const DAILY_CLAIM_STALE_MS = 10 * 60_000;
+type DailyClaim = {
+  day: string;
+  owner: string;
+  started: number;
+  state: "running";
+};
+const CLAIM_DAY = `insert into settings(key,value) values (?1,?2)
+ on conflict(key) do update set value=excluded.value where
+ case when json_valid(settings.value) then
+   json_extract(settings.value,'$.day') is not ?3 or
+   (json_extract(settings.value,'$.state') is not 'done' and
+    coalesce(json_extract(settings.value,'$.started'),0) <= ?4)
+ else settings.value <> ?3 end`;
 
-/**
- * A daily slot tick or a self-host DAILY_CRON call claims its UTC day: false
- * when the daily work already ran that day (the other trigger, an earlier
- * slot tick, or a repeated delivery). The claim is one conditional upsert,
- * so two concurrent claims of a day can't both win. A D1
- * error claims it anyway: the daily jobs are idempotent and bounded, so a
- * second run is cheaper than a lost day.
- */
-async function claimDaily(env: Env, at: number): Promise<boolean> {
-  try {
-    const r = await stmt(env.DB, CLAIM_DAY)
-      .bind(DAILY_RAN_KEY, utcDay(at))
-      .run();
-    return (r.meta.changes ?? 0) > 0;
-  } catch (e) {
-    logWarn("cron_daily_claim", e);
-    return true;
-  }
+async function claimDaily(env: Env, at: number): Promise<DailyClaim | null> {
+  const claim: DailyClaim = {
+    day: utcDay(at),
+    owner: crypto.randomUUID(),
+    started: Date.now(),
+    state: "running",
+  };
+  // A claim error is explicit, never an unowned run. Retry delivery can claim
+  // after the bounded stale interval; all finalizers compare the exact owner.
+  const r = await stmt(env.DB, CLAIM_DAY)
+    .bind(
+      DAILY_RAN_KEY,
+      JSON.stringify(claim),
+      claim.day,
+      claim.started - DAILY_CLAIM_STALE_MS,
+    )
+    .run();
+  return r.meta.changes ? claim : null;
 }
 
 async function daily(
   env: Env,
   ctx: ExecutionContext,
   now: number,
-  mark: boolean,
   via: "slot" | "daily",
+  budget: ReturnType<typeof maintenanceBudget>,
+  claim: DailyClaim,
 ): Promise<void> {
   // One line per daily run: Platform checks exactly one per UTC day.
   logInfo("cron_daily_ran", { day: utcDay(now), via });
   const configured = githubReadsConfigured(env);
-  const dayMark = mark
-    ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
-    : null;
-  settleDaily(ctx, [
-    purgeDeleted(env, now, true),
-    sweepUploads(env, now, via === "slot" ? "legacy" : "daily"),
-    sweepPictures(env, now),
-    sweepInboxLater(env, now),
-    sweepEmailEvents(env, now),
-    sweepUngrantedClients(env, now),
-    // Configured standalone work spends one extra statement choosing its turn.
-    sweepOAuthStore(
-      env,
-      now,
-      via === "slot" ? OAUTH_SWEEP_QUERIES : configured ? 2 : 3,
-    ),
-    reindexStale(env, now),
-    sweepEmailCounters(env, now),
-    sweepLoginCodes(env, now),
-    // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
-    env.HOSTED === "1" ? null : checkLatestRelease(env, now),
-    expirePending(env, now, { cron: true }),
-    sweepAuditEvents(env, now),
-    sweepGithubData(env, now),
-    configured ? checkGithubAppPermissions(env, now) : null,
-    // #2632: the one setup reminder, three days after a first login.
-    sendSetupReminders(env, now),
-    // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
-    backfillActivation(env),
-    // #2577: held requests past their 7 days lapse; old lapsed ones go.
-    lapseHeld(env, now),
-    // #2851: a held target whose D1 request row failed to write gets its row.
-    reconcileHeld(env, now),
-    // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
-    // lost one.
-    directoryMode(env) === "off" ? null : kickSync(env, "cron"),
-    // Another self-host cron marks the day, so a slot tick doesn't run it
-    // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
-    // per-install triggers): nothing to mark.
-    dayMark,
-  ]);
+  if (!UPLOAD_MAINTENANCE_READY)
+    throw new Error("upload_maintenance_unavailable");
+  const tasks: {
+    name: string;
+    census: ReturnType<typeof maintenanceBudget>["census"];
+  }[] = [];
+  const task = (name: string, cap: number, fn: (e: Env) => unknown) => {
+    const bounded = maintenanceBudget(budget.DB, cap);
+    tasks.push({ name, census: bounded.census });
+    return fn(withRetries({ ...env, DB: bounded.DB }));
+  };
+
+  settleDaily(
+    ctx,
+    [
+      remoteMaintenance(env, "uploads", now),
+      remoteMaintenance(env, "purge", now),
+      remoteMaintenance(env, "retention", now),
+      task("reindex", 2, (e) => reindexStale(e, now)),
+      env.HOSTED === "1"
+        ? null
+        : task("release", 2, (e) => checkLatestRelease(e, now)),
+      task("directory-expiry", 7, (e) => expirePending(e, now, { cron: true })),
+      configured
+        ? task("github", 4, (e) => checkGithubAppPermissions(e, now))
+        : null,
+      remoteMaintenance(env, "delivery", now),
+      env.HOSTED === "1"
+        ? task("activation", 9, (e) => backfillActivation(e, 1))
+        : null,
+      task("held-reconcile", env.HOSTED === "1" ? 21 : 29, (e) =>
+        reconcileHeld(e, now, { pages: 1, targets: 2, fair: true }),
+      ),
+      directoryMode(env) === "off"
+        ? null
+        : task("directory-kick", 2, (e) => kickSync(e, "cron")),
+    ],
+    env,
+    now,
+    budget,
+    tasks,
+    claim,
+  );
 }
 
-function settleDaily(ctx: ExecutionContext, jobs: unknown[]) {
+async function remoteMaintenance(
+  env: Env,
+  job: MaintenanceJob,
+  at: number,
+): Promise<MaintenanceReport> {
+  const namespace = env.DIRECTORY_SYNC;
+  if (!namespace)
+    throw new Error("maintenance_unavailable: DIRECTORY_SYNC binding missing");
+  const result = await namespace
+    .get(namespace.idFromName("install"))
+    .maintenance(job, {
+      at,
+      oauthStore: oauthStoreMode(env),
+      compatOnly: env.UPLOAD_STAGE_COMPAT_ONLY === "1",
+    });
+  if (result.boundary !== job) throw new Error("maintenance_invalid_boundary");
+  if (!result.complete)
+    logWarn("maintenance_incomplete", undefined, {
+      boundary: job,
+      ...result.census,
+    });
+  return result;
+}
+
+function settleDaily(
+  ctx: ExecutionContext,
+  jobs: unknown[],
+  env: Env,
+  now: number,
+  budget: ReturnType<typeof maintenanceBudget>,
+  tasks: {
+    name: string;
+    census: ReturnType<typeof maintenanceBudget>["census"];
+  }[],
+  claim: DailyClaim,
+) {
   ctx.waitUntil(
-    Promise.allSettled(jobs).then((rs) => {
-      for (const r of rs)
-        if (r.status === "rejected") logError("cron_task_failed", r.reason);
-      return rs;
+    Promise.allSettled(jobs).then(async (results) => {
+      const boundaries = results.flatMap((result) =>
+        result.status === "fulfilled" &&
+        result.value &&
+        typeof result.value === "object" &&
+        "boundary" in result.value
+          ? [result.value as MaintenanceReport]
+          : [],
+      );
+      let complete =
+        results.every((result) => result.status === "fulfilled") &&
+        boundaries
+          .map((r) => r.boundary)
+          .sort()
+          .join(",") === "delivery,purge,retention,uploads" &&
+        boundaries.every((report) => report.complete) &&
+        budget.census.rejected === 0 &&
+        budget.census.failedCalls === 0 &&
+        tasks.every(
+          (t) => t.census.rejected === 0 && t.census.failedCalls === 0,
+        );
+      const owned = JSON.stringify(claim);
+      if (complete) {
+        try {
+          const final = await budget.finalizationDB
+            .prepare("update settings set value=? where key=? and value=?")
+            .bind(
+              JSON.stringify({ ...claim, state: "done" }),
+              DAILY_RAN_KEY,
+              owned,
+            )
+            .run();
+          complete = final.meta.changes === 1;
+        } catch {
+          complete = false;
+        }
+      }
+      if (!complete) {
+        // Two reserved attempts, including completion's unknown-commit path.
+        // If completion committed, this predicate cannot remove its done mark;
+        // if a newer owner took over, it cannot remove that owner's claim.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await budget.recoveryDB
+              .prepare("delete from settings where key=? and value=?")
+              .bind(DAILY_RAN_KEY, owned)
+              .run();
+            break;
+          } catch {
+            /* Storage outage remains visibly running until stale takeover. */
+          }
+        }
+      }
+      for (const result of results)
+        if (result.status === "rejected")
+          logError("cron_task_failed", result.reason);
+      const parent = { boundary: "parent", census: { ...budget.census } };
+      logInfo("cron_daily_report", {
+        day: utcDay(now),
+        complete,
+        tasks: JSON.stringify(tasks),
+        parentStatements: parent.census.statements,
+        parentD1Calls: parent.census.d1Calls,
+        boundaries: JSON.stringify(boundaries),
+      });
+      return Object.assign(results, { complete, parent, boundaries, tasks });
     }),
   );
 }

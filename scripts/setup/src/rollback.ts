@@ -4,6 +4,7 @@ import { type Deps, makeApi, makeWrangler, realFs } from "./cf.ts";
 import { readState, writeState } from "./state.ts";
 import { NeedInput } from "./step.ts";
 import { withTokenFiles } from "./token-files.ts";
+import { uploadMaintenanceProof } from "./upload-maintenance-proof.ts";
 import {
   claimUploadRollback,
   enableUploadProtocol,
@@ -107,7 +108,7 @@ export async function rollbackCommand(
       report(
         "action_required",
         "upload_activation",
-        "This staging foundation cannot activate uploads. Install the validated scheduler repair, then obtain fresh serving-version and drain proof.",
+        "This staging-only build cannot activate uploads; install the validated scheduler repair first.",
       );
       return 2;
     }
@@ -157,6 +158,20 @@ export async function rollbackCommand(
           "Recovered rollback exclusion. Legacy upload protocol remains enabled.",
         );
         return 0;
+      }
+      const capability = await uploadMaintenanceProof({
+        fs,
+        root,
+        wrangler,
+        api: makeApi(deps, wrangler),
+        state,
+        name,
+        accountId: accountId ?? "",
+        compatible,
+      });
+      if (capability) {
+        report("action_required", "upload_activation", capability);
+        return 2;
       }
       if (
         !(await enableUploadProtocol(
