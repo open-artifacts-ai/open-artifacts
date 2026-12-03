@@ -9,8 +9,8 @@ export type Plan = {
   monthly: number | null;
   /** Yearly total in dollars, or null for a free plan. */
   yearly: number | null;
-  /** True when the plan is priced per creator. */
-  perCreator: boolean;
+  /** True when the plan is priced per member. */
+  perMember: boolean;
   cta: string;
   primary: boolean;
   pop: boolean;
@@ -22,7 +22,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     blurb: "You and your agents",
     monthly: 1,
     yearly: 10,
-    perCreator: false,
+    perMember: false,
     primary: true,
     pop: false,
   },
@@ -31,7 +31,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     blurb: "Invite your team",
     monthly: 10,
     yearly: 100,
-    perCreator: true,
+    perMember: true,
     primary: true,
     pop: true,
   },
@@ -40,7 +40,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     blurb: "Controls for your company",
     monthly: 25,
     yearly: 250,
-    perCreator: true,
+    perMember: true,
     primary: false,
     pop: false,
   },
@@ -49,7 +49,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     blurb: "In your own account",
     monthly: null,
     yearly: null,
-    perCreator: false,
+    perMember: false,
     primary: false,
     pop: false,
   },
@@ -65,24 +65,23 @@ export const perMonth = (yearly: number) =>
 
 export const WORDS = {
   /** After the price. */
-  unit: (perCreator: boolean) =>
-    perCreator ? "per creator a month" : "a month",
+  unit: (perMember: boolean) => (perMember ? "per member a month" : "a month"),
   /** Under the price when billed monthly. */
   billedMonthly: "Billed monthly",
   /** Under the price when billed yearly. */
-  billedYearly: (yearly: number, perCreator: boolean) =>
-    perCreator
-      ? `${money(yearly)} per creator, billed yearly`
+  billedYearly: (yearly: number, perMember: boolean) =>
+    perMember
+      ? `${money(yearly)} per member, billed yearly`
       : `${money(yearly)} billed yearly`,
   selfHost: "Open source, MIT",
   waitlist:
     "Hosted plans are invite-only during the beta. Sign up to join the waitlist and we'll email you when it's your turn.",
-  note: "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone.",
+  note: "Solo is per account; Team and Business are per member. A member is anyone who can publish, whether or not they do. Guests read and comment for free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone.",
 };
 
 /** What a paid plan shows in each billing period (the page opens on Yearly). */
 export function priceStrings(
-  p: Pick<Plan, "monthly" | "yearly" | "perCreator">,
+  p: Pick<Plan, "monthly" | "yearly" | "perMember">,
 ) {
   const monthly = p.monthly as number;
   const yearly = p.yearly as number;
@@ -90,8 +89,8 @@ export function priceStrings(
     price: { m: money(monthly), y: money(perMonth(yearly)) },
     bill: {
       m: WORDS.billedMonthly,
-      y: WORDS.billedYearly(yearly, p.perCreator),
+      y: WORDS.billedYearly(yearly, p.perMember),
     },
-    unit: WORDS.unit(p.perCreator),
+    unit: WORDS.unit(p.perMember),
   };
 }

@@ -53,7 +53,7 @@ export function PlanBanner({
   // Owners and admins reach Plan and billing even while the plan locks the
   // instance (the cap "plan" is only on the other people).
   const admin = me?.user.role === "owner" || me?.user.role === "admin";
-  // #2246: unpaid extra-creator charges; the server sends them to admins only.
+  // #2246: unpaid extra-member charges; the server sends them to admins only.
   const overage =
     admin && billing?.overageDue ? (
       <div className={`mb-[var(--oa-space-3)] ${className}`}>

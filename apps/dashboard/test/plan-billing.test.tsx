@@ -194,7 +194,7 @@ it("Plan and billing: a Solo trial shows its end and the two upgrades", async ()
     ),
   ).toBeVisible();
   // Solo is a flat price per instance: no creator count.
-  expect(screen.queryByText("Creators this month")).toBeNull();
+  expect(screen.queryByText(/^\d+ members?/)).toBeNull();
   expect(screen.getByRole("button", { name: "Upgrade to Team" })).toBeVisible();
   // #2404: Business is by contact only.
   expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute(
@@ -232,7 +232,9 @@ it("Plan and billing: Team shows Manage billing, which opens the portal", async 
     ),
   );
   expect(posts.some((c) => c.path.endsWith("/billing/portal"))).toBe(true);
-  expect(screen.getByText("4")).toBeVisible();
+  expect(
+    await screen.findByText(/^\d+ members? · \$\d+ a month$/),
+  ).toBeVisible();
 });
 
 it("Plan and billing: a paid plan with no Stripe customer has no Manage billing", async () => {
@@ -242,7 +244,7 @@ it("Plan and billing: a paid plan with no Stripe customer has no Manage billing"
   ).toBeVisible();
   const card = within(document.getElementById("plan-card") as HTMLElement);
   expect(card.queryByText("Price")).toBeNull();
-  expect(screen.getByText("Creators this month")).toBeVisible();
+  expect(await screen.findByText("Members")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Manage billing" })).toBeNull();
   expect(screen.queryByText(/Invoices and card/)).toBeNull();
 });
@@ -452,7 +454,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
       });
       await screen.findByRole("button", { name: "Manage billing" });
       expect(priceRow()).toHaveTextContent(
-        "$100 per creator per year, renews Dec 1, 2027",
+        "$100 per member per year, renews Dec 1, 2027",
       );
     });
     it("a no-card Solo trial shows no renewal, whatever billing sends", async () => {
@@ -463,12 +465,12 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
       expect(priceRow()).toHaveTextContent("$1 a month or $10 a year");
       expect(screen.queryByText(/renews/)).toBeNull();
     });
-    it("Team and Business show the per-creator price and interval", async () => {
+    it("Team and Business show the per-member price and interval", async () => {
       for (const [tier, interval, text] of [
-        ["team", "month", "$10 per creator per month, renews Dec 1, 2027"],
-        ["team", "year", "$100 per creator per year, renews Dec 1, 2027"],
-        ["business", "month", "$25 per creator per month, renews Dec 1, 2027"],
-        ["business", "year", "$250 per creator per year, renews Dec 1, 2027"],
+        ["team", "month", "$10 per member per month, renews Dec 1, 2027"],
+        ["team", "year", "$100 per member per year, renews Dec 1, 2027"],
+        ["business", "month", "$25 per member per month, renews Dec 1, 2027"],
+        ["business", "year", "$250 per member per year, renews Dec 1, 2027"],
       ] as const) {
         cleanup();
         mountHosted("/settings/plan", {
@@ -495,7 +497,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
           billing: { ...TEAM, hasCustomer: true, ...extra },
         });
         await screen.findByRole("button", { name: "Manage billing" });
-        expect(priceRow()).toHaveTextContent("$10 per creator per month");
+        expect(priceRow()).toHaveTextContent("$10 per member per month");
         expect(screen.queryByText(/renews/)).toBeNull();
       }
     });
@@ -732,11 +734,11 @@ it("Plan and billing: Pay $1/month is the primary button, the rest are outline",
   expect(cls("Upgrade to Team")).toBe("default");
 });
 
-it("Plan and billing: the footer scopes per-creator billing to Team and Business", async () => {
+it("Plan and billing: the footer scopes per-member billing to Team and Business", async () => {
   mountHosted("/settings/plan", { billing: TRIAL });
   expect(
     await screen.findByText(
-      "Team and Business bill per creator: people who publish or edit live data in a month. Viewers are free.",
+      "Team and Business bill per member: anyone who can publish, whether or not they do. Guests are free.",
     ),
   ).toBeVisible();
 });
@@ -998,13 +1000,13 @@ describe("plan cards and comparison (#2007)", () => {
     expect(card("solo")).toHaveTextContent("$10 billed yearly");
     expect(card("solo")).toHaveTextContent("2 months free");
     // No price checkout can't charge: Team and Business stay monthly.
-    expect(card("team")).toHaveTextContent("$10 per creator a month");
-    expect(card("business")).toHaveTextContent("$25 per creator a month");
+    expect(card("team")).toHaveTextContent("$10 per member a month");
+    expect(card("business")).toHaveTextContent("$25 per member a month");
     expect(screen.queryByText(/\$100|\$250|Proposed/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
     expect(card("solo")).toHaveTextContent("$1 a month");
     expect(card("solo")).toHaveTextContent("or $10 a year");
-    expect(card("team")).toHaveTextContent("$10 per creator a month");
+    expect(card("team")).toHaveTextContent("$10 per member a month");
   });
 
   it("Team: its card is the current plan, Business upgrades through the portal, Solo has no button", async () => {
@@ -1035,7 +1037,7 @@ describe("plan cards and comparison (#2007)", () => {
       "aria-pressed",
       "true",
     );
-    expect(card("team")).toHaveTextContent("$10 per creator a month");
+    expect(card("team")).toHaveTextContent("$10 per member a month");
     fireEvent.click(
       within(card("team")).getByRole("button", { name: "Upgrade to Team" }),
     );
@@ -1126,37 +1128,42 @@ describe("yearly Team and Business seat step", () => {
         name: `Upgrade to ${tier}`,
       }),
     );
-    return (await screen.findByLabelText("Creators")) as HTMLInputElement;
+    return (await screen.findByLabelText("Members")) as HTMLInputElement;
   };
 
-  it("shows the yearly prices and asks for seats, defaulting to creatorsThisMonth", async () => {
+  it("shows the yearly prices and asks for seats, defaulting to the member count", async () => {
     const posts = calls("POST");
     mountHosted("/settings/plan", {
       billing: { ...TRIAL, yearlyTeamBusiness: true, creatorsThisMonth: 7 },
     });
     await screen.findByTestId("plan-card-team");
-    expect(card("team")).toHaveTextContent("$8.33 per creator a month");
-    expect(card("team")).toHaveTextContent("$100 per creator, billed yearly");
-    expect(card("business")).toHaveTextContent("$20.83 per creator a month");
+    expect(card("team")).toHaveTextContent("$8.33 per member a month");
+    expect(card("team")).toHaveTextContent("$100 per member, billed yearly");
+    expect(card("business")).toHaveTextContent("$20.83 per member a month");
     expect(card("business")).toHaveTextContent(
-      "$250 per creator, billed yearly",
+      "$250 per member, billed yearly",
     );
+    // The default waits for the members list: reopen until it has arrived.
+    await waitFor(async () => {
+      const first = (await open()).value;
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(first).toBe("3");
+    });
     const input = await open();
     expect(
-      screen.getByRole("dialog", { name: "How many creators on Team?" }),
+      screen.getByRole("dialog", { name: "How many members on Team?" }),
     ).toBeVisible();
     expect(
       screen.getByText(
-        "Creators are people who publish or edit live data. Viewers are free. You can change this later in billing.",
+        "A member is anyone who can publish, whether or not they do. Guests are free. You can change this later in billing.",
       ),
     ).toBeVisible();
-    expect(input.value).toBe("7");
+    expect(input.value).toBe("3");
     expect(input).toHaveFocus();
-    expect(screen.getByText("7 creators × $100 = $700 a year")).toBeVisible();
+    expect(screen.getByText("3 members × $100 = $300 a year")).toBeVisible();
     fireEvent.change(input, { target: { value: "12" } });
-    expect(
-      screen.getByText("12 creators × $100 = $1,200 a year"),
-    ).toBeVisible();
+    expect(screen.getByText("12 members × $100 = $1,200 a year")).toBeVisible();
     expect(checkout(posts)).toBeUndefined();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
@@ -1178,11 +1185,11 @@ describe("yearly Team and Business seat step", () => {
     ).findByRole("link", { name: "Contact us" });
     expect(link).toHaveAttribute("href", BUSINESS_CONTACT_URL);
     expect(link).not.toHaveAttribute("target");
-    expect(screen.queryByLabelText("Creators")).toBeNull();
+    expect(screen.queryByLabelText("Members")).toBeNull();
     expect(checkout(posts)).toBeUndefined();
   });
 
-  it("defaults to at least 1 creator", async () => {
+  it("defaults to at least 1 member", async () => {
     mountHosted("/settings/plan", {
       billing: { ...TRIAL, yearlyTeamBusiness: true, creatorsThisMonth: 0 },
     });
@@ -1236,14 +1243,14 @@ describe("yearly Team and Business seat step", () => {
     const input = await open();
     fireEvent.change(input, { target: { value: "10000" } });
     expect(
-      screen.getByText("10,000 creators × $100 = $1,000,000 a year"),
+      screen.getByText("10,000 members × $100 = $1,000,000 a year"),
     ).toBeVisible();
   });
 
   it("closes the step when the plan changes under it, and reopens at the default", async () => {
     const { rerender } = renderPlanCompare({ column: "solo" });
     fireEvent.click(screen.getByRole("button", { name: "Upgrade to Team" }));
-    fireEvent.change(await screen.findByLabelText("Creators"), {
+    fireEvent.change(await screen.findByLabelText("Members"), {
       target: { value: "9" },
     });
     rerender({ column: "team" });
@@ -1251,7 +1258,7 @@ describe("yearly Team and Business seat step", () => {
     rerender({ column: "solo" });
     fireEvent.click(screen.getByRole("button", { name: "Upgrade to Team" }));
     expect(
-      ((await screen.findByLabelText("Creators")) as HTMLInputElement).value,
+      ((await screen.findByLabelText("Members")) as HTMLInputElement).value,
     ).toBe("3");
   });
 
@@ -1262,15 +1269,15 @@ describe("yearly Team and Business seat step", () => {
     });
     await screen.findByTestId("plan-card-team");
     fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
-    // The yearly alternative is per creator on Team and Business, not on Solo.
-    expect(card("team")).toHaveTextContent("or $100 per creator a year");
-    expect(card("business")).toHaveTextContent("or $250 per creator a year");
+    // The yearly alternative is per member on Team and Business, not on Solo.
+    expect(card("team")).toHaveTextContent("or $100 per member a year");
+    expect(card("business")).toHaveTextContent("or $250 per member a year");
     expect(card("solo")).toHaveTextContent("or $10 a year");
-    expect(card("solo")).not.toHaveTextContent("per creator a year");
+    expect(card("solo")).not.toHaveTextContent("per member a year");
     fireEvent.click(
       within(card("team")).getByRole("button", { name: "Upgrade to Team" }),
     );
-    expect(screen.queryByLabelText("Creators")).toBeNull();
+    expect(screen.queryByLabelText("Members")).toBeNull();
     await waitFor(() => expect(checkout(posts)).toEqual({ tier: "team" }));
   });
 
@@ -1284,7 +1291,7 @@ describe("yearly Team and Business seat step", () => {
     fireEvent.click(
       within(card("business")).getByRole("link", { name: "Contact us" }),
     );
-    expect(screen.queryByLabelText("Creators")).toBeNull();
+    expect(screen.queryByLabelText("Members")).toBeNull();
     expect(posts.length).toBe(0);
   });
 
@@ -1295,7 +1302,7 @@ describe("yearly Team and Business seat step", () => {
     fireEvent.click(
       within(card("team")).getByRole("button", { name: "Upgrade to Team" }),
     );
-    expect(screen.queryByLabelText("Creators")).toBeNull();
+    expect(screen.queryByLabelText("Members")).toBeNull();
     await waitFor(() => expect(checkout(posts)).toEqual({ tier: "team" }));
   });
 
@@ -1308,7 +1315,7 @@ describe("yearly Team and Business seat step", () => {
     fireEvent.click(
       within(card("team")).getByRole("button", { name: "Upgrade to Team" }),
     );
-    expect(screen.queryByLabelText("Creators")).toBeNull();
+    expect(screen.queryByLabelText("Members")).toBeNull();
     await waitFor(() => expect(checkout(posts)).toEqual({ tier: "team" }));
   });
 });

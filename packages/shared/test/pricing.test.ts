@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PLAN_PRICES, planPriceDisplay } from "../src/index.js";
 
 describe("PLAN_PRICES", () => {
-  it("holds the cents, per creator for Team and Business", () => {
+  it("holds the cents, per member for Team and Business", () => {
     expect(PLAN_PRICES).toEqual({
       solo: { month: 100, year: 1000 },
       team: { month: 1000, year: 10_000 },
@@ -20,11 +20,11 @@ describe("planPriceDisplay", () => {
     });
     expect(planPriceDisplay("team", "month")).toMatchObject({
       big: "$10",
-      unit: "per creator a month",
+      unit: "per member a month",
     });
     expect(planPriceDisplay("business", "month")).toMatchObject({
       big: "$25",
-      unit: "per creator a month",
+      unit: "per member a month",
     });
   });
 
@@ -36,13 +36,13 @@ describe("planPriceDisplay", () => {
     });
     expect(planPriceDisplay("team", "year")).toEqual({
       big: "$8.33",
-      unit: "per creator a month",
-      sub: "$100 per creator, billed yearly",
+      unit: "per member a month",
+      sub: "$100 per member, billed yearly",
     });
     expect(planPriceDisplay("business", "year")).toEqual({
       big: "$20.83",
-      unit: "per creator a month",
-      sub: "$250 per creator, billed yearly",
+      unit: "per member a month",
+      sub: "$250 per member, billed yearly",
     });
   });
 });

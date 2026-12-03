@@ -136,8 +136,14 @@ export const INVITE = {
     "Open Artifacts doesn't send invitations. Add their email here, then send them the login link yourself.",
   lasts: "An invite lasts 30 days.",
   joinAs: "Join as",
-  joinAsLine:
-    "Members see team pages and can publish. Choose Guest to share single pages only.",
+  memberLine: "can publish and connect agents",
+  guestLine: "reads and comments on what you share",
+  guestChip: "Free",
+  countLine: (now: number, added: number) =>
+    `${now} ${now === 1 ? "member" : "members"} now, ${now + added} after ${added === 1 ? "this invite" : "these invites"}.`,
+  chargeMonthly: "You're charged for a new member from their first login.",
+  chargeYearly:
+    "You're charged for the rest of the year at the end of the month a new member first logs in.",
   adminLater: "You can make a member an admin after they join.",
   send: (n: number) => (n === 1 ? "Send 1 invite" : `Send ${n} invites`),
   sent: (n: number) => (n === 1 ? "1 invite sent" : `${n} invites sent`),

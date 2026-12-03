@@ -3,20 +3,14 @@
 // an owner's first invite asks who should be able to join. Without the login
 // settings (an older server), Members keeps its one-address dialog.
 import {
+  formatCents,
   type Me,
   type MemberInvite,
   type MemberInviteResult,
   MemberRemovedDetailsSchema,
+  PLAN_PRICES,
 } from "@oa/shared";
-import {
-  Button,
-  Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@oa/ui/shadcn";
+import { Button, Input } from "@oa/ui/shadcn";
 import { useQueries } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -41,6 +35,7 @@ import { Notice } from "../layout/Notice";
 import { PLAN_PAGE } from "../layout/PlanBanner";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
+import { billedMembers } from "./billedMembers";
 import { joinBody, useDomainJoin } from "./domainJoin";
 import { Pill } from "./Login";
 import {
@@ -152,10 +147,27 @@ const useMeOrNull = () => {
 };
 
 type JoinAs = "member" | "guest";
-const JOIN_AS: { value: JoinAs; label: string }[] = [
-  { value: "member", label: "Member" },
-  { value: "guest", label: "Guest" },
+const JOIN_AS: { value: JoinAs; label: string; line: string }[] = [
+  { value: "member", label: "Member", line: INVITE.memberLine },
+  { value: "guest", label: "Guest", line: INVITE.guestLine },
 ];
+
+/**
+ * The price chips and the charge line of the invite box (#2580), from the
+ * plan Me carries. Null without hosted billing: a self-hosted invite has no
+ * price. An invite that starts the Team trial shows Team prices.
+ */
+export const inviteChips = (me: Me | null) => {
+  const b = me?.instance?.billing;
+  if (!b) return null;
+  const tier = b.tier === "business" ? "business" : "team";
+  const yearly = b.interval === "year";
+  const cents = PLAN_PRICES[tier][yearly ? "year" : "month"];
+  return {
+    member: `+${formatCents(cents)} a ${yearly ? "year" : "month"}`,
+    charge: yearly ? INVITE.chargeYearly : INVITE.chargeMonthly,
+  };
+};
 
 /** Addresses in `raw` (commas, semicolons, spaces or new lines), and what didn't parse. */
 const split = (raw: string, parse: (v: string) => string | null) => {
@@ -358,6 +370,10 @@ function InviteList({
   const [draft, setDraft] = useState("");
   const [bad, setBad] = useState(false);
   const [role, setRole] = useState<JoinAs>("member");
+  const joinName = useId();
+  const chips = inviteChips(me);
+  const roster = useMembers();
+  const billed = roster.data ? billedMembers(roster.data) : null;
   const [failed, setFailed] = useState<Record<string, string>>({});
   // A removed member's address (member_removed): Restore, as before (parity 1).
   const [removed, setRemoved] = useState<Record<string, string>>({});
@@ -560,43 +576,41 @@ function InviteList({
             ))}
           </ul>
         )}
-        <div className="grid gap-[var(--oa-space-1)]">
-          <span
-            id="oa-invite-join-as"
-            className="text-[length:var(--oa-text-sm)] font-medium"
-          >
+        <fieldset className="m-0 grid min-w-0 gap-[var(--oa-space-2)] border-0 p-0">
+          <legend className="mb-[var(--oa-space-1)] text-[length:var(--oa-text-sm)] font-medium">
             {INVITE.joinAs}
-          </span>
-          <Select
-            value={role}
-            disabled={busy}
-            onValueChange={(v) => setRole(v as JoinAs)}
-          >
-            <SelectTrigger
-              aria-labelledby="oa-invite-join-as"
-              aria-describedby="oa-invite-join-as-line"
-              size="sm"
-              className="w-full text-[length:var(--oa-text-sm)]"
+          </legend>
+          {JOIN_AS.map((r) => (
+            <label
+              key={r.value}
+              className={`flex cursor-pointer items-start gap-[var(--oa-space-3)] rounded-md border p-[var(--oa-space-3)] ${role === r.value ? "border-primary" : "border-border"}`}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper">
-              {JOIN_AS.map((r) => (
-                <SelectItem
-                  key={r.value}
-                  value={r.value}
-                  className="text-[length:var(--oa-text-sm)]"
-                >
-                  {r.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <div id="oa-invite-join-as-line" className="grid gap-[2px]">
-            <p className={`m-0 ${muted}`}>{INVITE.joinAsLine}</p>
-            <p className={`m-0 ${muted}`}>{INVITE.adminLater}</p>
-          </div>
-        </div>
+              <input
+                type="radio"
+                name={joinName}
+                value={r.value}
+                checked={role === r.value}
+                disabled={busy}
+                onChange={() => setRole(r.value)}
+                className="mt-[3px] accent-[var(--oa-accent)]"
+              />
+              <span className="min-w-0 flex-1 text-[length:var(--oa-text-sm)] [overflow-wrap:anywhere]">
+                <b className="font-medium">{r.label}</b> · {r.line}
+              </span>
+              {chips && (
+                <span className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
+                  {r.value === "guest" ? INVITE.guestChip : chips.member}
+                </span>
+              )}
+            </label>
+          ))}
+          {chips && billed !== null && role === "member" && count > 0 && (
+            <p className={`m-0 ${muted}`}>
+              {INVITE.countLine(billed, count)} {chips.charge}
+            </p>
+          )}
+          <p className={`m-0 ${muted}`}>{INVITE.adminLater}</p>
+        </fieldset>
         {trial && (
           <Notice tone="info" title="This starts your 30-day Team trial.">
             Trial ends {trial.endsOn}.

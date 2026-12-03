@@ -2,6 +2,7 @@
 // apply_pending, the invite dialog's rows per reach, and the first-invite
 // step, on the PROVISIONAL contract (OA Backend's draft:
 // src/api/loginSettings.ts; mocks in src/mockLogin.ts).
+
 import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -15,6 +16,7 @@ import {
   scenarioSettings,
 } from "../src/mockLogin";
 import { DOMAIN_AFTER_REAUTH_KEY, joinBody } from "../src/settings/domainJoin";
+import { inviteChips } from "../src/settings/InviteDialog";
 import {
   CANT_LINE,
   DOMAIN_OFF,
@@ -503,10 +505,9 @@ describe("the invite dialog", () => {
     ).toBeVisible();
     expect(within(d).getAllByText("member")).toHaveLength(2);
     expect(within(d).getByText("Join as")).toBeVisible();
+    expect(within(d).getByText(/can publish and connect agents/)).toBeVisible();
     expect(
-      within(d).getByText(
-        "Members see team pages and can publish. Choose Guest to share single pages only.",
-      ),
+      within(d).getByText(/reads and comments on what you share/),
     ).toBeVisible();
     expect(
       within(d).getByText("You can make a member an admin after they join."),
@@ -517,14 +518,34 @@ describe("the invite dialog", () => {
     expect(d).not.toHaveTextContent("may not be able to log in");
   });
 
+  it("shows what a member costs and how many members there will be (#2580)", async () => {
+    mountLogin("/settings/members", "owner-on");
+    const d = await openInvite();
+    list(d, "pat@acme.com, sam@globex.io ");
+    const rows = within(d).getAllByRole("radio");
+    const [member, guest] = rows.map((r) => r.closest("label") as HTMLElement);
+    expect(member).toHaveTextContent("+$25 a month");
+    expect(guest).toHaveTextContent("Free");
+    expect(
+      await within(d).findByText(
+        /^\d+ members? now, \d+ after these invites\./,
+      ),
+    ).toHaveTextContent(
+      "You're charged for a new member from their first login.",
+    );
+    fireEvent.click(rows[1] as HTMLElement);
+    expect(within(d).queryByText(/members? now/)).toBeNull();
+  });
+
   it("Join as offers Member and Guest only", async () => {
     mountLogin("/settings/members", "owner-on");
     const d = await openInvite();
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    const opts = (await screen.findAllByRole("option")).map(
-      (o) => o.textContent,
-    );
-    expect(opts).toEqual(["Member", "Guest"]);
+    const opts = within(d)
+      .getAllByRole("radio")
+      .map((o) => (o.closest("label") as HTMLElement).textContent);
+    expect(opts).toHaveLength(2);
+    expect(opts[0]).toContain("Member · can publish and connect agents");
+    expect(opts[1]).toContain("Guest · reads and comments on what you share");
   });
 
   it("no Google route: that row can't log in and is held; the rest send", async () => {
@@ -572,8 +593,7 @@ describe("the invite dialog", () => {
     ).toBeVisible();
     expect(within(d).getByText("removed")).toBeVisible();
     // Join as Guest never reaches a restore.
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Guest" }));
+    fireEvent.click(within(d).getByRole("radio", { name: /^Guest/ }));
     fireEvent.click(
       await within(d).findByRole("button", { name: "Send 1 invite" }),
     );
@@ -638,8 +658,7 @@ describe("the invite dialog", () => {
     const d = await openInvite();
     list(d, "sam@globex.io ");
     await within(d).findByText(/Outside your domain/);
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Guest" }));
+    fireEvent.click(within(d).getByRole("radio", { name: /^Guest/ }));
     expect(await within(d).findByText("guest")).toBeVisible();
     fireEvent.click(within(d).getByRole("button", { name: "Send 1 invite" }));
     await waitFor(() =>
@@ -756,5 +775,24 @@ describe("the first-invite step", () => {
     expect(
       within(d).getByRole("heading", { name: "Invite people" }),
     ).toBeVisible();
+  });
+});
+
+describe("the invite price chips (#2580)", () => {
+  const meOn = (tier: string, interval?: string) =>
+    ({ instance: { billing: { tier, interval } } }) as never;
+  it("says a month or a year, Team or Business, and the charge line", () => {
+    expect(inviteChips(meOn("team", "month"))).toEqual({
+      member: "+$10 a month",
+      charge: "You're charged for a new member from their first login.",
+    });
+    expect(inviteChips(meOn("team", "year"))?.member).toBe("+$100 a year");
+    expect(inviteChips(meOn("business", "year"))).toEqual({
+      member: "+$250 a year",
+      charge:
+        "You're charged for the rest of the year at the end of the month a new member first logs in.",
+    });
+    expect(inviteChips(meOn("business"))?.member).toBe("+$25 a month");
+    expect(inviteChips(null)).toBeNull();
   });
 });
