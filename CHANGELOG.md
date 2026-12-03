@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.322.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.322.0...v0.322.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **comments:** notify people mentioned by their own agents ([#3717](https://github.com/open-artifacts-ai/open-artifacts/issues/3717)) ([#3722](https://github.com/open-artifacts-ai/open-artifacts/issues/3722)) ([74a7d86](https://github.com/open-artifacts-ai/open-artifacts/commit/74a7d86893204b2a020223aea09f8f8c24aa94d2))
+
 ## [0.322.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.321.0...v0.322.0) (2026-12-03)
 
 
