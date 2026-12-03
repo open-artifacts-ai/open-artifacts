@@ -35,6 +35,8 @@ export const LOGIN_SCENARIOS = [
   "owner-off",
   "owner-on",
   "admin",
+  "legacy-on",
+  "admin-legacy",
   "gmail",
   "solo",
   "selfhost",
@@ -68,6 +70,16 @@ export const scenarioSettings = (s: LoginScenario): LoginSettings => {
     case "codes-off":
     case "no-google":
       return { ...off, autoJoin: true, joined: 14, seatLimit: 25, members: 18 };
+    // #2580: the join was on before the seat limit; none is saved.
+    case "legacy-on":
+    case "admin-legacy":
+      return {
+        ...off,
+        autoJoin: true,
+        joined: 14,
+        seatLimit: null,
+        members: 18,
+      };
     case "gmail":
       return { ...off, domains: [], provable: null };
     case "selfhost":
@@ -281,7 +293,9 @@ export const loginHandlers = (
         ...me,
         user: {
           ...me.user,
-          ...(scenario === "admin" ? { role: "admin" } : {}),
+          ...(scenario === "admin" || scenario === "admin-legacy"
+            ? { role: "admin" }
+            : {}),
           ...(scenario === "gmail" ? { email: "ada.lovelace@gmail.com" } : {}),
         },
         instance: {

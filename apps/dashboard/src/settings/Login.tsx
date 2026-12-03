@@ -446,8 +446,9 @@ function SeatLimitField({
   owner: boolean;
 }) {
   const set = useSetLoginSettings();
-  const current = s.seatLimit ?? defaultLimit(s.members);
-  const [value, setValue] = useState(String(current));
+  // null: none saved (the join was on before #2580); the box suggests one.
+  const saved = s.seatLimit;
+  const [value, setValue] = useState(String(saved ?? defaultLimit(s.members)));
   const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">(
     "idle",
   );
@@ -455,8 +456,10 @@ function SeatLimitField({
   if (!owner)
     return (
       <Line id="oa-login-seat-limit">
-        {SEAT_LIMIT.label}: {current}. {SEAT_LIMIT.now(s.members)}{" "}
-        {SEAT_LIMIT.ownerOnly}
+        {saved === null
+          ? SEAT_LIMIT.unsetAdmin
+          : `${SEAT_LIMIT.label}: ${saved}.`}{" "}
+        {SEAT_LIMIT.now(s.members)} {SEAT_LIMIT.ownerOnly}
       </Line>
     );
   const save = async () => {
@@ -477,6 +480,11 @@ function SeatLimitField({
         void save();
       }}
     >
+      {saved === null && (
+        <p id="oa-login-seat-limit-unset" className={`m-0 ${muted}`}>
+          {SEAT_LIMIT.unset}
+        </p>
+      )}
       <LimitInput
         id="oa-login-seat-limit"
         value={value}
@@ -493,7 +501,7 @@ function SeatLimitField({
           type="submit"
           size="sm"
           variant="outline"
-          disabled={n === null || n === current || state === "saving"}
+          disabled={n === null || n === saved || state === "saving"}
         >
           {SEAT_LIMIT.save}
         </Button>

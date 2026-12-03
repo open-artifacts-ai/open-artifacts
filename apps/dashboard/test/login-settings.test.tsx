@@ -410,6 +410,49 @@ describe("the domain join", () => {
     ).toEqual([{ seatLimit: 40 }]);
   });
 
+  it("#2580: an install that joined before the limit shows none set; the owner can save the suggested number", async () => {
+    mountLogin("/settings/login", "legacy-on");
+    const puts = calls("PUT");
+    expect(
+      await screen.findByText(
+        "No limit is set, so anyone at your domains can join. Save a limit to cap it.",
+      ),
+    ).toBeInTheDocument();
+    const box = screen.getByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    // A suggestion (members 18 + 10), not a saved limit: saving it is allowed.
+    expect(box).toHaveValue(28);
+    const save = screen.getByRole("button", { name: "Save limit" });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
+    expect(
+      puts
+        .filter((c) => c.path.endsWith("/settings/login/seat-limit"))
+        .map((c) => c.body),
+    ).toEqual([{ seatLimit: 28 }]);
+    // Saved now: the unset line goes and the same number can't be resent.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "No limit is set, so anyone at your domains can join. Save a limit to cap it.",
+        ),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Save limit" })).toBeDisabled();
+  });
+
+  it("#2580: an admin on an install with no saved limit is told none is set", async () => {
+    mountLogin("/settings/login", "admin-legacy");
+    expect(
+      await screen.findByText(
+        "No seat limit is set, so anyone at your domains can join. 18 members now. Only the owner can change it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/: 28\./)).not.toBeInTheDocument();
+  });
+
   it("#2580: a member adds $10 on Team, $25 on Business", () => {
     expect(seatPrice("team")).toBe("$10");
     expect(seatPrice("trial")).toBe("$10");
