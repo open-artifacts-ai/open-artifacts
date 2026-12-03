@@ -198,9 +198,9 @@ describe("direct native-ID session linking (#3393)", () => {
     expect(checksOf(s.d)).toEqual([]);
   });
 
-  it("fails closed for Antigravity subagents where root_conversation_id differs or is invalid", async () => {
+  it("fails closed for Antigravity subagents where root_conversation_id is invalid (a well-formed root resolves to its agent, #3593)", async () => {
     const s = await scene("antigravity");
-    for (const badRoot of [uuid(), 42, null, ""]) {
+    for (const badRoot of [42, null, ""]) {
       const r = await linkRequest(
         e,
         s.m.userId,
@@ -641,7 +641,6 @@ describe("direct native-ID session linking (#3393)", () => {
     expect(checksOf(oldD)).toEqual([]);
 
     // 4. Closed / revoked / refused (mixed harness keys, spawned source) NEVER fall back to challenge.
-    const beforeChecks = checksOf(s.d).length;
     const hub = await hubOf(s.m.userId);
     s.d.send({
       v: 1,
@@ -653,7 +652,9 @@ describe("direct native-ID session linking (#3393)", () => {
       const snap = await hub.snapshot();
       expect(snap.agents.filter((a) => a.name === lateOk.bus_name)).toEqual([]);
     });
-    const closedCall = await linkRequest(
+    // #3593: a Codex row closed less than the away grace ago takes the daemon
+    // challenge; here the daemon refuses it, so the call stays unlinked.
+    const closedPending = linkRequest(
       e,
       s.m.userId,
       mcpReq(
@@ -662,11 +663,25 @@ describe("direct native-ID session linking (#3393)", () => {
           codexMeta(lateThread, {
             callId: `call_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`,
           }),
+          { body: "closed-body" },
         ),
       ),
     );
+    const closedCheck = (await waitFor(s.d, "codex_call_check")) as {
+      id: string;
+    };
+    s.d.send({
+      v: 1,
+      id: id("r"),
+      type: "codex_call_checked",
+      re: closedCheck.id,
+      ok: false,
+    } as never);
+    const closedCall = await closedPending;
     expect(closedCall.identity).toBeUndefined();
-    expect(closedCall.why).toBe("closed");
+    expect(closedCall.why).toBe("refused");
+    // Refused and mixed metadata never challenge: the count stays here.
+    const beforeChecks = checksOf(s.d).length;
 
     const spawnedCall = await linkRequest(
       e,
