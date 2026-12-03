@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.312.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.311.0...v0.312.0) (2026-12-03)
+
+
+### Features
+
+* **notifications:** the new Settings page, one interrupt level, a pause, and a test notification ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024)) ([#3615](https://github.com/open-artifacts-ai/open-artifacts/issues/3615)) ([01fb1b6](https://github.com/open-artifacts-ai/open-artifacts/commit/01fb1b63f279dfabda03b63bded8545228080ab3))
+
 ## [0.311.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.310.0...v0.311.0) (2026-12-03)
 
 
