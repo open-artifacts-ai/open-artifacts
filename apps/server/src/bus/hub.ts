@@ -6021,10 +6021,7 @@ export class BusHub extends DurableObject<Env> {
     waited?: true;
   }> {
     if (
-      (kind !== "antigravity" &&
-        kind !== "codex" &&
-        kind !== "opencode" &&
-        kind !== "cyberstrike") ||
+      (kind !== "antigravity" && kind !== "codex" && kind !== "opencode") ||
       !AgentRefSchema.safeParse(nativeRef).success
     )
       return { identity: null, why: "other" };

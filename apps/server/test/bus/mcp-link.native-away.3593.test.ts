@@ -282,35 +282,26 @@ describe("native-ref away grace (#3593)", () => {
   });
 });
 
-describe("cyberstrike and subagent native refs (#3593)", () => {
-  it("resolves a live cyberstrike session by its native ref", async () => {
-    const m = await member();
-    const mach = await machine("Laptop", m.userId);
-    const d = await daemon(mach.token);
-    d.send({ ...hello(id("h")), caps: CAPS } as ClientFrame);
-    await waitFor(d, "hello_ok");
-    const ref = `ses_${uuid().replaceAll("-", "")}`;
-    d.send({
-      v: 1,
-      id: id("u"),
-      type: "agent_up",
-      agent_ref: ref,
-      kind: "cyberstrike",
-      proposed_name: "cs-one",
-      namespace: ns("cs"),
-      global: false,
-    } as ClientFrame);
-    const ok = await waitFor(d, "agent_ok");
-    const hub = await hubOf(m.userId);
-    const r = await hub.agentByNativeRef("cyberstrike", ref);
-    expect(r.identity).toMatchObject({
-      kind: "cyberstrike",
-      name: ok.bus_name,
-    });
+describe("subagent native refs stay refused (#3593, #3662)", () => {
+  it("refuses an Antigravity subagent call even when its root is another live agent", async () => {
+    const s = await scene("antigravity");
+    const r = await linkRequest(
+      e,
+      s.m.userId,
+      mcpReq(
+        rpcCall(
+          "publish_artifact",
+          agyMeta(uuid(), { "antigravity.google/root_conversation_id": s.ref }),
+        ),
+      ),
+    );
+    expect(r.identity).toBeUndefined();
+    expect(r.why).toBe("no_proof");
+    expect(checksOf(s.d)).toEqual([]);
   });
 
-  it("resolves an Antigravity subagent call to its root conversation's agent", async () => {
-    const s = await scene("antigravity");
+  it("refuses a spawned Codex thread even when its session_id is another live agent", async () => {
+    const s = await scene("codex");
     const child = uuid();
     const r = await linkRequest(
       e,
@@ -318,12 +309,17 @@ describe("cyberstrike and subagent native refs (#3593)", () => {
       mcpReq(
         rpcCall(
           "publish_artifact",
-          agyMeta(child, { "antigravity.google/root_conversation_id": s.ref }),
+          codexMeta(child, {
+            "x-codex-turn-metadata": codexTurn(child, {
+              thread_source: "subagent",
+              session_id: s.ref,
+            }),
+          }),
         ),
       ),
     );
-    expect(r.identity?.name).toBe(s.name);
-    expect(checksOf(s.d)).toEqual([]);
+    expect(r.identity).toBeUndefined();
+    expect(r.why).toBe("no_proof");
   });
 
   it("keeps failing closed when more than one harness's keys appear", async () => {

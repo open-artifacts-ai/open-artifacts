@@ -198,9 +198,9 @@ describe("direct native-ID session linking (#3393)", () => {
     expect(checksOf(s.d)).toEqual([]);
   });
 
-  it("fails closed for Antigravity subagents where root_conversation_id is invalid (a well-formed root resolves to its agent, #3593)", async () => {
+  it("fails closed for Antigravity subagents where differs or is invalid", async () => {
     const s = await scene("antigravity");
-    for (const badRoot of [42, null, ""]) {
+    for (const badRoot of [uuid(), 42, null, ""]) {
       const r = await linkRequest(
         e,
         s.m.userId,

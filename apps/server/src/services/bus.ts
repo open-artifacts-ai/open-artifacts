@@ -1203,14 +1203,8 @@ function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
     );
     if (!conv.success) return { status: "none" };
     const root = meta["antigravity.google/root_conversation_id"];
-    if (root === undefined || root === conv.data)
-      return { status: "ok", session: { kind: "antigravity", ref: conv.data } };
-    // #3593: a subagent's call is its root conversation's agent; a root that
-    // is not a well-formed ID still fails closed.
-    const rootRef = AgentRefSchema.safeParse(root);
-    return rootRef.success
-      ? { status: "ok", session: { kind: "antigravity", ref: rootRef.data } }
-      : { status: "refused" };
+    if (root !== undefined && root !== conv.data) return { status: "refused" };
+    return { status: "ok", session: { kind: "antigravity", ref: conv.data } };
   }
 
   if (hasCodex) {
