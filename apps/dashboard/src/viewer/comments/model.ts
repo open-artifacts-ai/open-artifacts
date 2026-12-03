@@ -50,7 +50,11 @@ export function frameThreads(
   const pins = pinNumbering(threads);
   const out: Extract<ShellToArtifact, { type: "comments.set" }>["threads"] = [];
   for (const t of threads) {
-    if (t.anchor.kind === "note" || !CommentIdSchema.safeParse(t.id).success)
+    if (
+      t.anchor.kind === "note" ||
+      t.anchor.kind === "element" ||
+      !CommentIdSchema.safeParse(t.id).success
+    )
       continue;
     out.push({
       id: t.id,

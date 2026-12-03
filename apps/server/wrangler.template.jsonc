@@ -83,6 +83,7 @@
     "DATA_DOC_BYTES": "",
     "DATA_DAILY_WRITES": "",
     "AUDIT_TEAM_WINDOW_DAYS": "",
+    "SITE_HOSTS": "",
     "EMBED_ORIGINS": "",
     "EMBED_ALLOW_SAME_SITE": "",
     "ACCESS_TEAM_DOMAIN": "{{ACCESS_TEAM_DOMAIN}}",

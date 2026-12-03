@@ -81,7 +81,11 @@ export const hello = (over: Partial<Hello>): Hello => ({
 });
 
 /** runDaemon against a stub ws hub on 127.0.0.1, with attestation and namespaces stubbed. */
-export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
+export async function daemonHarness(
+  over: Partial<DaemonDeps> = {},
+  /** #3593: the stub answers `link_bind` with `link_bound`, as the real hub does; false leaves it to the test. */
+  hub: { answerLinkBind?: boolean } = {},
+) {
   const { wss, url } = await wsServer();
   const frames: DaemonToHub[] = [];
   /** Called with each frame as it arrives, before `of` can see the next one. */
@@ -105,6 +109,8 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
         raw.push(text);
         const f = JSON.parse(text) as DaemonToHub;
         frames.push(f);
+        if (f.type === "link_bind" && hub.answerLinkBind !== false)
+          ws.send(JSON.stringify({ v: 1, id: f.id, type: "link_bound" }));
         for (const fn of frameListeners) fn(f);
       }
     });
@@ -159,6 +165,11 @@ export async function daemonHarness(over: Partial<DaemonDeps> = {}) {
         "claude-links.json",
       ),
       pendingDir: mkdtempSync(join(tmpdir(), "ob-cpend-")),
+      // #3593: never the real ~/.oa-bus/adapter-links.json.
+      adapterLinksFile: join(
+        mkdtempSync(join(tmpdir(), "ob-al-")),
+        "adapter-links.json",
+      ),
       // #2793 S3b: never the real guests file, transcripts or Claude settings.
       guestsFile: join(
         mkdtempSync(join(tmpdir(), "ob-cg-")),

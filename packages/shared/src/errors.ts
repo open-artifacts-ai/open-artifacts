@@ -68,6 +68,8 @@ export const ERROR_CODES = [
   "invalid_body",
   "anchor_not_in_version",
   "comments_off",
+  /** #3624: the page turned its chat off (or its comments off, when chat follows them). */
+  "chat_off",
   "comments_signed_in_only",
   "forbidden",
   "business_contact_only",
@@ -214,6 +216,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   invalid_body: 400,
   anchor_not_in_version: 422,
   comments_off: 403,
+  chat_off: 403,
   /** #2080: a signed-out caller wrote a comment where only signed-in people may. */
   comments_signed_in_only: 403,
   forbidden: 403,

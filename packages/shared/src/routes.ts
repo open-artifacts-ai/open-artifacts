@@ -193,6 +193,15 @@ export const R = {
    * Send BUS_MACHINES_PAUSED_HEADER: 1 (#2552) to also receive `updatesPaused`;
    * without it the answer is exactly `{ machines }`.
    */
+  /**
+   * GET -> Site[] (#3313): the hostnames this install serves as sites, their
+   * artifact and mode. PUT SitePutSchema on R.site(host) -> Site; DELETE -> 204.
+   * Org owner/admin only (an org policy, `sites.manage`); a write needs an
+   * interactive cookie session, never a PAT. Audited site.upsert / site.delete.
+   */
+  sites: "/api/v1/sites",
+  /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
+  site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
   busPing: "/api/v1/bus/ping",
   /**
@@ -369,6 +378,8 @@ export const R = {
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */
   comments: (id: string) => `${A}/${seg(id)}/comments`,
+  /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
+  chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
