@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.328.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.2...v0.328.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** merge ask cards into their comments ([#3752](https://github.com/open-artifacts-ai/open-artifacts/issues/3752)) ([d562766](https://github.com/open-artifacts-ai/open-artifacts/commit/d56276643152b3e6fae7da258d6562a56822c572))
+
+
+### Bug Fixes
+
+* **bus:** keep confirmed role names across reconnects ([#3756](https://github.com/open-artifacts-ai/open-artifacts/issues/3756)) ([f534f44](https://github.com/open-artifacts-ai/open-artifacts/commit/f534f44a883a71c953f0918a063824c3ed8ea459))
+* **comments:** number only element pins and hide resolved HTML marks ([#3761](https://github.com/open-artifacts-ai/open-artifacts/issues/3761)) ([#3762](https://github.com/open-artifacts-ai/open-artifacts/issues/3762)) ([23c8024](https://github.com/open-artifacts-ai/open-artifacts/commit/23c8024b62e31767c66cf809c1afebebb77e87f0))
+
 ## [0.327.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.1...v0.327.2) (2026-12-03)
 
 
