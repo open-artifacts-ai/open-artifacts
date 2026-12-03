@@ -53,6 +53,7 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
   passkeys: 2_000, // #2263
@@ -728,6 +729,31 @@ export const RULES: Record<string, Rule> = {
         agent_name: kind === "mention" ? "Scout" : null,
         created_at: Date.now() - c.int(30 * 86_400_000),
         read_at: c.rand() < 0.33 ? Date.now() : null,
+      };
+    },
+  },
+  // #3624: a page's chat with its agent. One conversation per page, each row
+  // naming its sender; seq is per page and never repeats.
+  chat_messages: {
+    rows: (c) => c.count("chat_messages"),
+    row(i, c) {
+      const a = c.artifacts[(i * 31) % c.artifacts.length];
+      const u = c.users[(i * 13) % c.users.length];
+      if (!a || !u) return null;
+      const kind = c.pick(["user", "agent", "page"]);
+      return {
+        id: c.id("chm"),
+        artifact_id: a.id,
+        seq: Math.floor(i / Math.max(1, c.artifacts.length)) + 1,
+        author_kind: kind,
+        author_ref: kind === "page" ? null : u.id,
+        author_name: kind === "agent" ? "Scout" : "Seed",
+        text: `seed message ${i}`,
+        data: null,
+        in_reply_to: null,
+        done: 0,
+        suggested_by_page: c.rand() < 0.1 ? 1 : 0,
+        created_at: Date.now() - c.int(7 * 86_400_000),
       };
     },
   },
