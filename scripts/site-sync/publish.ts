@@ -154,6 +154,8 @@ export async function publishPlan(
     if (!published) throw new Error(`${doc.slug}: page artifact missing`);
     const page: HubPage = {
       artifactId: published.artifactId,
+      // #3313: the version just published, for the CMS's pin standing line.
+      artifactVersion: published.version,
       title: doc.title,
       summary: doc.summary,
       section: doc.section,

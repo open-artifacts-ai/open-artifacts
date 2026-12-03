@@ -70,6 +70,12 @@ export type DocSource = {
 /** A Hub "pages" document, exactly the v1 schema (design 3.4). */
 export type HubPage = {
   artifactId: string;
+  /**
+   * The newest version the publisher recorded, so the Hub CMS can say where a
+   * pin stands without reading the artifact (the editor has no /api). Set when
+   * the page is published; absent in an offline plan.
+   */
+  artifactVersion?: number;
   title: string;
   summary: string;
   section: string;

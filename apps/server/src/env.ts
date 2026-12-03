@@ -64,12 +64,6 @@ export interface Env {
    * opt-out table keeps the plain SHA-256, as before. Never logged or sent.
    */
   INSTALL_OPTOUT_KEY?: string;
-  /**
-   * Legacy (#2512 S5), ignored since #3024: the Web Push key pair now derives
-   * from SESSION_SECRET. Optional and unread; push is on iff SESSION_SECRET is set.
-   */
-  VAPID_PUBLIC_KEY?: string;
-  VAPID_PRIVATE_KEY?: string;
   /** The platform's public unsubscribe page (on the sign-up host), the base of every outside share email's opt-out link (#2652). Unset with the switch on: no email goes out. */
   OPTOUT_UNSUBSCRIBE_URL?: string;
   /**
