@@ -1,13 +1,13 @@
 // #3313: the custom-domain site registry, on APP_HOST only. Reads for the org
 // owner or an admin; writes for the same, in an interactive cookie session
 // (a PAT or grant gets 404, as with settings and the bus version).
-import { R, SiteSchema, SitePutSchema } from "@oa/shared";
+import { R, SitePutSchema, SiteSchema } from "@oa/shared";
 import type { Context } from "hono";
 import { requireUser } from "../auth/authz.js";
-import { audit, userActor } from "../services/audit.js";
-import { deleteSite, listSites, upsertSite } from "../services/sites.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
+import { audit, userActor } from "../services/audit.js";
+import { deleteSite, listSites, upsertSite } from "../services/sites.js";
 import type { AppType } from "./index.js";
 
 const notFound = () => new ApiError("not_found", "Not found");

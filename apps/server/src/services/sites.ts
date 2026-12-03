@@ -12,6 +12,8 @@ export type Site = {
   host: string;
   artifactId: string;
   mode: SiteMode;
+  /** #3313: crawlers may index the site unless this is false. */
+  robotsIndex: boolean;
   createdAt: number;
   updatedAt: number;
 };
@@ -20,16 +22,18 @@ type Row = {
   host: string;
   artifactId: string;
   mode: string;
+  robotsIndex: number;
   createdAt: number;
   updatedAt: number;
 };
 
-const SELECT = `select host, artifact_id as artifactId, mode, created_at as createdAt, updated_at as updatedAt from sites`;
+const SELECT = `select host, artifact_id as artifactId, mode, robots_index as robotsIndex, created_at as createdAt, updated_at as updatedAt from sites`;
 
 const toSite = (r: Row): Site => ({
   host: r.host,
   artifactId: r.artifactId,
   mode: r.mode === "hub" ? "hub" : "single",
+  robotsIndex: r.robotsIndex === 1,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
 });
@@ -58,7 +62,7 @@ export async function upsertSite(
   env: Env,
   userId: string,
   host: string,
-  input: { artifactId: string; mode: SiteMode },
+  input: { artifactId: string; mode: SiteMode; robotsIndex?: boolean },
   now: number,
 ): Promise<Site> {
   // The row as it is now: a site may only serve what is public and present.
@@ -93,14 +97,22 @@ export async function upsertSite(
     );
   await stmt(
     env.DB,
-    `insert into sites (host, artifact_id, mode, created_by, created_at, updated_at)
-     values (?1, ?2, ?3, ?4, ?5, ?5)
+    `insert into sites (host, artifact_id, mode, robots_index, created_by, created_at, updated_at)
+     values (?1, ?2, ?3, COALESCE(?4, 1), ?5, ?6, ?6)
      on conflict(host) do update set
        artifact_id = excluded.artifact_id,
        mode = excluded.mode,
+       robots_index = COALESCE(?4, sites.robots_index),
        updated_at = excluded.updated_at`,
   )
-    .bind(host, input.artifactId, input.mode, userId, now)
+    .bind(
+      host,
+      input.artifactId,
+      input.mode,
+      input.robotsIndex === undefined ? null : input.robotsIndex ? 1 : 0,
+      userId,
+      now,
+    )
     .run();
   const site = await siteByHost(env, host);
   if (!site) throw new ApiError("internal", "The site did not save");
@@ -109,6 +121,8 @@ export async function upsertSite(
 
 /** Removes the row; false when there was none (DELETE stays idempotent). */
 export async function deleteSite(env: Env, host: string): Promise<boolean> {
-  const r = await stmt(env.DB, "delete from sites where host = ?1").bind(host).run();
+  const r = await stmt(env.DB, "delete from sites where host = ?1")
+    .bind(host)
+    .run();
   return (r.meta.changes ?? 0) > 0;
 }

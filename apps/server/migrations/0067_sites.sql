@@ -4,6 +4,8 @@ CREATE TABLE sites (
   host TEXT PRIMARY KEY,            -- normalized lowercase hostname
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
   mode TEXT NOT NULL CHECK (mode IN ('single', 'hub')),
+  -- #3313: may crawlers index this site? 1 = allow (the default), 0 = no.
+  robots_index INTEGER NOT NULL DEFAULT 1 CHECK (robots_index IN (0, 1)),
   created_by TEXT NOT NULL REFERENCES users(id),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL

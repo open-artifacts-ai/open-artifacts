@@ -2068,6 +2068,8 @@ export const SiteSchema = z.strictObject({
   host: z.string(),
   artifactId: z.string(),
   mode: z.enum(["single", "hub"]),
+  /** #3313: whether crawlers may index this site (default true). */
+  robotsIndex: z.boolean(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -2080,5 +2082,7 @@ export type Site = z.infer<typeof SiteSchema>;
 export const SitePutSchema = z.strictObject({
   artifactId: z.string(),
   mode: z.enum(["single", "hub"]),
+  /** Absent keeps the site's current answer; a new site defaults to true. */
+  robotsIndex: z.boolean().optional(),
 });
 export type SitePut = z.infer<typeof SitePutSchema>;

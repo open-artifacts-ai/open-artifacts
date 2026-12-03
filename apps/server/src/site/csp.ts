@@ -24,7 +24,7 @@ export const IMAGE_CSP =
  * carries the instance origin so a doc can embed `/a/:id/full` frames.
  */
 export const docPageCsp = (frameOrigins: string[]): string =>
-  `default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; ` +
+  `default-src 'none'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; ` +
   `font-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; ` +
   `form-action 'self'${
     frameOrigins.length > 0 ? `; frame-src ${frameOrigins.join(" ")}` : ""
