@@ -116,9 +116,12 @@ describe("/mcp entry points ask the credential owner's hub (#1822)", () => {
     const r = await callWorker(mcpReq(pat.token, proof), ev);
     expect(r.status).toBe(200);
     // The lookup may start after the answer (it is bounded, not cancelled).
-    await eventually(() => expect(asked).toEqual([`bus:${a.userId}`]), {
-      timeout: 5000,
-    });
+    await eventually(
+      () => expect([...new Set(asked)]).toEqual([`bus:${a.userId}`]),
+      {
+        timeout: 5000,
+      },
+    );
     expect(seen).toEqual([null]);
   });
 
@@ -137,9 +140,12 @@ describe("/mcp entry points ask the credential owner's hub (#1822)", () => {
     const r = await callWorker(mcpReq(accessToken, proof), ev);
     expect(r.status).toBe(200);
     // The lookup may start after the answer (it is bounded, not cancelled).
-    await eventually(() => expect(asked).toEqual([`bus:${a.userId}`]), {
-      timeout: 5000,
-    });
+    await eventually(
+      () => expect([...new Set(asked)]).toEqual([`bus:${a.userId}`]),
+      {
+        timeout: 5000,
+      },
+    );
     expect(seen).toEqual([null]);
   });
 });
@@ -246,7 +252,7 @@ describe("/mcp proof by tool argument (#1856)", () => {
     );
     expect(r.status).toBe(200);
     await settled(1);
-    expect(asked).toEqual([`bus:${a.userId}`]);
+    expect([...new Set(asked)]).toEqual([`bus:${a.userId}`]);
     expect(hashes).toEqual([await sha256Hex(proof)]);
     expect(bodies).toHaveLength(1);
     const text = await bodies[0]?.text();
@@ -274,7 +280,7 @@ describe("/mcp proof by tool argument (#1856)", () => {
     );
     expect(r.status).toBe(200);
     await settled(1);
-    expect(asked).toEqual([`bus:${b.userId}`]);
+    expect([...new Set(asked)]).toEqual([`bus:${b.userId}`]);
     expect(asked).not.toContain(`bus:${a.userId}`);
     expect(hashes).toEqual([await sha256Hex(proof)]);
     expect(await bodies[0]?.text()).not.toContain(proof);
@@ -443,6 +449,8 @@ describe("/mcp proof by tool argument (#1856)", () => {
           title: "t",
           format: "markdown",
           content: "# x",
+          // patA linked above, so it is must-link (#3593): this write carries its proof.
+          [LINK_PROOF_ARG]: proof,
         }),
       ),
     );

@@ -58,7 +58,10 @@ import {
   safeText,
 } from "../steps/claude-proof-check.ts";
 import {
+  entryApplies,
+  fetchLinkReport,
   hubOrigin,
+  linkReportChecks,
   sessionChecks,
   sseCheck,
   sseEntries,
@@ -491,11 +494,26 @@ export async function doctor(ctx: Ctx): Promise<number> {
           const k = sseCheck(ctx, name);
           warn(c.check(k.level, k.head, k.notes));
         }
-      for (const chk of sessionChecks(
-        ctx,
-        probe.state === "up" ? probe.st : undefined,
-        hub,
-      )) {
+      // #3593: the server's own record: proof-less writes by a connection that had linked.
+      // Skipped when the daemon says no live session uses this instance.
+      const live = probe.state === "up" ? probe.st : undefined;
+      const origin = hub === undefined ? undefined : hubOrigin(hub);
+      const relevant =
+        live?.claude_sessions === undefined ||
+        origin === undefined ||
+        live.claude_sessions.some((s) => entryApplies(ctx, origin, s.cwd));
+      const serverChecks =
+        relevant && hub !== undefined && m.state === "ok" && !m.revoked
+          ? linkReportChecks(
+              ctx,
+              await fetchLinkReport(ctx, hub, m.token),
+              live === undefined,
+            )
+          : [];
+      for (const chk of [
+        ...sessionChecks(ctx, probe.state === "up" ? probe.st : undefined, hub),
+        ...serverChecks,
+      ]) {
         const ls = c.check(chk.level, chk.head, chk.notes);
         if (chk.level === "pass") pass(ls[0] as string);
         else if (chk.level === "warn") warn(ls);

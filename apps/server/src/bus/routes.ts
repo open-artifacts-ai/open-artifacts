@@ -70,6 +70,7 @@ import {
   deleteBusReach,
   deleteBusRole,
   installNowOnMachine,
+  linkReportOf,
   listBusAgents,
   listBusLinks,
   listBusMachines,
@@ -1034,6 +1035,22 @@ export function mountBus(app: AppType): void {
     busConfigCap(user);
     const body = await jsonBody(c, BusReachProposeSchema);
     return c.json(await proposeBusReach(c.env, user.id, m.id, body));
+  });
+  // #3593: `oa-bus doctor` reads which credentials linked and the proof-less
+  // writes that followed, from the member's own hub. A machine token only.
+  app.get(R.busLinkReport, async (c) => {
+    if (!busOn(c.env)) throw notFound();
+    const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
+    if (!isMachineToken(token)) return unauthorized();
+    const m = await stmt(c.env.DB, MACHINE_BY_HASH)
+      .bind(await sha256Hex(token))
+      .first<{ id: string; userId: string; revokedAt: number | null }>();
+    if (!m || m.revokedAt !== null) return unauthorized();
+    const user = await getUser(c.env, m.userId);
+    if (!user || !canConnect(user)) return unauthorized();
+    const report = await linkReportOf(c.env, user.id);
+    if (!report) throw notFound();
+    return c.json(report);
   });
   app.put(R.busReach, async (c) => {
     const user = roleWriter(c);

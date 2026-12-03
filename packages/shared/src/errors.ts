@@ -57,6 +57,8 @@ export const ERROR_CODES = [
   "push_unavailable",
   "login_unavailable",
   "mutes_full",
+  // A must-link agent session sent a write with no link proof (#3593): retry.
+  "not_linked",
   // Self-serve billing (hosted/billing.ts).
   "plan_required",
   "plan_read_only",
@@ -129,6 +131,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   /** A data write by a caller below editor on an artifact whose dataWriters is "editors" (#681). */
   data_editors_only: 403,
   internal: 500,
+  /** #3593: a write by a session that linked before but sent no valid proof this time; nothing was written, retry. */
+  not_linked: 503,
   /** Publish or move into a space the caller may not publish to (also capped callers creating). */
   space_forbidden: 403,
   /** A personal space as a move or bulk-transfer target, or as a spaces-route target. */
