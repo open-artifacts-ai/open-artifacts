@@ -44,6 +44,14 @@ advice for contributors.
   live, and merges once CI is green on that exact SHA
   (`gh pr merge <n> --match-head-commit <sha>`). Merging needs no human pick;
   tests and CI stop a bad merge. Never push to a queued PR.
+- **Live proof when a PR cannot run live before it merges** (Leo's pick of
+  2026-12-03): merge on cross-model review and green CI on the exact SHA; then
+  prove the issue's live lines on staging at the released version before the
+  issue closes, and reopen or revert if a line fails. Changes that can run live
+  before merge (the bus) still get proven first.
+- Database migrations are additive. To remove or rename a column or table,
+  first ship a release that no longer reads or writes it, then drop it in a
+  later release.
 - **Quote the decision.** Before building or calling work done, read the
   user's decisions on the plan page (answered asks, typed comments) and quote
   the one the work meets.
