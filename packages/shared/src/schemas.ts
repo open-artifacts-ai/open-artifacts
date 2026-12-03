@@ -1793,11 +1793,11 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-const searchFields = {
+const searchInput = z.strictObject({
   q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
-  agentVia: AgentViaSchema.optional(),
   owner: z.string().optional(),
   format: FormatSchema.optional(),
   scope: z
@@ -1808,10 +1808,10 @@ const searchFields = {
   updatedSince: z.string().optional(),
   updatedBefore: z.string().optional(),
   sort: z.enum(["best", "updated"]).optional(),
-};
-export function hasSearchCriteria(
-  q: Partial<z.output<z.ZodObject<typeof searchFields>>>,
-) {
+  // Preserve the published schema order for connection-scoped searches.
+  agentVia: AgentViaSchema.optional(),
+});
+export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
   return !!(
     q.q?.trim() ||
     q.spaceId ||
@@ -1826,21 +1826,16 @@ export function hasSearchCriteria(
     q.sort
   );
 }
-export const SearchQuerySchema = z
-  .strictObject({
-    ...searchFields,
-    limit: z.coerce.number().int().min(1).max(100).default(25),
-  })
-  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
+export const SearchQuerySchema = searchInput.refine(
+  hasSearchCriteria,
+  "Enter keywords or choose a filter",
+);
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
 /** An omitted MCP limit selects the response byte budget. */
-export const McpSearchQuerySchema = z
-  .strictObject({
-    ...searchFields,
-    limit: mcpListLimit,
-  })
+export const McpSearchQuerySchema = searchInput
+  .extend({ limit: mcpListLimit })
   .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
