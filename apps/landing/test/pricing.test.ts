@@ -22,8 +22,11 @@ describe("pricing", () => {
       expect(head).toContain(`<span class="pn">${name}</span>`);
     expect(head.match(/<a class="btn[^"]*" href="[^"]+">/g)).toHaveLength(4);
     expect(head.match(/>Sign up<\/a>/g)).toHaveLength(2);
+    const signupOrigin =
+      process.env.HOSTED_SIGNUP_URL?.trim() ||
+      "https://signup.open-artifacts.app";
     expect(head).toContain(
-      'href="mailto:hello@open-artifacts.com?subject=Open%20Artifacts%20Business">Contact us</a>',
+      `href="${new URL("/contact", signupOrigin).href}">Contact us</a>`,
     );
     expect(head).not.toContain("Start free");
     expect(head).toMatch(/href="#self-host">Self-host it<\/a>/);
