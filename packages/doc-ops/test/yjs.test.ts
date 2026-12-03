@@ -1,7 +1,12 @@
 import { docFragment } from "@oa/doc-schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { applyDocOps, MAX_DOC_BYTES, readDoc } from "../src/index.ts";
+import {
+  applyDocOps,
+  hasPendingDocUpdates,
+  MAX_DOC_BYTES,
+  readDoc,
+} from "../src/index.ts";
 import { connect, ydocOf } from "./helpers.ts";
 
 // The Y.XmlText inside the index-th top-level block.
@@ -225,4 +230,48 @@ describe("measured byte cap", () => {
       expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     }
   });
+});
+
+it("rejects pending agent state atomically and accepts it after its predecessor arrives", () => {
+  const doc = ydocOf("Ready paragraph.\n");
+  expect(doc.store.pendingDs).toBeNull();
+  expect(doc.store.pendingStructs).toBeNull();
+  expect(hasPendingDocUpdates(doc)).toBe(false);
+  const remote = new Y.Doc();
+  remote.getText("aux").insert(0, "a");
+  const vector = Y.encodeStateVector(remote);
+  remote.getText("aux").insert(1, "b");
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote, vector));
+  const before = Y.encodeStateAsUpdate(doc);
+  expect(hasPendingDocUpdates(doc)).toBe(true);
+  expect(
+    applyDocOps(doc, [{ op: "replace", quote: "Ready", with: "Updated" }]),
+  ).toMatchObject({ ok: false, error: { code: "doc_not_ready" } });
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
+  expect(hasPendingDocUpdates(doc)).toBe(false);
+  expect(
+    applyDocOps(doc, [{ op: "replace", quote: "Ready", with: "Updated" }]).ok,
+  ).toBe(true);
+  doc.destroy();
+  remote.destroy();
+});
+
+it("recognizes pending deletes and normal empty V2 update representations", () => {
+  const doc = new Y.Doc();
+  const remote = new Y.Doc();
+  remote.getText("aux").insert(0, "a");
+  const vector = Y.encodeStateVector(remote);
+  remote.getText("aux").delete(0, 1);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote, vector));
+  expect(hasPendingDocUpdates(doc)).toBe(true);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
+  expect(hasPendingDocUpdates(doc)).toBe(false);
+  const empty = new Y.Doc();
+  doc.store.pendingDs = Y.encodeStateAsUpdateV2(empty);
+  expect(hasPendingDocUpdates(doc)).toBe(false);
+  doc.store.pendingDs = null;
+  doc.destroy();
+  remote.destroy();
+  empty.destroy();
 });

@@ -15,6 +15,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   applyDocOps,
   type DocOpError,
+  hasPendingDocUpdates,
   type OpImportChange,
   readDoc,
 } from "@oa/doc-ops";
@@ -1801,18 +1802,8 @@ export class DocRoom extends DurableObject<Env> {
       };
     return this.serial(async () => {
       let savedVersion: number | undefined;
-      if ([...this.vs.who.values()].some((w) => w.c.kind === "person")) {
-        const saved = await this.doSave({
-          name: null,
-          by: null,
-          frame: "saved",
-          auto: true,
-          docSave: { kind: "before_agent", by },
-        });
-        savedVersion = saved?.version;
-      }
       await this.ensureSeeded();
-      const doc = this.serverDoc();
+      const doc = this.loadDoc();
       let update: Uint8Array;
       let applied: number;
       let changes: OpImportChange[];
@@ -1823,6 +1814,26 @@ export class DocRoom extends DurableObject<Env> {
         toB64: string;
       } | null = null;
       try {
+        if (hasPendingDocUpdates(doc))
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_not_ready" as const,
+              message:
+                "The doc is still syncing. Wait for its pending updates before editing.",
+            },
+          };
+        doc.clientID = this.serverClientId();
+        if ([...this.vs.who.values()].some((w) => w.c.kind === "person")) {
+          const saved = await this.doSave({
+            name: null,
+            by: null,
+            frame: "saved",
+            auto: true,
+            docSave: { kind: "before_agent", by },
+          });
+          savedVersion = saved?.version;
+        }
         const before = Y.encodeStateVector(doc);
         const r = applyDocOps(doc, o.ops, {
           maxBytes: DOC_MAX_BYTES,

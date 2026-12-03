@@ -686,3 +686,88 @@ it("agent highlight hides names and its caret clock survives TTL removal", async
   ).toBe(200);
   expect(await readClock()).toBeGreaterThan(before!);
 });
+
+it("pending agent input refuses without saving or compacting, then works after missing state arrives", async () => {
+  const room = await fresh();
+  const client = await connect(room);
+  const remote = new Y.Doc();
+  remote.getText("aux").insert(0, "a");
+  const vector = Y.encodeStateVector(remote);
+  remote.getText("aux").insert(1, "b");
+  const send = (update: Uint8Array) => {
+    const out = encoding.createEncoder();
+    encoding.writeVarUint(out, 0);
+    syncProtocol.writeUpdate(out, update);
+    client.ws.send(encoding.toUint8Array(out));
+  };
+  send(Y.encodeStateAsUpdate(remote, vector));
+  await client.ping();
+  // A missing server id must not be allocated merely to refuse an edit.
+  await runInDurableObject(room.stub, (_r, state) => {
+    state.storage.sql.exec("DELETE FROM meta WHERE k = 'server_client'");
+  });
+  const observe = () =>
+    runInDurableObject(room.stub, (r: DocRoom, state) => {
+      const doc = (r as unknown as { loadDoc: () => Y.Doc }).loadDoc();
+      try {
+        return {
+          bytes: r.size(),
+          encoded: Array.from(Y.encodeStateAsUpdate(doc)),
+          pending: !!doc.store.pendingStructs,
+          metadata: state.storage.sql
+            .exec<{ k: string; v: string }>(
+              "SELECT k, hex(v) AS v FROM meta ORDER BY k",
+            )
+            .toArray(),
+          owners: state.storage.sql
+            .exec<{ client: number; actor: string }>(
+              "SELECT client, actor FROM clients ORDER BY client",
+            )
+            .toArray(),
+          rows: state.storage.sql
+            .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+            .one().n,
+          snapshots: state.storage.sql
+            .exec<{ n: number }>("SELECT count(*) AS n FROM snapshot")
+            .one().n,
+        };
+      } finally {
+        doc.destroy();
+      }
+    });
+  await inRoom(room, (r) => {
+    const tracked = r as DocRoom & { compactCalls: number };
+    tracked.compactCalls = 0;
+    const compact = r.compact.bind(r);
+    r.compact = () => {
+      tracked.compactCalls++;
+      return compact();
+    };
+  });
+  const before = await observe();
+  expect(before.pending).toBe(true);
+  const versionsBefore = await versions(room.id);
+  for (let i = 0; i < 2; i++) {
+    const result = await post(room.id, { ops: REPLACE });
+    expect(result.status).toBe(400);
+    expect((await errOf(result)).details).toMatchObject({
+      reason: "doc_not_ready",
+    });
+    expect(await observe()).toEqual(before);
+  }
+  expect(await versions(room.id)).toEqual(versionsBefore);
+  expect(
+    await inRoom(
+      room,
+      (r) => (r as DocRoom & { compactCalls: number }).compactCalls,
+    ),
+  ).toBe(0);
+  send(Y.encodeStateAsUpdate(remote));
+  await client.ping();
+  expect((await observe()).pending).toBe(false);
+  expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+  expect(await inRoom(room, (r) => r.markdown())).toContain("Monday");
+  remote.destroy();
+  client.ws.close();
+  await client.closed;
+});

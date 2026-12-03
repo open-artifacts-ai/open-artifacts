@@ -6,6 +6,37 @@ import { applyOpsToDoc, type DocOpError, type OpImportChange } from "./ops.ts";
 /** Starting cap on a doc's stored Yjs state (design: about 2 MB). */
 export const MAX_DOC_BYTES = 2 * 1024 * 1024;
 
+/** Yjs keeps unresolved updates in V2 format outside its integrated structs. */
+export function hasPendingDocUpdates(doc: Y.Doc): boolean {
+  const nonempty = (update: Uint8Array): boolean => {
+    if (update.byteLength === 0) return false;
+    const decoded = Y.decodeUpdateV2(update);
+    return decoded.structs.length > 0 || decoded.ds.clients.size > 0;
+  };
+  try {
+    const { pendingStructs, pendingDs } = doc.store;
+    return !!(
+      (pendingStructs &&
+        (pendingStructs.missing.size > 0 || nonempty(pendingStructs.update))) ||
+      (pendingDs && nonempty(pendingDs))
+    );
+  } catch {
+    // An unreadable pending payload is not a fully integrated document.
+    return true;
+  }
+}
+
+function notReady(): EditResult {
+  return {
+    ok: false,
+    error: {
+      code: "doc_not_ready",
+      message:
+        "The doc is still syncing. Wait for its pending updates before editing.",
+    },
+  };
+}
+
 export interface EditOptions {
   /** Cap on the doc's Yjs state, in bytes. Defaults to MAX_DOC_BYTES. */
   maxBytes?: number;
@@ -47,6 +78,7 @@ export function applyDocOps(
   ops: unknown,
   options: EditOptions = {},
 ): EditResult {
+  if (hasPendingDocUpdates(ydoc)) return notReady();
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
   const size = Y.encodeStateAsUpdate(ydoc).byteLength;
   const fragment = docFragment(ydoc);
@@ -63,6 +95,7 @@ export function applyDocOps(
       mapping: new Map(),
       isOMark: new Map(),
     });
+    if (hasPendingDocUpdates(candidate)) return notReady();
     const measured = Y.encodeStateAsUpdate(candidate).byteLength;
     if (measured > limit) return tooLarge(measured, limit);
   } finally {
