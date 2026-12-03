@@ -1474,6 +1474,20 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
 }
 
 /**
+ * #3192: syncs between liveness lock checks, by platform. A Codex TUI that
+ * exits while its thread is loaded keeps reading live until the lock check
+ * runs again: its process is gone, but a shared app-server can hold the
+ * thread's lock for up to a minute before it unloads it. On Linux the check
+ * spawns nothing (one /proc/locks read and one stat per live thread), so it
+ * runs every sync and an exit reads away within one 2 s sync. Elsewhere it is
+ * one lsof for every thread (about 50-100 ms each), so it keeps the 15-sync
+ * (30 s) cadence. This is the *liveness* cadence only: discovery, wakeAway and
+ * reviving a dropped thread keep their own, slower tick (`relockEvery`).
+ */
+export const lockEveryFor = (platform: NodeJS.Platform): number =>
+  platform === "linux" ? 1 : 15;
+
+/**
  * Which (pid, file) pairs hold: one `lsof -F pn` over every file (macOS), or
  * one /proc/locks read (Linux). lsof names files by their real path.
  */

@@ -73,6 +73,12 @@ import {
 import { getSummary } from "./artifacts.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
 import { kickSync } from "./directory.js";
+import { inBackground } from "./follows.js";
+import {
+  deliverGroupMentions,
+  deliverSharedMentions,
+  deliverSpaceMentions,
+} from "./inbox-items.js";
 import { getSettings, statusOf } from "./members.js";
 import {
   identitiesOf,
@@ -573,6 +579,8 @@ export async function patchSpace(
       ctx,
     );
   }
+  if (setsAll && rank(all) > rank(knownRole(old)))
+    await inBackground(ctx, deliverSpaceMentions(env, id, null));
   return getSpace(env, c, id);
 }
 
@@ -1121,6 +1129,8 @@ export async function putSpaceMember(
   if (knownRole(after?.manual) !== role) throw forbidden("member");
   if (rank(rowsRole(after)) < rank(rowsRole(rowsIn(out[0]))))
     await revokeUserLive(env, userId, "space role lowered", ctx);
+  if (!rowsRole(rowsIn(out[0])))
+    await inBackground(ctx, deliverSpaceMentions(env, id, userId));
   return memberView(env, id, r.allMembersRole, userId);
 }
 
@@ -1276,6 +1286,8 @@ export async function selfAddSpace(
     await revokeUserLive(env, u.id, "space role lowered", ctx);
   if (knownRole(before?.manual) !== role)
     await notifyManagers(env, u, id, s.name, role, ctx);
+  if (!rowsRole(before))
+    await inBackground(ctx, deliverSpaceMentions(env, id, u.id));
   return memberView(env, id, s.allMembersRole, u.id);
 }
 
@@ -1497,6 +1509,8 @@ export async function putSpaceMapping(
     await revokeUsersLive(env, idsOf(out[5]), "space mapping lowered", ctx);
   // A new or changed mapping reads the group's members now, not at the next
   // reconcile; an unchanged PUT kicks nothing (no load from repeated writes).
+  if (!roleIn(out[0]))
+    await inBackground(ctx, deliverSpaceMentions(env, id, null));
   if (roleIn(out[0]) !== after) await kickSync(env, "mapping", ctx);
   return mapping(groupId, g.email, after, g.n);
 }
@@ -1641,6 +1655,8 @@ export async function putOrgMapping(
       "every-space mapping lowered",
       ctx,
     );
+  if (!roleIn(out[0]))
+    await inBackground(ctx, deliverGroupMentions(env, groupId));
   if (roleIn(out[0]) !== roleIn(out[4])) await kickSync(env, "mapping", ctx);
   return mapping(groupId, g.email, role, g.n);
 }
@@ -1945,6 +1961,7 @@ export async function moveArtifact(
   if (!out[0]?.meta.changes)
     throw (await isLive(env, id)) ? conflict() : notFound();
   await closeRuntimeSockets(env, [id], "artifact moved", ctx);
+  await inBackground(ctx, deliverSharedMentions(env, id, null));
   return getSummary(env, who, id);
 }
 

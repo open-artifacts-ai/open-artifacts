@@ -7,6 +7,8 @@ import { logInfo, logWarn } from "../log.js";
 import { revokeUserLive, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { moveUserEmail } from "../services/email-move.js";
+import { inBackground } from "../services/follows.js";
+import { deliverGroupMentions } from "../services/inbox-items.js";
 import {
   placeholder,
   reviveFromSync,
@@ -162,6 +164,8 @@ export async function applyGroupDiff(
     narrowed.push(...out.narrowed);
     capped.push(...out.capped);
   }
+  if (added.length)
+    await inBackground(o.ctx, deliverGroupMentions(env, groupId));
   return { narrowed, capped };
 }
 

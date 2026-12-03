@@ -1,12 +1,13 @@
 import { env } from "cloudflare:workers";
 import {
+  type CommentThread,
   type Member,
   newId,
   R,
   TEST_HOOKS,
   TestCommentEmailLatestResultSchema,
 } from "@oa/shared";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import {
   COMMENT_UNSUB_PATH,
@@ -301,6 +302,93 @@ describe("person @mentions (#3564)", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it.each(["open", "resolved", "deleted"] as const)(
+    "a later Viewer share delivers only an open mention once (%s, #3567)",
+    async (status) => {
+      const s = await setup();
+      const viewer = await mk("deferred");
+      const m = mailer();
+      const posted = await api(
+        app,
+        R.comments(s.id),
+        s.owner.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "Review this paragraph",
+            people: [viewer.userId],
+          },
+        },
+        m.e,
+      );
+      expect(posted.status).toBe(201);
+      const thread = (await posted.json()) as CommentThread;
+      const comment = thread.comments[0];
+      if (!comment) throw new Error("Missing mention");
+      const items = () =>
+        E.DB.prepare(
+          "select level, actor, created_at from inbox_items where user_id = ? and key = ?",
+        )
+          .bind(viewer.userId, `person:${comment.id}`)
+          .all<{ level: string; actor: string; created_at: number }>();
+      expect((await items()).results).toEqual([]);
+      expect(m.sent).toEqual([]);
+      if (status === "resolved") {
+        expect(
+          (
+            await api(app, R.commentThread(s.id, thread.id), s.owner.cookie, {
+              method: "PATCH",
+              body: { status: "resolved" },
+            })
+          ).status,
+        ).toBe(200);
+      } else if (status === "deleted") {
+        expect(
+          (
+            await api(
+              app,
+              R.comment(s.id, thread.id, comment.id),
+              s.owner.cookie,
+              { method: "DELETE" },
+            )
+          ).ok,
+        ).toBe(true);
+      }
+      const share = () =>
+        api(
+          app,
+          R.shares(s.id),
+          s.owner.cookie,
+          { method: "PUT", body: { email: viewer.email, role: "viewer" } },
+          m.e,
+        );
+      expect((await share()).ok).toBe(true);
+      // A repeat share after the throttle expires must still send no second email.
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(Date.now() + COMMENT_EMAIL_WINDOW_MS + 1);
+      try {
+        expect((await share()).ok).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+      const rows = (await items()).results;
+      expect(rows).toHaveLength(status === "open" ? 1 : 0);
+      if (status === "open") {
+        expect(rows[0]?.level).toBe("needs_you");
+        expect(rows[0]?.created_at).toBe(Date.parse(comment.createdAt));
+        expect(JSON.parse(rows[0]?.actor ?? "{}").ref).toBe(s.owner.userId);
+      }
+      expect(
+        m.sent.filter(
+          (mail) =>
+            mail.to === viewer.email && mail.subject.includes("mentioned you"),
+        ),
+      ).toHaveLength(status === "open" ? 1 : 0);
+    },
+  );
 
   it("enforces precedence: ask > mention > reply > thread", async () => {
     const s = await setup();

@@ -540,9 +540,11 @@ describe("thread_reply notices (#1900)", () => {
               `Their words: ${JSON.stringify(words)}`,
               `Reply: add_comment ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, body: "..." })}`,
               `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+              "Reply in the thread only; say nothing about it in your chat.",
             ]
           : [
               `Read just this thread: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+              "Reply in the thread only; say nothing about it in your chat.",
             ]),
         tail,
       ].join("\n");

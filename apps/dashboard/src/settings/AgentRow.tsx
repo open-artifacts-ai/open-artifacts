@@ -21,6 +21,7 @@ import {
 import { useFrozen } from "../auth/permissions";
 import { AppMark, appName, MachineIcon } from "../bus/AgentApp";
 import { parseNamespace } from "../bus/namespaces";
+import { useMuteToggle } from "../foryou/muteToggle";
 import { initials } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
@@ -207,6 +208,14 @@ export function AgentRow({
   liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
+  const mute = useMuteToggle(
+    {
+      kind: "agent",
+      id: `g:${c.grantId}`,
+      post: { kind: "agent", grantId: c.grantId },
+    },
+    c.label ?? c.clientName,
+  );
   const label = useLabelOAuthClient();
   const githubReads = useToggleOAuthClientGithubReads();
   const [editing, setEditing] = useState(false);
@@ -338,6 +347,15 @@ export function AgentRow({
               {reported}
             </b>
           )}
+          {mute.muted && (
+            // #2921: the state is a tag; the menu item is the action.
+            <span
+              data-muted-tag=""
+              className="shrink-0 rounded-full border border-border px-1.5 text-[length:var(--oa-text-xs)] text-muted-foreground"
+            >
+              Muted
+            </span>
+          )}
         </ReportedLine>
         {old ? (
           <span className={`${muted} italic`}>
@@ -454,9 +472,15 @@ export function AgentRow({
                 </AppLink>
               </DropdownMenuItem>
             )}
-            {((canLabel && c.label) || versions > 0) && (
-              <DropdownMenuSeparator />
+            {mute.available && mute.loaded && (
+              // #2921: this connection's asks stop pushing; they still show in For you.
+              <DropdownMenuItem onSelect={mute.toggle}>
+                {mute.muted ? "Unmute" : "Mute"}
+              </DropdownMenuItem>
             )}
+            {((canLabel && c.label) ||
+              versions > 0 ||
+              (mute.available && mute.loaded)) && <DropdownMenuSeparator />}
             <DropdownMenuItem
               variant="destructive"
               // Never locked: a capped caller may revoke (CAPPED_ALLOWED).

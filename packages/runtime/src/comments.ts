@@ -559,7 +559,7 @@ export function createComments(
               clampTop(y),
               "Ask",
               undefined,
-              undefined,
+              th.id,
               "Ask",
             );
             chip.addEventListener("click", () => open(th.id));
@@ -587,7 +587,7 @@ export function createComments(
           docTop(rect),
           ask ? "Ask" : undefined,
           undefined,
-          undefined,
+          th.id,
           ask,
         );
         d.addEventListener("click", () => open(th.id));
@@ -605,7 +605,7 @@ export function createComments(
           docTop(rect),
           "Ask",
           undefined,
-          undefined,
+          th.id,
           true,
         );
         d.addEventListener("click", () => open(th.id));
@@ -634,18 +634,35 @@ export function createComments(
       }
     }
     if (marks.length || layer) {
-      // A re-measure rebuilds the pins; keyboard focus stays on the same one.
+      // A re-measure between pointerdown and pointerup must keep the hit
+      // target attached, or the browser drops the click (#3181).
       const lay = overlay();
       const focused = (lay.getRootNode() as ShadowRoot).activeElement;
-      const keep =
-        focused instanceof HTMLElement && lay.contains(focused)
-          ? focused.dataset.id
-          : undefined;
-      lay.replaceChildren(...marks, ...(btn?.isConnected ? [btn] : []));
-      if (keep)
-        marks
-          .find((m) => m.dataset.id === keep)
-          ?.focus({ preventScroll: true });
+      const children = [...marks, ...(btn?.isConnected ? [btn] : [])];
+      for (const [i, next] of children.entries()) {
+        const prev = lay.children[i];
+        if (!prev) lay.append(next);
+        else if (!prev.isEqualNode(next)) {
+          if (
+            prev instanceof HTMLElement &&
+            next.classList.contains("at-pin") &&
+            prev.classList.contains("at-pin") &&
+            prev.dataset.id === next.dataset.id
+          ) {
+            prev.className = next.className;
+            prev.style.cssText = next.style.cssText;
+          } else {
+            prev.replaceWith(next);
+            if (
+              prev === focused &&
+              next.dataset.id === prev.getAttribute("data-id")
+            )
+              next.focus({ preventScroll: true });
+          }
+        }
+      }
+      while (lay.children.length > children.length)
+        lay.lastElementChild?.remove();
     }
     return out;
   }

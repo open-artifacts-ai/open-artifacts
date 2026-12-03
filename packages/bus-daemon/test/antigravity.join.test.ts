@@ -167,20 +167,44 @@ describe("an agy conversation on the bus (agy S2)", () => {
     await closedRef(h, A);
   });
 
-  it("a /clear in the same agy: the new conversation takes the address, the old one closes", async () => {
+  it("a second conversation in the same agy leaves the first live, with its own address (#3593)", async () => {
     const { h, hook } = await setup();
     await hook();
     await upFor(h, A);
-    const w = await hook({ conversationId: B });
-    expect(w.bus_name).toBe("agy");
-    expect(await upFor(h, B)).toMatchObject({
-      agent_ref: B,
-      replaces: A,
-      proposed_name: "agy",
-    });
-    await closedRef(h, A);
-    expect(h.daemon.agents.byRef(A)?.live).toBe(false);
+    await hook({ conversationId: B });
+    expect(await upFor(h, B)).not.toHaveProperty("replaces");
+    expect(h.daemon.agents.byRef(A)?.live).toBe(true);
     expect(h.daemon.agents.byRef(B)?.live).toBe(true);
+    expect(h.of("agent_down")).toEqual([]);
+    expect(h.of("sessions").some((f) => f.closed.includes(A))).toBe(false);
+  });
+
+  it("two conversations alternating joins on one agy stay live (#3593)", async () => {
+    const { h, hook } = await setup();
+    for (const c of [A, B, A, B, A]) await hook({ conversationId: c });
+    await upFor(h, B);
+    expect(h.daemon.agents.byRef(A)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(B)?.live).toBe(true);
+    expect(h.of("agent_down")).toEqual([]);
+    expect(
+      h
+        .of("sessions")
+        .some((f) => f.closed.includes(A) || f.closed.includes(B)),
+    ).toBe(false);
+  });
+
+  it("a subagent's hello on the parent's agy leaves the parent live (#3593)", async () => {
+    const { h, hook } = await setup();
+    await hook();
+    await upFor(h, A);
+    // The subagent: another conversation id, same process, its own cwd.
+    await hook({ conversationId: B, cwd: "/w/app/sub" });
+    await upFor(h, B);
+    // And the parent's next call (PreInvocation) joins again, as it does.
+    await hook();
+    expect(h.daemon.agents.byRef(A)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(B)?.live).toBe(true);
+    expect(h.of("agent_down")).toEqual([]);
   });
 
   it("another agy process is another agent", async () => {

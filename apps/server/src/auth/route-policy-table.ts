@@ -131,10 +131,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #2512 S4: the caller's own mutes (push only); changes take a browser session (handler).
   "GET /api/v1/me/inbox/mutes": { user: "the caller" },
   "POST /api/v1/me/inbox/mutes": { user: "the caller" },
+  "DELETE /api/v1/me/inbox/mutes": { user: "the caller" },
   "DELETE /api/v1/me/inbox/mutes/:kind/:id": { user: "the caller" },
   "PUT /api/v1/me/notification-prefs": { user: "the caller" },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
+  "POST /api/v1/me/push/test": { user: "the caller" },
   "GET /api/v1/me/push/subscriptions": { user: "the caller" },
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
@@ -364,6 +366,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
   [`POST ${ARTS}/comments`]: art("comments.write", { anon401: COMMENT }),
+  // #3624: a page's chat with its agent. It follows the page's comment
+  // settings (or its own chat setting): the handler applies chat_off, and a
+  // guest may read but never write.
+  [`GET ${ARTS}/chat`]: art("comments.read"),
+  [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
   }),

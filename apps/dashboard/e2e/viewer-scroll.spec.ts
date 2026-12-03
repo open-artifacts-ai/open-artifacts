@@ -150,23 +150,42 @@ test("a tall full-page panel (not found) scrolls to its last action at 390x200",
   await expect(h1).toBeInViewport();
 });
 
+// #2676: a boundingBox() read before the panel appears is null, so wait for
+// it to be shown first. The 404 panel is fetched: on a loaded runner the
+// answer can outlast the default expect timeout, so both the visibility wait
+// and the centring check get the same, longer window (#2434).
+const SHOWN_MS = 15_000;
+
 test("a short full-page panel stays vertically centered", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/a/Zz9yXwVuTsRqPoNm");
-  // boundingBox() doesn't wait: it is null until the panel is shown (#2675).
   const panel = page.locator(".oa-bare > .oa-edge > .oa-panel");
-  const edge = page.locator(".oa-bare > .oa-edge");
-  await expect(panel).toBeVisible();
-  await expect(edge).toBeVisible();
-  // Centered once layout settles: poll the gap, never a fixed wait.
+  await expect(panel).toBeVisible({ timeout: SHOWN_MS });
+  await expect(page.locator(".oa-bare > .oa-edge")).toBeVisible({
+    timeout: SHOWN_MS,
+  });
+  // Centred once layout settles: poll the gap, never a fixed wait. Both boxes
+  // come from one frame (two reads can straddle a change), a zero rectangle
+  // (display:none, or a panel that went away) is not a centred one, and the
+  // 2 px tolerance is the same as before.
   await expect
-    .poll(async () => {
-      const b = await panel.boundingBox();
-      const e = await edge.boundingBox();
-      if (!b || !e) return Number.POSITIVE_INFINITY;
-      const above = b.y - e.y;
-      const below = e.y + e.height - (b.y + b.height);
-      return Math.abs(above - below);
-    })
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const edge = document.querySelector(".oa-bare > .oa-edge");
+          const panel = document.querySelector(
+            ".oa-bare > .oa-edge > .oa-panel",
+          );
+          if (!edge || !panel) return Number.POSITIVE_INFINITY;
+          const b = panel.getBoundingClientRect();
+          const e = edge.getBoundingClientRect();
+          if (b.width <= 0 || b.height <= 0 || e.width <= 0 || e.height <= 0)
+            return Number.POSITIVE_INFINITY;
+          const above = b.top - e.top;
+          const below = e.bottom - b.bottom;
+          return Math.abs(above - below);
+        }),
+      { timeout: SHOWN_MS },
+    )
     .toBeLessThanOrEqual(2);
 });

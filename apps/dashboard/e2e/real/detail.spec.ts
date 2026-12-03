@@ -146,15 +146,38 @@ async function holdOnboarding(page: Page) {
   };
 }
 
-/** A click aimed at the box's centre that waits for the navigation it causes. */
-async function clickToDetail(page: Page, id: string, box: Box) {
+/**
+ * A mouse click aimed at `target`'s centre that waits for the navigation it
+ * causes. The aim is retaken until the point really lands inside the card (or
+ * row) titled `title`: the library settles after it renders, so a box read a
+ * moment earlier can point at whatever moved there, and that click opens the
+ * wrong page (#3097). Never a locator click: a thumbnail must be reachable
+ * where the user aims, whatever covers it.
+ */
+async function clickToDetail(
+  page: Page,
+  id: string,
+  title: string,
+  target: Locator,
+) {
+  let point = { x: 0, y: 0 };
+  await expect(async () => {
+    const box = await inView(target);
+    point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const onTitle = await page.evaluate(
+      ({ x, y, t }) =>
+        (
+          document.elementFromPoint(x, y)?.closest("article")?.textContent ?? ""
+        ).includes(t),
+      { ...point, t: title },
+    );
+    expect(onTitle).toBe(true);
+  }).toPass();
   await Promise.all([
     page.waitForURL(new RegExp(`/a/${id}(/v/1)?(\\?|$)`)),
-    page.mouse.click(box.x + box.width / 2, box.y + box.height / 2),
+    page.mouse.click(point.x, point.y),
   ]);
 }
-
-type Box = { x: number; y: number; width: number; height: number };
 
 /** The element's box once it's on screen and scrolled into view (retried: the list may re-render as it settles). */
 async function inView(l: Locator) {
@@ -225,13 +248,11 @@ test("a thumbnail click after a late onboarding answer still opens the detail", 
     held.release();
     await held.close();
   }
-  const thumb = await inView(
-    page
-      .locator("article.lib-card")
-      .filter({ hasText: a.title })
-      .locator(".lib-thumb"),
-  );
-  await clickToDetail(page, made.id, thumb);
+  const thumb = page
+    .locator("article.lib-card")
+    .filter({ hasText: a.title })
+    .locator(".lib-thumb");
+  await clickToDetail(page, made.id, a.title, thumb);
   await expectDetail(page, made.id, a.title, a.heading);
 });
 
@@ -277,8 +298,8 @@ test("library → detail: card, thumbnail and deep links", {
     // A mouse click where the user aims, not a locator click: whatever covers the
     // thumbnail (the card's link) must take it. In view first: a member's Get
     // started card (#2632) can push it below the fold.
-    const thumb = await inView(card(a.title).locator(".lib-thumb"));
-    await clickToDetail(page, a.id, thumb);
+    const thumb = card(a.title).locator(".lib-thumb");
+    await clickToDetail(page, a.id, a.title, thumb);
     await expectDetail(page, a.id, a.title, a.heading);
 
     // Deep links.
@@ -289,13 +310,11 @@ test("library → detail: card, thumbnail and deep links", {
 
     // List view: the row's timestamp, away from the title.
     await openLibrary(page, "/?view=list");
-    const time = await inView(
-      page
-        .locator("article.lib-row")
-        .filter({ hasText: a.title })
-        .locator("time"),
-    );
-    await clickToDetail(page, a.id, time);
+    const time = page
+      .locator("article.lib-row")
+      .filter({ hasText: a.title })
+      .locator("time");
+    await clickToDetail(page, a.id, a.title, time);
     await expectDetail(page, a.id, a.title, a.heading);
   }
 

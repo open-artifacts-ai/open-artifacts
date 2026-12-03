@@ -9,6 +9,7 @@ import {
   type Inbox,
   type InboxItem,
   InboxLaterBodySchema,
+  type InboxMute,
   InboxMuteBodySchema,
   type InboxMutes,
   InboxReadBodySchema,
@@ -364,8 +365,26 @@ export function createForYouMock(d: Deps): {
       http.post(`*${R.meInboxMutes}`, async ({ request }) => {
         const p = InboxMuteBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        if (!mutes.some((m) => m.kind === p.data.kind && m.id === p.data.id))
-          mutes.push({ ...p.data, name: nameOf(p.data.kind, p.data.id) });
+        const b = p.data;
+        // #2921: a thread agent or a connection, as the server would resolve them.
+        const m: InboxMute =
+          "grantId" in b
+            ? { kind: "agent", id: `g:${b.grantId}`, name: "Connection" }
+            : "agentKey" in b
+              ? { kind: "agent", id: `mock:${b.agentKey}`, name: "Agent" }
+              : { ...b, name: nameOf(b.kind, b.id) };
+        if (!mutes.some((x) => x.kind === m.kind && x.id === m.id))
+          mutes.push(m);
+        return HttpResponse.json(m satisfies InboxMute);
+      }),
+      // #2921: unmute a thread agent by its body (the page has no id).
+      http.delete(`*${R.meInboxMutes}`, async ({ request }) => {
+        const p = InboxMuteBodySchema.safeParse(await request.json());
+        if (!p.success || !("agentKey" in p.data))
+          return d.err("bad_request", "Invalid body");
+        const id = `mock:${p.data.agentKey}`;
+        const i = mutes.findIndex((m) => m.kind === "agent" && m.id === id);
+        if (i >= 0) mutes.splice(i, 1);
         return done();
       }),
       http.delete("*/api/v1/me/inbox/mutes/:kind/:id", ({ params }) => {

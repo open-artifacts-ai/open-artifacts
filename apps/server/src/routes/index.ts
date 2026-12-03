@@ -14,6 +14,7 @@ import { mountArtifacts } from "./artifacts.js";
 import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
+import { mountChat } from "./chat.js";
 import { mountCodes } from "./codes.js";
 import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
@@ -62,6 +63,7 @@ export function mountRoutes(app: AppType): void {
   mountSearch(app);
   mountRuntime(app);
   mountComments(app);
+  mountChat(app);
   mountCommentPictures(app);
   mountPasskeys(app);
   mountAgentRequests(app);

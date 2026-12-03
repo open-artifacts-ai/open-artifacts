@@ -1,20 +1,21 @@
-// #1293: Agents › Agents: the namespace rail and the roster.
-import { type BusAgent, type BusRole, busAgentStarting } from "@oa/shared";
-import {
-  Button,
-  cn,
-  Input,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  ToggleGroup,
-  ToggleGroupItem,
-  useIsMobile,
-} from "@oa/ui/shadcn";
-import { useState } from "react";
+// #3533 slice 2: the Agents page's list and details panel. Leo's pick,
+// 2026-11-26: "Only the agent list. Click an agent to see its details and
+// Message, Rename and Stop." The panel is details only for now: the three
+// actions are out of this slice by Leo's "drop" pick (2026-12-04, ask thread
+// Zttzn6fdwi9c12nU) until the bus has routes to a session's process. The
+// namespace rail and the table it scoped are gone: the list is full width,
+// groups its rows by project, and takes a search box and chips instead.
+// Projects and roles now live in Settings › Agents (#3590, slice 1).
+//
+// Option C (Leo's typed pick, 2026-12-03, mockup JYp9pz9P4i6ckiDu v3, thread
+// MTJgmfJntajacAAX) puts a project rail back, as navigation this time: one
+// column of projects, machines and apps that scopes the same list. It shares
+// the list's `Chip` state, so the rail and the chips are one selection, and on
+// a phone it collapses to one picker line above the list.
+import type { BusAgent, BusRole } from "@oa/shared";
+import { Button, useIsMobile } from "@oa/ui/shadcn";
+import { useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import {
   useAwayRoleAction,
   useBusAgents,
@@ -23,218 +24,38 @@ import {
 } from "../api/queries";
 import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
-import { relativeTime } from "../library/time";
 import { muted } from "../settings/ui";
-import { AgentApp, agentLocation, appName } from "./AgentApp";
+import { agentLocation, appName } from "./AgentApp";
+import { AgentPanel } from "./AgentPanel";
+import { AgentRail } from "./AgentRail";
+import { AgentsList } from "./AgentsList";
+import { railIsFlat } from "./agentRailModel";
 import {
-  buildRail,
-  type Count,
+  awayAge,
+  type Chip,
+  firstRow,
+  listView,
+  panelInfo,
+  rowsOf,
+  selectedRow,
+} from "./agentRows";
+import { shortMachine } from "./format";
+import {
   globalsFrom,
   globalsLine,
   inScope,
-  listOf,
-  parseNamespace,
   parseScope,
-  type Scope,
-  scopeParam,
   shortName,
 } from "./namespaces";
 import { BusLink } from "./nav";
-import { LIVE_DOWN, QUEUE_LEGEND, StatusBadge, WAITING_LEGEND } from "./ui";
+import { LIVE_DOWN, QUEUE_LEGEND, WAITING_LEGEND } from "./ui";
 
-type Filter = "all" | "live" | "queued";
-
-const agentLabel = (a: BusAgent) =>
-  a.pendingRole || a.handedOver || (a.privateSessionName && !a.role)
-    ? `Session on ${a.machineLabel}`
-    : (a.role ?? a.name);
-
-const ROW =
-  "flex min-h-[30px] min-w-0 items-center gap-[6px] rounded-md px-[8px] text-[length:var(--oa-text-sm)] no-underline text-foreground hover:bg-accent aria-[current=true]:bg-accent aria-[current=true]:font-medium";
-const LABEL =
-  "px-[8px] pt-[10px] pb-[4px] text-[length:var(--oa-text-xs)] text-muted-foreground";
-
-const sameScope = (a: Scope, b: Scope) => scopeParam(a) === scopeParam(b);
-
-function RailRow({
-  scope,
-  current,
-  count,
-  title,
-  child,
-  bold,
-  children,
-}: {
-  scope: Scope;
-  current: Scope;
-  count: number;
-  title?: string;
-  child?: boolean;
-  bold?: boolean;
-  children: React.ReactNode;
-}) {
-  const on = sameScope(scope, current);
-  return (
-    <BusLink
-      to="/agents"
-      search={{ in: scopeParam(scope) }}
-      title={title}
-      aria-current={on ? "true" : undefined}
-      className={cn(ROW, child && "ps-[26px]", bold && "font-semibold")}
-    >
-      <span className="flex min-w-0 flex-1 flex-col">{children}</span>
-      <span className="text-[length:var(--oa-text-xs)] text-muted-foreground tabular-nums">
-        {count}
-      </span>
-    </BusLink>
-  );
-}
-
-function Rail({ agents, current }: { agents: BusAgent[]; current: Scope }) {
-  const [q, setQ] = useState("");
-  const rail = buildRail(agents);
-  const hit = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
-  const orgs = rail.orgs
-    .map((o) => ({
-      ...o,
-      namespaces: hit(o.owner)
-        ? o.namespaces
-        : o.namespaces.filter((n) => hit(n.ns)),
-    }))
-    .filter((o) => o.namespaces.length > 0);
-  const folders = rail.folders.namespaces.filter((n) => hit(n.ns));
-  return (
-    <aside
-      aria-label="Namespaces"
-      className="flex min-w-0 flex-col gap-[2px] border-r bg-sidebar p-[var(--oa-space-2)] max-[760px]:border-r-0 max-[760px]:border-b"
-    >
-      <Input
-        type="search"
-        aria-label="Find a namespace"
-        placeholder="Find a namespace"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        className="mb-[var(--oa-space-2)] h-[32px] text-[length:var(--oa-text-sm)] md:text-[length:var(--oa-text-sm)]"
-      />
-      <RailRow scope={{ kind: "all" }} current={current} count={rail.all.total}>
-        All agents
-      </RailRow>
-      {orgs.length > 0 && <p className={`m-0 ${LABEL}`}>By org</p>}
-      {orgs.map((o) => (
-        <div key={o.owner} className="contents">
-          <RailRow
-            scope={{ kind: "org", owner: o.owner }}
-            current={current}
-            count={o.total}
-            bold
-          >
-            <span className="truncate">{o.owner}</span>
-          </RailRow>
-          {o.namespaces.map((n) => (
-            <RailRow
-              key={n.ns}
-              scope={{ kind: "ns", ns: n.ns }}
-              current={current}
-              count={n.total}
-              title={n.ns}
-              child
-            >
-              <span className="truncate">{n.label}</span>
-            </RailRow>
-          ))}
-        </div>
-      ))}
-      {folders.length > 0 && (
-        <>
-          <RailRow
-            scope={{ kind: "folders" }}
-            current={current}
-            count={rail.folders.total}
-            bold
-          >
-            Other folders
-          </RailRow>
-          {folders.map((n) => (
-            <RailRow
-              key={n.ns}
-              scope={{ kind: "ns", ns: n.ns }}
-              current={current}
-              count={n.total}
-              title={`Folder name only, on ${listOf(n.machines)}`}
-              child
-            >
-              <span className="flex min-w-0 items-center gap-[6px]">
-                <span className="truncate">{n.ns}</span>
-                {n.machines.length > 1 && (
-                  <span className="flex-none rounded-sm bg-[var(--oa-warning-soft)] px-[5px] py-[2px] text-[10px] leading-none font-semibold text-[var(--oa-warning)]">
-                    {n.machines.length} machines
-                  </span>
-                )}
-              </span>
-              <span className="truncate text-[length:var(--oa-text-xs)] text-muted-foreground">
-                on {listOf(n.machines)}
-              </span>
-            </RailRow>
-          ))}
-        </>
-      )}
-      {rail.global.total > 0 && (
-        <>
-          <p className={`m-0 ${LABEL}`}>Everywhere</p>
-          <RailRow
-            scope={{ kind: "global" }}
-            current={current}
-            count={rail.global.total}
-            title="Global agents are seen by every namespace"
-          >
-            global
-          </RailRow>
-        </>
-      )}
-    </aside>
-  );
-}
-
-/** The roster's heading and summary for `scope`. */
-function heading(scope: Scope, agents: BusAgent[], all: string[]) {
-  const nss = new Set(agents.map((a) => a.namespace)).size;
-  const c: Count = {
-    total: agents.length,
-    live: agents.filter((a) => a.state === "live").length,
-  };
-  const states = `${c.live} live, ${c.total - c.live} queued`;
-  const spread = `${nss} namespace${nss === 1 ? "" : "s"} · ${states}`;
-  switch (scope.kind) {
-    case "all":
-      return { title: "All agents", sub: spread };
-    case "org":
-      return { title: scope.owner, sub: spread };
-    case "folders":
-      return { title: "Other folders", sub: spread };
-    case "global":
-      return {
-        title: "Global agents",
-        sub: `Seen by every namespace · ${states}`,
-      };
-    case "ns": {
-      const p = parseNamespace(scope.ns);
-      return {
-        title: shortName(scope.ns, all),
-        sub: `${p.kind === "repo" ? `in ${p.owner}` : "Folder name"} · ${c.total} agent${c.total === 1 ? "" : "s"}, ${c.live} live`,
-      };
-    }
-  }
-}
-
-function awayAge(since?: string) {
-  const minutes = since
-    ? Math.floor((Date.now() - Date.parse(since)) / 60000)
-    : NaN;
-  if (!Number.isFinite(minutes)) return "away";
-  if (minutes < 60) return `away ${Math.max(0, minutes)} min`;
-  if (minutes < 1440) return `away ${Math.floor(minutes / 60)} h`;
-  return `away ${Math.floor(minutes / 1440)} d`;
-}
+/**
+ * The terminal is still where a session starts or comes back (#3274): the
+ * bus can't drive one from here yet.
+ */
+export const TERMINAL_LINE =
+  "Start a session in your terminal with oa-bus start, or bring back the ones you had with oa-bus restore.";
 
 function AwayName({
   role,
@@ -284,7 +105,7 @@ function AwayName({
         <div className={muted}>
           {[
             role.awayMachine &&
-              `on ${agentLocation(role.awayMachine.split(".")[0])}`,
+              `on ${agentLocation(shortMachine(role.awayMachine))}`,
             awayAge(role.awaySince),
           ]
             .filter(Boolean)
@@ -319,7 +140,7 @@ function AwayName({
             </option>
             {targets.map((a) => (
               <option key={a.id} value={a.id}>
-                {appName(a)} on {agentLocation(a.machineLabel.split(".")[0])}
+                {appName(a)} on {agentLocation(shortMachine(a.machineLabel))}
               </option>
             ))}
           </select>
@@ -358,114 +179,244 @@ function AwayName({
   );
 }
 
-function RosterTable({ agents, all }: { agents: BusAgent[]; all: string[] }) {
-  const stacked = useIsMobile();
-  // agy S2b: a starting session's label is the bus's, shown as its status.
-  const status = (a: BusAgent) =>
-    a.state === "live" && a.waiting?.kind === "permission" ? (
-      <StatusBadge
-        status="Waiting for your OK"
-        text={
-          a.waiting.label
-            ? `Waiting for your OK (${a.waiting.label})`
-            : "Waiting for your OK"
-        }
-      />
-    ) : (
-      <StatusBadge
-        status={
-          busAgentStarting(a)
-            ? "Starting"
-            : a.state === "live"
-              ? "Live"
-              : "Queued"
-        }
-      />
-    );
-  const says = (a: BusAgent) =>
-    a.statusLabel && !busAgentStarting(a) ? (
-      <span title={`${a.statusLabel} (reported by the agent)`}>
-        {a.statusLabel}
-      </span>
-    ) : (
-      <span className="text-muted-foreground">—</span>
-    );
-  if (stacked)
-    return (
-      <ul aria-label="Agents" className="m-0 list-none p-0">
-        {agents.map((a) => (
-          <li
-            key={a.id}
-            className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-[var(--oa-space-3)] gap-y-[2px] border-b py-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] last:border-b-0"
-          >
-            <span className="min-w-0 truncate">
-              <span className="font-medium">{agentLabel(a)}</span>{" "}
-              <span className="text-muted-foreground">
-                · {shortName(a.namespace, all)}
-              </span>
-            </span>
-            <span className="justify-self-end">{status(a)}</span>
-            <span className="col-span-2 text-[length:var(--oa-text-xs)]">
-              <AgentApp a={a} />
-            </span>
-            {a.statusLabel && !busAgentStarting(a) && (
-              <span className="col-span-2 text-[length:var(--oa-text-xs)]">
-                {says(a)}
-              </span>
-            )}
-            <span className={muted}>{a.machineLabel}</span>
-            <span className={`justify-self-end ${muted}`}>
-              {relativeTime(a.updatedAt)}
-            </span>
-          </li>
-        ))}
-      </ul>
-    );
-  // The App column shows when the table has room; narrower (1240px with the
-  // sidebar open), the app sits under the agent's name so "Updated" stays in view.
-  const wide = "hidden @min-[840px]/roster:table-cell";
+/** The empty list, before any session has run. */
+function EmptyList({ noMachine }: { noMachine: boolean }) {
   return (
-    <div className="@container/roster">
-      <Table aria-label="Agents">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Agent</TableHead>
-            <TableHead className={wide}>App</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Agent says</TableHead>
-            <TableHead>Machine</TableHead>
-            <TableHead>Updated</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {agents.map((a) => (
-            <TableRow key={a.id}>
-              <TableCell className="max-w-[220px] whitespace-normal @min-[840px]/roster:max-w-none @min-[840px]/roster:whitespace-nowrap">
-                <span className="font-medium">{agentLabel(a)}</span>{" "}
-                <span className="text-muted-foreground" title={a.namespace}>
-                  · {shortName(a.namespace, all)}
-                </span>
-                <span className="mt-[2px] flex text-[length:var(--oa-text-xs)] @min-[840px]/roster:hidden">
-                  <AgentApp a={a} />
-                </span>
-              </TableCell>
-              <TableCell className={wide}>
-                <AgentApp a={a} />
-              </TableCell>
-              <TableCell>{status(a)}</TableCell>
-              <TableCell className="max-w-[140px] truncate @min-[840px]/roster:max-w-[180px]">
-                {says(a)}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {a.machineLabel}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {relativeTime(a.updatedAt)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="grid justify-items-start gap-[var(--oa-space-2)] rounded-lg border p-[var(--oa-space-5)]">
+      <p className="m-0 font-medium">
+        {noMachine ? "No agents yet" : "No agents running"}
+      </p>
+      <p className={`m-0 ${muted}`}>
+        {noMachine
+          ? "Connect a machine first."
+          : "Agents appear here while a session on one of your machines is running."}
+      </p>
+      {noMachine ? (
+        <Button asChild variant="outline" size="sm">
+          <BusLink to="/settings/machines">Go to Machines</BusLink>
+        </Button>
+      ) : (
+        <p className={`m-0 ${muted}`}>{TERMINAL_LINE}</p>
+      )}
+    </div>
+  );
+}
+
+/** A `?in=` scope's name, as the removable chip shows it. */
+export function scopeName(
+  raw: string | undefined,
+  ns: string[],
+): string | null {
+  const scope = parseScope(raw);
+  switch (scope.kind) {
+    case "all":
+      return null;
+    case "org":
+      return scope.owner;
+    case "global":
+      return "global";
+    case "folders":
+      return "Other folders";
+    case "ns":
+      return shortName(scope.ns, ns);
+  }
+}
+
+/** The page's columns, with the rail and without it. */
+const COLS = {
+  rail: {
+    grid: "min-[768px]:grid-cols-[minmax(0,1fr)_340px] min-[1024px]:grid-cols-[176px_minmax(0,1fr)_320px]",
+    list: "min-[1024px]:col-start-2",
+    panel: "min-[1024px]:col-start-3",
+  },
+  flat: {
+    grid: "min-[768px]:grid-cols-[minmax(0,1fr)_340px]",
+    list: "min-[1024px]:col-start-1",
+    panel: "min-[1024px]:col-start-2",
+  },
+} as const;
+
+/** The list and the panel, for the agents in view. */
+export function AgentRoster({ scope: raw }: { scope?: string }) {
+  const agents = useBusAgents();
+  const machines = useBusMachines();
+  const roles = useBusRoles();
+  const navigate = useNavigate();
+  const stacked = useIsMobile();
+  const [chip, setChip] = useState<Chip>({ kind: "all" });
+  const [q, setQ] = useState("");
+  const [unnamedOpen, setUnnamedOpen] = useState(false);
+  /** The row a person picked; the panel opens on it. */
+  const [picked, setPicked] = useState<string | null>(null);
+  /** Closed by its ×, or never opened on a phone. */
+  const [closed, setClosed] = useState(false);
+  const [freed, setFreed] = useState<string | null>(null);
+  /** The panel, so a phone can bring it into view when a tap opens it. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // A phone stacks the panel under the list, so the tap that opens it is
+  // usually a screen above it. Bring it into view and move focus with it, or
+  // the panel is open and nobody can see it (#3663, Design).
+  useEffect(() => {
+    if (!stacked || closed || picked === null) return;
+    const el = panelRef.current;
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    // preventScroll: the panel is already where it should be.
+    el.focus?.({ preventScroll: true });
+  }, [stacked, closed, picked]);
+
+  if (agents.isPending || roles.isPending)
+    return <p className={`m-0 ${muted}`}>Loading…</p>;
+  if (agents.isError)
+    return (
+      <LoadError
+        title="Couldn't load your agents."
+        error={agents.error}
+        busy={agents.isFetching}
+        onRetry={() => void agents.refetch()}
+      />
+    );
+  if (roles.isError)
+    return (
+      <LoadError
+        title="Couldn't load held names."
+        error={roles.error}
+        busy={roles.isFetching}
+        onRetry={() => void roles.refetch()}
+      />
+    );
+
+  const list = agents.data.agents;
+  if (!agents.data.live) return <Notice tone="warning">{LIVE_DOWN}</Notice>;
+
+  const scope = parseScope(raw);
+  const all = [...new Set(list.map((a) => a.namespace))];
+  const rows = rowsOf(list);
+  const away = roles.data.roles.filter(
+    (r) =>
+      r.awayHolder &&
+      r.agentId &&
+      inScope({ namespace: r.namespace, global: false }, scope),
+  );
+  if (list.length === 0 && away.length === 0) {
+    const noMachine =
+      machines.data !== undefined &&
+      !machines.data.machines.some((m) => m.revokedAt === null);
+    return <EmptyList noMachine={noMachine} />;
+  }
+
+  const view = listView(rows, chip, q, (r) => inScope(r.agent, scope));
+  // On a phone the panel waits for a click; on a wide screen it opens on the
+  // first agent in the list, so the page is never an empty second column.
+  const fallback = firstRow(view.groups)?.agent.id ?? null;
+  const activeId = closed ? null : (picked ?? fallback);
+  // A wide screen always has the panel (it rests with a line when nothing is
+  // picked); a phone only after a click, and not once its × closes it.
+  const showPanel = !stacked || (!closed && picked !== null);
+  const row = selectedRow(view.shown, activeId);
+  const confirmation = freed ? (
+    <p role="status" className={`m-0 ${muted}`}>
+      {freed} is free
+    </p>
+  ) : null;
+  const scopeLabel = scopeName(raw, all);
+  const pick = (a: BusAgent) => {
+    setPicked(a.id);
+    setClosed(false);
+  };
+  // Nothing to choose between (one project, one machine, one app) means no
+  // rail column at all, so a small roster keeps the whole width for the list.
+  const rail = !railIsFlat(view.named);
+  // Three columns at 1024 and wider: the rail, the list, the panel. Below that
+  // the rail collapses to one picker line above the list, so a phone keeps its
+  // page for the list (#3533 option C).
+  const cols = rail ? COLS.rail : COLS.flat;
+  return (
+    <div className="grid min-w-0 gap-[var(--oa-space-5)]">
+      <div
+        className={`grid min-w-0 items-start gap-[var(--oa-space-4)] min-[768px]:gap-[var(--oa-space-7)] ${cols.grid}`}
+      >
+        {rail && (
+          <div className="min-w-0 min-[1024px]:col-start-1 min-[1024px]:row-span-2 min-[1024px]:row-start-1">
+            <AgentRail rows={view.named} chip={chip} onChip={setChip} />
+          </div>
+        )}
+        <div
+          className={`grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-2 min-[1024px]:row-start-1 ${cols.list}`}
+        >
+          <AgentsList
+            groups={view.groups}
+            counts={view.counts}
+            chip={chip}
+            onChip={setChip}
+            q={q}
+            onQ={setQ}
+            unnamed={view.unnamed}
+            unnamedOpen={unnamedOpen}
+            onUnnamed={setUnnamedOpen}
+            selectedId={activeId}
+            onSelect={pick}
+            rail={rail}
+            {...(scopeLabel && {
+              scopeName: scopeLabel,
+              onClearScope: () => void navigate({ to: "/agents" }),
+            })}
+          />
+        </div>
+        {/* A phone gets the panel stacked under the list (and its legends), and
+            only once an agent is clicked; a wide screen always has it, beside
+            the list. The left rule is the wrapper's, so the panel itself is a
+            card on a phone only. */}
+        {showPanel && (
+          <div
+            ref={panelRef}
+            // Focusable only so the tap that opens it can move focus here.
+            tabIndex={-1}
+            className={`min-w-0 outline-none min-[768px]:col-start-2 min-[768px]:row-span-2 min-[768px]:row-start-1 min-[768px]:border-s min-[768px]:border-border min-[768px]:ps-[var(--oa-space-5)] ${cols.panel}`}
+          >
+            <AgentPanel
+              row={row}
+              info={row ? panelInfo(row, view.shown) : null}
+              onClose={() => {
+                setClosed(true);
+                setPicked(null);
+              }}
+            />
+          </div>
+        )}
+        {/* The page's help, under the list on a wide screen and last on a
+            phone, so a clicked agent's details come before it. */}
+        <div
+          className={`grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-3 min-[1024px]:row-start-2 ${cols.list}`}
+        >
+          {scope.kind === "ns" && globalsFrom(list, scope.ns) > 0 && (
+            <p className={`m-0 ${muted}`}>
+              {globalsLine(globalsFrom(list, scope.ns))}
+            </p>
+          )}
+          <p className={`m-0 ${muted}`}>{QUEUE_LEGEND}</p>
+          <p className={`m-0 ${muted}`}>{WAITING_LEGEND}</p>
+        </div>
+      </div>
+      {away.length > 0 && (
+        <section aria-label="Names held by away sessions">
+          <h2 className="m-0 text-[length:var(--oa-text-sm)] font-semibold">
+            Names held by away sessions
+          </h2>
+          <ul className="m-0 list-none divide-y p-0">
+            {away.map((role) => (
+              <AwayName
+                key={role.id}
+                role={role}
+                agents={list}
+                onFreed={setFreed}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+      {confirmation}
     </div>
   );
 }
@@ -491,142 +442,6 @@ export function Roster({ scope }: { scope?: string }) {
           </dl>
         </section>
       )}
-    </div>
-  );
-}
-
-function AgentRoster({ scope: raw }: { scope?: string }) {
-  const agents = useBusAgents();
-  const machines = useBusMachines();
-  const roles = useBusRoles();
-  const [freed, setFreed] = useState<string | null>(null);
-  const confirmation = freed && (
-    <p role="status" className={`m-0 ${muted}`}>
-      {freed} is free
-    </p>
-  );
-  const [filter, setFilter] = useState<Filter>("all");
-  const scope = parseScope(raw);
-  if (agents.isPending || roles.isPending)
-    return <p className={`m-0 ${muted}`}>Loading…</p>;
-  if (agents.isError)
-    return (
-      <LoadError
-        title="Couldn't load your agents."
-        error={agents.error}
-        busy={agents.isFetching}
-        onRetry={() => void agents.refetch()}
-      />
-    );
-  if (roles.isError)
-    return (
-      <LoadError
-        title="Couldn't load held names."
-        error={roles.error}
-        busy={roles.isFetching}
-        onRetry={() => void roles.refetch()}
-      />
-    );
-  const list = agents.data.agents;
-  if (!agents.data.live) return <Notice tone="warning">{LIVE_DOWN}</Notice>;
-  const away = roles.data.roles.filter(
-    (r) =>
-      r.awayHolder &&
-      r.agentId &&
-      inScope({ namespace: r.namespace, global: false }, scope),
-  );
-  if (list.length === 0 && away.length === 0) {
-    const noMachine =
-      machines.data !== undefined &&
-      !machines.data.machines.some((m) => m.revokedAt === null);
-    return (
-      <div className="grid justify-items-start gap-[var(--oa-space-2)] rounded-lg border p-[var(--oa-space-5)]">
-        <p className="m-0 font-medium">
-          {noMachine ? "No agents yet" : "No agents running"}
-        </p>
-        <p className={`m-0 ${muted}`}>
-          {noMachine
-            ? "Connect a machine first."
-            : "Agents appear here while a session on one of your machines is running."}
-        </p>
-        {confirmation}
-        {noMachine && (
-          <Button asChild variant="outline" size="sm">
-            <BusLink to="/settings/machines">Go to Machines</BusLink>
-          </Button>
-        )}
-      </div>
-    );
-  }
-  const all = [...new Set(list.map((a) => a.namespace))];
-  const inView = list.filter((a) => inScope(a, scope));
-  const shown = inView.filter((a) => filter === "all" || a.state === filter);
-  const live = inView.filter((a) => a.state === "live").length;
-  const h = heading(scope, inView, all);
-  return (
-    <div className="grid min-w-0 grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-lg border max-[760px]:grid-cols-[minmax(0,1fr)]">
-      <Rail agents={list} current={scope} />
-      <section
-        aria-labelledby="oa-roster-h"
-        className="grid min-w-0 content-start gap-[var(--oa-space-3)] p-[var(--oa-space-4)]"
-      >
-        <div className="flex flex-wrap items-end justify-between gap-[var(--oa-space-3)]">
-          <div className="grid min-w-0 gap-[2px]">
-            <h2
-              id="oa-roster-h"
-              className="m-0 truncate text-[length:var(--oa-text-md)] font-semibold"
-              title={scope.kind === "ns" ? scope.ns : undefined}
-            >
-              {h.title}
-            </h2>
-            <p className={`m-0 ${muted}`}>{h.sub}</p>
-          </div>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            aria-label="Show"
-            value={filter}
-            onValueChange={(v) => v && setFilter(v as Filter)}
-          >
-            <ToggleGroupItem value="all">All {inView.length}</ToggleGroupItem>
-            <ToggleGroupItem value="live">Live {live}</ToggleGroupItem>
-            <ToggleGroupItem value="queued">
-              Queued {inView.length - live}
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-        {shown.length === 0 ? (
-          <p className={`m-0 ${muted}`}>No agents here.</p>
-        ) : (
-          <RosterTable agents={shown} all={all} />
-        )}
-        {away.length > 0 && filter === "all" && (
-          <section aria-label="Names held by away sessions">
-            <h3 className={`m-0 font-semibold ${LABEL}`}>
-              Names held by away sessions
-            </h3>
-            <ul className="m-0 list-none divide-y p-0">
-              {away.map((role) => (
-                <AwayName
-                  key={role.id}
-                  role={role}
-                  agents={list}
-                  onFreed={setFreed}
-                />
-              ))}
-            </ul>
-          </section>
-        )}
-        {confirmation}
-        {scope.kind === "ns" && globalsFrom(list, scope.ns) > 0 && (
-          <p className={`m-0 ${muted}`}>
-            {globalsLine(globalsFrom(list, scope.ns))}
-          </p>
-        )}
-        <p className={`m-0 ${muted}`}>{QUEUE_LEGEND}</p>
-        <p className={`m-0 ${muted}`}>{WAITING_LEGEND}</p>
-      </section>
     </div>
   );
 }
