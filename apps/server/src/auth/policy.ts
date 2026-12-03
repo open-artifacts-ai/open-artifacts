@@ -92,6 +92,8 @@ export type OrgAction =
   /** Probe the auth and directory brokers (R.adminBrokerCheck): the org owner. */
   | "broker.check"
   /** Name (or clear) the version the instance's bus machines run (R.busRunVersion, #2552): the org owner, in a cookie session. */
+  /** Manage the custom-domain sites this install serves (#3313): the org owner or admin. */
+  | "sites.manage"
   | "bus.run_version"
   /** Pause or resume every instance-driven machine update (R.busUpdatesPaused, #2552): the org owner, in a cookie session. */
   | "bus.updates_paused"
@@ -513,6 +515,8 @@ const PLAN_ADMIN_READS: ReadonlySet<OrgAction> = new Set<OrgAction>([
   "org.mappings",
   "restricted.groups",
   "space.members",
+  // #3313: an admin on a capped plan still sees which sites exist.
+  "sites.manage",
 ]);
 
 /** Instance and space administration (no artifact involved). */
@@ -569,6 +573,11 @@ export function orgCan(
     case "teammates.read":
     case "github.read":
       return TEAM_ROLES.includes(m.role) && !capped;
+    // Custom-domain sites (#3313): the owner or an admin, never a capped
+    // caller. Its own return, above the owner-only group below, so it cannot
+    // join that fall-through.
+    case "sites.manage":
+      return ORG_ADMINS.includes(m.role) && !capped;
     case "directory.manage":
     // Disconnect: owner only too (the route also needs a cookie session).
     case "directory.disconnect":
