@@ -573,7 +573,16 @@ export function DesignCanvas({
             host.querySelectorAll("[data-layer-geometry-control]"),
             (node) => node.getBoundingClientRect(),
           );
-          const obstacles = [box, ...(title ? [title] : []), ...handles];
+          const controls = Array.from(
+            layer.querySelectorAll("button, a[href], input, textarea, select"),
+            (node) => node.getBoundingClientRect(),
+          ).filter((rect) => rect.width > 0 && rect.height > 0);
+          const obstacles = [
+            box,
+            ...controls,
+            ...(title ? [title] : []),
+            ...handles,
+          ];
           const midX = (left + right - width) / 2;
           const midY = (top + bottom - height) / 2;
           for (const [x, y] of [

@@ -632,7 +632,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
     await addLayer("text", "Access");
     await page
       .getByRole("region", { name: "Desktop Artboard 1 layers" })
-      .getByRole("button", { name: /Workspace settings layout/ })
+      .getByRole("button", { name: /^Workspace settings layout/ })
       .click();
     await addLayer("container", "Details card", {
       "Width (px)": "350",
