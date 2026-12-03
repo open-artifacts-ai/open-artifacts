@@ -697,6 +697,22 @@ export class ArtifactRuntime extends DurableObject<Env> {
           (select a.decider from comment_asks a where a.comment_id = comment_ask_picks.comment_id),
           (select json_extract(c.author, '$.ref') from comments c where c.id = comment_ask_picks.comment_id))`);
       }
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='shape'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column shape text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='reason'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_ask_picks add column reason text");
       // #2895: comment_ask_picks.own_words, for DOs created before it.
       if (
         !sql
@@ -2576,6 +2592,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     optionId: string;
     /** #2895: "Something else": the person's own words, trimmed, 1 to 1,000 characters (the service checked). */
     ownWords?: string;
+    reason?: string;
     addToAnswer?: string;
     rate: string;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
@@ -2606,6 +2623,60 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("replaced", "A newer ask replaced this one: pick on that");
       // #2511: a withdrawn ask takes no picks.
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (r.ask.shape === "signoff") {
+        if (!asked || !a.by.typed || a.by.agent || a.guest)
+          fail(
+            "forbidden",
+            "Only a named person can sign off in their browser",
+          );
+        if (
+          a.ownWords !== undefined ||
+          !["ready", "not_yet"].includes(a.optionId) ||
+          (a.optionId === "not_yet") !== !!a.reason
+        )
+          fail("bad_request", "Pick Ready, or give a reason for Not yet");
+        const latest = new Map((r.ask.history ?? []).map((p) => [p.by.ref, p]));
+        const mine = latest.get(a.by.ref);
+        const unchanged =
+          mine?.optionId === a.optionId && mine.reason === a.reason;
+        if (r.ask.answer && !unchanged)
+          fail("conflict", "Everyone has already signed off");
+        let decided = !!r.ask.answer;
+        if (!unchanged) {
+          const at = this.iso();
+          const pick = {
+            by: a.by,
+            at,
+            optionId: a.optionId,
+            ...(a.reason ? { reason: a.reason } : {}),
+          };
+          latest.set(a.by.ref, pick);
+          decided = r.ask.to.every(
+            (p) => latest.get(p.key)?.optionId === "ready",
+          );
+          if (
+            a.optionId === "not_yet" &&
+            pickCount(this.sql, a.commentId, a.by.ref) >= PICKS_PER_PERSON_MAX
+          )
+            fail(
+              "rate_limited",
+              "You have changed your sign-off too many times",
+            );
+          addPick(this.sql, a.commentId, pick);
+          if (decided) setAnswer(this.sql, a.commentId, pick);
+          touchThread(this.sql, a.threadId, at);
+        }
+        return {
+          comment: getComment(
+            this.sql,
+            a.threadId,
+            a.commentId,
+          ) as StoredComment,
+          unchanged,
+          decided,
+        };
+      }
+      if (a.reason) fail("bad_request", "Only Not yet takes a reason");
       if (
         a.ownWords === undefined &&
         !r.ask.options.some((o) => o.id === a.optionId)
@@ -2742,6 +2813,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
       const ask = r.ask;
+      if (ask.shape === "signoff")
+        fail("forbidden", "Everyone named must sign off");
       const from = ask.decider ?? r.author;
       if (
         a.by.kind !== "user" ||

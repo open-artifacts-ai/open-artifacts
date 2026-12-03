@@ -25,6 +25,7 @@ import {
   useAnswerAsk,
   useCommentErrorCtx,
   usePassAsk,
+  useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
 import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
@@ -79,10 +80,43 @@ type AskT = NonNullable<CommentT["ask"]>;
 /** #2381: the viewer's own current pick on an ask, if they have weighed in. */
 const myPickOf = (ask: AskT) => ask.picks?.find((p) => p.by.me);
 
+export function SignoffSummary({ ask }: { ask: AskT }) {
+  const picks = ask.picks ?? [];
+  const ready = picks.filter((p) => p.optionId === "ready").length;
+  return (
+    <div className="flex flex-col gap-1">
+      <strong>
+        {ask.signoffState === "ready"
+          ? "Everyone is Ready"
+          : ask.signoffState === "split"
+            ? "Split"
+            : "Everyone signs off"}{" "}
+        · {ready} of {ask.to.length} Ready
+      </strong>
+      <ul className="m-0 list-none p-0">
+        {ask.to.map((person) => {
+          const pick = picks.find((p) => p.by.id === person.id);
+          return (
+            <li key={person.id}>
+              {person.me ? "You" : person.name} ·{" "}
+              {pick?.optionId === "ready"
+                ? "Ready"
+                : pick?.optionId === "not_yet"
+                  ? `Not yet — ${pick.reason}`
+                  : "Waiting"}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /** An ask that still waits for the viewer: their decision, or (weighing in) their view. */
 export const needsMe = (ask: AskT): boolean => {
   // A withdrawn or replaced card waits for no one (#2511).
   if (ask.withdrawn || ask.replacedBy) return false;
+  if (ask.shape) return !!ask.canSignOff && !myPickOf(ask);
   if (ask.role === "decide") return !ask.answer || isSendingAnswer(ask.answer);
   if (ask.role === "weigh") return !myPickOf(ask) && !ask.answer;
   return (
@@ -876,6 +910,84 @@ function Fold({
   );
 }
 
+function ReaskSplit({
+  artifactId,
+  thread,
+  comment,
+}: {
+  artifactId: string;
+  thread: string;
+  comment: string;
+}) {
+  const reask = useReaskSplit(artifactId);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [decider, setDecider] = useState("");
+  const candidates = useMentionCandidates(
+    artifactId,
+    search,
+    open,
+    thread,
+    comment,
+  );
+  if (!open)
+    return (
+      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
+        Close and ask one person
+      </Button>
+    );
+  return (
+    <form
+      className="grid gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (decider) reask.mutate({ thread, comment, decider });
+      }}
+    >
+      <label>
+        Who should decide?
+        <input
+          className="block rounded border p-1"
+          placeholder="Search by name"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setDecider("");
+          }}
+        />
+      </label>
+      <select
+        aria-label="New decider"
+        value={decider}
+        onChange={(e) => setDecider(e.target.value)}
+      >
+        <option value="">Choose an editor</option>
+        {candidates.items
+          .filter((p) => p.id)
+          .map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+      </select>
+      <div>
+        <Button size="xs" type="submit" disabled={!decider || reask.isPending}>
+          Close and re-ask
+        </Button>
+        <Button
+          size="xs"
+          variant="link"
+          type="button"
+          onClick={() => setOpen(false)}
+        >
+          Cancel
+        </Button>
+      </div>
+      {reask.isError && <p role="alert">{answerError(reask.error)}</p>}
+    </form>
+  );
+}
+
 function PassAsk({
   artifactId,
   threadId,
@@ -1153,6 +1265,105 @@ export function AskBlock({
       </div>
     );
   }
+  if (ask.shape === "signoff")
+    return (
+      <section
+        data-ask=""
+        className="flex flex-col gap-2 rounded-md p-2 ring-1 ring-border"
+      >
+        {from && <AskFrom c={c} face={face} />}
+        {body}
+        <strong>{ask.question}</strong>
+        <SignoffSummary ask={ask} />
+        {ask.canReask && (
+          <ReaskSplit
+            artifactId={artifactId}
+            thread={thread.id}
+            comment={c.id}
+          />
+        )}
+        {ask.canSignOff && (
+          <div className="flex flex-col gap-2">
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                disabled={
+                  answer.isPending || myPickOf(ask)?.optionId === "ready"
+                }
+                onClick={() => {
+                  setOwnOpen(false);
+                  answer.mutate(
+                    { thread: thread.id, comment: c.id, optionId: "ready" },
+                    { onError: setErr },
+                  );
+                }}
+              >
+                Ready
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={answer.isPending}
+                onClick={() => {
+                  setOwnText(myPickOf(ask)?.reason ?? "");
+                  setOwnOpen(true);
+                }}
+              >
+                Not yet
+              </Button>
+            </div>
+            {ownOpen && (
+              <form
+                className="flex flex-col gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!ownText.trim()) return;
+                  answer.mutate(
+                    {
+                      thread: thread.id,
+                      comment: c.id,
+                      optionId: "not_yet",
+                      reason: ownText.trim(),
+                    },
+                    { onError: setErr, onSuccess: () => setOwnOpen(false) },
+                  );
+                }}
+              >
+                <label>
+                  What needs to change?
+                  <input
+                    className="block w-full rounded border p-1"
+                    maxLength={280}
+                    required
+                    value={ownText}
+                    onChange={(e) => setOwnText(e.target.value)}
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={!ownText.trim() || answer.isPending}
+                  >
+                    Send reason
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    type="button"
+                    onClick={() => setOwnOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+        {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
+        <small>Sign-off records readiness. Actions need a separate ask.</small>
+      </section>
+    );
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
   // Addressed agents with identity fields; legacy ones add no line, and the
   // server sends none to a signed-out, guest or restricted viewer (#1890).

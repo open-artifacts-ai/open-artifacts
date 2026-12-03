@@ -608,6 +608,7 @@ export const useAnswerAsk = (id: string) =>
         optionId?: string;
         ownWords?: { text: string };
         addToAnswer?: string;
+        reason?: string;
       },
       x,
     ) =>
@@ -616,7 +617,7 @@ export const useAnswerAsk = (id: string) =>
         R.commentAnswer(id, v.thread, v.comment),
         v.ownWords
           ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
-          : { optionId: v.optionId },
+          : { optionId: v.optionId, reason: v.reason },
         CommentSchema,
         undefined,
         x,
@@ -629,6 +630,7 @@ export const useAnswerAsk = (id: string) =>
             c.id !== v.comment ||
             !c.ask ||
             c.ask.closed ||
+            c.ask.shape === "signoff" ||
             v.addToAnswer ||
             // #2381: a weigh-in is not the decision; it shows when the server confirms.
             c.ask.role === "weigh"
@@ -654,9 +656,11 @@ export const useAnswerAsk = (id: string) =>
         })),
       undo: (list, v, prev) => {
         if (v.addToAnswer) return list;
-        const was = prev.threads
+        const priorAsk = prev.threads
           .find((t) => t.id === v.thread)
-          ?.comments.find((c) => c.id === v.comment)?.ask?.answer;
+          ?.comments.find((c) => c.id === v.comment)?.ask;
+        if (priorAsk?.shape) return list;
+        const was = priorAsk?.answer;
         return mapThread(list, v.thread, (t) => ({
           ...t,
           comments: t.comments.map((c) =>
@@ -680,6 +684,22 @@ export const useTakeBackAsk = (id: string) =>
       undefined,
       x,
     ),
+  );
+
+export const useReaskSplit = (id: string) =>
+  useRefetching(
+    id,
+    false,
+    false,
+    (v: { thread: string; comment: string; decider: string }, x) =>
+      api.send(
+        "POST",
+        R.commentAskDecider(id, v.thread, v.comment),
+        { reaskTo: v.decider },
+        CommentSchema,
+        undefined,
+        x,
+      ),
   );
 
 export const usePassAsk = (id: string) =>

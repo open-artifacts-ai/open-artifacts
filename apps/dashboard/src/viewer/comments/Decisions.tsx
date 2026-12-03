@@ -11,6 +11,7 @@ import {
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import { AuthorFace } from "./AuthorFace";
+import { SignoffSummary } from "./asks";
 import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
@@ -153,6 +154,16 @@ function Row({
   all: readonly Decision[];
   onOpen: () => void;
 }) {
+  if (d.kind === "signoff")
+    return (
+      <li data-decision={d.id} className="rounded-md border p-2">
+        <button type="button" onClick={onOpen} className="text-left">
+          <strong>{d.ask.question}</strong>
+          <SignoffSummary ask={d.ask} />
+          {d.ask.replacedBy && <span>Closed and re-asked</span>}
+        </button>
+      </li>
+    );
   const { ask, answer, comment, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
   const startingOption = ask.options.find(

@@ -430,6 +430,30 @@ export function createCommentMock({
           comments: [c],
         });
       };
+      add("Is the waitlist ready to open?", mine(), {
+        shape: "signoff",
+        canSignOff: true,
+        canReask: true,
+        signoffState: "split",
+        recommended: undefined,
+        decider: undefined,
+        to: [maya, other, mine()],
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        picks: [
+          { by: maya, optionId: "ready", at: at(12), typed: true },
+          { by: other, optionId: "ready", at: at(8), typed: true },
+          {
+            by: mine(),
+            optionId: "not_yet",
+            reason: "Check the approval email in Apple Mail.",
+            at: at(3),
+            typed: true,
+          },
+        ],
+      });
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],
@@ -1208,7 +1232,9 @@ export function createCommentMock({
   };
   const closeAsks = (t: CommentThread) => {
     for (const c of t.comments)
-      if (c.ask) c.ask.closed = t.status === "resolved";
+      if (c.ask)
+        c.ask.closed =
+          t.status === "resolved" || c.ask.signoffState === "ready";
   };
   const A = "*/api/v1/artifacts/:id/comments";
   const base = A;
@@ -1337,6 +1363,32 @@ export function createCommentMock({
         at: iso(),
         typed: true,
       };
+      if (c.ask.shape === "signoff") {
+        if (
+          !c.ask.canSignOff ||
+          (pick.optionId === "not_yet") !== !!j.data.reason
+        )
+          return err("bad_request", "Pick Ready or give a reason for Not yet");
+        c.ask.picks = [
+          ...(c.ask.picks ?? []).filter((p) => !p.by.me),
+          { ...pick, reason: j.data.reason },
+        ];
+        const ready = c.ask.picks.filter((p) => p.optionId === "ready").length;
+        c.ask.signoffState =
+          ready === c.ask.to.length
+            ? "ready"
+            : ready && c.ask.picks.some((p) => p.optionId === "not_yet")
+              ? "split"
+              : "waiting";
+        c.ask.canReask = c.ask.signoffState === "split" && c.author.me;
+        if (c.ask.signoffState === "ready") {
+          c.ask.closed = true;
+          c.ask.canSignOff = false;
+          c.ask.answer = { ...pick, yes: false };
+        }
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      }
       // #2381: a weigh-in is kept beside the decision, never the decision.
       c.ask.picks = [...(c.ask.picks ?? []).filter((p) => !p.by.me), pick];
       if (c.ask.role !== "weigh") c.ask.answer = { ...pick, yes: c.author.me };
@@ -1353,10 +1405,33 @@ export function createCommentMock({
           ?.comments.find((x) => x.id === params.cid);
         if (!c?.ask) return err("not_found", "Not found");
         const body = (await request.json()) as {
+          reaskTo?: string;
           passTo?: string;
           reason?: string;
           expectedMoves?: number;
         };
+        if (body.reaskTo) {
+          if (!c.ask.canReask || body.reaskTo !== other.id)
+            return err("conflict", "Open the ask again");
+          const next = comment(c.ask.question, mine());
+          next.ask = {
+            question: c.ask.question,
+            options: c.ask.options,
+            to: [mine(), other],
+            decider: other,
+            role: "weigh",
+            closed: false,
+            replaces: c.id,
+          };
+          c.ask.replacedBy = next.id;
+          c.ask.canReask = false;
+          c.ask.canSignOff = false;
+          list(String(params.id))
+            .find((t) => t.id === params.tid)
+            ?.comments.push(next);
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(next);
+        }
         if (body.passTo) {
           if (
             !c.ask.canPass ||

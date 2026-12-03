@@ -162,6 +162,7 @@ export type ReplacesRef = z.infer<typeof ReplacesRefSchema>;
 
 /** #2381: one person's current pick on an ask: a weigh-in, or the decision when `by` is the decider. */
 export const AskPickSchema = z.object({
+  reason: z.string().optional(),
   by: CommentAuthorSchema,
   /** Absent on an answer in the person's own words (`ownWords`). */
   optionId: key.optional(),
@@ -180,6 +181,10 @@ export type AskPick = z.infer<typeof AskPickSchema>;
 export const CommentAskSchema = z
   .object({
     question: z.string().min(1).max(ASK_QUESTION_MAX),
+    shape: z.literal("signoff").optional(),
+    canReask: z.boolean().optional(),
+    canSignOff: z.boolean().optional(),
+    signoffState: z.enum(["waiting", "split", "ready"]).optional(),
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
@@ -473,6 +478,7 @@ export type CommentList = z.infer<typeof CommentListSchema>;
 
 /** #2688: one answer to an ask of yours, in the compact catch-up read. */
 export const CompactAnswerSchema = z.object({
+  shape: z.literal("signoff").optional(),
   threadId: z.string(),
   commentId: z.string(),
   question: z.string(),
@@ -542,6 +548,7 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
  */
 export const AskInputSchema = z
   .object({
+    shape: z.literal("signoff").optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
       .refine(
@@ -578,7 +585,21 @@ export const AskInputSchema = z
       .regex(/^[a-z0-9-]{1,64}$/)
       .optional(),
   })
-  .refine(recommendedIsAnOption, recommendedMsg);
+  .refine(recommendedIsAnOption, recommendedMsg)
+  .refine(
+    (a) =>
+      !a.shape ||
+      (!a.recommended &&
+        !a.decider &&
+        a.options.length === 2 &&
+        a.options.some((o) => o.id === "ready" && o.label === "Ready") &&
+        a.options.some((o) => o.id === "not_yet" && o.label === "Not yet") &&
+        a.options.every((o) => !o.action && !o.picture && !o.detail)),
+    {
+      message:
+        "Sign-off requires just Ready (ready) and Not yet (not_yet), with no decider or recommendation",
+    },
+  );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
 /** Shared by NewThreadBody and ReplyBody (no ask: MCP-only in v1). mentions: owner and editors only (403 forbidden). */
@@ -642,6 +663,7 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  reason: z.string().trim().min(1).max(280).optional(),
   /** Append to this answer timestamp only. */
   addToAnswer: z.string().min(1).max(40).optional(),
   /** Either `optionId` or `ownWords`, never both (#2895). */

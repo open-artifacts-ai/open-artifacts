@@ -293,7 +293,9 @@ export const reconcileAsks = (
       for (const c of t.comments) {
         // A withdrawn or replaced ask is gone from the index and the inbox (#2511).
         if (!c.ask || c.ask.withdrawn || c.ask.replacedBy) continue;
-        const decider = c.ask.decider ?? c.author.ref;
+        const decider = c.ask.shape
+          ? undefined
+          : (c.ask.decider ?? c.author.ref);
         const info = askInfo(c);
         const heldOwners = new Set(
           (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
