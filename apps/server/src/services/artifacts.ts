@@ -1098,6 +1098,8 @@ export function toSummary(
     allowAnonymousWrites: dataWritersOf(a) === "viewers",
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
+    // #3624: the page's own chat setting, else its comments setting.
+    chat: a.chat === null ? a.comments === 1 : a.chat === 1,
   };
 }
 
@@ -1549,17 +1551,21 @@ function canComment(
 }
 
 /**
- * `comments` after `can`, the schema's key order (responses are byte-equal to
- * their schema's parse).
+ * `comments`, `commenters` and `chat` after `can`, the schema's key order
+ * (responses are byte-equal to their schema's parse). #3624: chat rides here so
+ * every response puts it in the same place, whatever decorates the summary.
  */
 function commentsLast<T extends ArtifactSummary>(out: T): T {
   const c = out.comments;
-  if (c === undefined) return out;
+  const chat = out.chat;
+  if (c === undefined && chat === undefined) return out;
   const k = out.commenters;
   delete out.comments;
   delete out.commenters;
-  out.comments = c;
+  delete out.chat;
+  if (c !== undefined) out.comments = c;
   if (k !== undefined) out.commenters = k;
+  if (chat !== undefined) out.chat = chat;
   return out;
 }
 
@@ -2700,7 +2706,9 @@ export async function patch(
     p.capabilities !== undefined ||
     p.dataWriters !== undefined ||
     p.allowAnonymousWrites !== undefined ||
-    p.comments !== undefined;
+    p.comments !== undefined ||
+    // #3624: the chat switch is a page setting, guarded like comments.
+    p.chat !== undefined;
   if (
     sharing &&
     !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
@@ -2729,6 +2737,9 @@ export async function patch(
   const cs = commentsSettingOf(p.comments);
   if (cs.comments !== undefined) set("comments = ?", cs.comments ? 1 : 0);
   if (cs.commenters !== undefined) set("comment_access = ?", cs.commenters);
+  // #3624: the page's own chat switch. It is set explicitly from here on; a
+  // page that never sets it keeps following its comments setting.
+  if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
   if (dataWriters !== undefined) {
     set("data_writers = ?", dataWriters);
     // Kept in step for one release (#681): a rollback reads it.
