@@ -120,6 +120,7 @@ function summarizeOversizedThread(thread: ToolThread) {
                       ? { verified: c.ask.answer.verified }
                       : {}),
                     yes: c.ask.answer.yes,
+                    ...(c.ask.answer.workChoice ? { workChoice: true } : {}),
                   },
                 }
               : {}),

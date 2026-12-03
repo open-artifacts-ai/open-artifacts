@@ -17,6 +17,7 @@ import {
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_ELEMENT_PINS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -678,6 +679,7 @@ export function createBridge(opts: BridgeOptions) {
         opts.onCommentAway?.();
         break;
       case "comment.pin":
+        if ("kind" in m.pin && frameProtocol < PROTOCOL_ELEMENT_PINS) break;
         opts.onCommentPin?.(m.pin, m.at);
         break;
     }
@@ -731,6 +733,7 @@ export function createBridge(opts: BridgeOptions) {
       if (next.id === id) artifact = next;
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
+    supportsElementPins: () => frameProtocol >= PROTOCOL_ELEMENT_PINS,
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
       reply({ oa: 1, type: "comments.mode", mode });
     },
@@ -740,6 +743,7 @@ export function createBridge(opts: BridgeOptions) {
         x: number;
         y: number;
         page?: number;
+        path?: string;
         badge?: Extract<
           ShellToArtifact,
           { type: "comments.set" }
@@ -755,6 +759,11 @@ export function createBridge(opts: BridgeOptions) {
         // over one field it does not know, and every pin would vanish. Leave
         // out what that runtime cannot read; it draws the pins unmarked.
         threads: threads
+          .filter(
+            (t) =>
+              t.anchor.kind !== "element" ||
+              frameProtocol >= PROTOCOL_ELEMENT_PINS,
+          )
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;
             const { badge: _b, ...rest } = t;
@@ -770,7 +779,7 @@ export function createBridge(opts: BridgeOptions) {
             const { changed: _c, ...rest } = t;
             return rest;
           }),
-        ...(ghost
+        ...(ghost && (!ghost.path || frameProtocol >= PROTOCOL_ELEMENT_PINS)
           ? {
               ghost:
                 frameProtocol >= PROTOCOL_PIN_BADGE
