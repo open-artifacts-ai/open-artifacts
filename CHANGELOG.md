@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.319.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.318.1...v0.319.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** numbered pins on HTML elements ([#3645](https://github.com/open-artifacts-ai/open-artifacts/issues/3645)) ([#3705](https://github.com/open-artifacts-ai/open-artifacts/issues/3705)) ([f1c2eaa](https://github.com/open-artifacts-ai/open-artifacts/commit/f1c2eaa0ff404c969fd1c51b1269fae00807e51c))
+
 ## [0.318.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.318.0...v0.318.1) (2026-12-03)
 
 
