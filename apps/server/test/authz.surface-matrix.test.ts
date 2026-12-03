@@ -24,7 +24,7 @@ import { DIRECTORY_DISCONNECT_CRON, scheduled } from "../src/cron.js";
 import { type AppEnv, readOnlyCap } from "../src/http/middleware.js";
 import worker from "../src/index.js";
 import manifest from "../src/mcp/tool-manifest.json";
-import { busOn } from "../src/services/bus.js";
+import { busOn, lookupBounds } from "../src/services/bus.js";
 import {
   DOC_GATED_TOOLS,
   DOC_SWITCH,
@@ -871,6 +871,16 @@ async function probeCell(name: string) {
 const PING_CELL = "GET /api/v1/bus/ping";
 
 describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
+  // The role proposal probe makes a real link-verdict RPC. Await its answer
+  // under concurrent load so the matrix measures access, not hub latency.
+  const verdictBound = lookupBounds.verdict;
+  beforeAll(() => {
+    lookupBounds.verdict = null;
+  });
+  afterAll(() => {
+    lookupBounds.verdict = verdictBound;
+  });
+
   const names = [
     ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes

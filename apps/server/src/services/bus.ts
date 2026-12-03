@@ -465,7 +465,7 @@ export async function reportLink(
         ...(link.identity ? { ref: link.identity.identityId } : {}),
         ...(link.why ? { why: link.why } : {}),
       }),
-      LINK_VERDICT_MS,
+      lookupBounds.verdict,
     );
   } catch (e) {
     logError("bus_link_verdict_failed", e);
@@ -1011,12 +1011,14 @@ export async function agentsBusyOn(
 export const LINK_LOOKUP_MS = 300;
 
 /**
- * The bound the lookups above read at call time (#2700). Production never
- * changes it, so a slow hub still fails soft after LINK_LOOKUP_MS. A test that
- * asserts live faces sets `link` to null: the lookup then awaits the hub's
- * actual reply, and the test runner's own timeout bounds a hung hub.
+ * Production deadlines for identity lookups and credential link verdicts.
+ * Tests can set the relevant bound to null to await the real hub response.
+ * The test runner still bounds a hung RPC.
  */
-export const lookupBounds: { link: number | null } = { link: LINK_LOOKUP_MS };
+export const lookupBounds: { link: number | null; verdict: number | null } = {
+  link: LINK_LOOKUP_MS,
+  verdict: LINK_VERDICT_MS,
+};
 
 /**
  * #2110: the most /mcp waits for a proof lookup (lookupProof only) before the
