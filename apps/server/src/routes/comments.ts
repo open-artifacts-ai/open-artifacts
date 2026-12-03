@@ -242,12 +242,18 @@ const ChallengeBodySchema = z.strictObject({
 function pickOf(b: {
   optionId?: string;
   ownWords?: { text: string };
-}): string | { ownWords: string } {
+  addToAnswer?: string;
+}): string | { ownWords: string; addToAnswer?: string } {
   if (b.ownWords === undefined) {
     if (b.optionId === undefined)
       throw new ApiError(
         "bad_request",
         "Pick an option or answer in your own words",
+      );
+    if (b.addToAnswer)
+      throw new ApiError(
+        "bad_request",
+        "Write something to add to your answer",
       );
     return b.optionId;
   }
@@ -265,7 +271,10 @@ function pickOf(b: {
       `Your own words are at most ${OWN_WORDS_MAX} characters`,
       { path: "ownWords.text", reason: "too_long" },
     );
-  return { ownWords: text };
+  return {
+    ownWords: text,
+    ...(b.addToAnswer ? { addToAnswer: b.addToAnswer } : {}),
+  };
 }
 
 /** A body that failed its schema: the anchor's issues are invalid_anchor, the body's invalid_body. */

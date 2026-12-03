@@ -152,6 +152,9 @@ function Row({
 }) {
   const { ask, answer, comment, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
+  const startingOption = ask.options.find(
+    (o) => o.id === answer.startedFromOptionId,
+  );
   const was = answer.was
     ? ask.options.find((o) => o.id === answer.was?.optionId)
     : undefined;
@@ -211,6 +214,14 @@ function Row({
                 Own words
               </Pill>
             ),
+          },
+        ]
+      : []),
+    ...(startingOption
+      ? [
+          {
+            key: "started-from",
+            el: <span>Started from: {startingOption.label}</span>,
           },
         ]
       : []),

@@ -50,6 +50,7 @@ import {
   bodyOk,
   type HeldAgent,
   type LatestActivity,
+  mayExtendAnswer,
   type NewExtras,
   type ParticipantRow,
   type StoredActor,
@@ -1477,7 +1478,7 @@ const wasOf = (ask: StoredAsk): { was?: { optionId: string; at: string } } => {
   );
   for (let i = mine.length - 1; i >= 0; i--) {
     const p = mine[i] as StoredPick;
-    if (p.optionId !== ask.answer.optionId)
+    if (p.optionId !== (ask.answer.startedFromOptionId ?? ask.answer.optionId))
       return { was: { optionId: p.optionId, at: p.at } };
   }
   return {};
@@ -1510,6 +1511,17 @@ const deciderFields = (
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
     decider: authorView({ kind: "user", ref: who }, viewer, users),
+    ...(role === "decide" &&
+    viewer.moderator &&
+    !viewer.readOnly &&
+    !outsider(viewer) &&
+    !ask.closed &&
+    !ask.replacedBy &&
+    !ask.withdrawn &&
+    ask.answer?.by.ref === who &&
+    mayExtendAnswer(ask)
+      ? { canAddToAnswer: true }
+      : {}),
     ...(canPass
       ? {
           canPass: true,
@@ -1582,6 +1594,7 @@ const maskHeld = (v: Comment): Comment => {
             handoffs: undefined,
             passWithin: undefined,
             canPass: undefined,
+            canAddToAnswer: undefined,
             answer: undefined,
           },
         }
@@ -1696,6 +1709,11 @@ const commentOfRaw = (
                     ),
                     at: c.ask.answer.at,
                     typed: isTyped(c.ask.answer.by),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
                     ...wasOf(c.ask),
                     ...(c.ask.answer.verified
                       ? { verified: c.ask.answer.verified }
@@ -2077,6 +2095,9 @@ export async function listComments(
           threadId: t.id,
           commentId: c.id,
           question: v.ask.question,
+          ...(ans.startedFromOptionId
+            ? { startedFromOptionId: ans.startedFromOptionId }
+            : {}),
           ...(ans.ownWords !== undefined
             ? { ownWords: ans.ownWords.text }
             : ans.optionId !== undefined
@@ -3794,7 +3815,7 @@ export async function answerAsk(
   who: CommentWho,
   viewer: CommentViewer,
   /** An option id, or `{ ownWords }` (#2895: "Something else", already trimmed and length-checked). */
-  pick: string | { ownWords: string },
+  pick: string | { ownWords: string; addToAnswer?: string },
   /** The artifact's current version and the request's ctx: the asker's agents hear of the answer (#1535), after the response. */
   after: Announce | undefined,
   _pick: PickAuth,
@@ -3839,6 +3860,9 @@ export async function answerAsk(
       commentId,
       by: actorOf(who),
       optionId,
+      ...(typeof pick !== "string" && pick.addToAnswer
+        ? { addToAnswer: pick.addToAnswer }
+        : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
       canDecide: caps.canDecide,
@@ -3951,7 +3975,7 @@ export async function answerAsk(
           c.ask?.answer !== undefined &&
           isTyped(c.ask.answer.by) &&
           c.ask.answer.by.ref === c.author.ref
-          ? ownWords
+          ? c.ask.answer.ownWords
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
       ),

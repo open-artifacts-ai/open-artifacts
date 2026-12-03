@@ -32,9 +32,9 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
 /** Weigh-ins on a decision: everyone's latest pick but the decider's own, and how many differed. */
 export function weighIns(d: Decision): { n: number; differed: number } {
   const views = (d.ask.picks ?? []).filter((p) => p.by.id !== d.answer.by.id);
+  const choice = d.answer.startedFromOptionId ?? optionIdOf(d.answer);
   return {
     n: views.length,
-    differed: views.filter((p) => optionIdOf(p) !== optionIdOf(d.answer))
-      .length,
+    differed: views.filter((p) => optionIdOf(p) !== choice).length,
   };
 }
