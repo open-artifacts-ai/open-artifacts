@@ -89,6 +89,29 @@ describe("frameThreads", () => {
       { id: "one", anchor, n: 1 },
     ]);
   });
+  it("numbers HTML quotes and element pins together, skipping whole-page notes", () => {
+    const threads = [
+      thread("quote", text),
+      thread("n", { kind: "note" }),
+      thread("pin", {
+        kind: "element",
+        version: 1,
+        path: "#section",
+        label: "section",
+        x: 0.5,
+        y: 0.5,
+      }),
+    ];
+    expect(
+      frameThreads(threads, null, null, undefined, undefined, 1).map((t) => [
+        t.id,
+        t.n,
+      ]),
+    ).toEqual([
+      ["quote", 2],
+      ["pin", 1],
+    ]);
+  });
   it("marks resolved threads and skips ids the frame schema would refuse", () => {
     const out = frameThreads(
       [thread("a", text, { status: "resolved" }), thread("bad id!", text)],

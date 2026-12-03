@@ -24,6 +24,7 @@ import {
   type ErrorCode,
   HELD_LAPSE_MS,
   LIMITS,
+  OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
   planOf,
@@ -92,6 +93,7 @@ import {
   type LatestActivity,
   latestActivity,
   listThreads,
+  mayExtendAnswer,
   type NewExtras,
   openCount,
   type ParticipantRow,
@@ -2574,6 +2576,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     optionId: string;
     /** #2895: "Something else": the person's own words, trimmed, 1 to 1,000 characters (the service checked). */
     ownWords?: string;
+    addToAnswer?: string;
     rate: string;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
@@ -2626,17 +2629,44 @@ export class ArtifactRuntime extends DurableObject<Env> {
         .find((p) => p.by.ref === a.by.ref);
       const typedNow =
         a.by.kind === "user" && a.by.typed === true && !a.by.agent;
+      let words = a.ownWords;
+      let startedFromOptionId: string | undefined;
+      if (a.addToAnswer !== undefined) {
+        if (!isDecider || !typedNow || a.guest)
+          fail("forbidden", "Only the decider can add to their answer");
+        const prior = r.ask.answer;
+        if (
+          !prior ||
+          prior.at !== a.addToAnswer ||
+          !mayExtendAnswer(r.ask) ||
+          prior.by.ref !== decider
+        )
+          fail(
+            "conflict",
+            "This answer changed or cannot take additional words",
+          );
+        startedFromOptionId =
+          prior.startedFromOptionId ?? (prior.optionId || undefined);
+        if (!words)
+          fail("bad_request", "Write something to add to your answer");
+        if (prior.ownWords) words = `${prior.ownWords}\n${words}`;
+        if (words.length > OWN_WORDS_MAX)
+          fail(
+            "bad_request",
+            `Your answer is at most ${OWN_WORDS_MAX} characters`,
+          );
+      }
       // The decider's repeat is a no-op only when it would change neither the pick
       // nor the decision (same option, same typed and verified): else both are written.
       const unchanged = isDecider
         ? mine?.optionId === a.optionId &&
-          mine?.ownWords === a.ownWords &&
+          mine?.ownWords === words &&
           r.ask.answer?.optionId === a.optionId &&
-          r.ask.answer?.ownWords === a.ownWords &&
+          r.ask.answer?.ownWords === words &&
           (r.ask.answer.by.kind === "user" &&
             r.ask.answer.by.typed === true) === typedNow &&
           (r.ask.answer.verified ?? null) === (a.verified ?? null)
-        : mine?.optionId === a.optionId && mine?.ownWords === a.ownWords;
+        : mine?.optionId === a.optionId && mine?.ownWords === words;
       // #2886: on an action ask an untyped pick (a token, an agent) by the
       // decider is data in `picks`; it never replaces a typed decision.
       const keepTyped =
@@ -2645,7 +2675,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         !typedNow &&
         r.ask.answer?.by.kind === "user" &&
         r.ask.answer.by.typed === true;
-      const now = this.iso();
+      const clock = this.iso();
+      // The answer timestamp also guards stale addenda, including two picks in one millisecond.
+      const now =
+        isDecider && r.ask.answer && clock <= r.ask.answer.at
+          ? new Date(Date.parse(r.ask.answer.at) + 1).toISOString()
+          : clock;
       // The cap is for weigh-ins and for untyped picks kept beside a typed decision: a decision is never refused by it.
       if (
         !unchanged &&
@@ -2663,7 +2698,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           addPick(this.sql, a.commentId, r.ask.history[0]);
         addPick(this.sql, a.commentId, {
           optionId: a.optionId,
-          ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+          ...(words !== undefined ? { ownWords: words } : {}),
           by: a.by,
           at: now,
           ...(a.verified === "passkey" ? { verified: "passkey" as const } : {}),
@@ -2672,8 +2707,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
-            ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+            ...(words !== undefined ? { ownWords: words } : {}),
             by: a.by,
             at: now,
             ...(a.verified === "passkey"

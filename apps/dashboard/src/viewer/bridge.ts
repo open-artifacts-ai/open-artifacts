@@ -17,6 +17,7 @@ import {
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_COMMENT_ENTRY,
   PROTOCOL_ELEMENT_PINS,
   PROTOCOL_ELEMENT_VERSIONS,
   PROTOCOL_PIN_BADGE,
@@ -128,6 +129,7 @@ export interface BridgeOptions {
   onCapability?: (cap: keyof Capabilities) => void;
   /** A click in pin mode: x and y are 0..1 of the image or page. */
   onCommentEscape?: () => void;
+  onCommentPinMode?: () => void;
   onCommentSelection?: (has: boolean, bottom: number) => void;
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
@@ -670,6 +672,9 @@ export function createBridge(opts: BridgeOptions) {
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
           opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
         break;
+      case "comment.pinMode":
+        if (frameProtocol >= PROTOCOL_COMMENT_ENTRY) opts.onCommentPinMode?.();
+        break;
       case "comment.escape":
         opts.onCommentEscape?.();
         break;
@@ -716,6 +721,9 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    print() {
+      reply({ oa: 1, type: "print" });
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;

@@ -105,14 +105,25 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
+const optionPicture = z.strictObject({ pictureId: IdSchema });
+
 export const AskOptionSchema = z.object({
   id: key,
   label: z.string().min(1).max(ASK_LABEL_MAX),
   detail: z.string().max(ASK_DETAIL_MAX).optional(),
+  picture: optionPicture.optional(),
   /** #2263: the risky action this option carries out. Only the author sets it; a pick on an ask whose options name an action the picker's switches cover needs their passkey. */
   action: AskActionSchema.optional(),
 });
 export type AskOption = z.infer<typeof AskOptionSchema>;
+
+/** Text-only summary for notices, email, and Decisions. */
+export function askPictureSummary(ask?: {
+  options?: AskOption[];
+}): string | undefined {
+  const count = ask?.options?.filter((o) => o.picture).length ?? 0;
+  if (count) return `${count} picture${count === 1 ? "" : "s"}`;
+}
 
 const optionRules = <T extends z.ZodType<{ id: string }>>(item: T) =>
   z
@@ -182,6 +193,7 @@ export const CommentAskSchema = z
     waitingSince: z.string().optional(),
     /** #2381: the asker's own user may say "I'll decide this" (decider is someone else, no decision yet). */
     canTakeBack: z.boolean().optional(),
+    canAddToAnswer: z.boolean().optional(),
     canPass: z.boolean().optional(),
     // On a full ask, only these existing participants may receive the decision.
     passWithin: z.array(key).optional(),
@@ -228,6 +240,8 @@ export const CommentAskSchema = z
         optionId: key.optional(),
         /** #2895: the decider answered in their own words, a typed message about this ask. Never a yes: `yes` is false. */
         ownWords: z.object({ text: z.string() }).optional(),
+        /** Original option retained when the decider adds their own words. */
+        startedFromOptionId: key.optional(),
         by: CommentAuthorSchema,
         at: z.string(),
         /** #1797: picked in the web app (a browser session), never with a token. Only such an answer is a person's yes. */
@@ -466,6 +480,7 @@ export const CompactAnswerSchema = z.object({
   optionId: z.string().optional(),
   label: z.string().optional(),
   ownWords: z.string().optional(),
+  startedFromOptionId: key.optional(),
   at: z.string(),
   by: z.string(),
   yes: z.boolean(),
@@ -528,12 +543,24 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 export const AskInputSchema = z
   .object({
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
-    options: optionRules(AskInputOptionSchema).refine(
-      (o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID),
-      {
+    options: optionRules(AskInputOptionSchema)
+      .refine(
+        (options) =>
+          options.every((option) => !option.picture || option.detail?.trim()),
+        {
+          message: "An option with a picture needs a description",
+        },
+      )
+      .refine(
+        (options) =>
+          !options.some((o) => o.picture) || !options.some((o) => o.action),
+        {
+          message: "An ask with an action cannot carry option pictures",
+        },
+      )
+      .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
         message: `The option id "${OWN_WORDS_OPTION_ID}" is reserved: every ask already offers "Something else"`,
-      },
-    ),
+      }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
@@ -615,6 +642,8 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  /** Append to this answer timestamp only. */
+  addToAnswer: z.string().min(1).max(40).optional(),
   /** Either `optionId` or `ownWords`, never both (#2895). */
   optionId: key.optional(),
   /** #2895: "Something else": the person's own words, 1 to 1,000 characters after trimming. */

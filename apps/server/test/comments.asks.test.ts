@@ -26,7 +26,11 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
-import { askMembers, type StoredAsk } from "../src/runtime/comments-store.js";
+import {
+  askMembers,
+  mayExtendAnswer,
+  type StoredAsk,
+} from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -2329,6 +2333,102 @@ describe("own words, 'Something else' (#2895)", () => {
     (await read(id, u)).threads
       .flatMap((t) => t.comments)
       .find((c) => c.id === cid)?.ask;
+
+  it.each(ASK_ACTIONS)(
+    "allows only a written decision to be extended on a %s ask",
+    (action) => {
+      const picked = {
+        by: { kind: "user", ref: "owner", typed: true },
+        optionId: "act",
+        at: "2026-12-03T00:00:00Z",
+      } as const;
+      const ask: StoredAsk = {
+        question: "Proceed?",
+        to: [],
+        options: [{ id: "act", label: "Proceed", action }],
+        closed: false,
+        answer: picked,
+      };
+      expect(mayExtendAnswer(ask)).toBe(false);
+      expect(
+        mayExtendAnswer({
+          ...ask,
+          answer: { ...picked, optionId: "", ownWords: "Please wait" },
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it("adds words to the current choice, preserving its starting option without a yes", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId]);
+    const cid = cidOf(t);
+    const original = (
+      (await (await answer(s.id, t.id, cid, owner, "wide")).json()) as Comment
+    ).ask?.answer;
+    const body = {
+      addToAnswer: original?.at,
+      ownWords: { text: "Include the archive" },
+    };
+    expect((await words(s.id, t.id, cid, viewer, body)).status).toBe(403);
+    const pat = await createPat(E, owner.userId, "add-to-answer");
+    expect(
+      (
+        await api(app, R.commentAnswer(s.id, t.id, cid), pat.token, {
+          method: "POST",
+          body,
+        })
+      ).status,
+    ).toBe(403);
+    const response = await words(s.id, t.id, cid, owner, body);
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as Comment).ask?.answer).toMatchObject({
+      startedFromOptionId: "wide",
+      ownWords: { text: "Include the archive" },
+      yes: false,
+    });
+  });
+
+  it("keeps an action pick unambiguous and allows additional words after Something else", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], {
+      recommended: undefined,
+      options: [
+        { id: "merge", label: "Merge", action: "merge" },
+        { id: "wait", label: "Wait" },
+      ],
+    });
+    const cid = cidOf(t);
+    const action = (
+      (await (await answer(s.id, t.id, cid, owner, "merge")).json()) as Comment
+    ).ask;
+    expect(action?.canAddToAnswer).toBeUndefined();
+    const body = {
+      addToAnswer: action?.answer?.at,
+      ownWords: { text: "One more thing" },
+    };
+    expect((await words(s.id, t.id, cid, owner, body)).status).toBe(409);
+    expect((await askOf(s.id, owner, cid))?.answer).toMatchObject({
+      optionId: "merge",
+      yes: true,
+    });
+    const written = (
+      (await (
+        await words(s.id, t.id, cid, owner, { ownWords: { text: "Wait" } })
+      ).json()) as Comment
+    ).ask;
+    expect(written?.canAddToAnswer).toBe(true);
+    const add = { ...body, addToAnswer: written?.answer?.at };
+    const updated = (
+      (await (await words(s.id, t.id, cid, owner, add)).json()) as Comment
+    ).ask;
+    expect(updated?.answer).toMatchObject({
+      ownWords: { text: "Wait\nOne more thing" },
+      yes: false,
+    });
+    expect(updated?.answer?.startedFromOptionId).toBeUndefined();
+    expect((await words(s.id, t.id, cid, owner, add)).status).toBe(409);
+  });
 
   it("the decider's own words are a typed decision with no option, never a yes, and also post as a reply", async () => {
     const s = await setup();

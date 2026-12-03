@@ -52,6 +52,7 @@ async function open(
   w: number,
   theme = process.env.PINS_THEME ?? "light",
   htmlBody?: () => string,
+  guestShare?: "commenter" | "viewer",
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -82,7 +83,7 @@ async function open(
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
   await page.goto(
-    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}`,
+    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}${guestShare ? `&role=guest&share=${guestShare}` : ""}`,
   );
   return page.frameLocator("iframe.oa-vframe");
 }
@@ -252,79 +253,112 @@ test("phone: the flag drops and the box is in the comments sheet", async ({
 });
 
 for (const width of [1280, 390]) {
-  test(`HTML pin stays on the heading after reload at ${width}px`, async ({
-    page,
-  }) => {
-    await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
-    const frame = await open(page, "html", width);
-    await page
-      .getByRole("button", { name: /^Comments/ })
-      .first()
-      .click();
-    await page.getByRole("button", { name: "Pin", exact: true }).click();
-    const heading = frame.getByRole("heading", { name: "Q4 revenue" });
-    await heading.click({ position: { x: 12, y: 12 } });
-    const box = page.locator("[data-pin-beside]");
-    await box
-      .getByRole("textbox", { name: "Add a comment" })
-      .fill("Check this total");
-    await box.getByRole("button", { name: "Comment", exact: true }).click();
-    const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
-    await expect(pin).toHaveText("1");
-    // The in-browser mock API resets on navigation. Replay its actual stored
-    // list on the second load, exercising a fresh shell, bridge and frame.
-    const path = `/api/v1/artifacts/${ID}/comments`;
-    const list = await page.evaluate(
-      async (path) => (await fetch(path)).json(),
-      path,
-    );
-    expect(list.threads).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          anchor: expect.objectContaining({
-            kind: "element",
-            path: "#revenue",
+  for (const theme of ["light", "dark"] as const)
+    test(`guest HTML pin stays on the heading after reload at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+      const frame = await open(
+        page,
+        "html",
+        width,
+        theme,
+        undefined,
+        "commenter",
+      );
+      const entry = page.getByRole("button", {
+        name: "Comment on an element",
+        exact: true,
+      });
+      await expect(entry).toHaveAttribute("aria-keyshortcuts", "C");
+      const heading = frame.getByRole("heading", { name: "Q4 revenue" });
+      if (width === 1280 && theme === "dark") {
+        await heading.click();
+        await page.keyboard.press("c");
+      } else if (width === 1280) {
+        await page.keyboard.press("c");
+      } else {
+        await entry.click();
+      }
+      await expect(heading).toHaveCSS("cursor", /crosshair/);
+      await heading.click({ position: { x: 12, y: 12 } });
+      const box =
+        width === 390
+          ? page.getByRole("dialog", { name: "Comments" })
+          : page.locator("[data-pin-beside]");
+      if (width === 390)
+        await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+      await box
+        .getByRole("textbox", { name: "Add a comment" })
+        .fill("Check this total");
+      await box.getByRole("button", { name: "Comment", exact: true }).click();
+      const pin = frame.getByRole("button", { name: /^Pin [0-9]+$/ });
+      await expect(pin).toBeVisible();
+      const number = await pin.textContent();
+      // The in-browser mock API resets on navigation. Replay its actual stored
+      // list on the second load, exercising a fresh shell, bridge and frame.
+      const path = `/api/v1/artifacts/${ID}/comments`;
+      const list = await page.evaluate(
+        async (path) => (await fetch(path)).json(),
+        path,
+      );
+      expect(list.threads).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            anchor: expect.objectContaining({
+              kind: "element",
+              path: "#revenue",
+            }),
           }),
-        }),
-      ]),
-    );
-    await page.addInitScript(
-      ({ path, list }) => {
-        const original = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-          const req = new Request(input, init);
-          return new URL(req.url).pathname === path && req.method === "GET"
-            ? Promise.resolve(Response.json(list))
-            : original(input, init);
-        };
-      },
-      { path, list },
-    );
-    await page.reload();
-    await expect(pin).toBeVisible();
-    const target = await heading.boundingBox();
-    const flag = await pin.boundingBox();
-    if (!target || !flag) throw new Error("Missing heading or pin");
-    const point = list.threads.find(
-      (t: { anchor: { kind: string } }) => t.anchor.kind === "element",
-    ).anchor;
-    expect(flag.x - target.x).toBeCloseTo(point.x * target.width, 0);
-    expect(flag.y + flag.height - target.y).toBeCloseTo(
-      point.y * target.height,
-      0,
-    );
-    await pin.click();
-    await expect(
-      page.getByText("Check this total", { exact: true }).first(),
-    ).toBeVisible();
-    await heading.evaluate((el) => {
-      el.setAttribute("hidden", "");
+        ]),
+      );
+      await page.addInitScript(
+        ({ path, list }) => {
+          const original = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const req = new Request(input, init);
+            return new URL(req.url).pathname === path && req.method === "GET"
+              ? Promise.resolve(Response.json(list))
+              : original(input, init);
+          };
+        },
+        { path, list },
+      );
+      await page.reload();
+      await expect(pin).toBeVisible();
+      const target = await heading.boundingBox();
+      const flag = await pin.boundingBox();
+      if (!target || !flag) throw new Error("Missing heading or pin");
+      const point = list.threads.find(
+        (t: { anchor: { kind: string } }) => t.anchor.kind === "element",
+      ).anchor;
+      expect(flag.x - target.x).toBeCloseTo(point.x * target.width, 0);
+      expect(flag.y + flag.height - target.y).toBeCloseTo(
+        point.y * target.height,
+        0,
+      );
+      await pin.click();
+      const thread = page
+        .locator("[data-thread]")
+        .filter({ hasText: "Check this total" });
+      await expect(thread.locator("[data-pin-number]")).toHaveText(
+        number ?? "",
+      );
+      if (width === 390)
+        await expect(
+          page.getByRole("dialog", { name: "Comments" }),
+        ).toBeVisible();
+      await expect(
+        page.getByText("Check this total", { exact: true }).first(),
+      ).toBeVisible();
+      await heading.evaluate((el) => {
+        el.setAttribute("hidden", "");
+      });
+      await expect(pin).toHaveCount(0);
+      await expect(
+        page.getByText("Check this total", { exact: true }).first(),
+      ).toBeVisible();
     });
-    await expect(pin).toHaveCount(0);
-    await expect(
-      page.getByText("Check this total", { exact: true }).first(),
-    ).toBeVisible();
-  });
 }
 
 test("an HTML element pin follows a move, then becomes hollow at the heading after deletion", async ({
@@ -353,7 +387,7 @@ test("an HTML element pin follows a move, then becomes hollow at the heading aft
   const post = await posted;
   expect(post.ok()).toBe(true);
   const { anchor } = await post.json();
-  const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
+  const pin = frame.getByRole("button", { name: /^Pin [0-9]+$/ });
   await expect(pin).toBeVisible();
 
   async function publish(next: string) {
@@ -394,7 +428,7 @@ test("an HTML element pin follows a move, then becomes hollow at the heading aft
   await pin.click();
   await publish(`<section>${heading}<p>Replacement</p></section>`);
   const hollow = frame.getByRole("button", {
-    name: "Pin 1, from version 2",
+    name: /^Pin [0-9]+, from version 2$/,
     exact: true,
   });
   await expect(hollow).toHaveCSS("border-top-style", "dashed");
@@ -412,4 +446,19 @@ test("an HTML element pin follows a move, then becomes hollow at the heading aft
   await expect(
     page.getByText("Check this amount", { exact: true }).first(),
   ).toBeVisible();
+});
+
+test("an HTML viewer without comment access has no Comment entry or shortcut", async ({
+  page,
+}) => {
+  const frame = await open(page, "html", 1280, "light", undefined, "viewer");
+  const heading = frame.getByRole("heading", { name: "Q4 revenue" });
+  await expect(page.locator("[data-guest-bar]")).toBeVisible();
+  await expect(page.locator('[aria-keyshortcuts="C"]')).toHaveCount(0);
+  await heading.click();
+  await page.keyboard.press("c");
+  await heading.click();
+  await expect(
+    page.getByRole("textbox", { name: "Add a comment" }),
+  ).toHaveCount(0);
 });

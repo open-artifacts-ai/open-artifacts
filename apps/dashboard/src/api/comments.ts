@@ -607,13 +607,16 @@ export const useAnswerAsk = (id: string) =>
         comment: string;
         optionId?: string;
         ownWords?: { text: string };
+        addToAnswer?: string;
       },
       x,
     ) =>
       api.send(
         "POST",
         R.commentAnswer(id, v.thread, v.comment),
-        v.ownWords ? { ownWords: v.ownWords } : { optionId: v.optionId },
+        v.ownWords
+          ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+          : { optionId: v.optionId },
         CommentSchema,
         undefined,
         x,
@@ -626,6 +629,7 @@ export const useAnswerAsk = (id: string) =>
             c.id !== v.comment ||
             !c.ask ||
             c.ask.closed ||
+            v.addToAnswer ||
             // #2381: a weigh-in is not the decision; it shows when the server confirms.
             c.ask.role === "weigh"
               ? c
@@ -649,6 +653,7 @@ export const useAnswerAsk = (id: string) =>
           ),
         })),
       undo: (list, v, prev) => {
+        if (v.addToAnswer) return list;
         const was = prev.threads
           .find((t) => t.id === v.thread)
           ?.comments.find((c) => c.id === v.comment)?.ask?.answer;

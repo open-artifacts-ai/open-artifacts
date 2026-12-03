@@ -3,6 +3,7 @@ import {
   type Capabilities,
   isExpiredMessage,
   type Me,
+  onPrintShortcut,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -47,6 +48,7 @@ import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
+  HtmlCommentButton,
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
@@ -55,6 +57,7 @@ import {
   CommentsColumn,
   CommentsDialog,
   SelectionBar,
+  usePhone,
   useSurface,
 } from "./comments/surfaces";
 import {
@@ -301,6 +304,7 @@ function Viewer({
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
+  const phone = usePhone();
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
@@ -323,7 +327,7 @@ function Viewer({
     getBridge,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
-    besideOk: pinFmt === "html" || surface !== "dialog",
+    besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
     outsider: authed && role === "guest",
   });
@@ -331,8 +335,11 @@ function Viewer({
   // in view (#1657).
   // #2019: so is a pin being placed on a phone: the flag stays in view while the box is typed in.
   const pinCard =
-    cmt.threads.find((t) => t.id === cmt.active && t.anchor.kind === "pin")
-      ?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
+    cmt.threads.find(
+      (t) =>
+        t.id === cmt.active &&
+        (t.anchor.kind === "pin" || t.anchor.kind === "element"),
+    )?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
   // #1783: a pin with replies needs the half height to show one.
   const pinReplies =
     (cmt.threads.find((t) => t.id === pinCard)?.comments.length ?? 0) > 1;
@@ -353,7 +360,8 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
+    cmt.chatEnabled ||
+    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
   // The panel's Comments tab: offered only where comments are on and the list
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
@@ -368,7 +376,7 @@ function Viewer({
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
-  const columnShown = colOpen ?? cmt.error != null;
+  const columnShown = colOpen ?? (cmt.enabled && cmt.error != null);
   // Where the list is on screen its Pin button is the cue; otherwise (a closed
   // column, another panel tab, a phone with no sheet) the bar is, so pin mode
   // never runs unannounced. Hidden under the sheet too: it would overlap it.
@@ -513,6 +521,21 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const print = useCallback(() => {
+    if (!isDoc) return bridge.current?.print();
+    const root = rootRef.current;
+    if (!root || root.hasAttribute("data-print-doc")) return;
+    root.setAttribute("data-print-doc", "");
+    window.addEventListener(
+      "afterprint",
+      () => root.removeAttribute("data-print-doc"),
+      { once: true },
+    );
+    window.print();
+  }, [isDoc]);
+  useEffect(() => {
+    if (shown && gone === null) return onPrintShortcut(print);
+  }, [shown, gone, print]);
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
@@ -750,6 +773,17 @@ function Viewer({
       onCommentPositions: (p, ghost) => cmtRef.current.onPositions(p, ghost),
       onCommentOpen: (id) => cmtRef.current.onOpen(id),
       onCommentPin: (p, at) => cmtRef.current.onPin(p, at),
+      onCommentPinMode: () => {
+        const c = cmtRef.current;
+        if (
+          c.enabled &&
+          c.canComment &&
+          c.pinFormat === "html" &&
+          !c.draft &&
+          c.mode === "select"
+        )
+          c.setMode("pin");
+      },
       onCommentEscape: () => cmtRef.current.onEscape(),
       onCommentSelection: (has) => cmtRef.current.onSelection(has),
       onCommentAway: () => cmtRef.current.onAway(),
@@ -907,6 +941,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
+    chatOnly: !cmt.enabled,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -928,6 +963,11 @@ function Viewer({
   return (
     <CommentsProvider value={cmt}>
       <div ref={rootRef} className="oa-viewer">
+        <p className="oa-print-hint">
+          {chromeless || !authed
+            ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
+            : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
+        </p>
         {!chromeless && (
           <>
             {role === "guest" && authed ? (
@@ -939,6 +979,7 @@ function Viewer({
               <Crumbs title={artifact.title} />
             )}
             <TitleBar
+              onPrint={print}
               meId={meId ?? null}
               org={org}
               outsider={authed && role === "guest"}
@@ -1137,6 +1178,12 @@ function Viewer({
                 referrerPolicy="no-referrer"
                 allow="clipboard-write"
               />
+              {commentsOn &&
+                cmt.canComment &&
+                cmt.pinFormat === "html" &&
+                cmt.mode === "select" &&
+                !cmt.draft &&
+                !dialogOpen && <HtmlCommentButton />}
               {commentsOn && <PinBeside frame={el} />}
               <AskSlots
                 frame={el}

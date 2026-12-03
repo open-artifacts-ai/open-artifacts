@@ -47,6 +47,7 @@ import {
   textOf,
 } from "./ownWords";
 import { isPersonKey, useMentionCandidates } from "./people";
+import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
 const MUTED = "text-muted-foreground";
@@ -1055,8 +1056,12 @@ export function AskBlock({
   const errCtx = useCommentErrorCtx();
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [showUnpicked, setShowUnpicked] = useState(false);
   // the own-words box under "Something else".
   const [ownOpen, setOwnOpen] = useState(false);
+  const [addendum, setAddendum] = useState<{ at: string; text: string } | null>(
+    null,
+  );
   const [ownText, setOwnText] = useState("");
   const qid = useId();
   // #2381: what the viewer's own controls show: their weigh-in, or the decision.
@@ -1084,6 +1089,7 @@ export function AskBlock({
     if (picked === undefined) return;
     setErr(null);
     setChanging(false);
+    setShowUnpicked(false);
   }, [picked]);
   if (!ask) return null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
@@ -1163,6 +1169,10 @@ export function AskBlock({
   const decisionIdx = options.findIndex((o) => o.id === optionIdOf(ask.answer));
   const decisionOpt = options[decisionIdx];
   const answerWords = textOf(ask.answer);
+  const startingOption = ask.options.find(
+    (o) => o.id === ask.answer?.startedFromOptionId,
+  );
+  const remaining = OWN_WORDS_MAX - (answerWords ? answerWords.length + 1 : 0);
   const weighing = ask.role === "weigh";
   const decider = ask.decider;
   // A risky ask (an action option) shows no one else: no who-line,
@@ -1227,7 +1237,15 @@ export function AskBlock({
   // Amber while it waits for this reader, as asksForMe counts it: a weigh-in
   // waits no longer once the decider has answered (#2503 review).
   const waiting = canAnswer && (needsMe(ask) || sendingPick);
-  const decided = ask.closed && decisionOpt;
+  const picturedDecision =
+    decisionOpt &&
+    !ownDecided &&
+    !changing &&
+    !sendingPick &&
+    !risky &&
+    !ask.confirm &&
+    ask.options.some((o) => o.picture);
+  const decided = ask.closed && decisionOpt && !picturedDecision;
   const line = decided && (
     <>
       <button
@@ -1367,9 +1385,11 @@ export function AskBlock({
                 ✓ {actor(ask.answer.by, "You")} decided
               </span>
               <span className={MUTED}>
-                {ask.answer.by.me
-                  ? "Your own words, not one of the options."
-                  : `${ask.answer.by.name}'s own words, not one of the options.`}
+                {startingOption
+                  ? `Started from: ${startingOption.label}`
+                  : ask.answer.by.me
+                    ? "Your own words, not one of the options."
+                    : `${ask.answer.by.name}'s own words, not one of the options.`}
               </span>
             </div>
           )}
@@ -1382,6 +1402,12 @@ export function AskBlock({
               className="m-0 flex list-none flex-col gap-1 p-0"
             >
               {options.map((o, i) => {
+                if (
+                  picturedDecision &&
+                  !showUnpicked &&
+                  o.id !== decisionOpt.id
+                )
+                  return null;
                 const isOwn = o.id === ownId;
                 const rec = ask.recommended?.optionId === o.id;
                 const sel = picked === o.id;
@@ -1391,74 +1417,96 @@ export function AskBlock({
                   !isSendingAnswer(ask.answer);
                 return (
                   <li key={o.id}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className={`h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                        isDecision
-                          ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                          : sel
-                            ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                            : ""
-                      }`}
-                      disabled={
-                        !canAnswer ||
-                        answer.isPending ||
-                        // Own words can be sent again once Change reopens the options.
-                        (isOwn ? locked : sel || (locked && !sel))
+                    <div
+                      className={
+                        o.picture ? "flex items-stretch gap-1" : undefined
                       }
-                      aria-pressed={sel}
-                      aria-expanded={isOwn ? ownOpen : undefined}
-                      data-option={o.id}
-                      data-own-words={isOwn ? "" : undefined}
-                      onClick={() => {
-                        // "Something else" opens its box; Send records it.
-                        if (isOwn) {
-                          if (!ownOpen && ownText === "" && sel && answerWords)
-                            setOwnText(answerWords);
-                          setOwnOpen((v) => !v);
-                          return;
-                        }
-                        setErr(null);
-                        const v = {
-                          thread: thread.id,
-                          comment: c.id,
-                          optionId: o.id,
-                        };
-                        const failed = (e: unknown) => {
-                          setErr(e);
-                          // Back to unanswered: focus returns to the option.
-                          setRefocus(o.id);
-                        };
-                        answer.mutate(v, { onError: failed });
-                      }}
                     >
-                      {letters && !isOwn && i < ask.options.length && (
-                        <span
-                          data-option-key=""
-                          className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
-                        >
-                          {letter(i)}
-                        </span>
+                      {o.picture && !ask.confirm && !risky && (
+                        <OptionPicture
+                          artifactId={artifactId}
+                          pictureId={o.picture.pictureId}
+                          description={o.detail || o.label}
+                          who={{
+                            name: c.author.name,
+                            when: versionDate(c.createdAt),
+                          }}
+                        />
                       )}
-                      <span className="min-w-0 flex-1 break-words">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <b>{o.label}</b>
-                          {rec && (
-                            <span
-                              className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
-                            >
-                              Recommended
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
+                          isDecision
+                            ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
+                            : sel
+                              ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                              : ""
+                        }`}
+                        disabled={
+                          !canAnswer ||
+                          answer.isPending ||
+                          // Own words can be sent again once Change reopens the options.
+                          (isOwn ? locked : sel || (locked && !sel))
+                        }
+                        aria-pressed={sel}
+                        aria-expanded={isOwn ? ownOpen : undefined}
+                        data-option={o.id}
+                        data-own-words={isOwn ? "" : undefined}
+                        onClick={() => {
+                          // "Something else" opens its box; Send records it.
+                          if (isOwn) {
+                            if (
+                              !ownOpen &&
+                              ownText === "" &&
+                              sel &&
+                              answerWords
+                            )
+                              setOwnText(answerWords);
+                            setOwnOpen((v) => !v);
+                            return;
+                          }
+                          setErr(null);
+                          const v = {
+                            thread: thread.id,
+                            comment: c.id,
+                            optionId: o.id,
+                          };
+                          const failed = (e: unknown) => {
+                            setErr(e);
+                            // Back to unanswered: focus returns to the option.
+                            setRefocus(o.id);
+                          };
+                          answer.mutate(v, { onError: failed });
+                        }}
+                      >
+                        {letters && !isOwn && i < ask.options.length && (
+                          <span
+                            data-option-key=""
+                            className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
+                          >
+                            {letter(i)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 break-words">
+                          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <b>{o.label}</b>
+                            {rec && (
+                              <span
+                                className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
+                              >
+                                Recommended
+                              </span>
+                            )}
+                          </span>
+                          {o.detail && (
+                            <span className={`block font-normal ${MUTED}`}>
+                              <MarkdownInline body={o.detail} links={false} />
                             </span>
                           )}
                         </span>
-                        {o.detail && (
-                          <span className={`block font-normal ${MUTED}`}>
-                            <MarkdownInline body={o.detail} links={false} />
-                          </span>
-                        )}
-                      </span>
-                    </Button>
+                      </Button>
+                    </div>
                     {isOwn && ownOpen && canAnswer && (
                       <form
                         data-own-words-box=""
@@ -1529,6 +1577,17 @@ export function AskBlock({
               })}
             </ul>
           </Fold>
+          {picturedDecision && (
+            <Button
+              size="xs"
+              variant="link"
+              className="self-start"
+              aria-expanded={showUnpicked}
+              onClick={() => setShowUnpicked((v) => !v)}
+            >
+              {showUnpicked ? "Hide other options" : "Show other options"}
+            </Button>
+          )}
           {ask.recommended?.why && (
             <p className={`${TXT} ${MUTED} break-words`}>
               Why{recIdx >= 0 && letters ? ` ${letter(recIdx)}` : ""}:{" "}
@@ -1613,6 +1672,73 @@ export function AskBlock({
                 )}
               </>
             )}
+          {ask.canAddToAnswer &&
+            ask.answer &&
+            locked &&
+            remaining > 0 &&
+            (addendum && addendum.at === ask.answer.at ? (
+              <form
+                className="flex flex-col gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!addendum.text.trim() || answer.isPending) return;
+                  setErr(null);
+                  answer.mutate(
+                    {
+                      thread: thread.id,
+                      comment: c.id,
+                      addToAnswer: addendum.at,
+                      ownWords: { text: addendum.text.trim() },
+                    },
+                    { onError: setErr, onSuccess: () => setAddendum(null) },
+                  );
+                }}
+              >
+                <textarea
+                  // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+                  autoFocus
+                  aria-label="Add to your answer"
+                  rows={3}
+                  className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+                  maxLength={remaining}
+                  value={addendum.text}
+                  disabled={answer.isPending}
+                  onChange={(e) =>
+                    setAddendum({ ...addendum, text: e.target.value })
+                  }
+                />
+                <div className="flex gap-2">
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={!addendum.text.trim() || answer.isPending}
+                  >
+                    Add to my answer
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    type="button"
+                    disabled={answer.isPending}
+                    onClick={() => setAddendum(null)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto w-fit p-0"
+                disabled={sendingPick}
+                onClick={() =>
+                  setAddendum({ at: ask.answer?.at ?? "", text: "" })
+                }
+              >
+                Add to your answer
+              </Button>
+            ))}
           {asked.length > 0 && (
             <p
               data-ask-to=""
