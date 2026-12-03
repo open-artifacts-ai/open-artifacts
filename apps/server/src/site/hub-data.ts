@@ -252,15 +252,19 @@ export async function loadHub(env: Env, hubId: string): Promise<Hub | null> {
 }
 
 /**
- * A Hub may serve a site only while viewers can't write its live data: its
- * pages and config are what the site shows (design 3.3). Checked on every
- * request, so a Hub switched to viewer writes stops serving at once.
+ * A Hub serves a site only while it has live data and a viewer (db, viewer)
+ * and viewers can't write that data, since its pages and config are what the
+ * site shows (design 3.3). Checked on every request, so a change stops the
+ * site at once.
  */
 export function isHubArtifact(a: LiveArtifact | undefined): boolean {
   if (!a || a.format !== "html" || a.dataWriters !== "editors") return false;
   try {
-    const caps = JSON.parse(a.capabilities) as { db?: unknown };
-    return caps.db === true;
+    const caps = JSON.parse(a.capabilities) as {
+      db?: unknown;
+      viewer?: unknown;
+    };
+    return caps.db === true && caps.viewer === true;
   } catch {
     return false;
   }

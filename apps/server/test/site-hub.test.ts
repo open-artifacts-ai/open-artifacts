@@ -612,7 +612,7 @@ describe("immediate takedown", () => {
 });
 
 describe("hub eligibility", () => {
-  it("stops serving when the Hub lets viewers write its data", async () => {
+  it("stops serving when the Hub lets viewers write, or loses its viewer", async () => {
     const h = await mkHub();
     await setDoc(h, "pages", "hello", {
       artifactId: hello,
@@ -625,6 +625,10 @@ describe("hub eligibility", () => {
       expect((await get(h, p)).status, p).toBe(404);
     await patch(env, owner, h, { dataWriters: "editors" } as never);
     expect((await get(h, "/hello")).status).toBe(200);
+    await patch(env, owner, h, {
+      capabilities: { db: true, viewer: false },
+    } as never);
+    expect((await get(h, "/hello")).status).toBe(404);
   });
 });
 
