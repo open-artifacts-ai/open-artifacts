@@ -59,9 +59,10 @@ for (const width of [1280, 800, 390]) {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
 
-      if (process.env.ASK_CARD_SHOTS_DIR && width !== 800) {
-        await comment.screenshot({
-          path: `${process.env.ASK_CARD_SHOTS_DIR}/${width}-${theme}.png`,
+      if (width !== 800) {
+        await test.info().attach(`ask-card-${width}-${theme}.png`, {
+          body: await comment.screenshot(),
+          contentType: "image/png",
         });
       }
       await page
