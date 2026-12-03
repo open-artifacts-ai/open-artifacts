@@ -14,26 +14,62 @@ import {
   chipId,
   chipsAfter,
   type Group,
+  roleChip,
 } from "./agentRows";
 import { StatusBadge } from "./ui";
 
-/** The row's grid: the name, then App, Machine and Status on a wide screen. */
-const COLUMNS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)] min-[700px]:grid-cols-[minmax(0,1fr)_110px_120px_104px]";
+/**
+ * The row's grid: the name, then App, Machine and Status on a wide screen.
+ * With the rail the list's column is about 480 wide, so #3533 option C's rows
+ * keep the app and the machine under the name instead of in columns.
+ */
+const COLUMNS = (compact: boolean) =>
+  compact
+    ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)]"
+    : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)] min-[700px]:grid-cols-[minmax(0,1fr)_110px_120px_104px]";
+
+/** A phone's row facts; with the rail, every width is a phone's width. */
+const FACTS = "flex flex-wrap items-center gap-x-[6px]";
 
 const ROLE_CHIP =
   "flex-none rounded-sm bg-secondary px-[6px] py-[1px] text-[length:var(--oa-text-xs)] font-medium text-muted-foreground";
+
+/**
+ * A row that holds a role is named by that role (#3533 option C: "Names said
+ * twice"), so the chip that used to repeat the name is a small mark now. Its
+ * title, and the panel's Role line, still say it in words.
+ */
+function RoleMark({ role }: { role: string }) {
+  return (
+    <svg
+      role="img"
+      aria-label={`Holds the role ${role}`}
+      viewBox="0 0 12 12"
+      className="inline-block size-[11px] flex-none align-[-1px] text-muted-foreground"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+    >
+      <title>{`Holds the role ${role}`}</title>
+      <path d="M6 1.6l1.2 2.5 2.8.4-2 1.9.5 2.7L6 8l-2.5 1.1.5-2.7-2-1.9 2.8-.4z" />
+    </svg>
+  );
+}
 
 /** One agent: a button, so the whole row picks it (the panel shows it). */
 function Row({
   r,
   selected,
   onSelect,
+  compact,
 }: {
   r: AgentRow;
   selected: boolean;
   onSelect: (a: BusAgent) => void;
+  /** No room for the App and Machine columns: they sit under the name. */
+  compact: boolean;
 }) {
+  const chipRole = roleChip(r);
   return (
     <li className="min-w-0 border-b last:border-b-0">
       <button
@@ -43,7 +79,7 @@ function Row({
         aria-pressed={selected}
         onClick={() => onSelect(r.agent)}
         className={cn(
-          COLUMNS,
+          COLUMNS(compact),
           "min-h-[38px] w-full py-[5px] text-left text-[length:var(--oa-text-sm)] text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
           selected && "bg-accent shadow-[inset_2px_0_0_var(--oa-accent)]",
         )}
@@ -58,9 +94,9 @@ function Row({
             >
               {r.label}
             </span>
-            {r.role && !r.unnamed && (
-              <span className={ROLE_CHIP}>{r.role}</span>
-            )}
+            {r.role && !r.unnamed && <RoleMark role={r.role} />}
+            {/* A role that is not the name it goes by still shows as a chip. */}
+            {chipRole && <span className={ROLE_CHIP}>{chipRole}</span>}
             {r.unnamed && (
               <span className="flex-none text-[length:var(--oa-text-xs)] text-muted-foreground">
                 not named yet
@@ -69,7 +105,7 @@ function Row({
           </span>
           {/* A phone has no App or Machine column: the same facts sit here. */}
           <span
-            className={`flex flex-wrap items-center gap-x-[6px] ${muted} min-[700px]:hidden`}
+            className={`${FACTS} ${muted} ${compact ? "" : "min-[700px]:hidden"}`}
           >
             <AppMark
               product={r.agent.product}
@@ -79,8 +115,8 @@ function Row({
             />
             {r.app}
             <span aria-hidden="true">·</span>
-            <MachineIcon machine={r.machine} />
-            {r.machine}
+            <MachineIcon machine={r.machineShort} />
+            {r.machineShort}
             <span aria-hidden="true">·</span>
             {r.project}
           </span>
@@ -93,7 +129,13 @@ function Row({
             </span>
           )}
         </span>
-        <span className="hidden min-w-0 min-[700px]:flex min-[700px]:items-center min-[700px]:gap-[6px]">
+        <span
+          className={
+            compact
+              ? "hidden"
+              : "hidden min-w-0 min-[700px]:flex min-[700px]:items-center min-[700px]:gap-[6px]"
+          }
+        >
           <AppMark
             product={r.agent.product}
             kind={r.agent.kind}
@@ -102,9 +144,15 @@ function Row({
           />
           <span className={`truncate ${muted}`}>{r.app}</span>
         </span>
-        <span className="hidden min-w-0 items-center gap-[5px] min-[700px]:flex">
-          <MachineIcon machine={r.machine} />
-          <span className={`truncate ${muted}`}>{r.machine}</span>
+        <span
+          className={
+            compact
+              ? "hidden"
+              : "hidden min-w-0 items-center gap-[5px] min-[700px]:flex"
+          }
+        >
+          <MachineIcon machine={r.machineShort} />
+          <span className={`truncate ${muted}`}>{r.machineShort}</span>
         </span>
         <span className="justify-self-end">
           <StatusBadge
@@ -167,6 +215,7 @@ export function AgentsList({
   onSelect,
   scopeName,
   onClearScope,
+  rail,
 }: {
   groups: Group[];
   counts: ChipCount[];
@@ -183,6 +232,12 @@ export function AgentsList({
   /** The project `?in=` scopes the list to, if any. */
   scopeName?: string;
   onClearScope?: () => void;
+  /**
+   * The rail is showing: it lists every project, machine and app, so the chip
+   * row keeps the three status chips and doesn't say the same lists twice.
+   * The same selection, one control per idea (#3533 option C).
+   */
+  rail?: boolean;
 }) {
   const head = useId();
   const groupsOfChips = chipsAfter(counts);
@@ -223,28 +278,30 @@ export function AgentsList({
               onClick={() => onChip(c.chip)}
             />
           ))}
-          {groupsOfChips.apps.length > 0 && (
+          {!rail && groupsOfChips.apps.length > 0 && (
             <span className={`ms-[6px] ${muted}`}>App</span>
           )}
-          {groupsOfChips.apps.map((c) => (
-            <ChipButton
-              key={chipId(c.chip)}
-              c={c}
-              on={chipId(chip) === chipId(c.chip)}
-              onClick={() => onChip(c.chip)}
-            />
-          ))}
-          {groupsOfChips.machines.length > 0 && (
+          {!rail &&
+            groupsOfChips.apps.map((c) => (
+              <ChipButton
+                key={chipId(c.chip)}
+                c={c}
+                on={chipId(chip) === chipId(c.chip)}
+                onClick={() => onChip(c.chip)}
+              />
+            ))}
+          {!rail && groupsOfChips.machines.length > 0 && (
             <span className={`ms-[6px] ${muted}`}>Machine</span>
           )}
-          {groupsOfChips.machines.map((c) => (
-            <ChipButton
-              key={chipId(c.chip)}
-              c={c}
-              on={chipId(chip) === chipId(c.chip)}
-              onClick={() => onChip(c.chip)}
-            />
-          ))}
+          {!rail &&
+            groupsOfChips.machines.map((c) => (
+              <ChipButton
+                key={chipId(c.chip)}
+                c={c}
+                on={chipId(chip) === chipId(c.chip)}
+                onClick={() => onChip(c.chip)}
+              />
+            ))}
         </div>
       </div>
       {shownCount === 0 ? (
@@ -280,6 +337,7 @@ export function AgentsList({
                     r={r}
                     selected={r.agent.id === selectedId}
                     onSelect={onSelect}
+                    compact={!!rail}
                   />
                 ))}
               </ul>
@@ -314,6 +372,7 @@ export function AgentsList({
                     r={r}
                     selected={r.agent.id === selectedId}
                     onSelect={onSelect}
+                    compact={!!rail}
                   />
                 ))}
               </ul>

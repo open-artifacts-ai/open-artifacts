@@ -863,6 +863,8 @@ describe("Agents › the list", () => {
     screen.findByRole("complementary", { name: "Agent details" });
   const listOf = (project: string) =>
     screen.findByRole("list", { name: `Agents in ${project}` });
+  /** The filter chips, not the rail: both start with "All". */
+  const chips = () => screen.getByRole("group", { name: "Filter agents" });
 
   it("one page: the title on the page itself, no tabs, no box, no rail", async () => {
     withBus();
@@ -912,33 +914,45 @@ describe("Agents › the list", () => {
     ).toBeInTheDocument();
   });
 
-  it("the widest screen keeps one line per agent; a phone keeps the facts", async () => {
+  it("with the rail the app and machine sit under the name, not in columns", async () => {
     withBus();
     mount("/agents");
     await listOf("open-artifacts");
     const row = await rowOf("oa-manager");
+    // The rail takes the width the App and Machine columns had, so the row
+    // keeps the facts under the name at every width (#3533 option C).
+    const facts = within(row)
+      .getAllByText("leo-work", { exact: false })
+      .find((el) => (el.textContent ?? "").includes("·"));
+    expect(facts?.closest("span")).not.toHaveClass("min-[700px]:hidden");
+  });
+
+  it("with no rail, a phone keeps the facts under the name and a wide row does not", async () => {
+    withBus();
+    const m = agentNamed("oa-manager");
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [m] }),
+      ),
+    );
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(1));
+    const row = rowEls()[0] as HTMLElement;
     // The app shows as a mark in the row and in its own column, as before.
     expect(
       within(row).getAllByRole("img", { name: "Claude Code" }),
     ).toHaveLength(2);
-    // A phone has no App or Machine column: the same words sit under the name.
     const facts = within(row)
       .getAllByText("leo-work", { exact: false })
       .find((el) => (el.textContent ?? "").includes("·"));
     expect(facts?.closest("span")).toHaveClass("min-[700px]:hidden");
   });
 
-  it("search and the chips narrow the list; clearing them brings every agent back", async () => {
+  it("search and the status chips narrow the list; clearing them brings every agent back", async () => {
     withBus();
     mount("/agents");
     await listOf("open-artifacts");
-    for (let i = 0; i < 5; i++) {
-      require("node:fs").appendFileSync(
-        "/tmp/dbg4.txt",
-        `t${i} rows=${rowEls().length} html=${document.body.innerHTML.length}\n`,
-      );
-      await waitFor(() => expect(rowEls()).toHaveLength(A.length));
-    }
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
     const search = () =>
       screen.getByRole("searchbox", { name: "Find an agent" });
     fireEvent.change(search(), { target: { value: "bus" } });
@@ -947,7 +961,7 @@ describe("Agents › the list", () => {
     fireEvent.change(search(), { target: { value: "" } });
     await waitFor(() => expect(rowEls()).toHaveLength(A.length));
     // The Queued chip keeps only the agents whose machine isn't connected.
-    fireEvent.click(screen.getByRole("button", { name: /^Queued/ }));
+    fireEvent.click(within(chips()).getByRole("button", { name: /^Queued/ }));
     expect(
       rowEls()
         .map((r) => r.getAttribute("data-agent-row"))
@@ -957,19 +971,42 @@ describe("Agents › the list", () => {
         .map((a) => a.id)
         .sort(),
     );
-    // One chip per app and one per machine, each with its count.
-    fireEvent.click(screen.getByRole("button", { name: /^All/ }));
-    expect(
-      await screen.findByRole("button", { name: "OpenCode1" }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "OpenCode1" }));
-    await waitFor(() => expect(rowEls()).toHaveLength(1));
-    expect(rowEls()[0]).toHaveTextContent("planner");
     // Nothing matches: a plain line, not an empty page.
-    fireEvent.click(screen.getByRole("button", { name: /^All/ }));
+    fireEvent.click(within(chips()).getByRole("button", { name: /^All/ }));
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
     fireEvent.change(search(), { target: { value: "nothing like this" } });
     expect(
       screen.getByText("No agent matches. Clear the search or pick All."),
+    ).toBeInTheDocument();
+  });
+
+  it("with no rail the chip row still lists every app and every machine", async () => {
+    withBus();
+    // One project, one machine, one app: nothing for a rail to group, so the
+    // chip row carries the app and the machine as it did before option C.
+    const one = A.map((a) => ({
+      ...a,
+      namespace: OA,
+      machineLabel: "leo-work",
+      kind: "claude-code",
+      product: "Claude Code",
+    }));
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: one }),
+      ),
+    );
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    expect(
+      within(chips()).getByRole("button", { name: "Claude Code8" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(chips()).getByRole("button", { name: "Claude Code8" }),
+    );
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    expect(
+      within(chips()).getByRole("button", { name: "leo-work8" }),
     ).toBeInTheDocument();
   });
 
@@ -1379,6 +1416,245 @@ describe("Agents › the list", () => {
     expect(await screen.findByText("No agents running")).toBeInTheDocument();
     // #3274's terminal start and restore, where they still happen.
     expect(screen.getByText(TERMINAL_LINE)).toBeInTheDocument();
+  });
+});
+
+// #3533 option C: the project rail. Leo's typed pick, 2026-12-03 (mockup
+// JYp9pz9P4i6ckiDu v3, ask thread MTJgmfJntajacAAX): "A left rail of projects,
+// machines and apps; the list shows one project at a time". The rail is the
+// list's filter, so a rail item and a chip are one selection; on a phone it
+// collapses to one picker line. The rows' own rules are in
+// test/agent-rail.test.ts and test/agent-rows.test.ts.
+describe("Agents › the project rail (#3533 option C)", () => {
+  const rowEls = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-agent-row]"),
+  ];
+  const rail = () =>
+    screen.findByRole("navigation", {
+      name: "Agents by project, machine and app",
+    });
+  /** The filter chips that sit above the list. */
+  const chips = () => screen.getByRole("group", { name: "Filter agents" });
+  const items = async () =>
+    within(await rail())
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"));
+
+  it("lists projects, machines and apps A to Z, each with its count", async () => {
+    withBus();
+    mount("/agents");
+    expect(await items()).toEqual([
+      // Projects: one project at a time is the rail's job.
+      "All projects (8)",
+      "jobs-paris (1)",
+      "notes (2)",
+      "open-artifacts (4)",
+      "open-bus (1)",
+      // Machines.
+      "Any machine (8)",
+      "home-desktop (2)",
+      "leo-work (6)",
+      // Apps.
+      "Any app (8)",
+      "Antigravity (1)",
+      "Claude Code (1)",
+      "Codex (1)",
+      "Hermes (1)",
+      "oh-my-pi (1)",
+      "OpenClaw (1)",
+      "OpenCode (1)",
+      "pi (1)",
+    ]);
+    // The headings say which block is which.
+    const nav = await rail();
+    for (const title of ["Projects", "Machines", "Apps"])
+      expect(within(nav).getByRole("heading", { name: title })).toBeVisible();
+  });
+
+  it("picking a project narrows the list to it, and the rail says so", async () => {
+    withBus();
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    fireEvent.click(
+      within(await rail()).getByRole("button", { name: "notes (2)" }),
+    );
+    await waitFor(() => expect(rowEls()).toHaveLength(2));
+    expect(rowEls().map((r) => r.textContent?.includes("planner"))).toContain(
+      true,
+    );
+    // Only one project is in the list now: the other projects' rows are gone.
+    expect(
+      screen.queryByRole("list", { name: "Agents in jobs-paris" }),
+    ).toBeNull();
+    // The rail item is the pressed one, and the panel followed the list to
+    // its first row.
+    expect(
+      within(await rail()).getByRole("button", { name: "notes (2)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      await screen.findByRole("complementary", { name: "Agent details" }),
+    ).toHaveTextContent("pi-2");
+  });
+
+  it("a machine or an app in the rail narrows the list, and only the rail lists them", async () => {
+    withBus();
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    // While the rail is on it is the machine and app list, so the chip row
+    // keeps its three status chips and doesn't say the same thing twice.
+    expect(within(chips()).getAllByRole("button")).toHaveLength(3);
+    expect(
+      within(chips()).queryByRole("button", { name: /home-desktop/ }),
+    ).toBeNull();
+    fireEvent.click(
+      within(await rail()).getByRole("button", { name: "home-desktop (2)" }),
+    );
+    await waitFor(() =>
+      expect(
+        rowEls()
+          .map((r) => r.getAttribute("data-agent-row"))
+          .sort(),
+      ).toEqual(
+        A.filter((a) => a.machineLabel === "home-desktop")
+          .map((a) => a.id)
+          .sort(),
+      ),
+    );
+    // The pressed rail item is the selection in force.
+    expect(
+      within(await rail()).getByRole("button", { name: "home-desktop (2)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    // All is the way back to every agent.
+    fireEvent.click(within(chips()).getByRole("button", { name: "All8" }));
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    // An app narrows it the same way.
+    fireEvent.click(
+      within(await rail()).getByRole("button", { name: "OpenCode (1)" }),
+    );
+    await waitFor(() => expect(rowEls()).toHaveLength(1));
+    expect(rowEls()[0]).toHaveTextContent("planner");
+  });
+
+  it("the search keeps working inside the rail's project", async () => {
+    withBus();
+    mount("/agents");
+    await rowEls();
+    fireEvent.click(
+      within(await rail()).getByRole("button", { name: "open-artifacts (4)" }),
+    );
+    await waitFor(() => expect(rowEls()).toHaveLength(4));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Find an agent" }), {
+      target: { value: "design" },
+    });
+    await waitFor(() => expect(rowEls()).toHaveLength(1));
+    expect(rowEls()[0]).toHaveTextContent("oa-design");
+  });
+
+  it("a phone: the rail is one picker line, and it still switches the list", async () => {
+    withBus();
+    const restore = onPhone();
+    try {
+      mount("/agents");
+      await rowEls();
+      // The column is not drawn on a phone, so a phone keeps its page for
+      // the list; one picker line stands in for it.
+      expect(await rail()).toHaveClass("hidden");
+      expect((await rail()).parentElement?.previousElementSibling).toBeNull();
+      const picker = screen.getByRole("combobox", {
+        name: "Show agents from",
+      });
+      expect(picker.querySelectorAll("option")).toHaveLength(17);
+      fireEvent.change(picker, { target: { value: "project:notes" } });
+      await waitFor(() => expect(rowEls()).toHaveLength(2));
+      expect(picker).toHaveValue("project:notes");
+    } finally {
+      restore();
+    }
+  });
+
+  it("one project, one machine and one app: no rail, the list keeps the width", async () => {
+    withBus();
+    const m = agentNamed("oa-manager");
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [m, { ...m, id: "BaZ9nPqRsTu4vWxY", name: "oa-design" }],
+        }),
+      ),
+    );
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(2));
+    expect(
+      screen.queryByRole("navigation", {
+        name: "Agents by project, machine and app",
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Show agents from" }),
+    ).toBeNull();
+  });
+
+  it("a machine shows its short host, and the full one only in the panel", async () => {
+    withBus();
+    const full = "leonardos-macbook-pro.tailb6503e.ts.net";
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [
+            { ...agentNamed("oa-manager"), machineLabel: full },
+            agentNamed("oa-design"),
+          ],
+        }),
+      ),
+    );
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(2));
+    const row = rowEls().find((r) =>
+      r.textContent?.includes("oa-manager"),
+    ) as HTMLElement;
+    expect(row).toHaveTextContent("leonardos-macbook-pro");
+    expect(row).not.toHaveTextContent("tailb6503e");
+    // The rail shows the short name too, and still matches the full label.
+    expect(
+      within(await rail()).getByRole("button", {
+        name: "leonardos-macbook-pro (1)",
+      }),
+    ).toHaveAttribute("title", full);
+    // The panel keeps the host the bus records, under the short name.
+    fireEvent.click(row);
+    const p = await screen.findByRole("complementary", {
+      name: "Agent details",
+    });
+    expect(p).toHaveTextContent("Machineleonardos-macbook-pro");
+    expect(p).toHaveTextContent(full);
+  });
+
+  it("a row named by its role never says that role twice", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [
+            { ...agentNamed("oa-manager"), name: "Lead-2", role: "Lead" },
+          ],
+        }),
+      ),
+    );
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(1));
+    const row = rowEls()[0] as HTMLElement;
+    // The name once, and a mark that says what it is, not a second "Lead".
+    expect(within(row).getAllByText("Lead")).toHaveLength(1);
+    expect(
+      within(row).getByRole("img", { name: "Holds the role Lead" }),
+    ).toBeInTheDocument();
+    // The panel still says it in words.
+    expect(
+      await screen.findByRole("complementary", { name: "Agent details" }),
+    ).toHaveTextContent("RoleLead");
   });
 });
 

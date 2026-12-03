@@ -82,6 +82,13 @@ export function AgentPanel({
             <MachineIcon machine={info.machine} />
             <span className="truncate">{info.machine}</span>
           </span>
+          {/* #3533 option C: the short name is the label, and the bus's full
+              host sits under it, so a tailnet name is one quiet line. */}
+          {info.machineFull !== info.machine && (
+            <span className={`block text-[length:var(--oa-text-xs)] ${muted}`}>
+              {info.machineFull}
+            </span>
+          )}
         </Row>
         <Row label="Folder">
           <span

@@ -17,10 +17,12 @@ import {
   listView,
   matches,
   panelInfo,
+  roleChip,
   rowsOf,
   sameNameOnMachine,
   selectedRow,
 } from "../src/bus/agentRows";
+import { shortMachine } from "../src/bus/format";
 
 const NOW = Date.parse("2026-01-03T12:00:00.000Z");
 
@@ -396,5 +398,78 @@ describe("grouping", () => {
       NOW,
     );
     expect(groupRows(rows).map((g) => g.project)).toEqual(["alpha", "beta"]);
+  });
+});
+
+// #3533 option C: a machine shows its short name, the bus keeps the full one,
+// and a row that is named by its role doesn't say that role twice.
+describe("the short machine name (#3533 option C)", () => {
+  it("a tailnet host loses its domain; a plain label is itself", () => {
+    expect(shortMachine("leonardos-macbook-pro.tailb6503e.ts.net")).toBe(
+      "leonardos-macbook-pro",
+    );
+    expect(shortMachine("Leo-Workstation")).toBe("Leo-Workstation");
+    expect(shortMachine("  spaced.example.com ")).toBe("spaced");
+    // Nothing to show: a fallback, never an empty label.
+    expect(shortMachine("")).toBe("machine");
+    expect(shortMachine("  ", "a machine")).toBe("a machine");
+    expect(shortMachine(".tail.ts.net", "a machine")).toBe("a machine");
+  });
+
+  it("the row carries both, and only the short one is ever shown", () => {
+    const [row] = rowsOf(
+      [
+        agent({
+          machineLabel: "leonardos-macbook-pro.tailb6503e.ts.net",
+        }),
+      ],
+      NOW,
+    );
+    expect(row?.machine).toBe("leonardos-macbook-pro.tailb6503e.ts.net");
+    expect(row?.machineShort).toBe("leonardos-macbook-pro");
+    // The chips filter by the full label, so two hosts stay two chips.
+    expect(
+      chipCounts([row!])
+        .filter((c) => c.chip.kind === "machine")
+        .map((c) => [c.chip, c.label]),
+    ).toEqual([
+      [
+        { kind: "machine", value: "leonardos-macbook-pro.tailb6503e.ts.net" },
+        "leonardos-macbook-pro",
+      ],
+    ]);
+    expect(matches(row!, { kind: "machine", value: row!.machine })).toBe(true);
+    // The panel says the short name and keeps the full one under it.
+    expect(panelInfo(row!, [row!])).toMatchObject({
+      machine: "leonardos-macbook-pro",
+      machineFull: "leonardos-macbook-pro.tailb6503e.ts.net",
+    });
+  });
+
+  it("a session named by where it runs is named by the short host", () => {
+    expect(
+      agentLabel(
+        agent({
+          name: "Lead-2",
+          privateSessionName: true,
+          machineLabel: "box.tailb6503e.ts.net",
+        }),
+      ),
+    ).toBe("Session on box");
+  });
+});
+
+describe("the role badge (#3533 option C)", () => {
+  it("a row named by its role does not repeat it", () => {
+    const [row] = rowsOf([agent({ name: "Lead-2", role: "Lead" })], NOW);
+    expect(row?.label).toBe("Lead");
+    expect(roleChip(row!)).toBeNull();
+  });
+
+  it("a role that is not the name it goes by still shows as a chip", () => {
+    // The one case left: a row whose own words are not the role it holds.
+    expect(roleChip({ label: "oa-design", role: "Design" })).toBe("Design");
+    expect(roleChip({ label: "oa-design" })).toBeNull();
+    expect(roleChip({ label: "oa-design", role: "" })).toBeNull();
   });
 });

@@ -8,7 +8,7 @@
 // unit-tested without a browser.
 import { type BusAgent, busAgentStarting } from "@oa/shared";
 import { appName } from "./AgentApp";
-import { dayTime } from "./format";
+import { dayTime, shortMachine } from "./format";
 import { parseNamespace, shortName } from "./namespaces";
 import type { Status } from "./ui";
 
@@ -19,8 +19,17 @@ import type { Status } from "./ui";
  */
 export const agentLabel = (a: BusAgent): string =>
   a.pendingRole || a.handedOver || (a.privateSessionName && !a.role)
-    ? `Session on ${a.machineLabel}`
+    ? `Session on ${shortMachine(a.machineLabel, "a machine")}`
     : (a.role ?? a.name);
+
+/**
+ * The role chip a row shows, if any. A row names itself by the role it holds
+ * (`agentLabel`), so a chip of that same role only says the name twice
+ * (#3533 option C: "Names said twice"). It stays for the one case where the
+ * two differ, and the panel always says the role in words.
+ */
+export const roleChip = (r: Pick<AgentRow, "role" | "label">): string | null =>
+  r.role && r.role !== r.label ? r.role : null;
 
 /** "away 3 h": how long ago an away session closed. */
 export function awayAge(since: string | null | undefined, now = Date.now()) {
@@ -82,7 +91,10 @@ export type AgentRow = {
   label: string;
   /** The app it runs ("Claude Code"). */
   app: string;
+  /** The machine's full label: what the rail and the chips filter by. */
   machine: string;
+  /** The same machine with its domain trimmed, for showing (#3533 option C). */
+  machineShort: string;
   /** The project: the repository, or the folder name. */
   project: string;
   /** The folder it started in, as the bus records it (a repository's path). */
@@ -126,6 +138,7 @@ export function agentRow(
     label: agentLabel(a),
     app: appName(a),
     machine: a.machineLabel,
+    machineShort: shortMachine(a.machineLabel, "a machine"),
     project: shortName(a.namespace, all),
     folder: a.namespace,
     ...(a.role && { role: a.role }),
@@ -209,9 +222,10 @@ export function chipCounts(rows: readonly AgentRow[]): ChipCount[] {
       label: value,
       count: n((r) => r.app === value),
     })),
+    // The chip matches the full label and shows the short one.
     ...machines.map((value) => ({
       chip: { kind: "machine", value } as Chip,
-      label: value,
+      label: shortMachine(value),
       count: n((r) => r.machine === value),
     })),
   ];
@@ -279,7 +293,9 @@ export const selectedRow = (
 export type PanelInfo = {
   label: string;
   app: string;
+  /** The short machine name, and the full label the bus records. */
   machine: string;
+  machineFull: string;
   folder: string;
   project: string;
   /** "today at 9:41 AM", or "" when the server doesn't say (#3143). */
@@ -299,7 +315,8 @@ export function panelInfo(row: AgentRow, rows: readonly AgentRow[]): PanelInfo {
   return {
     label: row.label,
     app: row.app,
-    machine: row.machine,
+    machine: row.machineShort,
+    machineFull: row.machine,
     folder: row.folder,
     project: row.project,
     started: row.started,
