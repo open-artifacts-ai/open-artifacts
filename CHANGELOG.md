@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.310.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.1...v0.310.0) (2026-12-03)
+
+
+### Features
+
+* **sites:** pin a Hub page's version, and publish latest again ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313)) ([#3639](https://github.com/open-artifacts-ai/open-artifacts/issues/3639)) ([904439a](https://github.com/open-artifacts-ai/open-artifacts/commit/904439afe8040ec0c84fb5f46890706d37e32fa2))
+
 ## [0.309.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.0...v0.309.1) (2026-12-02)
 
 
