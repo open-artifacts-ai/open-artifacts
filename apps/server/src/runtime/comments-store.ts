@@ -144,6 +144,7 @@ export type StoredAsk = {
     optionId: string;
     /** #2895: the decision is the decider's own words (optionId is ""). */
     ownWords?: string;
+    startedFromOptionId?: string;
     by: StoredActor;
     at: string;
     /** #2263: a passkey assertion for this pick verified. Set by the server only. */
@@ -1673,6 +1674,19 @@ export function deleteExtras(
   );
   sql.exec(`delete from comment_asks where ${col} = ?`, v);
   sql.exec(`delete from comment_targets where ${col} = ?`, v);
+}
+
+/** Written answers can be extended even on action asks. A fixed risky pick stays fixed. */
+export function mayExtendAnswer(ask: StoredAsk): boolean {
+  const answer = ask.answer;
+  return (
+    !!answer &&
+    answer.by.kind === "user" &&
+    answer.by.typed === true &&
+    !answer.by.agent &&
+    (answer.ownWords !== undefined ||
+      (!ask.confirm && !ask.options.some((option) => option.action)))
+  );
 }
 
 /** Stores an answer (replacing an earlier one). */

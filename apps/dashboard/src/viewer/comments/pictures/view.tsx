@@ -20,18 +20,20 @@ function Thumb({
   label,
   onOpen,
   onGone,
+  size = "size-14",
 }: {
   src: string;
   label: string;
   onOpen: () => void;
   onGone: () => void;
+  size?: string;
 }) {
   const [state, setState] = useState<"loading" | "ok" | "gone">("loading");
   if (state === "gone")
     return (
       <span
         data-picture="gone"
-        className="block size-14 flex-none rounded-lg border border-dashed border-border bg-muted"
+        className={`block ${size} flex-none rounded-lg border border-dashed border-border bg-muted`}
       />
     );
   return (
@@ -40,7 +42,7 @@ function Thumb({
       aria-label={label}
       data-picture={state}
       onClick={onOpen}
-      className="block size-14 flex-none cursor-zoom-in overflow-hidden rounded-lg border border-border bg-muted p-0"
+      className={`block ${size} flex-none cursor-zoom-in overflow-hidden rounded-lg border border-border bg-muted p-0`}
     >
       <img
         src={src}
@@ -107,6 +109,48 @@ export function CommentPictures({
   );
 }
 
+export function OptionPicture({
+  artifactId,
+  pictureId,
+  description,
+  who,
+}: {
+  artifactId: string;
+  pictureId: string;
+  description: string;
+  who: Who;
+}) {
+  const [open, setOpen] = useState(false);
+  const [gone, setGone] = useState(false);
+  return (
+    <>
+      {gone ? (
+        <span className="w-[92px] shrink-0 text-xs text-muted-foreground">
+          Picture not available
+        </span>
+      ) : (
+        <Thumb
+          src={PICTURE_ROUTES.view(artifactId, pictureId)}
+          label={`Enlarge picture: ${description}`}
+          size="h-[68px] w-[92px]"
+          onOpen={() => setOpen(true)}
+          onGone={() => setGone(true)}
+        />
+      )}
+      {open && (
+        <Lightbox
+          artifactId={artifactId}
+          pics={[{ id: pictureId, alt: description }]}
+          at={0}
+          who={who}
+          onAt={() => {}}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
 /** Full size over the page. Arrow keys move through this comment's pictures. */
 export function Lightbox({
   artifactId,
@@ -117,7 +161,7 @@ export function Lightbox({
   onClose,
 }: {
   artifactId: string;
-  pics: CommentPicture[];
+  pics: Pick<CommentPicture, "id" | "alt">[];
   at: number;
   who: Who;
   onAt: (i: number) => void;

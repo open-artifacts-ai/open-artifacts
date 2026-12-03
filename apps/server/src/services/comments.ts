@@ -8,6 +8,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  askPictureSummary,
   type BusAddress,
   BusAddressSchema,
   type Comment,
@@ -50,6 +51,7 @@ import {
   bodyOk,
   type HeldAgent,
   type LatestActivity,
+  mayExtendAnswer,
   type NewExtras,
   type ParticipantRow,
   type StoredActor,
@@ -1286,7 +1288,10 @@ async function withPictures(
   );
   for (const c of comments) {
     const p: CommentPicture[] | undefined = by.get(c.id);
-    if (p?.length) c.pictures = p;
+    if (!p?.length) continue;
+    const optionIds = new Set(c.ask?.options.map((o) => o.picture?.pictureId));
+    const commentPictures = p.filter((pic) => !optionIds.has(pic.id));
+    if (commentPictures.length) c.pictures = commentPictures;
   }
 }
 
@@ -1477,7 +1482,7 @@ const wasOf = (ask: StoredAsk): { was?: { optionId: string; at: string } } => {
   );
   for (let i = mine.length - 1; i >= 0; i--) {
     const p = mine[i] as StoredPick;
-    if (p.optionId !== ask.answer.optionId)
+    if (p.optionId !== (ask.answer.startedFromOptionId ?? ask.answer.optionId))
       return { was: { optionId: p.optionId, at: p.at } };
   }
   return {};
@@ -1510,6 +1515,17 @@ const deciderFields = (
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
     decider: authorView({ kind: "user", ref: who }, viewer, users),
+    ...(role === "decide" &&
+    viewer.moderator &&
+    !viewer.readOnly &&
+    !outsider(viewer) &&
+    !ask.closed &&
+    !ask.replacedBy &&
+    !ask.withdrawn &&
+    ask.answer?.by.ref === who &&
+    mayExtendAnswer(ask)
+      ? { canAddToAnswer: true }
+      : {}),
     ...(canPass
       ? {
           canPass: true,
@@ -1582,6 +1598,7 @@ const maskHeld = (v: Comment): Comment => {
             handoffs: undefined,
             passWithin: undefined,
             canPass: undefined,
+            canAddToAnswer: undefined,
             answer: undefined,
           },
         }
@@ -1696,6 +1713,11 @@ const commentOfRaw = (
                     ),
                     at: c.ask.answer.at,
                     typed: isTyped(c.ask.answer.by),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
                     ...wasOf(c.ask),
                     ...(c.ask.answer.verified
                       ? { verified: c.ask.answer.verified }
@@ -2077,6 +2099,9 @@ export async function listComments(
           threadId: t.id,
           commentId: c.id,
           question: v.ask.question,
+          ...(ans.startedFromOptionId
+            ? { startedFromOptionId: ans.startedFromOptionId }
+            : {}),
           ...(ans.ownWords !== undefined
             ? { ownWords: ans.ownWords.text }
             : ans.optionId !== undefined
@@ -2744,7 +2769,9 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       question: askIn.question,
-      options: askIn.options,
+      options: askIn.options.sort(
+        (a, b) => Number(!!b.picture) - Number(!!a.picture),
+      ),
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
       ...(decider ? { decider } : {}),
@@ -2926,6 +2953,7 @@ async function deliver(
               // Only a comment a person typed, to an agent of that same person.
               isTyped(c.author) && c.author.ref === agent.userId,
               c.body,
+              askPictureSummary(c.ask),
             ),
             late,
           ]),
@@ -3056,6 +3084,27 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   };
 }
 
+function claimCommentPictures(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  pictures: CommentPictureRef[],
+  ask?: { options: AskOption[]; confirm?: "passkey" },
+) {
+  const options =
+    ask?.options.flatMap((o) => (o.picture ? [o.picture] : [])) ?? [];
+  if (!pictures.length && !options.length) return null;
+  if (who.kind !== "user" || viewer.guest)
+    throw new ApiError("forbidden", "Log in as a member to add pictures");
+  if (options.length && ask?.confirm)
+    throw new ApiError(
+      "bad_request",
+      "A passkey ask cannot carry option pictures",
+    );
+  return claimPictures(env, artifactId, who.id, pictures, options);
+}
+
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
@@ -3157,10 +3206,14 @@ async function addThreadInner(
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, a.id, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    a.id,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
     t = await call(() =>
@@ -3520,6 +3573,7 @@ async function threadReply(
                 agent,
                 isTyped(c.author) && c.author.ref === agent.userId,
                 c.body,
+                askPictureSummary(c.ask),
               ),
               late,
             ]),
@@ -3628,10 +3682,14 @@ async function addReplyInner(
       sessionKey = await agentKey(artifactId, who.id, addr);
   }
   // #2508: claimed before the write, given back if it never happens.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, artifactId, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    artifactId,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let c: StoredComment;
   try {
     c = await call(() =>
@@ -3794,7 +3852,7 @@ export async function answerAsk(
   who: CommentWho,
   viewer: CommentViewer,
   /** An option id, or `{ ownWords }` (#2895: "Something else", already trimmed and length-checked). */
-  pick: string | { ownWords: string },
+  pick: string | { ownWords: string; addToAnswer?: string },
   /** The artifact's current version and the request's ctx: the asker's agents hear of the answer (#1535), after the response. */
   after: Announce | undefined,
   _pick: PickAuth,
@@ -3839,6 +3897,9 @@ export async function answerAsk(
       commentId,
       by: actorOf(who),
       optionId,
+      ...(typeof pick !== "string" && pick.addToAnswer
+        ? { addToAnswer: pick.addToAnswer }
+        : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
       canDecide: caps.canDecide,
@@ -3951,9 +4012,10 @@ export async function answerAsk(
           c.ask?.answer !== undefined &&
           isTyped(c.ask.answer.by) &&
           c.ask.answer.by.ref === c.author.ref
-          ? ownWords
+          ? c.ask.answer.ownWords
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
+        askPictureSummary(c.ask),
       ),
     );
   return commentView(env, c, viewer);

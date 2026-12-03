@@ -993,6 +993,40 @@ describe("the body can change under the frame (N3)", () => {
 });
 
 describe("HTML element pins", () => {
+  it("requests pin mode for plain C in a writable HTML frame, leaving fields and modifiers alone", async () => {
+    await start("select");
+    await send({ type: "shell.protocol", protocol: 10 });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeUndefined();
+    await send({ type: "shell.protocol", protocol: 11 });
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", ctrlKey: true }),
+    );
+    expect(last("comment.pinMode")).toBeUndefined();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeDefined();
+  });
+  it("draws the shell’s number on an anchored HTML quote and opens its thread", async () => {
+    await start("view");
+    await send({ type: "shell.protocol", protocol: 11 });
+    await send({
+      type: "comments.set",
+      threads: [{ id: "quoted", n: 3, anchor: anchorOf("quick brown") }],
+    });
+    const mark = roots.at(-1)?.querySelector<HTMLButtonElement>(".pin");
+    expect(mark?.textContent).toBe("3");
+    mark?.click();
+    await flush();
+    expect(last("comment.open")).toMatchObject({ id: "quoted" });
+  });
+
   it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {
     document.body.innerHTML =
       '<section id="report"><h2>Revenue</h2><p>Margin</p></section>';

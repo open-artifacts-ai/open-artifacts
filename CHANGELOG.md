@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.325.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.324.1...v0.325.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** let the page owner select its answering agent ([#3733](https://github.com/open-artifacts-ai/open-artifacts/issues/3733)) ([3694d01](https://github.com/open-artifacts-ai/open-artifacts/commit/3694d01826ff6d74d1c3c667065a7965cac08ac9))
+* **comments:** add HTML pin entry and matching thread numbers ([#3647](https://github.com/open-artifacts-ai/open-artifacts/issues/3647)) ([#3737](https://github.com/open-artifacts-ai/open-artifacts/issues/3737)) ([7306346](https://github.com/open-artifacts-ai/open-artifacts/commit/7306346ed865a395bc82c8e17a5578e3acb0b00a))
+* **comments:** let deciders add to their answers ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3740](https://github.com/open-artifacts-ai/open-artifacts/issues/3740)) ([2092a80](https://github.com/open-artifacts-ai/open-artifacts/commit/2092a805940c63e3688b3ccec992cf2c8b27e776))
+* **viewer:** add live chat beside Comments and Decisions ([#3735](https://github.com/open-artifacts-ai/open-artifacts/issues/3735)) ([17ad8c3](https://github.com/open-artifacts-ai/open-artifacts/commit/17ad8c37eecbecde3bc7386bab93934dd3ebe737))
+
 ## [0.324.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.324.0...v0.324.1) (2026-12-03)
 
 

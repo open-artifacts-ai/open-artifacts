@@ -207,6 +207,7 @@ export type BusHubRpc = {
   ): Promise<
     "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
   >;
+  chatBinding(selection: string): Promise<string | null>;
   chatTarget(ref: string): Promise<{
     namespace: string;
     name: string;

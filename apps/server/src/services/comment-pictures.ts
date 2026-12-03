@@ -5,6 +5,7 @@
 // serves it to whoever may read the page's comments, on every request. No
 // public or guessable URL, ever.
 import {
+  ASK_OPTIONS_MAX,
   COMMENT_PICTURE_HEIC_MESSAGE,
   COMMENT_PICTURE_MAX_BYTES,
   COMMENT_PICTURE_PENDING_MAX,
@@ -408,8 +409,10 @@ export async function claimPictures(
   env: Env,
   artifactId: string,
   userId: string,
-  refs: CommentPictureRef[],
+  commentRefs: CommentPictureRef[],
+  optionRefs: CommentPictureRef[],
 ): Promise<{ holder: string; refs: CommentPictureRef[] }> {
+  const refs = [...commentRefs, ...optionRefs];
   const ids = new Set(refs.map((r) => r.pictureId));
   const bad = () =>
     new ApiError(
@@ -417,7 +420,11 @@ export async function claimPictures(
       "A picture isn't yours, isn't uploaded, was already used, or is on another page.",
       { reason: "picture" },
     );
-  if (ids.size !== refs.length || refs.length > COMMENT_PICTURES_MAX)
+  if (
+    ids.size !== refs.length ||
+    commentRefs.length > COMMENT_PICTURES_MAX ||
+    optionRefs.length > ASK_OPTIONS_MAX
+  )
     throw bad();
   const holder = `hold:${newId()}`;
   for (const r of refs) {

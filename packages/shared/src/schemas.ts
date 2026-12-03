@@ -751,6 +751,8 @@ export const ArtifactPatchSchema = z
      * as it is; a page that never sets it follows its comments setting.
      */
     chat: z.boolean(),
+    /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
+    chatAgent: z.string().min(1).max(256).nullable(),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;

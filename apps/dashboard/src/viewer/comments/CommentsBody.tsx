@@ -66,6 +66,7 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   focusRow,
@@ -84,7 +85,7 @@ import {
   useLostPost,
 } from "./lostPosts";
 import { MentionMirror } from "./MentionMirror";
-import { pinChanged } from "./model";
+import { htmlPinNumbers, pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import {
@@ -109,7 +110,12 @@ import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
 import { ThreadAgents } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
-import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
+import {
+  type CommentsApi,
+  type Lost,
+  MODAL_OR_FIELD,
+  useCommentsApi,
+} from "./useComments";
 import {
   fieldCap,
   keyboardInset,
@@ -164,6 +170,56 @@ function Tools({ api }: { api: CommentsApi }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** Start pin mode from the viewer, with or without focus inside the frame. */
+export function HtmlCommentButton() {
+  const api = useCommentsApi();
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (
+        e.key.toLowerCase() !== "c" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        e.repeat ||
+        e.isComposing ||
+        e.defaultPrevented
+      )
+        return;
+      if (
+        e
+          .composedPath()
+          .some(
+            (t) =>
+              t instanceof HTMLElement &&
+              (t.isContentEditable || t.closest(MODAL_OR_FIELD)),
+          )
+      )
+        return;
+      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]'))
+        return;
+      e.preventDefault();
+      button.current?.click();
+    };
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      aria-label="Comment on an element"
+      aria-keyshortcuts="C"
+      title="Comment (C)"
+      className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 rounded-full shadow-md"
+      onClick={() => api.setMode("pin")}
+    >
+      Comment
+    </Button>
   );
 }
 
@@ -1850,7 +1906,15 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
+function ThreadCard({
+  t,
+  api,
+  number,
+}: {
+  t: CommentThread;
+  api: CommentsApi;
+  number?: number;
+}) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -1955,6 +2019,14 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     if (!isActive) setReplyWanted(0);
   }, [isActive]);
   if (!first) return null;
+  const anchorLabel =
+    t.anchor.kind === "text"
+      ? t.anchor.exact
+      : t.anchor.kind === "element"
+        ? t.anchor.label
+        : "comment";
+  const showLabel =
+    number === undefined ? "Show in page" : `Show pin ${number} in page`;
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -1978,12 +2050,25 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : t.anchor.kind === "element" ? t.anchor.label : "comment"}`
+                : `${showLabel}: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
-            <Quote t={t} api={api} />
+            <div className="flex items-start gap-2">
+              {number !== undefined && (
+                <span
+                  aria-hidden="true"
+                  data-pin-number={number}
+                  className="inline-flex min-w-5 h-5 shrink-0 items-center justify-center rounded-full bg-[#1f5fbf] px-1 text-xs font-semibold text-white"
+                >
+                  {number}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <Quote t={t} api={api} />
+              </div>
+            </div>
           </button>
           <ThreadParticipants t={t} api={api} />
         </div>
@@ -2420,6 +2505,13 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
+  const numbers = useMemo(
+    () =>
+      api.pinFormat === "html"
+        ? htmlPinNumbers(api.threads, api.version)
+        : undefined,
+    [api.pinFormat, api.threads, api.version],
+  );
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved",
   ).length;
@@ -2437,6 +2529,22 @@ export function CommentsBody({
   const draftOpen = api.draft != null && api.canComment;
   const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
+  const tabsHeader = heading && (
+    <div
+      key="tabs"
+      data-comments-header=""
+      className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
+    >
+      <CommentsTabs api={api} />
+    </div>
+  );
+  if (api.view === "chat")
+    return (
+      <div className="flex min-w-0 flex-col gap-4 p-4">
+        {tabsHeader}
+        <ChatPanel key={api.artifactId} comments={api} />
+      </div>
+    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
@@ -2460,14 +2568,7 @@ export function CommentsBody({
         {api.live.announce.text}
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
-      {heading && (
-        <div
-          data-comments-header=""
-          className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
-        >
-          <CommentsTabs api={api} />
-        </div>
-      )}
+      {tabsHeader}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.
@@ -2548,7 +2649,14 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
+            renderThread={(t) => (
+              <ThreadCard
+                key={t.id}
+                t={t}
+                api={api}
+                number={numbers?.get(t.id)}
+              />
+            )}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -2562,7 +2670,12 @@ export function CommentsBody({
           <>
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {ordered.map((t) => (
-                <ThreadCard key={t.id} t={t} api={api} />
+                <ThreadCard
+                  key={t.id}
+                  t={t}
+                  api={api}
+                  number={numbers?.get(t.id)}
+                />
               ))}
             </ul>
             {orphans.length > 0 && (
@@ -2575,7 +2688,12 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard key={t.id} t={t} api={api} />
+                    <ThreadCard
+                      key={t.id}
+                      t={t}
+                      api={api}
+                      number={numbers?.get(t.id)}
+                    />
                   ))}
                 </ul>
               </section>

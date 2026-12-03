@@ -70,6 +70,22 @@ function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
 type ToolThread = ReturnType<typeof threadForTool>;
 type ToolComment = ReturnType<typeof commentForTool>;
 
+function elementLabel(thread: {
+  id: string;
+  anchor: { kind: string; label?: string };
+}) {
+  return thread.anchor.kind === "element"
+    ? ` ${thread.id}: ${JSON.stringify(thread.anchor.label)}`
+    : "";
+}
+
+function threadListResult(
+  summary: string,
+  list: Pick<ReturnType<typeof budgetThreads>, "threads">,
+) {
+  return ok(summary + list.threads.map(elementLabel).join(""), list);
+}
+
 /** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
 function summarizeOversizedThread(thread: ToolThread) {
   const first = thread.comments[0];
@@ -110,6 +126,11 @@ function summarizeOversizedThread(thread: ToolThread) {
                           ownWords: {
                             text: clipJsonUtf8(c.ask.answer.ownWords.text, 200),
                           },
+                        }
+                      : {}),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
                         }
                       : {}),
                     by: previewAuthor(c.ask.answer.by),
@@ -165,6 +186,8 @@ function budgetThreads<T extends { threads: ToolThread[]; truncated: boolean }>(
     wrapperBytes,
     MCP_DEFAULT_JSON_BUDGET_BYTES,
     summarizeOversizedThread,
+    (thread) =>
+      utf8Bytes(JSON.stringify(thread)) + utf8Bytes(elementLabel(thread)),
   );
   return trimmed || oversized ? { ...list, threads, truncated: true } : list;
 }
@@ -248,7 +271,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           { withCursor: true },
         );
         const n = one.threads[0]?.comments.length ?? 0;
-        return ok(
+        return threadListResult(
           `Thread ${i.threadId} on ${i.id}: ${plural(n, "comment")}${
             i.commentId !== undefined
               ? " (that comment, the one before it and the first)"
@@ -274,7 +297,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         });
         if (out.threads.length === 0)
           return ok(`No changes on ${i.id} since your cursor.`, out);
-        return ok(
+        return threadListResult(
           `${plural(out.threads.length, "changed thread")} on ${i.id} since your cursor (${out.open} open)${
             out.truncated ? ", more exist than are shown" : ""
           }.`,
@@ -302,7 +325,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           withCursor: true,
         });
         if ("threads" in found) {
-          return ok(
+          return threadListResult(
             `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
               found.truncated ? ", more exist than are shown" : ""
             }.`,
@@ -318,7 +341,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         withCursor: true,
       });
       const capped = budgetThreads(threadsForTool(out), i.verbose);
-      return ok(
+      return threadListResult(
         `${plural(capped.threads.length, "thread")} on ${i.id} (${capped.open} open)${
           capped.truncated ? ", more exist than are shown" : ""
         }.`,
