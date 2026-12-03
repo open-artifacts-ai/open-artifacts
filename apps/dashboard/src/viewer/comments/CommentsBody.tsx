@@ -46,7 +46,7 @@ import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
 import { useActionRowSlot } from "./actionRow";
 import {
   AskBlock,
-  AskFrom,
+  AskHeader,
   actor,
   asksForMe,
   atomicBackspace,
@@ -63,7 +63,6 @@ import {
   newProblems,
   nextAskFor,
   removeMention,
-  showsAskBody,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
@@ -1633,11 +1632,7 @@ function CommentRow({
     marks && (mentioned.length > 0 || told.length > 0),
   );
   const roving = useRoving<HTMLParagraphElement>();
-  // #2486: in the compact panel an open ask's own line is the header ("X asks
-  // you · yesterday", with the face and an agent's identity line) and its text
-  // takes the full width; replies and a closed ask keep the usual header.
-  const askHead =
-    useContext(Compact) && root && !!c.ask && !c.ask.closed && mode !== "edit";
+  const askHead = !!c.ask && mode !== "edit";
   return (
     <li
       className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
@@ -1652,14 +1647,7 @@ function CommentRow({
         className="flex items-start justify-between gap-2"
       >
         {askHead ? (
-          <div className="flex min-w-0 items-start gap-2" data-ask-head="">
-            <AuthorFace a={c.author} />
-            <div className="flex min-w-0 flex-col self-center">
-              <AskFrom c={c} when className="m-0 min-w-0" />
-              {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
-            </div>
-          </div>
+          <AskHeader c={c} />
         ) : (
           <Who
             a={c.author}
@@ -1802,25 +1790,19 @@ function CommentRow({
               if (to) api.reveal(to.id);
             }}
             guest={api.guest}
-            from={!askHead}
-            boxed={!askHead}
+            from={false}
+            boxed={false}
             body={
-              showsAskBody(c.body, c.ask.question) ? (
-                <div
-                  className={`break-words ${CTXT}`}
-                  data-ask-body=""
-                  {...roving}
-                >
-                  <MentionedText
-                    body={c.body}
-                    mentions={mentionsWithPeople(c)}
-                    requestFacts={c.requestFacts}
-                    guest={api.guest}
-                    marks={marks}
-                    createdAt={c.createdAt}
-                  />
-                </div>
-              ) : undefined
+              <div className={`break-words ${CTXT}`} {...roving}>
+                <MentionedText
+                  body={c.body}
+                  mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
+                  guest={api.guest}
+                  marks={marks}
+                  createdAt={c.createdAt}
+                />
+              </div>
             }
           />
         ) : (
@@ -1935,7 +1917,6 @@ function ThreadCard({
 }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
-  const compact = useContext(Compact);
   const reply = useReply(api.artifactId, api.guest);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
@@ -2059,7 +2040,7 @@ function ThreadCard({
       data-thread={t.id}
       data-active={isActive ? "" : undefined}
       tabIndex={-1}
-      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring${compact ? " has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]" : ""}`}
+      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]`}
     >
       <div className="flex flex-col gap-2">
         <div className="flex items-start gap-2">
@@ -2217,9 +2198,7 @@ function ThreadCard({
         ) : (
           canAct && (
             // #2486: under a compact ask the row lines up with the ask's full-width text.
-            <div
-              className={`flex gap-2 ${compact && first.ask && !first.ask.closed ? "" : "pl-8"}`}
-            >
+            <div className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}>
               <Button size="xs" variant="outline" onClick={replyHere}>
                 Reply
               </Button>

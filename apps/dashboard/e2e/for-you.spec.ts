@@ -131,7 +131,9 @@ test("mixed, Later and an answered ask at 1280 light", {
     "href",
     /\/a\/Cd5fGhJkLm6nPqRs\?thread=fyAskThread1$/,
   );
-  await expect(p.getByText("OA Manager agent asks you")).toBeVisible();
+  await expect(p.locator("[data-ask-from]")).toContainText(
+    "OA Manager asks you ·",
+  );
   await expect(
     p.getByText("It goes live today; the bus section follows."),
   ).toBeVisible();

@@ -332,7 +332,8 @@ export function TitleBar({
   );
   // #2622: on a phone the asks are the Comments button itself (gold, with the count).
   const waiting = !!comments && !!asks && asks.count > 0;
-  const goldComments = phone && waiting && !comments?.selecting;
+  const goldComments =
+    phone && waiting && !asks.inPanel && !comments?.selecting;
   const pill = waiting && !asks.inPanel && !phone;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
   const stage = useBarStage(

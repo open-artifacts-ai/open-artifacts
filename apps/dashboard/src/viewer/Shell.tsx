@@ -950,8 +950,8 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // #2486: between phones and wide windows the open list has its own pill.
-          inPanel: surface === "panel" && panelOpen && tab === "comments",
+          // The visible comments list carries the ask count.
+          inPanel: listShown && cmt.view !== "decisions",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;

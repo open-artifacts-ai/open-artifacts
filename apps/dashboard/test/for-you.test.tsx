@@ -142,10 +142,12 @@ describe("For you", () => {
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    const tile = from.firstElementChild;
+    const tile = from
+      .closest("[data-ask-head]")
+      ?.querySelector("[data-avatar]");
     expect(tile).toHaveAttribute("data-avatar", "agent");
     expect(tile).toHaveAttribute("data-animal", "owl");
-    expect(from).toHaveTextContent(/^OA Manager\s*agent\s*asks you$/);
+    expect(from).toHaveTextContent(/^OA Manager asks you · /);
   });
 
   it("skips items it can't read, so a new kind never blanks the list", async () => {
