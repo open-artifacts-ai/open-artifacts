@@ -31,7 +31,11 @@ import {
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
-import { contactIdSql, pinBillingContact } from "../billing/contact.js";
+import {
+  billingContactId,
+  contactIdSql,
+  pinBillingContact,
+} from "../billing/contact.js";
 import {
   billingOn,
   effectivePlan,
@@ -124,11 +128,7 @@ export async function listMembers(
     ...(r.transferable ? { transferable: true } : {}),
   });
   const managed = await directoryManagedOf(env);
-  const contact = billingOn(env)
-    ? await stmt(env.DB, `select ${contactIdSql("?1")} as id`)
-        .bind(normalizeEmail(env.OWNER_EMAIL ?? "") ?? "")
-        .first<{ id: string | null }>()
-    : null;
+  const contact = billingOn(env) ? await billingContactId(env) : null;
   const rows = await getDb(env)
     .select({
       id: users.id,
@@ -157,7 +157,7 @@ export async function listMembers(
     identities: identitiesOf(r),
     restriction: restrictionOf(r),
     ...flag(r),
-    ...(r.isOwner && contact?.id === r.id ? { billingContact: true } : {}),
+    ...(r.isOwner && contact === r.id ? { billingContact: true } : {}),
     ...(managed(r) ? { directoryManaged: true } : {}),
   }));
 }
@@ -641,8 +641,11 @@ export async function setUserStatus(
   why: AuditReason,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-  extra?: { groupId?: string },
+  extra?: { groupId?: string; interactive?: boolean },
 ): Promise<void> {
+  const self = actor !== SYSTEM_ACTOR && actor.id === userId;
+  if (self && status === "removed" && !extra?.interactive)
+    throw new ApiError("not_found", "Not found");
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
   const out = await env.DB.batch([
@@ -652,12 +655,7 @@ export async function setUserStatus(
       Date.now(),
       admins,
       status === "removed" && why.startsWith("directory_") ? 1 : 0,
-      actor !== SYSTEM_ACTOR &&
-        admins &&
-        actor.id === userId &&
-        why === "admin_remove"
-        ? 1
-        : 0,
+      self && admins && extra?.interactive && why === "owner_leave" ? 1 : 0,
       billingOn(env) ? 1 : 0,
       normalizeEmail(env.OWNER_EMAIL ?? "") ?? "",
     ),
@@ -680,17 +678,10 @@ export async function setUserStatus(
     if (
       actor !== SYSTEM_ACTOR &&
       actor.id === userId &&
-      why === "admin_remove" &&
+      why === "owner_leave" &&
       isInstanceOwner(await getRow(env, userId))
     ) {
-      if (
-        billingOn(env) &&
-        (
-          await stmt(env.DB, `select ${contactIdSql("?1")} as id`)
-            .bind(normalizeEmail(env.OWNER_EMAIL ?? "") ?? "")
-            .first<{ id: string }>()
-        )?.id === userId
-      )
+      if (billingOn(env) && (await billingContactId(env)) === userId)
         throw new ApiError(
           "conflict",
           "You hold billing, so you can't leave yet.",
@@ -820,7 +811,9 @@ export async function patchMember(
     if (isInstanceOwner(row))
       throw new ApiError(
         "conflict",
-        "The billing contact must remain an owner.",
+        billingOn(env) && (await billingContactId(env)) === id
+          ? "The billing contact must remain an owner."
+          : "Ownership changed. Refresh the members list and try again.",
       );
     throw new ApiError("not_found", "Not found");
   }
@@ -868,7 +861,10 @@ export async function removeMember(
   id: string,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  interactive = false,
 ): Promise<void> {
+  const self = actor !== SYSTEM_ACTOR && actor.id === id;
+  if (self && !interactive) throw new ApiError("not_found", "Not found");
   const row = await getRow(env, id);
   checkTarget(row.role, adminsOk(actor));
   if (row.role === "owner" && (actor === SYSTEM_ACTOR || actor.id !== id))
@@ -898,7 +894,15 @@ export async function removeMember(
         },
       ).run();
   }
-  await setUserStatus(env, id, "removed", "admin_remove", actor, ctx);
+  await setUserStatus(
+    env,
+    id,
+    "removed",
+    self && row.role === "owner" ? "owner_leave" : "admin_remove",
+    actor,
+    ctx,
+    { interactive },
+  );
   await closeRuntimeSockets(
     env,
     shared.map((r) => r.id),

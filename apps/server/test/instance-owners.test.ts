@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { R } from "@oa/shared";
 import { expect, it } from "vitest";
 import { withCap } from "../src/auth/authz.js";
-import { removeMember } from "../src/services/members.js";
+import { patchMember, removeMember } from "../src/services/members.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
 import { fakeBilling, H, send } from "./billing-helpers.js";
 import { login } from "./helpers.js";
@@ -17,7 +17,7 @@ it("concurrent departures protect the last owner and a departed founder cannot s
   const results = await Promise.allSettled(
     owners.map((owner) => {
       if (!owner) throw new Error("Missing test owner");
-      return removeMember(env, owner.id, withCap(owner, null));
+      return removeMember(env, owner.id, withCap(owner, null), undefined, true);
     }),
   );
   expect(
@@ -31,6 +31,11 @@ it("concurrent departures protect the last owner and a departed founder cannot s
     "select email from users where role = 'member' and status = 'removed'",
   ).first<{ email: string }>();
   if (!departed) throw new Error("Missing departed owner");
+  expect(
+    await env.DB.prepare(
+      "select json_extract(detail, '$.reason') as reason from audit_events where action = 'user.status' and actor_id = target_id",
+    ).first("reason"),
+  ).toBe("owner_leave");
   const address = departed.email;
   expect(
     await upsertOnLogin({ ...env, OWNER_EMAIL: address }, address, null),
@@ -87,4 +92,38 @@ it("keeps the hosted contact and both roles when a co-owner attempts billing han
       })
     ).status,
   ).toBe(204);
+});
+
+it("refuses self-removal at the service without a browser session", async () => {
+  await login("service-payer@example.com", "owner");
+  const second = await login("service-second@example.com", "owner");
+  const actor = await getUser(env, second.userId);
+  if (!actor) throw new Error("Missing test owner");
+  await expect(
+    removeMember(env, actor.id, withCap(actor, null)),
+  ).rejects.toThrow("Not found");
+  expect((await getUser(env, actor.id))?.role).toBe("owner");
+});
+
+it("a stale owner session cannot demote another owner and gets a relevant conflict", async () => {
+  const first = await login("stale-first@example.com", "owner");
+  const second = await login("stale-second@example.com", "owner");
+  const actor = await getUser(env, first.userId);
+  if (!actor) throw new Error("Missing test owner");
+  await env.DB.prepare("update users set role = 'member' where id = ?")
+    .bind(first.userId)
+    .run();
+  await expect(
+    patchMember(
+      env,
+      second.userId,
+      { role: "member" },
+      withCap(actor, null),
+      undefined,
+      true,
+    ),
+  ).rejects.toThrow(
+    "Ownership changed. Refresh the members list and try again.",
+  );
+  expect((await getUser(env, second.userId))?.role).toBe("owner");
 });

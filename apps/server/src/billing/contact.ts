@@ -9,6 +9,12 @@ export const contactIdSql = (email: string) => `coalesce(
   (select id from users where email = ${email} and role = 'owner' and status = 'active'),
   (select min(id) from users where role = 'owner' and status = 'active' having count(*) = 1))`;
 
+export function billingContactId(env: Env) {
+  return stmt(env.DB, `select ${contactIdSql("?1")} as id`)
+    .bind(normalizeEmail(env.OWNER_EMAIL ?? "") ?? "")
+    .first<string | null>("id");
+}
+
 /** Capture the original owner by ID before the first promotion, including
  * legacy installs where the owner's sign-in address has since changed. */
 export function pinBillingContact(env: Env) {

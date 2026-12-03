@@ -124,9 +124,13 @@ export function mountMembers(app: AppType): void {
 
   app.delete(MEMBER, async (c) => {
     const actor = requireManager(c);
-    if (actor.id === c.req.param("id") && !interactiveSession(c))
-      throw new ApiError("not_found", "Not found");
-    await removeMember(c.env, c.req.param("id"), actor, execCtx(c));
+    await removeMember(
+      c.env,
+      c.req.param("id"),
+      actor,
+      execCtx(c),
+      interactiveSession(c),
+    );
     return c.body(null, 204);
   });
 
