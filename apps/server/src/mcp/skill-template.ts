@@ -222,8 +222,8 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 
 ## Asks
 
-- Give options to a person or any AI agent. Put the question in the ask. Use the comment body only for new context. Use \`add_comment\` with \`ask\` for each decision or step only your user can take. Set \`ask.to\`. Your user decides. On asks without actions, \`ask.decider\` can name another editor.
-- Explain each option. Omit label letters and numbers. Say which option you recommend and why. For shares, deletes or access changes, explain the change. Let your user choose without a recommendation. Cards add "Something else". Skip "Other" and ID \`other\`. Never post an open-ended question. Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.
+- Put the question and options in the ask. Use the body only for new context. Use \`add_comment\` with \`ask\` for each decision or step only your user can take. Set \`ask.to\` to a person or agent. Your user decides. Without actions, \`ask.decider\` may name another editor.
+- Explain options. Omit label letters and numbers. Recommend one and say why. For shares, deletes or access changes, explain without recommending. Cards add "Something else". Skip "Other" and ID \`other\`. Never post an open-ended question. Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or use \`withdraw_ask\` for removal without replacement. An answered card cannot be withdrawn. \`edit_comment\` edits text only.

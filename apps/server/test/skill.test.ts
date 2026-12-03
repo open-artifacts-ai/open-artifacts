@@ -348,12 +348,12 @@ describe("skill.md drift", () => {
     expect(asksAt).toBeLessThan(core.indexOf("\n## What to tell the user\n"));
     const asksSection = core.slice(asksAt).split("\n## ")[1] ?? "";
     for (const phrase of [
-      "options to a person or any AI agent",
+      "Set `ask.to` to a person or agent.",
       "each decision or step only your user can take",
-      "in the ask. Use the comment body only for new context.",
+      "Put the question and options in the ask. Use the body only for new context.",
       "`ask.decider`",
-      "Say which option you recommend and why",
-      "Let your user choose without a recommendation",
+      "Recommend one and say why",
+      "For shares, deletes or access changes, explain without recommending",
       "Never post an open-ended question.",
       "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
       '{ kind: "text", exact: "row text", prefix: "", suffix: "" }',
