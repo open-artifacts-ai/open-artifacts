@@ -122,7 +122,13 @@ export function scheduled(
   ctx: ExecutionContext,
 ): Promise<void> {
   const budget = maintenanceBudget(env.DB, 47);
-  const counted = withRetries({ ...env, DB: budget.DB });
+  // Administrative suspend/resume/disconnect keep their existing entrypoint
+  // behavior. This repair meters daily work and the two maintenance ticks;
+  // it must not truncate an unrelated administrative disconnect transaction.
+  const maintenance =
+    !event.cron?.startsWith(SYSTEM_JOB_PREFIX) ||
+    event.cron === DIRECTORY_SYNC_CRON;
+  const counted = withRetries({ ...env, DB: maintenance ? budget.DB : env.DB });
   return withReadBudget(() =>
     withBrokerProps(ctx, () =>
       withPlanScope(counted, async () => {

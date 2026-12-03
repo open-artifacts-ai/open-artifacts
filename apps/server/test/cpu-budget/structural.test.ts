@@ -23,18 +23,19 @@ import { fetchAndWait, login } from "../helpers.js";
 type Counts = { d1: number; r2: number; r2Put: number; do: number };
 
 /** env whose DB/FILES/ARTIFACT_RUNTIME count every call. */
-function counted(): { env: Env; n: Counts } {
+function counted(trace?: string[]): { env: Env; n: Counts } {
   const n: Counts = { d1: 0, r2: 0, r2Put: 0, do: 0 };
   const base = env as Env;
-  const stmt = (s: D1PreparedStatement): D1PreparedStatement =>
+  const stmt = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
     new Proxy(s, {
       get(t, k) {
         const v = Reflect.get(t, k, t);
         if (typeof v !== "function") return v;
-        if (k === "bind") return (...a: unknown[]) => stmt(v.apply(t, a));
+        if (k === "bind") return (...a: unknown[]) => stmt(v.apply(t, a), sql);
         if (k === "first" || k === "all" || k === "run" || k === "raw")
           return (...a: unknown[]) => {
             n.d1++;
+            trace?.push(`${String(k)}: ${sql}`);
             return v.apply(t, a);
           };
         return v.bind(t);
@@ -44,10 +45,14 @@ function counted(): { env: Env; n: Counts } {
     get(t, k) {
       const v = Reflect.get(t, k, t);
       if (typeof v !== "function") return v;
-      if (k === "prepare") return (q: string) => stmt(v.call(t, q));
+      if (k === "prepare") return (q: string) => stmt(v.call(t, q), q);
       if (k === "batch" || k === "exec")
         return (...a: unknown[]) => {
           n.d1++;
+          if (trace && k === "batch") {
+            for (const item of a[0] as D1PreparedStatement[])
+              trace.push(`batch: ${String(Reflect.get(item, "statement"))}`);
+          } else trace?.push(String(k));
           return v.apply(t, a);
         };
       return v.bind(t);
@@ -315,15 +320,20 @@ describe("cron purge", () => {
       for (let f = 0; f < 3; f++)
         await env.FILES.put(`files/${id}/f${f}`, new Uint8Array([f]));
     }
-    const { env: e, n } = counted();
+    const trace: string[] = [];
+    const { env: e, n } = counted(trace);
     expect(await purgeDeleted(e, Date.now())).toBe(50); // PURGE_BATCH
-    // One list and delete per legacy prefix. The 11 D1 calls per artifact
+    // One list and delete per legacy prefix. The 10 D1 calls per artifact
     // include protocol/fence checks, legacy and lease handling, and the
     // terminal batch. The scan itself uses two D1 calls.
     expect(n.r2).toBe(100);
     expect(n.do).toBe(50);
-    expect(n.d1).toBe(2 + 50 * 11);
+    expect(n.d1).toBe(2 + 50 * 10);
     expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
+    console.warn(
+      "DIRECT_PURGE_BINDING_AND_SQL_TRACE",
+      JSON.stringify({ n, sqlStatements: trace.length, trace }),
+    );
     expect(await purgeDeleted(env, Date.now())).toBe(5);
   }, 30_000);
 
@@ -348,11 +358,12 @@ describe("cron purge", () => {
       "insert into settings (key, value) values ('upload_protocol', '2')",
     ).run();
     try {
-      const { env: e, n } = counted();
+      const trace: string[] = [];
+      const { env: e, n } = counted(trace);
       expect(await purgeDeleted(e, Date.now())).toBe(12);
       expect(n.r2).toBe(48);
       expect(n.do).toBe(12);
-      expect(n.d1).toBe(2 + 12 * 12);
+      expect(n.d1).toBe(2 + 12 * 11);
       expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
       for (const [index, id] of ids.entries()) {
         for (const prefix of [`files/${id}/`, stagedUploadPrefix(id)])
@@ -360,6 +371,10 @@ describe("cron purge", () => {
             index === 12 ? 1 : 0,
           );
       }
+      console.warn(
+        "DIRECT_ACTIVE_PURGE_BINDING_AND_SQL_TRACE",
+        JSON.stringify({ n, sqlStatements: trace.length, trace }),
+      );
       expect(await purgeDeleted(env, Date.now())).toBe(1);
     } finally {
       await env.DB.prepare(
