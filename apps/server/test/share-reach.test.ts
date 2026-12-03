@@ -95,7 +95,7 @@ describe("share recipient reach (review item 37)", () => {
   // changes that (an invite restores them, deliberately). The share used to
   // answer ways [] and no recipient, so the panel promised a one-time code to
   // someone whose code request is refused as ineligible.
-  it("a removed member: no ways in, recipient says no login method fits, no email", async () => {
+  it("a removed member: no ways in, recipient says removed, no email", async () => {
     const { share, sent } = await setup(direct, HOSTED);
     const email = uniq("gone", "a.com");
     await login(email, "member");
@@ -110,13 +110,14 @@ describe("share recipient reach (review item 37)", () => {
     expect(s.recipient).toEqual({
       canSignIn: false,
       reason: "no_sign_in_method",
+      status: "removed",
     });
     // A user row, so the share email never goes (and would promise a login).
     expect(s.emailed).toBe(false);
     expect(sent.find((x) => x.to === email)).toBeUndefined();
   });
 
-  it("a suspended member: same warning", async () => {
+  it("a suspended member: same warning, recipient says suspended", async () => {
     const { share } = await setup(direct, HOSTED);
     const email = uniq("susp", "a.com");
     await login(email, "member");
@@ -130,6 +131,7 @@ describe("share recipient reach (review item 37)", () => {
     expect(s.recipient).toEqual({
       canSignIn: false,
       reason: "no_sign_in_method",
+      status: "suspended",
     });
   });
 

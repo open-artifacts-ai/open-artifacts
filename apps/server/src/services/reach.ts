@@ -209,10 +209,16 @@ export async function shareReach(
   // no invite would either, so name the reason here instead of leaving the
   // sharer with an empty list. The panel then warns; before this it promised a
   // one-time code to someone whose code request is refused as ineligible.
+  // `status` says which, so the panel says an admin can restore them; an
+  // unknown stored status reads as suspended (members.ts statusOf).
   if (row && row.status !== "active")
     return {
       methods: [],
-      recipient: { canSignIn: false, reason: "no_sign_in_method" } as const,
+      recipient: {
+        canSignIn: false,
+        reason: "no_sign_in_method",
+        status: row.status === "removed" ? "removed" : "suspended",
+      } as const,
       role,
       ways,
     };

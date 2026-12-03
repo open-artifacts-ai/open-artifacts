@@ -167,11 +167,14 @@ const MEMBERS_PAGE = "/settings/members";
 function RecipientLine({
   email,
   reason,
+  status,
   admin,
   domains,
 }: {
   email: string;
   reason: ShareRecipient["reason"];
+  /** A removed or suspended member (#3620): an admin can restore them. */
+  status?: ShareRecipient["status"];
   /** The caller is an org owner or admin, so may invite members. */
   admin: boolean;
   domains: string;
@@ -187,6 +190,10 @@ function RecipientLine({
     ) : (
       `${email} can't log in until they're a member. Ask an admin to invite them.`
     )
+  ) : status === "removed" ? (
+    `${email} was removed from this team, so they can't open this. An admin can restore them in Settings › Members.`
+  ) : status === "suspended" ? (
+    `${email}'s account is suspended, so they can't open this. An admin can restore it in Settings › Members.`
   ) : reason === "outside_domains" ? (
     `${email} can't log in here, so they can't open this. Share with an address at ${domains} instead.`
   ) : (
@@ -717,6 +724,7 @@ export function Share({
                 <RecipientLine
                   email={shared.email}
                   reason={cantSignIn as ShareRecipient["reason"]}
+                  status={shared.recipient?.status}
                   admin={isOrgAdmin(me)}
                   domains={domains}
                 />

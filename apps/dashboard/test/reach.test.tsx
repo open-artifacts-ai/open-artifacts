@@ -335,6 +335,51 @@ describe("share box when the recipient can't log in", () => {
     noLink(box);
   });
 
+  // #3620 follow-up: the server says the member was removed or suspended, so
+  // the line says an admin can restore them, not "share with another address".
+  it.each([
+    [
+      "removed",
+      "gone@example.com was removed from this team, so they can't open this. An admin can restore them in Settings › Members.",
+    ],
+    [
+      "suspended",
+      "gone@example.com's account is suspended, so they can't open this. An admin can restore it in Settings › Members.",
+    ],
+  ])("a %s member: says an admin can restore them", async (status, line) => {
+    mountHosted(PANEL, true, undefined, [
+      http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+        const { email, role } = (await request.json()) as {
+          email: string;
+          role: string;
+        };
+        return HttpResponse.json({
+          email,
+          role,
+          createdAt: "2026-01-04T10:00:00.000Z",
+          emailed: false,
+          signInMethods: [],
+          reach: { ways: [] },
+          recipient: { canSignIn: false, reason: "no_sign_in_method", status },
+        });
+      }),
+      http.get(`*${R.shares(LANDING)}`, () =>
+        HttpResponse.json([
+          {
+            email: "gone@example.com",
+            role: "viewer",
+            createdAt: "2026-01-04T10:00:00.000Z",
+          },
+        ]),
+      ),
+    ]);
+    const box = await share("gone@example.com");
+    expect(box).toHaveTextContent(line);
+    expect(box).not.toHaveTextContent("Share with another address");
+    expect(box).not.toHaveTextContent("one-time code");
+    noLink(box);
+  });
+
   // The same panel on an Access install: `ways` names guest ways only, so it is
   // [] there even though the organization's sign-in admits them.
   it("Access only (ways empty, methods not): still the success box", async () => {

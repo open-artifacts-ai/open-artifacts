@@ -668,7 +668,8 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
  * only a Google Workspace account at that address can sign in (#2590);
  * no_sign_in_method: nothing offered admits them, including a removed or
- * suspended person (#3620), whose row a code sign-in refuses.
+ * suspended person (#3620), whose row a code sign-in refuses; `status` then
+ * says which, so the sharer is told an admin can restore them.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -678,6 +679,8 @@ export const ShareRecipientSchema = z.object({
     "no_sign_in_method",
     "workspace_only",
   ]),
+  /** With no_sign_in_method: the member was removed or suspended (#3620). */
+  status: z.enum(["removed", "suspended"]).optional(),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;
 
