@@ -127,6 +127,7 @@ type Deps = {
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
   seedAsk?: boolean;
+  seedOptionPicture?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
@@ -169,6 +170,7 @@ export function createCommentMock({
   rateLimit,
   contentHash,
   seedAsk,
+  seedOptionPicture,
   seedDeciders,
   seedDecisions,
   seedWithdrawn,
@@ -236,7 +238,14 @@ export function createCommentMock({
     d.ask = {
       question: "Which layout do we ship?",
       options: [
-        { id: "wide", label: "Wide hero", detail: "Full-bleed image" },
+        {
+          id: "wide",
+          label: "Wide hero",
+          detail: "Full-bleed image",
+          ...(seedOptionPicture
+            ? { picture: { pictureId: "Pc5mXc7KpR4tWbZ2" } }
+            : {}),
+        },
         { id: "compact", label: "Compact hero" },
       ],
       recommended: { optionId: "compact", why: "Loads faster on mobile." },

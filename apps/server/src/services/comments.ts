@@ -6,6 +6,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  askPictureSummary,
   type BusAddress,
   BusAddressSchema,
   type Comment,
@@ -1278,7 +1279,10 @@ async function withPictures(
   );
   for (const c of comments) {
     const p: CommentPicture[] | undefined = by.get(c.id);
-    if (p?.length) c.pictures = p;
+    if (!p?.length) continue;
+    const optionIds = new Set(c.ask?.options.map((o) => o.picture?.pictureId));
+    const commentPictures = p.filter((pic) => !optionIds.has(pic.id));
+    if (commentPictures.length) c.pictures = commentPictures;
   }
 }
 
@@ -2698,7 +2702,9 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       question: askIn.question,
-      options: askIn.options,
+      options: askIn.options.sort(
+        (a, b) => Number(!!b.picture) - Number(!!a.picture),
+      ),
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
       ...(decider ? { decider } : {}),
@@ -2880,6 +2886,7 @@ async function deliver(
               // Only a comment a person typed, to an agent of that same person.
               isTyped(c.author) && c.author.ref === agent.userId,
               c.body,
+              askPictureSummary(c.ask),
             ),
             late,
           ]),
@@ -3010,6 +3017,27 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   };
 }
 
+function claimCommentPictures(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  pictures: CommentPictureRef[],
+  ask?: { options: AskOption[]; confirm?: "passkey" },
+) {
+  const options =
+    ask?.options.flatMap((o) => (o.picture ? [o.picture] : [])) ?? [];
+  if (!pictures.length && !options.length) return null;
+  if (who.kind !== "user" || viewer.guest)
+    throw new ApiError("forbidden", "Log in as a member to add pictures");
+  if (options.length && ask?.confirm)
+    throw new ApiError(
+      "bad_request",
+      "A passkey ask cannot carry option pictures",
+    );
+  return claimPictures(env, artifactId, who.id, pictures, options);
+}
+
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
@@ -3111,10 +3139,14 @@ async function addThreadInner(
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, a.id, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    a.id,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
     t = await call(() =>
@@ -3474,6 +3506,7 @@ async function threadReply(
                 agent,
                 isTyped(c.author) && c.author.ref === agent.userId,
                 c.body,
+                askPictureSummary(c.ask),
               ),
               late,
             ]),
@@ -3582,10 +3615,14 @@ async function addReplyInner(
       sessionKey = await agentKey(artifactId, who.id, addr);
   }
   // #2508: claimed before the write, given back if it never happens.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, artifactId, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    artifactId,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let c: StoredComment;
   try {
     c = await call(() =>
@@ -3908,6 +3945,7 @@ export async function answerAsk(
           ? ownWords
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
+        askPictureSummary(c.ask),
       ),
     );
   return commentView(env, c, viewer);

@@ -103,14 +103,25 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
+const optionPicture = z.strictObject({ pictureId: IdSchema });
+
 export const AskOptionSchema = z.object({
   id: key,
   label: z.string().min(1).max(ASK_LABEL_MAX),
   detail: z.string().max(ASK_DETAIL_MAX).optional(),
+  picture: optionPicture.optional(),
   /** #2263: the risky action this option carries out. Only the author sets it; a pick on an ask whose options name an action the picker's switches cover needs their passkey. */
   action: AskActionSchema.optional(),
 });
 export type AskOption = z.infer<typeof AskOptionSchema>;
+
+/** Text-only summary for notices, email, and Decisions. */
+export function askPictureSummary(ask?: {
+  options?: AskOption[];
+}): string | undefined {
+  const count = ask?.options?.filter((o) => o.picture).length ?? 0;
+  if (count) return `${count} picture${count === 1 ? "" : "s"}`;
+}
 
 const optionRules = <T extends z.ZodType<{ id: string }>>(item: T) =>
   z
@@ -512,12 +523,24 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 export const AskInputSchema = z
   .object({
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
-    options: optionRules(AskInputOptionSchema).refine(
-      (o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID),
-      {
+    options: optionRules(AskInputOptionSchema)
+      .refine(
+        (options) =>
+          options.every((option) => !option.picture || option.detail?.trim()),
+        {
+          message: "An option with a picture needs a description",
+        },
+      )
+      .refine(
+        (options) =>
+          !options.some((o) => o.picture) || !options.some((o) => o.action),
+        {
+          message: "An ask with an action cannot carry option pictures",
+        },
+      )
+      .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
         message: `The option id "${OWN_WORDS_OPTION_ID}" is reserved: every ask already offers "Something else"`,
-      },
-    ),
+      }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
