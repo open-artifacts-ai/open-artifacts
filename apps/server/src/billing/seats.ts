@@ -15,10 +15,11 @@ import {
 // never count; agents are not user rows. The instance sends the true count
 // (may be 0); billing bills at least 1.
 
-const COUNT = `select count(*) as n from users
-  where role in ('owner', 'admin', 'member') and status = 'active'
+/** The billed-member predicate over `users` (also the join's seat guard, #2580). */
+export const BILLED_MEMBER = `role in ('owner', 'admin', 'member') and status = 'active'
     and last_seen_at is not null
     and restricted_manual = 0 and restricted_sync = 0`;
+const COUNT = `select count(*) as n from users where ${BILLED_MEMBER}`;
 
 /** The install's member count now. */
 export async function memberCount(env: Pick<Env, "DB">): Promise<number> {

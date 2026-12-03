@@ -311,6 +311,8 @@ export const R = {
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
+  /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
+  loginSeatLimit: "/api/v1/settings/login/seat-limit",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`
    * (invocations ending exceededCpu or exceededResources; limit 0) and

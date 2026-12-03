@@ -134,6 +134,25 @@ export function insertUser(
 }
 
 /**
+ * #2580: a new member by the domain join through an email code, made only
+ * while `seatGuard` (SEAT_OK_SQL, services/seat-limit.ts) holds: the seat
+ * check and the insert are one statement, so two joins can't both take the
+ * last seat. last_seen_at is set, so the row counts as billed at once. An
+ * existing row (an invite made meanwhile) is left as it is.
+ */
+export function insertJoiningMember(
+  env: Env,
+  p: { email: string; name: string; now: number; seatGuard: string },
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into users (id, email, name, role, created_at, last_seen_at)
+     select ?1, ?2, ?3, 'member', ?4, ?4 where ${p.seatGuard}
+     on conflict (email) do nothing`,
+  ).bind(newId(), p.email, p.name, p.now);
+}
+
+/**
  * First Google sign-in, race-safe in one batch: create the user (or touch an
  * active one), link (google, sub) only to an ACTIVE row with that email (never
  * a removed or suspended one), then read back the row and its Google link.
@@ -149,14 +168,22 @@ export function googleLinkStmts(
     subject: string;
     tenant: string;
     now: number;
+    /**
+     * #2580: a new member by the domain join: pass SEAT_OK_SQL
+     * (services/seat-limit.ts). The row is made only while a seat is left,
+     * checked in the same statement; else nothing is written and the read
+     * finds no row.
+     */
+    seatGuard?: string;
   },
 ): D1PreparedStatement[] {
   return [
     stmt(
       env.DB,
       // One owner: an 'owner' insert while an owner row exists becomes a member.
-      `insert into users (id, email, name, role, created_at, last_seen_at) values (?1, ?2, ?3,
-         case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5)
+      `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
+         case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5
+       where ${p.seatGuard ?? "true"}
        on conflict(email) do update set last_seen_at = excluded.last_seen_at,
          name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then excluded.name else users.name end,
          display_name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then null else users.display_name end

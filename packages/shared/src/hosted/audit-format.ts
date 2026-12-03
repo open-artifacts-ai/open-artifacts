@@ -786,6 +786,13 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       const keys = Object.keys(changes);
       if (keys.length === 1) {
         const k = keys[0];
+        if (k === "seatLimit" && num(changes.seatLimit?.to) !== null) {
+          const from = num(changes.seatLimit?.from);
+          const to = num(changes.seatLimit?.to);
+          return from !== null
+            ? `Changed the seat limit for people who join by themselves from ${from} to ${to}`
+            : `Set the seat limit for people who join by themselves to ${to}`;
+        }
         if (k === "outsideSharing") {
           return changes.outsideSharing?.to === false
             ? "Turned off sharing with people outside"
