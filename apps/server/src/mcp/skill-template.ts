@@ -222,7 +222,7 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 
 ## Asks
 
-- An ask is a question with options for a person or any AI agent. Post one with \`add_comment\` and \`ask\` for each decision or step only your user can take. Put the question in the ask and only new context in the comment body. Set \`ask.to\`. Your user decides by default. For asks without actions, \`ask.decider\` can name another person who can edit the page.
+- Put the question and options for a person or any AI agent in the ask. Use the comment body only for new context. Post one with \`add_comment\` and \`ask\` for each decision or step only your user can take. Set \`ask.to\`. Your user decides by default. For asks without actions, \`ask.decider\` can name another page editor.
 - Explain what each option means. Use plain labels without letters or numbers. Say which option you recommend and why. For shares, deletes, visibility or permissions, explain what changes. Leave the choice to your user without a recommendation. The card adds "Something else". Skip "Other" and id \`other\`. Never post an open-ended question. Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.
 - Embed the ask on a published page. Set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there. On a status or Asks page, embed each card on its own row.
 - Keep one live card per decision. To replace it, set \`ask.replaces\` to its comment ID. To retire it, call \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` changes the text only.

@@ -350,7 +350,7 @@ describe("skill.md drift", () => {
     for (const phrase of [
       "options for a person or any AI agent",
       "each decision or step only your user can take",
-      "Put the question in the ask and only new context in the comment body.",
+      "in the ask. Use the comment body only for new context.",
       "`ask.decider`",
       "Say which option you recommend and why",
       "Leave the choice to your user without a recommendation",
