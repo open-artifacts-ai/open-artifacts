@@ -49,8 +49,9 @@ advice for contributors.
   prove the issue's live lines on staging at the released version before the
   issue closes, and reopen or revert if a line fails. Changes that can run live
   before merge (the bus) still get proven first.
-- Database migrations are additive. A non-additive migration (a drop or a
-  rename) needs Leo's pick on an ask before it merges.
+- Database migrations are additive. To remove or rename a column or table,
+  first ship a release that no longer reads or writes it, then drop it in a
+  later release.
 - **Quote the decision.** Before building or calling work done, read the
   user's decisions on the plan page (answered asks, typed comments) and quote
   the one the work meets.
