@@ -743,3 +743,127 @@ it("an old held cursor writer cannot overwrite newer progress after its work pau
     ).first("value"),
   ).toBe("held:reconcile:newer-writer");
 });
+
+it("daily held reconciliation queues canonical private push without explicit VAPID vars and counts its existing nested actor separately", async () => {
+  await E.DB.prepare(
+    "delete from settings where key like 'held:reconcile:%' or key in('cron_daily_ran','cron_held_reconcile_cursor')",
+  ).run();
+  const p = await held();
+  await addThread(
+    E,
+    { id: p.id, format: "html", currentVersion: 1 } as never,
+    typed(editor),
+    view(editor),
+    {
+      anchor: { kind: "note" },
+      body: "second held item",
+      mentions: [{ key: p.key }],
+    },
+    { moderator: true },
+  );
+  await E.DB.prepare(
+    "insert into push_subscriptions(id,user_id,endpoint,p256dh,auth,created_at,last_sent_at) values(?,?,?,'p','a',?,?)",
+  )
+    .bind(
+      newId(),
+      owner.userId,
+      `https://push.invalid/${newId()}`,
+      Date.now(),
+      Date.now(),
+    )
+    .run();
+  await E.DB.prepare("delete from push_pending where artifact_id=?")
+    .bind(p.id)
+    .run();
+  await wipe(p.id);
+  await note(p.id);
+  let nestedStatements = 0,
+    nestedCalls = 0;
+  const wrap = (q: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(q, {
+      get(t, k) {
+        if (k === "bind") return (...args: unknown[]) => wrap(t.bind(...args));
+        const v = Reflect.get(t, k, t);
+        if (["first", "all", "raw", "run"].includes(String(k)))
+          return (...args: unknown[]) => {
+            nestedStatements++;
+            nestedCalls++;
+            return v.apply(t, args);
+          };
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+  const DB = new Proxy(E.DB, {
+    get(t, k) {
+      if (k === "prepare") return (sql: string) => wrap(t.prepare(sql));
+      if (k === "batch")
+        return (items: D1PreparedStatement[]) => {
+          nestedStatements += items.length;
+          nestedCalls++;
+          return t.batch(items);
+        };
+      const v = Reflect.get(t, k, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  const pushStub = E.ARTIFACT_RUNTIME.getByName(`push:${owner.userId}`);
+  await runInDurableObject(pushStub, (instance) => {
+    const raw = (instance as unknown as { env: Env }).env;
+    Object.assign(instance, {
+      acceptanceOriginalEnv: raw,
+      env: { ...raw, DB },
+    });
+  });
+  const f = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(Error("no external push traffic permitted"));
+  const waits: Promise<unknown>[] = [];
+  try {
+    await scheduled(
+      { cron: DAILY_CRON, scheduledTime: Date.now() },
+      { ...E, HOSTED: "1" },
+      {
+        waitUntil: (w: Promise<unknown>) => waits.push(w),
+        passThroughOnException() {},
+      } as unknown as ExecutionContext,
+    );
+    const report = (await Promise.all(waits))[0] as any;
+    expect(report.complete).toBe(true);
+    expect((await rowsOf(p.id)).length).toBe(2);
+    expect(report.parent.census.statements).toBeLessThanOrEqual(48);
+    const queued = await E.DB.prepare(
+      "select key,kind,excerpt from push_pending where artifact_id=?",
+    )
+      .bind(p.id)
+      .all<{ key: string; kind: string; excerpt: string }>();
+    expect(queued.results).toHaveLength(1);
+    expect(queued.results[0]).toMatchObject({
+      kind: "ask",
+      excerpt: "A request is waiting for you to allow it",
+    });
+    expect(nestedStatements).toBeGreaterThan(0);
+    expect(nestedStatements).toBeLessThanOrEqual(50);
+    console.warn(
+      "HELD_NATIVE_PUSH_BOUNDARIES",
+      JSON.stringify({
+        parent: report.parent,
+        tasks: report.tasks,
+        nestedExistingPushActor: {
+          statements: nestedStatements,
+          d1Calls: nestedCalls,
+        },
+        queued: queued.results,
+      }),
+    );
+  } finally {
+    f.mockRestore();
+    await runInDurableObject(pushStub, (instance) => {
+      const saved = instance as unknown as {
+        env: Env;
+        acceptanceOriginalEnv?: Env;
+      };
+      Object.assign(instance, { env: saved.acceptanceOriginalEnv });
+      delete saved.acceptanceOriginalEnv;
+    });
+  }
+});
