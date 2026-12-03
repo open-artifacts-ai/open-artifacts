@@ -84,9 +84,9 @@ export const SEAT_LIMIT = {
   ownerOnly: "Only the owner can change it.",
   /** No limit saved (the join was on before #2580): for the owner, above the suggested number. */
   unset:
-    "No limit is set, so anyone at your domains can join. Save a limit to cap it.",
+    "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
   /** The admin's line when no limit is saved. */
-  unsetAdmin: "No seat limit is set, so anyone at your domains can join.",
+  unsetAdmin: "No seat limit is set, so anyone at these domains can join.",
   save: "Save limit",
   saved: "Saved.",
   failed: "Couldn't save the limit. Try again.",

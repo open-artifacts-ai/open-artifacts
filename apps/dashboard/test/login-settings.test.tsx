@@ -415,7 +415,7 @@ describe("the domain join", () => {
     const puts = calls("PUT");
     expect(
       await screen.findByText(
-        "No limit is set, so anyone at your domains can join. Save a limit to cap it.",
+        "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
       ),
     ).toBeInTheDocument();
     const box = screen.getByLabelText(
@@ -436,7 +436,7 @@ describe("the domain join", () => {
     await waitFor(() =>
       expect(
         screen.queryByText(
-          "No limit is set, so anyone at your domains can join. Save a limit to cap it.",
+          "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
         ),
       ).not.toBeInTheDocument(),
     );
@@ -447,7 +447,7 @@ describe("the domain join", () => {
     mountLogin("/settings/login", "admin-legacy");
     expect(
       await screen.findByText(
-        "No seat limit is set, so anyone at your domains can join. 18 members now. Only the owner can change it.",
+        "No seat limit is set, so anyone at these domains can join. 18 members now. Only the owner can change it.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/: 28\./)).not.toBeInTheDocument();
