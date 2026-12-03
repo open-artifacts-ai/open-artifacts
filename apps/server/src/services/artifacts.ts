@@ -2762,6 +2762,28 @@ const PURGE_ELIGIBLE = `deleted_at is not null and (deleted_at < ?1
   or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id and purge_now = 1))
   and (purge_after is null or purge_after <= ?2)`;
 
+/** Alternate purge with the other work on an actual callback, while eligible. */
+export async function takePurgeTurn(
+  env: Env,
+  now: number,
+  cadence: "daily" | "recovery",
+): Promise<boolean> {
+  const turn = await env.DB.prepare(
+    `insert into settings (key, value)
+     select ?3, 'purge' where exists (select 1 from artifacts where ${PURGE_ELIGIBLE})
+     on conflict (key) do update set value =
+       case settings.value when 'purge' then 'other' else 'purge' end
+     returning value`,
+  )
+    .bind(now - LIMITS.softDeleteDays * DAY, now, `cron_purge_turn_${cadence}`)
+    .first<string>("value")
+    .catch((error) => {
+      logError("purge_turn_failed", error);
+      return null;
+    });
+  return turn === "purge";
+}
+
 /**
  * Hard-deletes artifacts soft-deleted more than softDeleteDays ago, at most
  * PURGE_BATCH per run, with a smaller limit on scheduled turns. Per artifact:

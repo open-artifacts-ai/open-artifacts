@@ -11,7 +11,7 @@ import { expirePending } from "./directory/store.js";
 import { sweepEmailCounters } from "./email/send.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
-import { sweepOAuthStore } from "./mcp/oauth-store.js";
+import { OAUTH_SWEEP_QUERIES, sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -23,6 +23,7 @@ import {
   purgeDeleted,
   reindexStale,
   sweepLostIndexJobs,
+  takePurgeTurn,
 } from "./services/artifacts.js";
 import { sweepAuditEvents } from "./services/audit.js";
 import { drainRunVersionFanout } from "./services/bus.js";
@@ -40,6 +41,7 @@ import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
+import { sweepStaging } from "./services/upload-staging.js";
 import { sweepUploads } from "./services/uploads.js";
 
 /**
@@ -148,10 +150,16 @@ async function run(
   await planNow(env);
   if (event.cron?.startsWith(SYSTEM_JOB_PREFIX)) {
     if (event.cron === DIRECTORY_SYNC_CRON) {
+      const at = Date.now();
       ctx.waitUntil(
-        sweepLostIndexJobs(env, Date.now(), "tick").catch((e) =>
-          logError("cron_task_failed", e),
-        ),
+        Promise.all([
+          sweepLostIndexJobs(env, at, "tick").catch((e) =>
+            logError("cron_task_failed", e),
+          ),
+          sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+            (e) => logError("cron_task_failed", e),
+          ),
+        ]),
       );
       // Hosted billing: read the tier through this tick's BILLING gate, then
       // the monthly creator report. Both never throw; nothing on a self-hosted
@@ -240,12 +248,24 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // Every tick: the bounded, windowed lost index and thumbnail sweep (two
-    // indexed reads when there is nothing to recover).
+    const nightly = inDailySlot(at) && (await claimDaily(env, at));
+    const now = Date.now();
+    // The winning slot gets the daily D1 envelope. The next recovery tick
+    // resumes indexing, fan-out and staged cleanup with its own budget.
+    if (nightly) return daily(env, ctx, now, false, "slot");
+    if (await takePurgeTurn(env, now, "recovery")) {
+      ctx.waitUntil(purgeDeleted(env, now, true));
+      return;
+    }
     ctx.waitUntil(
-      sweepLostIndexJobs(env, at, "tick").catch((e) =>
-        logError("cron_task_failed", e),
-      ),
+      Promise.all([
+        sweepLostIndexJobs(env, at, "tick").catch((e) =>
+          logError("cron_task_failed", e),
+        ),
+        sweepStaging(env, at, undefined, { reconcileMarkers: true }).catch(
+          (e) => logError("cron_task_failed", e),
+        ),
+      ]),
     );
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).
@@ -255,22 +275,18 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (!inDailySlot(at) || !(await claimDaily(env, at))) return;
-    daily(env, ctx, Date.now(), false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
-    daily(env, ctx, Date.now(), false, "daily");
-    return;
+    return daily(env, ctx, Date.now(), false, "daily");
   }
   if (event.cron === DAILY_CRON) {
     // Self-host: the slot tick may have claimed the day already (a late
     // 03:17 delivery), so DAILY_CRON claims it too; one run either way.
     if (!(await claimDaily(env, event.scheduledTime ?? Date.now()))) return;
-    daily(env, ctx, Date.now(), false, "daily");
-    return;
+    return daily(env, ctx, Date.now(), false, "daily");
   }
-  daily(env, ctx, Date.now(), true, "daily");
+  return daily(env, ctx, Date.now(), true, "daily");
 }
 
 /**
@@ -337,52 +353,62 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
   }
 }
 
-function daily(
+async function daily(
   env: Env,
   ctx: ExecutionContext,
   now: number,
   mark: boolean,
   via: "slot" | "daily",
-): void {
+): Promise<void> {
   // One line per daily run: Platform checks exactly one per UTC day.
   logInfo("cron_daily_ran", { day: utcDay(now), via });
+  const configured = githubReadsConfigured(env);
+  const dayMark = mark
+    ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
+    : null;
+  settleDaily(ctx, [
+    purgeDeleted(env, now, true),
+    sweepUploads(env, now, via === "slot" ? "legacy" : "daily"),
+    sweepPictures(env, now),
+    sweepInboxLater(env, now),
+    sweepEmailEvents(env, now),
+    sweepUngrantedClients(env, now),
+    // Configured standalone work spends one extra statement choosing its turn.
+    sweepOAuthStore(
+      env,
+      now,
+      via === "slot" ? OAUTH_SWEEP_QUERIES : configured ? 2 : 3,
+    ),
+    reindexStale(env, now),
+    sweepEmailCounters(env, now),
+    sweepLoginCodes(env, now),
+    // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
+    env.HOSTED === "1" ? null : checkLatestRelease(env, now),
+    expirePending(env, now, { cron: true }),
+    sweepAuditEvents(env, now),
+    sweepGithubData(env, now),
+    configured ? checkGithubAppPermissions(env, now) : null,
+    // #2632: the one setup reminder, three days after a first login.
+    sendSetupReminders(env, now),
+    // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
+    backfillActivation(env),
+    // #2577: held requests past their 7 days lapse; old lapsed ones go.
+    lapseHeld(env, now),
+    // #2851: a held target whose D1 request row failed to write gets its row.
+    reconcileHeld(env, now),
+    // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
+    // lost one.
+    directoryMode(env) === "off" ? null : kickSync(env, "cron"),
+    // Another self-host cron marks the day, so a slot tick doesn't run it
+    // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
+    // per-install triggers): nothing to mark.
+    dayMark,
+  ]);
+}
+
+function settleDaily(ctx: ExecutionContext, jobs: unknown[]) {
   ctx.waitUntil(
-    Promise.allSettled([
-      purgeDeleted(env, now, true),
-      sweepUploads(env, now, "daily"),
-      sweepPictures(env, now),
-      sweepInboxLater(env, now),
-      sweepEmailEvents(env, now),
-      sweepUngrantedClients(env, now),
-      // Expired OAuth store rows (reads already skip them) and old tombstones.
-      sweepOAuthStore(env, now),
-      reindexStale(env, now),
-      sweepEmailCounters(env, now),
-      sweepLoginCodes(env, now),
-      // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
-      env.HOSTED === "1" ? null : checkLatestRelease(env, now),
-      expirePending(env, now, { cron: true }),
-      sweepAuditEvents(env, now),
-      sweepGithubData(env, now),
-      githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
-      // #2632: the one setup reminder, three days after a first login.
-      sendSetupReminders(env, now),
-      // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
-      backfillActivation(env),
-      // #2577: held requests past their 7 days lapse; old lapsed ones go.
-      lapseHeld(env, now),
-      // #2851: a held target whose D1 request row failed to write gets its row.
-      reconcileHeld(env, now),
-      // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
-      // lost one.
-      directoryMode(env) === "off" ? null : kickSync(env, "cron"),
-      // Another self-host cron marks the day, so a slot tick doesn't run it
-      // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
-      // per-install triggers): nothing to mark.
-      mark
-        ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
-        : null,
-    ]).then((rs) => {
+    Promise.allSettled(jobs).then((rs) => {
       for (const r of rs)
         if (r.status === "rejected") logError("cron_task_failed", r.reason);
       return rs;

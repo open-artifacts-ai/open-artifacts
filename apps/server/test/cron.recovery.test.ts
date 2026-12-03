@@ -1,5 +1,5 @@
 // O1: self-host's one cron trigger (RECOVERY_CRON, every 2 min) runs the
-// lost index and thumbnail sweep each tick and the daily work on the first
+// lost index and thumbnail sweep on recovery turns and daily work on the first
 // tick in the daily slot (03:17 up to 03:30 UTC) that claims the UTC day; an
 // install still on DAILY_CRON (alone or with the tick) claims the same day,
 // so the daily work runs once a day. Each run logs cron_daily_ran
@@ -150,7 +150,7 @@ describe("the daily slot", () => {
 });
 
 describe("RECOVERY_CRON", () => {
-  it("an idle tick with thumbnails and push: the sweep and fan-out, four D1 statements, no daily work", async () => {
+  it("an idle tick with thumbnails and push: the sweep and fan-out, six D1 statements, no daily work", async () => {
     await scanDone();
     const { env: e, n } = counting({
       ...(env as Env),
@@ -170,12 +170,12 @@ describe("RECOVERY_CRON", () => {
     await c.drain();
     // The text and pdf-thumbnail windows (one indexed read each), the
     // drain's cursor read (#2719), the first-comment scan's marker read
-    // (#2953).
-    expect(n.q).toBe(4);
+    // (#2953), the upload protocol check, and the purge eligibility check.
+    expect(n.q).toBe(6);
     expect(await ranDay()).toBeNull();
   });
 
-  it("an idle tick with push and without server thumbnails executes three D1 statements", async () => {
+  it("an idle tick with push and without server thumbnails executes five D1 statements", async () => {
     await scanDone();
     const { env: e, n } = counting(env as Env);
     const c = ctxOf();
@@ -185,16 +185,16 @@ describe("RECOVERY_CRON", () => {
       c.ctx,
     );
     await c.drain();
-    // Sweep, fan-out cursor and scan marker.
-    expect(n.q).toBe(3);
+    // Sweep, fan-out cursor, scan marker, upload protocol check, and purge eligibility check.
+    expect(n.q).toBe(5);
   });
 
   it("the 03:16 tick runs no daily work; the 03:18 tick runs it once and logs it; 03:20 doesn't", async () => {
     const logs = await dailyLogs(async () => {
       expect(await tick(at(7, 3, 16))).toBe(tickTasks);
       expect(await ranDay()).toBeNull();
-      // All per-tick tasks and the daily job.
-      expect(await tick(at(7, 3, 18))).toBe(tickTasks + 1);
+      // The winning tick reserves its D1 budget for the daily job.
+      expect(await tick(at(7, 3, 18))).toBe(1);
       expect(await ranDay()).toBe("2026-01-07");
       // A repeated delivery of the same tick: the day is claimed.
       expect(await tick(at(7, 3, 18))).toBe(tickTasks);
@@ -204,15 +204,15 @@ describe("RECOVERY_CRON", () => {
     expect(logs[0]?.via).toBe("slot");
     expect(logs[0]?.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     // The next day's slot runs it again.
-    expect(await tick(at(8, 3, 18))).toBe(tickTasks + 1);
+    expect(await tick(at(8, 3, 18))).toBe(1);
     expect(await ranDay()).toBe("2026-01-08");
   });
 
   it("a missed 03:18 tick: 03:20 runs it; the slot's last tick, 03:28, would too", async () => {
-    expect(await tick(at(12, 3, 20))).toBe(tickTasks + 1);
+    expect(await tick(at(12, 3, 20))).toBe(1);
     expect(await ranDay()).toBe("2026-01-12");
     expect(await tick(at(12, 3, 22))).toBe(tickTasks);
-    expect(await tick(at(13, 3, 28))).toBe(tickTasks + 1);
+    expect(await tick(at(13, 3, 28))).toBe(1);
     expect(await ranDay()).toBe("2026-01-13");
   });
 
@@ -267,7 +267,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
 
   it("both triggers, 03:17 delivered late after the 03:18 tick: one run", async () => {
     const logs = await dailyLogs(async () => {
-      expect(await tick(at(17, 3, 18))).toBe(tickTasks + 1);
+      expect(await tick(at(17, 3, 18))).toBe(1);
       expect(await daily(at(17, 3, 17))).toBe(0);
     });
     expect(logs.map((l) => l.via)).toEqual(["slot"]);
@@ -280,8 +280,9 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
         daily(at(18, 3, 17)),
         tick(at(18, 3, 18)),
       ]);
-      // Both triggers share one daily claim.
-      expect(d + t).toBe(tickTasks + 1);
+      // Both triggers share one daily claim. The recovery tick only runs
+      // its normal tasks when the standalone trigger takes the daily job.
+      expect(d + t).toBe(d === 1 ? tickTasks + 1 : 1);
     });
     expect(logs).toHaveLength(1);
     expect(await ranDay()).toBe("2026-01-18");

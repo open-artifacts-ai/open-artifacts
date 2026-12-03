@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { GITHUB_APP_READ_PERMISSIONS, newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scheduled } from "../src/cron.js";
+import { DAILY_CRON, RECOVERY_CRON, scheduled } from "../src/cron.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
@@ -23,6 +23,11 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
+import { publish } from "../src/services/artifacts.js";
+import {
+  admitStage,
+  stagedUploadPrefix,
+} from "../src/services/upload-staging.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -218,6 +223,7 @@ function staleKv(kv: KVNamespace): KVNamespace {
 function countingDb(db: D1Database) {
   const sqls: string[] = [];
   const real = new WeakMap<object, D1PreparedStatement>();
+  const sqlOf = new WeakMap<object, string>();
   const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement => {
     const w = new Proxy(s, {
       get(t, p) {
@@ -235,17 +241,12 @@ function countingDb(db: D1Database) {
       },
     });
     real.set(w, s);
+    sqlOf.set(w, sql);
     return w;
   };
-  const sqlOf = new WeakMap<object, string>();
   const proxy = new Proxy(db, {
     get(t, p) {
-      if (p === "prepare")
-        return (sql: string) => {
-          const w = wrap(t.prepare(sql), sql);
-          sqlOf.set(w, sql);
-          return w;
-        };
+      if (p === "prepare") return (sql: string) => wrap(t.prepare(sql), sql);
       if (p === "batch")
         return (stmts: D1PreparedStatement[]) => {
           for (const s of stmts) sqls.push(sqlOf.get(s) ?? "<bound>");
@@ -325,11 +326,14 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * listed deliveries older than 30 days (one D1 batch, counted per statement),
  * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
  * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
- * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
- * github_deliveries, old github_events, and expired github_read_cache, making 33.
+ * Inactive staging adds the upload expiry and legacy journal protocol
+ * checks, plus the journal page select. The old purge select is replaced
+ * by a conditional turn claim that also checks for eligible artifacts.
+ * The GitHub delivery/event sweep adds three D1 deletes for deliveries,
+ * events and the repository-read cache. Standalone maintenance nights
+ * reserve three OAuth statements, two fewer than on recovery slot ticks.
  */
-const NIGHTLY_QUERIES = 33;
+const NIGHTLY_QUERIES = 34;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -784,46 +788,571 @@ describe("#769 and revocation", () => {
     expect(await rowOf(d)).toBeNull();
   });
 
-  it("the nightly cron: the sweep stays in its slot, and the whole run's D1 queries are counted", async () => {
-    // A backlog past one night's slot: expired rows only.
-    const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
-    await env.DB.prepare(
-      "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
-    )
-      .bind(n, `token:nightly-${tag}:`, nowS() - 10)
-      .run();
-    const c = countingDb(env.DB);
-    const waits: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    const f = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response("", { status: 429 }));
-    try {
-      await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
-        ctx,
-      );
-      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
-      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
-    } finally {
-      f.mockRestore();
-    }
-    expect(c.oauthKv().length).toBe(OAUTH_SWEEP_QUERIES);
-    // Every nightly task's queries together, within D1's 50 per invocation.
-    expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(NIGHTLY_QUERIES);
-    const left = await env.DB.prepare(
-      "select count(*) n from oauth_kv where key like ?",
-    )
-      .bind(`token:nightly-${tag}:%`)
-      .first<{ n: number }>();
-    expect(left?.n).toBe(1);
-    await sweepOAuthStore(env, Date.now());
-  });
+  it.each(
+    [
+      {
+        path: "inactive",
+        active: false,
+        backlog: false,
+        queries: NIGHTLY_QUERIES,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "active idle",
+        active: true,
+        backlog: false,
+        queries: 37,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "daily-only lease night",
+        active: true,
+        backlog: true,
+        queries: 50,
+        leases: 1,
+        markers: 0,
+      },
+      {
+        path: "daily-only marker night",
+        active: true,
+        backlog: true,
+        queries: 46,
+        leases: 0,
+        markers: 3,
+      },
+      {
+        path: "winning daily slot",
+        active: true,
+        backlog: true,
+        queries: 41,
+        leases: 0,
+        markers: 0,
+      },
+      {
+        path: "regular recovery tick",
+        active: true,
+        backlog: true,
+        queries: 35,
+        leases: 3,
+        markers: 3,
+      },
+    ].flatMap((scenario) => [
+      { ...scenario, configured: false },
+      { ...scenario, configured: true },
+      ...(scenario.path === "daily-only lease night"
+        ? [
+            {
+              ...scenario,
+              path: "legacy standalone fallback",
+              configured: true,
+            },
+          ]
+        : []),
+    ]),
+  )(
+    "the scheduled D1 inventory stays within 50: $path (app configured: $configured)",
+    async ({ path, active, backlog, queries, leases, markers, configured }) => {
+      const prefix = `token:nightly-${newId()}:`;
+      await env.DB.prepare(
+        "delete from settings where key like 'onboarding-scan:first-comment%'",
+      ).run();
+      const stageIds: string[] = [];
+      const legacyKeys: string[] = [];
+      const orphanKeys: string[] = [];
+      const purgeIds: string[] = [];
+      const purgeBacklog = backlog;
+      const userId = backlog
+        ? (await login(email("nightly"))).userId
+        : undefined;
+      if (userId) {
+        // Both legacy branches have work: an ordinary expiry and a pending PUT
+        // that must be journaled before S3-compatible object deletion.
+        for (const receivedAt of [null, -1]) {
+          const id = newId();
+          const key = `nightly/${id}`;
+          legacyKeys.push(key);
+          await env.DB.prepare(
+            `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, received_at)
+           values (?, ?, ?, ?, 3, 'text/plain', 'a.txt', 0, ?)`,
+          )
+            .bind(id, newId(), userId, key, receivedAt)
+            .run();
+          await env.FILES.put(key, "old");
+        }
+      }
+      if (purgeBacklog && userId) {
+        const owner = {
+          id: userId,
+          email: email("purge"),
+          name: null,
+          lastSeenAt: null,
+          role: "member" as const,
+        };
+        const firstArtifact = await publish(
+          env,
+          owner,
+          {
+            title: "Expired upload-backed artifact",
+            format: "markdown",
+            content: "# Expired artifact",
+          },
+          null,
+        );
+        const html = await publish(
+          env,
+          owner,
+          {
+            title: "Expired HTML",
+            format: "html",
+            content: "<p>Expired HTML</p>",
+          },
+          null,
+        );
+        purgeIds.push(firstArtifact.id, html.id);
+        // This still-live legacy slot must be journaled by the artifact
+        // purge, independently of the nightly legacy-expiry cutoff.
+        const id = newId();
+        const key = `files/${firstArtifact.id}/pending`;
+        legacyKeys.push(key);
+        await env.DB.prepare(
+          `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, received_at)
+           values (?, ?, ?, ?, 3, 'text/plain', 'pending.txt', ?, -1)`,
+        )
+          .bind(id, firstArtifact.id, userId, key, Date.now())
+          .run();
+        await env.FILES.put(key, "old");
+      }
+      if (active)
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('upload_protocol', '2')",
+        ).run();
+      if (path === "daily-only marker night")
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('upload_daily_queue', 'lease')",
+        ).run();
+      if (userId) {
+        // One more than a full recovery tick's caps for leases and markers.
+        for (let i = 0; i < 4; i++) {
+          const id = newId();
+          expect(
+            await admitStage(env, {
+              id,
+              artifactId: newId(),
+              userId,
+              size: 3,
+              type: "text/plain",
+              path: "a.txt",
+              digest: null,
+              now: 0,
+              reserve: true,
+            }),
+          ).toBe(true);
+          stageIds.push(id);
+          const key = `upload-durable/v1/orphan/${id}`;
+          orphanKeys.push(key);
+          await env.FILES.put(key, crypto.randomUUID(), {
+            customMetadata: { kind: "ready" },
+          });
+        }
+      }
+      if (purgeBacklog && userId) {
+        const [designId, htmlId] = purgeIds;
+        for (let i = 0; i < 3; i++) {
+          expect(
+            await admitStage(env, {
+              id: newId(),
+              artifactId: designId,
+              userId,
+              size: 3,
+              type: "text/plain",
+              path: `linked-${i}.txt`,
+              digest: null,
+              now: 0,
+              reserve: false,
+            }),
+          ).toBe(true);
+        }
+        await env.DB.prepare(
+          "update uploads set created_at = ?, stage_revision = stage_revision + 1 where artifact_id = ? and stage_cell is not null",
+        )
+          .bind(Date.now(), designId)
+          .run();
+        await env.FILES.put(`${stagedUploadPrefix(designId)}retained`, "asset");
+        await env.DB.prepare(
+          "update artifacts set deleted_at = case id when ? then 1 else 2 end where id in (?, ?)",
+        )
+          .bind(designId, designId, htmlId)
+          .run();
+        if (path !== "winning daily slot") {
+          const turnKey =
+            path === "regular recovery tick"
+              ? "cron_purge_turn_recovery"
+              : "cron_purge_turn_daily";
+          await env.DB.prepare(
+            "insert into settings (key, value) values (?, 'purge')",
+          )
+            .bind(turnKey)
+            .run();
+        }
+      }
+      // A backlog past one night's OAuth slot: expired rows only.
+      const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
+      await env.DB.prepare(
+        "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+      )
+        .bind(n, prefix, nowS() - 10)
+        .run();
+      const installationIds = Array.from({ length: 25 }, (_, i) => 300 + i);
+      let githubEnv: Record<string, unknown> = {};
+      if (configured) {
+        const key = await crypto.subtle.generateKey(
+          {
+            name: "RSASSA-PKCS1-v1_5",
+            modulusLength: 2048,
+            publicExponent: Uint8Array.of(1, 0, 1),
+            hash: "SHA-256",
+          },
+          true,
+          ["sign", "verify"],
+        );
+        const bytes = new Uint8Array(
+          await crypto.subtle.exportKey("pkcs8", key.privateKey),
+        );
+        githubEnv = {
+          GITHUB_APP_ID: "1234",
+          GITHUB_APP_PRIVATE_KEY: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...bytes))}\n-----END PRIVATE KEY-----`,
+        };
+        await env.DB.batch([
+          ...installationIds.map((id) =>
+            env.DB.prepare(
+              "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, 1, 1)",
+            ).bind(`cron/repo-${id}`, id),
+          ),
+          env.DB.prepare(
+            "insert into github_deliveries (delivery_id, body_sha256, received_at) values ('cron-old', 'cron-digest', 1)",
+          ),
+          env.DB.prepare(
+            "insert into github_events (id, delivery_id, repo, kind, insider, received_at) values ('cron-event', 'cron-old', 'cron/repo-300', 'pr_opened', 1, 1)",
+          ),
+          env.DB.prepare(
+            "insert into github_read_cache (cache_key, repo, kind, payload_json, fetched_at, expires_at) values ('cron-cache', 'cron/repo-300', 'pr', '{}', 1, 1)",
+          ),
+        ]);
+        if (userId) {
+          await env.DB.prepare(
+            "insert into github_follows (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at) select ?, repo, 'pr', 1, 'pr1', 'cron', 'agent', 1 from github_repos where repo like 'cron/repo-%'",
+          )
+            .bind(userId)
+            .run();
+        }
+      }
+      let installationChecks = 0;
+      const assertVerification = async () => {
+        expect(installationChecks).toBe(25);
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from github_repos where repo like 'cron/repo-%' and suspended_at is not null",
+          ).first<number>("n"),
+        ).toBe(25);
+        expect(
+          await env.DB.prepare(
+            "select permissions_ok from github_app_config where id = 'default'",
+          ).first<number>("permissions_ok"),
+        ).toBe(1);
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from github_follows where repo like 'cron/repo-%'",
+          ).first<number>("n"),
+        ).toBe(0);
+      };
+      const assertGithubRetention = async () => {
+        const row = await env.DB.prepare(`select
+          (select count(*) from github_deliveries where delivery_id = 'cron-old') as deliveries,
+          (select count(*) from github_events where id = 'cron-event') as events,
+          (select count(*) from github_read_cache where cache_key = 'cron-cache') as cache`).first();
+        expect(row).toEqual({ deliveries: 0, events: 0, cache: 0 });
+      };
+      const fire = async (
+        cron: string,
+        scheduledTime: number,
+        db: D1Database = env.DB,
+      ) => {
+        const waits: Promise<unknown>[] = [];
+        const ctx = {
+          waitUntil: (p: Promise<unknown>) => waits.push(p),
+          passThroughOnException() {},
+        } as unknown as ExecutionContext;
+        await scheduled(
+          { cron, scheduledTime },
+          inMode("d1", { ...githubEnv, DB: db }),
+          ctx,
+        );
+        for (const result of await Promise.all(waits))
+          if (Array.isArray(result) && result.some((r) => r?.status))
+            expect(result.every((r) => r.status === "fulfilled")).toBe(true);
+      };
+      const day = 86_400_000;
+      const slot = 20_000 * day + (3 * 60 + 18) * 60_000;
+      const tickOnly = path === "regular recovery tick";
+      const standalone = !tickOnly && path !== "winning daily slot";
+      const cron = !standalone
+        ? RECOVERY_CRON
+        : path === "legacy standalone fallback"
+          ? "0 3 * * *"
+          : DAILY_CRON;
+      const at = tickOnly
+        ? slot + 60 * 60_000
+        : path === "daily-only marker night"
+          ? slot + day
+          : slot;
+      const remainingLeases = () =>
+        env.DB.prepare(
+          "select id, consumed, stage_charge from uploads where id in (select value from json_each(?))",
+        )
+          .bind(JSON.stringify(stageIds))
+          .all<{ id: string; consumed: number; stage_charge: number }>();
+      const remainingMarkers = async () =>
+        (
+          await Promise.all(orphanKeys.map((key) => env.FILES.head(key)))
+        ).filter(Boolean).length;
+      const c = countingDb(env.DB);
+      const f = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (input) => {
+          const url = new URL(
+            typeof input === "string" || input instanceof URL
+              ? input
+              : input.url,
+          );
+          if (configured && url.hostname === "api.github.com") {
+            if (url.pathname === "/app")
+              return Response.json({
+                slug: "cron-app",
+                permissions: GITHUB_APP_READ_PERMISSIONS,
+              });
+            if (url.pathname.startsWith("/app/installations/")) {
+              installationChecks++;
+              return Number(url.pathname.split("/").at(-1)) % 2 === 0
+                ? new Response(null, { status: 404 })
+                : Response.json({
+                    permissions: GITHUB_APP_READ_PERMISSIONS,
+                    suspended_at: "2026-01-01",
+                  });
+            }
+          }
+          return new Response("", { status: 429 });
+        });
+      try {
+        await fire(cron, at, c.db);
+        const oauthQueries = tickOnly
+          ? 0
+          : standalone
+            ? configured
+              ? 2
+              : 3
+            : OAUTH_SWEEP_QUERIES;
+        expect(c.oauthKv()).toHaveLength(oauthQueries);
+        if (configured)
+          console.log("CONFIGURED CRON CENSUS", path, c.sqls.length);
+        console.log("CRON_SQL_INVENTORY", JSON.stringify(c.sqls));
+        expect(c.sqls.length).toBeLessThanOrEqual(50);
+        if (tickOnly) expect(c.sqls.length).toBeLessThanOrEqual(queries);
+        else
+          expect(c.sqls).toHaveLength(
+            queries + (configured && path === "winning daily slot" ? 4 : 0),
+          );
+        expect(
+          c.sqls.filter((sql) => sql.includes("and changes() = 1")),
+        ).toHaveLength(leases);
+        expect(
+          c.sqls.filter((sql) =>
+            sql.includes("select 1 from uploads where durable_key = ?"),
+          ),
+        ).toHaveLength(markers);
+        if (configured && path === "winning daily slot")
+          await assertVerification();
+        else expect(installationChecks).toBe(0);
+        if (configured && !tickOnly) await assertGithubRetention();
+        const held = (await remainingLeases()).results;
+        expect(held).toHaveLength(stageIds.length - leases);
+        for (const row of held)
+          expect(row).toMatchObject({ consumed: 0, stage_charge: 6 });
+        expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+        const left = await env.DB.prepare(
+          "select count(*) n from oauth_kv where key like ?",
+        )
+          .bind(`${prefix}%`)
+          .first<number>("n");
+        expect(left).toBe(n - oauthQueries * 1000);
+        for (const key of legacyKeys.slice(0, 2))
+          expect(Boolean(await env.FILES.head(key))).toBe(tickOnly);
+        const purgeRemaining = () =>
+          env.DB.prepare(
+            "select id from artifacts where id in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(purgeIds))
+            .all<{ id: string }>();
+
+        const separateVerifier = configured && standalone;
+        if (separateVerifier) {
+          await env.DB.prepare(
+            "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+          )
+            .bind(n, `${prefix}verify:`, nowS() - 10)
+            .run();
+          const verification = countingDb(env.DB);
+          await fire(cron, at + day, verification.db);
+          expect(verification.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
+          expect(verification.sqls).toHaveLength(11);
+          expect(verification.sqls.length).toBeLessThanOrEqual(50);
+          console.log(
+            "CONFIGURED CRON CENSUS standalone verification",
+            verification.sqls.length,
+          );
+          await assertVerification();
+          expect((await remainingLeases()).results).toHaveLength(
+            stageIds.length - leases,
+          );
+          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+        }
+        if (purgeBacklog) {
+          expect((await purgeRemaining()).results).toHaveLength(2);
+          if (standalone) {
+            await env.DB.prepare(
+              "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+            )
+              .bind(oauthQueries * 1000, `${prefix}purge:`, nowS() - 10)
+              .run();
+          }
+          const next = countingDb(env.DB);
+          await fire(cron, at + (standalone ? 2 * day : 2 * 60_000), next.db);
+          expect(next.sqls.length).toBeLessThanOrEqual(50);
+          expect(next.oauthKv()).toHaveLength(
+            standalone ? OAUTH_SWEEP_QUERIES : 0,
+          );
+          console.log("PURGE CENSUS", path, next.sqls.length);
+          expect((await purgeRemaining()).results.map(({ id }) => id)).toEqual([
+            purgeIds[1],
+          ]);
+          expect(
+            (await env.FILES.list({ prefix: `files/${purgeIds[0]}/` })).objects,
+          ).toHaveLength(0);
+          expect(
+            (await env.FILES.list({ prefix: stagedUploadPrefix(purgeIds[0]) }))
+              .objects,
+          ).toHaveLength(0);
+          expect((await remainingLeases()).results).toHaveLength(
+            stageIds.length - leases,
+          );
+          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+          // Skip dates to verify the persisted turns are independent of
+          // calendar parity, and keep counting every separate invocation.
+          for (let i = 2; i <= (separateVerifier ? 20 : 10); i++) {
+            const follow = countingDb(env.DB);
+            await fire(
+              cron,
+              at + i * (standalone ? 2 * day : 2 * 60_000),
+              follow.db,
+            );
+            expect(follow.sqls.length).toBeLessThanOrEqual(50);
+          }
+          expect((await purgeRemaining()).results).toHaveLength(0);
+          expect(
+            (await env.FILES.list({ prefix: `files/${purgeIds[1]}/` })).objects,
+          ).toHaveLength(0);
+          expect((await remainingLeases()).results).toHaveLength(0);
+          expect(await remainingMarkers()).toBe(0);
+          // Regular ticks reserve OAuth for the next winning daily slot.
+          if (tickOnly) {
+            const nextSlot = countingDb(env.DB);
+            await fire(cron, slot + day, nextSlot.db);
+            expect(nextSlot.sqls.length).toBeLessThanOrEqual(50);
+            expect(nextSlot.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
+            if (configured) {
+              await assertVerification();
+              await assertGithubRetention();
+            }
+            for (const key of legacyKeys.slice(0, 2))
+              expect(await env.FILES.head(key)).toBeNull();
+          }
+          const oauthLeft = () =>
+            env.DB.prepare(
+              "select count(*) as n from oauth_kv where key like ?",
+            )
+              .bind(`${prefix}%`)
+              .first<number>("n");
+          if (!standalone) {
+            expect(await oauthLeft()).toBe(1);
+            const finalSlot = countingDb(env.DB);
+            await fire(cron, slot + 2 * day, finalSlot.db);
+            expect(finalSlot.sqls.length).toBeLessThanOrEqual(50);
+            expect(finalSlot.oauthKv()).toHaveLength(1);
+          }
+          expect(await oauthLeft()).toBe(0);
+        }
+      } finally {
+        f.mockRestore();
+        if (configured)
+          await env.DB.batch([
+            env.DB.prepare(
+              "delete from github_repos where repo like 'cron/repo-%'",
+            ),
+            env.DB.prepare(
+              "delete from github_app_config where id = 'default'",
+            ),
+            env.DB.prepare(
+              "delete from github_deliveries where delivery_id = 'cron-old'",
+            ),
+          ]);
+        // The Workers test binding persists across tests in this file.
+        await env.DB.prepare("delete from oauth_kv where key like ?")
+          .bind(`${prefix}%`)
+          .run();
+        if (userId) {
+          await env.DB.prepare(
+            "update uploads set stage_phase = 'released', stage_revision = stage_revision + 1 where user_id = ?",
+          )
+            .bind(userId)
+            .run();
+          await env.DB.prepare("delete from uploads where user_id = ?")
+            .bind(userId)
+            .run();
+          await env.DB.prepare(
+            "delete from reserved_artifacts where user_id = ?",
+          )
+            .bind(userId)
+            .run();
+          await env.DB.prepare(
+            "delete from upload_legacy_gc where r2_key in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(legacyKeys))
+            .run();
+          await env.DB.prepare(
+            "delete from artifacts where id in (select value from json_each(?))",
+          )
+            .bind(JSON.stringify(purgeIds))
+            .run();
+          const leftKeys = await Promise.all(
+            purgeIds.flatMap((id) =>
+              [`files/${id}/`, stagedUploadPrefix(id)].map((prefix) =>
+                env.FILES.list({ prefix }),
+              ),
+            ),
+          );
+          await env.FILES.delete([
+            ...orphanKeys,
+            ...legacyKeys,
+            ...leftKeys.flatMap(({ objects }) => objects.map(({ key }) => key)),
+          ]);
+        }
+        await env.DB.prepare(
+          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery', 'cron_github_turn')",
+        ).run();
+      }
+    },
+  );
 });
 
 // ------------------------------------------------------------ query budget
