@@ -40,6 +40,7 @@ import {
   type ChatMessage,
   ChatPostBodySchema,
 } from "../chat.js";
+import { CommentPictureTypeSchema } from "../comments.js";
 import {
   type ErrorCode,
   QUOTA_MESSAGE,
@@ -426,6 +427,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
@@ -1400,6 +1402,43 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
+    http.post(
+      `${A}/chat/pictures`,
+      withArt((a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (
+          isAnon(ctx.request) ||
+          me.user.role === "guest" ||
+          me.auth?.readOnly
+        )
+          return notFound();
+        const pictureId = newId();
+        chatPhotos.set(pictureId, { page: a.id });
+        return HttpResponse.json(
+          {
+            pictureId,
+            url: new URL(
+              `/__mock-chat-upload/${a.id}/${pictureId}`,
+              ctx.request.url,
+            ).href,
+            expiresAt: iso(),
+          },
+          { status: 201 },
+        );
+      }),
+    ),
+    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
+      const p = chatPhotos.get(String(params.pid));
+      if (!p || p.page !== params.id) return notFound();
+      p.blob = await request.blob();
+      return HttpResponse.json({});
+    }),
+    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
+      const p = chatPhotos.get(String(params.pid));
+      return p?.page === params.id && p?.blob
+        ? new HttpResponse(p.blob)
+        : notFound();
+    }),
     http.get(
       `${A}/chat`,
       withArt((a) => {
@@ -1429,10 +1468,29 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const r = await body(ctx.request, ChatPostBodySchema);
         if (r.error) return r.error;
         const text = r.data.text.trim();
-        if (!text) return badRequest("A message needs text");
+        if (
+          r.data.pictures?.some(({ pictureId }) => {
+            const reservation = chatPhotos.get(pictureId);
+            return !reservation?.blob || reservation.page !== a.id;
+          })
+        )
+          return badRequest("Choose photos uploaded to this chat.");
+        const pictures = r.data.pictures?.map(({ pictureId }) => {
+          const blob = chatPhotos.get(pictureId)?.blob;
+          return {
+            id: pictureId,
+            type: CommentPictureTypeSchema.parse(blob?.type),
+            bytes: blob?.size ?? 0,
+            w: 1,
+            h: 1,
+          };
+        });
+        if (!text && !pictures?.length)
+          return badRequest("A message needs text");
         if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
           return err("too_large", "A message holds at most 8 KB");
         const message: ChatMessage = {
+          pictures,
           id: newId(),
           text,
           author: {

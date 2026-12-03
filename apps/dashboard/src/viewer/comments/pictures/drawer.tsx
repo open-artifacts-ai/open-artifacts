@@ -12,6 +12,7 @@ import {
   putBytes,
   requestUpload,
 } from "../../../api/commentPictures";
+import { decodeChatHeic } from "../../../upload/heic";
 import { TXT } from "../../ui";
 import { isHeic, isPictureType, sha256, shrink } from "./shrink";
 
@@ -62,7 +63,10 @@ let seq = 0;
 const megabytes = (b: number) => Math.round(b / (1024 * 1024));
 
 /** The comment box's pictures: what is attached, and the notes to show. */
-export function usePictureDrawer(artifactId: string) {
+export function usePictureDrawer(
+  artifactId: string,
+  kind: "chat" | "comment" = "comment",
+) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
@@ -102,7 +106,10 @@ export function usePictureDrawer(artifactId: string) {
           bytes: blob.size,
           sha256: await sha256(blob),
         };
-        const up = await requestUpload(artifactId, meta);
+        const up =
+          kind === "chat"
+            ? await requestUpload(artifactId, meta, kind)
+            : await requestUpload(artifactId, meta);
         await putBytes(
           up.url,
           blob,
@@ -133,27 +140,33 @@ export function usePictureDrawer(artifactId: string) {
         live.current.delete(key);
       }
     },
-    [artifactId, patch, refuse],
+    [artifactId, kind, patch, refuse],
   );
 
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
+      const unsupported =
+        kind === "chat"
+          ? "Choose a PNG, JPEG, GIF, WebP or HEIC photo."
+          : PICTURE_WORDS.notPicture;
+      const tooMany =
+        kind === "chat"
+          ? "A message can hold up to four photos."
+          : PICTURE_WORDS.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
-        if (isHeic(f)) {
+        if (kind !== "chat" && isHeic(f)) {
           if (!next.includes(PICTURE_WORDS.heic)) next.push(PICTURE_WORDS.heic);
           continue;
         }
         // OA Product: never ignored silently.
-        if (!isPictureType(f.type)) {
-          if (!next.includes(PICTURE_WORDS.notPicture))
-            next.push(PICTURE_WORDS.notPicture);
+        if (!isPictureType(f.type) && !isHeic(f)) {
+          if (!next.includes(unsupported)) next.push(unsupported);
           continue;
         }
         if (room <= 0) {
-          if (!next.includes(PICTURE_WORDS.tooMany))
-            next.push(PICTURE_WORDS.tooMany);
+          if (!next.includes(tooMany)) next.push(tooMany);
           continue;
         }
         room--;
@@ -169,7 +182,18 @@ export function usePictureDrawer(artifactId: string) {
         void (async () => {
           let s: Awaited<ReturnType<typeof shrink>>;
           try {
-            s = await shrink(f);
+            let file = f;
+            if (kind === "chat" && isHeic(f)) {
+              const jpeg = await decodeChatHeic(f);
+              if (!jpeg) {
+                refuse(key, "This HEIC photo could not be decoded.");
+                return;
+              }
+              file = jpeg;
+              URL.revokeObjectURL(preview);
+              patch(key, { preview: URL.createObjectURL(file) });
+            }
+            s = await shrink(file);
           } catch {
             patch(key, { status: "failed" });
             return;
@@ -187,7 +211,7 @@ export function usePictureDrawer(artifactId: string) {
       }
       setNotes(next);
     },
-    [upload, patch, refuse],
+    [kind, upload, patch, refuse],
   );
 
   const remove = (key: string) => {

@@ -39,6 +39,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "list_chat",
   "list_comments",
   "get_comment_picture",
+  "get_chat_picture",
   "list_spaces",
   "github_get_pr",
   "github_get_checks",

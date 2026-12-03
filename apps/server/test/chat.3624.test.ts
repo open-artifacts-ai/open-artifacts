@@ -7,7 +7,9 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, fetchAndWait, login } from "./helpers.js";
+import { close, connect, tool } from "./mcp-helpers.js";
+import { png } from "./picture-fixtures.js";
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -36,6 +38,95 @@ const say = (id: string, cookie: string, body: unknown) =>
   api(app, R.chat(id), cookie, { method: "POST", body });
 
 describe("a page's chat with its agent (#3624 slice 1A)", () => {
+  it("reserves photos when chat is enabled independently of comments", async () => {
+    const owner = await mk("photo");
+    const id = await mkPage(owner);
+    await E.DB.prepare(
+      "update artifacts set comments = 0, chat = 1 where id = ?",
+    )
+      .bind(id)
+      .run();
+    const bytes = png();
+    const res = await api(app, R.chatPictures(id), owner.cookie, {
+      method: "POST",
+      body: { type: "image/png", bytes: bytes.length },
+    });
+    expect(res.status).toBe(201);
+    const { url, pictureId } = (await res.json()) as {
+      url: string;
+      pictureId: string;
+    };
+    const signed = new URL(url);
+    expect(
+      (
+        await fetchAndWait(
+          app,
+          new Request(
+            `http://app.localhost${signed.pathname}${signed.search}`,
+            {
+              method: "PUT",
+              headers: { "content-length": String(bytes.length) },
+              body: bytes as BodyInit,
+            },
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const read = (cookie: string) =>
+      api(app, R.chatPicture(id, pictureId), cookie);
+    expect((await read(owner.cookie)).status).toBe(404);
+    const pictures = [{ pictureId }];
+    expect(
+      (
+        await say(id, owner.cookie, {
+          text: "",
+          pictures: [...pictures, ...pictures],
+        })
+      ).status,
+    ).toBe(400);
+    expect((await say(id, owner.cookie, { text: "", pictures })).status).toBe(
+      201,
+    );
+    expect((await say(id, owner.cookie, { text: "", pictures })).status).toBe(
+      400,
+    );
+    const list = ChatSchema.parse(await (await chat(id, owner.cookie)).json());
+    expect(list.messages).toHaveLength(1);
+    expect(list.messages[0]?.pictures?.[0]?.id).toBe(pictureId);
+    const guest = await mk("photo-guest", "guest");
+    expect((await read(guest.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `photo-guest-${tag}@x.com`, role: "viewer" },
+    });
+    expect((await read(guest.cookie)).status).toBe(200);
+    expect(
+      (
+        await api(app, R.chatPictures(id), guest.cookie, {
+          method: "POST",
+          body: { type: "image/png", bytes: bytes.length },
+        })
+      ).status,
+    ).toBe(404);
+    const client = await connect(
+      (await createPat(E, owner.userId, "chat picture")).token,
+    );
+    try {
+      expect(
+        (await tool(client, "get_chat_picture", { id, pictureId })).content,
+      ).toMatchObject([{ type: "image", mimeType: "image/png" }]);
+      await E.DB.prepare("update artifacts set chat = 0 where id = ?")
+        .bind(id)
+        .run();
+      expect((await read(guest.cookie)).status).toBe(403);
+      expect(
+        (await tool(client, "get_chat_picture", { id, pictureId })).isError,
+      ).toBe(true);
+    } finally {
+      await close(client);
+    }
+  });
+
   it("a message is kept with the page and listed oldest first, with its sender", async () => {
     const owner = await mk("own");
     const id = await mkPage(owner);

@@ -385,6 +385,9 @@ export const R = {
   /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
   chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
+  chatPictures: (id: string) => `${A}/${seg(id)}/chat/pictures`,
+  chatPicture: (id: string, pictureId: string) =>
+    `${A}/${seg(id)}/chat/pictures/${seg(pictureId)}`,
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
   commentPicture: (id: string, pictureId: string) =>

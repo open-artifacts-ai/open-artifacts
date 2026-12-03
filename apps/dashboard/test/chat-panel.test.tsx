@@ -32,7 +32,12 @@ it("opens a chat-only page for a viewer and preserves authorship and wordless re
         agent: null,
         answering: false,
         messages: [
-          note,
+          {
+            ...note,
+            pictures: [
+              { id: "meal", type: "image/jpeg", bytes: 100, w: 10, h: 10 },
+            ],
+          },
           {
             ...note,
             id: "reply",
@@ -53,6 +58,9 @@ it("opens a chat-only page for a viewer and preserves authorship and wordless re
   expect(screen.getByText("suggested by the page")).toBeVisible();
   expect(screen.getByText("Coach")).toBeVisible();
   expect(screen.getByText("Handled without a reply.")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "View referenced photo 1" }),
+  ).toHaveAttribute("href", R.chatPicture(artifact.id, "meal"));
   expect(screen.getAllByText("Hello")).toHaveLength(2);
 });
 
