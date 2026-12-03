@@ -311,7 +311,7 @@ describe("share box when the recipient can't log in", () => {
     ],
   ] as const)(
     "%s: restore in Settings › Members, no link",
-    async (reason, line) => {
+    async (status, line) => {
       mountHosted(PANEL, true, undefined, [
         http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
           const { email, role } = (await request.json()) as {
@@ -325,7 +325,11 @@ describe("share box when the recipient can't log in", () => {
             emailed: false,
             signInMethods: [],
             reach: { ways: [] },
-            recipient: { canSignIn: false, reason },
+            recipient: {
+              canSignIn: false,
+              reason: "no_sign_in_method",
+              status,
+            },
           });
         }),
         http.get(`*${R.shares(LANDING)}`, () =>

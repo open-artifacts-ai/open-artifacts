@@ -213,7 +213,8 @@ export async function shareReach(
       methods: [],
       recipient: {
         canSignIn: false,
-        reason: row.status === "suspended" ? "suspended" : "removed",
+        reason: "no_sign_in_method",
+        status: row.status === "suspended" ? "suspended" : "removed",
       },
       role,
       ways,

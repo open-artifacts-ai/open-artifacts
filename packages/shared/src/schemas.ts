@@ -667,9 +667,11 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * member; outside_domains: outside the verified domains and no guest
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
  * only a Google Workspace account at that address can sign in (#2590);
- * no_sign_in_method: nothing offered admits them; removed / suspended: the
- * address is a removed or suspended person (#3620), whose row every sign-in
- * refuses until an admin restores them (Settings, Members).
+ * no_sign_in_method: nothing offered admits them, including a removed or
+ * suspended person (#3620), whose row a sign-in refuses. For those, `status`
+ * says which, so the panel can say an admin restores them (Settings,
+ * Members). A separate optional field, not new `reason` values: an open
+ * tab's older dashboard parses this enum, and must keep accepting it.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -678,9 +680,9 @@ export const ShareRecipientSchema = z.object({
     "outside_domains",
     "no_sign_in_method",
     "workspace_only",
-    "removed",
-    "suspended",
   ]),
+  /** With no_sign_in_method: the address is a removed or suspended person. */
+  status: z.enum(["removed", "suspended"]).optional(),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;
 
