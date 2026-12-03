@@ -88,6 +88,7 @@ export function planLimitError(limit: PlanLimit, max: number): ApiError {
  * the cap is on).
  */
 const STORED_BYTES = `select coalesce(sum(size), 0)
+  + (select coalesce(sum(bytes), 0) from chat_pictures where received_at > 0)
   + (select coalesce(sum(bytes), 0) from comment_pictures where received_at > 0) as n from (
   select max(json_extract(j.value, '$.size')) as size
   from artifacts a join versions v on v.artifact_id = a.id, json_each(v.manifest) j

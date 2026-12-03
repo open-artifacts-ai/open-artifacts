@@ -351,6 +351,7 @@ function daily(
       purgeDeleted(env, now),
       sweepUploads(env, now),
       sweepPictures(env, now),
+      sweepPictures(env, now, "chat_pictures"),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),
       sweepUngrantedClients(env, now),

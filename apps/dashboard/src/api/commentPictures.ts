@@ -56,10 +56,13 @@ export class PictureUploadError extends Error {
 export const requestUpload = (
   artifactId: string,
   meta: CommentPictureReserve,
+  kind: "chat" | "comment" = "comment",
 ) =>
   api.send(
     "POST",
-    R.commentPictures(artifactId),
+    kind === "chat"
+      ? R.chatPictures(artifactId)
+      : R.commentPictures(artifactId),
     meta,
     CommentPictureReservedSchema,
   );
