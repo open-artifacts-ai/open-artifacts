@@ -189,6 +189,10 @@ function RecipientLine({
     )
   ) : reason === "outside_domains" ? (
     `${email} can't log in here, so they can't open this. Share with an address at ${domains} instead.`
+  ) : reason === "removed" ? (
+    `${email} was removed from this team, so they can't open this. An admin can restore them in Settings › Members.`
+  ) : reason === "suspended" ? (
+    `${email}'s account is suspended, so they can't open this. An admin can restore it in Settings › Members.`
   ) : (
     `No login method here fits ${email}, so they can't open this. Share with another address.`
   );

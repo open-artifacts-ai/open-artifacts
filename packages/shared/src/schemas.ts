@@ -667,8 +667,9 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * member; outside_domains: outside the verified domains and no guest
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
  * only a Google Workspace account at that address can sign in (#2590);
- * no_sign_in_method: nothing offered admits them, including a removed or
- * suspended person (#3620), whose row a code sign-in refuses.
+ * no_sign_in_method: nothing offered admits them; removed / suspended: the
+ * address is a removed or suspended person (#3620), whose row every sign-in
+ * refuses until an admin restores them (Settings, Members).
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -677,6 +678,8 @@ export const ShareRecipientSchema = z.object({
     "outside_domains",
     "no_sign_in_method",
     "workspace_only",
+    "removed",
+    "suspended",
   ]),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;

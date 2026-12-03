@@ -205,14 +205,16 @@ export async function shareReach(
       role,
       ways,
     };
-  // A removed or suspended person (#3620): no offered method admits them, and
-  // no invite would either, so name the reason here instead of leaving the
-  // sharer with an empty list. The panel then warns; before this it promised a
-  // one-time code to someone whose code request is refused as ineligible.
+  // A removed or suspended person (#3620): no offered method admits them
+  // until an admin restores them, so say which, and the panel says how
+  // (Settings, Members) instead of "share with another address".
   if (row && row.status !== "active")
     return {
       methods: [],
-      recipient: { canSignIn: false, reason: "no_sign_in_method" } as const,
+      recipient: {
+        canSignIn: false,
+        reason: row.status === "suspended" ? "suspended" : "removed",
+      },
       role,
       ways,
     };
