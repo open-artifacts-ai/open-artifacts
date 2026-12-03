@@ -214,7 +214,7 @@ describe("role proposals over MCP (#1372)", () => {
   it.each(["confirm", "settings"])(
     "keeps Product live and mentionable after %s and a stale join (#3755)",
     async (path) => {
-      const { who, d, pat } = await withBus(undefined, true);
+      const { who, d, pat, machineToken } = await withBus(undefined, true);
       const namespace = ns("product");
       const a = await open(who.userId, d, namespace);
       const set = (name: string) =>
@@ -256,7 +256,17 @@ describe("role proposals over MCP (#1372)", () => {
         expect((await set("Product")).status).toBe(200);
       }
       expect((await waitFor(d, "renamed")).bus_name).toBe("Product");
-      d.send({
+      const reconnected = await daemon(machineToken);
+      reconnected.send({
+        v: 1,
+        type: "hello",
+        id: "hello-again",
+        machine_label: "MacBook",
+        client_version: "0.0.0",
+        caps: [BUS_CAPS.roles, BUS_CAPS.rename, BUS_CAPS.follow],
+      });
+      await waitFor(reconnected, "hello_ok");
+      const rejoin = {
         v: 1,
         type: "agent_up",
         id: "rejoin",
@@ -267,8 +277,11 @@ describe("role proposals over MCP (#1372)", () => {
         name_chosen: true,
         global: false,
         namespace,
-      });
-      const joined = await waitFor(d, "agent_ok");
+      } as const;
+      reconnected.send(rejoin);
+      const joined = await waitFor(reconnected, "agent_ok");
+      reconnected.send({ ...rejoin, id: "duplicate" });
+      expect((await waitFor(reconnected, "agent_ok")).bus_name).toBe("Product");
       const reservations = (await (
         await api(app, R.busRoles + "?reservedName=Product", who.cookie)
       ).json()) as { reservations: { kind: string }[] };
@@ -316,9 +329,9 @@ describe("role proposals over MCP (#1372)", () => {
         });
         expect(post.status).toBe(201);
         const thread = (await post.json()) as CommentThread;
-        await fence(d);
+        await fence(reconnected);
         expect(
-          framesSeen(d).some(
+          framesSeen(reconnected).some(
             (f) =>
               f.type === "deliver" &&
               f.to_ref === a.ref &&
@@ -337,7 +350,7 @@ describe("role proposals over MCP (#1372)", () => {
       expect
         .soft(await roles(who.userId))
         .toMatchObject([{ name: "Product", agentId: a.id, vacant: false }]);
-      d.close();
+      reconnected.close();
     },
   );
 

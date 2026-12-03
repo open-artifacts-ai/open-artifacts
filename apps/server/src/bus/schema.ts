@@ -753,6 +753,9 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   // The role a hub release took off this session. Old daemons may replay it on join.
   if (!agentCols.has("released_name"))
     sql.exec("alter table agents add column released_name text");
+  // Last title announced by this ref on the current machine socket.
+  if (!agentCols.has("last_join_name"))
+    sql.exec("alter table agents add column last_join_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");

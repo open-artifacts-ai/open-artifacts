@@ -2224,14 +2224,16 @@ function agentUp(
     live: number;
     global: number;
     releasedName: string | null;
+    lastJoinName: string | null;
   }>(
     sql,
-    "select id, namespace, name, kind, live, global, released_name as releasedName from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, kind, live, global, released_name as releasedName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
   );
   const id = existing?.id ?? newId();
+  const joinName = candidateName(frame.proposed_name);
   // #1295: a reopen of a closed agent with an unexpired `away` row keeps its
   // session boundary, so the mail pending to it flushes on this agent_up.
   const awayKept =
@@ -2347,13 +2349,19 @@ function agentUp(
         )?.s ?? null;
       const proposedLname = candidateName(f.proposed_name).toLowerCase();
       const existingLname = existing.name.toLowerCase();
-      // agent_up replays a local title. Only a live rename changes an assigned role.
+      // A new connection replays local titles. Once registered, a live
+      // session can announce a newly chosen title via agent_up (#3132).
+      const replay =
+        existing.live !== 1 ||
+        existing.lastJoinName === null ||
+        existing.lastJoinName === joinName;
       const shouldSync =
-        heldRole.autoName === 0 ||
-        (existingLname === heldRole.lname &&
-          (f.name_chosen !== true ||
-            f.name_kind === "default" ||
-            (superseded !== null && proposedLname === superseded)));
+        (heldRole.autoName === 0 || existingLname === heldRole.lname) &&
+        (f.name_chosen !== true ||
+          f.name_kind === "default" ||
+          proposedLname === superseded ||
+          (heldRole.autoName === 0 &&
+            (replay || proposedLname === existingLname)));
       if (
         shouldSync &&
         !nameTaken(sql, f.namespace, heldRole.name, f.global, existing.id, now)
@@ -2458,7 +2466,8 @@ function agentUp(
   // served to it (fetch, flush, ack and the inbox cap take rowid > it).
   if (existing)
     sql.exec(
-      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      "update agents set last_join_name = ?, namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      joinName,
       f.namespace,
       name,
       f.kind,
@@ -2472,8 +2481,8 @@ function agentUp(
     );
   else
     sql.exec(
-      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, session_start_rowid)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
+      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, last_join_name, session_start_rowid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
       id,
       OWNER_ORG_ID,
       f.namespace,
@@ -2484,6 +2493,7 @@ function agentUp(
       f.global ? 1 : 0,
       now,
       now,
+      joinName,
     );
   // #2311: the harness says a user or a peer named this session. Never undone here.
   if (f.name_chosen === true && f.name_kind !== "default")
@@ -7967,6 +7977,11 @@ export class BusHub extends DurableObject<Env> {
         ? { codexVerdicts: true }
         : {}),
     } satisfies Attachment);
+    // The first announcement per ref on this socket establishes its title baseline.
+    this.ctx.storage.sql.exec(
+      "update agents set last_join_name = null where machine_id = ? and live = 1 and last_join_name is not null",
+      machineId,
+    );
     // open-bus #422: online again; the offline clock stops.
     this.ctx.storage.sql.exec(
       "update machines set disconnected_at = null where id = ? and disconnected_at is not null",
