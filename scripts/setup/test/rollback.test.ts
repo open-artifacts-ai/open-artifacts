@@ -115,7 +115,7 @@ describe("--rollback", () => {
     expect(HELP).toMatch(/never touches D1/i);
   });
 
-  it("rolls back, runs nothing else, and swaps the state", async () => {
+  it("rolls back under the protocol latch and swaps the state", async () => {
     const w = await twice();
     expect(await run(ROLLBACK, w.deps, ROOT)).toBe(0);
     expect(parse(w)).toEqual([
@@ -127,7 +127,21 @@ describe("--rollback", () => {
       },
     ]);
     expect(w.ops).toEqual(["rollback ver-1"]);
-    expect(w.argv.at(-1)).toContain(
+    const claim = w.argv.findIndex((arg) =>
+      arg.includes("SELECT 'upload_rollback_epoch', 'busy:"),
+    );
+    const mutate = w.argv.findIndex((arg) =>
+      arg.includes("exec wrangler rollback"),
+    );
+    const release = w.argv.findIndex((arg) =>
+      arg.includes("SET value = 'idle:"),
+    );
+    expect(claim).toBeGreaterThanOrEqual(0);
+    expect(mutate).toBeGreaterThan(claim);
+    expect(release).toBeGreaterThan(mutate);
+    expect(
+      w.argv.find((arg) => arg.includes("exec wrangler rollback")),
+    ).toContain(
       "rollback ver-1 --name open-artifacts --message oa:setup --rollback -y",
     );
     expect(w.state()).toMatchObject({
@@ -221,7 +235,9 @@ describe("--rollback", () => {
   it("passes --name to wrangler rollback", async () => {
     const w = await twice();
     expect(await run(ROLLBACK, w.deps, ROOT)).toBe(0);
-    expect(w.argv.at(-1)).toContain(
+    expect(
+      w.argv.find((arg) => arg.includes("exec wrangler rollback")),
+    ).toContain(
       "rollback ver-1 --name open-artifacts --message oa:setup --rollback -y",
     );
   });

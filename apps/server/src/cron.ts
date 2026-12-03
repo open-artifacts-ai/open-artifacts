@@ -348,8 +348,8 @@ function daily(
   logInfo("cron_daily_ran", { day: utcDay(now), via });
   ctx.waitUntil(
     Promise.allSettled([
-      purgeDeleted(env, now),
-      sweepUploads(env, now),
+      purgeDeleted(env, now, true),
+      sweepUploads(env, now, "daily"),
       sweepPictures(env, now),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),

@@ -24,6 +24,17 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { sha256Sink } from "../util/digest.js";
+import {
+  admitStage,
+  journalLegacy,
+  putStaged,
+  reclaimStages,
+  stageUnavailable,
+  stagingActive,
+  sweepLegacyJournal,
+  sweepStaging,
+  sweepUploadMarkers,
+} from "./upload-staging.js";
 
 const CONTENT_TYPE =
   /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*(\s*;\s*[a-z0-9_.+-]+=("[^"\\\r\n]*"|[a-z0-9_.+-]+))*$/i;
@@ -89,9 +100,11 @@ export async function createUpload(
     );
   // A missing or short key fails here, before any row is written.
   await signingKey(env);
+  const staged = await stagingActive(env);
   const db = env.DB;
   const stmts: D1PreparedStatement[] = [];
   let artifactId = input.artifactId;
+  const reserve = artifactId === undefined;
   const who = callerOf(user);
   // Reserving or uploading into a new artifact is a create (capped callers can't).
   const mayCreate = () => {
@@ -131,25 +144,49 @@ export async function createUpload(
   // (Without a size it is checked at PUT, against the measured bytes.)
   if (declared !== undefined) await requireFreeStorage(env, declared);
   const uploadId = newId();
-  stmts.push(
-    db
-      .prepare(
-        `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, expected_sha256)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        uploadId,
-        artifactId,
-        user.id,
-        `files/${artifactId}/${newId()}`,
-        declared ?? 0,
-        contentType,
-        p.path,
-        now,
-        input.sha256 ?? null,
-      ),
-  );
-  await db.batch(stmts);
+  if (staged) {
+    const fields = {
+      id: uploadId,
+      artifactId,
+      userId: user.id,
+      size: declared ?? 0,
+      type: contentType,
+      path: p.path,
+      digest: input.sha256 ?? null,
+      now,
+      reserve,
+    };
+    if (!(await admitStage(env, fields))) {
+      await sweepStaging(env, now, user.id);
+      if (!(await admitStage(env, fields))) throw stageUnavailable();
+    }
+  } else {
+    stmts.push(
+      db
+        .prepare(
+          `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, expected_sha256)
+         select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+         where not exists (select 1 from upload_purge_fences where artifact_id = ?2)
+           and (exists (select 1 from artifacts where id = ?2 and deleted_at is null)
+             or (not exists (select 1 from artifacts where id = ?2)
+               and exists (select 1 from reserved_artifacts where id = ?2 and user_id = ?3)))
+         returning id`,
+        )
+        .bind(
+          uploadId,
+          artifactId,
+          user.id,
+          `files/${artifactId}/${newId()}`,
+          declared ?? 0,
+          contentType,
+          p.path,
+          now,
+          input.sha256 ?? null,
+        ),
+    );
+    const inserted = await db.batch(stmts);
+    if (!inserted.at(-1)?.results.length) throw notFound();
+  }
   const exp = Math.floor(now / 1000) + LIMITS.uploadUrlTtlSec;
   const sig = await signUpload(env, uploadId, exp);
   return {
@@ -179,8 +216,9 @@ export async function putUpload(
   if (Number(exp) * 1000 <= now) throw notFound();
   if (!(await hmacVerify(await signingKey(env), `${uploadId}:${exp}`, sig)))
     throw notFound();
+  await stagingActive(env);
   const row = await env.DB.prepare(
-    "select r2_key, size, content_type, expected_sha256 from uploads where id = ? and consumed = 0",
+    "select r2_key, size, content_type, expected_sha256, user_id, durable_key from uploads where id = ? and consumed = 0",
   )
     .bind(uploadId)
     .first<{
@@ -188,6 +226,8 @@ export async function putUpload(
       size: number;
       content_type: string;
       expected_sha256: string | null;
+      user_id: string;
+      durable_key: string | null;
     }>();
   if (!row) throw notFound();
   const len = req.headers.get("content-length");
@@ -221,9 +261,18 @@ export async function putUpload(
   }
   // Unsized: refuse an over-cap instance before storing anything (re-checked on the measured bytes below).
   if (measure) await requireFreeStorage(env, Number(len));
+  if (row.durable_key) {
+    const length = Number(len);
+    if (length <= 0)
+      throw new ApiError(
+        "bad_request",
+        "The body is empty. Send the file's bytes.",
+      );
+    return putStaged(env, uploadId, row.user_id, req, length, now);
+  }
   // Write-once: claim the slot atomically (received_at = -1 while in flight).
   const claim = await env.DB.prepare(
-    "update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0",
+    "update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0 and not exists (select 1 from upload_purge_fences where artifact_id = uploads.artifact_id)",
   )
     .bind(uploadId)
     .run();
@@ -233,6 +282,7 @@ export async function putUpload(
       "Upload already received. Create a new one with create_upload to send different bytes.",
     );
   const release = async () => {
+    await stagingActive(env);
     await env.FILES.delete(row.r2_key).catch(() => {});
     await env.DB.prepare(
       "update uploads set received_at = null where id = ? and received_at = -1",
@@ -302,37 +352,63 @@ export async function putUpload(
       throw e;
     }
   }
-  await env.DB.prepare(
-    "update uploads set size = ?, received_at = ?, digest = ? where id = ? and received_at = -1",
+  const completed = await env.DB.prepare(
+    "update uploads set size = ?, received_at = ?, digest = ? where id = ? and received_at = -1 and consumed = 0",
   )
     .bind(finalSize, now, digest, uploadId)
     .run();
+  if (!completed.meta.changes)
+    throw new ApiError("conflict", "This upload expired. Create a new upload.");
 }
 
 const SWEEP_BATCH = 500;
+// uploads.consumed is a state: 0 available, 1 published, 2 claimed for expiry.
+// Both PUT and the publish batch require exactly 0.
+const EXPIRY_CLAIMED = 2;
 
 /**
- * Deletes unconsumed uploads older than LIMITS.uploadTtlHours (row + R2 object),
- * then reservations that old with no artifact and no remaining upload.
+ * Claims expired uploads before deleting their R2 objects. A PUT in flight
+ * still owns its key and can finish or release it before a later sweep.
+ * Then deletes expired reservations with no artifact and no remaining upload.
  * Returns the number of uploads deleted.
  */
-export async function sweepUploads(env: Env, now: number): Promise<number> {
+export async function sweepUploads(
+  env: Env,
+  now: number,
+  maintenance: "all" | "legacy" | "daily" = "all",
+): Promise<number> {
+  const staged = await stagingActive(env);
   const cutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const db = env.DB;
+  if (staged) await journalLegacy(env, cutoff);
   const { results } = await db
     .prepare(
-      "select id, r2_key from uploads where consumed = 0 and created_at < ? limit ?",
+      `update uploads set consumed = ${EXPIRY_CLAIMED}
+       where id in (
+         select id from uploads
+         where durable_key is null and received_at is not -1
+           and (consumed = ${EXPIRY_CLAIMED} or (consumed = 0 and created_at < ?))
+         limit ?
+       )
+       returning id, r2_key`,
     )
     .bind(cutoff, SWEEP_BATCH)
     .all<{ id: string; r2_key: string }>();
+  let deleted = 0;
   if (results.length) {
+    // A lost D1 reply leaves durable claims for the next sweep. Concurrent
+    // sweeps may delete the same keys: claims never reopen and keys aren't reused.
+    // Keep the rows and reservations until R2 acknowledges deletion.
+    await stagingActive(env); // Check the rollback floor before R2 deletion.
     await env.FILES.delete(results.map((r) => r.r2_key));
-    await db
+    const removed = await db
       .prepare(
-        "delete from uploads where id in (select value from json_each(?))",
+        `delete from uploads where consumed = ${EXPIRY_CLAIMED}
+           and id in (select value from json_each(?))`,
       )
       .bind(JSON.stringify(results.map((r) => r.id)))
       .run();
+    deleted = removed.meta.changes;
   }
   await db
     .prepare(
@@ -342,5 +418,27 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
     )
     .bind(cutoff)
     .run();
-  return results.length;
+  if (staged && maintenance !== "legacy") {
+    // Daily-only schedulers alternate between one lease and a marker page.
+    // Persist the turn so a missed invocation cannot starve either queue.
+    const queue =
+      maintenance === "daily"
+        ? await db
+            .prepare(
+              `insert into settings (key, value) values ('upload_daily_queue', 'lease')
+               on conflict (key) do update set value =
+                 case settings.value when 'lease' then 'markers' else 'lease' end
+               returning value`,
+            )
+            .first<string>("value")
+        : undefined;
+    if (maintenance === "all" || queue === "lease")
+      deleted += await reclaimStages(env, now, undefined, {
+        nightly: queue === "lease",
+      });
+    if (maintenance === "all" || queue === "markers")
+      await sweepUploadMarkers(env, true);
+  }
+  await sweepLegacyJournal(env, staged);
+  return deleted;
 }
