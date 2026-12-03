@@ -9,6 +9,7 @@ import {
   readUploadProtocol,
   releaseUploadRollback,
 } from "./upload-protocol.ts";
+import { UPLOAD_MAINTENANCE_READY } from "../../../apps/server/src/maintenance-capability.ts";
 import { currentVersion } from "./worker.ts";
 
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
@@ -101,6 +102,14 @@ export async function rollbackCommand(
         "Activation and rollback are separate commands.",
       );
       return 1;
+    }
+    if (v["activate-upload-staging"] && !UPLOAD_MAINTENANCE_READY) {
+      report(
+        "action_required",
+        "upload_activation",
+        "This staging foundation cannot activate uploads. Install the validated scheduler repair, then obtain fresh serving-version and drain proof.",
+      );
+      return 2;
     }
     try {
       const current = await readUploadProtocol(wrangler, name);
