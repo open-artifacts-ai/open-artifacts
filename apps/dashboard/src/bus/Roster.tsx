@@ -6,10 +6,16 @@
 // namespace rail and the table it scoped are gone: the list is full width,
 // groups its rows by project, and takes a search box and chips instead.
 // Projects and roles now live in Settings › Agents (#3590, slice 1).
+//
+// Option C (Leo's typed pick, 2026-12-03, mockup JYp9pz9P4i6ckiDu v3, thread
+// MTJgmfJntajacAAX) puts a project rail back, as navigation this time: one
+// column of projects, machines and apps that scopes the same list. It shares
+// the list's `Chip` state, so the rail and the chips are one selection, and on
+// a phone it collapses to one picker line above the list.
 import type { BusAgent, BusRole } from "@oa/shared";
 import { Button, useIsMobile } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useAwayRoleAction,
   useBusAgents,
@@ -21,7 +27,9 @@ import { Notice } from "../layout/Notice";
 import { muted } from "../settings/ui";
 import { agentLocation, appName } from "./AgentApp";
 import { AgentPanel } from "./AgentPanel";
+import { AgentRail } from "./AgentRail";
 import { AgentsList } from "./AgentsList";
+import { railIsFlat } from "./agentRailModel";
 import {
   awayAge,
   type Chip,
@@ -31,6 +39,7 @@ import {
   rowsOf,
   selectedRow,
 } from "./agentRows";
+import { shortMachine } from "./format";
 import {
   globalsFrom,
   globalsLine,
@@ -96,7 +105,7 @@ function AwayName({
         <div className={muted}>
           {[
             role.awayMachine &&
-              `on ${agentLocation(role.awayMachine.split(".")[0])}`,
+              `on ${agentLocation(shortMachine(role.awayMachine))}`,
             awayAge(role.awaySince),
           ]
             .filter(Boolean)
@@ -131,7 +140,7 @@ function AwayName({
             </option>
             {targets.map((a) => (
               <option key={a.id} value={a.id}>
-                {appName(a)} on {agentLocation(a.machineLabel.split(".")[0])}
+                {appName(a)} on {agentLocation(shortMachine(a.machineLabel))}
               </option>
             ))}
           </select>
@@ -213,6 +222,20 @@ export function scopeName(
   }
 }
 
+/** The page's columns, with the rail and without it. */
+const COLS = {
+  rail: {
+    grid: "min-[768px]:grid-cols-[minmax(0,1fr)_340px] min-[1024px]:grid-cols-[176px_minmax(0,1fr)_320px]",
+    list: "min-[1024px]:col-start-2",
+    panel: "min-[1024px]:col-start-3",
+  },
+  flat: {
+    grid: "min-[768px]:grid-cols-[minmax(0,1fr)_340px]",
+    list: "min-[1024px]:col-start-1",
+    panel: "min-[1024px]:col-start-2",
+  },
+} as const;
+
 /** The list and the panel, for the agents in view. */
 export function AgentRoster({ scope: raw }: { scope?: string }) {
   const agents = useBusAgents();
@@ -228,6 +251,20 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
   /** Closed by its ×, or never opened on a phone. */
   const [closed, setClosed] = useState(false);
   const [freed, setFreed] = useState<string | null>(null);
+  /** The panel, so a phone can bring it into view when a tap opens it. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // A phone stacks the panel under the list, so the tap that opens it is
+  // usually a screen above it. Bring it into view and move focus with it, or
+  // the panel is open and nobody can see it (#3663, Design).
+  useEffect(() => {
+    if (!stacked || closed || picked === null) return;
+    const el = panelRef.current;
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    // preventScroll: the panel is already where it should be.
+    el.focus?.({ preventScroll: true });
+  }, [stacked, closed, picked]);
 
   if (agents.isPending || roles.isPending)
     return <p className={`m-0 ${muted}`}>Loading…</p>;
@@ -288,10 +325,26 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
     setPicked(a.id);
     setClosed(false);
   };
+  // Nothing to choose between (one project, one machine, one app) means no
+  // rail column at all, so a small roster keeps the whole width for the list.
+  const rail = !railIsFlat(view.named);
+  // Three columns at 1024 and wider: the rail, the list, the panel. Below that
+  // the rail collapses to one picker line above the list, so a phone keeps its
+  // page for the list (#3533 option C).
+  const cols = rail ? COLS.rail : COLS.flat;
   return (
     <div className="grid min-w-0 gap-[var(--oa-space-5)]">
-      <div className="grid min-w-0 items-start gap-[var(--oa-space-4)] min-[768px]:grid-cols-[minmax(0,1fr)_340px] min-[768px]:gap-[var(--oa-space-7)]">
-        <div className="grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-1">
+      <div
+        className={`grid min-w-0 items-start gap-[var(--oa-space-4)] min-[768px]:gap-[var(--oa-space-7)] ${cols.grid}`}
+      >
+        {rail && (
+          <div className="min-w-0 min-[1024px]:col-start-1 min-[1024px]:row-span-2 min-[1024px]:row-start-1">
+            <AgentRail rows={view.named} chip={chip} onChip={setChip} />
+          </div>
+        )}
+        <div
+          className={`grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-2 min-[1024px]:row-start-1 ${cols.list}`}
+        >
           <AgentsList
             groups={view.groups}
             counts={view.counts}
@@ -304,6 +357,7 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
             onUnnamed={setUnnamedOpen}
             selectedId={activeId}
             onSelect={pick}
+            rail={rail}
             {...(scopeLabel && {
               scopeName: scopeLabel,
               onClearScope: () => void navigate({ to: "/agents" }),
@@ -315,7 +369,12 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
             the list. The left rule is the wrapper's, so the panel itself is a
             card on a phone only. */}
         {showPanel && (
-          <div className="min-w-0 min-[768px]:col-start-2 min-[768px]:row-span-2 min-[768px]:row-start-1 min-[768px]:border-s min-[768px]:border-border min-[768px]:ps-[var(--oa-space-5)]">
+          <div
+            ref={panelRef}
+            // Focusable only so the tap that opens it can move focus here.
+            tabIndex={-1}
+            className={`min-w-0 outline-none min-[768px]:col-start-2 min-[768px]:row-span-2 min-[768px]:row-start-1 min-[768px]:border-s min-[768px]:border-border min-[768px]:ps-[var(--oa-space-5)] ${cols.panel}`}
+          >
             <AgentPanel
               row={row}
               info={row ? panelInfo(row, view.shown) : null}
@@ -328,7 +387,9 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
         )}
         {/* The page's help, under the list on a wide screen and last on a
             phone, so a clicked agent's details come before it. */}
-        <div className="grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-2">
+        <div
+          className={`grid min-w-0 content-start gap-[var(--oa-space-3)] min-[768px]:col-start-1 min-[768px]:row-start-3 min-[1024px]:row-start-2 ${cols.list}`}
+        >
           {scope.kind === "ns" && globalsFrom(list, scope.ns) > 0 && (
             <p className={`m-0 ${muted}`}>
               {globalsLine(globalsFrom(list, scope.ns))}
