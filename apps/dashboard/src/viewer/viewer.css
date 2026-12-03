@@ -753,9 +753,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
-/* ProseMirror turns ligatures off; the render keeps them, and "ff"/"fi" change
-   the advance, so a line can wrap one word earlier. Same shaping as the render. */
+/* Keep normal ligatures, matching the render. Disable only editor kerning:
+   Chromium otherwise spends seconds laying out megabyte unbroken text runs. */
 .oa-doc-prose.ProseMirror {
+  font-kerning: none;
   font-variant-ligatures: normal;
   font-feature-settings: normal;
   /* break-spaces counts a space at a line's end toward its width, so a word

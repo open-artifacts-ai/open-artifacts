@@ -95,9 +95,9 @@ test("real local comment anchor survives a remote edit and reload", async ({
     .poll(() =>
       page.locator(".ProseMirror").evaluate((node) => {
         const content = node.cloneNode(true) as HTMLElement;
-        content
-          .querySelectorAll(".oa-doc-caret")
-          .forEach((caret) => caret.remove());
+        content.querySelectorAll(".oa-doc-caret").forEach((caret) => {
+          caret.remove();
+        });
         return content.textContent;
       }),
     )
