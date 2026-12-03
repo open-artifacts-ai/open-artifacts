@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.312.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.0...v0.312.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** check Codex thread locks every sync on Linux ([#3642](https://github.com/open-artifacts-ai/open-artifacts/issues/3642)) ([42a8ef8](https://github.com/open-artifacts-ai/open-artifacts/commit/42a8ef8ed328f38fcadd199f204246558aa9aad2))
+
+## [0.312.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.311.0...v0.312.0) (2026-12-03)
+
+
+### Features
+
+* **notifications:** the new Settings page, one interrupt level, a pause, and a test notification ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024)) ([#3615](https://github.com/open-artifacts-ai/open-artifacts/issues/3615)) ([01fb1b6](https://github.com/open-artifacts-ai/open-artifacts/commit/01fb1b63f279dfabda03b63bded8545228080ab3))
+
+## [0.311.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.310.0...v0.311.0) (2026-12-03)
+
+
+### Features
+
+* **inbox:** the red dot counts what the list shows, and the unused kinds go ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 5) ([#3640](https://github.com/open-artifacts-ai/open-artifacts/issues/3640)) ([28dec48](https://github.com/open-artifacts-ai/open-artifacts/commit/28dec487ba68c83b3393b89440421c0b1a982ae5))
+* **setup:** no push key step, no VAPID env ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 6) ([#3641](https://github.com/open-artifacts-ai/open-artifacts/issues/3641)) ([f7d7178](https://github.com/open-artifacts-ai/open-artifacts/commit/f7d7178fe433f95236b4b82a24a680971590c89b))
+
+## [0.310.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.1...v0.310.0) (2026-12-03)
+
+
+### Features
+
+* **sites:** pin a Hub page's version, and publish latest again ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313)) ([#3639](https://github.com/open-artifacts-ai/open-artifacts/issues/3639)) ([904439a](https://github.com/open-artifacts-ai/open-artifacts/commit/904439afe8040ec0c84fb5f46890706d37e32fa2))
+
 ## [0.309.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.309.0...v0.309.1) (2026-12-02)
 
 
