@@ -15,7 +15,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { runtimeStub } from "../runtime/do.js";
 import { askerFaces, type CommentViewer, eligibleDecider } from "./comments.js";
-import { isOutsideUser } from "./mention-guards.js";
+import { isGuestUser, isOutsideUser } from "./mention-guards.js";
 import { getUsers } from "./users.js";
 
 /** Searches one member may make per minute. */
@@ -114,6 +114,7 @@ export async function mentionCandidates(
   threadId?: string,
   pass?: { within?: string[] },
 ): Promise<MentionCandidates> {
+  if (pass ? isGuestUser(me) : isOutsideUser(env, me)) return { items: [] };
   const q = rawQ.trim().toLowerCase();
   if (q.length > MENTION_CANDIDATES_Q_MAX)
     throw new ApiError("bad_request", "Invalid search");

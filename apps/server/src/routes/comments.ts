@@ -70,7 +70,7 @@ import {
   withdrawAsk,
 } from "../services/comments.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
-import { isOutsideMember, isOutsideUser } from "../services/mention-guards.js";
+import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
 import { utf8Decoder } from "../util/text.js";
@@ -832,7 +832,7 @@ export function mountComments(app: AppType): void {
   app.post(`${ART}/mention-candidates`, async (c) => {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const user = c.var.user;
-    if (!user) return c.json({ items: [] });
+    if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
     const raw = MentionCandidatesBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
@@ -858,8 +858,7 @@ export function mountComments(app: AppType): void {
       )?.ask;
       if (!ask?.canPass) return c.json({ items: [] });
       passWithin = ask.passWithin;
-    } else if (await isOutsideMember(c.env, user.id))
-      return c.json({ items: [] });
+    }
     return c.json(
       await mentionCandidates(
         c.env,
