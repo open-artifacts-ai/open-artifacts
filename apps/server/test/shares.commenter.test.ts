@@ -3,7 +3,9 @@ import { env } from "cloudflare:workers";
 import { type DataDoc, type Member, newId, R, type Share } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
+import { enforce, ROUTE_POLICY } from "../src/auth/route-policy.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
@@ -92,6 +94,19 @@ describe("a commenter share", () => {
     expect(res.status).toBe(201);
     const t = (await res.json()) as { id: string };
     expect((await replyTo(id, t.id, guest)).status).toBe(201);
+  });
+
+  it("requires a commenter share for guest deletes at the route policy gate", async () => {
+    const id = await page();
+    const policy =
+      ROUTE_POLICY[
+        "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId"
+      ];
+    const check = () => enforce(policy, callerOf(guest.member), E, () => id);
+    await share(id, guest.email, "viewer");
+    await expect(check()).rejects.toMatchObject({ code: "not_found" });
+    await share(id, guest.email, "commenter");
+    await expect(check()).resolves.toBeUndefined();
   });
 
   it("keeps replies when a shared guest deletes their first comment", async () => {
