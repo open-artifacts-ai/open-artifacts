@@ -28,6 +28,7 @@ import { billingContext, errorCopy } from "../api/errorCopy";
 import { useLoginSettings } from "../api/loginSettings";
 import { SETUP, shortDate } from "../api/memberSetup";
 import {
+  useHandOverBilling,
   useInviteMember,
   useMembers,
   usePatchMember,
@@ -78,7 +79,7 @@ import { TransferDialog } from "./Transfer";
 import { errorText, muted, ReadOnlyNote, SettingsCard, STACK } from "./ui";
 
 type Assignable = "admin" | "member";
-/** Owner is never offered, to anyone. */
+/** Roles available for an invite or ordinary role change. */
 const ROLES: { value: Assignable; label: string }[] = [
   { value: "admin", label: "Admin" },
   { value: "member", label: "Member" },
@@ -104,6 +105,7 @@ function RoleSelect({
   label,
   value,
   placeholder,
+  onMakeOwner,
   onChange,
   disabled,
 }: {
@@ -111,13 +113,17 @@ function RoleSelect({
   label: string;
   value: Assignable | undefined;
   placeholder?: string;
+  onMakeOwner?: () => void;
   onChange: (role: Assignable) => void;
 }) {
   return (
     <Select
       value={value ?? ""}
       disabled={disabled}
-      onValueChange={(v) => onChange(v as Assignable)}
+      onValueChange={(v) => {
+        if (v === "owner") onMakeOwner?.();
+        else if (v === "member" || v === "admin") onChange(v);
+      }}
     >
       <SelectTrigger
         aria-label={label}
@@ -136,6 +142,7 @@ function RoleSelect({
             {r.label}
           </SelectItem>
         ))}
+        {onMakeOwner && <SelectItem value="owner">Make owner</SelectItem>}
       </SelectContent>
     </Select>
   );
@@ -439,11 +446,13 @@ function Row({
   you,
   spaces,
   owner,
+  otherOwners,
   frozen,
   staff = false,
 }: {
   /** #2632: the viewer is an owner or admin: the Setup column shows. */
   staff?: boolean;
+  otherOwners: Member[];
   /** The plan locked the instance (cap "plan"): reads stay, every write control is off. */
   frozen: boolean;
   m: Member;
@@ -456,6 +465,10 @@ function Row({
   const denyAdmin = (id: string) => denyMember(id, ADMIN_ONLY);
   const patch = usePatchMember(denyAdmin, denyMember);
   const [confirm, setConfirm] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [nextContact, setNextContact] = useState("");
+  const handOver = useHandOverBilling();
   const [moving, setMoving] = useState(false);
   const [restricting, setRestricting] = useState(false);
   const [lifting, setLifting] = useState(false);
@@ -506,6 +519,7 @@ function Row({
                 @{m.handle}
               </span>
             )}
+            {m.billingContact && <span className={muted}>Billing contact</span>}
             {you && <span className="text-muted-foreground"> (you)</span>}
             {why && (
               <Badge
@@ -529,7 +543,14 @@ function Row({
           )}
         </div>
       </div>
-      {locked ? (
+      {locked &&
+      !(
+        m.role === "owner" &&
+        owner &&
+        !you &&
+        !m.billingContact &&
+        otherOwners.length > 0
+      ) ? (
         <Badge variant="outline" className="justify-self-start">
           {ROLE_LABEL[m.role]}
         </Badge>
@@ -537,7 +558,14 @@ function Row({
         <RoleSelect
           label={`Role for ${label}`}
           value={m.role === "admin" || m.role === "member" ? m.role : undefined}
-          placeholder="Guest"
+          placeholder={ROLE_LABEL[m.role]}
+          onMakeOwner={
+            owner &&
+            (m.role === "member" || m.role === "admin") &&
+            (m.status ?? "active") === "active"
+              ? () => setPromoting(true)
+              : undefined
+          }
           disabled={frozen}
           onChange={(role) => {
             clearDenied(m.id);
@@ -562,7 +590,16 @@ function Row({
         )}
         {lastSeen(m.lastSeenAt)}
       </span>
-      {locked ? (
+      {owner && (you || m.billingContact) && otherOwners.length > 0 ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={frozen}
+          onClick={() => setLeaving(true)}
+        >
+          {you ? "Leave instance" : "Change billing contact"}
+        </Button>
+      ) : locked ? (
         <span />
       ) : (
         <DropdownMenu>
@@ -643,6 +680,74 @@ function Row({
           {denied}
         </p>
       )}
+      <ConfirmDialog
+        open={leaving}
+        onClose={() => setLeaving(false)}
+        title={you ? "Leave this instance?" : "Change billing contact?"}
+        body={
+          m.billingContact ? (
+            <label>
+              {you
+                ? "Hand billing to another owner before you leave."
+                : "Choose the owner who will receive billing emails."}
+              <select
+                aria-label="New billing contact"
+                value={nextContact}
+                onChange={(event) => setNextContact(event.target.value)}
+              >
+                <option value="">Choose an owner</option>
+                {otherOwners.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {personName(person)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p>
+              You will lose access. The other owners will keep managing the
+              instance.
+            </p>
+          )
+        }
+        confirm={m.billingContact ? "Hand over billing" : "Leave instance"}
+        disabled={m.billingContact && !nextContact}
+        pending={m.billingContact ? "Handing over billing…" : "Leaving…"}
+        busy={handOver.isPending || remove.isPending}
+        onConfirm={() => {
+          if (m.billingContact) {
+            handOver.mutate(
+              { fromId: m.id, toId: nextContact },
+              {
+                onSuccess: () => {
+                  if (!you) setLeaving(false);
+                },
+              },
+            );
+            return;
+          }
+          void remove.mutateAsync(m.id).then(
+            () => window.location.assign("/"),
+            () => {},
+          );
+        }}
+      />
+      <ConfirmDialog
+        open={promoting}
+        onClose={() => setPromoting(false)}
+        title={`Make ${label} an owner?`}
+        body={
+          <p>
+            Owners can give others ownership, change admins’ roles, and manage
+            sign-in settings.
+          </p>
+        }
+        confirm="Make owner"
+        onConfirm={() => {
+          clearDenied(m.id);
+          patch.mutate({ id: m.id, role: "owner" });
+        }}
+      />
       {moving && <TransferDialog member={m} onClose={() => setMoving(false)} />}
       <ConfirmDialog
         open={resetting}
@@ -776,6 +881,10 @@ export function Members() {
   const departed = useDeparted(state.status === "authed" ? state.me : null);
   // Every removed person, artifacts or not, each with Restore (parity 1).
   const admin = seesDeparted(state.status === "authed" ? state.me : null);
+  const activeOwners = (q.data ?? []).filter(
+    (person) =>
+      person.role === "owner" && (person.status ?? "active") === "active",
+  );
   const removedQ = useMembers("removed", admin);
   const removed = (removedQ.data ?? []).filter((m) => m.status === "removed");
   const [showRemoved, setShowRemoved] = useState(false);
@@ -880,6 +989,9 @@ export function Members() {
                     you={m.id === me?.id}
                     spaces={spaces}
                     owner={owner}
+                    otherOwners={activeOwners.filter(
+                      (other) => other.id !== m.id,
+                    )}
                     frozen={frozen}
                     staff={admin}
                   />

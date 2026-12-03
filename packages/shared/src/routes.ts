@@ -325,6 +325,8 @@ export const R = {
   usage: "/api/v1/usage",
   /** Hosted billing. POST BillingCheckoutInput -> BillingUrl (the Stripe Checkout page). Org owner or admin in an interactive cookie session only (a PAT, OAuth grant or MCP agent is 404; else 404); 404 off hosted; 503 billing_unavailable. */
   billingCheckout: "/api/v1/billing/checkout",
+  /** POST BillingContactChange: hand billing to another active instance owner. */
+  billingContact: "/api/v1/billing/contact",
   /** POST {} -> BillingUrl (the Stripe Customer Portal). Same rules as billingCheckout. */
   billingPortal: "/api/v1/billing/portal",
   /** POST {} -> BillingUsage: this month's creator count, sent to billing now. Same rules as billingCheckout. */

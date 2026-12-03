@@ -65,6 +65,7 @@ import {
   AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
+  BillingContactChangeSchema,
   type BusAgent,
   type BusMachine,
   CopyArtifactInputSchema,
@@ -457,6 +458,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -1906,16 +1911,54 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
     http.delete("*/api/v1/members/:id", ({ params }) => {
       const i = byId(members, (m) => m.id, params.id);
       if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
+      return noContent();
+    }),
+    http.post("*/api/v1/billing/contact", async ({ request }) => {
+      if (!opts.hosted || me.user.role !== "owner" || me.auth?.cap != null)
+        return notFound();
+      const parsed = await body(request, BillingContactChangeSchema);
+      if (parsed.error) return parsed.error;
+      const { fromId, toId } = parsed.data;
+      if (
+        !members.some((person) => person.id === fromId && person.billingContact)
+      )
+        return err("conflict", "The billing contact has changed");
+      const target = members.find(
+        (person) => person.id === toId && person.role === "owner",
+      );
+      if (!target) return badRequest("Choose an active owner");
+      for (const person of members) delete person.billingContact;
+      target.billingContact = true;
       return noContent();
     }),
     http.get("*/api/v1/tokens", () => HttpResponse.json(tokens)),

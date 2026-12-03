@@ -278,8 +278,32 @@ export async function upsertOnLogin(
   // Only the admitting writes below carry it: a refusal writes nothing.
   const auditQ = signIn ? signInAuditByEmail(env, e, signIn.provider) : null;
   const owner = normalizeEmail(env.OWNER_EMAIL ?? "");
-  if (owner && e === owner)
-    return toMember(await upsert(env, e, name, "owner", true, auditQ));
+  if (owner && e === owner) {
+    // Bootstrap once. A departed or demoted founder signs in under the same
+    // rules as any other existing member while another owner is active.
+    const now = Date.now();
+    const bootstrap = stmt(
+      env.DB,
+      `insert into users
+      (id, email, name, role, created_at, last_seen_at)
+      select ?1, ?2, ?3, 'owner', ?4, ?4
+      where not exists (select 1 from users where role = 'owner' and status = 'active')
+      on conflict(email) do update set role = 'owner', last_seen_at = excluded.last_seen_at,
+        name = coalesce(?5, users.name) where users.status = 'active'
+      returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`,
+    ).bind(newId(), e, name ?? defaultName(e), now, name);
+    const statements = [bootstrap];
+    if (auditQ) {
+      const audit = auditQ.toSQL();
+      statements.push(
+        stmt(env.DB, `${audit.sql} and changes() > 0`).bind(...audit.params),
+      );
+    }
+    const [result] =
+      await env.DB.batch<Parameters<typeof toMember>[0]>(statements);
+    const boot = result?.results[0];
+    if (boot) return toMember(boot);
+  }
 
   const db = getDb(env);
   const existing = (

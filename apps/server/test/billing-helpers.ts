@@ -114,6 +114,12 @@ export function fakeBilling(install = INSTALL) {
           Response.json({ ...s.row, asOf: Date.now() }),
         );
       }
+      if (path === "/contact")
+        return answer(
+          path,
+          body,
+          Response.json({ requestId: body.requestId, email: body.toEmail }),
+        );
       if (path === "/usage")
         return answer(
           path,

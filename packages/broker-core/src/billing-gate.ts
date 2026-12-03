@@ -46,7 +46,14 @@ export const BILLING_GATE_ROUTES: Readonly<
 > = {
   GET: ["/tier", "/health"],
   // /seats: the per-member count (#2580); without it every report stopped here.
-  POST: ["/trial/start", "/usage", "/seats", "/checkout", "/portal"],
+  POST: [
+    "/trial/start",
+    "/usage",
+    "/seats",
+    "/checkout",
+    "/portal",
+    "/contact",
+  ],
 };
 
 /** The routes that carry the gate's app host (Stripe redirect URLs). */

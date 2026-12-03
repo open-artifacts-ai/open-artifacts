@@ -117,6 +117,8 @@ export type OrgAction =
   | "settings.read"
   | "settings.manage"
   | "usage.read"
+  /** Transfer the hosted billing contact to another owner. */
+  | "billing.contact"
   /** Hosted billing: Checkout, Portal, the usage report and Me's billing details. Uncapped org owner or admin. */
   | "billing.manage"
   | "tokens.create"
@@ -188,8 +190,8 @@ export const canSelectChatAgent = (
   artifact: { ownerId: string },
 ): boolean => artifact.ownerId === user.id;
 
-/** The instance owner (the one org owner), by role. */
-export const isInstanceOwner = (u: { role: Role }): boolean =>
+/** Instance ownership, by organization role. */
+export const isInstanceOwner = (u: { role: string }): boolean =>
   u.role === "owner";
 
 /**
@@ -596,6 +598,7 @@ export function orgCan(
     case "signin.problems":
     // The install-wide guest summary and its dismissal (parity 2).
     case "notices.manage":
+    case "billing.contact":
     // The login domains and joining rule (#2520).
     case "login.manage":
     // The outside-sharing switch (#2590).
