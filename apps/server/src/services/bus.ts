@@ -1230,14 +1230,8 @@ function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
     if (
       typeof t.thread_source === "string" &&
       CODEX_SPAWNED_SOURCES.has(t.thread_source)
-    ) {
-      // #3593: a spawned thread's call is its root session's agent (the turn's
-      // session_id); with no distinct, well-formed root it fails closed.
-      const root = CodexThreadIdSchema.safeParse(t.session_id);
-      return root.success && root.data !== thread.data
-        ? { status: "ok", session: { kind: "codex", ref: root.data } }
-        : { status: "refused" };
-    }
+    )
+      return { status: "refused" };
     return { status: "ok", session: { kind: "codex", ref: thread.data } };
   }
 

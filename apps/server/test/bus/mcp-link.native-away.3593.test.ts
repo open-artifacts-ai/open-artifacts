@@ -326,33 +326,6 @@ describe("cyberstrike and subagent native refs (#3593)", () => {
     expect(checksOf(s.d)).toEqual([]);
   });
 
-  it("resolves a spawned Codex thread to its root session's agent, and still refuses one with no distinct root", async () => {
-    const s = await scene("codex");
-    const child = uuid();
-    const spawned = (root: unknown) =>
-      codexMeta(child, {
-        "x-codex-turn-metadata": codexTurn(child, {
-          thread_source: "subagent",
-          session_id: root,
-        }),
-      });
-    const ok = await linkRequest(
-      e,
-      s.m.userId,
-      mcpReq(rpcCall("publish_artifact", spawned(s.ref))),
-    );
-    expect(ok.identity?.name).toBe(s.name);
-    for (const root of [child, 42, undefined]) {
-      const bad = await linkRequest(
-        e,
-        s.m.userId,
-        mcpReq(rpcCall("publish_artifact", spawned(root))),
-      );
-      expect(bad.identity).toBeUndefined();
-      expect(bad.why).toBe("no_proof");
-    }
-  });
-
   it("keeps failing closed when more than one harness's keys appear", async () => {
     const s = await scene("antigravity");
     const r = await linkRequest(
