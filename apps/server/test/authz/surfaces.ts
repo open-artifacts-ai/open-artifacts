@@ -1085,6 +1085,25 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/comments`],
     read((id) => `${A(id)}/comments`, 200),
   ),
+  // #3624: a page's chat with its agent reads like its comments, and a write
+  // stops at an empty body (400) after the access rules, so nothing is written.
+  rest(
+    "chat list",
+    "comments.read",
+    [`GET ${ARTS}/chat`],
+    read((id) => `${A(id)}/chat`, 200),
+  ),
+  rest(
+    "chat post",
+    "comments.write",
+    [`POST ${ARTS}/chat`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/chat`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   // #2426 B, #2536: the asks a viewer may see in a page's slots. It reads like
   // the comments (the handler then filters by access to each ask's home page).
   rest(
