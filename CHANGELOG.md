@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.317.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.1...v0.317.0) (2026-12-03)
+
+
+### Features
+
+* **sites:** hub mode for custom-domain sites ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313) Slice 2) ([#3665](https://github.com/open-artifacts-ai/open-artifacts/issues/3665)) ([046357a](https://github.com/open-artifacts-ai/open-artifacts/commit/046357a8887a12657498671f0ea0ef16a86db189))
+
 ## [0.316.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.0...v0.316.1) (2026-12-03)
 
 
