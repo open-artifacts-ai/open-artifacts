@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.327.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.1...v0.327.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **skill:** follow pull requests you open ([#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3753](https://github.com/open-artifacts-ai/open-artifacts/issues/3753)) ([fd04ea5](https://github.com/open-artifacts-ai/open-artifacts/commit/fd04ea564a6b0d94889c00b3eacffa3e7563997c))
+
 ## [0.327.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.0...v0.327.1) (2026-12-03)
 
 
