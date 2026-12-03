@@ -140,6 +140,16 @@ export type AgyConversation = {
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
 export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
 
+/**
+ * #3593: `<agy pid>.conv.<conversation id>.json`, one record per conversation
+ * the hook joined for that agy process (same content as `<pid>.json`, which
+ * stays the one shown last). The hook's shell fast path looks up its own
+ * conversation here, so conversations alternating on one process each skip
+ * Node without a re-join.
+ */
+const convFile = (busHome: string, pid: number, conversationId: string) =>
+  join(agyStateDir(busHome), `${pid}.conv.${conversationId}.json`);
+
 /** Whether a process exists: EPERM means it does. */
 export function pidAlive(pid: number): boolean {
   try {
@@ -161,13 +171,17 @@ export function writeAgyConversation(
 ): void {
   const dir = agyStateDir(busHome);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${c.pid}.json`);
-  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  for (const file of [
+    join(dir, `${c.pid}.json`),
+    convFile(busHome, c.pid, c.conversationId),
+  ]) {
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  }
   for (const name of readdirSync(dir)) {
     // agy S3: the watcher's files of a gone agy process go with its record.
-    const m = /^(\d+)(?:\.watch|\.sent)?\.json$/.exec(name);
+    const m = /^(\d+)(?:\.watch|\.sent|\.conv\.[^/]+)?\.json$/.exec(name);
     if (m && Number(m[1]) !== c.pid && !alive(Number(m[1])))
       rmSync(join(dir, name), { force: true });
   }

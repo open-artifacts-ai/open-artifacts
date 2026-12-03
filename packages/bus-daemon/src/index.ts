@@ -1794,6 +1794,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           a.pid === pid &&
           a.procStart === procStart &&
           a.ref !== ref &&
+          // #3593: only a placeholder that never joined is replaced. A joined
+          // conversation (a /clear's old one, a subagent's parent) keeps its
+          // address: agy cannot tell them apart, and a wrong guess evicts it.
+          a.starting === true &&
           !takenOver.has(a.ref),
       )
       .sort(
@@ -1801,20 +1805,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           Number(b.live) - Number(a.live) ||
           (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
       )[0];
-  /** agy S2: closes every other live conversation of `rec`'s agy process. */
-  const closeAgySiblings = (rec: AgentRecord) => {
+  /**
+   * agy S2: closes the `starting` placeholder (`agy-starting-*`, never joined)
+   * of `rec`'s agy process: the conversation that joined now stands in for it.
+   * Joined conversations are never closed here (#3593): one agy process shows
+   * several (a subagent, a second conversation, alternating resumes) and a
+   * join of one is no sign the others ended. Their end is the process's end
+   * (liveness) or their own leave.
+   */
+  const closeAgyStarting = (rec: AgentRecord) => {
     let closed = false;
     for (const a of agents.all()) {
       if (a.kind !== "antigravity" || !a.live || a.ref === rec.ref) continue;
-      if (a.pid !== rec.pid) continue;
+      if (a.pid !== rec.pid || !a.starting) continue;
       a.live = false;
       a.closedBy = "liveness";
       closed = true;
       agyT.closed(a.ref);
-      ev(
-        "agent_leave",
-        agentFields(a, a.starting ? "joined" : "conversation_switched"),
-      );
+      ev("agent_leave", agentFields(a, "joined"));
     }
     if (closed) announceSessions();
   };
@@ -4695,10 +4703,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             ocServiceStart.set(rec.ref, ocStart(pid));
           }
         }
-        // agy S2: one agy process shows one conversation at a time. A new one
-        // (the first message, /clear, a resumed one) closes the others there.
+        // agy S2: the first join of a process replaces its starting placeholder.
+        // Other joined conversations of the process stay live (#3593).
         if (rec.kind === "antigravity") {
-          closeAgySiblings(rec);
+          closeAgyStarting(rec);
           persistAgy();
         }
         if (rec.kind === "codex") {

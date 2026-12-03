@@ -49,7 +49,10 @@ const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
  * PreInvocation (before each model call) also covers a resumed one
  * (`agy --conversation`, `-c`). So that a call costs no Node start, the shell
  * says `{}` itself when the conversation agy names in the hook's env is
- * already the one recorded for this agy process AND the watcher its watch
+ * already one recorded for this agy process (a file per conversation, #3593,
+ * so conversations alternating on one process each hit it; the shell then
+ * copies that record over `<pid>.json`, the one shown last, which the
+ * watcher and the MCP server read) AND the watcher its watch
  * file names still runs (agy S3). A watcher that died, even by SIGKILL, so
  * sends the next call to Node, which asks the session to start it again;
  * Node also checks the watcher's start time, which the shell can't.
@@ -58,9 +61,11 @@ export function agyHookCommand(busBin: string[], busHome: string): string {
   const argv = [...busBin, "agy-hello"].map(sh).join(" ");
   return (
     `export OA_BUS_HOME=${sh(busHome)}; ` +
-    `d="$OA_BUS_HOME/antigravity"; ` +
+    `d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; ` +
     `if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && ` +
-    `grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$d/$PPID.json" 2>/dev/null && ` +
+    `grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && ` +
+    `{ cmp -s "$f" "$d/$PPID.json" 2>/dev/null || ` +
+    `{ cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; } && ` +
     `p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && ` +
     `[ -n "$p" ] && kill -0 "$p" 2>/dev/null; ` +
     `then echo '{}'; else exec ${argv}; fi`

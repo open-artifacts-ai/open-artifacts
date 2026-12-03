@@ -119,7 +119,11 @@ describe("the conversation record", () => {
     writeAgyConversation(h, conv, (pid) => pid !== 777);
     expect(readAgyConversation(h, 200)).toEqual(conv);
     expect(statSync(join(agyStateDir(h), "200.json")).mode & 0o777).toBe(0o600);
-    expect(readdirSync(agyStateDir(h))).toEqual(["200.json"]);
+    // #3593: the shown-last record and the conversation's own.
+    expect(readdirSync(agyStateDir(h)).sort()).toEqual([
+      `200.conv.${conv.conversationId}.json`,
+      "200.json",
+    ]);
 
     const chosen = {
       ...conv,
@@ -128,6 +132,24 @@ describe("the conversation record", () => {
     };
     writeAgyConversation(h, chosen, () => true);
     expect(readAgyConversation(h, 200)).toEqual(chosen);
+  });
+
+  it("keeps a record per conversation of one agy process, and drops them with the process (#3593)", () => {
+    const h = home();
+    const other = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    writeAgyConversation(h, conv, () => true);
+    writeAgyConversation(h, { ...conv, conversationId: other }, () => true);
+    expect(readAgyConversation(h, 200)?.conversationId).toBe(other);
+    expect(readdirSync(agyStateDir(h)).sort()).toEqual([
+      `200.conv.${conv.conversationId}.json`,
+      `200.conv.${other}.json`,
+      "200.json",
+    ]);
+    writeAgyConversation(h, { ...conv, pid: 300 }, (pid) => pid !== 200);
+    expect(readdirSync(agyStateDir(h)).sort()).toEqual([
+      `300.conv.${conv.conversationId}.json`,
+      "300.json",
+    ]);
   });
 
   it("is never read through a symlink, nor for another pid", () => {

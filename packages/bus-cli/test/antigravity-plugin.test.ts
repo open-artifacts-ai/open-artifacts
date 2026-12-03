@@ -17,6 +17,7 @@ import {
   busHome,
   daemonSocketPath,
   readAgyConversation,
+  writeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 import { HelloRefused, serveDaemon } from "@oa/bus-ipc";
@@ -217,7 +218,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     // packages/bus-daemon/test/antigravity.starting.test.ts copies this shape
     // (pinnedHook); a change here must change it there.
     expect(agyHookCommand(["/bin/oa-bus"], "/tmp/it's here/.oa-bus")).toBe(
-      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$d/$PPID.json" 2>/dev/null && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
+      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; } && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
     );
   });
 
@@ -236,16 +237,13 @@ describe("the oa-bus agy plugin (agy S2)", () => {
         },
       }).trim();
     expect(run(REF)).toBe("ran agy-hello");
-    mkdirSync(join(h, "antigravity"), { recursive: true });
-    writeFileSync(
-      join(h, "antigravity", `${process.pid}.json`),
-      JSON.stringify({
-        pid: process.pid,
-        procStart: "t0",
-        conversationId: REF,
-        cwd: "/w",
-      }),
-    );
+    // The hook's own writer: the shown-last file and the conversation's own.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t0",
+      conversationId: REF,
+      cwd: "/w",
+    });
     // agy S3: recorded, but no watcher yet: Node asks the session to start it.
     expect(run(REF)).toBe("ran agy-hello");
     const watch = (pid: number) =>
@@ -264,6 +262,42 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     );
     watch(dead);
     expect(run(REF)).toBe("ran agy-hello");
+  });
+
+  it("conversations alternating on one agy process each hit their own fast path, and the shell keeps the shown-last record current (#3593)", () => {
+    const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
+    const cmd = agyHookCommand(["/bin/echo", "ran"], h);
+    const OTHER = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    const run = (conv: string) =>
+      execFileSync("/bin/sh", ["-c", cmd], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: h,
+          ANTIGRAVITY_CONVERSATION_ID: conv,
+        },
+      }).trim();
+    const rec = (conversationId: string) => ({
+      pid: process.pid,
+      procStart: "t0",
+      conversationId,
+      cwd: "/w",
+    });
+    writeAgyConversation(h, rec(REF));
+    writeAgyConversation(h, rec(OTHER));
+    writeFileSync(
+      join(h, "antigravity", `${process.pid}.watch.json`),
+      `${JSON.stringify({ pid: process.pid, procStart: "w0", agyStart: "t0" })}\n`,
+    );
+    // The last join (OTHER) is the one shown; REF still has its own record.
+    expect(readAgyConversation(h, process.pid)?.conversationId).toBe(OTHER);
+    for (const c of [REF, OTHER, REF, OTHER]) {
+      expect(run(c)).toBe("{}");
+      expect(readAgyConversation(h, process.pid)?.conversationId).toBe(c);
+    }
+    // A conversation never joined goes to Node, and leaves the record alone.
+    expect(run("9a9a9a9a-0000-4000-8000-000000000001")).toBe("ran agy-hello");
+    expect(readAgyConversation(h, process.pid)?.conversationId).toBe(OTHER);
   });
 
   it("the daemon reads the home the hook sends sessions to: default, or the moved one (agy S2b)", () => {
