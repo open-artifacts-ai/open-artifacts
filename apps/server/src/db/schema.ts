@@ -860,8 +860,6 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   }),
   // Pause: nothing interrupts until this time (null: not paused).
   pausedUntil: integer("paused_until"),
-  // Legacy (#3024): Updates are list-only; never read or written. Dropped in step 8.
-  updatesBrowser: integer("updates_browser").notNull().default(0),
   browserAllAsks: integer("browser_all_asks").notNull().default(0),
   quietStart: text("quiet_start"),
   quietEnd: text("quiet_end"),
@@ -869,8 +867,6 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   lockDetail: integer("lock_detail").notNull().default(0),
   // #2577 S2: 1 = the member's agents hear nobody outside (no holds, mentions refused).
   agentRequestsOff: integer("agent_requests_off").notNull().default(0),
-  // Legacy (#3024): a held request is part of Needs you now; never read or written. Dropped in step 8.
-  phonePush: integer("phone_push").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -910,10 +906,6 @@ export const pushSubscriptions = sqliteTable(
     p256dh: text("p256dh").notNull(),
     auth: text("auth").notNull(),
     label: text("label"),
-    // Legacy (#3024): a row is an enrolled device and has no switches of its own;
-    // never read or written. Dropped in step 8.
-    needsYou: integer("needs_you").notNull().default(1),
-    updates: integer("updates").notNull().default(0),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
     installationId: text("installation_id"),
