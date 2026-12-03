@@ -1,0 +1,281 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  CODE,
+  check,
+  type File,
+  GUIDANCE,
+  MIGRATIONS,
+  removals,
+  run,
+  schemaOf,
+  sqlIdents,
+} from "./check-removals.ts";
+
+const m = (name: string, text: string): File => ({
+  path: `${MIGRATIONS}/${name}`,
+  text,
+});
+const c = (name: string, text: string): File => ({
+  path: `${CODE}/${name}`,
+  text,
+});
+
+const BASE = [
+  m(
+    "0001_init.sql",
+    "create table t (id text primary key, keep text, gone text);",
+  ),
+  m("0002_u.sql", "create table u (id text primary key, gone text);"),
+];
+const DROP = m("0003_drop.sql", "alter table t drop column gone;");
+const USES = c(
+  "services/t.ts",
+  'export const q = (db) => db.prepare("select id, gone from t where id = ?1");',
+);
+const CLEAN = c(
+  "services/t.ts",
+  'export const q = (db) => db.prepare("select id, keep from t where id = ?1");',
+);
+
+const run1 = (o: { target: File[]; tagCode: File[]; targetCode: File[] }) =>
+  check({
+    tag: "v1.0.0",
+    target: "HEAD",
+    tagMigrations: BASE,
+    targetMigrations: o.target,
+    tagCode: o.tagCode,
+    targetCode: o.targetCode,
+  });
+
+describe("schema diff", () => {
+  it("a dropped column is a removal; a column-preserving rebuild is none", () => {
+    const before = schemaOf(BASE);
+    expect(removals(before, schemaOf([...BASE, DROP]))).toEqual([
+      { table: "t", column: "gone" },
+    ]);
+    const rebuild = m(
+      "0003_rebuild.sql",
+      "create table t_new (id text primary key, keep text not null default '', gone text);\n" +
+        "insert into t_new select id, coalesce(keep, ''), gone from t;\n" +
+        "drop table t;\nalter table t_new rename to t;",
+    );
+    expect(removals(before, schemaOf([...BASE, rebuild]))).toEqual([]);
+  });
+
+  it("a rename removes the old name; a dropped table hides its columns", () => {
+    const before = schemaOf(BASE);
+    expect(
+      removals(
+        before,
+        schemaOf([
+          ...BASE,
+          m("0003_r.sql", "alter table t rename column gone to went;"),
+        ]),
+      ),
+    ).toEqual([{ table: "t", column: "gone" }]);
+    expect(
+      removals(before, schemaOf([...BASE, m("0003_d.sql", "drop table u;")])),
+    ).toEqual([{ table: "u" }]);
+  });
+
+  it("a migration that does not apply fails closed", () => {
+    expect(() =>
+      schemaOf([...BASE, m("0003_bad.sql", "alter table nope drop column x;")]),
+    ).toThrow(/0003_bad\.sql does not apply/);
+  });
+
+  it("SQL identifiers skip quoted values and comments", () => {
+    const ids = sqlIdents(
+      "select \"a\", `b`, [c], d from t where k = 'gone' -- gone\n/* gone */",
+    );
+    expect([...ids].sort()).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+      "from",
+      "k",
+      "select",
+      "t",
+      "where",
+    ]);
+  });
+});
+
+describe("two-release pattern", () => {
+  it("a bare DROP COLUMN still read at HEAD fails with the guidance", () => {
+    const errors = run1({
+      target: [...BASE, DROP],
+      tagCode: [USES],
+      targetCode: [USES],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("t.gone is removed but still named");
+    expect(errors[0]).toContain(`HEAD:${CODE}/services/t.ts:1 (SQL)`);
+    expect(errors[0]).toContain(GUIDANCE);
+  });
+
+  it("a drop in the same release that stops using it fails: the previous release still names it", () => {
+    const errors = run1({
+      target: [...BASE, DROP],
+      tagCode: [USES],
+      targetCode: [CLEAN],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`v1.0.0:${CODE}/services/t.ts:1 (SQL)`);
+    expect(errors[0]).not.toContain("HEAD:");
+  });
+
+  it("a two-release removal passes", () => {
+    expect(
+      run1({ target: [...BASE, DROP], tagCode: [CLEAN], targetCode: [CLEAN] }),
+    ).toEqual([]);
+  });
+
+  it("a rename fails while the previous release reads the old name", () => {
+    const errors = run1({
+      target: [
+        ...BASE,
+        m("0003_r.sql", "alter table t rename column gone to went;"),
+      ],
+      tagCode: [USES],
+      targetCode: [
+        c(
+          "services/t.ts",
+          'db.prepare("select id, went from t where id = ?1");',
+        ),
+      ],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("t.gone");
+  });
+
+  it("a dropped table still queried fails", () => {
+    const errors = run1({
+      target: [...BASE, m("0003_d.sql", "drop table u;")],
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is TypeScript source with a template literal.
+      tagCode: [c("u.ts", "const s = `delete from u where id = ${id}`;")],
+      targetCode: [],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("table u is removed");
+  });
+
+  it("a Drizzle declaration counts, even with no SQL", () => {
+    const schema = c(
+      "db/schema.ts",
+      'export const t = sqliteTable("t", {\n  id: text("id").primaryKey(),\n  gone: text("gone"),\n});',
+    );
+    const errors = run1({
+      target: [...BASE, DROP],
+      tagCode: [schema],
+      targetCode: [],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      `v1.0.0:${CODE}/db/schema.ts:3 (Drizzle column)`,
+    );
+  });
+
+  it("does not count quoted SQL values, TypeScript names, or the same column of another table", () => {
+    const code = [
+      c(
+        "a.ts",
+        [
+          "const gone = 1;",
+          "db.prepare(\"select id from t where keep = 'gone'\");",
+          "const label = 'gone';",
+        ].join("\n"),
+      ),
+      // u.gone is a different column; this file never mentions t in SQL.
+      c("b.ts", 'db.prepare("select gone from u");'),
+    ];
+    expect(
+      run1({ target: [...BASE, DROP], tagCode: code, targetCode: code }),
+    ).toEqual([]);
+  });
+
+  it("a column-preserving rebuild passes with code reading every column", () => {
+    const rebuild = m(
+      "0003_rebuild.sql",
+      "create table t_new (id text primary key, keep text, gone text not null default '');\n" +
+        "insert into t_new select id, keep, coalesce(gone, '') from t;\n" +
+        "drop table t;\nalter table t_new rename to t;",
+    );
+    expect(
+      run1({ target: [...BASE, rebuild], tagCode: [USES], targetCode: [USES] }),
+    ).toEqual([]);
+  });
+});
+
+describe("git end to end", () => {
+  const script = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "check-removals.ts",
+  );
+
+  function repo() {
+    const dir = mkdtempSync(join(tmpdir(), "removals-"));
+    const git = (...a: string[]) =>
+      execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "t");
+    mkdirSync(join(dir, MIGRATIONS), { recursive: true });
+    mkdirSync(join(dir, CODE, "services"), { recursive: true });
+    const write = (f: File) => writeFileSync(join(dir, f.path), f.text);
+    const commit = (msg: string) => {
+      git("add", "-A");
+      git("commit", "-q", "-m", msg);
+    };
+    for (const f of BASE) write(f);
+    write(USES);
+    commit("release 1");
+    git("tag", "v1.0.0");
+    return { dir, git, write, commit };
+  }
+  const cli = (dir: string) =>
+    spawnSync(
+      process.execPath,
+      ["--experimental-strip-types", "--no-warnings", script],
+      { env: { ...process.env, ROOT: dir }, encoding: "utf8" },
+    );
+
+  it("fails a drop in the release that stops reading it, passes it one release later", () => {
+    const r = repo();
+    r.write(CLEAN);
+    r.write(DROP);
+    r.commit("stop reading and drop at once");
+    expect(run(r.dir)).toHaveLength(1);
+    const bad = cli(r.dir);
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain(
+      "::error title=Non-additive migration::t.gone",
+    );
+
+    // The two-release way: release 2 stops reading, release 3 drops.
+    r.git("reset", "-q", "--hard", "v1.0.0");
+    r.write(CLEAN);
+    r.commit("stop reading t.gone");
+    r.git("tag", "v1.1.0");
+    r.write(DROP);
+    r.commit("drop t.gone");
+    expect(run(r.dir)).toEqual([]);
+    const ok = cli(r.dir);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain("ok:");
+  });
+
+  it("fails closed with no release tag", () => {
+    const r = repo();
+    r.git("tag", "-d", "v1.0.0");
+    const out = cli(r.dir);
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("no release tag");
+  });
+});
