@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.323.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.322.1...v0.323.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** MCP list_chat, post_chat and the chat notice ([#3624](https://github.com/open-artifacts-ai/open-artifacts/issues/3624) slice 1B) ([#3715](https://github.com/open-artifacts-ai/open-artifacts/issues/3715)) ([b5db86e](https://github.com/open-artifacts-ai/open-artifacts/commit/b5db86e0ddf4946538013181ef7175e51271d3c6))
+
 ## [0.322.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.322.0...v0.322.1) (2026-12-03)
 
 
