@@ -62,6 +62,11 @@ import {
   WireNamespaceSchema,
 } from "@oa/bus-protocol";
 import {
+  type AdapterLink,
+  readAdapterLinks,
+  writeAdapterLinks,
+} from "./adapter-links.ts";
+import {
   type AgentRecord,
   AgentTable,
   LINK_HASHES_MAX,
@@ -135,6 +140,7 @@ import {
   codexProxyNamespaces,
   type DiscoveredCodex,
   instanceOrigin,
+  lockEveryFor,
 } from "./codex-attest.ts";
 import {
   AWAY_IDLE_MS,
@@ -349,17 +355,17 @@ const LIMITED_RETRY_MS = 5 * 60_000;
  */
 const PENDING_PROOF_MS = 10 * 60_000;
 const PENDING_PROOF_MAX = 64;
-/** #3289: how long a spooled proof retries a missing/mismatched start time before reporting failure. */
+/** #3289: how long a spooled proof retries a missing/mismatched start time before reporting failure (#3593: it keeps retrying after). */
 const PENDING_RETRY_MS = 60_000;
-/** #3289: bounded backoff schedule for retrying spooled Claude link proofs (sums to 60 s). */
-const PENDING_RETRY_DELAYS_MS = [
-  1_000, 2_000, 4_000, 8_000, 15_000, 30_000,
-] as const;
+/** #3289/#3593: backoff for retrying spooled Claude link proofs; the last step repeats while the process runs. */
+const PENDING_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 const unrefTimer: Timer = (ms, fn) => {
   const t = setTimeout(fn, ms);
   t.unref();
   return () => clearTimeout(t);
 };
+/** #3593: how long an adapter's link_proof waits for the hub's `link_bound` (adapters wait 2 s). */
+const LINK_BOUND_WAIT_MS = 1_500;
 /** #2688: a Claude session seen this recently may not have run its helper yet. */
 const LINK_GRACE_MS = 2 * 60_000;
 /** #2688: how many recent unbound proof calls the daemon keeps (causes only). */
@@ -511,12 +517,16 @@ export type DaemonDeps = {
     isRunning?: (pid: number) => boolean;
     /** Proof hashes of live sessions kept across a restart (#2050); default ~/.oa-bus/claude-links.json. */
     linksFile?: string;
+    /** #3593: proof hashes of live socket-adapter sessions kept across a restart; default ~/.oa-bus/adapter-links.json. */
+    adapterLinksFile?: string;
     /** #3289: spooled link-proof hashes from transient mcp-proof failures; default ~/.oa-bus/claude-pending. */
     pendingDir?: string;
     /** #3289: test seam for the bounded retry timer of spooled proofs. */
     pendingTimer?: Timer;
     /** #3289: test seam for spooled-proof retry backoff delays (ms). */
     pendingRetryDelaysMs?: readonly number[];
+    /** #3593 test seam: how long a socket adapter's link_proof waits for `link_bound`. */
+    linkBoundWaitMs?: number;
     /** #3289: test seam called each time the pending-proof spool is read. */
     onPendingDrain?: () => void;
     /** #2793 S3b: hashes held for another instance than the session's home; default ~/.oa-bus/claude-stash.json. */
@@ -596,8 +606,17 @@ export type DaemonDeps = {
     homeOf?: (pid: number) => string | null | undefined;
   };
   codex?: CodexAttestDeps & {
-    /** Every this many syncs, each live thread's lock is proven again; default 15 (30 s). */
+    /**
+     * Every this many syncs, each live thread's lock is proven again; default
+     * 15 (30 s). Discovery, wakeAway and reviving a dropped thread ride this
+     * tick; the liveness lock check has its own (`lockEvery`, #3192).
+     */
     relockEvery?: number;
+    /**
+     * Every this many syncs, the liveness lock check runs; default 1 on Linux
+     * (one /proc/locks read, no spawn) and `relockEvery` elsewhere (#3192).
+     */
+    lockEvery?: number;
     /** Finds the user's `codex`; default config, then PATH, then the Codex app. */
     resolveBin?: CodexTransportOptions["resolve"];
     /** Runs `codex queue`; default execFile with a 10 s timeout. */
@@ -1091,20 +1110,36 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * takes `link_bind`. Sent when the hash arrives and after each (re)register;
    * a failure (`not_registered`, a dropped link) is left to the next of those.
    */
-  const sendLink = (rec: AgentRecord, only?: string) => {
+  /** #3593: link_bind frame ids an adapter's link_proof waits on, answered by `link_bound` or `error`. */
+  const linkWaiters = new Map<string, (ok: boolean) => void>();
+  const sendLink = (
+    rec: AgentRecord,
+    only?: string,
+    onBound?: (ok: boolean) => void,
+  ) => {
     // A proof goes only to its own session's link (#2793).
     const lane = laneOfRef(rec.ref);
-    if (!lane?.link || !rec.live) return;
+    if (!lane?.link || !rec.live) {
+      onBound?.(false);
+      return;
+    }
     // A new proof sends itself; a (re)register replays all, oldest first, so
     // the newest ends as the hub's newest (#1984).
-    for (const hash of only === undefined ? (rec.linkHashes ?? []) : [only])
-      sendOn(lane, {
+    for (const hash of only === undefined ? (rec.linkHashes ?? []) : [only]) {
+      const id = frameId();
+      if (onBound) linkWaiters.set(id, onBound);
+      const sent = sendOn(lane, {
         v: 1,
-        id: frameId(),
+        id,
         type: "link_bind",
         agent_ref: rec.ref,
         hash,
       });
+      if (!sent && onBound) {
+        linkWaiters.delete(id);
+        onBound(false);
+      }
+    }
   };
   /** Never a loop: one retry after a long wait; a reconnect replays it sooner. */
   const markLimited = (ref: string, message: string) => {
@@ -1240,8 +1275,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    */
   const linksFile = cl.linksFile ?? join(home(), "claude-links.json");
   const pendingDir = cl.pendingDir ?? claudePendingDir(home());
-  const sameProc = (pid: number, procStart: string) =>
-    running(pid) && claudeSessions.procStart(pid, procStart) === procStart;
+  /**
+   * Whether `pid` is still the process that started at `procStart`. #3593: a
+   * start time that cannot be read (a `ps` timeout under load, a raced /proc
+   * read) is unknown, not "another process": a running pid keeps its saved
+   * hashes. Only a pid that is gone or shows a different start time drops
+   * them. Safe: a kept entry is only ever matched by pid AND procStart.
+   */
+  const sameProc = (pid: number, procStart: string) => {
+    if (!running(pid)) return false;
+    const now = claudeSessions.procStart(pid, procStart);
+    return now === null || now === procStart;
+  };
   let saved: ClaudeLink[] = readClaudeLinks(linksFile, undefined, log).filter(
     (e) => sameProc(e.pid, e.procStart),
   );
@@ -1335,6 +1380,72 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       log(`could not save ${linksFile}: ${e instanceof Error ? e.message : e}`);
     }
   };
+  /**
+   * #3593: socket adapters (Pi, omp, Hermes, OpenClaw, CyberStrike, socket
+   * OpenCode) keep the proof they hold across a daemon restart, so the daemon
+   * keeps its hash too, keyed by ref + pid + start, and replays it on register.
+   * Start times come from the cached read; an unknown one keeps the entry.
+   */
+  const adapterLinksFile =
+    cl.adapterLinksFile ?? join(home(), "adapter-links.json");
+  const sameAdapterProc = (pid: number, procStart: string) => {
+    if (!running(pid)) return false;
+    const now = claudeSessions.procStart(pid, procStart);
+    return now === null || now === procStart;
+  };
+  let adapterSaved: AdapterLink[] = readAdapterLinks(
+    adapterLinksFile,
+    undefined,
+    log,
+  ).filter((e) => sameAdapterProc(e.pid, e.procStart));
+  let adapterWritten: string | undefined = JSON.stringify(adapterSaved);
+  const seedAdapterLinks = (rec: AgentRecord): void => {
+    if (rec.pid === undefined || rec.linkHashes?.length) return;
+    const start = claudeSessions.procStart(rec.pid);
+    const hit = adapterSaved.find(
+      (e) =>
+        e.ref === rec.ref &&
+        e.pid === rec.pid &&
+        // #3593 review: replay only for the verified same process; an
+        // unknown start keeps the row (persist) but replays nothing. The
+        // adapter re-offers its own proof meanwhile.
+        start !== null &&
+        e.procStart === start,
+    );
+    if (!hit) return;
+    rec.linkHashes = [...hit.hashes];
+    rec.linkedAt = Date.now();
+  };
+  const persistAdapterLinks = () => {
+    const rows: AdapterLink[] = [];
+    for (const [ref, claim] of bindings) {
+      const a = agents.byRef(ref);
+      if (!a?.linkHashes?.length || a.pid !== claim.pid) continue;
+      const start = claim.start ?? claudeSessions.procStart(claim.pid);
+      if (!start || !sameAdapterProc(claim.pid, start)) continue;
+      rows.push({
+        ref,
+        pid: claim.pid,
+        procStart: start,
+        hashes: a.linkHashes,
+      });
+    }
+    const mine = new Set(rows.map((r) => r.ref));
+    adapterSaved = adapterSaved.filter(
+      (e) => !mine.has(e.ref) && sameAdapterProc(e.pid, e.procStart),
+    );
+    const all = [...rows, ...adapterSaved];
+    const text = JSON.stringify(all);
+    if (text === adapterWritten) return;
+    try {
+      writeAdapterLinks(adapterLinksFile, all);
+      adapterWritten = text;
+    } catch (e) {
+      log(
+        `could not save ${adapterLinksFile}: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  };
   const oc = deps.opencode ?? {};
   const ocRunning = oc.isRunning ?? isRunning;
   // OpenCode's file does not change when its pid is reused: keep the short TTL (few sessions).
@@ -1380,8 +1491,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
+  const platform = cx.platform ?? process.platform;
   const relockEvery = cx.relockEvery ?? 15;
+  // An explicit relockEvery keeps its old meaning (one tick for both), so an
+  // operator or a test that set it is not silently outranked on Darwin.
+  const lockEvery = cx.lockEvery ?? cx.relockEvery ?? lockEveryFor(platform);
   let codexTicks = 0;
+  /** #3192: the liveness lock-check tick, apart from `codexTicks` (discovery). */
+  let lockTicks = 0;
   /** Each OpenCode record's service start time, taken at hello: a reused pid is not that service. */
   const ocServiceStart = new Map<string, string | null>();
   const ocComm = oc.comm ?? commOf;
@@ -1794,6 +1911,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           a.pid === pid &&
           a.procStart === procStart &&
           a.ref !== ref &&
+          // #3593: only a placeholder that never joined is replaced. A joined
+          // conversation (a /clear's old one, a subagent's parent) keeps its
+          // address: agy cannot tell them apart, and a wrong guess evicts it.
+          a.starting === true &&
           !takenOver.has(a.ref),
       )
       .sort(
@@ -1801,20 +1922,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           Number(b.live) - Number(a.live) ||
           (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
       )[0];
-  /** agy S2: closes every other live conversation of `rec`'s agy process. */
-  const closeAgySiblings = (rec: AgentRecord) => {
+  /**
+   * agy S2: closes the `starting` placeholder (`agy-starting-*`, never joined)
+   * of `rec`'s agy process: the conversation that joined now stands in for it.
+   * Joined conversations are never closed here (#3593): one agy process shows
+   * several (a subagent, a second conversation, alternating resumes) and a
+   * join of one is no sign the others ended. Their end is the process's end
+   * (liveness) or their own leave.
+   */
+  const closeAgyStarting = (rec: AgentRecord) => {
     let closed = false;
     for (const a of agents.all()) {
       if (a.kind !== "antigravity" || !a.live || a.ref === rec.ref) continue;
-      if (a.pid !== rec.pid) continue;
+      if (a.pid !== rec.pid || !a.starting) continue;
       a.live = false;
       a.closedBy = "liveness";
       closed = true;
       agyT.closed(a.ref);
-      ev(
-        "agent_leave",
-        agentFields(a, a.starting ? "joined" : "conversation_switched"),
-      );
+      ev("agent_leave", agentFields(a, "joined"));
     }
     if (closed) announceSessions();
   };
@@ -2713,6 +2838,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
   let pendingSpoolPids = new Set<number>();
+  /** #3593: spooled pids still retrying past their window: `self` reports them as not linked. */
+  const overduePids = new Set<number>();
   let drainingPending = false;
   let drainPendingProofs: (opts?: { resetBackoff?: boolean }) => void =
     () => {};
@@ -2950,6 +3077,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const [r, at] of reopenedAt)
       if (now - at >= REOPEN_SAME_PROC_MS) reopenedAt.delete(r);
     persistLinks();
+    persistAdapterLinks();
     if (closed) announceSessions();
   };
 
@@ -2965,6 +3093,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let pendingStopped = false;
   /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
   const pendingFirstSeen = new Map<string, number>();
+  /** #3593: spool files whose cause was already reported (once per file). */
+  const pendingNoted = new Set<string>();
   const closePendingParentWatch = (): void => {
     if (!pendingParentWatcher) return;
     try {
@@ -3062,6 +3192,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const activeFiles = new Set(items.map((i) => i.file));
       for (const f of [...pendingFirstSeen.keys()])
         if (!activeFiles.has(f)) pendingFirstSeen.delete(f);
+      for (const f of [...pendingNoted])
+        if (!activeFiles.has(f)) pendingNoted.delete(f);
+      overduePids.clear();
       const remaining = new Set<number>();
       if (items.length === 0) {
         pendingSpoolPids = remaining;
@@ -3077,25 +3210,39 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (!running(entry.pid)) {
           removePendingProof(file);
           pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
           continue;
         }
         const firstSeen = pendingFirstSeen.get(file) ?? now;
         pendingFirstSeen.set(file, firstSeen);
-        const start = startOfPid(entry.pid);
+        // #3593: a spool lives as long as its Claude process. Past a window
+        // the cause is reported once (doctor, `self`), and retries go on.
+        const overdue = (
+          ms: number,
+          cause: Parameters<typeof noteUnbound>[0],
+        ) => {
+          remaining.add(entry.pid);
+          if (now - firstSeen < ms) return;
+          overduePids.add(entry.pid);
+          if (pendingNoted.has(file)) return;
+          pendingNoted.add(file);
+          noteUnbound(cause, entry.pid);
+        };
+        let start: string | null | undefined;
+        try {
+          start = startOfPid(entry.pid);
+        } catch {
+          start = null;
+        }
         if (start === null || start === undefined) {
-          if (now - firstSeen >= PENDING_RETRY_MS) {
-            removePendingProof(file);
-            pendingFirstSeen.delete(file);
-            noteUnbound("no_process_start", entry.pid);
-          } else {
-            remaining.add(entry.pid);
-          }
+          overdue(PENDING_RETRY_MS, "no_process_start");
           continue;
         }
         // Original process identity check: entry.procStart is required.
         if (entry.procStart !== start) {
           removePendingProof(file);
           pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
           noteUnbound("process_mismatch", entry.pid);
           continue;
         }
@@ -3107,23 +3254,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           rec = findLive(entry.pid);
         }
         if (!rec || rec.procStart === undefined) {
-          if (now - firstSeen > PENDING_PROOF_MS) {
-            removePendingProof(file);
-            pendingFirstSeen.delete(file);
-            noteUnbound("no_live_record", entry.pid);
-          } else {
-            remaining.add(entry.pid);
-          }
+          overdue(PENDING_PROOF_MS, "no_live_record");
           continue;
         }
         if (rec.procStart !== start) {
-          if (now - firstSeen >= PENDING_RETRY_MS) {
-            removePendingProof(file);
-            pendingFirstSeen.delete(file);
-            noteUnbound("process_mismatch", entry.pid);
-          } else {
-            remaining.add(entry.pid);
-          }
+          overdue(PENDING_RETRY_MS, "process_mismatch");
           continue;
         }
         const want = entry.instance ?? MAIN_INSTANCE;
@@ -3131,6 +3266,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           holdProof(want, rec, entry.hash);
           removePendingProof(file);
           pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
           continue;
         }
         if (want !== homedOf(rec)) {
@@ -3148,6 +3284,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }
           removePendingProof(file);
           pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
           continue;
         }
         proofIssues.delete(entry.pid);
@@ -3156,6 +3293,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         sendLink(rec, entry.hash);
         removePendingProof(file);
         pendingFirstSeen.delete(file);
+        pendingNoted.delete(file);
         ev("claude_proof_retried", {
           pid: entry.pid,
           ref: rec.ref,
@@ -3422,6 +3560,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           case "error": {
             if (relays.get(lane)?.answer(frame)) return;
+            const linkWait = linkWaiters.get(frame.id);
+            if (linkWait) {
+              linkWaiters.delete(frame.id);
+              linkWait(false);
+              return;
+            }
             if (waitingAsks.has(frame.id)) {
               waitingAsks.get(frame.id)?.(undefined);
               return;
@@ -3474,6 +3618,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             pending.settle(frame);
             return;
           case "link_bound":
+            linkWaiters.get(frame.id)?.(true);
+            linkWaiters.delete(frame.id);
             return;
           // #2552: only from a hub that listed the cap; anything else is ignored.
           case "run_version":
@@ -4695,10 +4841,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             ocServiceStart.set(rec.ref, ocStart(pid));
           }
         }
-        // agy S2: one agy process shows one conversation at a time. A new one
-        // (the first message, /clear, a resumed one) closes the others there.
+        // agy S2: the first join of a process replaces its starting placeholder.
+        // Other joined conversations of the process stay live (#3593).
         if (rec.kind === "antigravity") {
-          closeAgySiblings(rec);
+          closeAgyStarting(rec);
           persistAgy();
         }
         if (rec.kind === "codex") {
@@ -4710,6 +4856,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           seedLinks(rec);
           void claude.revive(rec.ref);
         }
+        // #3593: a socket adapter back after a daemon restart keeps its proof.
+        if (piLike(hello)) seedAdapterLinks(rec);
         conns.set(rec.ref, (conns.get(rec.ref) ?? 0) + 1);
         claimProofs();
         if (
@@ -4843,8 +4991,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           if (!rec?.live) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           persistLinks();
-          sendLink(rec, hash);
-          return true;
+          persistAdapterLinks();
+          // #3593: bound only once the hub took it. The hash stays on the
+          // record either way, replayed on the next (re)register.
+          return new Promise<boolean>((resolve) => {
+            let done = false;
+            let stop = () => {};
+            const finish = (ok: boolean) => {
+              if (done) return;
+              done = true;
+              stop();
+              for (const [id, w] of linkWaiters)
+                if (w === finish) linkWaiters.delete(id);
+              resolve(ok);
+            };
+            stop = unrefTimer(cl.linkBoundWaitMs ?? LINK_BOUND_WAIT_MS, () =>
+              finish(false),
+            );
+            sendLink(rec, hash, finish);
+          });
         },
         renamed: (ref, name, chosen) => {
           const rec = agents.byRef(ref);
@@ -4860,7 +5025,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           if (rec.pid !== undefined && pendingSpoolPids.has(rec.pid))
             drainPendingProofs();
           if ((rec.linkHashes?.length ?? 0) > 0) return undefined;
-          if (rec.pid !== undefined && pendingSpoolPids.has(rec.pid))
+          if (
+            rec.pid !== undefined &&
+            pendingSpoolPids.has(rec.pid) &&
+            !overduePids.has(rec.pid)
+          )
             return undefined;
           const issue =
             rec.pid !== undefined ? proofIssues.get(rec.pid) : undefined;
@@ -6212,9 +6381,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   /**
    * A Codex thread is live while its process is the one pinned at its first
-   * call (lstart, every sync) and still holds the thread's lock (lsof, every
-   * `relockEvery` syncs: 30 s by default). Holding the lock means Codex has the
-   * thread loaded, not that a user is watching (the shared daemon keeps threads).
+   * call (lstart, every sync) and still holds the thread's lock (every
+   * `lockEvery` syncs: 1 on Linux, 15 elsewhere — see lockEveryFor, #3192).
+   * Holding the lock means Codex has the thread loaded, not that a user is
+   * watching (the shared daemon keeps threads).
    */
   const syncCodex = () => {
     try {
@@ -6231,13 +6401,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     codexTicks = (codexTicks + 1) % relockEvery;
     const relockTick = codexTicks === 0;
     relockTickNow = relockTick;
+    // #3192: the lock check that decides liveness has its own cadence, so a
+    // cheap one (Linux) does not also speed up discovery or wakeAway.
+    lockTicks = (lockTicks + 1) % lockEvery;
+    const lockTick = lockTicks === 0;
     const all = agents
       .all()
       .filter((a) => a.kind === "codex" && (a.live || relockTick))
       .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
-      const still = codexCheck.sweep(all, relockTick);
+      const still = codexCheck.sweep(all, lockTick);
       const dropped: string[] = [];
       for (const { thread, live } of all) {
         if (still.has(thread) === live) continue;

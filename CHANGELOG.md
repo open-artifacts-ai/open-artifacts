@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.312.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.2...v0.312.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** [#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593) Phase 1: link proofs survive ps timeouts and daemon restarts ([#3664](https://github.com/open-artifacts-ai/open-artifacts/issues/3664)) ([b26473d](https://github.com/open-artifacts-ai/open-artifacts/commit/b26473d18909f4ec2a543f63ceaf5b44d34c7c24))
+* **bus:** Antigravity conversations on one process no longer evict each other ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3659](https://github.com/open-artifacts-ai/open-artifacts/issues/3659)) ([c46c695](https://github.com/open-artifacts-ai/open-artifacts/commit/c46c6955f44b0ff252664b05e16a91c2b998d33b))
+
+## [0.312.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.1...v0.312.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** native-ref lookup honours the away grace with a daemon confirm ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3660](https://github.com/open-artifacts-ai/open-artifacts/issues/3660)) ([f307e01](https://github.com/open-artifacts-ai/open-artifacts/commit/f307e0137331f169b6dfeb9855feccf568aca011))
+* **share:** a share to someone who can't log in warns, not promises a code ([#3620](https://github.com/open-artifacts-ai/open-artifacts/issues/3620)) ([#3633](https://github.com/open-artifacts-ai/open-artifacts/issues/3633)) ([b664162](https://github.com/open-artifacts-ai/open-artifacts/commit/b66416232773059b9e08f0b31b65d98345d701dd))
+
+## [0.312.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.0...v0.312.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** check Codex thread locks every sync on Linux ([#3642](https://github.com/open-artifacts-ai/open-artifacts/issues/3642)) ([42a8ef8](https://github.com/open-artifacts-ai/open-artifacts/commit/42a8ef8ed328f38fcadd199f204246558aa9aad2))
+
 ## [0.312.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.311.0...v0.312.0) (2026-12-03)
 
 

@@ -184,7 +184,7 @@ export type BusHubRpc = {
     nativeRef: string,
   ): Promise<{
     identity: AgentIdentity | null;
-    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "away" | "other";
     waited?: true;
   }>;
   /** #2793 S3b: tell this member's own daemons a tools/call carried a proof no session holds here (hub.ts). */
@@ -1248,12 +1248,13 @@ async function lookupNativeSession(
   identity?: AgentIdentity;
   why?: UnlinkedWhy;
   late?: LateVersion;
+  away?: true;
 }> {
   const t0 = Date.now();
   const none = (
     reason: "timeout" | "miss" | "no_machine" | "error",
     why?: string,
-  ): { why: UnlinkedWhy } => {
+  ): { why: UnlinkedWhy; away?: true } => {
     logInfo("bus_link_lookup_none", {
       reason,
       harness: session.kind,
@@ -1261,11 +1262,15 @@ async function lookupNativeSession(
       ms: Date.now() - t0,
     });
     const known = ["unbound", "closed", "revoked", "other", "no_hub"];
+    // #3593: "away" (only a row inside the away grace matched) is unresolved
+    // here: a miss reported as closed, flagged so the caller may ask the daemon.
+    const missWhy = why === "away" ? "closed" : why;
     return {
       why:
         reason === "miss"
-          ? ((known.includes(why ?? "") ? why : "other") as UnlinkedWhy)
+          ? ((known.includes(missWhy ?? "") ? missWhy : "other") as UnlinkedWhy)
           : (reason as UnlinkedWhy),
+      ...(why === "away" ? { away: true as const } : {}),
     };
   };
   try {
@@ -1466,9 +1471,14 @@ async function linkWithoutProof(
   if (parsed.status === "refused") return { why: "no_proof" };
   if (parsed.status === "ok") {
     const native = await lookupNativeSession(env, userId, parsed.session);
-    if (native.identity || native.why !== "unbound") return native;
+    // #3593: "away" (only a row inside the away grace matches) takes the same
+    // daemon challenge as "unbound": the daemon must vouch for the session.
+    if (native.identity || (native.why !== "unbound" && !native.away))
+      return native;
     const fallback = await codexCallLink(env, userId, bodyText, ctx);
-    return fallback.identity || fallback.attempted ? strip(fallback) : native;
+    if (fallback.identity || fallback.attempted) return strip(fallback);
+    const { away: _away, ...rest } = native;
+    return rest;
   }
   return strip(await codexCallLink(env, userId, bodyText, ctx));
 }
