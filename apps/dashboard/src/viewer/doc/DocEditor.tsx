@@ -369,12 +369,16 @@ function Loaded({
     editor?.setEditable(editable);
   }, [editor, editable]);
   // Refresh inline comment & Ask anchor decorations when threads or selection change.
-  const anchorSignal = `${commentThreads?.length ?? 0}:${selectedThreadId ?? ""}:${draftAnchor?.exact ?? ""}`;
   useEffect(() => {
-    void anchorSignal;
     if (!editor || editor.isDestroyed) return;
-    editor.view.dispatch(editor.state.tr.setMeta(COMMENT_ANCHORS_KEY, true));
-  }, [editor, anchorSignal]);
+    editor.view.dispatch(
+      editor.state.tr.setMeta(COMMENT_ANCHORS_KEY, {
+        threads: commentThreads,
+        selectedThreadId,
+        draftAnchor,
+      }),
+    );
+  }, [editor, commentThreads, selectedThreadId, draftAnchor]);
   // Once the server has said what the doc holds: a new doc puts the cursor in
   // the title (selected), any other doc in the body.
   const titleInput = useRef<HTMLInputElement>(null);

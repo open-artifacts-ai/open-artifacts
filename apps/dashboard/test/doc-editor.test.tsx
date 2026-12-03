@@ -1,9 +1,11 @@
 import {
   docSchema,
   docToMarkdown,
+  docToYXmlFragment,
   markdownToDoc,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
+import type { CommentThread } from "@oa/shared";
 import { TooltipProvider } from "@oa/ui/shadcn";
 import {
   act,
@@ -608,6 +610,53 @@ describe("DocEditor", () => {
     viewer: { name: "Leo" },
     outsider: false,
   };
+
+  it("renders all 500 legal thread highlights while idle and removes changed threads", async () => {
+    const providers = fakeProviders();
+    const quotes = Array.from(
+      { length: 500 },
+      (_, i) => `target-${String(i).padStart(3, "0")}`,
+    );
+    const threads = quotes.map((exact, i) => ({
+      id: String(i),
+      status: "open",
+      anchor: { kind: "text", exact, prefix: "", suffix: "" },
+      comments: [],
+    })) as unknown as CommentThread[];
+    const { rerender, unmount } = render(
+      <DocEditor
+        {...base}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads}
+      />,
+    );
+    act(() => providers.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    const provider = providers.made.last!;
+    act(() =>
+      provider.doc.transact(() => {
+        const fragment = provider.doc.getXmlFragment("default");
+        fragment.delete(0, fragment.length);
+        docToYXmlFragment(markdownToDoc(quotes.join("\n\n")).doc, fragment);
+      }, provider),
+    );
+    await settle(32);
+    expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(500);
+    rerender(
+      <DocEditor
+        {...base}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads.slice(0, 10)}
+      />,
+    );
+    await settle(0);
+    expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(10);
+    unmount();
+    await settle(32);
+    expect(document.querySelector(".oa-doc-anchor")).toBeNull();
+  });
 
   it("is editable with a toolbar when the viewer can edit", async () => {
     const p = fakeProviders();

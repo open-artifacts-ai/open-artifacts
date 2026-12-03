@@ -286,70 +286,138 @@ export function threadHasOpenAsk(t: CommentThread): boolean {
   });
 }
 
-function buildDecorations(
-  doc: PMNode,
-  cfg: CommentAnchorsConfig,
-  mapped?: DecorationSet,
-): DecorationSet {
-  const decos: Decoration[] = [];
-  let flattened: ReturnType<typeof flattenDocText> | undefined;
-  let attempts = 0;
-  const resolve = (anchor: TextAnchor) => {
-    if (++attempts > 128) return null;
-    flattened ??= flattenDocText(doc);
-    return resolveDocAnchor(doc, cfg.ydoc, anchor, flattened);
-  };
-  const existing = new Map(mapped?.find().map((d) => [d.spec.threadId, d]));
-  for (const t of cfg.threads) {
-    if (t.status === "resolved" || t.anchor.kind !== "text") continue;
-    const prior = existing.get(t.id);
-    if (prior) {
-      decos.push(prior);
-      continue;
-    }
-    const range = resolve(t.anchor);
-    if (!range) continue;
-    const isSelected = t.id === cfg.selectedThreadId;
-    const hasAsk = threadHasOpenAsk(t);
-    const classes = ["oa-doc-anchor"];
-    if (hasAsk) classes.push("oa-doc-anchor-ask");
-    if (isSelected) classes.push("oa-doc-anchor-active");
-    decos.push(
-      Decoration.inline(
-        range.from,
-        range.to,
-        {
-          class: classes.join(" "),
-          "data-thread-id": t.id,
-          ...(hasAsk ? { "data-ask": "" } : {}),
-          ...(isSelected ? { "data-selected": "" } : {}),
-        },
-        { threadId: t.id },
-      ),
-    );
-  }
-  if (cfg.draftAnchor) {
-    const range = resolve(cfg.draftAnchor as TextAnchor);
-    if (range) {
-      decos.push(
-        Decoration.inline(range.from, range.to, {
-          class: "oa-doc-anchor oa-doc-anchor-draft",
-        }),
-      );
-    }
-  }
-  cfg.onWork?.({
-    flattened: flattened ? 1 : 0,
-    resolved: attempts,
-    mapped: existing.size,
-  });
-  return DecorationSet.create(doc, decos);
+const ANCHORS_PER_CHUNK = 32;
+const CONTINUE_ANCHORS = "continue";
+
+type AnchorTarget = {
+  id: string | null;
+  anchor: Parameters<typeof resolveDocAnchor>[2];
+  selected: boolean;
+  ask: boolean;
+};
+interface AnchorState {
+  decorations: DecorationSet;
+  pending: AnchorTarget[];
+  cursor: number;
+  flattened?: ReturnType<typeof flattenDocText>;
 }
 
-/**
- * ProseMirror extension that highlights anchored comments & asks inline in a
- * collaborative doc and opens/focuses the thread when clicked.
- */
+function decorationFor(
+  target: AnchorTarget,
+  range: { from: number; to: number },
+) {
+  const classes = ["oa-doc-anchor"];
+  if (target.id === null) classes.push("oa-doc-anchor-draft");
+  if (target.ask) classes.push("oa-doc-anchor-ask");
+  if (target.selected) classes.push("oa-doc-anchor-active");
+  return Decoration.inline(
+    range.from,
+    range.to,
+    {
+      class: classes.join(" "),
+      ...(target.id !== null ? { "data-thread-id": target.id } : {}),
+      ...(target.ask ? { "data-ask": "" } : {}),
+      ...(target.selected ? { "data-selected": "" } : {}),
+    },
+    { threadId: target.id, anchor: target.anchor },
+  );
+}
+
+function resolveChunk(
+  doc: PMNode,
+  cfg: CommentAnchorsConfig,
+  state: AnchorState,
+  mapped = 0,
+): AnchorState {
+  let flattened = state.flattened;
+  let cursor = state.cursor;
+  const added: Decoration[] = [];
+  const end = Math.min(state.pending.length, cursor + ANCHORS_PER_CHUNK);
+  for (; cursor < end; cursor++) {
+    const target = state.pending[cursor]!;
+    flattened ??= flattenDocText(doc);
+    const range = resolveDocAnchor(doc, cfg.ydoc, target.anchor, flattened);
+    if (range) added.push(decorationFor(target, range));
+  }
+  cfg.onWork?.({
+    flattened: !state.flattened && flattened ? 1 : 0,
+    resolved: end - state.cursor,
+    mapped,
+  });
+  return {
+    decorations: state.decorations.add(doc, added),
+    pending: state.pending,
+    cursor,
+    flattened,
+  };
+}
+
+function sameAnchor(
+  a: AnchorTarget["anchor"] | undefined,
+  b: AnchorTarget["anchor"],
+): boolean {
+  return (
+    !!a &&
+    a.exact === b.exact &&
+    a.prefix === b.prefix &&
+    a.suffix === b.suffix &&
+    a.yjs?.from === b.yjs?.from &&
+    a.yjs?.to === b.yjs?.to
+  );
+}
+
+function startResolution(
+  doc: PMNode,
+  cfg: CommentAnchorsConfig,
+  mapped = DecorationSet.empty,
+  flattened?: AnchorState["flattened"],
+): AnchorState {
+  const targets: AnchorTarget[] = cfg.threads.flatMap((t) =>
+    t.status === "resolved" || t.anchor.kind !== "text"
+      ? []
+      : [
+          {
+            id: t.id,
+            anchor: t.anchor,
+            selected: t.id === cfg.selectedThreadId,
+            ask: threadHasOpenAsk(t),
+          },
+        ],
+  );
+  // Selection and draft feedback should never wait behind the rest of the list.
+  targets.sort((a, b) => Number(b.selected) - Number(a.selected));
+  if (cfg.draftAnchor)
+    targets.unshift({
+      id: null,
+      anchor: cfg.draftAnchor,
+      selected: false,
+      ask: false,
+    });
+  const existing = new Map(
+    mapped.find().map((d) => [d.spec.threadId as string | null, d]),
+  );
+  const kept: Decoration[] = [];
+  const pending: AnchorTarget[] = [];
+  for (const target of targets) {
+    const prior = existing.get(target.id);
+    if (prior && sameAnchor(prior.spec.anchor, target.anchor))
+      kept.push(decorationFor(target, prior));
+    else pending.push(target);
+  }
+  return resolveChunk(
+    doc,
+    cfg,
+    {
+      decorations: DecorationSet.create(doc, kept),
+      pending,
+      cursor: 0,
+      flattened,
+    },
+    kept.length,
+  );
+}
+
+/** Inline anchored comments, resolved in bounded chunks without dropping threads. */
 export function commentAnchorsExtension(getConfig: () => CommentAnchorsConfig) {
   return Extension.create({
     name: "commentAnchors",
@@ -362,38 +430,76 @@ export function commentAnchorsExtension(getConfig: () => CommentAnchorsConfig) {
 export function createCommentAnchorsPlugin(
   getConfig: () => CommentAnchorsConfig,
 ) {
-  return new Plugin({
+  return new Plugin<AnchorState>({
     key: COMMENT_ANCHORS_KEY,
     state: {
       init(_, state) {
-        return buildDecorations(state.doc, getConfig());
+        return startResolution(state.doc, getConfig());
       },
       apply(tr, prev, _oldState, newState) {
-        if (tr.getMeta(COMMENT_ANCHORS_KEY)) {
-          return buildDecorations(newState.doc, getConfig());
-        }
-        if (tr.docChanged) {
-          return buildDecorations(
+        const meta = tr.getMeta(COMMENT_ANCHORS_KEY);
+        if (tr.docChanged)
+          return startResolution(
             newState.doc,
             getConfig(),
-            prev.map(tr.mapping, tr.doc),
+            prev.decorations.map(tr.mapping, tr.doc),
           );
-        }
+        if (meta === CONTINUE_ANCHORS)
+          return resolveChunk(newState.doc, getConfig(), prev);
+        if (meta)
+          return startResolution(
+            newState.doc,
+            getConfig(),
+            prev.decorations,
+            prev.flattened,
+          );
         return prev;
       },
     },
+    view(view) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let destroyed = false;
+      const schedule = () => {
+        clearTimeout(timer);
+        const expected = COMMENT_ANCHORS_KEY.getState(
+          view.state,
+        ) as AnchorState;
+        if (destroyed || expected.cursor >= expected.pending.length) return;
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (
+            !destroyed &&
+            COMMENT_ANCHORS_KEY.getState(view.state) === expected
+          )
+            view.dispatch(
+              view.state.tr.setMeta(COMMENT_ANCHORS_KEY, CONTINUE_ANCHORS),
+            );
+        }, 0);
+      };
+      schedule();
+      return {
+        update(_view, previous) {
+          if (
+            COMMENT_ANCHORS_KEY.getState(previous) !==
+            COMMENT_ANCHORS_KEY.getState(view.state)
+          )
+            schedule();
+        },
+        destroy() {
+          destroyed = true;
+          clearTimeout(timer);
+        },
+      };
+    },
     props: {
       decorations(state) {
-        return COMMENT_ANCHORS_KEY.getState(state) as DecorationSet;
+        return (COMMENT_ANCHORS_KEY.getState(state) as AnchorState).decorations;
       },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
         const hit = target?.closest<HTMLElement>("[data-thread-id]");
         const threadId = hit?.dataset.threadId;
-        if (hit && threadId) {
-          getConfig().onSelectThread?.(threadId, hit);
-          return false;
-        }
+        if (hit && threadId) getConfig().onSelectThread?.(threadId, hit);
         return false;
       },
     },

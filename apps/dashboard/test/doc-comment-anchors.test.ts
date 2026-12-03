@@ -1,7 +1,8 @@
 import { docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
 import { EditorState } from "@tiptap/pm/state";
-import { describe, expect, it } from "vitest";
+import type { DecorationSet, EditorView } from "@tiptap/pm/view";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   buildDocAnchor,
@@ -115,15 +116,42 @@ describe("doc comment anchors (#2535)", () => {
   });
 });
 
-it("maps 100 large-doc thread ranges without repeated quote scans", () => {
-  const { pmDoc, ydoc } = makeDocPair("repeated target ".repeat(12000));
-  const work: { flattened: number; resolved: number; mapped: number }[] = [];
-  const threads = Array.from({ length: 100 }, (_, i) => ({
+function mountAnchorPlugin(
+  pmDoc: ReturnType<typeof markdownToDoc>["doc"],
+  plugin: ReturnType<typeof createCommentAnchorsPlugin>,
+) {
+  let pluginView: ReturnType<NonNullable<typeof plugin.spec.view>> | undefined;
+  const view = {
+    state: EditorState.create({ doc: pmDoc, plugins: [plugin] }),
+    dispatch(tr: Parameters<EditorState["apply"]>[0]) {
+      const previous = this.state;
+      this.state = this.state.apply(tr);
+      pluginView?.update?.(this as unknown as EditorView, previous);
+    },
+  };
+  pluginView = plugin.spec.view?.(view as unknown as EditorView);
+  return {
+    view,
+    decorations: () =>
+      plugin.props.decorations!.call(plugin, view.state) as DecorationSet,
+    destroy: () => pluginView?.destroy?.(),
+  };
+}
+
+function anchorThreads(n: number): CommentThread[] {
+  return Array.from({ length: n }, (_, i) => ({
     id: String(i),
     status: "open",
     anchor: { kind: "text", exact: "target", prefix: "", suffix: "" },
     comments: [],
   })) as unknown as CommentThread[];
+}
+
+it("maps 100 large-doc thread ranges without repeated quote scans", () => {
+  vi.useFakeTimers();
+  const { pmDoc, ydoc } = makeDocPair("repeated target ".repeat(12000));
+  const work: { flattened: number; resolved: number; mapped: number }[] = [];
+  let threads = anchorThreads(100);
   const plugin = createCommentAnchorsPlugin(() => ({
     ydoc,
     threads,
@@ -131,9 +159,127 @@ it("maps 100 large-doc thread ranges without repeated quote scans", () => {
     draftAnchor: null,
     onWork: (w) => work.push(w),
   }));
-  let state = EditorState.create({ doc: pmDoc, plugins: [plugin] });
-  expect(work[0]).toEqual({ flattened: 1, resolved: 100, mapped: 0 });
-  state = state.apply(state.tr.insertText("Remote-like prefix ", 1));
-  expect(work[1]).toEqual({ flattened: 0, resolved: 0, mapped: 100 });
-  expect(COMMENT_ANCHORS_KEY.getState(state).find()).toHaveLength(100);
+  const mounted = mountAnchorPlugin(pmDoc, plugin);
+  try {
+    vi.runAllTimers();
+    expect(work.reduce((n, w) => n + w.flattened, 0)).toBe(1);
+    expect(work.reduce((n, w) => n + w.resolved, 0)).toBe(100);
+    expect(work.every((w) => w.resolved <= 32)).toBe(true);
+    work.length = 0;
+    mounted.view.dispatch(
+      mounted.view.state.tr.insertText("Remote prefix ", 1),
+    );
+    expect(work).toEqual([{ flattened: 0, resolved: 0, mapped: 100 }]);
+    expect(mounted.decorations().find()).toHaveLength(100);
+    work.length = 0;
+    threads = threads.map((thread) => ({
+      ...thread,
+      anchor: { ...thread.anchor },
+    }));
+    mounted.view.dispatch(
+      mounted.view.state.tr.setMeta(COMMENT_ANCHORS_KEY, true),
+    );
+    expect(work).toEqual([{ flattened: 0, resolved: 0, mapped: 100 }]);
+  } finally {
+    mounted.destroy();
+    ydoc.destroy();
+    vi.useRealTimers();
+  }
+});
+
+it("eventually shows all 150 legal anchors while idle without another edit", () => {
+  vi.useFakeTimers();
+  const { pmDoc, ydoc } = makeDocPair("A target paragraph.");
+  const threads = anchorThreads(150);
+  const mounted = mountAnchorPlugin(
+    pmDoc,
+    createCommentAnchorsPlugin(() => ({
+      ydoc,
+      threads,
+      selectedThreadId: null,
+      draftAnchor: null,
+    })),
+  );
+  try {
+    vi.runAllTimers();
+    expect(mounted.decorations().find()).toHaveLength(150);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    mounted.destroy();
+    ydoc.destroy();
+    vi.useRealTimers();
+  }
+});
+
+it("prioritizes selection and draft while eventually resolving the product's full 500 threads", () => {
+  vi.useFakeTimers();
+  const { pmDoc, ydoc } = makeDocPair("A target paragraph.");
+  const threads = anchorThreads(500);
+  const work: { flattened: number; resolved: number; mapped: number }[] = [];
+  const mounted = mountAnchorPlugin(
+    pmDoc,
+    createCommentAnchorsPlugin(() => ({
+      ydoc,
+      threads,
+      selectedThreadId: "499",
+      draftAnchor: { kind: "text", exact: "target", prefix: "", suffix: "" },
+      onWork: (w) => work.push(w),
+    })),
+  );
+  try {
+    const first = mounted.decorations().find();
+    expect(first.some((d) => d.spec.threadId === "499")).toBe(true);
+    expect(first.some((d) => d.spec.threadId === null)).toBe(true);
+    vi.runAllTimers();
+    expect(mounted.decorations().find()).toHaveLength(501);
+    expect(work.every((w) => w.resolved <= 32)).toBe(true);
+    expect(work.reduce((n, w) => n + w.flattened, 0)).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    mounted.destroy();
+    ydoc.destroy();
+    vi.useRealTimers();
+  }
+});
+
+it("cancels stale chunks on remote/config changes and cancels remaining work on unmount", () => {
+  vi.useFakeTimers();
+  const { pmDoc, ydoc } = makeDocPair("A target paragraph.");
+  let threads = anchorThreads(500);
+  const mounted = mountAnchorPlugin(
+    pmDoc,
+    createCommentAnchorsPlugin(() => ({
+      ydoc,
+      threads,
+      selectedThreadId: null,
+      draftAnchor: null,
+    })),
+  );
+  try {
+    mounted.view.dispatch(mounted.view.state.tr.insertText("prefix ", 1));
+    threads = threads.slice(0, 10);
+    mounted.view.dispatch(
+      mounted.view.state.tr.setMeta(COMMENT_ANCHORS_KEY, true),
+    );
+    vi.runAllTimers();
+    expect(mounted.decorations().find()).toHaveLength(10);
+    expect(
+      mounted
+        .decorations()
+        .find()
+        .every((d) => d.from > 7),
+    ).toBe(true);
+    threads = anchorThreads(500);
+    mounted.view.dispatch(
+      mounted.view.state.tr.setMeta(COMMENT_ANCHORS_KEY, true),
+    );
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    mounted.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.runAllTimers();
+  } finally {
+    mounted.destroy();
+    ydoc.destroy();
+    vi.useRealTimers();
+  }
 });

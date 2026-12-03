@@ -78,10 +78,30 @@ test("real local comment anchor survives a remote edit and reload", async ({
   const editor = remote.locator('.ProseMirror[contenteditable="true"]');
   await expect(editor).toContainText("Original paragraph.");
   await editor.click();
-  await remote.keyboard.press("ControlOrMeta+Home");
+  await editor
+    .locator("p")
+    .first()
+    .evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
   await remote.keyboard.insertText("Remote prefix. ");
   await expect.poll(stored).toBeGreaterThan(0);
-  await expect(page.locator(".ProseMirror")).toContainText("Remote prefix.");
+  await expect
+    .poll(() =>
+      page.locator(".ProseMirror").evaluate((node) => {
+        const content = node.cloneNode(true) as HTMLElement;
+        content
+          .querySelectorAll(".oa-doc-caret")
+          .forEach((caret) => caret.remove());
+        return content.textContent;
+      }),
+    )
+    .toMatch(/^Remote prefix\. Original paragraph\./);
   await expect(page.locator(".oa-doc-anchor")).toContainText(
     "Original paragraph.",
   );
