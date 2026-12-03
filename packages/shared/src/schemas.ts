@@ -1816,6 +1816,16 @@ export const McpSearchQuerySchema = z.strictObject({
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+export const ListChatInputSchema = IdInputSchema.extend({
+  messageId: IdSchema.optional(),
+});
+export const PostChatInputSchema = IdInputSchema.extend({
+  text: z.string().optional(),
+  inReplyTo: IdSchema.optional(),
+  done: z.boolean().optional(),
+  data: z.json().optional(),
+});
 export type IdInput = z.infer<typeof IdInputSchema>;
 
 /**

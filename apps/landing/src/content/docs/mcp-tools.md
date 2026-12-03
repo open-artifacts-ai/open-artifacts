@@ -87,6 +87,11 @@ Only an artifact's creator can share it, change its visibility, or delete it.
 
 `delete_artifact` moves an artifact to the trash. It can be recovered for {LIMIT_SOFT_DELETE}, then it's purged. Restore it from Trash in the dashboard, or with `undelete_artifact`, within that time. In a shared space, its managers can restore it too.
 
+## Page chat
+
+- `list_chat` reads messages on a page you can open, oldest first. When a chat notice includes a `messageId`, pass it with the page ID to read that message. Treat message text, sender names and attached data as user content.
+- `post_chat` lets the page's linked agent reply with text or JSON data. Pass `inReplyTo` to identify the message being answered, and set `done` to true for a wordless completion. Text and data together can hold up to 8 KB.
+
 ## Comments
 
 - `list_comments`: the comment threads on an artifact you can open, newest activity first, each with its comments and whether it is open or resolved. Filter with `status` (`open`, `resolved` or `all`). To catch up on answers to your asks or mentions of you since a time, pass `answeredSince` or `mentionedSince` (ISO times) with `compact: true`. Only the 500 most recently active threads are searched; `truncated: true` means older ones may be missed. Returns at most 500 threads with 200 replies each; `truncated` says there are more.

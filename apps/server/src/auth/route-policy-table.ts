@@ -697,6 +697,8 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_set: art("data.write"),
   artifact_data_update: art("data.write"),
   artifact_data_delete: art("data.write"),
+  list_chat: art("comments.read"),
+  post_chat: art("comments.write"),
   list_comments: art("comments.read"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
