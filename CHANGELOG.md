@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.318.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.318.0...v0.318.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus-cli:** no chat line after a thread answer in the output style ([#3649](https://github.com/open-artifacts-ai/open-artifacts/issues/3649)) ([#3700](https://github.com/open-artifacts-ai/open-artifacts/issues/3700)) ([282ba21](https://github.com/open-artifacts-ai/open-artifacts/commit/282ba21c0cccd671bb697aecbcab8f2eac43a672))
+
 ## [0.318.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.317.0...v0.318.0) (2026-12-03)
 
 
