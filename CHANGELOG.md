@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.318.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.317.0...v0.318.0) (2026-12-03)
+
+
+### Features
+
+* **bus:** [#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593) Phase 2: must-link credentials refuse proof-less writes; doctor reads server truth ([#3673](https://github.com/open-artifacts-ai/open-artifacts/issues/3673)) ([b2ca6df](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ca6df6e8fbe033f1974fab1eec8ba28178b6ae))
+* **login:** the domain join stops at a seat limit the owner sets ([#2580](https://github.com/open-artifacts-ai/open-artifacts/issues/2580)) ([#3670](https://github.com/open-artifacts-ai/open-artifacts/issues/3670)) ([9458832](https://github.com/open-artifacts-ai/open-artifacts/commit/945883238b1b2f3e508ef477d8e2adb68756cc30))
+
 ## [0.317.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.1...v0.317.0) (2026-12-03)
 
 
