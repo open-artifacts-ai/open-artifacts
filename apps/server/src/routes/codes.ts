@@ -34,7 +34,7 @@ import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
 import {
-  ensureSeatLimit,
+  readSeatLimit,
   SEAT_OK_SQL,
   seatLimitAllows,
   seatLimitRefused,
@@ -618,8 +618,8 @@ export function mountCodes(app: AppType): void {
     // two joins can't both take the last seat. The mailbox is proven, so the
     // refusal can say why.
     const joining = first?.kind === "member" && first.userId === null;
-    const seatRefusal = async (limit: number) => {
-      await seatLimitRefused(c.env, email, limit);
+    const seatRefusal = async (limit: number | null) => {
+      if (limit !== null) await seatLimitRefused(c.env, email, limit);
       logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
       if (forgetOtp) await forgetOtp(c.env, email, p.ek);
       return unauthorized({ reason: "seat_limit" }, [clearPending(c)]);
@@ -639,8 +639,10 @@ export function mountCodes(app: AppType): void {
             joining,
           )
         : null;
-    if (joining && made === null)
-      return seatRefusal(await ensureSeatLimit(c.env));
+    if (joining && made === null) {
+      const limit = await readSeatLimit(c.env);
+      if (limit !== null) return seatRefusal(limit);
+    }
     const elig =
       first && first.kind !== "none" && first.userId === null
         ? made && (await codeEligibility(c.env, cfg, email))

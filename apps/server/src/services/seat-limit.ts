@@ -65,9 +65,9 @@ export async function setSeatLimit(
 
 /**
  * The stored limit, or, when there is none, the default (members now +
- * headroom) stored and kept. An install that turned the join on before
- * #2580 gets it the first time the join is used; turning the join on stores
- * one before the platform is asked (routes/settings.ts).
+ * headroom) stored and kept. Called only when the owner turns the join on
+ * (routes/settings.ts), before the platform is asked, so a join turned on
+ * here never goes live without a limit.
  */
 export async function ensureSeatLimit(env: Pick<Env, "DB">): Promise<number> {
   const limit = await readSeatLimit(env);
@@ -85,23 +85,27 @@ export async function ensureSeatLimit(env: Pick<Env, "DB">): Promise<number> {
 }
 
 /**
- * SQL true while a new member may join by domain: the billed members are
- * fewer than the stored limit (no stored limit: false, fail closed). Put in
- * the WHERE of the very insert that makes the member, so the check and the
- * write are one statement: two joins racing for the last seat can't both
- * pass. Both inserts set last_seen_at, so the new row counts at once.
+ * SQL true while a new member may join by domain: no limit is saved (an
+ * install that turned the join on before #2580 keeps joining as before), or
+ * the billed members are fewer than the saved limit. Put in the WHERE of the
+ * very insert that makes the member, so the check and the write are one
+ * statement: two joins racing for the last seat can't both pass. Both
+ * inserts set last_seen_at, so the new row counts at once.
  */
-export const SEAT_OK_SQL = `(select count(*) from users where ${BILLED_MEMBER})
-  < coalesce((select cast(value as integer) from settings where key = '${SEAT_LIMIT_KEY}'), 0)`;
+export const SEAT_OK_SQL = `(not exists (select 1 from settings where key = '${SEAT_LIMIT_KEY}')
+  or (select count(*) from users where ${BILLED_MEMBER})
+    < (select cast(value as integer) from settings where key = '${SEAT_LIMIT_KEY}'))`;
 
 /**
  * Whether a new member may join by domain now (a read, ahead of the guarded
- * insert, so a full install refuses before any other work).
+ * insert, so a full install refuses before any other work). No saved limit:
+ * always (limit null). Nothing is saved here.
  */
 export async function seatLimitAllows(
   env: Pick<Env, "DB">,
-): Promise<{ ok: boolean; limit: number }> {
-  const limit = await ensureSeatLimit(env);
+): Promise<{ ok: boolean; limit: number | null }> {
+  const limit = await readSeatLimit(env);
+  if (limit === null) return { ok: true, limit };
   return { ok: (await memberCount(env)) < limit, limit };
 }
 

@@ -20,7 +20,7 @@ import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
 import {
-  ensureSeatLimit,
+  readSeatLimit,
   SEAT_OK_SQL,
   seatLimitAllows,
   seatLimitRefused,
@@ -253,8 +253,9 @@ export async function admit(
   // itself (SEAT_OK_SQL), so two joins can't both take the last seat.
   // Invites, guests and existing rows never do.
   const joining = !existing && role === "member";
-  const refuse = async (limit: number): Promise<AdmitResult> => {
-    await seatLimitRefused(env, email, limit, now);
+  const refuse = async (limit: number | null): Promise<AdmitResult> => {
+    // A refusal always has a saved limit; null never refuses (no limit).
+    if (limit !== null) await seatLimitRefused(env, email, limit, now);
     return { ok: false, reason: "seat_limit" };
   };
   if (joining) {
@@ -279,7 +280,10 @@ export async function admit(
   ]);
   const row = results[2 + lead.length]?.results[0];
   // The guarded insert found no seat left (a join raced for the last one).
-  if (!row && joining) return refuse(await ensureSeatLimit(env));
+  if (!row && joining) {
+    const limit = await readSeatLimit(env);
+    if (limit !== null) return refuse(limit);
+  }
   if (!row) return { ok: false, reason: "no_access" };
   if (row.status !== "active") return { ok: false, reason: "removed" };
   if (row.subject !== id.subject)

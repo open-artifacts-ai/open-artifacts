@@ -372,16 +372,65 @@ describe("the last seat, raced (#2580 review)", () => {
 });
 
 describe("the limit itself", () => {
-  it("an install with none gets members + 10 the first time the join is used, and keeps it", async () => {
+  it("no saved limit (an install that turned the join on before #2580): 11+ new members join by Google and by code, and nothing is saved", async () => {
     expect(await readSeatLimit(env)).toBeNull();
-    const n = await memberCount(env);
+    const before = await memberCount(env);
     const e = direct();
-    expect(await admit(e, authConfig(e), google(uniq("first")))).toMatchObject({
-      ok: true,
-    });
-    expect(await readSeatLimit(env)).toBe(n + SEAT_LIMIT_HEADROOM);
-    await admit(e, authConfig(e), google(uniq("second")));
-    expect(await readSeatLimit(env)).toBe(n + SEAT_LIMIT_HEADROOM);
+    for (let i = 0; i < SEAT_LIMIT_HEADROOM + 2; i++)
+      expect(
+        await admit(e, authConfig(e), google(uniq(`legacy${i}`))),
+      ).toMatchObject({ ok: true, user: { role: "member" } });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        success: true,
+        hostname: "app.localhost",
+        action: "code_request",
+      }),
+    );
+    const m = mailer();
+    const ce = { ...trial(), ...m.env } as Env;
+    const viaCode = uniq("legacycode");
+    const req = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${AUTH.codeRequest}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          "sec-fetch-site": "same-origin",
+          "cf-connecting-ip": "10.250.1.9",
+        },
+        body: JSON.stringify({
+          email: viaCode,
+          next: "/",
+          turnstileToken: "ok",
+        }),
+      }),
+      ce,
+    );
+    const pending = req.headers
+      .getSetCookie()
+      .find((c) => c.startsWith("oa_code="))
+      ?.split(";")[0];
+    const v = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${AUTH.codeVerify}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-request": "1",
+          "sec-fetch-site": "same-origin",
+          "cf-connecting-ip": "10.250.1.9",
+          ...(pending ? { cookie: pending } : {}),
+        },
+        body: JSON.stringify({ code: m.codeFor(viaCode) }),
+      }),
+      ce,
+    );
+    vi.restoreAllMocks();
+    expect(v.status).toBe(200);
+    expect(await memberCount(env)).toBe(before + SEAT_LIMIT_HEADROOM + 3);
+    expect(await readSeatLimit(env)).toBeNull();
   });
 
   it("the owners' email day is claimed once, so two refusals at once send one", async () => {
