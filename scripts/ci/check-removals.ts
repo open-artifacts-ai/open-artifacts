@@ -582,7 +582,8 @@ export function scanAll(code: File[]): Scanned {
         });
         const plain = text.replaceAll(OPAQUE, " ");
         if (SQLISH.test(plain)) {
-          const statement = STATEMENT.test(plain);
+          // Comments before the keyword (`/* lookup */ select ...`) don't hide it.
+          const statement = STATEMENT.test(bare(plain));
           let opaque = false;
           let opaqueTable = false;
           const holes: string[] = [];

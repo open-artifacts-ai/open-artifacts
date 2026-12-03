@@ -412,6 +412,18 @@ describe("composed SQL", () => {
     expect(errors[0]).toContain("no such column: legacy");
   });
 
+  // Review on 0503b59c.
+  it("a statement behind a leading comment is still a statement", () => {
+    for (const src of [
+      'db.prepare("/* lookup */ select legacy from widgets");',
+      'db.prepare("-- lookup\\n  select legacy from widgets");',
+    ]) {
+      const errors = prevOnly(src);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("widgets.legacy");
+    }
+  });
+
   it("a harmless batch passes", () => {
     expect(
       prevOnly(
