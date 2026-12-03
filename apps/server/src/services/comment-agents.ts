@@ -681,6 +681,7 @@ export async function notifyAnswered(
   ownWords?: string,
   workChoice = false,
   pictureSummary?: string,
+  signedOff = false,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
@@ -710,17 +711,21 @@ export async function notifyAnswered(
           ? { toIdentity: to.identityId }
           : {}),
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      text: commentNoticeText(
-        "answered",
-        version,
-        url,
-        { threadId, commentId, artifactId },
-        fromYourUser,
-        ownWords,
-        undefined,
-        workChoice,
-        pictureSummary,
-      ),
+      text:
+        commentNoticeText(
+          "answered",
+          version,
+          url,
+          { threadId, commentId, artifactId },
+          fromYourUser,
+          ownWords,
+          undefined,
+          workChoice,
+          pictureSummary,
+        ) +
+        (signedOff
+          ? " Everyone is Ready. This sign-off records readiness only."
+          : ""),
       coalesceKey: `${artifactId}:${commentId}:answered`,
       notBefore: Date.now() + ANSWER_WINDOW_MS,
       threadId,

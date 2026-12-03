@@ -64,6 +64,7 @@ import {
   type StoredPick,
   type StoredTarget,
   type StoredThread,
+  signoffState,
 } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import {
@@ -1331,6 +1332,7 @@ const roleOf = (
   viewer: CommentViewer,
 ): "decide" | "weigh" | undefined => {
   if (viewer.userId === null || viewer.agent !== undefined) return undefined;
+  if (ask.shape === "signoff") return undefined;
   if ((ask.decider ?? c.author.ref) === viewer.userId) return "decide";
   const risky = ask.options.some((o) => o.action);
   const asked = ask.to.some(
@@ -1511,10 +1513,34 @@ const deciderFields = (
     !ask.confirm &&
     !ask.options.some((o) => o.action) &&
     moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
+  const state = ask.shape ? signoffState(ask) : undefined;
   const members = askMembers(ask, c.author.ref);
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
-    decider: authorView({ kind: "user", ref: who }, viewer, users),
+    ...(ask.shape
+      ? {
+          shape: ask.shape,
+          signoffState: state,
+          canReask:
+            state === "split" &&
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            viewer.interactive === true &&
+            viewer.moderator === true &&
+            !outsider(viewer) &&
+            c.author.ref === viewer.userId,
+          canSignOff:
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            !viewer.readOnly &&
+            !outsider(viewer) &&
+            viewer.interactive === true &&
+            viewer.agent === undefined &&
+            ask.to.some((p) => p.key === viewer.userId),
+        }
+      : { decider: authorView({ kind: "user", ref: who }, viewer, users) }),
     ...(role === "decide" &&
     viewer.moderator &&
     !viewer.readOnly &&
@@ -1556,6 +1582,7 @@ const deciderFields = (
       : {}),
     picks: latestPicks(ask.history ?? []).map((p) => ({
       by: authorView(p.by, viewer, users, p.at),
+      ...(p.reason ? { reason: maskBody(p.reason, pairs) } : {}),
       ...(p.ownWords !== undefined
         ? { ownWords: { text: maskBody(p.ownWords, pairs) } }
         : { optionId: p.optionId }),
@@ -1597,6 +1624,10 @@ const maskHeld = (v: Comment): Comment => {
             picks: [],
             handoffs: undefined,
             passWithin: undefined,
+            canReask: undefined,
+            canSignOff: undefined,
+            shape: undefined,
+            signoffState: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -1732,6 +1763,7 @@ const commentOfRaw = (
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
                     yes:
+                      !c.ask.shape &&
                       c.ask.answer.ownWords === undefined &&
                       !c.ask.replacedBy &&
                       !c.ask.withdrawn &&
@@ -2099,6 +2131,7 @@ export async function listComments(
           threadId: t.id,
           commentId: c.id,
           question: v.ask.question,
+          ...(v.ask.shape ? { shape: v.ask.shape } : {}),
           ...(ans.startedFromOptionId
             ? { startedFromOptionId: ans.startedFromOptionId }
             : {}),
@@ -2273,6 +2306,7 @@ export type ExtrasOpts = {
   moderator?: boolean;
   /** #3376 part 2: caller has "share" permission on the artifact. */
   canShare?: boolean;
+  reaskSplit?: boolean;
   /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
   allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
@@ -2712,6 +2746,8 @@ async function resolveExtras(
       if (to.some((p) => p.key === key)) continue;
       const a = await find(key);
       if (a) {
+        if (askIn.shape)
+          throw new ApiError("bad_request", "Name people for a sign-off");
         to.push(storedAgent(a));
         asked.push(a);
         continue;
@@ -2723,6 +2759,11 @@ async function resolveExtras(
       if (!user || !(await accessLevel(env, callerOf(user), artifactId)))
         throw unknownKey(key);
       if (to.some((p) => p.key === user.id)) continue;
+      if (
+        askIn.shape &&
+        (isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
+      )
+        throw new ApiError("bad_request", "Guests cannot sign off");
       to.push({ kind: "user", key: user.id });
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
@@ -2768,6 +2809,7 @@ async function resolveExtras(
       );
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
+      ...(askIn.shape ? { shape: askIn.shape } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -2866,6 +2908,7 @@ async function resolveExtras(
   return {
     extras: {
       ...(ask ? { ask } : {}),
+      ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
         ? { mentions: mentioned.map((m) => storedAgent(m)) }
         : {}),
@@ -3276,7 +3319,7 @@ async function addThreadInner(
       t.id,
       root.id,
       root.ask.to,
-      root.ask.decider ?? root.author.ref,
+      root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
       askInfo(root),
       heldAskOwners(r.held),
     );
@@ -3756,7 +3799,7 @@ async function addReplyInner(
       threadId,
       c.id,
       c.ask.to,
-      c.ask.decider ?? c.author.ref,
+      c.ask.shape ? undefined : (c.ask.decider ?? c.author.ref),
       askInfo(c),
       heldAskOwners(r.held),
     );
@@ -3858,6 +3901,7 @@ export async function answerAsk(
   _pick: PickAuth,
   /** #2381: the caller may edit the page (the decider must), and is a guest-role member. */
   caps: { canDecide: boolean; guest: boolean },
+  reason?: string,
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
@@ -3902,6 +3946,7 @@ export async function answerAsk(
         : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
+      ...(reason ? { reason } : {}),
       canDecide: caps.canDecide,
       guest: caps.guest,
     }),
@@ -3989,7 +4034,12 @@ export async function answerAsk(
       await noteMemberFirst(env, who.id, "first_ask_answered", after?.ctx);
   // The answer is stored: the asker's following agents hear of it, in the
   // background, and a failure never fails the answer (inBackground catches).
-  if (after && !unchanged && c.author.kind === "user")
+  if (
+    after &&
+    !unchanged &&
+    c.author.kind === "user" &&
+    (!ask.shape || decided)
+  )
     await inBackground(
       after.ctx,
       notifyAnswered(
@@ -4002,6 +4052,7 @@ export async function answerAsk(
         await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
         // Only an answer the asker picked themselves in the web app.
         decided &&
+          !ask.shape &&
           c.ask?.answer !== undefined &&
           isTyped(c.ask.answer.by) &&
           c.ask.answer.by.ref === c.author.ref,
@@ -4016,6 +4067,7 @@ export async function answerAsk(
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
         askPictureSummary(c.ask),
+        ask.shape === "signoff",
       ),
     );
   return commentView(env, c, viewer);
@@ -4057,6 +4109,62 @@ export function eligibleDecider(
     !capsReads(capOfCaller(callerOf(person))) &&
     !!level &&
     meetsLevel(level, "editor")
+  );
+}
+
+export async function reaskSplit(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  decider: string,
+  after: Announce,
+) {
+  const { ask, author } = await storedAsk(env, artifactId, threadId, commentId);
+  if (
+    !viewer.interactive ||
+    !viewer.moderator ||
+    outsider(viewer) ||
+    who.kind !== "user" ||
+    who.id !== author ||
+    who.agent
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only the person who asked can close this sign-off",
+    );
+  if (
+    ask.shape !== "signoff" ||
+    ask.closed ||
+    ask.withdrawn ||
+    ask.replacedBy ||
+    signoffState(ask) !== "split"
+  )
+    throw new ApiError("conflict", "Only an open split can be re-asked");
+  const member = await getUser(env, decider);
+  const targetLevel =
+    member && (await accessLevel(env, callerOf(member), artifactId));
+  if (!member || !eligibleDecider(member, targetLevel?.level))
+    throw new ApiError("bad_request", "Choose a member who can edit this page");
+  return addReply(
+    env,
+    artifactId,
+    threadId,
+    who,
+    viewer,
+    ask.question,
+    {
+      ask: {
+        question: ask.question,
+        options: ask.options,
+        to: [{ key: decider }],
+        decider: { key: decider },
+        replaces: commentId,
+      },
+    },
+    { moderator: true, reaskSplit: true, after },
   );
 }
 

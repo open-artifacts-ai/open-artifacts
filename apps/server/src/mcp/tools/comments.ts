@@ -111,6 +111,9 @@ function summarizeOversizedThread(thread: ToolThread) {
           ask: {
             question: clipJsonUtf8(c.ask.question, 200),
             closed: c.ask.closed,
+            ...(c.ask.shape
+              ? { shape: c.ask.shape, signoffState: c.ask.signoffState }
+              : {}),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
             ...(c.ask.withdrawn
               ? { withdrawn: { at: c.ask.withdrawn.at } }

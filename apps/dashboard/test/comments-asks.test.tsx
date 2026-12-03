@@ -323,6 +323,72 @@ describe("asks on the comments column", () => {
     fireEvent.click(btn.querySelector("strong") as HTMLElement);
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
   });
+  it("shows a sign-off split and submits a reason with Not yet", async () => {
+    const sam = { id: "sam", kind: "user", name: "Sam", me: false };
+    const me = { id: "me", kind: "user", name: "Me", me: true };
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          shape: "signoff",
+          signoffState: "split",
+          canSignOff: true,
+          to: [me, sam],
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          recommended: undefined,
+          picks: [
+            {
+              by: sam,
+              at: "2026-11-05T10:00:00Z",
+              typed: true,
+              optionId: "not_yet",
+              reason: "Review the email",
+            },
+            {
+              by: me,
+              at: "2026-11-05T10:02:00Z",
+              typed: true,
+              optionId: "ready",
+            },
+          ],
+        },
+      ),
+    ]);
+    let sent: unknown;
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
+      "Review the email",
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
+    expect(
+      within(c).getByRole("button", { name: "Send reason" }),
+    ).toBeDisabled();
+    fireEvent.change(within(c).getByLabelText("What needs to change?"), {
+      target: { value: "  Check on mobile  " },
+    });
+    fireEvent.click(within(c).getByRole("button", { name: "Send reason" }));
+    await waitFor(() =>
+      expect(sent).toEqual({ optionId: "not_yet", reason: "Check on mobile" }),
+    );
+    fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
+    expect(
+      await within(c).findByText(/Split · 1 of 2 Ready/),
+    ).toBeInTheDocument();
+  });
+
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
     let answered: unknown = null;
     serveThreads(() => [

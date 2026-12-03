@@ -64,6 +64,7 @@ import {
   listComments,
   listThread,
   passAsk,
+  reaskSplit,
   setStatus,
   setThreadAgent,
   takeBackAsk,
@@ -717,6 +718,7 @@ export function mountComments(app: AppType): void {
         canDecide: meetsLevel(level, "editor"),
         guest: capsReads(capOfCaller(cw)),
       },
+      raw.data.reason,
     );
     return c.json(out);
   });
@@ -727,9 +729,9 @@ export function mountComments(app: AppType): void {
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
     const input = await jsonOf(c);
-    const raw = PassAskBodySchema.or(TakeBackBodySchema.strict()).safeParse(
-      input,
-    );
+    const raw = PassAskBodySchema.or(TakeBackBodySchema.strict())
+      .or(z.strictObject({ reaskTo: z.string().refine(isId) }))
+      .safeParse(input);
     if (!raw.success) return bad(raw.error.issues);
     const { who, viewer } = await identity(
       c,
@@ -739,6 +741,19 @@ export function mountComments(app: AppType): void {
     );
     if (!who)
       throw new ApiError("forbidden", "Only the person who asked can do this");
+    if ("reaskTo" in raw.data)
+      return c.json(
+        await reaskSplit(
+          c.env,
+          id,
+          threadId,
+          commentId,
+          who,
+          viewer,
+          raw.data.reaskTo,
+          { version: artifact.currentVersion, ctx: execCtx(c) },
+        ),
+      );
     return c.json(
       "passTo" in raw.data
         ? await passAsk(c.env, id, threadId, commentId, who, viewer, raw.data, {
@@ -865,7 +880,7 @@ export function mountComments(app: AppType): void {
       const ask = result.threads[0]?.comments.find(
         (row) => row.id === pass.commentId,
       )?.ask;
-      if (!ask?.canPass) return c.json({ items: [] });
+      if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
       passWithin = ask.passWithin;
     }
     return c.json(

@@ -2314,6 +2314,145 @@ describe("ask_answered notice (#1535)", () => {
   });
 });
 
+describe("everyone signs off (#2381 S6)", () => {
+  const options = [
+    { id: "ready", label: "Ready" },
+    { id: "not_yet", label: "Not yet" },
+  ];
+
+  it.each(ASK_ACTIONS)(
+    "rejects an action (%s) even when its label is Ready",
+    (action) => {
+      expect(
+        AskInputSchema.safeParse({
+          shape: "signoff",
+          question: "Open?",
+          to: [{ key: "me" }],
+          options: [{ ...options[0], action }, options[1]],
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it("keeps the asking agent's own person's final Ready a record only, including retries", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], {
+      shape: "signoff",
+      options,
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const ready = async () =>
+      (await (await answer(s.id, t.id, cid, owner, "ready")).json()) as Comment;
+    const first = await ready();
+    expect(first.ask?.answer).toMatchObject({ yes: false, typed: true });
+    expect(first.ask?.answer?.workChoice).toBeUndefined();
+    expect((await ready()).ask?.answer).toEqual(first.ask?.answer);
+  });
+
+  it("only the asker can replace a split, and preserves both records", async () => {
+    const s = await setup();
+    const t = await addThread(
+      E,
+      { id: s.id, format: "html", currentVersion: 1 } as never,
+      agentOf(owner, "Claude", "ns-owner"),
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Proposal",
+        ask: {
+          shape: "signoff",
+          question: "Open?",
+          to: [{ key: owner.userId }, { key: editor.userId }],
+          options,
+        },
+      },
+      { moderator: true },
+    );
+    const cid = (t.comments[0] as Comment).id;
+    const vote = (auth: string, optionId: string, reason?: string) =>
+      api(app, R.commentAnswer(s.id, t.id, cid), auth, {
+        method: "POST",
+        body: { optionId, reason },
+      });
+    const reask = (auth: string) =>
+      api(app, R.commentAskDecider(s.id, t.id, cid), auth, {
+        method: "POST",
+        body: { reaskTo: editor.userId },
+      });
+    const pat = await createPat(E, owner.userId, "signoff");
+    expect((await vote(pat.token, "ready")).status).toBe(403);
+    expect((await vote(viewer.cookie, "ready")).status).toBe(403);
+    expect((await reask(owner.cookie)).status).toBe(409);
+    expect((await vote(editor.cookie, "not_yet", "Review needed")).status).toBe(
+      200,
+    );
+    expect((await vote(owner.cookie, "ready")).status).toBe(200);
+    expect((await reask(editor.cookie)).status).toBe(403);
+    expect((await reask(pat.token)).status).toBe(403);
+    const res = await reask(owner.cookie);
+    expect(res.status).toBe(200);
+    const next = (await res.json()) as Comment;
+    expect(next.ask).toMatchObject({
+      replaces: cid,
+      decider: { id: editor.userId },
+    });
+    expect(next.ask?.shape).toBeUndefined();
+    const listed = await listComments(E, s.id, "all", view(owner));
+    expect(
+      listed.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask,
+    ).toMatchObject({
+      replacedBy: next.id,
+      signoffState: "split",
+    });
+    expect((await reask(owner.cookie)).status).toBe(409);
+    expect((await vote(editor.cookie, "ready")).status).toBe(409);
+  });
+
+  it("waits for all named people and records unanimity without approval", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId, editor.userId], {
+      shape: "signoff",
+      recommended: undefined,
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const vote = async (u: U, optionId: string, reason?: string) =>
+      api(app, R.commentAnswer(s.id, t.id, cid), u.cookie, {
+        method: "POST",
+        body: { optionId, reason },
+      });
+    const first = (await (await vote(owner, "ready")).json()) as Comment;
+    expect(first.ask?.answer).toBeUndefined();
+    expect((await vote(editor, "not_yet")).status).toBe(400);
+    const split = (await (
+      await vote(editor, "not_yet", "Awaiting review")
+    ).json()) as Comment;
+    expect(split.ask).toMatchObject({
+      shape: "signoff",
+      signoffState: "split",
+    });
+    expect(split.ask?.picks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          optionId: "not_yet",
+          reason: "Awaiting review",
+        }),
+      ]),
+    );
+    const all = (await (await vote(editor, "ready")).json()) as Comment;
+    expect(all.ask).toMatchObject({
+      closed: true,
+      signoffState: "ready",
+      answer: { yes: false },
+    });
+    expect((await vote(owner, "not_yet", "Late")).status).toBe(409);
+  });
+});
+
 describe("own words, 'Something else' (#2895)", () => {
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
   const words = (

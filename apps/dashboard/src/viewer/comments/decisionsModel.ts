@@ -2,14 +2,23 @@ import type { Comment, CommentThread } from "@oa/shared";
 import { optionIdOf } from "./ownWords";
 
 /** #2381 S2: one decided ask on the page, as the Decisions tab lists it. */
-export type Decision = {
+type DecisionBase = {
   /** The ask's comment id. */
   id: string;
   thread: CommentThread;
   comment: Comment;
   ask: NonNullable<Comment["ask"]>;
-  answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+  at: string;
 };
+
+export type Decision = DecisionBase &
+  (
+    | {
+        kind: "decision";
+        answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+      }
+    | { kind: "signoff" }
+  );
 
 /**
  * Every decided ask of the threads, newest decision first. A decision still on
@@ -22,15 +31,39 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
     for (const comment of thread.comments) {
       const ask = comment.ask;
       const answer = ask?.answer;
-      if (!ask || !answer) continue;
+      if (!ask) continue;
+      if (ask.shape === "signoff") {
+        if (ask.signoffState === "ready" || ask.signoffState === "split")
+          out.push({
+            id: comment.id,
+            thread,
+            comment,
+            ask,
+            kind: "signoff",
+            at: answer?.at ?? ask.picks?.at(-1)?.at ?? comment.createdAt,
+          });
+        continue;
+      }
+      if (!answer) continue;
       if ((answer as { sending?: boolean }).sending === true) continue;
-      out.push({ id: comment.id, thread, comment, ask, answer });
+      out.push({
+        id: comment.id,
+        thread,
+        comment,
+        ask,
+        answer,
+        kind: "decision",
+        at: answer.at,
+      });
     }
-  return out.sort((a, b) => b.answer.at.localeCompare(a.answer.at));
+  return out.sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /** Weigh-ins on a decision: everyone's latest pick but the decider's own, and how many differed. */
-export function weighIns(d: Decision): { n: number; differed: number } {
+export function weighIns(d: Extract<Decision, { kind: "decision" }>): {
+  n: number;
+  differed: number;
+} {
   const views = (d.ask.picks ?? []).filter((p) => p.by.id !== d.answer.by.id);
   const choice = d.answer.startedFromOptionId ?? optionIdOf(d.answer);
   return {
