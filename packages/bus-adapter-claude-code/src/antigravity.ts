@@ -260,26 +260,26 @@ export function readAgyConversation(
 }
 
 /**
- * #3593: how many conversations of agy process `pid` (started at `procStart`)
- * have a record now. Records of an earlier process on the pid don't count.
+ * #3593: the conversations of agy process `pid` (started at `procStart`) that
+ * have a record now. Records of an earlier process on the pid are not listed.
  */
-export function countAgyConversations(
+export function currentAgyConversations(
   busHome: string,
   pid: number,
   procStart: string,
-): number {
-  let n = 0;
+): AgyConversation[] {
+  const found: AgyConversation[] = [];
   try {
     for (const name of readdirSync(agyStateDir(busHome))) {
       const m = /^(\d+)\.conv\.([^/]+)\.json$/.exec(name);
       if (!m || Number(m[1]) !== pid) continue;
       const c = readAgyConversation(busHome, pid, m[2] as string);
-      if (c?.procStart === procStart) n += 1;
+      if (c?.procStart === procStart) found.push(c);
     }
   } catch {
-    return 0;
+    return [];
   }
-  return n;
+  return found;
 }
 
 /**
@@ -733,19 +733,17 @@ export function antigravityServer(deps: AntigravityDeps): Server {
         (typeof named !== "string" || !FILE_SAFE_ID.test(named))
       )
         return refused(AGY_UNATTRIBUTED);
-      // No conversation named and several live: the shown-last one may not be
-      // the caller (a parent after its subagent's hook), so fail closed.
-      if (
-        named === undefined &&
-        start !== null &&
-        countAgyConversations(deps.busHome(), agy, start) > 1
-      )
-        return refused(AGY_UNATTRIBUTED);
-      const conv = readAgyConversation(
-        deps.busHome(),
-        agy,
-        typeof named === "string" ? named : undefined,
-      );
+      // Named: that conversation's own record. Not named: the one current
+      // record there is; none is not joined, several can't be told apart
+      // (the shown-last one may be a subagent's), so fail closed.
+      let conv: AgyConversation | undefined;
+      if (typeof named === "string")
+        conv = readAgyConversation(deps.busHome(), agy, named);
+      else if (start !== null) {
+        const live = currentAgyConversations(deps.busHome(), agy, start);
+        if (live.length > 1) return refused(AGY_UNATTRIBUTED);
+        conv = live[0];
+      }
       if (!conv || start === null || conv.procStart !== start)
         return refused(AGY_NOT_JOINED);
       const hello = agyHello(conv);

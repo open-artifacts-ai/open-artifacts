@@ -359,6 +359,40 @@ describe("oa-bus mcp antigravity", () => {
     await client.close();
   });
 
+  it("without _meta: no current record is not joined, and the one there is is used, not <pid>.json (#3593)", async () => {
+    const h = home();
+    const other = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    // Only a shown-last file: no conversation record, so not joined.
+    mkdirSync(agyStateDir(h), { recursive: true });
+    writeFileSync(
+      join(agyStateDir(h), "200.json"),
+      JSON.stringify({ ...conv, conversationId: other }),
+    );
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
+    const none = await client.callTool({ name: "self", arguments: {} });
+    expect(textOf(none)).toContain("hasn't joined");
+    expect(hellos).toHaveLength(0);
+    // One current record; the shown-last file now names another conversation.
+    writeAgyConversation(h, conv, () => true);
+    writeFileSync(
+      join(agyStateDir(h), "200.json"),
+      JSON.stringify({ ...conv, conversationId: other }),
+    );
+    await client.callTool({ name: "self", arguments: {} });
+    expect(hellos[0]?.agent_ref).toBe(REF);
+    await client.close();
+  });
+
   it("a call without _meta keeps speaking as the one conversation with a current record (#3593)", async () => {
     const h = home();
     // A record of an earlier process on this pid does not make two.
