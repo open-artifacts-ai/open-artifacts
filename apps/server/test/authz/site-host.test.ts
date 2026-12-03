@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createPat } from "../../src/auth/pat.js";
 import type { ArtifactRuntime } from "../../src/runtime/do.js";
 import { runtimeStub } from "../../src/runtime/do.js";
-import { publish, softDelete } from "../../src/services/artifacts.js";
+import { patch, publish, softDelete } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
 import { login, runIndex } from "../helpers.js";
 import { callWorker, E } from "../mcp-helpers.js";
@@ -157,22 +157,39 @@ describe("a site host answers only its site, for every caller", () => {
       }
     });
 
-  it("a private Hub serves nothing, to anyone", async () => {
-    const now = Date.now();
+  it("a Hub made private serves nothing, to anyone", async () => {
+    // An eligible HTML Hub (db + viewer, editors), serving first: only the
+    // visibility flip can take it down.
+    const h = await pub({
+      title: "Hub 2",
+      format: "html",
+      entry: "index.html",
+      files: { "index.html": "<p>CMS</p>" },
+      visibility: "public",
+      capabilities: { db: true, viewer: true },
+      dataWriters: "editors",
+    });
+    await setDoc(h, "config", "site", { title: "Two" });
     const h2 = `authz-priv-${tag}.example.com`;
+    const now = Date.now();
     await env.DB.prepare(
       `insert into sites (host, artifact_id, mode, robots_index, created_by, created_at, updated_at)
        values (?1, ?2, 'hub', 1, ?3, ?4, ?4)`,
     )
-      .bind(h2, privId, owner.id, now)
+      .bind(h2, h, owner.id, now)
       .run();
+    const at = (who: (typeof CALLERS)[number], p: string) =>
+      callWorker(
+        new Request(`https://${h2}${p}`, { headers: headersFor(who) }),
+        E({ SITE_HOSTS: h2 }),
+      );
+    const PATHS = ["/", "/robots.txt", "/search?q=x"];
     for (const who of CALLERS)
-      for (const p of ["/", "/robots.txt", "/search?q=x"]) {
-        const r = await callWorker(
-          new Request(`https://${h2}${p}`, { headers: headersFor(who) }),
-          E({ SITE_HOSTS: h2 }),
-        );
-        expect(r.status, `${who} ${p}`).toBe(404);
-      }
+      for (const p of PATHS)
+        expect((await at(who, p)).status, `${who} ${p}`).toBe(200);
+    await patch(env, owner, h, { visibility: "private" } as never);
+    for (const who of CALLERS)
+      for (const p of PATHS)
+        expect((await at(who, p)).status, `${who} ${p}`).toBe(404);
   });
 });
