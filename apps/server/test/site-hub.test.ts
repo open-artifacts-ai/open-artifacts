@@ -39,11 +39,17 @@ const inDo = <T>(id: string, cb: (i: ArtifactRuntime) => T) =>
 const setDoc = (hub: string, coll: string, id: string, data: unknown) =>
   inDo(hub, (i) => i.set(coll, id, data, `u:${owner.id}`));
 
-const get = async (hubId: string, path: string, init: RequestInit = {}) => {
+const get = async (
+  hubId: string,
+  path: string,
+  init: RequestInit = {},
+  robotsIndex = true,
+) => {
   const site: Site = {
     host: HOST,
     artifactId: hubId,
     mode: "hub",
+    robotsIndex,
     createdAt: 0,
     updatedAt: 0,
   };
@@ -391,6 +397,17 @@ describe("hub index, theme and feeds", () => {
   it("allows robots with a sitemap", async () => {
     const t = await (await get(hub, "/robots.txt")).text();
     expect(t).toBe(`User-agent: *\nAllow: /\nSitemap: ${ORIGIN}/sitemap.xml\n`);
+  });
+
+  it("disallows robots and marks every page noindex when robotsIndex is off", async () => {
+    const r = await get(hub, "/robots.txt", {}, false);
+    expect(await r.text()).toBe("User-agent: *\nDisallow: /\n");
+    for (const p of ["/", "/hello", "/hello.md", "/sitemap.xml"])
+      expect(
+        (await get(hub, p, {}, false)).headers.get("x-robots-tag"),
+        p,
+      ).toBe("noindex, nofollow");
+    expect((await get(hub, "/hello")).headers.get("x-robots-tag")).toBeNull();
   });
 });
 

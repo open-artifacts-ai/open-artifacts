@@ -75,8 +75,7 @@ const notFound = () =>
   });
 
 /** False when the site's row says not to index it. */
-const indexable = (site: Site) =>
-  (site as Site & { robotsIndex?: boolean }).robotsIndex !== false;
+const indexable = (site: Site) => site.robotsIndex;
 
 function text(
   c: Ctx,
