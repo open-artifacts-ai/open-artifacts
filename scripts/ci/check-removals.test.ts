@@ -213,6 +213,126 @@ describe("two-release pattern", () => {
   });
 });
 
+// Review on 96d0d807: reads the first scanner missed.
+describe("composed SQL", () => {
+  const W = [
+    m(
+      "0001_w.sql",
+      "create table widgets (id text primary key, keep text, legacy text);",
+    ),
+  ];
+  const DROP_LEGACY = m(
+    "0002_drop.sql",
+    "alter table widgets drop column legacy;",
+  );
+  const runW = (code: File[], target = [...W, DROP_LEGACY]) =>
+    check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: W,
+      targetMigrations: target,
+      tagCode: code,
+      targetCode: code,
+    });
+
+  it("a projection held in a constant counts", () => {
+    const errors = runW([
+      c(
+        "w.ts",
+        'const COLS = "id, legacy";\nexport const q = (db) => db.prepare(`select ${COLS} from widgets`);',
+      ),
+    ]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("widgets.legacy");
+  });
+
+  it("a projection imported from another file counts", () => {
+    const errors = runW([
+      c("cols.ts", 'export const WIDGET_COLS = ["id", "legacy"].join(", ");'),
+      c(
+        "w.ts",
+        'import { WIDGET_COLS } from "./cols";\ndb.prepare(`select ${WIDGET_COLS} from widgets`);',
+      ),
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("a projection built by a helper counts, with the helper's argument bound", () => {
+    const errors = runW([
+      c(
+        "w.ts",
+        'const colsOf = (a: string) => `${a}.id, ${a}.legacy`;\ndb.prepare(`select ${colsOf("w")} from widgets w`);',
+      ),
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("an unresolved projection counts, naming what it could not resolve", () => {
+    const errors = runW([
+      c(
+        "w.ts",
+        "export const q = (db, cols: string) => db.prepare(`select ${cols} from widgets`);",
+      ),
+    ]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "unresolved part where a column could be: cols",
+    );
+  });
+
+  it("an unresolved table name in a statement counts for a dropped table", () => {
+    const errors = runW(
+      [
+        c(
+          "w.ts",
+          "export const wipe = (db, t: string) => db.exec(`delete from ${t}`);",
+        ),
+      ],
+      [...W, m("0002_d.sql", "drop table widgets;")],
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("unresolved table name: t");
+  });
+
+  it("values, bound parameters and prose do not count", () => {
+    expect(
+      runW([
+        c(
+          "w.ts",
+          [
+            "db.prepare(`select id, keep from widgets where id = ${id} and keep in (${marks})`);",
+            "db.prepare(`insert into widgets (id, keep) values (${newId()}, '${label}')`);",
+            "const q = sql`select id from widgets where keep = ${input.keep} and id <> ${Date.now()}`;",
+            "const note = `Read ${count} widgets from ${host}, then select one.`;",
+          ].join("\n"),
+        ),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("a generated column that is dropped while still read fails", () => {
+    const G = [
+      m(
+        "0001_w.sql",
+        "create table widgets (id text primary key, legacy text generated always as (id) virtual);",
+      ),
+    ];
+    const errors = check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: G,
+      targetMigrations: [
+        ...G,
+        m("0002_drop.sql", "alter table widgets drop column legacy;"),
+      ],
+      tagCode: [c("w.ts", 'db.prepare("select legacy from widgets");')],
+      targetCode: [],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("widgets.legacy");
+  });
+});
+
 describe("git end to end", () => {
   const script = join(
     dirname(fileURLToPath(import.meta.url)),

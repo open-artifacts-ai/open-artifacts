@@ -58,7 +58,7 @@ export function schemaOf(migrations: File[]): Schema {
     for (const { name } of tables) {
       if (internal(name)) continue;
       const cols = db
-        .prepare(`select name from pragma_table_info(?)`)
+        .prepare(`select name from pragma_table_xinfo(?)`)
         .all(name) as { name: string }[];
       out.set(
         name.toLowerCase(),
@@ -101,68 +101,475 @@ export function sqlIdents(sql: string): Set<string> {
   return out;
 }
 
+type Query = {
+  line: number;
+  /** Identifier tokens of the composed SQL text. */
+  ids: Set<string>;
+  /** A part the scanner could not resolve sits where it could name a column. */
+  opaque: boolean;
+  /** A part the scanner could not resolve sits where a table name goes. */
+  opaqueTable: boolean;
+  /** Source of the unresolved parts that set `opaque` or `opaqueTable`. */
+  holes: string[];
+};
+
 type Scan = {
-  /** One entry per SQL-looking string literal. */
-  sql: { line: number; ids: Set<string> }[];
+  /** One entry per SQL-looking string, template or `+` chain. */
+  sql: Query[];
   /** Drizzle: sqliteTable("t", ...) and the column names declared in it. */
   drizzle: { table: string; line: number; columns: Map<string, number> }[];
 };
 
-const literalText = (n: ts.Node): string | null => {
-  if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n))
-    return n.text;
-  if (ts.isTemplateExpression(n))
-    return [n.head.text, ...n.templateSpans.map((s) => s.literal.text)].join(
-      " ? ",
-    );
-  return null;
-};
+/** Drizzle table objects by variable name: the SQL table and its columns by property. */
+export type DrizzleIndex = Map<
+  string,
+  { table: string; cols: Map<string, string> }
+>;
 
-export function scan(file: File): Scan {
-  const sf = ts.createSourceFile(
+const parse = (file: File) =>
+  ts.createSourceFile(
     file.path,
     file.text,
     ts.ScriptTarget.Latest,
-    false,
+    true,
     file.path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
-  const line = (n: ts.Node) =>
-    sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-  const out: Scan = { sql: [], drizzle: [] };
-  const visit = (n: ts.Node): void => {
-    const text = literalText(n);
-    if (text !== null && SQLISH.test(text))
-      out.sql.push({ line: line(n), ids: sqlIdents(text) });
-    if (
-      ts.isCallExpression(n) &&
-      ts.isIdentifier(n.expression) &&
-      n.expression.text === "sqliteTable"
-    ) {
-      const name = n.arguments[0] && literalText(n.arguments[0]);
-      if (name) {
-        const columns = new Map<string, number>();
-        const cols = (c: ts.Node): void => {
-          if (ts.isCallExpression(c)) {
-            const first = c.arguments[0] && literalText(c.arguments[0]);
-            if (first) columns.set(first.toLowerCase(), line(c));
-          }
-          ts.forEachChild(c, cols);
-        };
-        for (const a of n.arguments.slice(1)) cols(a);
-        out.drizzle.push({ table: name.toLowerCase(), line: line(n), columns });
+
+/** First string-literal argument of any call in `n` (`text("space_id").notNull()`). */
+function firstCallName(n: ts.Node): string | null {
+  let found: string | null = null;
+  const walk = (c: ts.Node): void => {
+    if (found !== null) return;
+    if (ts.isCallExpression(c)) {
+      const a = c.arguments[0];
+      if (
+        a &&
+        (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a))
+      ) {
+        found = a.text;
+        return;
       }
     }
-    ts.forEachChild(n, visit);
+    ts.forEachChild(c, walk);
   };
-  visit(sf);
+  walk(n);
+  return found;
+}
+
+/** Every `const x = sqliteTable("t", { prop: col("name") })` in `code`. */
+export function drizzleIndex(code: File[]): DrizzleIndex {
+  const out: DrizzleIndex = new Map();
+  for (const f of code) {
+    if (!f.text.includes("sqliteTable")) continue;
+    const visit = (n: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        n.initializer &&
+        ts.isCallExpression(n.initializer) &&
+        ts.isIdentifier(n.initializer.expression) &&
+        n.initializer.expression.text === "sqliteTable"
+      ) {
+        const [t, shape] = n.initializer.arguments;
+        if (
+          t &&
+          (ts.isStringLiteral(t) || ts.isNoSubstitutionTemplateLiteral(t))
+        ) {
+          const cols = new Map<string, string>();
+          if (shape && ts.isObjectLiteralExpression(shape))
+            for (const prop of shape.properties)
+              if (
+                ts.isPropertyAssignment(prop) &&
+                (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+              ) {
+                const col = firstCallName(prop.initializer);
+                if (col) cols.set(prop.name.text, col);
+              }
+          out.set(n.name.text, { table: t.text, cols });
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(parse(f));
+  }
   return out;
 }
 
+/**
+ * A whole statement: it starts with a statement keyword, so prose that says
+ * "select ... from" and fragments ("and x = ?") are not one.
+ */
+const STATEMENT =
+  /^\s*\(?\s*(select|insert|update|delete|replace|with|create|alter|drop|pragma|values)\b/i;
+
+/** Stands for a part of a composed string the scanner could not resolve. */
+const OPAQUE = "\u0000";
+
+const literalText = (n: ts.Node): string | null =>
+  ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)
+    ? n.text
+    : null;
+
+/** Unclosed-quote and unclosed-paren context of SQL text ending at a hole. */
+function holeKind(before: string): "value" | "table" | "names" {
+  const t = before.replaceAll(OPAQUE, "?");
+  // Inside a SQL string: a value.
+  if ((t.match(/'/g)?.length ?? 0) % 2 === 1) return "value";
+  const end = t.trimEnd().toLowerCase();
+  if (/\b(from|join|into|update|table)$/.test(end)) return "table";
+  if (/(=|<|>|\bis|\blike|\bglob|\blimit|\boffset)$/.test(end)) return "value";
+  // The innermost unclosed paren: `in (...)` and `values (...)` hold values.
+  let depth = 0;
+  for (let i = end.length - 1; i >= 0; i--) {
+    const ch = end[i];
+    if (ch === ")") depth++;
+    else if (ch === "(") {
+      if (depth === 0)
+        return /\b(in|values|json_each|json_array|json)\s*$/.test(
+          end.slice(0, i),
+        )
+          ? "value"
+          : "names";
+      depth--;
+    }
+  }
+  return "names";
+}
+
+type Decl = { file: number; node: ts.Expression | ts.FunctionDeclaration };
+type Ctx = { file: number; params: Map<string, string> };
+
+const strip = (e: ts.Expression): ts.Expression => {
+  let x = e;
+  while (
+    ts.isParenthesizedExpression(x) ||
+    ts.isAsExpression(x) ||
+    ts.isSatisfiesExpression(x) ||
+    ts.isNonNullExpression(x)
+  )
+    x = x.expression;
+  return x;
+};
+
+/** The expressions a function returns, or null when it is not one. */
+function returns(n: ts.Node): ts.Expression[] | null {
+  const fn =
+    ts.isArrowFunction(n) ||
+    ts.isFunctionExpression(n) ||
+    ts.isFunctionDeclaration(n)
+      ? n
+      : null;
+  if (!fn?.body) return null;
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out: ts.Expression[] = [];
+  const walk = (c: ts.Node): void => {
+    if (ts.isReturnStatement(c) && c.expression) out.push(c.expression);
+    // Nested functions return for themselves.
+    if (ts.isFunctionLike(c)) return;
+    ts.forEachChild(c, walk);
+  };
+  ts.forEachChild(fn.body, walk);
+  return out;
+}
+
+/**
+ * Scans every file for SQL. Strings, templates and `+` chains are composed:
+ * constants (same file, or exported from one file only), `[...].join()`,
+ * both branches of a ternary, Drizzle table and column objects, and calls to
+ * functions that return SQL (with their arguments bound). What is left is a
+ * hole; a hole where a column or table name could go makes the query opaque.
+ */
+export function scanAll(code: File[]): Scanned {
+  const drizzle = drizzleIndex(code);
+  const sfs = code.map(parse);
+  const local: Map<string, Decl | null>[] = sfs.map(() => new Map());
+  const exported = new Map<string, Decl | null>();
+  const put = (m: Map<string, Decl | null>, name: string, d: Decl) =>
+    m.set(name, m.has(name) ? null : d);
+  sfs.forEach((sf, file) => {
+    const collect = (n: ts.Node): void => {
+      const isExported = (x: ts.Node) =>
+        ts.canHaveModifiers(x) &&
+        (ts.getModifiers(x) ?? []).some(
+          (mod) => mod.kind === ts.SyntaxKind.ExportKeyword,
+        );
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        n.initializer &&
+        ts.isVariableDeclarationList(n.parent) &&
+        (n.parent.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        const d = { file, node: n.initializer };
+        put(local[file] as Map<string, Decl | null>, n.name.text, d);
+        const stmt = n.parent.parent;
+        if (ts.isVariableStatement(stmt) && isExported(stmt))
+          put(exported, n.name.text, d);
+      }
+      if (ts.isFunctionDeclaration(n) && n.name) {
+        const d = { file, node: n };
+        put(local[file] as Map<string, Decl | null>, n.name.text, d);
+        if (isExported(n)) put(exported, n.name.text, d);
+      }
+      ts.forEachChild(n, collect);
+    };
+    collect(sf);
+  });
+  const lookup = (ctx: Ctx, name: string): Decl | null =>
+    local[ctx.file]?.get(name) ?? exported.get(name) ?? null;
+
+  let unknown: string[] = [];
+  const hole = (e: ts.Node, ctx: Ctx) => {
+    const sf = sfs[ctx.file] as ts.SourceFile;
+    unknown.push(e.getText(sf).replace(/\s+/g, " ").slice(0, 60));
+    return OPAQUE;
+  };
+  /** The text `e` evaluates to, with OPAQUE for what can't be known. */
+  const compose = (e0: ts.Expression, ctx: Ctx, depth = 0): string => {
+    const e = strip(e0);
+    if (depth > 12) return hole(e, ctx);
+    const lit = literalText(e);
+    if (lit !== null) return lit;
+    if (ts.isNumericLiteral(e)) return e.text;
+    if (ts.isTemplateExpression(e))
+      return (
+        e.head.text +
+        e.templateSpans
+          .map((sp) => compose(sp.expression, ctx, depth + 1) + sp.literal.text)
+          .join("")
+      );
+    // Drizzle's sql`...`: a substitution is a bound parameter unless it is a
+    // Drizzle object or an SQL fragment (a name with "sql" in it, sql.raw,
+    // sql.join). Unresolved fragments stay holes.
+    if (ts.isTaggedTemplateExpression(e)) {
+      const t = e.template;
+      if (!ts.isTemplateExpression(t)) return t.text;
+      if (e.tag.getText(sfs[ctx.file]) !== "sql")
+        return compose(t, ctx, depth + 1);
+      const sf = sfs[ctx.file] as ts.SourceFile;
+      return (
+        t.head.text +
+        t.templateSpans
+          .map((sp) => {
+            const mark = unknown.length;
+            const v = compose(sp.expression, ctx, depth + 1);
+            if (
+              v.includes(OPAQUE) &&
+              !/sql|\.raw\(|\.join\(/i.test(sp.expression.getText(sf))
+            ) {
+              unknown.length = mark;
+              return `?${sp.literal.text}`;
+            }
+            return v + sp.literal.text;
+          })
+          .join("")
+      );
+    }
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === ts.SyntaxKind.PlusToken)
+        return (
+          compose(e.left, ctx, depth + 1) + compose(e.right, ctx, depth + 1)
+        );
+      // `cond && "and x = ?"`: the text is the right side.
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken)
+        return `${compose(e.right, ctx, depth + 1)} `;
+      // `a ?? "b"`, `a || "b"`: either side may be the text.
+      if (
+        op === ts.SyntaxKind.BarBarToken ||
+        op === ts.SyntaxKind.QuestionQuestionToken
+      )
+        return `${compose(e.left, ctx, depth + 1)} ${compose(e.right, ctx, depth + 1)}`;
+    }
+    // Both branches: their names are all the query can read.
+    if (ts.isConditionalExpression(e))
+      return `${compose(e.whenTrue, ctx, depth + 1)} ${compose(e.whenFalse, ctx, depth + 1)}`;
+    if (ts.isIdentifier(e)) {
+      const bound = ctx.params.get(e.text);
+      if (bound !== undefined) return bound;
+      // A Drizzle table object renders as its table name.
+      const table = drizzle.get(e.text)?.table;
+      if (table) return table;
+      const d = lookup(ctx, e.text);
+      if (d && !ts.isFunctionDeclaration(d.node) && !returns(d.node))
+        return compose(
+          d.node as ts.Expression,
+          { file: d.file, params: new Map() },
+          depth + 1,
+        );
+      return hole(e, ctx);
+    }
+    if (e.kind === ts.SyntaxKind.NullKeyword) return "null";
+    if (e.kind === ts.SyntaxKind.TrueKeyword) return "1";
+    if (e.kind === ts.SyntaxKind.FalseKeyword) return "0";
+    // A Drizzle column object (`artifacts.spaceId`) renders as table.column.
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
+      const t = drizzle.get(e.expression.text);
+      const col = t?.cols.get(e.name.text);
+      if (t && col) return `${t.table}.${col}`;
+    }
+    if (ts.isCallExpression(e)) {
+      // [..].join(sep) over a known array of strings.
+      if (
+        ts.isPropertyAccessExpression(e.expression) &&
+        e.expression.name.text === "join"
+      ) {
+        let arr = strip(e.expression.expression);
+        let arrCtx = ctx;
+        // Array.from(...).join(sep): one copy is enough to read its names.
+        if (ts.isCallExpression(arr)) return compose(arr, ctx, depth + 1);
+        if (ts.isIdentifier(arr)) {
+          const d = lookup(ctx, arr.text);
+          if (d && !ts.isFunctionDeclaration(d.node)) {
+            arr = strip(d.node);
+            arrCtx = { file: d.file, params: new Map() };
+          }
+        }
+        const sepArg = e.arguments[0];
+        const sep = sepArg ? compose(sepArg, ctx, depth + 1) : ",";
+        if (ts.isArrayLiteralExpression(arr))
+          return arr.elements
+            .map((x) =>
+              ts.isSpreadElement(x)
+                ? hole(x, arrCtx)
+                : compose(x, arrCtx, depth + 1),
+            )
+            .join(sep);
+      }
+      // Array.from({ length: n }, (_, i) => `...`): one copy, with i as 0.
+      if (
+        ts.isPropertyAccessExpression(e.expression) &&
+        ts.isIdentifier(e.expression.expression) &&
+        e.expression.expression.text === "Array" &&
+        e.expression.name.text === "from" &&
+        e.arguments[1] &&
+        returns(e.arguments[1])
+      ) {
+        const fn = e.arguments[1] as ts.ArrowFunction;
+        const params = new Map(ctx.params);
+        fn.parameters.forEach((p, i) => {
+          if (ts.isIdentifier(p.name))
+            params.set(p.name.text, i === 1 ? "0" : OPAQUE);
+        });
+        return (returns(fn) ?? [])
+          .map((r) => compose(r, { file: ctx.file, params }, depth + 1))
+          .join(" ");
+      }
+      // A function that returns SQL text, inlined with its arguments bound.
+      if (ts.isIdentifier(e.expression)) {
+        const d = lookup(ctx, e.expression.text);
+        const fn = d?.node;
+        const rets = fn ? returns(fn) : null;
+        if (d && fn && rets && rets.length > 0) {
+          const params = new Map<string, string>();
+          const ps =
+            ts.isArrowFunction(fn) ||
+            ts.isFunctionExpression(fn) ||
+            ts.isFunctionDeclaration(fn)
+              ? fn.parameters
+              : [];
+          ps.forEach((p, i) => {
+            if (!ts.isIdentifier(p.name)) return;
+            const arg = e.arguments[i] ?? p.initializer;
+            params.set(
+              p.name.text,
+              arg ? compose(arg, ctx, depth + 1) : OPAQUE,
+            );
+          });
+          const inner = { file: d.file, params };
+          return rets.map((r) => compose(r, inner, depth + 1)).join(" ");
+        }
+      }
+    }
+    return hole(e, ctx);
+  };
+
+  const isPlus = (n: ts.Node) =>
+    ts.isBinaryExpression(n) &&
+    n.operatorToken.kind === ts.SyntaxKind.PlusToken;
+  return code.map((f, file) => {
+    const sf = sfs[file] as ts.SourceFile;
+    const line = (n: ts.Node) =>
+      sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    const out: Scan = { sql: [], drizzle: [] };
+    const visit = (n: ts.Node): void => {
+      // The top of a template or `+` chain, or a plain string literal.
+      const top =
+        (ts.isTemplateExpression(n) || isPlus(n) || literalText(n) !== null) &&
+        !isPlus(n.parent) &&
+        !ts.isTemplateSpan(n.parent);
+      if (top) {
+        unknown = [];
+        const text = compose(n as ts.Expression, { file, params: new Map() });
+        const plain = text.replaceAll(OPAQUE, " ");
+        if (SQLISH.test(plain)) {
+          const statement = STATEMENT.test(plain);
+          let opaque = false;
+          let opaqueTable = false;
+          const holes: string[] = [];
+          let k = 0;
+          for (
+            let i = text.indexOf(OPAQUE);
+            i >= 0;
+            i = text.indexOf(OPAQUE, i + 1)
+          ) {
+            // A fragment or prose: its holes are judged where it is used.
+            const kind = statement ? holeKind(text.slice(0, i)) : "value";
+            if (kind === "names") opaque = true;
+            if (kind === "table") opaqueTable = true;
+            if (kind !== "value") holes.push(unknown[k] ?? "?");
+            k++;
+          }
+          out.sql.push({
+            line: line(n),
+            ids: sqlIdents(plain),
+            opaque,
+            opaqueTable,
+            holes,
+          });
+        }
+      }
+      if (
+        ts.isCallExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === "sqliteTable"
+      ) {
+        const name = n.arguments[0] && literalText(n.arguments[0]);
+        if (name) {
+          const columns = new Map<string, number>();
+          const cols = (c: ts.Node): void => {
+            if (ts.isCallExpression(c)) {
+              const first = c.arguments[0] && literalText(c.arguments[0]);
+              if (first) columns.set(first.toLowerCase(), line(c));
+            }
+            ts.forEachChild(c, cols);
+          };
+          for (const a of n.arguments.slice(1)) cols(a);
+          out.drizzle.push({
+            table: name.toLowerCase(),
+            line: line(n),
+            columns,
+          });
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return { path: f.path, scan: out };
+  });
+}
+
+/** One file on its own (tests). */
+export const scan = (file: File): Scan =>
+  (scanAll([file])[0] as { scan: Scan }).scan;
+
+export type Scanned = { path: string; scan: Scan }[];
+
 /** Where the code at `rev` still names `r`. */
-export function references(rev: string, code: File[], r: Removal): Hit[] {
+export function references(rev: string, code: Scanned, r: Removal): Hit[] {
   const hits: Hit[] = [];
   for (const f of code) {
-    const s = scan(f);
+    const s = f.scan;
     for (const d of s.drizzle) {
       if (d.table !== r.table) continue;
       if (!r.column)
@@ -179,12 +586,26 @@ export function references(rev: string, code: File[], r: Removal): Hit[] {
       for (const q of s.sql)
         if (q.ids.has(r.table))
           hits.push({ rev, path: f.path, line: q.line, why: "SQL" });
+        else if (q.opaqueTable)
+          hits.push({
+            rev,
+            path: f.path,
+            line: q.line,
+            why: `SQL with an unresolved table name: ${q.holes.join(", ")}`,
+          });
       continue;
     }
     if (!s.sql.some((q) => q.ids.has(r.table))) continue;
     for (const q of s.sql)
       if (q.ids.has(r.column))
         hits.push({ rev, path: f.path, line: q.line, why: "SQL" });
+      else if (q.opaque && q.ids.has(r.table))
+        hits.push({
+          rev,
+          path: f.path,
+          line: q.line,
+          why: `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
+        });
   }
   return hits;
 }
@@ -206,11 +627,18 @@ export function check(input: {
     schemaOf(input.targetMigrations),
   );
   const errors: string[] = [];
+  if (gone.length === 0) return errors;
+  const targetCode = scanAll(input.targetCode);
+  const tagCode = scanAll(input.tagCode);
   for (const r of gone) {
+    const seen = new Set<string>();
     const hits = [
-      ...references(input.target, input.targetCode, r),
-      ...references(input.tag, input.tagCode, r),
-    ];
+      ...references(input.target, targetCode, r),
+      ...references(input.tag, tagCode, r),
+    ].filter((h) => {
+      const k = `${h.rev}:${h.path}:${h.line}`;
+      return seen.has(k) ? false : (seen.add(k), true);
+    });
     if (hits.length === 0) continue;
     const where = hits
       .slice(0, 5)
