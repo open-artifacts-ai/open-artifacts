@@ -824,7 +824,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     a: ArtifactSummary,
     req: Request,
   ): ArtifactSummary => {
-    const out = { ...redactArt(a, req), chat: chatOn(a) };
+    const out = redactArt(a, req);
     const canShare = !isAnon(req) && (out.can ? out.can.share : full(out));
     if (!canShare) {
       if (out.shareCount === undefined) return out;
@@ -1310,7 +1310,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(
       A,
       withArt((a, { request }) =>
-        HttpResponse.json(withShareCount(a, request)),
+        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
       ),
     ),
     http.post(`${A}/copy`, async (ctx) => {
