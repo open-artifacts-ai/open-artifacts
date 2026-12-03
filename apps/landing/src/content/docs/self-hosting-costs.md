@@ -79,4 +79,4 @@ Docs are available on Free. Their `DocRoom` instances share the account's Durabl
 
 Free DocRooms enforce four inbound update frames per second per socket and actor, and at most 2,000 accepted socket updates per room per UTC day. The room budget persists across hibernation; rejected updates do not consume it. This reserves headroom for other work but is not an account-wide quota guarantee: multiple rooms and other features still share the allowance. A missing `PLAN` uses Free limits.
 
-A Doc is capped at 2 MB of Yjs state. Local compaction and agent conversion timings are development measurements, not proof of Cloudflare production CPU compliance. Production CPU and staging acceptance still require separate measurement.
+A Doc's stored Yjs-state cap is shown in the editor and applies on every plan. Local compaction and agent conversion timings are development measurements, not proof of Cloudflare production CPU compliance. Production CPU and staging acceptance still require separate measurement.
