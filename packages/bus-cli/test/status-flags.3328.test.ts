@@ -108,8 +108,9 @@ describe("oa-bus status detail views (#3328 S3)", () => {
             agents: [
               ...workers,
               {
-                name: "pi-2",
-                kind: "pi",
+                name: "proj-43",
+                kind: "claude-code",
+                name_chosen: false,
                 machine: "Leo-Workstation",
                 state: "live",
               },
@@ -138,7 +139,7 @@ describe("oa-bus status detail views (#3328 S3)", () => {
     const out = lines.join("\n");
     expect(out).toContain(longLabel);
     expect(out).toContain("Worker-12");
-    expect(out).toContain("pi-2");
+    expect(out).toContain("proj-43");
     expect(out).toContain("Other-Agent");
     // Columns align vertically like S1 (app and machine start at the same column on every row).
     const w1 = lines.find((l) => l.includes("Worker-01")) ?? "";
@@ -260,8 +261,9 @@ describe("oa-bus status detail views (#3328 S3)", () => {
                 status_at: new Date(now - 60_000).toISOString(),
               },
               {
-                name: "pi-2",
-                kind: "pi",
+                name: "proj-43",
+                kind: "claude-code",
+                name_chosen: false,
                 machine: "leonardos-macbook-pro",
                 state: "live",
               },
@@ -293,6 +295,9 @@ describe("oa-bus status detail views (#3328 S3)", () => {
     expect(parsed.project.named).toBe(1);
     expect(parsed.project.unnamed_hidden).toBe(1);
     expect(parsed.project.agents).toHaveLength(2);
+    expect(parsed.project.agents).toContainEqual(
+      expect.objectContaining({ name: "proj-43", unnamed: true }),
+    );
     expect(parsed.other_projects).toEqual([
       { namespace: "github.com/org/notes", name: "notes", count: 1 },
     ]);

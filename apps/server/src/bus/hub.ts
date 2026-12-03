@@ -465,6 +465,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.codexCheck,
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
+  BUS_CAPS.rosterNameChosen,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -2758,6 +2759,7 @@ function roster(
   withReach = false,
   withWaiting = false,
   withWaitingPermission = false,
+  withNameChosen = false,
 ): ServerFrame {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -2785,35 +2787,39 @@ function roster(
         : a.namespace < b.namespace
           ? -1
           : 1;
-  let rows: AgentRow[];
+  type RosterRow = AgentRow & { nameChosen?: number };
+  const columns = withNameChosen
+    ? `${AGENT_COLS}, (name_chosen = 1 or exists (select 1 from roles r where r.org_id = agents.org_id and r.agent_id = agents.id)) as nameChosen`
+    : AGENT_COLS;
+  let rows: RosterRow[];
   if (agent.global === 1) {
-    rows = all<AgentRow>(
+    rows = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 1 order by namespace, name limit ?`,
+      `select ${columns} from agents where org_id = ? and live = 1 order by namespace, name limit ?`,
       OWNER_ORG_ID,
       cap,
     );
   } else {
     // Two indexed queries (agents_live_name, agents_global_name), merged here.
-    const local = all<AgentRow>(
+    const local = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and namespace = ? and live = 1 order by name limit ?`,
+      `select ${columns} from agents where org_id = ? and namespace = ? and live = 1 order by name limit ?`,
       OWNER_ORG_ID,
       agent.namespace,
       cap,
     );
-    const globals = all<AgentRow>(
+    const globals = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 1 and global = 1 order by name limit ?`,
+      `select ${columns} from agents where org_id = ? and live = 1 and global = 1 order by name limit ?`,
       OWNER_ORG_ID,
       cap,
     );
     const lived =
       linked.length === 0
         ? []
-        : all<AgentRow>(
+        : all<RosterRow>(
             sql,
-            `select ${AGENT_COLS} from agents where org_id = ? and live = 1 and namespace in (select value from json_each(?)) order by namespace, name limit ?`,
+            `select ${columns} from agents where org_id = ? and live = 1 and namespace in (select value from json_each(?)) order by namespace, name limit ?`,
             OWNER_ORG_ID,
             JSON.stringify(linked),
             cap,
@@ -2831,9 +2837,9 @@ function roster(
       agent.global === 1
         ? ""
         : `and (f.global = 1 or f.namespace in (select value from json_each(?)))`;
-    const away = all<AgentRow>(
+    const away = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 0 and id in
+      `select ${columns} from agents where org_id = ? and live = 0 and id in
          (select f.agent_id from former_names f
             join agents a on a.id = f.agent_id
             left join machines m on m.id = a.machine_id
@@ -2887,6 +2893,9 @@ function roster(
       const former = formers.get(r.id);
       return {
         bus_name: r.name,
+        ...(r.kind === "claude-code" && r.nameChosen !== undefined
+          ? { name_chosen: r.nameChosen === 1 }
+          : {}),
         kind: r.kind as AgentKind,
         namespace: r.namespace,
         global: r.global === 1,
@@ -8512,6 +8521,7 @@ export class BusHub extends DurableObject<Env> {
               reachGated(ws),
               waitingGated(ws),
               waitingPermissionGated(ws),
+              hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
             ),
           );
         return;

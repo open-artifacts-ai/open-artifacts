@@ -4332,7 +4332,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               (!lanes.multi || a.instance === inst),
           );
           const label = lanes.get(inst)?.cfg.label ?? cfg.label;
-          const mine = new Map(local.map((a) => [a.busName, a.kind]));
+          const mine = new Map(local.map((a) => [a.busName, a]));
           const roster =
             local[0] && laneOfRef(local[0].ref)?.hub.open
               ? await hubRoster(local[0].ref)
@@ -4341,30 +4341,43 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           const rows = roster
             ? roster
                 .filter((a) => a.state !== "away")
-                .map((a) => ({
-                  name: a.name,
-                  kind: a.kind,
-                  machine:
-                    a.machine_label ??
-                    (mine.get(a.name) === a.kind ? label : ""),
-                  state:
-                    a.state === "away"
-                      ? ("queued" as const)
-                      : (a.state ?? ("live" as const)),
-                  ...(a.status === undefined ? {} : { status: a.status }),
-                  ...(a.status_label === undefined
-                    ? {}
-                    : { status_label: a.status_label }),
-                  ...(a.status_at === undefined
-                    ? {}
-                    : { status_at: a.status_at }),
-                  ...(a.waiting_permission === undefined
-                    ? {}
-                    : { waiting: a.waiting_permission }),
-                }))
+                .map((a) => {
+                  const own =
+                    a.namespace === namespace ? mine.get(a.name) : undefined;
+                  const localClaude =
+                    a.kind === "claude-code" && own?.kind === a.kind;
+                  const chosen =
+                    a.name_chosen ??
+                    (localClaude ? own.nameChosen === true : undefined);
+                  return {
+                    ...(chosen === undefined ? {} : { name_chosen: chosen }),
+                    name: a.name,
+                    kind: a.kind,
+                    machine:
+                      a.machine_label ??
+                      (mine.get(a.name)?.kind === a.kind ? label : ""),
+                    state:
+                      a.state === "away"
+                        ? ("queued" as const)
+                        : (a.state ?? ("live" as const)),
+                    ...(a.status === undefined ? {} : { status: a.status }),
+                    ...(a.status_label === undefined
+                      ? {}
+                      : { status_label: a.status_label }),
+                    ...(a.status_at === undefined
+                      ? {}
+                      : { status_at: a.status_at }),
+                    ...(a.waiting_permission === undefined
+                      ? {}
+                      : { waiting: a.waiting_permission }),
+                  };
+                })
             : local.map((a) => ({
                 name: a.busName,
                 kind: a.kind,
+                ...(a.kind === "claude-code"
+                  ? { name_chosen: a.nameChosen === true }
+                  : {}),
                 machine: label,
                 state: "live" as const,
               }));
