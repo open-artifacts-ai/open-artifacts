@@ -1,8 +1,14 @@
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { run } from "../src/index.ts";
 import { ROOT } from "./fakes.ts";
 import { HOSTS, world } from "./world.ts";
+
+// Conditional protocol/rollback regression tests. Actual foundation activation
+// refusal is replayed without this dependency seam in upload-foundation.test.ts.
+vi.mock("../../../apps/server/src/maintenance-capability.ts", () => ({
+  UPLOAD_MAINTENANCE_READY: true,
+}));
 
 type W = ReturnType<typeof world>;
 type Opts = NonNullable<Parameters<typeof world>[0]>;

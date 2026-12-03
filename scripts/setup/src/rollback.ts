@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { UPLOAD_MAINTENANCE_READY } from "../../../apps/server/src/maintenance-capability.ts";
 import { type Deps, makeApi, makeWrangler, realFs } from "./cf.ts";
 import { readState, writeState } from "./state.ts";
 import { NeedInput } from "./step.ts";
@@ -101,6 +102,14 @@ export async function rollbackCommand(
         "Activation and rollback are separate commands.",
       );
       return 1;
+    }
+    if (v["activate-upload-staging"] && !UPLOAD_MAINTENANCE_READY) {
+      report(
+        "action_required",
+        "upload_activation",
+        "This staging foundation cannot activate uploads. Install the validated scheduler repair, then obtain fresh serving-version and drain proof.",
+      );
+      return 2;
     }
     try {
       const current = await readUploadProtocol(wrangler, name);
