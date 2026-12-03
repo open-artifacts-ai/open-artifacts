@@ -41,6 +41,7 @@ export const stageUnavailable = () =>
 
 export interface StagedUpload {
   id: string;
+  created_at: number;
   user_id: string;
   artifact_id: string;
   size: number;
@@ -498,27 +499,39 @@ export async function reclaimStages(
   options?: { reconcileMarkers?: boolean; nightly?: boolean },
 ): Promise<number> {
   const cursorKey = "upload_stage_cursor";
+  const retireLimit = options?.nightly ? 1 : 3;
+  const scanLimit = 32;
   const { results } = await env.DB.prepare(
     `select * from uploads where stage_cell is not null
-       and (?1 is null or user_id = ?1)
-       and (consumed in (1, 2) or created_at < case
-          when stage_phase = 'ready' then ?2 else ?3 end)
-       order by case when ?1 is not null then stage_cell end, id <= coalesce((
-         select value from settings where key = ?4
-       ), ''), id limit ?5`,
+       ${
+         member
+           ? "and user_id = ?1 and (consumed in (1, 2) or created_at < case when stage_phase = 'ready' then ?2 else ?3 end)"
+           : "and id > coalesce((select value from settings where key = ?4), '')"
+       }
+       order by ${member ? "stage_cell" : "id"} limit ?5`,
   )
     .bind(
       member ?? null,
       expiryCutoff(now),
       putCutoff(now),
       member ? null : cursorKey,
-      options?.nightly ? 1 : 3,
+      member ? retireLimit : scanLimit,
     )
     .all<StagedUpload>();
-  if (!member && results.length)
-    await setCounter(env, cursorKey, results.at(-1)?.id ?? "");
   let removed = 0;
+  let visited = "";
+  let attempted = 0;
   for (const result of results) {
+    if (attempted >= retireLimit) break;
+    visited = result.id;
+    if (
+      !member &&
+      result.consumed === 0 &&
+      result.created_at >=
+        (result.stage_phase === "ready" ? expiryCutoff(now) : putCutoff(now))
+    )
+      continue;
+    attempted++;
     try {
       const row =
         result.consumed !== 0
@@ -534,6 +547,9 @@ export async function reclaimStages(
       logWarn("upload_stage_retire", error);
     }
   }
+  // Live rows count toward the scan budget and advance the cursor too.
+  // An empty page wraps; no eligible retirement never resets progress.
+  if (!member) await setCounter(env, cursorKey, visited);
   // Bound cleanup of rows released by an earlier binary.
   await env.DB.prepare(
     `delete from uploads where id in (
@@ -600,9 +616,17 @@ export async function sweepLegacyJournal(env: Env, active = false) {
   if (!active) await stagingActive(env);
   const key = "upload_legacy_gc_cursor";
   const { results } = await env.DB.prepare(
-    `select r2_key from upload_legacy_gc
-     order by r2_key <= coalesce((select value from settings where key = ?), ''),
-       r2_key limit 100`,
+    `with page as materialized (
+       select r2_key from upload_legacy_gc
+       where r2_key > coalesce((select value from settings where key = ?), '')
+       order by r2_key limit 100
+     )
+     select r2_key from page
+     union all
+     select r2_key from (
+       select r2_key from upload_legacy_gc
+       order by r2_key limit (case when exists (select 1 from page) then 0 else 100 end)
+     )`,
   )
     .bind(key)
     .all<{ r2_key: string }>();

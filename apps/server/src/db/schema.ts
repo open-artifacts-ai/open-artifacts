@@ -1145,6 +1145,17 @@ export const uploads = sqliteTable(
     uniqueIndex("uploads_stage_cell_idx")
       .on(t.userId, t.stageCell)
       .where(sql`${t.stageCell} is not null`),
+    index("uploads_stage_artifact_idx")
+      .on(t.artifactId)
+      .where(sql`${t.stageCell} is not null`),
+    index("uploads_stage_reclaim_idx")
+      .on(t.id)
+      .where(sql`${t.stageCell} is not null`),
+    index("uploads_released_gc_idx")
+      .on(t.id)
+      .where(
+        sql`${t.stagePhase} = 'released' and ${t.consumed} = 2 and ${t.stageCell} is null`,
+      ),
     uniqueIndex("uploads_durable_key_idx")
       .on(t.durableKey)
       .where(sql`${t.durableKey} is not null`),

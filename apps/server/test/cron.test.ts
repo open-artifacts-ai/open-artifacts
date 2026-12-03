@@ -218,7 +218,7 @@ it.each(["hosted", "daily-only"])(
         const ctx = {
           waitUntil: (p: Promise<unknown>) => waits.push(p),
           passThroughOnException() {},
-        } as ExecutionContext;
+        } as unknown as ExecutionContext;
         await worker.scheduled?.(
           { cron: "17 3 * * *", scheduledTime: at } as ScheduledController,
           { ...env, HOSTED: mode === "hosted" ? "1" : undefined },
