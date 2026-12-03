@@ -5,11 +5,13 @@ import {
   createTextAnchor,
   createTextResolver,
   type PinBadge,
+  PROTOCOL_ELEMENT_PINS,
   type Resolution,
   type ShellToArtifact,
   type TextAnchor,
 } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
+import { elementPin, visibleBox } from "./element-pin.js";
 import {
   indexText,
   nodeAtIndex,
@@ -56,6 +58,8 @@ type Pos = {
   id: string;
   state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
   top: number | null;
+  x?: number;
+  y?: number;
 };
 
 const BLOCK =
@@ -270,7 +274,7 @@ export function createComments(
   } | null = null;
   let threads: Thread[] = [];
   let ghost:
-    | { x: number; y: number; page?: number; badge?: PinBadge }
+    | { x: number; y: number; page?: number; path?: string; badge?: PinBadge }
     | undefined;
   /** Text index of the body, rebuilt when the text version or the body changes. */
   let index: TextIndex | null = null;
@@ -300,6 +304,8 @@ export function createComments(
   // ---- overlay: one host under <html>, closed shadow root ----
   let host: HTMLElement | undefined;
   let layer: HTMLElement | undefined;
+  let hovered: Element | null = null;
+  let outline: HTMLElement | undefined;
   let btn: HTMLButtonElement | undefined;
   const overlay = () => {
     if (host && layer) return layer;
@@ -359,6 +365,40 @@ export function createComments(
     }
     return index;
   };
+
+  const htmlPins = () =>
+    format === "html" &&
+    (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_ELEMENT_PINS;
+  function paintHover() {
+    const rect = visibleBox(hovered);
+    if (!rect || mode !== "pin") {
+      outline?.remove();
+      outline = undefined;
+      return;
+    }
+    if (!outline) {
+      outline = document.createElement("div");
+      outline.style.cssText =
+        "position:absolute;pointer-events:none;outline:2px solid #1f5fbf";
+      overlay().before(outline);
+    }
+    Object.assign(outline.style, {
+      left: `${rect.left + scrollX}px`,
+      top: `${rect.top + scrollY}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+  }
+  function hover(e: PointerEvent) {
+    if (!htmlPins() || mode !== "pin") return;
+    hovered =
+      e.type !== "pointerout" &&
+      e.target instanceof Element &&
+      document.body.contains(e.target)
+        ? e.target
+        : null;
+    paintHover();
+  }
 
   /** Pin bubbles are this tall and wide; one near an edge flips so it is never clipped. */
   const BUBBLE_PX = 30;
@@ -479,6 +519,7 @@ export function createComments(
       clearPaint();
       return [];
     }
+    paintHover();
     const list = ensureSlots();
     paint();
     const out: Pos[] = [];
@@ -496,13 +537,18 @@ export function createComments(
       // #2388: a badge only belongs on image and pdf pins, here as well as in the shell.
       const badge = hasPins ? badgeIn : undefined;
       // A real pin with a badge is a button: keyboard reachable, named.
-      const live = (badge !== undefined || ask) && !cls.includes("ghost");
+      const live =
+        (badge !== undefined ||
+          ask ||
+          (id && htmlPins() && cls.startsWith("pin"))) &&
+        !cls.includes("ghost");
       const d = document.createElement(live ? "button" : "div");
       if (d instanceof HTMLButtonElement) {
         d.type = "button";
         if (ask)
           d.setAttribute("aria-label", ask === true ? "Ask: answer here" : ask);
         else if (badge?.label) d.setAttribute("aria-label", badge.label);
+        else if (label) d.setAttribute("aria-label", `Pin ${label}`);
       }
       d.className = cls;
       if (id) d.dataset.id = id;
@@ -516,15 +562,26 @@ export function createComments(
     for (const s of list) {
       const th = s.thread;
       const isActive = !!th.active || th.id === flashId;
-      if (th.anchor.kind === "pin") {
-        const box = pinBox(th.anchor);
+      if (th.anchor.kind === "pin" || th.anchor.kind === "element") {
+        const element = th.anchor.kind === "element";
+        const box =
+          th.anchor.kind === "pin"
+            ? pinBox(th.anchor)
+            : htmlPins()
+              ? visibleBox(document.querySelector(th.anchor.path))
+              : null;
         if (!box) {
           out.push({ id: th.id, state: "pin", top: null });
           continue;
         }
         const x = box.left + scrollX + th.anchor.x * box.width;
         const y = box.top + scrollY + th.anchor.y * box.height;
-        out.push({ id: th.id, state: "pin", top: clampTop(y) });
+        out.push({
+          id: th.id,
+          state: "pin",
+          top: clampTop(y),
+          ...(element ? { x: clampTop(x), y: clampTop(y) } : {}),
+        });
         // A resolved thread is drawn (faded) only while it is the open one.
         if (!th.resolved || isActive) {
           const flip = flips(x, clampTop(y));
@@ -613,10 +670,13 @@ export function createComments(
     }
     ghostAt = null;
     if (ghost) {
-      const box = pinBox({ kind: "pin", page: ghost.page } as Extract<
-        Anchor,
-        { kind: "pin" }
-      >);
+      const box =
+        ghost.path && htmlPins()
+          ? visibleBox(document.querySelector(ghost.path))
+          : pinBox({ kind: "pin", page: ghost.page } as Extract<
+              Anchor,
+              { kind: "pin" }
+            >);
       if (box) {
         ghostAt = {
           x: box.left + ghost.x * box.width,
@@ -922,10 +982,13 @@ export function createComments(
     if (mode === "off" || e.composedPath()[0] === host) return;
     adoptSheet();
     if (mode === "pin") {
-      if (!hasPins) return;
+      if (!hasPins && !htmlPins()) return;
       const target = e.target instanceof Element ? e.target : null;
-      const el =
-        format === "image"
+      const el = htmlPins()
+        ? target && document.body.contains(target)
+          ? target
+          : null
+        : format === "image"
           ? target?.closest(".oa-image img")
           : target?.closest(".page");
       if (!el) return;
@@ -935,6 +998,17 @@ export function createComments(
       e.stopPropagation();
       const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
       const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+      if (htmlPins()) {
+        const pin = elementPin(el, x, y);
+        if (pin)
+          bridge.send({
+            oa: 1,
+            type: "comment.pin",
+            pin,
+            at: { x: Math.max(0, e.clientX), y: Math.max(0, e.clientY) },
+          });
+        return;
+      }
       const pg = Number(el.getAttribute("data-page-number"));
       bridge.send({
         oa: 1,
@@ -1010,6 +1084,10 @@ export function createComments(
     if (m.type === "comments.mode") {
       const was = mode;
       mode = m.mode;
+      if (mode !== "pin") {
+        hovered = null;
+        paintHover();
+      }
       if (mode !== "select") {
         kept = null;
         clearTimeout(selTimer);
@@ -1090,6 +1168,16 @@ export function createComments(
     // observer is the first thing to notice (#1473 review).
     adoptSheet();
     if (records.every(ours)) return;
+    if (records.every((r) => r.type === "attributes")) {
+      // Visibility and layout can change without invalidating the text index.
+      if (
+        hovered ||
+        ghost?.path ||
+        threads.some((t) => t.anchor.kind === "element")
+      )
+        schedule(true, false);
+      return;
+    }
     textVer++;
     const now = Date.now();
     if (!pendingSince) pendingSince = now;
@@ -1112,6 +1200,7 @@ export function createComments(
     childList: true,
     subtree: true,
     characterData: true,
+    ...(format === "html" ? { attributes: true } : {}),
   });
   // <html>, as for mutations: a replaced body stays observed. Our overlay is
   // absolutely placed, so moving the button never resizes the document.
@@ -1120,12 +1209,14 @@ export function createComments(
       ? undefined
       : new ResizeObserver(onResize);
   sizer?.observe(document.documentElement);
+  document.addEventListener("pointerover", hover, true);
+  document.addEventListener("pointerout", hover, true);
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("click", onClick, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKey, true);
   addEventListener("resize", onResize, { passive: true });
-  addEventListener("scroll", onScroll, { passive: true });
+  addEventListener("scroll", onScroll, { passive: true, capture: true });
 
   const fonts = fontSet();
   fonts?.addEventListener?.("loadingdone", onFontsLoaded);
@@ -1135,12 +1226,14 @@ export function createComments(
     fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
     observer?.disconnect();
     sizer?.disconnect();
+    document.removeEventListener("pointerover", hover, true);
+    document.removeEventListener("pointerout", hover, true);
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("keydown", onKey, true);
     removeEventListener("resize", onResize);
-    removeEventListener("scroll", onScroll);
+    removeEventListener("scroll", onScroll, true);
     clearTimeout(mutTimer);
     clearTimeout(flashTimer);
     clearTimeout(selTimer);

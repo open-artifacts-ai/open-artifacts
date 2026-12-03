@@ -10,6 +10,8 @@ import {
 export type FramePosition = {
   state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
   top: number | null;
+  x?: number;
+  y?: number;
 };
 export type Positions = ReadonlyMap<string, FramePosition>;
 
@@ -30,7 +32,11 @@ export const pinChanged = (
 
 /** Pin numbers ("Pin 3"): by creation order among pins only, so notes and text don't take one. */
 export const pinNumbering = (threads: readonly CommentThread[]) =>
-  numbering(threads.filter((t) => t.anchor.kind === "pin"));
+  numbering(
+    threads.filter(
+      (t) => t.anchor.kind === "pin" || t.anchor.kind === "element",
+    ),
+  );
 
 /**
  * The comments.set payload. Anchors, opaque ids and numbers only: no text, no
@@ -45,6 +51,7 @@ export function frameThreads(
   badgeOf?: (t: CommentThread) => PinBadge | undefined,
   /** #2426: true for an unanswered ask addressed to the viewer (the frame marks it amber). */
   askOf?: (t: CommentThread) => boolean,
+  elementVersion?: number,
 ): Extract<ShellToArtifact, { type: "comments.set" }>["threads"] {
   const n = numbering(threads);
   const pins = pinNumbering(threads);
@@ -52,14 +59,17 @@ export function frameThreads(
   for (const t of threads) {
     if (
       t.anchor.kind === "note" ||
-      t.anchor.kind === "element" ||
+      (t.anchor.kind === "element" && t.anchor.version !== elementVersion) ||
       !CommentIdSchema.safeParse(t.id).success
     )
       continue;
     out.push({
       id: t.id,
       anchor: t.anchor,
-      n: (t.anchor.kind === "pin" ? pins : n).get(t.id),
+      n: (t.anchor.kind === "pin" || t.anchor.kind === "element"
+        ? pins
+        : n
+      ).get(t.id),
       ...(t.id === active ? { active: true } : {}),
       ...(t.status === "resolved" ? { resolved: true } : {}),
       ...(askOf?.(t) ? { ask: true } : {}),

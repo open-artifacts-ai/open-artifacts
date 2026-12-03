@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  elementAnchorSchema,
   pinAnchorSchema,
   selectionAnchorSchema,
   textAnchorSchema,
@@ -41,9 +42,11 @@ import { utf8Exceeds } from "./utf8.js";
  * it, and the shell drops the unknown key. #2426 B: 8 adds `ask.slots` (frame
  * to shell) and `ask.slotSize` (shell to frame); the runtime sends the first
  * only to a shell that announced 8, and the shell sends the second only to a
- * frame that said 8.
+ * frame that said 8. Protocol 9 adds element pins, their draft paths and
+ * document x/y positions. Both ends gate them on the peer announcement.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_ELEMENT_PINS = 9;
+export const PROTOCOL_VERSION = PROTOCOL_ELEMENT_PINS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -320,6 +323,8 @@ export const ArtifactToShellSchema = z.union([
         z.strictObject({
           id: CommentIdSchema,
           state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          x: z.number().min(0).max(10_000_000).optional(),
+          y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),
         }),
       )
@@ -399,11 +404,14 @@ export const ArtifactToShellSchema = z.union([
     oa: z.literal(1),
     nonce,
     type: z.literal("comment.pin"),
-    pin: z.strictObject({
-      x: z.number().min(0).max(1),
-      y: z.number().min(0).max(1),
-      page: z.number().int().min(1).max(100_000).optional(),
-    }),
+    pin: z.union([
+      elementAnchorSchema.omit({ version: true }),
+      z.strictObject({
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        page: z.number().int().min(1).max(100_000).optional(),
+      }),
+    ]),
     /** #2019: the click in frame-viewport pixels, so the shell can open the box beside it. */
     at: z
       .strictObject({
@@ -498,6 +506,7 @@ export const ShellToArtifactSchema = z.union([
         z.strictObject({
           id: CommentIdSchema,
           anchor: z.discriminatedUnion("kind", [
+            elementAnchorSchema,
             textAnchorSchema,
             pinAnchorSchema,
           ]),
@@ -518,6 +527,7 @@ export const ShellToArtifactSchema = z.union([
       .strictObject({
         x: z.number().min(0).max(1),
         y: z.number().min(0).max(1),
+        path: elementAnchorSchema.shape.path.optional(),
         page: z.number().int().min(1).max(100_000).optional(),
         badge: PinBadgeSchema.optional(),
       })

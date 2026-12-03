@@ -26,22 +26,24 @@ const CHART = `data:image/svg+xml;utf8,${encodeURIComponent(
     .join("")}</svg>`,
 )}`;
 
-function frameHtml(kind: "image" | "pdf", schemas: string) {
+function frameHtml(kind: "html" | "image" | "pdf", schemas: string) {
   const body =
-    kind === "image"
-      ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
-      : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
+    kind === "html"
+      ? '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>'
+      : kind === "image"
+        ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
+        : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
   // The runtime clears the nonce from the address, so it is read first.
   // The renderer says hello once the runtime's comments chunk is up; so does this
   // stand-in (the same module, already loaded by the runtime, so its handlers
   // are registered by the time this resolves).
   const hello = `import("/_oa/${schemas}").then(()=>setTimeout(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"${kind}",nonce:window.__nonce},"*"),0))`;
-  return `<!doctype html><meta name="oa-format" content="${kind}"><body style="margin:0;background:#eceef1">${body}<div style="height:900px"></div><script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script><script src="/_oa/runtime.js"></script><script>${hello}</script>`;
+  return `<!doctype html><meta name="oa-format" content="${kind}"><body style="margin:0;background:#eceef1">${body}<div style="height:900px"></div><script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script><script src="/_oa/runtime.js"></script><script>${kind === "html" ? "" : hello}</script>`;
 }
 
 async function open(
   page: Page,
-  kind: "image" | "pdf",
+  kind: "html" | "image" | "pdf",
   w: number,
   theme = process.env.PINS_THEME ?? "light",
 ) {
@@ -73,7 +75,9 @@ async function open(
   });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
-  await page.goto(`/a/${ID}?mock=${kind === "image" ? "pins" : "pins-pdf"}`);
+  await page.goto(
+    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}`,
+  );
   return page.frameLocator("iframe.oa-vframe");
 }
 async function shot(page: Page, name: string) {
@@ -240,3 +244,79 @@ test("phone: the flag drops and the box is in the comments sheet", async ({
   await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
   await shot(page, "390-image-sheet");
 });
+
+for (const width of [1280, 390]) {
+  test(`HTML pin stays on the heading after reload at ${width}px`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+    const frame = await open(page, "html", width);
+    await page
+      .getByRole("button", { name: /^Comments/ })
+      .first()
+      .click();
+    await page.getByRole("button", { name: "Pin", exact: true }).click();
+    const heading = frame.getByRole("heading", { name: "Q4 revenue" });
+    await heading.click({ position: { x: 12, y: 12 } });
+    const box = page.locator("[data-pin-beside]");
+    await box
+      .getByRole("textbox", { name: "Add a comment" })
+      .fill("Check this total");
+    await box.getByRole("button", { name: "Comment", exact: true }).click();
+    const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
+    await expect(pin).toHaveText("1");
+    // The in-browser mock API resets on navigation. Replay its actual stored
+    // list on the second load, exercising a fresh shell, bridge and frame.
+    const path = `/api/v1/artifacts/${ID}/comments`;
+    const list = await page.evaluate(
+      async (path) => (await fetch(path)).json(),
+      path,
+    );
+    expect(list.threads).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          anchor: expect.objectContaining({
+            kind: "element",
+            path: "#revenue",
+          }),
+        }),
+      ]),
+    );
+    await page.addInitScript(
+      ({ path, list }) => {
+        const original = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const req = new Request(input, init);
+          return new URL(req.url).pathname === path && req.method === "GET"
+            ? Promise.resolve(Response.json(list))
+            : original(input, init);
+        };
+      },
+      { path, list },
+    );
+    await page.reload();
+    await expect(pin).toBeVisible();
+    const target = await heading.boundingBox();
+    const flag = await pin.boundingBox();
+    if (!target || !flag) throw new Error("Missing heading or pin");
+    const point = list.threads.find(
+      (t: { anchor: { kind: string } }) => t.anchor.kind === "element",
+    ).anchor;
+    expect(flag.x - target.x).toBeCloseTo(point.x * target.width, 0);
+    expect(flag.y + flag.height - target.y).toBeCloseTo(
+      point.y * target.height,
+      0,
+    );
+    await pin.click();
+    await expect(
+      page.getByText("Check this total", { exact: true }).first(),
+    ).toBeVisible();
+    await heading.evaluate((el) => {
+      el.setAttribute("hidden", "");
+    });
+    await expect(pin).toHaveCount(0);
+    await expect(
+      page.getByText("Check this total", { exact: true }).first(),
+    ).toBeVisible();
+  });
+}
