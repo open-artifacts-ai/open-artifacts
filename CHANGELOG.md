@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.330.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.329.0...v0.330.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** attach photos and link them in agent replies ([#3768](https://github.com/open-artifacts-ai/open-artifacts/issues/3768)) ([9919270](https://github.com/open-artifacts-ai/open-artifacts/commit/99192702b4beb6313b0f38c7436da5c00fb31fd1))
+
 ## [0.329.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.328.1...v0.329.0) (2026-12-03)
 
 
