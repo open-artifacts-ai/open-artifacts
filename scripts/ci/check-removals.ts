@@ -37,35 +37,43 @@ const internal = (t: string) =>
   t.startsWith("sqlite_") || t.startsWith("_cf_") || t === "d1_migrations";
 
 /** Tables and their columns after applying `migrations` in name order. */
-export function schemaOf(migrations: File[]): Schema {
+/** An in-memory database with `migrations` applied in name order. */
+export function migrated(migrations: File[]): DatabaseSync {
   const db = new DatabaseSync(":memory:");
-  try {
-    for (const m of [...migrations].sort((a, b) =>
-      a.path < b.path ? -1 : 1,
-    )) {
-      try {
-        db.exec(m.text);
-      } catch (e) {
-        throw new Error(
-          `${m.path} does not apply: ${e instanceof Error ? e.message : e}`,
-        );
-      }
-    }
-    const out: Schema = new Map();
-    const tables = db
-      .prepare("select name from sqlite_master where type = 'table'")
-      .all() as { name: string }[];
-    for (const { name } of tables) {
-      if (internal(name)) continue;
-      const cols = db
-        .prepare(`select name from pragma_table_xinfo(?)`)
-        .all(name) as { name: string }[];
-      out.set(
-        name.toLowerCase(),
-        new Set(cols.map((c) => c.name.toLowerCase())),
+  for (const m of [...migrations].sort((a, b) => (a.path < b.path ? -1 : 1))) {
+    try {
+      db.exec(m.text);
+    } catch (e) {
+      db.close();
+      throw new Error(
+        `${m.path} does not apply: ${e instanceof Error ? e.message : e}`,
       );
     }
-    return out;
+  }
+  return db;
+}
+
+/** Tables and their columns (generated ones too) in `db`. */
+export function schemaIn(db: DatabaseSync): Schema {
+  const out: Schema = new Map();
+  const tables = db
+    .prepare("select name from sqlite_master where type = 'table'")
+    .all() as { name: string }[];
+  for (const { name } of tables) {
+    if (internal(name)) continue;
+    const cols = db
+      .prepare("select name from pragma_table_xinfo(?)")
+      .all(name) as { name: string }[];
+    out.set(name.toLowerCase(), new Set(cols.map((c) => c.name.toLowerCase())));
+  }
+  return out;
+}
+
+/** Tables and their columns after applying `migrations` in name order. */
+export function schemaOf(migrations: File[]): Schema {
+  const db = migrated(migrations);
+  try {
+    return schemaIn(db);
   } finally {
     db.close();
   }
@@ -115,6 +123,10 @@ type Query = {
   wildcard: boolean;
   /** Tables written by `insert into t values|select` with no column list. */
   positional: Set<string>;
+  /** Starts like a statement; fragments and prose are judged where used. */
+  statement: boolean;
+  /** The composed text, when nothing in it is unresolved. */
+  resolved: string | null;
 };
 
 type Scan = {
@@ -257,19 +269,15 @@ function holeKind(before: string): "value" | "table" | "names" {
   if ((t.match(/'/g)?.length ?? 0) % 2 === 1) return "value";
   const end = t.trimEnd().toLowerCase();
   if (/\b(from|join|into|update|table)$/.test(end)) return "table";
-  if (/(=|<|>|\bis|\blike|\bglob|\blimit|\boffset)$/.test(end)) return "value";
-  // The innermost unclosed paren: `in (...)` and `values (...)` hold values.
+  // A raw substitution is SQL text, even after `=` (`id = ${column}` reads a
+  // column). Only `values (...)`, which cannot name a column, holds values.
   let depth = 0;
   for (let i = end.length - 1; i >= 0; i--) {
     const ch = end[i];
     if (ch === ")") depth++;
     else if (ch === "(") {
       if (depth === 0)
-        return /\b(in|values|json_each|json_array|json)\s*$/.test(
-          end.slice(0, i),
-        )
-          ? "value"
-          : "names";
+        return /\bvalues\s*$/.test(end.slice(0, i)) ? "value" : "names";
       depth--;
     }
   }
@@ -456,6 +464,22 @@ export function scanAll(code: File[]): Scanned {
       ) {
         let arr = strip(e.expression.expression);
         let arrCtx = ctx;
+        // xs.map(() => "?").join(sep): one copy of what fn returns.
+        if (
+          ts.isCallExpression(arr) &&
+          ts.isPropertyAccessExpression(arr.expression) &&
+          arr.expression.name.text === "map" &&
+          arr.arguments[0] &&
+          returns(arr.arguments[0])
+        ) {
+          const fn = arr.arguments[0] as ts.ArrowFunction;
+          const params = new Map(ctx.params);
+          for (const p of fn.parameters)
+            if (ts.isIdentifier(p.name)) params.set(p.name.text, OPAQUE);
+          return (returns(fn) ?? [])
+            .map((r) => compose(r, { file: ctx.file, params }, depth + 1))
+            .join(" ");
+        }
         // Array.from(...).join(sep): one copy is enough to read its names.
         if (ts.isCallExpression(arr)) return compose(arr, ctx, depth + 1);
         if (ts.isIdentifier(arr)) {
@@ -540,7 +564,12 @@ export function scanAll(code: File[]): Scanned {
         !ts.isTemplateSpan(n.parent);
       if (top) {
         unknown = [];
-        const text = compose(n as ts.Expression, { file, params: new Map() });
+        // A tagged template is composed whole, so sql`` keeps its parameters.
+        const whole = ts.isTaggedTemplateExpression(n.parent) ? n.parent : n;
+        const text = compose(whole as ts.Expression, {
+          file,
+          params: new Map(),
+        });
         const plain = text.replaceAll(OPAQUE, " ");
         if (SQLISH.test(plain)) {
           const statement = STATEMENT.test(plain);
@@ -568,6 +597,8 @@ export function scanAll(code: File[]): Scanned {
             holes,
             wildcard: readsAll(plain),
             positional: positionalInserts(plain),
+            statement,
+            resolved: text.includes(OPAQUE) ? null : text,
           });
         }
       }
@@ -607,64 +638,124 @@ export const scan = (file: File): Scan =>
 
 export type Scanned = { path: string; scan: Scan }[];
 
-/** Where the code at `rev` still names `r`. */
-export function references(rev: string, code: Scanned, r: Removal): Hit[] {
+/**
+ * How SQLite itself sees a fully resolved statement: "clean" when it prepares
+ * on both the schema its code ran on and HEAD's, the error when it prepares on
+ * the first and not on HEAD's (it uses something removed), and "unknown" when
+ * it does not prepare on its own schema (a Durable Object's own tables, more
+ * than one statement, a dialect SQLite rejects) or is not fully resolved.
+ */
+type Verdict = "clean" | "unknown" | { error: string };
+
+export type Schemas = { own: DatabaseSync; head: DatabaseSync };
+
+function verdictOf(
+  q: Query,
+  db: Schemas,
+  cache: Map<string, Verdict>,
+): Verdict {
+  if (q.resolved === null) return "unknown";
+  const hit = cache.get(q.resolved);
+  if (hit) return hit;
+  const prepares = (d: DatabaseSync): string | null => {
+    try {
+      d.prepare(q.resolved as string);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+  let v: Verdict;
+  if (prepares(db.own) !== null) v = "unknown";
+  else {
+    const error = prepares(db.head);
+    v = error === null ? "clean" : { error };
+  }
+  cache.set(q.resolved, v);
+  return v;
+}
+
+const word = (text: string, name: string) =>
+  new RegExp(`(^|[^\\w$])${name.replace(/[$]/g, "\\$")}([^\\w$]|$)`, "i").test(
+    text,
+  );
+
+/** Where the code at `rev` still uses `r`; `gone` is every removal. */
+export function references(
+  rev: string,
+  code: Scanned,
+  r: Removal,
+  db: Schemas,
+  gone: Removal[] = [r],
+  cache: Map<string, Verdict> = new Map(),
+): Hit[] {
   const hits: Hit[] = [];
   for (const f of code) {
     const s = f.scan;
+    const at = (line: number, why: string) =>
+      hits.push({ rev, path: f.path, line, why });
     for (const d of s.drizzle) {
       if (d.table !== r.table) continue;
-      if (!r.column)
-        hits.push({ rev, path: f.path, line: d.line, why: "Drizzle table" });
+      if (!r.column) at(d.line, "Drizzle table");
       else if (d.columns.has(r.column))
-        hits.push({
-          rev,
-          path: f.path,
-          line: d.columns.get(r.column) ?? d.line,
-          why: "Drizzle column",
-        });
+        at(d.columns.get(r.column) ?? d.line, "Drizzle column");
     }
-    if (!r.column) {
-      for (const q of s.sql)
-        if (q.ids.has(r.table))
-          hits.push({ rev, path: f.path, line: q.line, why: "SQL" });
-        else if (q.opaqueTable)
-          hits.push({
-            rev,
-            path: f.path,
-            line: q.line,
-            why: `SQL with an unresolved table name: ${q.holes.join(", ")}`,
-          });
-      continue;
-    }
-    const column = r.column;
-    const mentions = s.sql.some((q) => q.ids.has(r.table));
-    const at = (q: Query, why: string) =>
-      hits.push({ rev, path: f.path, line: q.line, why });
     for (const q of s.sql) {
-      // The query's table is this one, or a hole that could be it.
+      // Fragments and prose are judged inside the statements that use them.
+      if (!q.statement) continue;
       const here = q.ids.has(r.table);
-      const maybe = here || q.opaqueTable;
+      const v = verdictOf(q, db, cache);
+      if (v === "clean") {
+        // SQLite resolves every name; only a whole-row read is left.
+        if (r.column && q.wildcard && here)
+          at(q.line, "select * reads every column");
+        continue;
+      }
+      if (v !== "unknown") {
+        // It prepares on its own schema and not on HEAD's.
+        const mine = r.column
+          ? word(v.error, r.column) || word(v.error, r.table)
+          : word(v.error, r.table);
+        const anyone = gone.some(
+          (g) =>
+            word(v.error, g.table) || (g.column && word(v.error, g.column)),
+        );
+        if (mine || !anyone) at(q.line, `SQLite on HEAD's schema: ${v.error}`);
+        continue;
+      }
+      // Not fully resolved, or not a statement SQLite takes on its own
+      // schema: judge it by the names in it, conservatively.
       const unresolved =
         q.opaqueTable && !here
           ? ` (unresolved table name: ${q.holes.join(", ")})`
           : "";
-      if (q.ids.has(column) && (mentions || q.opaqueTable))
-        // Named, in a file that queries the table or in a statement whose
-        // table is unresolved (a helper called with the table name).
+      if (!r.column) {
+        if (here) at(q.line, "SQL");
+        else if (q.opaqueTable)
+          at(
+            q.line,
+            `SQL with an unresolved table name: ${q.holes.join(", ")}`,
+          );
+        continue;
+      }
+      const maybe = here || q.opaqueTable;
+      if (q.ids.has(r.column) && maybe)
         at(
-          q,
-          q.opaqueTable && !here
-            ? `SQL naming ${column} with an unresolved table name: ${q.holes.join(", ")}`
-            : "SQL",
+          q.line,
+          here
+            ? "SQL"
+            : `SQL naming ${r.column} with an unresolved table name: ${q.holes.join(", ")}`,
         );
       else if (q.positional.has(r.table) || q.positional.has(""))
-        at(q, `insert with no column list writes every column${unresolved}`);
+        at(
+          q.line,
+          `insert with no column list writes every column${unresolved}`,
+        );
       else if (q.wildcard && maybe)
-        at(q, `select * reads every column${unresolved}`);
+        at(q.line, `select * reads every column${unresolved}`);
       else if (q.opaque && maybe)
         at(
-          q,
+          q.line,
           `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
         );
     }
@@ -684,34 +775,54 @@ export function check(input: {
   tagCode: File[];
   targetCode: File[];
 }): string[] {
-  const gone = removals(
-    schemaOf(input.tagMigrations),
-    schemaOf(input.targetMigrations),
-  );
-  const errors: string[] = [];
-  if (gone.length === 0) return errors;
-  const targetCode = scanAll(input.targetCode);
-  const tagCode = scanAll(input.tagCode);
-  for (const r of gone) {
-    const seen = new Set<string>();
-    const hits = [
-      ...references(input.target, targetCode, r),
-      ...references(input.tag, tagCode, r),
-    ].filter((h) => {
-      const k = `${h.rev}:${h.path}:${h.line}`;
-      return seen.has(k) ? false : (seen.add(k), true);
-    });
-    if (hits.length === 0) continue;
-    const where = hits
-      .slice(0, 5)
-      .map((h) => `${h.rev}:${h.path}:${h.line} (${h.why})`)
-      .join(", ");
-    const more = hits.length > 5 ? ` and ${hits.length - 5} more` : "";
-    errors.push(
-      `${label(r)} is removed but still named: ${where}${more}. ${GUIDANCE}`,
-    );
+  const tagDb = migrated(input.tagMigrations);
+  const headDb = migrated(input.targetMigrations);
+  try {
+    const gone = removals(schemaIn(tagDb), schemaIn(headDb));
+    const errors: string[] = [];
+    if (gone.length === 0) return errors;
+    const targetCode = scanAll(input.targetCode);
+    const tagCode = scanAll(input.tagCode);
+    const targetCache = new Map<string, Verdict>();
+    const tagCache = new Map<string, Verdict>();
+    for (const r of gone) {
+      const seen = new Set<string>();
+      const hits = [
+        ...references(
+          input.target,
+          targetCode,
+          r,
+          { own: headDb, head: headDb },
+          gone,
+          targetCache,
+        ),
+        ...references(
+          input.tag,
+          tagCode,
+          r,
+          { own: tagDb, head: headDb },
+          gone,
+          tagCache,
+        ),
+      ].filter((h) => {
+        const k = `${h.rev}:${h.path}:${h.line}`;
+        return seen.has(k) ? false : (seen.add(k), true);
+      });
+      if (hits.length === 0) continue;
+      const where = hits
+        .slice(0, 5)
+        .map((h) => `${h.rev}:${h.path}:${h.line} (${h.why})`)
+        .join(", ");
+      const more = hits.length > 5 ? ` and ${hits.length - 5} more` : "";
+      errors.push(
+        `${label(r)} is removed but still named: ${where}${more}. ${GUIDANCE}`,
+      );
+    }
+    return errors;
+  } finally {
+    tagDb.close();
+    headDb.close();
   }
-  return errors;
 }
 
 // --- git plumbing -------------------------------------------------------

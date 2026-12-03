@@ -127,7 +127,9 @@ describe("two-release pattern", () => {
       targetCode: [CLEAN],
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain(`v1.0.0:${CODE}/services/t.ts:1 (SQL)`);
+    expect(errors[0]).toContain(
+      `v1.0.0:${CODE}/services/t.ts:1 (SQLite on HEAD's schema: no such column: gone)`,
+    );
     expect(errors[0]).not.toContain("HEAD:");
   });
 
@@ -300,7 +302,7 @@ describe("composed SQL", () => {
         c(
           "w.ts",
           [
-            "db.prepare(`select id, keep from widgets where id = ${id} and keep in (${marks})`);",
+            'db.prepare(`select id, keep from widgets where keep in (${ids.map(() => "?").join(", ")})`);',
             "db.prepare(`insert into widgets (id, keep) values (${newId()}, '${label}')`);",
             "const q = sql`select id from widgets where keep = ${input.keep} and id <> ${Date.now()}`;",
             "const note = `Read ${count} widgets from ${host}, then select one.`;",
@@ -308,6 +310,70 @@ describe("composed SQL", () => {
         ),
       ]),
     ).toEqual([]);
+  });
+
+  // Review on 7bbe2a05.
+  it("a raw substitution after = is SQL text: a helper given a column name fails", () => {
+    const errors = check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: W,
+      targetMigrations: [...W, DROP_LEGACY],
+      tagCode: [
+        c(
+          "w.ts",
+          'const match = (db, column: string) => db.prepare(`select id from widgets where id = ${column}`);\nmatch(db, "legacy");',
+        ),
+      ],
+      targetCode: [],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "unresolved part where a column could be: column",
+    );
+  });
+
+  it("an unrelated static statement on another table does not block a two-release drop", () => {
+    const U = [
+      ...W,
+      m(
+        "0001_u.sql",
+        "create table unrelated (id text primary key, legacy text);",
+      ),
+    ];
+    const code = [
+      c(
+        "w.ts",
+        'db.prepare("select id from widgets");\ndb.prepare("select legacy from unrelated");',
+      ),
+    ];
+    expect(
+      check({
+        tag: "v1.0.0",
+        target: "HEAD",
+        tagMigrations: U,
+        targetMigrations: [...U, DROP_LEGACY],
+        tagCode: code,
+        targetCode: code,
+      }),
+    ).toEqual([]);
+  });
+
+  it("a static statement SQLite resolves to the dropped column fails, through an alias", () => {
+    const errors = check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: W,
+      targetMigrations: [...W, DROP_LEGACY],
+      tagCode: [
+        c("w.ts", 'db.prepare("select x.legacy as l from widgets x");'),
+      ],
+      targetCode: [],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "SQLite on HEAD's schema: no such column: x.legacy",
+    );
   });
 
   it("a generated column that is dropped while still read fails", () => {
