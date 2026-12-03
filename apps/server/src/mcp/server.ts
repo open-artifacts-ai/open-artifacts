@@ -442,10 +442,16 @@ function notLinkedRefusal(
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;
-/** #3593: whether an artifact row has this id (deleted ones included: those deny). */
-const artifactExists = async (env: Env, id: string): Promise<boolean> =>
-  (await env.DB.prepare("select 1 from artifacts where id = ?")
-    .bind(id)
+/** #3593: `id` is this user's create_upload reservation with no artifact yet. */
+const ownReservation = async (
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<boolean> =>
+  (await env.DB.prepare(
+    "select 1 from reserved_artifacts r where r.id = ? and r.user_id = ? and not exists (select 1 from artifacts a where a.id = r.id)",
+  )
+    .bind(id, userId)
     .first()) !== null;
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
@@ -481,16 +487,18 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       if (refused) {
         // #3593: an authorization denial wins over the link refusal. Only
         // publish_artifact targets an existing artifact behind an org-level
-        // gate; check an EXISTING target as edit_doc does before refusing.
-        // A visibility-only call already passed set_visibility above, and an
-        // id with no artifact yet (the caller's create_upload reservation)
-        // has nothing to deny: both get the retryable refusal.
+        // gate; check the target as edit_doc does before refusing, so any
+        // inaccessible or unknown id gets one and the same denial. Exceptions,
+        // which get the retryable refusal: a visibility-only call (it already
+        // passed set_visibility above) and the caller's own outstanding
+        // create_upload reservation (no artifact row yet), as the publish
+        // service itself accepts.
         const target = (args as { id?: unknown } | undefined)?.id;
         if (
           name === "publish_artifact" &&
           p !== TOOL_POLICY.set_visibility &&
           typeof target === "string" &&
-          (await artifactExists(t.env, target))
+          !(await ownReservation(t.env, t.user.id, target))
         )
           try {
             await enforce(PUBLISH_EXISTING, t.caller, t.env, () => target);

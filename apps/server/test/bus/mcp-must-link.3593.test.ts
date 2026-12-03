@@ -268,6 +268,33 @@ describe("must-link when the hub cannot answer (#3593 review)", () => {
       const own = await tool(c, "publish_artifact", pub("Own write"));
       expect(own.isError).toBe(true);
       expect(textOf(own)).toMatch(/^not_linked: /);
+
+      // Parity: A's private artifact, an id nobody has, and A's outstanding
+      // reservation all get the one and the same denial (no existence leak).
+      const ac2 = await connect(aPat.token, { env: e });
+      let aReserved: string;
+      try {
+        const up = await tool(ac2, "create_upload", {
+          path: "index.md",
+          size: 2,
+        });
+        expect(up.isError, textOf(up)).toBeFalsy();
+        aReserved = (up.structuredContent as { artifactId: string }).artifactId;
+      } finally {
+        await close(ac2);
+      }
+      const attempt = async (id: string) =>
+        textOf(
+          await tool(c, "publish_artifact", {
+            id,
+            format: "markdown",
+            content: "v2",
+          }),
+        );
+      const privateText = await attempt(aId);
+      expect(privateText).toMatch(/^(not_found|forbidden):/);
+      expect(await attempt(`zz${aId.slice(2)}`)).toBe(privateText);
+      expect(await attempt(aReserved)).toBe(privateText);
     } finally {
       await close(c);
     }
