@@ -74,10 +74,14 @@ export function SidePanel({
   // #2381: Decisions joins the row after Comments under 960px (wider, the comments body has its own tabs).
   const wide = useWide();
   // #2590: never for an outsider.
-  const withDecisions = comments !== undefined && !wide && !cmt.outsider;
+  const withDecisions =
+    comments !== undefined && !wide && !cmt.outsider && cmt.enabled !== false;
+  const withChat = comments !== undefined && !wide && cmt.chatEnabled;
   const shown =
-    tab === "comments" && cmt.view === "decisions" && withDecisions
-      ? "decisions"
+    tab === "comments" &&
+    ((cmt.view === "decisions" && withDecisions) ||
+      (cmt.view === "chat" && withChat))
+      ? cmt.view
       : tab;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -150,8 +154,8 @@ export function SidePanel({
       <Tabs
         value={shown}
         onValueChange={(t) => {
-          if (t === "decisions") {
-            cmt.setView("decisions");
+          if (t === "decisions" || t === "chat") {
+            cmt.setView(t);
             onTab("comments");
           } else if (isPanelTab(t)) {
             if (t === "comments") cmt.setView("comments");
@@ -164,7 +168,10 @@ export function SidePanel({
             when the panel is too narrow for all four, never running under it. */}
         <div className="px-4 pt-[11px]">
           <div className="border-b border-border">
-            <TabStrip tab={shown} count={tabs.length + (withDecisions ? 1 : 0)}>
+            <TabStrip
+              tab={shown}
+              count={tabs.length + (withDecisions ? 1 : 0) + (withChat ? 1 : 0)}
+            >
               <TabsList
                 variant="line"
                 className="flex h-auto w-auto justify-start group-data-[orientation=horizontal]/tabs:h-auto gap-0 overflow-x-auto overflow-y-hidden border-0 p-0 pb-[5px] [scrollbar-width:none]"
@@ -181,7 +188,11 @@ export function SidePanel({
                           : undefined
                       }
                     >
-                      {v === "decisions" ? "Decisions" : LABELS[t]}
+                      {v === "chat"
+                        ? "Chat"
+                        : v === "decisions"
+                          ? "Decisions"
+                          : LABELS[t]}
                       {/* A space: the visible "Comments 3" is inside the name "Comments, 3 open". */}
                       {v === "comments" && !!commentsCount && " "}
                       {v === "comments" && !!commentsCount && (
@@ -202,8 +213,14 @@ export function SidePanel({
                       )}
                     </TabsTrigger>
                   );
-                  return t === "comments" && withDecisions
-                    ? [trigger(t), trigger("decisions")]
+                  return t === "comments"
+                    ? [
+                        ...(cmt.enabled !== false || !withChat
+                          ? [trigger(t)]
+                          : []),
+                        ...(withDecisions ? [trigger("decisions")] : []),
+                        ...(withChat ? [trigger("chat")] : []),
+                      ]
                     : [trigger(t)];
                 })}
               </TabsList>
@@ -222,7 +239,7 @@ export function SidePanel({
           </TabsContent>
         )}
         {comments !== undefined &&
-          (["comments", "decisions"] as const).map((v) => (
+          (["comments", "decisions", "chat"] as const).map((v) => (
             <TabsContent key={v} value={v} className="min-h-0">
               <ScrollArea className="h-full [&>[data-slot=scroll-area-viewport]>div]:!block">
                 {comments}

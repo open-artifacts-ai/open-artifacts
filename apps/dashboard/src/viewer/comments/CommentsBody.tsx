@@ -67,6 +67,7 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   focusRow,
@@ -2458,6 +2459,22 @@ export function CommentsBody({
   const draftOpen = api.draft != null && api.canComment;
   const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
+  const tabsHeader = heading && (
+    <div
+      key="tabs"
+      data-comments-header=""
+      className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
+    >
+      <CommentsTabs api={api} />
+    </div>
+  );
+  if (api.view === "chat")
+    return (
+      <div className="flex min-w-0 flex-col gap-4 p-4">
+        {tabsHeader}
+        <ChatPanel key={api.artifactId} comments={api} />
+      </div>
+    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
@@ -2481,14 +2498,7 @@ export function CommentsBody({
         {api.live.announce.text}
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
-      {heading && (
-        <div
-          data-comments-header=""
-          className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
-        >
-          <CommentsTabs api={api} />
-        </div>
-      )}
+      {tabsHeader}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.

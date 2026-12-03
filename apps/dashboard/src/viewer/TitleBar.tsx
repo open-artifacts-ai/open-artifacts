@@ -292,6 +292,7 @@ export function TitleBar({
   asks?: { count: number; onClick: () => void; inPanel?: boolean };
   /** The Comments button (#682): the open count, and what it toggles. Absent when comments are off. */
   comments?: {
+    chatOnly?: boolean;
     open: number;
     expanded: boolean;
     onClick: () => void;
@@ -684,7 +685,9 @@ export function TitleBar({
                     : "Comment on selection"
                   : comments.open > 0
                     ? `Comments, ${comments.open} open`
-                    : "Comments"
+                    : comments.chatOnly
+                      ? "Chat"
+                      : "Comments"
             }
             aria-expanded={
               comments.selecting || goldComments ? undefined : comments.expanded
@@ -712,7 +715,7 @@ export function TitleBar({
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
               <span className={stage >= 1 ? "sr-only" : undefined}>
-                Comments
+                {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
             {!comments.selecting && !goldComments && comments.open > 0 && (
