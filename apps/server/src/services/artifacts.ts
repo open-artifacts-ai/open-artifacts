@@ -49,7 +49,13 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, capsReads, dataWritersOf, isGuestRole } from "../auth/policy.js";
+import {
+  can,
+  canSelectChatAgent,
+  capsReads,
+  dataWritersOf,
+  isGuestRole,
+} from "../auth/policy.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -2454,7 +2460,7 @@ export async function patch(
   // page that never sets it keeps following its comments setting.
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
   if (p.chatAgent !== undefined) {
-    if (a.ownerId !== user.id) throw notFound();
+    if (!canSelectChatAgent(user, a)) throw notFound();
     set(
       "chat_agent = ?",
       p.chatAgent === null
