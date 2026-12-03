@@ -5893,7 +5893,7 @@ export class BusHub extends DurableObject<Env> {
     nativeRef: string,
   ): {
     identity: AgentIdentity | null;
-    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "away" | "other";
   } {
     const sql = this.ctx.storage.sql;
     const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
@@ -5934,6 +5934,23 @@ export class BusHub extends DurableObject<Env> {
         },
       };
     }
+    // #3593: no live row. A row closed into away less than PROOF_AWAY_GRACE_MS
+    // ago (as agentByProof allows) is never resolved from the ref alone: the
+    // caller must have the daemon vouch for it (a 2 s class challenge), so it
+    // is reported as "away". A live match above always wins over these.
+    const grace = one<{ ok: number }>(
+      sql,
+      `select 1 as ok from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 0
+          and a.away_since is not null and a.away_since > ?
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+        limit 1`,
+      OWNER_ORG_ID,
+      kind,
+      nativeRef,
+      this.#now() - PROOF_AWAY_GRACE_MS,
+    );
+    if (grace) return { identity: null, why: "away" };
     const any = all<{ live: number; revoked: number | null }>(
       sql,
       `select a.live, m.revoked_at as revoked
@@ -6006,7 +6023,7 @@ export class BusHub extends DurableObject<Env> {
     nativeRef: string,
   ): Promise<{
     identity: AgentIdentity | null;
-    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "other";
+    why?: "unbound" | "closed" | "revoked" | "ambiguous" | "away" | "other";
     waited?: true;
   }> {
     if (
@@ -6517,23 +6534,31 @@ export class BusHub extends DurableObject<Env> {
       return { identity: null, reason: "no_daemon" };
     // A Codex session that never bound a proof has no identity yet; mint it
     // here, as bindProof does at a first bind (the hub's own row, one write).
+    // #3593: the daemon vouched, so a row closed into away less than
+    // PROOF_AWAY_GRACE_MS ago counts too; a live row is preferred.
+    const graceAfter = this.#now() - PROOF_AWAY_GRACE_MS;
     this.ctx.storage.sql.exec(
       `update agents set identity_id = ? where machine_id = ? and native_ref = ?
-            and kind = 'codex' and live = 1 and org_id = ? and identity_id is null`,
+            and kind = 'codex' and org_id = ? and identity_id is null
+            and (live = 1 or (away_since is not null and away_since > ?))`,
       randomHex(32),
       machineId,
       thread,
       OWNER_ORG_ID,
+      graceAfter,
     );
     const id = one<AgentIdentity>(
       this.ctx.storage.sql,
       `select a.identity_id as identityId, a.namespace, a.name, a.kind
            from agents a
           where a.machine_id = ? and a.native_ref = ? and a.kind = 'codex'
-            and a.live = 1 and a.org_id = ? and a.identity_id is not null
-            and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)`,
+            and (a.live = 1 or (a.away_since is not null and a.away_since > ?))
+            and a.org_id = ? and a.identity_id is not null
+            and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+          order by a.live desc limit 1`,
       machineId,
       thread,
+      graceAfter,
       OWNER_ORG_ID,
     );
     if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });

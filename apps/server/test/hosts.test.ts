@@ -172,3 +172,79 @@ describe("the Worker answers only its own hosts", () => {
     ).toBe(404);
   });
 });
+
+// #3313: SITE_HOSTS is an allowlist of custom-domain hosts, and the same
+// zero-D1 guard applies: nothing else is answered, and it fails closed.
+describe("site hosts (#3313)", () => {
+  it("serves only a host listed in SITE_HOSTS", async () => {
+    const r = await get("http://blog.example.com/", {
+      SITE_HOSTS: "blog.example.com,docs.example.com",
+    });
+    // siteApp answers (404 for now: no site row), not the foreign-host body.
+    expect(r.status).toBe(404);
+    expect(await r.text()).toBe("Not found");
+  });
+
+  it("answers an unlisted host as foreign, and fails closed without APP_HOST", async () => {
+    expect(
+      (
+        await get("http://other.example.com/", {
+          SITE_HOSTS: "blog.example.com",
+        })
+      ).status,
+    ).toBe(404);
+    // No APP_HOST: a broken config answers no site at all.
+    const noApp = await get("http://blog.example.com/", {
+      APP_HOST: "",
+      SITE_HOSTS: "blog.example.com",
+    });
+    expect(noApp.status).toBe(404);
+  });
+
+  it("never lets SITE_HOSTS claim APP_HOST, CONTENT_HOST or a loopback", async () => {
+    // The app or the content app answered, never siteApp: siteApp's body is
+    // the bare "Not found" text, and these are not it.
+    const app = await get("http://app.localhost/healthz", {
+      SITE_HOSTS: "app.localhost,blog.example.com",
+    });
+    expect(app.status).toBe(200);
+
+    const content = await get("http://content.localhost/healthz", {
+      SITE_HOSTS: "content.localhost,blog.example.com",
+    });
+    expect(content.headers.get("content-type")).toMatch(/^application\/json/);
+    expect(await content.json()).toMatchObject({
+      error: { code: "not_found" },
+    });
+
+    const loop = await get("http://127.0.0.1/healthz", {
+      SITE_HOSTS: "127.0.0.1,blog.example.com",
+    });
+    expect(loop.status).toBe(200);
+  });
+
+  it("allows *.localhost only under ENVIRONMENT=dev", async () => {
+    expect(
+      (
+        await get("http://site.localhost/", {
+          SITE_HOSTS: "site.localhost",
+        })
+      ).status,
+    ).toBe(404);
+    const prod = await get("http://site.localhost/", {
+      ENVIRONMENT: "production",
+      SITE_HOSTS: "site.localhost",
+    });
+    expect(prod.status).toBe(404);
+    // In production the plain foreign-host body is what it gets, not siteApp's.
+    expect(await prod.text()).toBe("Not found");
+  });
+
+  it("ignores case and surrounding spaces in SITE_HOSTS", async () => {
+    const r = await get("http://Blog.Example.com/", {
+      SITE_HOSTS: " Blog.Example.COM , docs.example.com ",
+    });
+    expect(r.status).toBe(404);
+    expect(await r.text()).toBe("Not found");
+  });
+});

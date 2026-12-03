@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.315.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.0...v0.315.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** role-holder-face waits for the hub reply, not a 300 ms clock ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3680](https://github.com/open-artifacts-ai/open-artifacts/issues/3680)) ([7841621](https://github.com/open-artifacts-ai/open-artifacts/commit/784162184cb47cfd79ba1a229e645732b6b8c512))
+
+## [0.315.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.314.0...v0.315.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** pin HTML elements by heading or text ([#3644](https://github.com/open-artifacts-ai/open-artifacts/issues/3644)) ([#3675](https://github.com/open-artifacts-ai/open-artifacts/issues/3675)) ([884bc38](https://github.com/open-artifacts-ai/open-artifacts/commit/884bc382a8ec524acbebdcac39e8c323cf735038))
+* **sites:** custom-domain sites, Mode 1 ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313) Slice 1) ([#3674](https://github.com/open-artifacts-ai/open-artifacts/issues/3674)) ([a19812d](https://github.com/open-artifacts-ai/open-artifacts/commit/a19812d39fa8538828e5538068f754837f88f142))
+
+## [0.314.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.313.0...v0.314.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** a page's chat with its agent, stored with the page ([#3624](https://github.com/open-artifacts-ai/open-artifacts/issues/3624) slice 1A) ([#3678](https://github.com/open-artifacts-ai/open-artifacts/issues/3678)) ([745b4c4](https://github.com/open-artifacts-ai/open-artifacts/commit/745b4c45da94d6884e02c0a9558c33bf449ea712))
+
+## [0.313.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.4...v0.313.0) (2026-12-03)
+
+
+### Features
+
+* **agents:** the project rail ([#3533](https://github.com/open-artifacts-ai/open-artifacts/issues/3533) option C) ([#3663](https://github.com/open-artifacts-ai/open-artifacts/issues/3663)) ([f0f95c3](https://github.com/open-artifacts-ai/open-artifacts/commit/f0f95c3e33ea9341ffd3fb7c2aa8e1d7cd3db4d4))
+
+
+### Bug Fixes
+
+* **agents:** answer a comment in its thread only, never again in chat ([#3649](https://github.com/open-artifacts-ai/open-artifacts/issues/3649)) ([#3650](https://github.com/open-artifacts-ai/open-artifacts/issues/3650)) ([d21b9f8](https://github.com/open-artifacts-ai/open-artifacts/commit/d21b9f891b07b5fc1ff59e0b829914f6072def38))
+
+## [0.312.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.3...v0.312.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** a rename's name_chosen is not pi's alone ([#3652](https://github.com/open-artifacts-ai/open-artifacts/issues/3652)) ([#3655](https://github.com/open-artifacts-ai/open-artifacts/issues/3655)) ([faca183](https://github.com/open-artifacts-ai/open-artifacts/commit/faca183d2e1dc112c9697b0cde705725e383eacd))
+* **library:** ?agent= reads live names for every owner in a scan batch ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3669](https://github.com/open-artifacts-ai/open-artifacts/issues/3669)) ([aaa40b8](https://github.com/open-artifacts-ai/open-artifacts/commit/aaa40b870d857d25454acc762fd7c049cb8994e4))
+
+## [0.312.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.2...v0.312.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** [#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593) Phase 1: link proofs survive ps timeouts and daemon restarts ([#3664](https://github.com/open-artifacts-ai/open-artifacts/issues/3664)) ([b26473d](https://github.com/open-artifacts-ai/open-artifacts/commit/b26473d18909f4ec2a543f63ceaf5b44d34c7c24))
+* **bus:** Antigravity conversations on one process no longer evict each other ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3659](https://github.com/open-artifacts-ai/open-artifacts/issues/3659)) ([c46c695](https://github.com/open-artifacts-ai/open-artifacts/commit/c46c6955f44b0ff252664b05e16a91c2b998d33b))
+
+## [0.312.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.1...v0.312.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** native-ref lookup honours the away grace with a daemon confirm ([#3593](https://github.com/open-artifacts-ai/open-artifacts/issues/3593)) ([#3660](https://github.com/open-artifacts-ai/open-artifacts/issues/3660)) ([f307e01](https://github.com/open-artifacts-ai/open-artifacts/commit/f307e0137331f169b6dfeb9855feccf568aca011))
+* **share:** a share to someone who can't log in warns, not promises a code ([#3620](https://github.com/open-artifacts-ai/open-artifacts/issues/3620)) ([#3633](https://github.com/open-artifacts-ai/open-artifacts/issues/3633)) ([b664162](https://github.com/open-artifacts-ai/open-artifacts/commit/b66416232773059b9e08f0b31b65d98345d701dd))
+
 ## [0.312.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.0...v0.312.1) (2026-12-03)
 
 

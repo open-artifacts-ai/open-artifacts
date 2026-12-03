@@ -167,9 +167,11 @@ const idLines = (t: Thread, id: string, words?: string) => [
         `Their words: ${JSON.stringify(words)}`,
         `Reply: add_comment ${JSON.stringify({ id, threadId: t.id, body: "..." })}`,
         `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
+        "Reply in the thread only; say nothing about it in your chat.",
       ]
     : [
         `Read just this thread: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
+        "Reply in the thread only; say nothing about it in your chat.",
       ]),
 ];
 

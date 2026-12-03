@@ -1085,6 +1085,25 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/comments`],
     read((id) => `${A(id)}/comments`, 200),
   ),
+  // #3624: a page's chat with its agent reads like its comments, and a write
+  // stops at an empty body (400) after the access rules, so nothing is written.
+  rest(
+    "chat list",
+    "comments.read",
+    [`GET ${ARTS}/chat`],
+    read((id) => `${A(id)}/chat`, 200),
+  ),
+  rest(
+    "chat post",
+    "comments.write",
+    [`POST ${ARTS}/chat`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/chat`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   // #2426 B, #2536: the asks a viewer may see in a page's slots. It reads like
   // the comments (the handler then filters by access to each ask's home page).
   rest(
@@ -1751,6 +1770,8 @@ export type OrgReal = {
   email: string;
   /** An active member who may take a departed member's artifacts. */
   successorId: string;
+  /** #3313: a public html artifact a site may be pointed at. */
+  publicArtifactId: string;
 };
 
 /**
@@ -1799,6 +1820,8 @@ const fill = (path: string, t: OrgTarget) =>
     .replace(":userId", t.memberId)
     .replace(":groupId", "probe-group")
     .replace(":grantId", "probe-grant")
+    // #3313: a site host. A public hostname, never the literal route key.
+    .replace(":host", "docs.example.com")
     // An unknown query key: 400 past the guard, before any Google call.
     .replace(/\/directory\/groups$/, "/directory/groups?probe=1");
 
@@ -2652,6 +2675,33 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
+  // #3313: a site write. Refusal sends an invalid body (400 after the org
+  // check); the success leg needs a public html artifact to point at, which
+  // the probe world does not carry, so this one is refuse-only.
+  "PUT /api/v1/sites/:host": {
+    refuse: invalid(),
+    real: {
+      needs: ["publicArtifactId"],
+      req: (r) => ({
+        path: "/api/v1/sites/docs.example.com",
+        body: { artifactId: r.publicArtifactId, mode: "single" },
+      }),
+      allow: ok(200),
+    },
+  },
+  // #3313: deleting is idempotent, so "refused" and "allowed" both answer
+  // 204 and write nothing: the refusal deletes a host nobody bound, the real
+  // leg the throwaway host.
+  "DELETE /api/v1/sites/:host": {
+    refuse: {
+      req: async () => ({ path: "/api/v1/sites/probe-unbound.example.com" }),
+      allow: ok(204),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/sites/docs.example.com" }),
+      allow: ok(204),
+    },
+  },
   "PUT /api/v1/bus/run-version": {
     refuse: invalid(),
     real: {
@@ -3042,6 +3092,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
   ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
+  // #3313: custom-domain sites. Owner or admin; writes also need a cookie
+  // session (the handler), so a PAT gets 404 while the org rule allows.
+  ["GET /api/v1/sites", org("sites.manage"), [200]],
+  ["PUT /api/v1/sites/:host", org("sites.manage")],
+  ["DELETE /api/v1/sites/:host", org("sites.manage")],
   // #1567: project links; writes also need a cookie session (the handler).
   ["GET /api/v1/bus/links", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/run-version", org("bus.run_version")],

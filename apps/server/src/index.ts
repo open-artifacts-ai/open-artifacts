@@ -24,6 +24,7 @@ import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
+import { siteApp } from "./site/app.js";
 import { PREVIOUS_RELEASE, VERSION } from "./version.gen.js";
 
 export { BusHub } from "./bus/hub.js";
@@ -57,6 +58,36 @@ function isForeignHost(env: Env, hostname: string): boolean {
   const host = normHost(hostname);
   if (host === appHost) return false;
   return !(env.ENVIRONMENT === "dev" && LOCAL_HOSTS.has(host));
+}
+
+/**
+ * #3313: the site hosts this install answers, from SITE_HOSTS, as a set.
+ * Lowercased and trimmed so a hostname compares equal; empty when unset.
+ */
+function siteHosts(env: Env): string[] {
+  return (env.SITE_HOSTS ?? "")
+    .split(",")
+    .map((h) => normHost(h.trim()))
+    .filter((h) => h !== "");
+}
+
+/**
+ * #3313: is this hostname a custom-domain site host? Fails closed: never
+ * without APP_HOST (a broken config answers no site), never for APP_HOST,
+ * CONTENT_HOST or a loopback name, and `*.localhost` only under
+ * ENVIRONMENT=dev. Reads the hostname the caller passed (URL.hostname only).
+ */
+export function isSiteHost(env: Env, hostname: string): boolean {
+  const appHost = normHost(env.APP_HOST ?? "");
+  if (!appHost) return false;
+  const host = normHost(hostname);
+  if (host === appHost) return false;
+  if (host === normHost(env.CONTENT_HOST ?? "")) return false;
+  if (LOCAL_HOSTS.has(host) || host.endsWith(".localhost"))
+    return env.ENVIRONMENT === "dev" && !LOCAL_HOSTS.has(host)
+      ? siteHosts(env).includes(host)
+      : false;
+  return siteHosts(env).includes(host);
 }
 
 const PAT_BEARER = /^\s*Bearer\s+(oa_pat_\S*)\s*$/i;
@@ -168,6 +199,9 @@ async function serve(
   const url = new URL(req.url);
   if (normHost(url.hostname) === normHost(env.CONTENT_HOST ?? ""))
     return contentApp.fetch(req, env, ctx);
+  // #3313: an allowed custom-domain site host is served by siteApp, before the
+  // foreign-host 404 (the 404 stays the answer for every other hostname).
+  if (isSiteHost(env, url.hostname)) return siteApp.fetch(req, env, ctx);
   // Another install's hostname (WfP wildcard) or a stray alias: 404 before
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
