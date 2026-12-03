@@ -77,6 +77,15 @@ describe("docs pages in git", () => {
     expect(upgrade?.markdown).toContain("](/setup/)");
   });
 
+  it("never pins a page: the sync publishes the newest version (#3313)", async () => {
+    const plan = await realPlan();
+    for (const page of plan.pages) {
+      expect(page, page.title).not.toHaveProperty("pinnedVersion");
+      // Offline, the version is not known yet; publishing adds it.
+      expect(page, page.title).not.toHaveProperty("artifactVersion");
+    }
+  });
+
   it("matches the Hub pages schema", async () => {
     const plan = await realPlan();
     expect(plan.pages).toHaveLength(plan.docs.length);
@@ -364,6 +373,11 @@ describe("publish", () => {
       ),
       "https://app.test/api/v1/artifacts/hub1/data/config/site",
     ]);
+    // The page doc the sync writes carries the version it just published, so
+    // the CMS can say where a pin stands (#3313).
+    const firstPage = api.calls.find((c) => c.url.includes("/data/pages/"))
+      ?.body as { artifactVersion?: number };
+    expect(firstPage.artifactVersion).toBe(1);
     const config = api.calls.at(-1)?.body as { kind: string; nav: unknown[] };
     expect(config.kind).toBe("docs");
     expect(config.nav.length).toBe(3);
