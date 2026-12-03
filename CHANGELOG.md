@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.323.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.323.0...v0.323.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **skill:** explain embedded asks in the served skill and bus habits ([#3704](https://github.com/open-artifacts-ai/open-artifacts/issues/3704)) ([c7580f2](https://github.com/open-artifacts-ai/open-artifacts/commit/c7580f2e70201dd7087e786eb29c95901fb3cf43))
+
 ## [0.323.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.322.1...v0.323.0) (2026-12-03)
 
 
