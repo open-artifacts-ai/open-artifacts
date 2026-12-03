@@ -36,6 +36,11 @@ import {
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
+  CHAT_MAX_BYTES,
+  type ChatMessage,
+  ChatPostBodySchema,
+} from "../chat.js";
+import {
   type ErrorCode,
   QUOTA_MESSAGE,
   STATUS_FOR,
@@ -420,6 +425,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatMessages = new Map<string, ChatMessage[]>();
+  const chatBindings = new Map<string, string>();
+  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -1302,7 +1310,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(
       A,
       withArt((a, { request }) =>
-        HttpResponse.json(withShareCount(a, request)),
+        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
       ),
     ),
     http.post(`${A}/copy`, async (ctx) => {
@@ -1390,6 +1398,55 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
+    http.get(
+      `${A}/chat`,
+      withArt((a) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        const ref = chatBindings.get(a.id);
+        const role = busRoles.find((r) => `role:${r.id}` === ref);
+        const target = busAgents.find(
+          (agent) => agent.id === (role?.agentId ?? ref),
+        );
+        return HttpResponse.json({
+          messages: chatMessages.get(a.id) ?? [],
+          agent: role?.name ?? target?.name ?? null,
+          answering: target?.state === "live",
+        });
+      }),
+    ),
+    http.post(
+      `${A}/chat`,
+      withArt(async (a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (
+          isAnon(ctx.request) ||
+          me.user.role === "guest" ||
+          me.auth?.readOnly
+        )
+          return notFound();
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const text = r.data.text.trim();
+        if (!text) return badRequest("A message needs text");
+        if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
+          return err("too_large", "A message holds at most 8 KB");
+        const message: ChatMessage = {
+          id: newId(),
+          text,
+          author: {
+            kind: "user",
+            id: me.user.id,
+            name: me.user.name ?? me.user.email,
+          },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: false,
+          suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
@@ -1405,7 +1462,27 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           a.visibility,
         );
         if (noPublic) return noPublic;
-        const { capabilities, comments: setting, ...patchRest } = r.data;
+        const {
+          capabilities,
+          comments: setting,
+          chatAgent,
+          ...patchRest
+        } = r.data;
+        if (chatAgent !== undefined) {
+          if (a.owner.id !== me.user.id || a.access !== "owner")
+            return notFound();
+          if (chatAgent === null) chatBindings.delete(a.id);
+          else {
+            if (
+              !busAgents.some(
+                (agent) => agent.linked && agent.id === chatAgent,
+              ) &&
+              !busRoles.some((role) => `role:${role.id}` === chatAgent)
+            )
+              return badRequest("Choose one of your agents or roles");
+            chatBindings.set(a.id, chatAgent);
+          }
+        }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||

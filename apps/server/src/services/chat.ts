@@ -108,6 +108,19 @@ async function chatAgentOf(env: Env, artifactId: string) {
   }
 }
 
+export async function resolveChatBinding(
+  env: Env,
+  owner: string,
+  selection: string,
+) {
+  const hub = busOn(env) && busHub(env, owner);
+  const binding =
+    hub && (await within(hub.chatBinding(selection), lookupBounds.link));
+  if (!binding)
+    throw new ApiError("bad_request", "Choose one of your agents or roles");
+  return binding;
+}
+
 const utf8 = (s: string): number => new TextEncoder().encode(s).length;
 
 /**
