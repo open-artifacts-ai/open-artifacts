@@ -59,9 +59,9 @@ const REHOMED: Record<string, string> = {
   "In chat, send only the link and the one question.":
     "Send only the page link in chat. Skip chat after a thread reply.",
   "Never ask your user through your harness's own question prompt (such as AskUserQuestion).":
-    "Never post an open-ended question or use your app's question prompt.",
+    "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
   "It stops your session until they answer, and no other agent can reach you meanwhile.":
-    "That prompt blocks your session and its messages.",
+    "it blocks your session.",
   'Put the ask on your status page under "What I need from you", or in an ask comment with options.':
     "On a status or Asks page, embed each card on its own row.",
   "Check the comments on your pages and answer them in the thread.":
