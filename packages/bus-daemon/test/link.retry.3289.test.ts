@@ -377,7 +377,7 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     );
   });
 
-  it("reports a plain 'not linked: <reason>, <what to do>' line in self when process_not_matched persists past retry window", async () => {
+  it("reports a plain 'not linked: <reason>, <what to do>' line in self when process_not_matched persists past retry window, keeps the spool while Claude runs, and links once ps answers (#3593)", async () => {
     const pendingDir = mkdtempSync(join(tmpdir(), "ob-retry-persist-"));
     // Helper captured procStart "t0" and spooled while daemon's ps stays unavailable.
     writePendingProof(pendingDir, {
@@ -391,12 +391,13 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     let currentStart: string | null = "t0";
     // Session starts known with "t0", then ps persistently fails on drain retries.
     let calls = 0;
+    let psBack = false;
     const s = await startScene({
       pendingDir,
       procStart: () => {
         calls++;
-        // First call during initial syncClaude registers session "t0"; subsequent drain reads fail.
-        return calls === 1 ? currentStart : null;
+        // First call during initial syncClaude registers session "t0"; later reads fail until psBack.
+        return calls === 1 || psBack ? (currentStart ?? "t0") : null;
       },
     });
     currentStart = null;
@@ -406,8 +407,10 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     // Advance past 60s retry window and fire the scheduled backoff timer.
     later(61_000);
     s.clock.fireNext();
-    expect(readPendingProofs(pendingDir)).toHaveLength(0);
-    expect(s.clock.active()).toHaveLength(0);
+    // #3593: reported, but kept and still retrying at the capped step.
+    expect(readPendingProofs(pendingDir)).toHaveLength(1);
+    expect(s.clock.active()).toHaveLength(1);
+    expect(s.clock.active()[0]?.ms).toBeLessThanOrEqual(15_000);
     expect(s.h.of("link_bind")).toHaveLength(0);
 
     const adapter = await s.h.adapter("s-design", {
@@ -423,6 +426,13 @@ describe("automatic retry of transient Claude Code link proofs (#3289)", () => {
     const rendered = selfText(me.agent);
     expect(rendered).toMatch(/not linked: process_not_matched .+, .+/i);
     expect(rendered).toContain("/mcp");
+
+    // ps answers again: the kept spool binds with no /mcp reconnect.
+    psBack = true;
+    s.clock.fireNext();
+    await vi.waitFor(() => expect(s.h.of("link_bind")).toHaveLength(1));
+    expect(readPendingProofs(pendingDir)).toHaveLength(0);
+    expect(s.clock.active()).toHaveLength(0);
   });
 
   it("reports 'not linked' in self past LINK_GRACE_MS when an Open Artifacts entry exists and no proof ever arrived, but stays silent when no entry exists", async () => {
