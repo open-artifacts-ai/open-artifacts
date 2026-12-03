@@ -340,7 +340,10 @@ create table if not exists link_creds (
   cred text primary key,
   first_linked_at integer not null,
   last_linked_at integer not null,
-  last_ref text
+  last_ref text,
+  -- #3593: the newest link_misses id of this cred when it last linked; a miss
+  -- with a higher id is still outstanding (ids order events, not clocks).
+  linked_after_miss integer not null default 0
 );
 create table if not exists link_misses (
   id integer primary key autoincrement,

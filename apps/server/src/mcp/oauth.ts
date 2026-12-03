@@ -175,9 +175,9 @@ async function apiFetch(
     const grantId = grantIdOf(
       (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
     );
-    const mustLink = grantId
+    const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
-      : false;
+      : "never";
     const agent: AgentAttr = {
       name: props?.clientName || "unknown agent",
       version: null,
@@ -185,7 +185,8 @@ async function apiFetch(
       ...(link.late ? { [lateVersion]: link.late } : {}),
       ...(link.identity ? { identity: link.identity } : {}),
       ...(!link.identity && link.why ? { unlinked: link.why } : {}),
-      ...(mustLink ? { mustLink: true } : {}),
+      ...(verdict === "must" ? { mustLink: true } : {}),
+      ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
     let server: ReturnType<typeof createServer> | undefined;
     // Audit rows from these tools name the grant (by id, never the token).

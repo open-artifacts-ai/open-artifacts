@@ -259,7 +259,8 @@ export type LinkReport = {
     last_linked_at: number;
     last_ref: string | null;
   }[];
-  misses: { at: number; cred: string; why: string }[];
+  /** `outstanding`: the server says its credential has not linked since (event order). */
+  misses: { at: number; cred: string; why: string; outstanding: boolean }[];
 };
 
 const REPORT_MS = 4000;
@@ -307,7 +308,12 @@ export async function fetchLinkReport(
         typeof r.why === "string" &&
         num(r.at)
       )
-        misses.push({ at: r.at, cred: r.cred, why: r.why });
+        misses.push({
+          at: r.at,
+          cred: r.cred,
+          why: r.why,
+          outstanding: r.outstanding === true,
+        });
     return { creds, misses };
   } catch {
     return undefined;
@@ -337,13 +343,11 @@ export function linkReportChecks(
           },
         ];
   const now = ctx.now();
-  const lastLinked = new Map(
-    report.creds.map((c) => [c.cred, c.last_linked_at]),
+  // The server says which misses are still outstanding (no link since, by
+  // event order), so a miss of a credential past the report's cred cap counts.
+  const bad = report.misses.filter(
+    (m) => m.outstanding === true && now - m.at < DAY_MS,
   );
-  const bad = report.misses.filter((m) => {
-    const l = lastLinked.get(m.cred);
-    return l !== undefined && m.at > l && now - m.at < DAY_MS;
-  });
   if (bad.length === 0) return [];
   const last = bad.reduce((a, b) => (b.at > a.at ? b : a));
   return [

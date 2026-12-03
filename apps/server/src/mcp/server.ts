@@ -406,15 +406,17 @@ function notLinkedRefusal(
 ): CallToolResult | null {
   if (!name || !WRITE_TOOLS.has(name)) return null;
   const a = t.agentNow();
-  if (!a?.mustLink || a.identity) return null;
-  const line =
-    unlinkedLine(a.unlinked) ?? "not linked: this call carried no link proof";
+  if (!a || a.identity || !(a.mustLink || a.linkUnknown)) return null;
+  const line = a.mustLink
+    ? (unlinkedLine(a.unlinked) ??
+      "not linked: this call carried no link proof")
+    : "not linked: the bus could not confirm this connection's link state";
   return {
     isError: true,
     content: [
       {
         type: "text",
-        text: `not_linked: This session has linked before but this call carried no valid link proof (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
+        text: `not_linked: ${a.mustLink ? "This session has linked before but this call carried no valid link proof" : "This call carried no valid link proof and the bus could not confirm whether this connection must link"} (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
       },
     ],
     structuredContent: { notLinked: line, retryable: true },

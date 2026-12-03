@@ -27,7 +27,13 @@ export type LinkReport = {
     last_linked_at: number;
     last_ref: string | null;
   }[];
-  misses: { at: number; cred: string; why: string }[];
+  /** Each miss carries what doctor needs: whether its cred has linked since (by event order). */
+  misses: {
+    at: number;
+    cred: string;
+    why: string;
+    outstanding: boolean;
+  }[];
 };
 
 const CRED_RE = /^(grant|token):[A-Za-z0-9_-]{1,128}$/;
@@ -40,33 +46,49 @@ export function linkVerdict(
   if (typeof a.cred !== "string" || !CRED_RE.test(a.cred))
     return { mustLink: false };
   const row = sql
-    .exec<{ last_linked_at: number; last_ref: string | null }>(
-      "select last_linked_at, last_ref from link_creds where cred = ?",
+    .exec<{
+      last_linked_at: number;
+      last_ref: string | null;
+      linked_after_miss: number;
+    }>(
+      "select last_linked_at, last_ref, linked_after_miss from link_creds where cred = ?",
       a.cred,
     )
     .toArray()[0];
   if (a.linked) {
     const ref = a.ref?.slice(0, 128) ?? null;
+    // The newest miss of this cred: a link after it clears it, whatever the clock says.
+    const newest =
+      sql
+        .exec<{ id: number | null }>(
+          "select max(id) as id from link_misses where cred = ?",
+          a.cred,
+        )
+        .toArray()[0]?.id ?? 0;
     if (!row) {
       sql.exec(
         "delete from link_creds where last_linked_at < ?",
         now - LINK_CRED_TTL_MS,
       );
       sql.exec(
-        "insert into link_creds (cred, first_linked_at, last_linked_at, last_ref) values (?, ?, ?, ?)",
+        "insert into link_creds (cred, first_linked_at, last_linked_at, last_ref, linked_after_miss) values (?, ?, ?, ?, ?)",
         a.cred,
         now,
         now,
         ref,
+        newest,
       );
     } else if (
       now - row.last_linked_at >= LINK_TOUCH_MS ||
-      row.last_ref !== ref
+      row.last_ref !== ref ||
+      newest > row.linked_after_miss
     )
+      // Never throttled past an outstanding miss: the relink must clear it.
       sql.exec(
-        "update link_creds set last_linked_at = ?, last_ref = ? where cred = ?",
-        now,
+        "update link_creds set last_linked_at = ?, last_ref = ?, linked_after_miss = ? where cred = ?",
+        Math.max(now, row.last_linked_at),
         ref,
+        newest,
         a.cred,
       );
     return { mustLink: true };
@@ -95,10 +117,14 @@ export function linkReport(sql: SqlStorage): LinkReport {
       )
       .toArray(),
     misses: sql
-      .exec<LinkReport["misses"][number]>(
-        "select at, cred, why from link_misses order by id desc limit ?",
+      .exec<{ at: number; cred: string; why: string; outstanding: number }>(
+        `select m.at, m.cred, m.why,
+           (c.cred is not null and m.id > c.linked_after_miss) as outstanding
+         from link_misses m left join link_creds c on c.cred = m.cred
+         order by m.id desc limit ?`,
         LINK_MISSES_MAX,
       )
-      .toArray(),
+      .toArray()
+      .map((m) => ({ ...m, outstanding: m.outstanding === 1 })),
   };
 }

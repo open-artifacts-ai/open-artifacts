@@ -191,3 +191,63 @@ describe("must-link sessions (#3593)", () => {
     }
   });
 });
+
+/**
+ * #3593 review: a hub that cannot answer (rejects every RPC) must not let an
+ * unproven write through anonymously. The real D1 stays; only BUS_HUB fails.
+ */
+const downHub = () => {
+  const real = e.BUS_HUB as unknown as DurableObjectNamespace;
+  const stub = new Proxy(
+    {},
+    {
+      get: (_t, k) =>
+        k === "then" ? undefined : () => Promise.reject(new Error("hub down")),
+    },
+  );
+  return {
+    ...e,
+    BUS_HUB: {
+      idFromName: (n: string) => real.idFromName(n),
+      newUniqueId: () => real.newUniqueId(),
+      get: () => stub,
+    },
+  };
+};
+
+describe("must-link when the hub cannot answer (#3593 review)", () => {
+  it("a member with a bus machine: the unproven write is refused as retryable and writes nothing; reads work", async () => {
+    const m = await bound(proofOf());
+    const pat = await createPat(e, m.userId, "hub-down");
+    const c = await connect(pat.token, { env: downHub() });
+    try {
+      const r = await tool(c, "publish_artifact", pub("Hub down write"));
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/^not_linked: /);
+      expect(textOf(r)).toContain("Nothing was written");
+      expect(r.structuredContent).toMatchObject({ retryable: true });
+      const read = await tool(c, "list_artifacts", {});
+      expect(read.isError, textOf(read)).toBeFalsy();
+    } finally {
+      await close(c);
+    }
+    const ok = await connect(pat.token, { env: e });
+    try {
+      expect(await titles(ok)).not.toContain("Hub down write");
+    } finally {
+      await close(ok);
+    }
+  });
+
+  it("a member with no bus machine: nothing could have linked, so the write goes ahead", async () => {
+    const m = await member();
+    const pat = await createPat(e, m.userId, "no-machine");
+    const c = await connect(pat.token, { env: downHub() });
+    try {
+      const r = await tool(c, "publish_artifact", pub("No machine write"));
+      expect(r.isError, textOf(r)).toBeFalsy();
+    } finally {
+      await close(c);
+    }
+  });
+});

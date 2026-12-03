@@ -71,8 +71,18 @@ describe("doctor, server link report (#3593)", () => {
       json({
         creds: [cred(NOW - 600_000)],
         misses: [
-          { at: NOW - 120_000, cred: "token:t1", why: "no_proof" },
-          { at: NOW - 300_000, cred: "token:t1", why: "no_proof" },
+          {
+            at: NOW - 120_000,
+            cred: "token:t1",
+            why: "no_proof",
+            outstanding: true,
+          },
+          {
+            at: NOW - 300_000,
+            cred: "token:t1",
+            why: "no_proof",
+            outstanding: true,
+          },
         ],
       }),
     );
@@ -91,14 +101,29 @@ describe("doctor, server link report (#3593)", () => {
     expect(req?.auth).toBe(`Bearer ${TOKEN}`);
   });
 
-  it("passes when the credential linked after its misses, or the misses are over a day old, or are another credential's", async () => {
+  it("passes when the server says the misses are cleared by a later link, or they are over a day old", async () => {
     const ctx = ctxWith(
       json({
         creds: [cred(NOW - 10_000)],
         misses: [
-          { at: NOW - 120_000, cred: "token:t1", why: "no_proof" },
-          { at: NOW - 90_000_000, cred: "token:t1", why: "no_proof" },
-          { at: NOW - 1_000, cred: "grant:never", why: "no_proof" },
+          {
+            at: NOW - 120_000,
+            cred: "token:t1",
+            why: "no_proof",
+            outstanding: false,
+          },
+          {
+            at: NOW - 90_000_000,
+            cred: "token:t1",
+            why: "no_proof",
+            outstanding: true,
+          },
+          {
+            at: NOW - 1_000,
+            cred: "grant:never",
+            why: "no_proof",
+            outstanding: false,
+          },
         ],
       }),
     );
@@ -106,6 +131,26 @@ describe("doctor, server link report (#3593)", () => {
     const all = ctx.all().join("\n");
     expect(all).not.toContain("the server saw");
     expect(all).toContain("the live session is linked");
+  });
+
+  it("fails on an outstanding miss whose credential is not in the report's capped cred list (#3593 review)", async () => {
+    const ctx = ctxWith(
+      json({
+        creds: [],
+        misses: [
+          {
+            at: NOW - 60_000,
+            cred: "token:old",
+            why: "unbound",
+            outstanding: true,
+          },
+        ],
+      }),
+    );
+    expect(await doctor(ctx)).toBe(1);
+    expect(ctx.all().join("\n")).toContain(
+      "the server saw 1 write from a linked connection with no link proof (last 1 min ago, unbound)",
+    );
   });
 
   it("an unreachable or bad report is one warning, never a crash", async () => {

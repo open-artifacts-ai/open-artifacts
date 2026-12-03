@@ -66,7 +66,81 @@ describe("link verdicts on the hub (#3593)", () => {
       },
     ]);
     expect(r.misses).toEqual([
-      { at: T0 + 1000, cred: "grant:g1", why: "no_proof" },
+      { at: T0 + 1000, cred: "grant:g1", why: "no_proof", outstanding: true },
+    ]);
+  });
+
+  it("a relink on the same ref inside the touch window clears the miss, even at the same millisecond (#3593 review)", async () => {
+    const h = fresh();
+    await clock(h, T0);
+    await h.linkVerdict({
+      cred: "token:r",
+      linked: true,
+      ref: "id1",
+      call: false,
+    });
+    // Same clock for all three events: order, not time, decides.
+    await h.linkVerdict({
+      cred: "token:r",
+      linked: false,
+      call: true,
+      why: "unbound",
+    });
+    expect((await h.linkReport()).misses.map((m) => m.outstanding)).toEqual([
+      true,
+    ]);
+    await h.linkVerdict({
+      cred: "token:r",
+      linked: true,
+      ref: "id1",
+      call: false,
+    });
+    expect((await h.linkReport()).misses.map((m) => m.outstanding)).toEqual([
+      false,
+    ]);
+    // A later miss is outstanding again.
+    await clock(h, T0 + 5);
+    await h.linkVerdict({
+      cred: "token:r",
+      linked: false,
+      call: true,
+      why: "no_proof",
+    });
+    expect((await h.linkReport()).misses.map((m) => m.outstanding)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it("a miss of a credential past the report's 200-cred cap still reads as outstanding (#3593 review)", async () => {
+    const h = fresh();
+    await clock(h, T0);
+    await h.linkVerdict({
+      cred: "token:old",
+      linked: true,
+      ref: "o",
+      call: false,
+    });
+    await h.linkVerdict({
+      cred: "token:old",
+      linked: false,
+      call: true,
+      why: "no_proof",
+    });
+    for (let i = 0; i < 205; i += 1) {
+      await clock(h, T0 + 1000 + i);
+      await h.linkVerdict({
+        cred: `token:n${i}`,
+        linked: true,
+        ref: "n",
+        call: false,
+      });
+    }
+    const r = await h.linkReport();
+    expect(r.creds).toHaveLength(200);
+    expect(r.creds.some((c) => c.cred === "token:old")).toBe(false);
+    expect(r.misses).toEqual([
+      { at: T0, cred: "token:old", why: "no_proof", outstanding: true },
     ]);
   });
 

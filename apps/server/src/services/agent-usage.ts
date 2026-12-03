@@ -41,6 +41,8 @@ export type AgentAttr = AgentRef & {
   unlinked?: UnlinkedWhy;
   /** #3593: this credential has linked before, so a proof-less write is refused (not_linked). Server-internal. */
   mustLink?: boolean;
+  /** #3593: the hub could not say whether this credential is must-link: an unproven write is refused as retryable. */
+  linkUnknown?: boolean;
 };
 
 /** Why an MCP call is unlinked: the proof lookup's miss reasons (#2810, #2826), plus no_proof (none sent). */

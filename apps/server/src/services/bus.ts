@@ -421,27 +421,33 @@ export async function busPing(env: Env): Promise<boolean> {
 /** #3593: the most the link verdict RPC may delay a request. */
 export const LINK_VERDICT_MS = 400;
 
+/** #3593: what the hub said about a credential: linked before, never linked, or no answer. */
+export type LinkVerdict = "must" | "never" | "unknown";
+
 /**
  * #3593: tells the member's hub whether this call of credential `cred`
  * ("grant:<id>" or "token:<id>") linked, and whether the credential is
  * must-link (it has linked before). One RPC per request, skipped when there
- * is nothing to record (not linked and not a write call). Never throws and
- * never fails the request: any error or timeout answers false (not must-link).
+ * is nothing to record (not linked and not a write call). Never throws.
+ * A hub that does not answer (timeout, error) is "unknown", never "never":
+ * an unproven write is then refused as retryable, unless the member has no
+ * bus machine on this instance (nothing could ever have linked).
  */
 export async function reportLink(
   env: Env,
   userId: string,
   cred: string,
   link: { identity?: AgentIdentity; why?: UnlinkedWhy; writeCall?: boolean },
-): Promise<boolean> {
+): Promise<LinkVerdict> {
+  if (!busOn(env)) return "never";
+  const linked = link.identity !== undefined;
+  const call = link.writeCall === true;
+  if (!linked && !call) return "never";
+  let answer: { mustLink: boolean } | null = null;
   try {
-    if (!busOn(env)) return false;
-    const linked = link.identity !== undefined;
-    const call = link.writeCall === true;
-    if (!linked && !call) return false;
     const hub = busHub(env, userId);
-    if (!hub) return false;
-    const r = await within(
+    if (!hub) return "never";
+    answer = await within(
       hub.linkVerdict({
         cred,
         linked,
@@ -451,10 +457,19 @@ export async function reportLink(
       }),
       LINK_VERDICT_MS,
     );
-    return r?.mustLink === true;
   } catch (e) {
     logError("bus_link_verdict_failed", e);
-    return false;
+  }
+  if (answer) return answer.mustLink ? "must" : "never";
+  // A linked call needs no verdict to go ahead.
+  if (linked) return "unknown";
+  try {
+    return (await machineLinkState(env, userId)) === "none"
+      ? "never"
+      : "unknown";
+  } catch (e) {
+    logError("bus_link_state_failed", e);
+    return "unknown";
   }
 }
 
