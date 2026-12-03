@@ -57,6 +57,7 @@ describe("wrangler.staging.jsonc env.staging", () => {
     const domains = env.routes
       .filter((r: { custom_domain?: boolean }) => r.custom_domain)
       .map((r: { pattern: string }) => r.pattern);
+    expect(sites).toEqual(["staging-blog.open-artifacts.com"]);
     for (const h of sites) expect(domains).toContain(h);
     expect(sites).not.toContain(env.vars.APP_HOST);
     expect(sites).not.toContain(env.vars.CONTENT_HOST);
