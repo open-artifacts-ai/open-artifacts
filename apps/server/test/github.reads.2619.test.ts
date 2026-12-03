@@ -134,6 +134,7 @@ it.each([
   "patch",
   "recreate",
   "webhook",
+  "legacy-webhook",
 ] as const)(
   "deferred verifier preserves newer repository state and applies completed refusals: %s",
   async (scenario) => {
@@ -199,6 +200,13 @@ it.each([
               insiderLogins: ["review-bot"],
             });
             expect(saved.insiderLogins).toEqual(["review-bot"]);
+          } else if (scenario === "legacy-webhook") {
+            // Exact released unsuspend SQL: no generation or monotonic timestamp.
+            await E.DB.prepare(
+              "update github_repos set suspended_at = null, updated_at = ?2 where installation_id = ?1",
+            )
+              .bind(300, at)
+              .run();
           } else if (scenario === "webhook") {
             const body = new TextEncoder().encode(
               JSON.stringify({
@@ -252,8 +260,8 @@ it.each([
         (select count(*) from github_follows where repo = 'review/sibling') as follows
         from github_repos where repo = 'review/sibling'`).first(),
       ).toEqual({
-        suspended: scenario === "webhook" ? null : at,
-        follows: scenario === "webhook" ? 1 : 0,
+        suspended: scenario.endsWith("webhook") ? null : at,
+        follows: scenario.endsWith("webhook") ? 1 : 0,
       });
       const state =
         await E.DB.prepare(`select suspended_at as suspended, updated_at as updated,
