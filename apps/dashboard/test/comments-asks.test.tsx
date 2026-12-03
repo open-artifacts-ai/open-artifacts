@@ -3553,6 +3553,55 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(within(c).getByText("Ideas 1 + 3 + 5")).toBeInTheDocument();
   });
 
+  it("adds words under a decided card against the answer the decider saw", async () => {
+    const at = "2026-11-05T10:05:00Z";
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          canAddToAnswer: true,
+          answer: {
+            optionId: "a",
+            by: { kind: "user", name: "Me", me: true },
+            at,
+            typed: true,
+            yes: true,
+          },
+        },
+      ),
+    ]);
+    let sent: unknown;
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    const c = await open();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Add to your answer" }),
+    );
+    expect(
+      within(c).getByRole("button", { name: "Add to my answer" }),
+    ).toBeDisabled();
+    fireEvent.change(
+      within(c).getByRole("textbox", { name: "Add to your answer" }),
+      { target: { value: "  Include the archive  " } },
+    );
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Add to my answer" }),
+    );
+    await waitFor(() =>
+      expect(sent).toEqual({
+        addToAnswer: at,
+        ownWords: { text: "Include the archive" },
+      }),
+    );
+  });
+
   it("Change reopens the box with the earlier words, and sending again posts the new ones", async () => {
     let sent: unknown = null;
     serveThreads(() => [
@@ -3661,11 +3710,23 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
           ...OWN,
           question: "Which team case first?",
           closed: true,
+          picks: ["a", "b"].map((optionId, i) => ({
+            by: {
+              kind: "user",
+              name: `Reviewer ${i}`,
+              id: `reviewer${i}`,
+              me: false,
+            },
+            optionId,
+            at: "2026-11-05T10:01:00Z",
+            typed: true,
+          })),
           answer: {
             by: { kind: "user", id: "me", name: "Me", me: true },
             at: "2026-11-05T10:05:00Z",
             typed: true,
             yes: false,
+            startedFromOptionId: "a",
             ownWords: { text: "Ideas 1 + 3 + 5" },
           },
         },
@@ -3679,6 +3740,8 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       return r as HTMLElement;
     });
     expect(row).toHaveTextContent("Ideas 1 + 3 + 5");
+    expect(row).toHaveTextContent("1 differed");
+    expect(row).toHaveTextContent("Started from: List only");
     // The question above the words; then who decided, Own words, then the time.
     const text = row.textContent ?? "";
     expect(text.indexOf("Which team case first?")).toBeLessThan(

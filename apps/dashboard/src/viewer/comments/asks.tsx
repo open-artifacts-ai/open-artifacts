@@ -1057,6 +1057,9 @@ export function AskBlock({
   const [changing, setChanging] = useState(false);
   // the own-words box under "Something else".
   const [ownOpen, setOwnOpen] = useState(false);
+  const [addendum, setAddendum] = useState<{ at: string; text: string } | null>(
+    null,
+  );
   const [ownText, setOwnText] = useState("");
   const qid = useId();
   // #2381: what the viewer's own controls show: their weigh-in, or the decision.
@@ -1163,6 +1166,10 @@ export function AskBlock({
   const decisionIdx = options.findIndex((o) => o.id === optionIdOf(ask.answer));
   const decisionOpt = options[decisionIdx];
   const answerWords = textOf(ask.answer);
+  const startingOption = ask.options.find(
+    (o) => o.id === ask.answer?.startedFromOptionId,
+  );
+  const remaining = OWN_WORDS_MAX - (answerWords ? answerWords.length + 1 : 0);
   const weighing = ask.role === "weigh";
   const decider = ask.decider;
   // A risky ask (an action option) shows no one else: no who-line,
@@ -1367,9 +1374,11 @@ export function AskBlock({
                 ✓ {actor(ask.answer.by, "You")} decided
               </span>
               <span className={MUTED}>
-                {ask.answer.by.me
-                  ? "Your own words, not one of the options."
-                  : `${ask.answer.by.name}'s own words, not one of the options.`}
+                {startingOption
+                  ? `Started from: ${startingOption.label}`
+                  : ask.answer.by.me
+                    ? "Your own words, not one of the options."
+                    : `${ask.answer.by.name}'s own words, not one of the options.`}
               </span>
             </div>
           )}
@@ -1613,6 +1622,73 @@ export function AskBlock({
                 )}
               </>
             )}
+          {ask.canAddToAnswer &&
+            ask.answer &&
+            locked &&
+            remaining > 0 &&
+            (addendum && addendum.at === ask.answer.at ? (
+              <form
+                className="flex flex-col gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!addendum.text.trim() || answer.isPending) return;
+                  setErr(null);
+                  answer.mutate(
+                    {
+                      thread: thread.id,
+                      comment: c.id,
+                      addToAnswer: addendum.at,
+                      ownWords: { text: addendum.text.trim() },
+                    },
+                    { onError: setErr, onSuccess: () => setAddendum(null) },
+                  );
+                }}
+              >
+                <textarea
+                  // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+                  autoFocus
+                  aria-label="Add to your answer"
+                  rows={3}
+                  className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+                  maxLength={remaining}
+                  value={addendum.text}
+                  disabled={answer.isPending}
+                  onChange={(e) =>
+                    setAddendum({ ...addendum, text: e.target.value })
+                  }
+                />
+                <div className="flex gap-2">
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={!addendum.text.trim() || answer.isPending}
+                  >
+                    Add to my answer
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    type="button"
+                    disabled={answer.isPending}
+                    onClick={() => setAddendum(null)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto w-fit p-0"
+                disabled={sendingPick}
+                onClick={() =>
+                  setAddendum({ at: ask.answer?.at ?? "", text: "" })
+                }
+              >
+                Add to your answer
+              </Button>
+            ))}
           {asked.length > 0 && (
             <p
               data-ask-to=""

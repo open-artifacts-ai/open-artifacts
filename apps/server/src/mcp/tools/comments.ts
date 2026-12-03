@@ -112,6 +112,11 @@ function summarizeOversizedThread(thread: ToolThread) {
                           },
                         }
                       : {}),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
                     by: previewAuthor(c.ask.answer.by),
                     at: c.ask.answer.at,
                     typed: c.ask.answer.typed,

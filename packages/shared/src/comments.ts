@@ -182,6 +182,7 @@ export const CommentAskSchema = z
     waitingSince: z.string().optional(),
     /** #2381: the asker's own user may say "I'll decide this" (decider is someone else, no decision yet). */
     canTakeBack: z.boolean().optional(),
+    canAddToAnswer: z.boolean().optional(),
     canPass: z.boolean().optional(),
     // On a full ask, only these existing participants may receive the decision.
     passWithin: z.array(key).optional(),
@@ -228,6 +229,8 @@ export const CommentAskSchema = z
         optionId: key.optional(),
         /** #2895: the decider answered in their own words, a typed message about this ask. Never a yes: `yes` is false. */
         ownWords: z.object({ text: z.string() }).optional(),
+        /** Original option retained when the decider adds their own words. */
+        startedFromOptionId: key.optional(),
         by: CommentAuthorSchema,
         at: z.string(),
         /** #1797: picked in the web app (a browser session), never with a token. Only such an answer is a person's yes. */
@@ -466,6 +469,7 @@ export const CompactAnswerSchema = z.object({
   optionId: z.string().optional(),
   label: z.string().optional(),
   ownWords: z.string().optional(),
+  startedFromOptionId: key.optional(),
   at: z.string(),
   by: z.string(),
   yes: z.boolean(),
@@ -615,6 +619,8 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  /** Append to this answer timestamp only. */
+  addToAnswer: z.string().min(1).max(40).optional(),
   /** Either `optionId` or `ownWords`, never both (#2895). */
   optionId: key.optional(),
   /** #2895: "Something else": the person's own words, 1 to 1,000 characters after trimming. */
