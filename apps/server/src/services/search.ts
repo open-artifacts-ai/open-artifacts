@@ -470,11 +470,7 @@ export const seedSearchStmt = (
     .bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
-export const syncTitleStmt = (
-  env: Env,
-  id: string,
-  nativeManifest?: string,
-) =>
+export const syncTitleStmt = (env: Env, id: string, nativeManifest?: string) =>
   env.DB.prepare(
     `update artifact_search set
        title = (select ${unmarkSql("title")} from artifacts where id = ?1),

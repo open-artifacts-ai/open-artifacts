@@ -544,9 +544,10 @@ export async function publish(
   if (create) {
     // A public create into a shared space re-checks the space's public-links
     // toggle in the insert itself, so a racing toggle-off writes nothing.
-    const reservationGuard = design && reserved
-      ? " and exists (select 1 from reserved_artifacts where id = ? and user_id = ?)"
-      : "";
+    const reservationGuard =
+      design && reserved
+        ? " and exists (select 1 from reserved_artifacts where id = ? and user_id = ?)"
+        : "";
     const links =
       spaceId !== user.id && visibility === "public"
         ? " and not exists (select 1 from spaces where id = ? and kind = 'shared' and public_links = 0)"

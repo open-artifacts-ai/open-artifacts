@@ -170,12 +170,10 @@ it.each(["fresh install", "upgrade from 0068"])(
           ),
         ]).then((rows) =>
           rows.map(({ results }) =>
-            results.map(
-              ({ native_design, ...row }) => {
-                if (native_design !== undefined) expect(native_design).toBe(0);
-                return row;
-              },
-            ),
+            results.map(({ native_design, ...row }) => {
+              if (native_design !== undefined) expect(native_design).toBe(0);
+              return row;
+            }),
           ),
         );
       const before = await snapshot();
