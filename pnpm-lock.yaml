@@ -304,6 +304,9 @@ importers:
       lib0:
         specifier: ^0.2.120
         version: 0.2.120
+      markdown-it:
+        specifier: ^14.3.3
+        version: 14.3.3
       y-protocols:
         specifier: ^1.0.7
         version: 1.0.7(yjs@13.6.33)
@@ -347,6 +350,9 @@ importers:
       '@oa/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+      '@types/markdown-it':
+        specifier: ^14.2.0
+        version: 14.2.0
       '@types/node':
         specifier: ^20.19.43
         version: 20.19.43

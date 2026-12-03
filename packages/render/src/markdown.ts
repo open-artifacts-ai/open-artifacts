@@ -1,24 +1,11 @@
+import { isSafeUrl } from "@oa/shared";
 import MarkdownIt from "markdown-it";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import { COPY_BUTTON } from "./code";
 import { escapeHtml, highlightSync, loadLanguages } from "./highlight";
 
-const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
-const SAFE_SCHEMES = new Set(["http", "https", "mailto"]);
-
-/** Only http(s), mailto and relative URLs survive; everything else (javascript:, data:, …) is dropped. */
-export function isSafeUrl(url: string): boolean {
-  // Browsers ignore ASCII whitespace and control characters inside a scheme.
-  let clean = "";
-  for (const ch of url) {
-    const c = ch.charCodeAt(0);
-    if (c > 0x20 && (c < 0x7f || c > 0x9f)) clean += ch;
-  }
-  const m = SCHEME.exec(clean);
-  if (!m) return true;
-  return SAFE_SCHEMES.has((m[1] as string).toLowerCase());
-}
+export { isSafeUrl };
 
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false })
   .use(taskLists, { enabled: false, label: false })
