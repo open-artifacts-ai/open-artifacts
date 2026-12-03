@@ -951,10 +951,21 @@ describe("linked publisher agent name (#3527)", () => {
     const db = e.DB;
     const countingDb = new Proxy(db, {
       get(target, prop) {
+        // stmt() caches prepared statements per DB, so count each bind.
         if (prop === "prepare")
           return (q: string) => {
-            if (q.includes("from bus_machines")) ownerReads++;
-            return target.prepare(q);
+            const st = target.prepare(q);
+            if (!q.includes("from bus_machines")) return st;
+            return new Proxy(st, {
+              get(t, p) {
+                const v = Reflect.get(t, p);
+                if (p !== "bind" || typeof v !== "function") return v;
+                return (...args: unknown[]) => {
+                  ownerReads++;
+                  return v.apply(t, args);
+                };
+              },
+            });
           };
         const v = Reflect.get(target, prop);
         return typeof v === "function" ? v.bind(target) : v;
