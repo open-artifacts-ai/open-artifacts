@@ -10,8 +10,8 @@
 // Shots only when RAIL_C_SHOTS_DIR is set; the assertions always run. The mock
 // roster is rewritten here (one tailnet host, one role equal to its name) so
 // the fixes that need that data are proven on the real page. To refresh the
-// shots kept in the repo (e2e/shots/, so Design can open them):
-//   RAIL_C_SHOTS_DIR=apps/dashboard/e2e/shots \
+// shots (not committed; point this at a scratch dir):
+//   RAIL_C_SHOTS_DIR=/tmp/rail-c-shots \
 //     pnpm --filter @oa/dashboard exec playwright test e2e/agents-rail.spec.ts
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
