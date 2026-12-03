@@ -2113,6 +2113,10 @@ export const LoginSettingsPutSchema = z.strictObject({
   domains: z.array(z.string().min(1).max(253)).max(20),
   seatLimit: SeatLimit.optional(),
 });
+export const LoginProviderPutSchema = z.strictObject({
+  provider: z.enum(["microsoft", "github", "apple"]),
+  enabled: z.boolean(),
+});
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
