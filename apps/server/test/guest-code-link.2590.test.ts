@@ -2,7 +2,7 @@
 // its address) links after an emailed code to that exact address.
 import { env } from "cloudflare:workers";
 import { AUTH, R, SIGN_IN_PAGE } from "@oa/shared";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { codesKey, emailKey } from "../src/auth/codes.js";
 import { authConfig } from "../src/auth/config.js";
@@ -411,10 +411,11 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     expect(
       await admit(e, authConfig(e), { ...gh, subject: `gh2-${email}` }),
     ).toEqual({ ok: false, reason: "identity_conflict" });
-    // A plain code sign-in for the linked member is still refused.
+    // #3184: ordinary mailbox sign-in remains available to this active member.
     expect(await codeEligibility(e, authConfig(e), email)).toEqual({
-      kind: "none",
-      why: "linked",
+      kind: "member",
+      userId: uid,
+      role: "member",
     });
     expect(await linkEligibility(e, email, "github")).toEqual({
       kind: "none",
@@ -456,17 +457,77 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     expect(links.results).toEqual([{ p: "google" }]);
   });
 
+  it("a fresh request recovers a pre-binding link and completes it", async () => {
+    const { e, m } = install();
+    const email = uniq("legacy", "custom.example");
+    await seedUser(email, "member");
+    const link = await sealLink(e, {
+      e: email,
+      p: "github",
+      s: "legacy-member",
+      h: null,
+      n: null,
+    });
+    const old = {
+      ek: await emailKey(e, email),
+      ee: "unused-on-resend",
+      rid: "old-request",
+      next: "/",
+      exp: Date.now() + 600_000,
+      f: 0,
+      lk: 1,
+    };
+    const value = b64urlEncode(new TextEncoder().encode(JSON.stringify(old)));
+    const signature = await hmacSign(
+      await codesKey(e, "oa:code-cookie"),
+      value,
+    );
+    const requested = await post(
+      e,
+      AUTH.codeRequest,
+      { link: true },
+      `${link}; oa_code=${value}.${signature}`,
+      "198.51.100.96",
+    );
+    expect(requested.status).toBe(202);
+    const pending = cookieOf(requested, /oa_code=/);
+    const encoded = pending?.split("=")[1]?.split(".")[0] ?? "";
+    const fresh = JSON.parse(
+      new TextDecoder().decode(b64urlDecode(encoded) ?? new Uint8Array()),
+    );
+    expect(fresh.rid).not.toBe(old.rid);
+    expect(fresh.lb).toEqual(expect.any(String));
+    const verified = await post(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(email) },
+      `${link}; ${pending}`,
+      "198.51.100.96",
+    );
+    expect(verified.status).toBe(200);
+    expect(await subjectOf(email)).toBe("legacy-member");
+  });
+
   it("overlapping attempts: a plain code after a link request signs in; a link code after a plain request links (#3087)", async () => {
     const { e, m } = install();
     const ip = "198.51.100.91";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1796000000000);
+    onTestFinished(() => clock.mockRestore());
     const pendingOf = (r: Response) => cookieOf(r, /oa_code=/) ?? "";
     // Link first, then a plain request in the same browser: the plain code
     // signs in by code, nothing links.
     const email = uniq("ovl", "custom.example");
     await seedShare(email);
-    const link = cookieOf(await google(e, weak(email)), /oa_glink=/);
+    const link = await sealLink(e, {
+      e: email,
+      s: `sub-${email}`,
+      h: null,
+      n: null,
+      p: "google",
+    });
     const lr = await post(e, AUTH.codeRequest, { link: true }, link, ip);
     expect(lr.status).toBe(202);
+    clock.mockReturnValue(Date.now() + 61_000);
     const plain = await post(
       e,
       AUTH.codeRequest,
@@ -490,9 +551,16 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     // Plain first, then a link request: the link code links.
     const email2 = uniq("ovl2", "custom.example");
     await seedShare(email2);
-    const link2 = cookieOf(await google(e, weak(email2)), /oa_glink=/);
+    const link2 = await sealLink(e, {
+      e: email2,
+      s: `sub-${email2}`,
+      h: null,
+      n: null,
+      p: "google",
+    });
     const pr = await post(e, AUTH.codeRequest, { email: email2 }, link2, ip);
     expect(pr.status).toBe(202);
+    clock.mockReturnValue(Date.now() + 61_000);
     const lreq = await post(
       e,
       AUTH.codeRequest,

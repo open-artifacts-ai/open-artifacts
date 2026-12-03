@@ -185,23 +185,23 @@ export function identityLinkStmts(
   return [
     p.provider === "google"
       ? stmt(
-      env.DB,
-      // One owner: an 'owner' insert while an owner row exists becomes a member.
-      `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
+          env.DB,
+          // One owner: an 'owner' insert while an owner row exists becomes a member.
+          `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
          case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5
        where ${p.seatGuard ?? "true"}
        on conflict(email) do update set last_seen_at = excluded.last_seen_at,
          name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then excluded.name else users.name end,
          display_name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then null else users.display_name end
          where users.status = 'active'`,
-    ).bind(
-      newId(),
-      p.email,
-      p.name ?? defaultName(p.email),
-      p.role,
-      p.now,
-      inviteLoginName(p.name, p.email),
-    )
+        ).bind(
+          newId(),
+          p.email,
+          p.name ?? defaultName(p.email),
+          p.role,
+          p.now,
+          inviteLoginName(p.name, p.email),
+        )
       : stmt(
           env.DB,
           "update users set last_seen_at = ?1 where email = ?2 and status = 'active'",

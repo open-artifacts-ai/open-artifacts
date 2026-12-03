@@ -428,7 +428,7 @@ export const ELIGIBILITY = `select u.id, u.role, u.status,
 /**
  * ELIGIBILITY for linking a `?2` identity (#3087): linked is a link for THAT
  * provider only, so a Google-linked member can add GitHub. Plain code
- * sign-in keeps ELIGIBILITY (any identity blocks it).
+ * sign-in uses its own mailbox eligibility rules.
  */
 const LINK_ELIGIBILITY = `select u.id, u.role, u.status,
     u.invited_at as invitedAt, u.last_seen_at as lastSeenAt,

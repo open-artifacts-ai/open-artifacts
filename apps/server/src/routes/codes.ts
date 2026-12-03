@@ -9,9 +9,13 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
-import { HTTPException } from "hono/http-exception";
 import { logAuth } from "../auth/audit.js";
 import { callerOf, capOfCaller } from "../auth/authz.js";
+import {
+  type CodeIntent,
+  matchesLink,
+  sameCodeIntent,
+} from "../auth/code-intent.js";
 import {
   codesKey,
   deliverCode,
@@ -80,21 +84,13 @@ const MAX_PENDING_NEXT = 512;
  * the 401 wording (the server-side limit is the row's attempts). Signed with
  * the code-cookie key (codesKey).
  */
-type Pending = {
+type Pending = CodeIntent & {
   ek: string;
   ee: string;
   rid: string;
   next: string;
   exp: number;
   f: number;
-  /** 1: this request was made to link a provider account (see the link cookie). */
-  lk?: 1;
-  /**
-   * With lk: the link this code was requested for (linkBinding of its
-   * provider and subject). Verify links only a link cookie with the same
-   * binding (#3087), never one swapped in after the request.
-   */
-  lb?: string;
 };
 
 /** Binds a pending link code to one link: a keyed hash of provider and subject. */
@@ -102,18 +98,6 @@ const LINK_BINDING = (l: { p: string; s: string }) =>
   `oa:link-binding\0${l.p}\0${l.s}`;
 const linkBinding = async (c: Context<AppEnv>, l: { p: string; s: string }) =>
   hmacSign(await codesKey(c.env, "oa:glink-cookie"), LINK_BINDING(l));
-const sameLink = async (
-  c: Context<AppEnv>,
-  p: Pending,
-  l: { p: string; s: string },
-) =>
-  typeof p.lb === "string" &&
-  (await hmacVerify(
-    await codesKey(c.env, "oa:glink-cookie"),
-    LINK_BINDING(l),
-    p.lb,
-  ));
-
 /**
  * The Google link, in this browser only (#2590 G2): a first Google login that
  * admit() refused with needs_code (weak evidence for its address). { ek, ee,
@@ -228,6 +212,8 @@ async function readPending(c: Context<AppEnv>): Promise<Pending | null> {
       typeof p.next !== "string" ||
       typeof p.exp !== "number" ||
       typeof p.f !== "number" ||
+      (p.lk !== undefined && p.lk !== 1) ||
+      (p.lk === undefined && p.lb !== undefined) ||
       (p.lb !== undefined && typeof p.lb !== "string")
     )
       return null;
@@ -470,10 +456,9 @@ async function verifyLink(
     }),
   ]);
   const linked = results[3]?.results[0];
-  if (!linked || linked.status !== "active" || linked.subject !== link.s)
-    return null;
+  if (linked?.status !== "active" || linked.subject !== link.s) return null;
   const row = await getUserWithEpoch(c.env, linked.id);
-  if (!row) return null;
+  if (!row || row.user.email.toLowerCase() !== email) return null;
   const user: Member = row.user;
   const sess = await signSession(c.env, user.id, now, {
     provider: link.p,
@@ -574,14 +559,20 @@ export function mountCodes(app: AppType): void {
       return rateLimited(slot.retryAfter, slot.scope);
     }
 
-    // Review item 13: a pending request for this same address keeps its id,
+    // Review item 13: a pending request for the same address and intent keeps its id,
     // so a re-request that sends nothing (resend_wait, capped, pool_full,
     // send_failed) leaves the code already in the inbox usable; a resend
     // replaces that code under the same id (createCode). Decided from this
     // browser's own cookie only, never from delivery, so the 202 says nothing.
+    const intent: CodeIntent = link
+      ? { lk: 1, lb: await linkBinding(c, link) }
+      : {};
     const prior = await readPending(c);
     const rid =
-      prior && prior.ek === ek && Date.now() <= prior.exp
+      prior &&
+      prior.ek === ek &&
+      Date.now() <= prior.exp &&
+      sameCodeIntent(prior, intent)
         ? prior.rid
         : b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
     const next = safeNext(c.env, parsed.data.next);
@@ -592,7 +583,7 @@ export function mountCodes(app: AppType): void {
       next: next.length > MAX_PENDING_NEXT ? "/" : next,
       exp: Date.now() + CODE_POLICY.ttlSec * 1000,
       f: 0,
-      ...(link ? { lk: 1 as const, lb: await linkBinding(c, link) } : {}),
+      ...intent,
     };
     // Test builds, TEST_DOMAIN only: "pending" before the 202, so the
     // otp/latest hook never reads an older request's outcome for this one.
@@ -661,14 +652,16 @@ export function mountCodes(app: AppType): void {
     }
     // A code requested to link a provider account (#2590 G2), verified in the
     // same browser that holds the link: link it, or refuse like a bad code.
-    const link = r.ok && p.lk === 1 ? await readLink(c) : null;
-    if (link && link.e === email) {
+    if (p.lk === 1) {
+      const link = r.ok ? await readLink(c) : null;
       // Only the link this code was requested for (#3087): a link cookie
       // swapped in since (another subject or provider) is refused, never
       // linked and never signed in.
-      const done = (await sameLink(c, p, link))
-        ? await verifyLink(c, p, email, link)
-        : null;
+      const done =
+        link &&
+        (await matchesLink(p, email, link, (value) => linkBinding(c, value)))
+          ? await verifyLink(c, p, email, link)
+          : null;
       if (done) return done;
       const f = p.f + 1;
       const left = Math.max(0, CODE_POLICY.maxAttempts - f);
