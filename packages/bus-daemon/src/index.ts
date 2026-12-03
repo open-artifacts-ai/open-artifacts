@@ -4508,10 +4508,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               prev.kind === "cyberstrike" ||
               isSocketOpenCodeHello(hello))
           )
+            // #3652: a reconnect carries the name again; the flag that says a
+            // person chose it is not pi's alone.
             renameFromAdapter(
               prev,
               hello.proposed_name,
-              prev.kind === "pi" && hello.name_chosen === true,
+              hello.name_chosen === true,
             );
           if (prev.kind === "antigravity") {
             const agyRenamed = agyRenamedName(agyCliDir, prev.ref, prev.cwd);

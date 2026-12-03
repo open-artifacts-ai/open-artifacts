@@ -401,11 +401,10 @@ export function routeLocal(
           code: "bad_frame",
           message: "rename is not supported on this connection",
         };
-      ctx.renamed(
-        ref,
-        frame.name,
-        hello.kind === "pi" && frame.name_chosen === true,
-      );
+      // #3652: the frame's own flag decides, for every adapter allowed to
+      // send one. Only pi used to be honoured, so a CyberStrike/OpenCode
+      // rename that said `name_chosen` was stored as a harness default.
+      ctx.renamed(ref, frame.name, frame.name_chosen === true);
       return undefined;
     case "link_proof":
       // Bound to the connection's own agent: the frame names none. An adapter

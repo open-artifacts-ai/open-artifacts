@@ -3,6 +3,9 @@ export const FALLBACK_BUS_NAME = "agent";
 
 const KIND_DEFAULT_NAMES: Readonly<Record<string, string>> = {
   antigravity: "agy",
+  // #3652: CyberStrike is an OpenCode fork and mints its default names the
+  // OpenCode way (`opencode`, `opencode-2`), so those are not a person's name.
+  cyberstrike: "opencode",
 };
 
 /**
