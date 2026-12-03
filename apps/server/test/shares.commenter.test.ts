@@ -1,10 +1,13 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type DataDoc, type Member, newId, R, type Share } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
+import { installDelivery } from "../src/services/bus-delivery.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { APP, callWorker, connect, tool } from "./mcp-helpers.js";
@@ -89,6 +92,133 @@ describe("a commenter share", () => {
     expect(res.status).toBe(201);
     const t = (await res.json()) as { id: string };
     expect((await replyTo(id, t.id, guest)).status).toBe(201);
+  });
+
+  it("keeps replies when a shared guest deletes their first comment", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const thread = (await (await comment(id, guest)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    await replyTo(id, thread.id, owner);
+    const path = R.comment(id, thread.id, thread.comments[0].id);
+    expect(
+      (await api(app, path, guest.cookie, { method: "DELETE" })).status,
+    ).toBe(204);
+    const result = await (await api(app, R.comments(id), owner.cookie)).json();
+    expect(result).toMatchObject({
+      threads: [
+        {
+          comments: [
+            { body: "Comment deleted", can: { edit: false } },
+            { body: "again" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("a guest changes only their own reply, without notifying agents", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const thread = (await (await comment(id, owner)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    const root = R.comment(id, thread.id, thread.comments[0].id);
+    const reply = (await (await replyTo(id, thread.id, guest)).json()) as {
+      id: string;
+    };
+    const path = R.comment(id, thread.id, reply.id);
+    const edit = (url: string) =>
+      api(app, url, guest.cookie, {
+        method: "PATCH",
+        body: { body: "@Codex fixed" },
+      });
+    const del = (url: string) =>
+      api(app, url, guest.cookie, { method: "DELETE" });
+    const deliver = vi.fn(async () => "delivered" as const);
+    const previous = installDelivery({ deliver });
+    try {
+      expect((await edit(root)).status).toBe(403);
+      expect((await del(root)).status).toBe(403);
+      expect((await edit(path)).status).toBe(200);
+      expect((await del(path)).status).toBe(204);
+      expect(deliver).not.toHaveBeenCalled();
+    } finally {
+      installDelivery(previous);
+    }
+    const result = await (await api(app, R.comments(id), owner.cookie)).json();
+    expect(result).toMatchObject({
+      threads: [{ comments: [{ id: thread.comments[0].id, body: "hi" }] }],
+    });
+  });
+
+  it.each(["owner", "editor"])(
+    "%s can delete a guest's comment",
+    async (role) => {
+      const id = await page();
+      await share(id, guest.email, "commenter");
+      await share(id, member.email, "editor");
+      const thread = (await (await comment(id, guest)).json()) as {
+        id: string;
+        comments: [{ id: string }];
+      };
+      const moderator = role === "owner" ? owner : member;
+      expect(
+        (
+          await api(
+            app,
+            R.comment(id, thread.id, thread.comments[0].id),
+            moderator.cookie,
+            { method: "DELETE" },
+          )
+        ).status,
+      ).toBe(204);
+    },
+  );
+
+  it("checks the original 15-minute edit window and current share on each mutation", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const start = Date.UTC(2026, 11, 3);
+    const clock = (at: number) =>
+      runInDurableObject(
+        runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (instance) => {
+          instance.now = () => at;
+        },
+      );
+    await clock(start);
+    const thread = (await (await comment(id, guest)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    const path = R.comment(id, thread.id, thread.comments[0].id);
+    const edit = () =>
+      api(app, path, guest.cookie, {
+        method: "PATCH",
+        body: { body: "fixed" },
+      });
+    const del = () => api(app, path, guest.cookie, { method: "DELETE" });
+    await clock(start + 899_999);
+    expect(await (await edit()).json()).toMatchObject({
+      body: "fixed",
+      editedAt: new Date(start + 899_999).toISOString(),
+    });
+    await clock(start + 900_000);
+    expect((await edit()).status).toBe(403);
+    await share(id, guest.email, "viewer");
+    expect((await edit()).status).toBe(404);
+    expect((await del()).status).toBe(404);
+    await api(app, R.share(id, guest.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect((await del()).status).toBe(404);
+    expect((await edit()).status).toBe(404);
+    await share(id, guest.email, "commenter");
+    expect((await del()).status).toBe(204);
   });
 
   it("a guest with a commenter share still writes nothing else", async () => {
