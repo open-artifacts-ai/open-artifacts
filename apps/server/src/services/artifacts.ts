@@ -83,7 +83,11 @@ import {
   type VersionLiveFace,
   versionAgentRef,
 } from "./agent-display.js";
-import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
+import {
+  currentAgentFaces,
+  NAMES_OWNERS_MAX,
+  ownerScopedKey,
+} from "./agent-faces.js";
 import {
   type AgentAttr,
   countVersionStmt,
@@ -989,6 +993,11 @@ type LastPublisherTuple = [
  * publisher. Zero RPCs for outsiders or when no row is bus-linked. When `skip`
  * is passed, `(owner, identityId)` keys already looked up in earlier batches of
  * the same request are omitted and newly queried keys are added to it.
+ *
+ * `skip` marks the `?agent=` scan, which matches on the live name: there a
+ * missed owner is a wrong answer, not a stale label, so every owner is read,
+ * NAMES_OWNERS_MAX at a time, instead of only the first NAMES_OWNERS_MAX
+ * (#2700).
  */
 export async function lastAgentFaces(
   env: Env,
@@ -1012,12 +1021,17 @@ export async function lastAgentFaces(
     set.add(identity.identityId);
     byOwner.set(by, set);
   }
-  if (skip) {
-    for (const [owner, ids] of byOwner) {
-      for (const id of ids) skip.add(ownerScopedKey(owner, id));
-    }
+  if (!skip) return currentAgentFaces(env, byOwner);
+  for (const [owner, ids] of byOwner) {
+    for (const id of ids) skip.add(ownerScopedKey(owner, id));
   }
-  return currentAgentFaces(env, byOwner);
+  const owners = [...byOwner];
+  const out = new Map<string, VersionLiveFace>();
+  for (let i = 0; i < owners.length; i += NAMES_OWNERS_MAX) {
+    const chunk = new Map(owners.slice(i, i + NAMES_OWNERS_MAX));
+    for (const [k, v] of await currentAgentFaces(env, chunk)) out.set(k, v);
+  }
+  return out;
 }
 
 /**

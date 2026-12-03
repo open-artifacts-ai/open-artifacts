@@ -29,7 +29,10 @@ import {
   softDelete,
   versionEvent,
 } from "../../src/services/artifacts.js";
-import { resetNameClashCache } from "../../src/services/comments.js";
+import {
+  NAMES_OWNERS_MAX,
+  resetNameClashCache,
+} from "../../src/services/comments.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -884,5 +887,72 @@ describe("linked publisher agent name (#3527)", () => {
     );
     expect(ev.by).toEqual({ kind: "agent", name: "Kerberos" });
     expect(ev.owner).toBeUndefined();
+  });
+
+  // #2700: on a shared suite DB the scan batch can hold more linked publishers
+  // than NAMES_OWNERS_MAX. The renamed owner must still match ?agent=.
+  it("?agent=<renamed> still matches when newer pages come from more than NAMES_OWNERS_MAX other linked owners", async () => {
+    const owner = await member();
+    const first = await linkedSession({
+      userId: owner.userId,
+      name: uniq("CapBot"),
+      namespace: ns("cap2700"),
+    });
+    const pub = await tool(first.mcp, "publish_artifact", {
+      title: "Cap page",
+      format: "html",
+      content: "<p>cap</p>",
+      visibility: "team",
+    });
+    expect(pub.isError).toBeFalsy();
+    const pageId = (pub.structuredContent as { id: string }).id;
+    const renamedTo = uniq("CapRenamed");
+    first.d.send({
+      v: 1,
+      id: `ren-${++seq}`,
+      type: "rename",
+      agent_ref: first.ref,
+      proposed_name: renamedTo,
+    } as never);
+    await waitFor(first.d, "renamed");
+
+    for (let i = 0; i < NAMES_OWNERS_MAX + 1; i++) {
+      const other = await member();
+      const otherUser = (await getUser(e, other.userId)) as Member;
+      await machine("Laptop", other.userId);
+      await publish(
+        E(),
+        otherUser,
+        {
+          title: `Other ${i}`,
+          format: "html",
+          content: "<p>o</p>",
+          visibility: "team",
+        } as never,
+        {
+          name: "Claude Code",
+          version: "1.0",
+          via: { kind: "grant", id: newId() },
+          identity: {
+            identityId: `id-cap-${seq}-${i}`,
+            namespace: "ns",
+            name: `Other${i}`,
+            kind: "claude-code",
+          },
+        },
+        undefined,
+        "create",
+      );
+    }
+
+    resetNameClashCache();
+    const r = await api(
+      app,
+      `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(renamedTo)}`,
+      owner.cookie,
+    );
+    expect(r.status).toBe(200);
+    const hit = (await r.json()) as Page<ArtifactSummary>;
+    expect(hit.items.map((x) => x.id)).toContain(pageId);
   });
 });
