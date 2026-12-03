@@ -6,6 +6,12 @@
  */
 import { z } from "zod";
 
+import {
+  COMMENT_PICTURES_MAX,
+  CommentPictureRefSchema,
+  CommentPictureSchema,
+} from "./comments.js";
+
 const Iso = z.string().datetime({ offset: true });
 
 /** Who wrote one message: a person, the page's agent, or the page's own code. */
@@ -20,6 +26,7 @@ export type ChatAuthor = z.infer<typeof ChatAuthorSchema>;
 export const ChatMessageSchema = z.object({
   id: z.string(),
   author: ChatAuthorSchema,
+  pictures: z.array(CommentPictureSchema).optional(),
   text: z.string(),
   /** An agent's reply may carry data for the page's code. */
   data: z.unknown().optional(),
@@ -54,7 +61,11 @@ export const CHAT_MAX_BYTES = 8192;
  * the text is exactly what the page suggested and the person did not edit it.
  */
 export const ChatPostBodySchema = z.object({
-  text: z.string().min(1).max(CHAT_MAX_BYTES),
+  text: z.string().max(CHAT_MAX_BYTES),
+  pictures: z
+    .array(CommentPictureRefSchema)
+    .max(COMMENT_PICTURES_MAX)
+    .optional(),
   /** The page suggested this text; the server drops the flag when it was edited. */
   suggested: z.string().max(CHAT_MAX_BYTES).optional(),
 });

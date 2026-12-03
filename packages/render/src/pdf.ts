@@ -1,4 +1,4 @@
-import { LIMITS, sendToShell } from "@oa/shared";
+import { LIMITS, onPrintShortcut, sendToShell } from "@oa/shared";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { onShellMessage, truncateUtf8, versionFromPath } from "./shell";
@@ -157,8 +157,27 @@ export async function renderPdf(
   })();
   docPromise.catch(() => undefined);
 
+  // Give the browser the original file. Distant PDF.js page slots have no canvas.
+  let original: string | undefined;
+  const printOriginal = async () => {
+    const { doc } = await docPromise;
+    original ??= URL.createObjectURL(
+      new Blob([new Uint8Array(await doc.getData())], {
+        type: "application/pdf",
+      }),
+    );
+    const link = document.createElement("a");
+    link.href = original;
+    link.download = decodeURIComponent(
+      new URL(url, location.href).pathname.split("/").pop() || "artifact.pdf",
+    );
+    link.click();
+  };
+  if (window.parent !== window) onPrintShortcut(printOriginal);
+
   // Registered before loading: the shell asks for a thumbnail right after hello.
   onShellMessage((msg) => {
+    if (msg.type === "print") return void printOriginal();
     if (msg.type !== "thumb.request") return;
     void docPromise
       .then(({ doc }) => thumbnail(doc))

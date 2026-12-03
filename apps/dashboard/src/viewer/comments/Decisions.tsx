@@ -1,4 +1,4 @@
-import type { CommentThread } from "@oa/shared";
+import { askPictureSummary, type CommentThread } from "@oa/shared";
 import { ArrowLeft, Check, ShieldCheck } from "lucide-react";
 import {
   Fragment,
@@ -11,6 +11,7 @@ import {
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import { AuthorFace } from "./AuthorFace";
+import { SignoffSummary } from "./asks";
 import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
@@ -39,28 +40,27 @@ export function CommentsTabs({
   api: CommentsApi;
   className?: string;
 }) {
-  const tabs = [
-    {
-      id: "comments" as const,
-      label: "Comments",
-      n: api.listedOpen,
-    },
-    // #2590: an outsider sees the comments only, no Decisions.
-    ...(api.outsider
-      ? []
-      : [
-          {
-            id: "decisions" as const,
-            label: "Decisions",
-            n: api.decisions.length,
-          },
-        ]),
-  ];
+  const tabs: { id: CommentsApi["view"]; label: string; n?: number }[] = [];
+  if (api.enabled) {
+    tabs.push({ id: "comments", label: "Comments", n: api.listedOpen });
+    if (!api.outsider)
+      tabs.push({
+        id: "decisions",
+        label: "Decisions",
+        n: api.decisions.length,
+      });
+  }
+  if (api.chatEnabled) tabs.push({ id: "chat", label: "Chat" });
   const go = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    if (api.outsider) return;
+    if (tabs.length < 2) return;
     e.preventDefault();
-    const next = api.view === "comments" ? "decisions" : "comments";
+    const index = tabs.findIndex((t) => t.id === api.view);
+    const next =
+      tabs[
+        (index + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length
+      ]?.id;
+    if (!next) return;
     api.setView(next);
     api.setOpenDecision(null);
     // Focus follows the selection (roving tabindex). `currentTarget` is gone by the
@@ -76,7 +76,9 @@ export function CommentsTabs({
   return (
     <div
       role="tablist"
-      aria-label="Comments and decisions"
+      aria-label={
+        api.chatEnabled ? "Page discussion" : "Comments and decisions"
+      }
       data-comments-tabs=""
       className={`flex items-end gap-4 ${className}`}
     >
@@ -104,13 +106,15 @@ export function CommentsTabs({
             }`}
           >
             {t.label}
-            <span
-              aria-hidden="true"
-              className={`ml-1.5 font-normal ${MUTED}`}
-              data-tabs-count=""
-            >
-              {api.loading ? "·" : t.n}
-            </span>
+            {t.n !== undefined && (
+              <span
+                aria-hidden="true"
+                className={`ml-1.5 font-normal ${MUTED}`}
+                data-tabs-count=""
+              >
+                {api.loading ? "·" : t.n}
+              </span>
+            )}
           </button>
         );
       })}
@@ -150,12 +154,26 @@ function Row({
   all: readonly Decision[];
   onOpen: () => void;
 }) {
+  if (d.kind === "signoff")
+    return (
+      <li data-decision={d.id} className="rounded-md border p-2">
+        <button type="button" onClick={onOpen} className="text-left">
+          <strong>{d.ask.question}</strong>
+          <SignoffSummary ask={d.ask} />
+          {d.ask.replacedBy && <span>Closed and re-asked</span>}
+        </button>
+      </li>
+    );
   const { ask, answer, comment, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
+  const startingOption = ask.options.find(
+    (o) => o.id === answer.startedFromOptionId,
+  );
   const was = answer.was
     ? ask.options.find((o) => o.id === answer.was?.optionId)
     : undefined;
   const w = weighIns(d);
+  const pictures = askPictureSummary(ask);
   // an answer in the person's own words leads with the words.
   const words = textOf(answer);
   const replacedBy = ask.replacedBy
@@ -214,6 +232,24 @@ function Row({
           },
         ]
       : []),
+    ...(startingOption
+      ? [
+          {
+            key: "started-from",
+            el: <span>Started from: {startingOption.label}</span>,
+          },
+        ]
+      : []),
+    ...(ask.handoffs ?? []).map((move, i) => ({
+      key: `handoff-${i}`,
+      el: (
+        <span>
+          {move.takeBack
+            ? `${move.to.name} took the decision back`
+            : `Passed from ${move.from.name} to ${move.to.name}`}
+        </span>
+      ),
+    })),
     ...(w.n > 0
       ? [
           {
@@ -225,6 +261,7 @@ function Row({
     ...(w.differed > 0
       ? [{ key: "d", el: <span>{w.differed} differed</span> }]
       : []),
+    ...(pictures ? [{ key: "pictures", el: <span>{pictures}</span> }] : []),
     { key: "at", el: <span>{versionDate(answer.at)}</span> },
     { key: "asker", el: <span>Asked by {comment.author.name}</span> },
     ...(answer.was

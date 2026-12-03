@@ -67,7 +67,7 @@ describe("frameThreads", () => {
     expect(json).not.toContain("private words");
     expect(json).not.toContain("Sam Secret");
   });
-  it("sends a numbered element only for its HTML version, without a badge or comment", () => {
+  it("sends a numbered element from its version onward, without a badge or comment", () => {
     const anchor = {
       kind: "element",
       path: "#heading",
@@ -82,8 +82,34 @@ describe("frameThreads", () => {
       label: "Sam Secret",
     });
     expect(frameThreads(threads, null, null, badge, undefined, 1)).toEqual([]);
+    expect(frameThreads(threads, null, null, badge, undefined, 3)).toEqual([
+      { id: "one", anchor, n: 1, earlierVersion: true },
+    ]);
     expect(frameThreads(threads, null, null, badge, undefined, 2)).toEqual([
       { id: "one", anchor, n: 1 },
+    ]);
+  });
+  it("numbers only HTML element pins, even when a text thread was created first", () => {
+    const threads = [
+      thread("q", text),
+      thread("n", { kind: "note" }),
+      thread("pin", {
+        kind: "element",
+        version: 1,
+        path: "#section",
+        label: "section",
+        x: 0.5,
+        y: 0.5,
+      }),
+    ];
+    expect(
+      frameThreads(threads, null, null, undefined, undefined, 1).map((t) => [
+        t.id,
+        t.n,
+      ]),
+    ).toEqual([
+      ["q", undefined],
+      ["pin", 1],
     ]);
   });
   it("marks resolved threads and skips ids the frame schema would refuse", () => {

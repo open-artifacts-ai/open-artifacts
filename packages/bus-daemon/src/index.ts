@@ -961,9 +961,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     replaces?: string;
     fromLaunch?: "replace" | "start";
   } => {
+    if (isRestorableKind(kind)) {
+      const prev = agents.byRef(ref);
+      if (
+        prev?.kind === kind &&
+        prev.sessionName === baseProposed &&
+        prev.proposedName !== baseProposed
+      )
+        return {
+          proposedName: prev.proposedName,
+          nameChosen: prev.nameChosen === true,
+        };
+    }
     if (!hasPrev && isRestorableKind(kind)) {
       const saved = restoreRows.find((r) => r.ref === ref && r.kind === kind);
       if (saved) {
+        if (saved.sessionName === baseProposed)
+          return {
+            proposedName: saved.name,
+            nameChosen: saved.nameChosen === true,
+          };
         if (
           saved.nameChosen &&
           (!baseChosen ||
@@ -1976,7 +1993,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (name === "" || name === `claude-${filePid}`) return;
     rec.sessionName = name;
     if (name === was) {
-      if (chosen) rec.nameChosen = true;
+      if (chosen && name === rec.proposedName) rec.nameChosen = true;
       // A change held back (the hub's hour, a failed send) goes when it can.
       if (rec.sentName !== rec.proposedName) flushRename(rec);
       return;
@@ -2987,9 +3004,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const replacesRef =
         old && old.instance === instance ? handoverOf(old) : launched?.replaces;
       const resolvedProposed = old?.busName ?? launched?.proposedName ?? s.name;
-      const resolvedChosen = Boolean(
-        s.nameChosen || launched?.nameChosen || old?.nameChosen,
-      );
+      const resolvedChosen =
+        launched?.nameChosen ?? Boolean(s.nameChosen || old?.nameChosen);
       const rec = agents.up({
         ...(replacesRef !== undefined ? { replaces: replacesRef } : {}),
         ref: s.ref,
@@ -4332,7 +4348,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               (!lanes.multi || a.instance === inst),
           );
           const label = lanes.get(inst)?.cfg.label ?? cfg.label;
-          const mine = new Map(local.map((a) => [a.busName, a.kind]));
+          const mine = new Map(local.map((a) => [a.busName, a]));
           const roster =
             local[0] && laneOfRef(local[0].ref)?.hub.open
               ? await hubRoster(local[0].ref)
@@ -4341,30 +4357,43 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           const rows = roster
             ? roster
                 .filter((a) => a.state !== "away")
-                .map((a) => ({
-                  name: a.name,
-                  kind: a.kind,
-                  machine:
-                    a.machine_label ??
-                    (mine.get(a.name) === a.kind ? label : ""),
-                  state:
-                    a.state === "away"
-                      ? ("queued" as const)
-                      : (a.state ?? ("live" as const)),
-                  ...(a.status === undefined ? {} : { status: a.status }),
-                  ...(a.status_label === undefined
-                    ? {}
-                    : { status_label: a.status_label }),
-                  ...(a.status_at === undefined
-                    ? {}
-                    : { status_at: a.status_at }),
-                  ...(a.waiting_permission === undefined
-                    ? {}
-                    : { waiting: a.waiting_permission }),
-                }))
+                .map((a) => {
+                  const own =
+                    a.namespace === namespace ? mine.get(a.name) : undefined;
+                  const localClaude =
+                    a.kind === "claude-code" && own?.kind === a.kind;
+                  const chosen =
+                    a.name_chosen ??
+                    (localClaude ? own.nameChosen === true : undefined);
+                  return {
+                    ...(chosen === undefined ? {} : { name_chosen: chosen }),
+                    name: a.name,
+                    kind: a.kind,
+                    machine:
+                      a.machine_label ??
+                      (mine.get(a.name)?.kind === a.kind ? label : ""),
+                    state:
+                      a.state === "away"
+                        ? ("queued" as const)
+                        : (a.state ?? ("live" as const)),
+                    ...(a.status === undefined ? {} : { status: a.status }),
+                    ...(a.status_label === undefined
+                      ? {}
+                      : { status_label: a.status_label }),
+                    ...(a.status_at === undefined
+                      ? {}
+                      : { status_at: a.status_at }),
+                    ...(a.waiting_permission === undefined
+                      ? {}
+                      : { waiting: a.waiting_permission }),
+                  };
+                })
             : local.map((a) => ({
                 name: a.busName,
                 kind: a.kind,
+                ...(a.kind === "claude-code"
+                  ? { name_chosen: a.nameChosen === true }
+                  : {}),
                 machine: label,
                 state: "live" as const,
               }));
@@ -4792,9 +4821,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const finalProposed = keepOldName
           ? old.busName
           : (launched?.proposedName ?? proposedName);
-        const finalChosen = Boolean(
-          mine?.nameChosen || adapterChoseName || launched?.nameChosen,
-        );
+        const finalChosen =
+          launched?.nameChosen ?? Boolean(mine?.nameChosen || adapterChoseName);
         const finalReplaces = replaceOld
           ? handoverOf(replaceOld)
           : launched?.replaces;
@@ -4819,7 +4847,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               : prev?.pid === pid && prev.procStart !== undefined
                 ? { procStart: prev.procStart }
                 : {}),
-          ...(mine ? { sessionName: mine.name } : {}),
+          ...(mine
+            ? { sessionName: mine.name }
+            : finalProposed !== proposedName
+              ? { sessionName: proposedName }
+              : {}),
           ...(finalChosen ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
           ...(carryLinks(instance, prev, replaceOld) !== undefined

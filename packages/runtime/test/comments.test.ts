@@ -1,7 +1,7 @@
 import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEPT_MS, SELECTION_MS } from "../src/comments.js";
-import { elementPin } from "../src/element-pin.js";
+import { elementPin, resolveEarlierElement } from "../src/element-pin.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -993,6 +993,83 @@ describe("the body can change under the frame (N3)", () => {
 });
 
 describe("HTML element pins", () => {
+  it("requests pin mode for plain C in a writable HTML frame, leaving fields and modifiers alone", async () => {
+    await start("select");
+    await send({ type: "shell.protocol", protocol: 10 });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeUndefined();
+    await send({ type: "shell.protocol", protocol: 11 });
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", ctrlKey: true }),
+    );
+    expect(last("comment.pinMode")).toBeUndefined();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeDefined();
+  });
+  it("highlights an HTML quote even when an older shell sends it a pin number", async () => {
+    await start("view");
+    await send({ type: "shell.protocol", protocol: 11 });
+    await send({
+      type: "comments.set",
+      threads: [{ id: "quoted", n: 3, anchor: anchorOf("quick brown") }],
+    });
+    expect(roots.at(-1)?.querySelector(".pin")).toBeFalsy();
+    expect(
+      highlights.get("oa-comment")?.ranges.map((r) => r.toString()),
+    ).toEqual(["quick brown"]);
+  });
+
+  it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>Revenue</h2><p>Margin</p></section>';
+    const el = document.querySelector("p");
+    if (!el) throw new Error("Missing paragraph fixture");
+    const pin = elementPin(el, 0.2, 0.4);
+    if (!pin) throw new Error("Missing anchor");
+    expect(pin.heading).toBe("Revenue");
+    const anchor = { ...pin, version: 1 };
+    el.before(document.createElement("p"));
+    el.hidden = true;
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: el,
+      fallback: false,
+    });
+    el.remove();
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: document.querySelector("h2"),
+      fallback: true,
+    });
+    expect(resolveEarlierElement({ ...anchor, heading: undefined })).toEqual({
+      target: document.querySelector("h2"),
+      fallback: true,
+    });
+    document.querySelector("h2")?.remove();
+    expect(resolveEarlierElement(anchor)).toBeUndefined();
+  });
+
+  it("keeps an ID anchor on the same element after a copy edit", () => {
+    document.body.innerHTML = '<p id="sales">Updated figures</p>';
+    const anchor = {
+      kind: "element" as const,
+      path: "#sales",
+      label: "p: Old figures",
+      version: 1,
+      x: 0.5,
+      y: 0.5,
+    };
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: document.querySelector("p"),
+      fallback: false,
+    });
+  });
+
   it("uses a unique bounded path for a heading in a deeply nested page", () => {
     document.body.innerHTML =
       "<div>".repeat(25) + "<h2>Deep heading</h2>" + "</div>".repeat(25);
@@ -1025,7 +1102,7 @@ describe("HTML element pins", () => {
       kind: "element",
       path: "#report > h2:nth-of-type(2)",
       label: "heading: Q4 revenue",
-      heading: "Q4 revenue",
+      heading: "First",
       x: 0.25,
       y: 0.5,
     };

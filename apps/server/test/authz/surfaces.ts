@@ -1195,6 +1195,28 @@ export const SURFACES: readonly Surface[] = [
   // a 400 for every caller the policy admits); the GET reads like the
   // comments. The signed PUT is listed with the other signed routes.
   rest(
+    "chat picture reserve",
+    "comments.write",
+    [`POST ${ARTS}/chat/pictures`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/chat/pictures`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "chat picture read",
+    "comments.read",
+    [`GET ${ARTS}/chat/pictures/:pictureId`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/chat/pictures/${BAD}`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
     "comment picture reserve",
     "comments.write",
     [`POST ${ARTS}/pictures`],
@@ -1604,6 +1626,21 @@ export const SURFACES: readonly Surface[] = [
     })),
     "data",
   ),
+  mcp(
+    "list_chat",
+    "comments.read",
+    tool("list_chat", (id) => ({ id })),
+  ),
+  mcp(
+    "post_chat",
+    "comments.write",
+    tool(
+      "post_chat",
+      (id) => ({ id, text: "probe" }),
+      (o) =>
+        o.isError && /^forbidden: Only the page's linked agent/.test(o.text),
+    ),
+  ),
   // #682 comments over MCP. The write probes stop after the access rules at
   // a request that fails (an empty body; a thread that does not exist), so
   // nothing is written.
@@ -1611,6 +1648,15 @@ export const SURFACES: readonly Surface[] = [
     "list_comments",
     "comments.read",
     tool("list_comments", (id) => ({ id })),
+  ),
+  mcp(
+    "get_chat_picture",
+    "comments.read",
+    tool(
+      "get_chat_picture",
+      (id) => ({ id, pictureId: "invalid.id" }),
+      (o) => o.isError && /^bad_request: Invalid pictureId/.test(o.text),
+    ),
   ),
   mcp(
     "get_comment_picture",
@@ -3255,6 +3301,7 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
+  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
   // #2619: signed HMAC webhook (no session, verified before parsing).

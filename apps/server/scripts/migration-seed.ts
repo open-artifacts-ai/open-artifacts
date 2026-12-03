@@ -53,6 +53,7 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
@@ -108,6 +109,7 @@ export interface Ctx {
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
   changed?: Ctx["users"];
+  photoMessages: { id: string; artifactId: string; userId: string }[];
   sharedSpaces: string[];
   artifacts: { id: string; owner: string; deleted: boolean }[];
   groups: { id: string; email: string }[];
@@ -787,9 +789,12 @@ export const RULES: Record<string, Rule> = {
       const a = c.artifacts[(i * 31) % c.artifacts.length];
       const u = c.users[(i * 13) % c.users.length];
       if (!a || !u) return null;
-      const kind = c.pick(["user", "agent", "page"]);
+      const kind = i === 0 ? "user" : c.pick(["user", "agent", "page"]);
+      const id = c.id("chm");
+      if (kind === "user")
+        c.photoMessages.push({ id, artifactId: a.id, userId: u.id });
       return {
-        id: c.id("chm"),
+        id,
         artifact_id: a.id,
         seq: Math.floor(i / Math.max(1, c.artifacts.length)) + 1,
         author_kind: kind,
@@ -801,6 +806,28 @@ export const RULES: Record<string, Rule> = {
         done: 0,
         suggested_by_page: c.rand() < 0.1 ? 1 : 0,
         created_at: Date.now() - c.int(7 * 86_400_000),
+      };
+    },
+  },
+  chat_pictures: {
+    rows: (c) => c.count("chat_pictures"),
+    row(i, c) {
+      const m = c.photoMessages[i % c.photoMessages.length];
+      if (!m) return null;
+      const id = c.id("photo");
+      return {
+        id,
+        artifact_id: m.artifactId,
+        user_id: m.userId,
+        message_id: m.id,
+        position: Math.floor(i / c.photoMessages.length),
+        type: "image/jpeg",
+        r2_key: `files/${m.artifactId}/${id}`,
+        bytes: 10_000 + c.int(2_000_000),
+        w: 1_280,
+        h: 960,
+        created_at: c.time(),
+        received_at: c.time(),
       };
     },
   },
@@ -1353,6 +1380,7 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     nativeDesign,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
+    photoMessages: [],
     sharedSpaces: [],
     artifacts: [],
     groups: [],

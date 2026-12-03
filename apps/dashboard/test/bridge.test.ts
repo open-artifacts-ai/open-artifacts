@@ -796,6 +796,23 @@ describe("comments (#682)", () => {
     );
     send({ oa: 1, type: "hello", protocol: 9, kind: "html" });
     expect(b.supportsElementPins()).toBe(true);
+    const earlier = {
+      id: "older",
+      anchor,
+      n: 2,
+      earlierVersion: true as const,
+    };
+    b.setComments([...threads, earlier]);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads },
+      "*",
+    );
+    send({ oa: 1, type: "hello", protocol: 10, kind: "html" });
+    b.setComments([earlier]);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads: [earlier] },
+      "*",
+    );
     b.setComments(threads, ghost);
     expect(post).toHaveBeenLastCalledWith(
       { oa: 1, type: "comments.set", threads, ghost },
@@ -1567,6 +1584,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "commentOnSelection",
         "dispose",
         "focusComment",
+        "print",
         "requestThumbnail",
         "scrollTo",
         "setAskSlotSize",

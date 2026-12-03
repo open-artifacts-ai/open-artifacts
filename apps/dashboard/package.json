@@ -55,6 +55,7 @@
     "@tiptap/react": "^3.33.1",
     "@tiptap/starter-kit": "^3.33.1",
     "diff": "9.0.0",
+    "heic2any": "^0.0.4",
     "lucide-react": "1.59.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

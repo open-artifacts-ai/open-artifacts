@@ -36,6 +36,12 @@ import {
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
+  CHAT_MAX_BYTES,
+  type ChatMessage,
+  ChatPostBodySchema,
+} from "../chat.js";
+import { CommentPictureTypeSchema } from "../comments.js";
+import {
   type ErrorCode,
   QUOTA_MESSAGE,
   STATUS_FOR,
@@ -57,7 +63,6 @@ import {
 } from "../limits.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
@@ -83,6 +88,7 @@ import {
   OnboardingPatchSchema,
   PublishInputSchema,
   resolveDataWriters,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -131,6 +137,7 @@ export type MockOptions = {
   commentsRateLimit?: number;
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  optionPicture?: boolean;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -421,6 +428,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
+  const chatMessages = new Map<string, ChatMessage[]>();
+  const chatBindings = new Map<string, string>();
+  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -917,6 +928,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
     seedAsk: opts.commentAsks,
+    seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -1029,8 +1041,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
@@ -1045,8 +1073,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
     http.post(`*${R.busRoles}`, async ({ request }) => {
       const parsed = await body(request, AwayRoleActionSchema);
       if (parsed.error) return parsed.error;
@@ -1303,7 +1331,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(
       A,
       withArt((a, { request }) =>
-        HttpResponse.json(withShareCount(a, request)),
+        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
       ),
     ),
     http.post(`${A}/copy`, async (ctx) => {
@@ -1391,6 +1419,111 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
+    http.post(
+      `${A}/chat/pictures`,
+      withArt((a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (
+          isAnon(ctx.request) ||
+          me.user.role === "guest" ||
+          me.auth?.readOnly
+        )
+          return notFound();
+        const pictureId = newId();
+        chatPhotos.set(pictureId, { page: a.id });
+        return HttpResponse.json(
+          {
+            pictureId,
+            url: new URL(
+              `/__mock-chat-upload/${a.id}/${pictureId}`,
+              ctx.request.url,
+            ).href,
+            expiresAt: iso(),
+          },
+          { status: 201 },
+        );
+      }),
+    ),
+    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
+      const p = chatPhotos.get(String(params.pid));
+      if (!p || p.page !== params.id) return notFound();
+      p.blob = await request.blob();
+      return HttpResponse.json({});
+    }),
+    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
+      const p = chatPhotos.get(String(params.pid));
+      return p?.page === params.id && p?.blob
+        ? new HttpResponse(p.blob)
+        : notFound();
+    }),
+    http.get(
+      `${A}/chat`,
+      withArt((a) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        const ref = chatBindings.get(a.id);
+        const role = busRoles.find((r) => `role:${r.id}` === ref);
+        const target = busAgents.find(
+          (agent) => agent.id === (role?.agentId ?? ref),
+        );
+        return HttpResponse.json({
+          messages: chatMessages.get(a.id) ?? [],
+          agent: role?.name ?? target?.name ?? null,
+          answering: target?.state === "live",
+        });
+      }),
+    ),
+    http.post(
+      `${A}/chat`,
+      withArt(async (a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (
+          isAnon(ctx.request) ||
+          me.user.role === "guest" ||
+          me.auth?.readOnly
+        )
+          return notFound();
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const text = r.data.text.trim();
+        if (
+          r.data.pictures?.some(({ pictureId }) => {
+            const reservation = chatPhotos.get(pictureId);
+            return !reservation?.blob || reservation.page !== a.id;
+          })
+        )
+          return badRequest("Choose photos uploaded to this chat.");
+        const pictures = r.data.pictures?.map(({ pictureId }) => {
+          const blob = chatPhotos.get(pictureId)?.blob;
+          return {
+            id: pictureId,
+            type: CommentPictureTypeSchema.parse(blob?.type),
+            bytes: blob?.size ?? 0,
+            w: 1,
+            h: 1,
+          };
+        });
+        if (!text && !pictures?.length)
+          return badRequest("A message needs text");
+        if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
+          return err("too_large", "A message holds at most 8 KB");
+        const message: ChatMessage = {
+          pictures,
+          id: newId(),
+          text,
+          author: {
+            kind: "user",
+            id: me.user.id,
+            name: me.user.name ?? me.user.email,
+          },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: false,
+          suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
@@ -1406,7 +1539,27 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           a.visibility,
         );
         if (noPublic) return noPublic;
-        const { capabilities, comments: setting, ...patchRest } = r.data;
+        const {
+          capabilities,
+          comments: setting,
+          chatAgent,
+          ...patchRest
+        } = r.data;
+        if (chatAgent !== undefined) {
+          if (a.owner.id !== me.user.id || a.access !== "owner")
+            return notFound();
+          if (chatAgent === null) chatBindings.delete(a.id);
+          else {
+            if (
+              !busAgents.some(
+                (agent) => agent.linked && agent.id === chatAgent,
+              ) &&
+              !busRoles.some((role) => `role:${role.id}` === chatAgent)
+            )
+              return badRequest("Choose one of your agents or roles");
+            chatBindings.set(a.id, chatAgent);
+          }
+        }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
@@ -1773,32 +1926,44 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      const inSpace = filters.spaceId
+        ? h?.listScope("space", filters.spaceId)
+        : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria) &&
+            (!filters.madeByAgent || !!a.lastAgent) &&
+            (!filters.updatedSince ||
+              Date.parse(a.updatedAt) >= Date.parse(filters.updatedSince)) &&
+            (!filters.updatedBefore ||
+              Date.parse(a.updatedAt) < Date.parse(filters.updatedBefore)),
         )
         .map((a) => ({
           ...withShareCount(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
+          snippet: !needle
+            ? ""
+            : (mark(a.description ?? "", needle) ??
+              mark(a.title, needle) ??
+              a.title),
         }));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),

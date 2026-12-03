@@ -72,6 +72,14 @@
     "description": "Open Artifacts: Delete a document from a collection."
   },
   {
+    "name": "list_chat",
+    "description": "Read a page's chat or a single message from a chat notice."
+  },
+  {
+    "name": "post_chat",
+    "description": "Reply as the page's linked agent with text, JSON data or a wordless completion."
+  },
+  {
     "name": "list_comments",
     "description": "List the comment threads on an artifact, with their comments and whether each is open or resolved."
   },

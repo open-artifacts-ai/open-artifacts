@@ -26,10 +26,15 @@ const CHART = `data:image/svg+xml;utf8,${encodeURIComponent(
     .join("")}</svg>`,
 )}`;
 
-function frameHtml(kind: "html" | "image" | "pdf", schemas: string) {
+function frameHtml(
+  kind: "html" | "image" | "pdf",
+  schemas: string,
+  htmlBody?: string,
+) {
   const body =
     kind === "html"
-      ? '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>'
+      ? (htmlBody ??
+        '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>')
       : kind === "image"
         ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
         : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
@@ -46,6 +51,8 @@ async function open(
   kind: "html" | "image" | "pdf",
   w: number,
   theme = process.env.PINS_THEME ?? "light",
+  htmlBody?: () => string,
+  guestShare?: "commenter" | "viewer",
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -63,7 +70,7 @@ async function open(
     }
     return r.fulfill({
       contentType: "text/html",
-      body: frameHtml(kind, manifest["src/schemas.ts"].file),
+      body: frameHtml(kind, manifest["src/schemas.ts"].file, htmlBody?.()),
     });
   });
   // The overlay is a closed shadow root; open it for the test so roles can be read.
@@ -76,7 +83,7 @@ async function open(
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
   await page.goto(
-    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}`,
+    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}${guestShare ? `&role=guest&share=${guestShare}` : ""}`,
   );
   return page.frameLocator("iframe.oa-vframe");
 }
@@ -246,77 +253,299 @@ test("phone: the flag drops and the box is in the comments sheet", async ({
 });
 
 for (const width of [1280, 390]) {
-  test(`HTML pin stays on the heading after reload at ${width}px`, async ({
+  for (const theme of ["light", "dark"] as const)
+    test(`guest HTML pin stays on the heading after reload at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+      const frame = await open(
+        page,
+        "html",
+        width,
+        theme,
+        undefined,
+        "commenter",
+      );
+      const entry = page.getByRole("button", {
+        name: "Comment on an element",
+        exact: true,
+      });
+      await expect(entry).toHaveAttribute("aria-keyshortcuts", "C");
+      const heading = frame.getByRole("heading", { name: "Q4 revenue" });
+      if (width === 1280 && theme === "dark") {
+        await heading.click();
+        await page.keyboard.press("c");
+      } else if (width === 1280) {
+        await page.keyboard.press("c");
+      } else {
+        await entry.click();
+      }
+      await expect(heading).toHaveCSS("cursor", /crosshair/);
+      await heading.click({ position: { x: 12, y: 12 } });
+      const box =
+        width === 390
+          ? page.getByRole("dialog", { name: "Comments" })
+          : page.locator("[data-pin-beside]");
+      if (width === 390)
+        await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+      await box
+        .getByRole("textbox", { name: "Add a comment" })
+        .fill("Check this total");
+      await box.getByRole("button", { name: "Comment", exact: true }).click();
+      const pin = frame.getByRole("button", { name: /^Pin [0-9]+$/ });
+      await expect(pin).toBeVisible();
+      const number = await pin.textContent();
+      // The in-browser mock API resets on navigation. Replay its actual stored
+      // list on the second load, exercising a fresh shell, bridge and frame.
+      const path = `/api/v1/artifacts/${ID}/comments`;
+      const list = await page.evaluate(
+        async (path) => (await fetch(path)).json(),
+        path,
+      );
+      expect(list.threads).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            anchor: expect.objectContaining({
+              kind: "element",
+              path: "#revenue",
+            }),
+          }),
+        ]),
+      );
+      await page.addInitScript(
+        ({ path, list }) => {
+          const original = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const req = new Request(input, init);
+            return new URL(req.url).pathname === path && req.method === "GET"
+              ? Promise.resolve(Response.json(list))
+              : original(input, init);
+          };
+        },
+        { path, list },
+      );
+      await page.reload();
+      await expect(pin).toBeVisible();
+      const target = await heading.boundingBox();
+      const flag = await pin.boundingBox();
+      if (!target || !flag) throw new Error("Missing heading or pin");
+      const point = list.threads.find(
+        (t: { anchor: { kind: string } }) => t.anchor.kind === "element",
+      ).anchor;
+      expect(flag.x - target.x).toBeCloseTo(point.x * target.width, 0);
+      expect(flag.y + flag.height - target.y).toBeCloseTo(
+        point.y * target.height,
+        0,
+      );
+      await pin.click();
+      const thread = page
+        .locator("[data-thread]")
+        .filter({ hasText: "Check this total" });
+      await expect(thread.locator("[data-pin-number]")).toHaveText(
+        number ?? "",
+      );
+      if (width === 390)
+        await expect(
+          page.getByRole("dialog", { name: "Comments" }),
+        ).toBeVisible();
+      await expect(
+        page.getByText("Check this total", { exact: true }).first(),
+      ).toBeVisible();
+      await heading.evaluate((el) => {
+        el.setAttribute("hidden", "");
+      });
+      await expect(pin).toHaveCount(0);
+      await expect(
+        page.getByText("Check this total", { exact: true }).first(),
+      ).toBeVisible();
+    });
+}
+
+test("an HTML element pin follows a move, then becomes hollow at the heading after deletion", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+  const heading = '<h2 style="margin-top:100px">Revenue</h2>';
+  let content = `<section>${heading}<p>Gross margin</p></section>`;
+  const frame = await open(page, "html", 1280, "light", () => content);
+  await page
+    .getByRole("button", { name: /^Comments/ })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Pin", exact: true }).click();
+  await frame.getByText("Gross margin").click({ position: { x: 12, y: 9 } });
+  const box = page.locator("[data-pin-beside]");
+  await box
+    .getByRole("textbox", { name: "Add a comment" })
+    .fill("Check this amount");
+  const posted = page.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/artifacts/${ID}/comments`) &&
+      r.request().method() === "POST",
+  );
+  await box.getByRole("button", { name: "Comment", exact: true }).click();
+  const post = await posted;
+  expect(post.ok()).toBe(true);
+  const { anchor } = await post.json();
+  const pin = frame.getByRole("button", { name: /^Pin [0-9]+$/ });
+  await expect(pin).toBeVisible();
+
+  async function publish(next: string) {
+    const iframe = page.locator("iframe.oa-vframe");
+    const previous = await iframe.getAttribute("src");
+    content = next;
+    const version = await page.evaluate(
+      async ({ id, content }) => {
+        const response = await fetch(`/api/v1/artifacts/${id}/versions`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id, format: "html", content }),
+        });
+        if (!response.ok)
+          throw new Error(`Mock publish returned ${response.status}`);
+        return (await response.json()).version;
+      },
+      { id: ID, content },
+    );
+    await page.getByRole("button", { name: `View version ${version}` }).click();
+    await expect(
+      page.getByRole("button", { name: `Version: v${version} · Current` }),
+    ).toBeVisible();
+    await expect(iframe).toHaveCount(1);
+    await expect(iframe).not.toHaveAttribute("src", previous ?? "");
+  }
+  await publish(
+    `<section>${heading}<p>Replacement</p><article style="margin-top:80px"><p>Gross margin</p></article></section>`,
+  );
+  const moved = frame.getByText("Gross margin");
+  await expect(pin).toBeVisible();
+  const flag = await pin.boundingBox(),
+    target = await moved.boundingBox();
+  if (!flag || !target) throw new Error("Missing moved pin");
+  expect(
+    Math.abs(flag.y + flag.height - target.y - target.height * anchor.y),
+  ).toBeLessThan(2);
+  await pin.click();
+  await publish(`<section>${heading}<p>Replacement</p></section>`);
+  const hollow = frame.getByRole("button", {
+    name: /^Pin [0-9]+, from version 2$/,
+    exact: true,
+  });
+  await expect(hollow).toHaveCSS("border-top-style", "dashed");
+  await expect(hollow).toHaveAttribute("data-from-version", "from version 2");
+  const fallback = await hollow.boundingBox(),
+    section = await frame
+      .getByRole("heading", { name: "Revenue" })
+      .boundingBox();
+  if (!fallback || !section) throw new Error("Missing fallback pin");
+  expect(fallback.y + fallback.height).toBeGreaterThanOrEqual(section.y);
+  expect(fallback.y + fallback.height).toBeLessThanOrEqual(
+    section.y + section.height,
+  );
+  await hollow.click();
+  await expect(
+    page.getByText("Check this amount", { exact: true }).first(),
+  ).toBeVisible();
+});
+
+test("an HTML viewer without comment access has no Comment entry or shortcut", async ({
+  page,
+}) => {
+  const frame = await open(page, "html", 1280, "light", undefined, "viewer");
+  const heading = frame.getByRole("heading", { name: "Q4 revenue" });
+  await expect(page.locator("[data-guest-bar]")).toBeVisible();
+  await expect(page.locator('[aria-keyshortcuts="C"]')).toHaveCount(0);
+  await heading.click();
+  await page.keyboard.press("c");
+  await heading.click();
+  await expect(
+    page.getByRole("textbox", { name: "Add a comment" }),
+  ).toHaveCount(0);
+});
+
+for (const width of [1280, 390]) {
+  test(`only the open element has a numbered pin at ${width}px`, async ({
     page,
   }) => {
     await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
-    const frame = await open(page, "html", width);
+    const frame = await open(
+      page,
+      "html",
+      width,
+      "light",
+      () =>
+        '<p>Landing page</p><h2 id="countries" style="margin-top:1100px">COUNTRIES</h2>',
+    );
+    const quote = frame.getByText("Landing page", { exact: true });
+    const highlighted = () =>
+      quote.evaluate((el) =>
+        ["oa-comment", "oa-comment-active"].some((key) =>
+          Array.from(CSS.highlights.get(key) ?? []).some(
+            (range) => range.toString() === el.textContent,
+          ),
+        ),
+      );
+    await expect.poll(highlighted).toBe(true);
+    const saved = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/v1/artifacts/${id}/comments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          body: "Check the country list",
+          anchor: {
+            kind: "element",
+            version: 2,
+            path: "#countries",
+            label: "heading: COUNTRIES",
+            x: 0.5,
+            y: 0.5,
+          },
+        }),
+      });
+      if (!response.ok)
+        throw new Error(`Mock post returned ${response.status}`);
+      return (await response.json()).id as string;
+    }, ID);
+    const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
+    await expect(pin).toHaveText("1");
+    await expect(frame.locator(".pin")).toHaveCount(1);
+
     await page
       .getByRole("button", { name: /^Comments/ })
       .first()
       .click();
-    await page.getByRole("button", { name: "Pin", exact: true }).click();
-    const heading = frame.getByRole("heading", { name: "Q4 revenue" });
-    await heading.click({ position: { x: 12, y: 12 } });
-    const box = page.locator("[data-pin-beside]");
-    await box
-      .getByRole("textbox", { name: "Add a comment" })
-      .fill("Check this total");
-    await box.getByRole("button", { name: "Comment", exact: true }).click();
-    const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
-    await expect(pin).toHaveText("1");
-    // The in-browser mock API resets on navigation. Replay its actual stored
-    // list on the second load, exercising a fresh shell, bridge and frame.
-    const path = `/api/v1/artifacts/${ID}/comments`;
-    const list = await page.evaluate(
-      async (path) => (await fetch(path)).json(),
-      path,
-    );
-    expect(list.threads).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          anchor: expect.objectContaining({
-            kind: "element",
-            path: "#revenue",
-          }),
-        }),
-      ]),
-    );
-    await page.addInitScript(
-      ({ path, list }) => {
-        const original = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-          const req = new Request(input, init);
-          return new URL(req.url).pathname === path && req.method === "GET"
-            ? Promise.resolve(Response.json(list))
-            : original(input, init);
-        };
-      },
-      { path, list },
-    );
-    await page.reload();
-    await expect(pin).toBeVisible();
-    const target = await heading.boundingBox();
-    const flag = await pin.boundingBox();
-    if (!target || !flag) throw new Error("Missing heading or pin");
-    const point = list.threads.find(
-      (t: { anchor: { kind: string } }) => t.anchor.kind === "element",
-    ).anchor;
-    expect(flag.x - target.x).toBeCloseTo(point.x * target.width, 0);
-    expect(flag.y + flag.height - target.y).toBeCloseTo(
-      point.y * target.height,
-      0,
-    );
-    await pin.click();
-    await expect(
-      page.getByText("Check this total", { exact: true }).first(),
-    ).toBeVisible();
-    await heading.evaluate((el) => {
-      el.setAttribute("hidden", "");
+    const elementRow = page.locator(`[data-thread="${saved}"]`);
+    const quoteRow = page.locator("[data-thread]").filter({
+      has: page.getByRole("button", { name: "Show in page: Landing page" }),
     });
-    await expect(pin).toHaveCount(0);
-    await expect(
-      page.getByText("Check this total", { exact: true }).first(),
-    ).toBeVisible();
+    await expect(quoteRow.locator("[data-pin-number]")).toHaveCount(0);
+    await expect(elementRow.locator("[data-pin-number]")).toHaveText("1");
+
+    await page.getByRole("button", { name: /^Show resolved/ }).click();
+    await elementRow
+      .getByRole("button", { name: "Resolve", exact: true })
+      .click();
+    await expect(frame.locator(".pin")).toHaveCount(0);
+    await quote.evaluate(() => window.scrollTo(0, 0));
+    await elementRow
+      .getByRole("button", { name: /^Show pin 1 in page/ })
+      .click();
+    await expect
+      .poll(() => quote.evaluate(() => window.scrollY))
+      .toBeGreaterThan(0);
+    await expect(frame.locator(".pin")).toHaveCount(0);
+    // The active card's action row is in the sheet footer on phones.
+    await elementRow
+      .or(page.locator("[data-oa-action-outlet]"))
+      .getByRole("button", { name: "Reopen", exact: true })
+      .click();
+    await expect(pin).toHaveText("1");
+    await quoteRow
+      .getByRole("button", { name: "Resolve", exact: true })
+      .click();
+    await expect.poll(highlighted).toBe(false);
+    await quoteRow.getByRole("button", { name: "Reopen", exact: true }).click();
+    await expect.poll(highlighted).toBe(true);
+    await expect(frame.locator(".pin")).toHaveCount(1);
   });
 }

@@ -187,6 +187,8 @@ export const BUS_CAPS = {
    * ceiling (#3242), so older hubs and daemons never see these fields/frames.
    */
   deliveryMeta: "delivery_meta",
+  /** Status roster includes name origin for Claude sessions. */
+  rosterNameChosen: "roster_name_chosen",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

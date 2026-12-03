@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   type Anchor,
+  ASK_PASSES_MAX,
+  ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
   DATA_LIMIT_DEFAULTS,
@@ -22,7 +24,9 @@ import {
   type ErrorCode,
   HELD_LAPSE_MS,
   LIMITS,
+  OWN_WORDS_MAX,
   type Page,
+  type PassAskBody,
   planOf,
   QUERY_TOO_LARGE_MESSAGE,
   type StorageEntry,
@@ -65,6 +69,7 @@ import {
   askAuthors,
   askedByOf,
   askerNoticeDue,
+  askMembers,
   askRow,
   bodyOk,
   COMMENTS_SCHEMA,
@@ -88,6 +93,7 @@ import {
   type LatestActivity,
   latestActivity,
   listThreads,
+  mayExtendAnswer,
   type NewExtras,
   openCount,
   type ParticipantRow,
@@ -655,6 +661,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "confirm")
       )
         sql.exec("alter table comment_asks add column confirm text");
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "handoffs")
+      )
+        sql.exec("alter table comment_asks add column handoffs text");
       // #2381: comment_asks.decider, for DOs created before it (the picks table is in the schema).
       if (
         !sql
@@ -682,6 +697,22 @@ export class ArtifactRuntime extends DurableObject<Env> {
           (select a.decider from comment_asks a where a.comment_id = comment_ask_picks.comment_id),
           (select json_extract(c.author, '$.ref') from comments c where c.id = comment_ask_picks.comment_id))`);
       }
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='shape'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column shape text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='reason'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_ask_picks add column reason text");
       // #2895: comment_ask_picks.own_words, for DOs created before it.
       if (
         !sql
@@ -2561,6 +2592,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     optionId: string;
     /** #2895: "Something else": the person's own words, trimmed, 1 to 1,000 characters (the service checked). */
     ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
     rate: string;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
@@ -2590,6 +2623,60 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("replaced", "A newer ask replaced this one: pick on that");
       // #2511: a withdrawn ask takes no picks.
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (r.ask.shape === "signoff") {
+        if (!asked || !a.by.typed || a.by.agent || a.guest)
+          fail(
+            "forbidden",
+            "Only a named person can sign off in their browser",
+          );
+        if (
+          a.ownWords !== undefined ||
+          !["ready", "not_yet"].includes(a.optionId) ||
+          (a.optionId === "not_yet") !== !!a.reason
+        )
+          fail("bad_request", "Pick Ready, or give a reason for Not yet");
+        const latest = new Map((r.ask.history ?? []).map((p) => [p.by.ref, p]));
+        const mine = latest.get(a.by.ref);
+        const unchanged =
+          mine?.optionId === a.optionId && mine.reason === a.reason;
+        if (r.ask.answer && !unchanged)
+          fail("conflict", "Everyone has already signed off");
+        let decided = !!r.ask.answer;
+        if (!unchanged) {
+          const at = this.iso();
+          const pick = {
+            by: a.by,
+            at,
+            optionId: a.optionId,
+            ...(a.reason ? { reason: a.reason } : {}),
+          };
+          latest.set(a.by.ref, pick);
+          decided = r.ask.to.every(
+            (p) => latest.get(p.key)?.optionId === "ready",
+          );
+          if (
+            a.optionId === "not_yet" &&
+            pickCount(this.sql, a.commentId, a.by.ref) >= PICKS_PER_PERSON_MAX
+          )
+            fail(
+              "rate_limited",
+              "You have changed your sign-off too many times",
+            );
+          addPick(this.sql, a.commentId, pick);
+          if (decided) setAnswer(this.sql, a.commentId, pick);
+          touchThread(this.sql, a.threadId, at);
+        }
+        return {
+          comment: getComment(
+            this.sql,
+            a.threadId,
+            a.commentId,
+          ) as StoredComment,
+          unchanged,
+          decided,
+        };
+      }
+      if (a.reason) fail("bad_request", "Only Not yet takes a reason");
       if (
         a.ownWords === undefined &&
         !r.ask.options.some((o) => o.id === a.optionId)
@@ -2613,17 +2700,44 @@ export class ArtifactRuntime extends DurableObject<Env> {
         .find((p) => p.by.ref === a.by.ref);
       const typedNow =
         a.by.kind === "user" && a.by.typed === true && !a.by.agent;
+      let words = a.ownWords;
+      let startedFromOptionId: string | undefined;
+      if (a.addToAnswer !== undefined) {
+        if (!isDecider || !typedNow || a.guest)
+          fail("forbidden", "Only the decider can add to their answer");
+        const prior = r.ask.answer;
+        if (
+          !prior ||
+          prior.at !== a.addToAnswer ||
+          !mayExtendAnswer(r.ask) ||
+          prior.by.ref !== decider
+        )
+          fail(
+            "conflict",
+            "This answer changed or cannot take additional words",
+          );
+        startedFromOptionId =
+          prior.startedFromOptionId ?? (prior.optionId || undefined);
+        if (!words)
+          fail("bad_request", "Write something to add to your answer");
+        if (prior.ownWords) words = `${prior.ownWords}\n${words}`;
+        if (words.length > OWN_WORDS_MAX)
+          fail(
+            "bad_request",
+            `Your answer is at most ${OWN_WORDS_MAX} characters`,
+          );
+      }
       // The decider's repeat is a no-op only when it would change neither the pick
       // nor the decision (same option, same typed and verified): else both are written.
       const unchanged = isDecider
         ? mine?.optionId === a.optionId &&
-          mine?.ownWords === a.ownWords &&
+          mine?.ownWords === words &&
           r.ask.answer?.optionId === a.optionId &&
-          r.ask.answer?.ownWords === a.ownWords &&
+          r.ask.answer?.ownWords === words &&
           (r.ask.answer.by.kind === "user" &&
             r.ask.answer.by.typed === true) === typedNow &&
           (r.ask.answer.verified ?? null) === (a.verified ?? null)
-        : mine?.optionId === a.optionId && mine?.ownWords === a.ownWords;
+        : mine?.optionId === a.optionId && mine?.ownWords === words;
       // #2886: on an action ask an untyped pick (a token, an agent) by the
       // decider is data in `picks`; it never replaces a typed decision.
       const keepTyped =
@@ -2632,7 +2746,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         !typedNow &&
         r.ask.answer?.by.kind === "user" &&
         r.ask.answer.by.typed === true;
-      const now = this.iso();
+      const clock = this.iso();
+      // The answer timestamp also guards stale addenda, including two picks in one millisecond.
+      const now =
+        isDecider && r.ask.answer && clock <= r.ask.answer.at
+          ? new Date(Date.parse(r.ask.answer.at) + 1).toISOString()
+          : clock;
       // The cap is for weigh-ins and for untyped picks kept beside a typed decision: a decision is never refused by it.
       if (
         !unchanged &&
@@ -2650,7 +2769,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           addPick(this.sql, a.commentId, r.ask.history[0]);
         addPick(this.sql, a.commentId, {
           optionId: a.optionId,
-          ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+          ...(words !== undefined ? { ownWords: words } : {}),
           by: a.by,
           at: now,
           ...(a.verified === "passkey" ? { verified: "passkey" as const } : {}),
@@ -2659,8 +2778,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
-            ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+            ...(words !== undefined ? { ownWords: words } : {}),
             by: a.by,
             at: now,
             ...(a.verified === "passkey"
@@ -2674,6 +2794,69 @@ export class ArtifactRuntime extends DurableObject<Env> {
         unchanged,
         decided: isDecider && !keepTyped,
       };
+    });
+    this.broadcastComments();
+    return out;
+  }
+
+  commentsPass(
+    a: PassAskBody & {
+      threadId: string;
+      commentId: string;
+      by: StoredActor;
+      rate: string;
+    },
+  ): StoredComment {
+    this.ensureSchema();
+    const out = this.ctx.storage.transactionSync(() => {
+      this.countComment(a.rate, false);
+      const r = askRow(this.sql, a.threadId, a.commentId);
+      if (!r) fail("not_found", "Not found");
+      const ask = r.ask;
+      if (ask.shape === "signoff")
+        fail("forbidden", "Everyone named must sign off");
+      const from = ask.decider ?? r.author;
+      if (
+        a.by.kind !== "user" ||
+        !a.by.typed ||
+        a.by.agent ||
+        from !== a.by.ref
+      )
+        fail("forbidden", "Only the current decider can pass this ask");
+      if (ask.confirm || ask.options.some((o) => o.action))
+        fail("forbidden", "A risky ask cannot be passed on");
+      if (ask.replacedBy || ask.withdrawn || ask.closed || ask.answer)
+        fail("conflict", "Only an open, undecided ask can be passed on");
+      const moves = ask.handoffs ?? [];
+      if (moves.length !== a.expectedMoves)
+        fail("conflict", "The decider changed. Open the ask again.");
+      if (moves.filter((m) => !m.takeBack).length >= ASK_PASSES_MAX)
+        fail("conflict", "This ask has already been passed three times");
+      if (from === a.passTo)
+        fail("bad_request", "Choose someone else to decide");
+      const to = [...ask.to];
+      const members = askMembers(ask, r.author);
+      if (!members.has(a.passTo) && members.size >= ASK_TO_MAX)
+        fail(
+          "bad_request",
+          "This ask already has ten people. Choose someone already on it.",
+        );
+      for (const id of new Set([from, r.author, a.passTo]))
+        if (!to.some((p) => (p.kind === "user" ? p.key : p.owner) === id))
+          to.push({ kind: "user", key: id });
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set decider=?, addressees=?, handoffs=? where comment_id=?",
+        a.passTo,
+        JSON.stringify(to),
+        JSON.stringify([
+          ...moves,
+          { from, to: a.passTo, at, ...(a.reason ? { reason: a.reason } : {}) },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
+      return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
     return out;
@@ -2708,7 +2891,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (r.ask.answer) fail("already_decided", "This is already decided");
       if (!clearDecider(this.sql, a.commentId, r.ask.decider))
         fail("already_decided", "This is already decided");
-      touchThread(this.sql, a.threadId, this.iso());
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set handoffs=? where comment_id=?",
+        JSON.stringify([
+          ...(r.ask.handoffs ?? []),
+          { from: r.ask.decider, to: a.by.ref, at, takeBack: true },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
@@ -3366,6 +3558,7 @@ type RpcMethods =
   | "commentsAdd"
   | "commentsReply"
   | "commentsAnswer"
+  | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
   | "commentsTargetStates"

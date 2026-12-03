@@ -344,6 +344,20 @@ describe("MCP tools over PAT", () => {
     expect(f.items).toEqual([
       expect.objectContaining({ id: pub.id, format: "image" }),
     ]);
+    const browse = await tool(client, "search_artifacts", {
+      owner: "me",
+      format: "image",
+      sort: "updated",
+    });
+    expect(
+      sc<{ items: { id: string }[] }>(browse).items.map((x) => x.id),
+    ).toContain(pub.id);
+    expect(textOf(browse)).toContain("owner=me");
+    const miss = await tool(client, "search_artifacts", {
+      q: word,
+      format: "pdf",
+    });
+    expect(sc<{ items: unknown[] }>(miss).items).toEqual([]);
     const { tools } = await client.listTools();
     const d = tools.find((t) => t.name === "publish_artifact")?.description;
     expect(d).toMatch(/image \(\.png, \.jpg, \.jpeg, \.gif, \.webp or \.svg/);

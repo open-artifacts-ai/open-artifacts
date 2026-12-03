@@ -385,6 +385,9 @@ export const R = {
   /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
   chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
+  chatPictures: (id: string) => `${A}/${seg(id)}/chat/pictures`,
+  chatPicture: (id: string, pictureId: string) =>
+    `${A}/${seg(id)}/chat/pictures/${seg(pictureId)}`,
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
   commentPicture: (id: string, pictureId: string) =>
@@ -414,7 +417,7 @@ export const R = {
    */
   commentAnswerChallenge: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/answer/challenge`,
-  /** POST TakeBackBody { takeBack: true } -> Comment (#2381). Only the ask's own asker (the person the asking agent acts for) while someone else decides; 409 already_decided / conflict once closed. */
+  /** POST TakeBackBody, PassAskBody, or { reaskTo: editorId } on a split sign-off -> Comment. The current decider can pass an open work ask to an eligible editor. expectedMoves is the length of the card's handoffs array (zero when absent). */
   commentAskDecider: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/ask/decider`,
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */

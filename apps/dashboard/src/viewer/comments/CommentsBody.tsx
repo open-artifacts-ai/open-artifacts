@@ -46,7 +46,7 @@ import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
 import { useActionRowSlot } from "./actionRow";
 import {
   AskBlock,
-  AskFrom,
+  AskHeader,
   actor,
   asksForMe,
   atomicBackspace,
@@ -63,10 +63,10 @@ import {
   newProblems,
   nextAskFor,
   removeMention,
-  showsAskBody,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   focusRow,
@@ -85,7 +85,7 @@ import {
   useLostPost,
 } from "./lostPosts";
 import { MentionMirror } from "./MentionMirror";
-import { pinChanged } from "./model";
+import { htmlPinNumbers, pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import {
@@ -110,7 +110,12 @@ import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
 import { ThreadAgents } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
-import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
+import {
+  type CommentsApi,
+  type Lost,
+  MODAL_OR_FIELD,
+  useCommentsApi,
+} from "./useComments";
 import {
   fieldCap,
   keyboardInset,
@@ -165,6 +170,56 @@ function Tools({ api }: { api: CommentsApi }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** Start pin mode from the viewer, with or without focus inside the frame. */
+export function HtmlCommentButton() {
+  const api = useCommentsApi();
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (
+        e.key.toLowerCase() !== "c" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        e.repeat ||
+        e.isComposing ||
+        e.defaultPrevented
+      )
+        return;
+      if (
+        e
+          .composedPath()
+          .some(
+            (t) =>
+              t instanceof HTMLElement &&
+              (t.isContentEditable || t.closest(MODAL_OR_FIELD)),
+          )
+      )
+        return;
+      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]'))
+        return;
+      e.preventDefault();
+      button.current?.click();
+    };
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      aria-label="Comment on an element"
+      aria-keyshortcuts="C"
+      title="Comment (C)"
+      className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 rounded-full shadow-md"
+      onClick={() => api.setMode("pin")}
+    >
+      Comment
+    </Button>
   );
 }
 
@@ -1577,11 +1632,7 @@ function CommentRow({
     marks && (mentioned.length > 0 || told.length > 0),
   );
   const roving = useRoving<HTMLParagraphElement>();
-  // #2486: in the compact panel an open ask's own line is the header ("X asks
-  // you · yesterday", with the face and an agent's identity line) and its text
-  // takes the full width; replies and a closed ask keep the usual header.
-  const askHead =
-    useContext(Compact) && root && !!c.ask && !c.ask.closed && mode !== "edit";
+  const askHead = !!c.ask && mode !== "edit";
   return (
     <li
       className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
@@ -1596,14 +1647,7 @@ function CommentRow({
         className="flex items-start justify-between gap-2"
       >
         {askHead ? (
-          <div className="flex min-w-0 items-start gap-2" data-ask-head="">
-            <AuthorFace a={c.author} />
-            <div className="flex min-w-0 flex-col self-center">
-              <AskFrom c={c} when className="m-0 min-w-0" />
-              {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
-            </div>
-          </div>
+          <AskHeader c={c} />
         ) : (
           <Who
             a={c.author}
@@ -1746,25 +1790,19 @@ function CommentRow({
               if (to) api.reveal(to.id);
             }}
             guest={api.guest}
-            from={!askHead}
-            boxed={!askHead}
+            from={false}
+            boxed={false}
             body={
-              showsAskBody(c.body, c.ask.question) ? (
-                <div
-                  className={`break-words ${CTXT}`}
-                  data-ask-body=""
-                  {...roving}
-                >
-                  <MentionedText
-                    body={c.body}
-                    mentions={mentionsWithPeople(c)}
-                    requestFacts={c.requestFacts}
-                    guest={api.guest}
-                    marks={marks}
-                    createdAt={c.createdAt}
-                  />
-                </div>
-              ) : undefined
+              <div className={`break-words ${CTXT}`} {...roving}>
+                <MentionedText
+                  body={c.body}
+                  mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
+                  guest={api.guest}
+                  marks={marks}
+                  createdAt={c.createdAt}
+                />
+              </div>
             }
           />
         ) : (
@@ -1868,10 +1906,17 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
+function ThreadCard({
+  t,
+  api,
+  number,
+}: {
+  t: CommentThread;
+  api: CommentsApi;
+  number?: number;
+}) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
-  const compact = useContext(Compact);
   const reply = useReply(api.artifactId, api.guest);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
@@ -1974,6 +2019,14 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     if (!isActive) setReplyWanted(0);
   }, [isActive]);
   if (!first) return null;
+  const anchorLabel =
+    t.anchor.kind === "text"
+      ? t.anchor.exact
+      : t.anchor.kind === "element"
+        ? t.anchor.label
+        : "comment";
+  const showLabel =
+    number === undefined ? "Show in page" : `Show pin ${number} in page`;
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -1987,7 +2040,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
       data-thread={t.id}
       data-active={isActive ? "" : undefined}
       tabIndex={-1}
-      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring${compact ? " has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]" : ""}`}
+      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]`}
     >
       <div className="flex flex-col gap-2">
         <div className="flex items-start gap-2">
@@ -1997,12 +2050,25 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : t.anchor.kind === "element" ? t.anchor.label : "comment"}`
+                : `${showLabel}: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
-            <Quote t={t} api={api} />
+            <div className="flex items-start gap-2">
+              {number !== undefined && (
+                <span
+                  aria-hidden="true"
+                  data-pin-number={number}
+                  className="inline-flex min-w-5 h-5 shrink-0 items-center justify-center rounded-full bg-[#1f5fbf] px-1 text-xs font-semibold text-white"
+                >
+                  {number}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <Quote t={t} api={api} />
+              </div>
+            </div>
           </button>
           <ThreadParticipants t={t} api={api} />
         </div>
@@ -2132,9 +2198,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         ) : (
           canAct && (
             // #2486: under a compact ask the row lines up with the ask's full-width text.
-            <div
-              className={`flex gap-2 ${compact && first.ask && !first.ask.closed ? "" : "pl-8"}`}
-            >
+            <div className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}>
               <Button size="xs" variant="outline" onClick={replyHere}>
                 Reply
               </Button>
@@ -2443,6 +2507,13 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
+  const numbers = useMemo(
+    () =>
+      api.pinFormat === "html"
+        ? htmlPinNumbers(api.threads, api.version)
+        : undefined,
+    [api.pinFormat, api.threads, api.version],
+  );
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved",
   ).length;
@@ -2460,6 +2531,22 @@ export function CommentsBody({
   const draftOpen = api.draft != null && api.canComment;
   const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
+  const tabsHeader = heading && (
+    <div
+      key="tabs"
+      data-comments-header=""
+      className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
+    >
+      <CommentsTabs api={api} />
+    </div>
+  );
+  if (api.view === "chat")
+    return (
+      <div className="flex min-w-0 flex-col gap-4 p-4">
+        {tabsHeader}
+        <ChatPanel key={api.artifactId} comments={api} />
+      </div>
+    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
@@ -2483,14 +2570,7 @@ export function CommentsBody({
         {api.live.announce.text}
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
-      {heading && (
-        <div
-          data-comments-header=""
-          className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
-        >
-          <CommentsTabs api={api} />
-        </div>
-      )}
+      {tabsHeader}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.
@@ -2571,7 +2651,14 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
+            renderThread={(t) => (
+              <ThreadCard
+                key={t.id}
+                t={t}
+                api={api}
+                number={numbers?.get(t.id)}
+              />
+            )}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -2585,7 +2672,12 @@ export function CommentsBody({
           <>
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {ordered.map((t) => (
-                <ThreadCard key={t.id} t={t} api={api} />
+                <ThreadCard
+                  key={t.id}
+                  t={t}
+                  api={api}
+                  number={numbers?.get(t.id)}
+                />
               ))}
             </ul>
             {orphans.length > 0 && (
@@ -2598,7 +2690,12 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard key={t.id} t={t} api={api} />
+                    <ThreadCard
+                      key={t.id}
+                      t={t}
+                      api={api}
+                      number={numbers?.get(t.id)}
+                    />
                   ))}
                 </ul>
               </section>

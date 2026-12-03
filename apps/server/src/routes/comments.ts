@@ -10,6 +10,7 @@ import {
   MentionCandidatesBodySchema,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
+  PassAskBodySchema,
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
@@ -61,17 +62,16 @@ import {
   deleteComment,
   editComment,
   listComments,
+  listThread,
+  passAsk,
+  reaskSplit,
   setStatus,
   setThreadAgent,
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
-import {
-  isGuestMember,
-  isOutsideMember,
-  isOutsideUser,
-} from "../services/mention-guards.js";
+import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
 import { utf8Decoder } from "../util/text.js";
@@ -243,12 +243,18 @@ const ChallengeBodySchema = z.strictObject({
 function pickOf(b: {
   optionId?: string;
   ownWords?: { text: string };
-}): string | { ownWords: string } {
+  addToAnswer?: string;
+}): string | { ownWords: string; addToAnswer?: string } {
   if (b.ownWords === undefined) {
     if (b.optionId === undefined)
       throw new ApiError(
         "bad_request",
         "Pick an option or answer in your own words",
+      );
+    if (b.addToAnswer)
+      throw new ApiError(
+        "bad_request",
+        "Write something to add to your answer",
       );
     return b.optionId;
   }
@@ -266,7 +272,10 @@ function pickOf(b: {
       `Your own words are at most ${OWN_WORDS_MAX} characters`,
       { path: "ownWords.text", reason: "too_long" },
     );
-  return { ownWords: text };
+  return {
+    ownWords: text,
+    ...(b.addToAnswer ? { addToAnswer: b.addToAnswer } : {}),
+  };
 }
 
 /** A body that failed its schema: the anchor's issues are invalid_anchor, the body's invalid_body. */
@@ -709,6 +718,7 @@ export function mountComments(app: AppType): void {
         canDecide: meetsLevel(level, "editor"),
         guest: capsReads(capOfCaller(cw)),
       },
+      raw.data.reason,
     );
     return c.json(out);
   });
@@ -718,7 +728,10 @@ export function mountComments(app: AppType): void {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
-    const raw = TakeBackBodySchema.safeParse(await jsonOf(c));
+    const input = await jsonOf(c);
+    const raw = PassAskBodySchema.or(TakeBackBodySchema.strict())
+      .or(z.strictObject({ reaskTo: z.string().refine(isId) }))
+      .safeParse(input);
     if (!raw.success) return bad(raw.error.issues);
     const { who, viewer } = await identity(
       c,
@@ -728,8 +741,29 @@ export function mountComments(app: AppType): void {
     );
     if (!who)
       throw new ApiError("forbidden", "Only the person who asked can do this");
+    if ("reaskTo" in raw.data)
+      return c.json(
+        await reaskSplit(
+          c.env,
+          id,
+          threadId,
+          commentId,
+          who,
+          viewer,
+          raw.data.reaskTo,
+          { version: artifact.currentVersion, ctx: execCtx(c) },
+        ),
+      );
     return c.json(
-      await takeBackAsk(c.env, id, threadId, commentId, who, viewer),
+      "passTo" in raw.data
+        ? await passAsk(c.env, id, threadId, commentId, who, viewer, raw.data, {
+            version: artifact.currentVersion,
+            ctx: execCtx(c),
+          })
+        : await takeBackAsk(c.env, id, threadId, commentId, who, viewer, {
+            version: artifact.currentVersion,
+            ctx: execCtx(c),
+          }),
     );
   });
 
@@ -822,15 +856,33 @@ export function mountComments(app: AppType): void {
   app.post(`${ART}/mention-candidates`, async (c) => {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const user = c.var.user;
-    if (!user) return c.json({ items: [] });
+    if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
-    if (
-      (await isGuestMember(c.env, user.id)) ||
-      (await isOutsideMember(c.env, user.id))
-    )
-      return c.json({ items: [] });
     const raw = MentionCandidatesBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
+    const pass = raw.data.passFor;
+    let passWithin: string[] | undefined;
+    if (pass) {
+      if (
+        !viewer.interactive ||
+        !viewer.moderator ||
+        viewer.guest ||
+        viewer.capped
+      )
+        return c.json({ items: [] });
+      const result = await listThread(
+        c.env,
+        id,
+        viewer,
+        pass.threadId,
+        pass.commentId,
+      );
+      const ask = result.threads[0]?.comments.find(
+        (row) => row.id === pass.commentId,
+      )?.ask;
+      if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      passWithin = ask.passWithin;
+    }
     return c.json(
       await mentionCandidates(
         c.env,
@@ -839,7 +891,8 @@ export function mountComments(app: AppType): void {
         viewer,
         raw.data.q,
         undefined,
-        raw.data.threadId,
+        pass?.threadId ?? raw.data.threadId,
+        pass ? { within: passWithin } : undefined,
       ),
     );
   });

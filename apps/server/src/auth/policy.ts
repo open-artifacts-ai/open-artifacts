@@ -182,6 +182,12 @@ export type CanCtx = {
 export const capsReads = (cap: CapReason | null | undefined): boolean =>
   cap === "guest" || cap === "restricted";
 
+/** Chat bindings address the artifact owner's bus, including in a shared space. */
+export const canSelectChatAgent = (
+  user: { id: string },
+  artifact: { ownerId: string },
+): boolean => artifact.ownerId === user.id;
+
 /** The instance owner (the one org owner), by role. */
 export const isInstanceOwner = (u: { role: Role }): boolean =>
   u.role === "owner";

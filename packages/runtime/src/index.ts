@@ -4,6 +4,7 @@ import {
   type Format,
   NAVIGATE_PATH_RE,
   type OnboardingProgress,
+  onPrintShortcut,
   type Page,
   type ShellToArtifact,
 } from "@oa/shared";
@@ -376,8 +377,14 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     bridge.send({ oa: 1, type: "open", url: u.href });
   };
 
+  // The PDF renderer hands the browser the original file for printing.
+  const stopPrint =
+    bridge.raw || kind === "pdf"
+      ? undefined
+      : onPrintShortcut(() => window.print());
   bridge.on((m) => {
-    if (m.type === "welcome") {
+    if (m.type === "print" && kind !== "pdf") window.print();
+    else if (m.type === "welcome") {
       appOrigin = m.appOrigin;
       setTheme(m.theme);
       welcomed();
@@ -580,6 +587,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   }
   opts.signal?.addEventListener("abort", () => {
     stopInteract();
+    stopPrint?.();
     removeEventListener("scroll", onScroll);
     removeEventListener("resize", onScroll);
     document.removeEventListener("selectionchange", onEngage);

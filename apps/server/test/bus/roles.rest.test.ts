@@ -18,6 +18,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
+import { BusHub } from "../../src/bus/hub.js";
 import { publish } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
 import { api, errOf, fetchAndWait } from "../helpers.js";
@@ -72,6 +73,54 @@ const putRole = (auth: string | null, body: unknown) =>
   api(app, R.busRoles, auth, { method: "PUT", body });
 
 describe("roles REST (#1296)", () => {
+  it("shows a former name's holder and expiry in Settings and on conflict (#3755)", async () => {
+    const namespace = ns("hold");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    expect(
+      (await putRole(who.cookie, { namespace, name: "Product", agentId }))
+        .status,
+    ).toBe(200);
+    const lookup = await api(
+      app,
+      R.busRoles + "?reservedName=" + encodeURIComponent(name.toUpperCase()),
+      who.cookie,
+    );
+    const { reservations } = (await lookup.json()) as {
+      reservations: { holder: string; machine: string; expiresAt: string }[];
+    };
+    expect(reservations).toMatchObject([
+      {
+        holder: "Product",
+        machine: "MacBook",
+        namespace,
+        name,
+        expiresAt: expect.any(String),
+      },
+    ]);
+    const conflict = await putRole(who.cookie, { namespace, name, agentId });
+    expect(conflict.status).toBe(409);
+    expect((await errOf(conflict)).message).toContain(
+      `Product on MacBook until ${reservations[0]?.expiresAt}`,
+    );
+    const other = await member();
+    expect(
+      await (
+        await api(app, R.busRoles + "?reservedName=" + name, other.cookie)
+      ).json(),
+    ).toEqual({ reservations: [] });
+    const until = reservations[0]?.expiresAt;
+    if (!until) throw new Error("Missing expiry");
+    await runInDurableObject(await hubOf(who.userId), (hub) =>
+      BusHub.setTestClock(hub, Date.parse(until)),
+    );
+    expect(
+      await (
+        await api(app, R.busRoles + "?reservedName=" + name, who.cookie)
+      ).json(),
+    ).toEqual({ reservations: [] });
+    d.close();
+  });
+
   it("the member sets, lists, re-points, vacates and removes a role", async () => {
     const n = ns("rr");
     const { who, d, agentId, name } = await withAgent(n);

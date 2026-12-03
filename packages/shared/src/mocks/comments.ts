@@ -127,6 +127,7 @@ type Deps = {
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
   seedAsk?: boolean;
+  seedOptionPicture?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
@@ -169,6 +170,7 @@ export function createCommentMock({
   rateLimit,
   contentHash,
   seedAsk,
+  seedOptionPicture,
   seedDeciders,
   seedDecisions,
   seedWithdrawn,
@@ -236,7 +238,14 @@ export function createCommentMock({
     d.ask = {
       question: "Which layout do we ship?",
       options: [
-        { id: "wide", label: "Wide hero", detail: "Full-bleed image" },
+        {
+          id: "wide",
+          label: "Wide hero",
+          detail: "Full-bleed image",
+          ...(seedOptionPicture
+            ? { picture: { pictureId: "Pc5mXc7KpR4tWbZ2" } }
+            : {}),
+        },
         { id: "compact", label: "Compact hero" },
       ],
       recommended: { optionId: "compact", why: "Loads faster on mobile." },
@@ -421,6 +430,30 @@ export function createCommentMock({
           comments: [c],
         });
       };
+      add("Is the waitlist ready to open?", mine(), {
+        shape: "signoff",
+        canSignOff: true,
+        canReask: true,
+        signoffState: "split",
+        recommended: undefined,
+        decider: undefined,
+        to: [maya, other, mine()],
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        picks: [
+          { by: maya, optionId: "ready", at: at(12), typed: true },
+          { by: other, optionId: "ready", at: at(8), typed: true },
+          {
+            by: mine(),
+            optionId: "not_yet",
+            reason: "Check the approval email in Apple Mail.",
+            at: at(3),
+            typed: true,
+          },
+        ],
+      });
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],
@@ -466,6 +499,7 @@ export function createCommentMock({
         to: [mine(), maya, other, priya, lee, dana],
         decider: mine(),
         role: "decide",
+        canPass: true,
         picks: [
           { by: maya, optionId: "a", at: at(50), typed: true },
           { by: other, optionId: "a", at: at(45), typed: true },
@@ -1071,6 +1105,7 @@ export function createCommentMock({
       c.createdAt = new Date(Date.now() - 4 * 60_000).toISOString();
       c.ask = {
         question: "Ship the landing with the waitlist?",
+        recommended: { optionId: "ship", why: "The landing page is ready." },
         options: [
           {
             id: "ship",
@@ -1198,7 +1233,9 @@ export function createCommentMock({
   };
   const closeAsks = (t: CommentThread) => {
     for (const c of t.comments)
-      if (c.ask) c.ask.closed = t.status === "resolved";
+      if (c.ask)
+        c.ask.closed =
+          t.status === "resolved" || c.ask.signoffState === "ready";
   };
   const A = "*/api/v1/artifacts/:id/comments";
   const base = A;
@@ -1208,6 +1245,21 @@ export function createCommentMock({
   const answer = `${A}/:tid/comments/:cid/answer`;
   const challenge = `${A}/:tid/comments/:cid/answer/challenge`;
   const handlers = [
+    ...(seedDeciders
+      ? [
+          http.post(
+            "*/api/v1/artifacts/:id/mention-candidates",
+            async ({ request }) => {
+              const { q } = (await request.json()) as { q: string };
+              return HttpResponse.json({
+                items: other.name.toLowerCase().includes(q.toLowerCase())
+                  ? [other]
+                  : [],
+              });
+            },
+          ),
+        ]
+      : []),
     http.post(challenge, async ({ params }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
       if (bad) return bad;
@@ -1312,28 +1364,108 @@ export function createCommentMock({
         at: iso(),
         typed: true,
       };
+      if (c.ask.shape === "signoff") {
+        if (
+          !c.ask.canSignOff ||
+          (pick.optionId === "not_yet") !== !!j.data.reason
+        )
+          return err("bad_request", "Pick Ready or give a reason for Not yet");
+        c.ask.picks = [
+          ...(c.ask.picks ?? []).filter((p) => !p.by.me),
+          { ...pick, reason: j.data.reason },
+        ];
+        const ready = c.ask.picks.filter((p) => p.optionId === "ready").length;
+        c.ask.signoffState =
+          ready === c.ask.to.length
+            ? "ready"
+            : ready && c.ask.picks.some((p) => p.optionId === "not_yet")
+              ? "split"
+              : "waiting";
+        c.ask.canReask = c.ask.signoffState === "split" && c.author.me;
+        if (c.ask.signoffState === "ready") {
+          c.ask.closed = true;
+          c.ask.canSignOff = false;
+          c.ask.answer = { ...pick, yes: false };
+        }
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      }
       // #2381: a weigh-in is kept beside the decision, never the decision.
       c.ask.picks = [...(c.ask.picks ?? []).filter((p) => !p.by.me), pick];
       if (c.ask.role !== "weigh") c.ask.answer = { ...pick, yes: c.author.me };
       emit(String(params.id), open(String(params.id)));
       return HttpResponse.json(c);
     }),
-    http.post(`${A}/:tid/comments/:cid/ask/decider`, ({ params }) => {
-      const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
-      if (bad) return bad;
-      const c = list(String(params.id))
-        .find((x) => x.id === params.tid)
-        ?.comments.find((x) => x.id === params.cid);
-      if (!c?.ask) return err("not_found", "Not found");
-      if (!c.ask.canTakeBack)
-        return err("forbidden", "Only the person who asked can take it back");
-      c.ask.decider = mine();
-      c.ask.role = "decide";
-      c.ask.chosenBy = undefined;
-      c.ask.canTakeBack = undefined;
-      emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(c);
-    }),
+    http.post(
+      `${A}/:tid/comments/:cid/ask/decider`,
+      async ({ params, request }) => {
+        const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+        if (bad) return bad;
+        const c = list(String(params.id))
+          .find((x) => x.id === params.tid)
+          ?.comments.find((x) => x.id === params.cid);
+        if (!c?.ask) return err("not_found", "Not found");
+        const body = (await request.json()) as {
+          reaskTo?: string;
+          passTo?: string;
+          reason?: string;
+          expectedMoves?: number;
+        };
+        if (body.reaskTo) {
+          if (!c.ask.canReask || body.reaskTo !== other.id)
+            return err("conflict", "Open the ask again");
+          const next = comment(c.ask.question, mine());
+          next.ask = {
+            question: c.ask.question,
+            options: c.ask.options,
+            to: [mine(), other],
+            decider: other,
+            role: "weigh",
+            closed: false,
+            replaces: c.id,
+          };
+          c.ask.replacedBy = next.id;
+          c.ask.canReask = false;
+          c.ask.canSignOff = false;
+          list(String(params.id))
+            .find((t) => t.id === params.tid)
+            ?.comments.push(next);
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(next);
+        }
+        if (body.passTo) {
+          if (
+            !c.ask.canPass ||
+            body.passTo !== other.id ||
+            body.expectedMoves !== (c.ask.handoffs?.length ?? 0)
+          )
+            return err("conflict", "Open the ask again");
+          c.ask.handoffs = [
+            ...(c.ask.handoffs ?? []),
+            {
+              from: mine(),
+              to: other,
+              at: new Date().toISOString(),
+              reason: body.reason,
+            },
+          ];
+          c.ask.decider = other;
+          c.ask.role = "weigh";
+          c.ask.canPass = undefined;
+          c.ask.chosenBy = undefined;
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(c);
+        }
+        if (!c.ask.canTakeBack)
+          return err("forbidden", "Only the person who asked can take it back");
+        c.ask.decider = mine();
+        c.ask.role = "decide";
+        c.ask.chosenBy = undefined;
+        c.ask.canTakeBack = undefined;
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      },
+    ),
     http.get(base, async ({ params, request }) => {
       await delay(0);
       const bad = guard(params.id);

@@ -84,6 +84,8 @@ const RPC_ALLOWLIST = [
   "awaitProofLink",
   // #3425: read-only; returns live connected agent ids/roles/names and working start times.
   "busyOf",
+  "chatBinding",
+  "chatTarget",
   "closeAll",
   "codexCallCheck",
   "codexCallDecision",
@@ -110,6 +112,7 @@ const RPC_ALLOWLIST = [
   "listReach",
   "listRoleProposals",
   "listRoles",
+  "nameReservations",
   "namesOf",
   "observeRelease",
   "ownerAwayChanged",

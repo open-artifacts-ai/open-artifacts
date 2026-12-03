@@ -147,7 +147,7 @@ export function pictureHandlers(
       const b = bytes.get(pid);
       if (b)
         return new HttpResponse(b, { headers: { "Content-Type": b.type } });
-      if (pid.startsWith("fx_"))
+      if (pid.startsWith("fx_") || pid === "Pc5mXc7KpR4tWbZ2")
         return new HttpResponse(
           STAND_IN(
             pid === "fx_after" ? 140 : pid === "fx_error" ? 10 : 220,

@@ -92,7 +92,7 @@ const pushable = (item: NewItem): boolean =>
 
 /**
  * Writes the items whose person can still read the artifact now (a member,
- * not read-capped). Never the actor's own. One insert-or-ignore each.
+ * not read-capped). An agent can notify its own person by mentioning them.
  */
 export async function writeInboxItems(
   env: Env,
@@ -103,7 +103,10 @@ export async function writeInboxItems(
     // Who can still read what: one batch of member reads and one batch of
     // access reads per artifact, not a D1 call per recipient.
     const candidates = items.filter(
-      (it) => !(it.actor.kind === "user" && it.actor.ref === it.userId),
+      (it) =>
+        it.actor.kind !== "user" ||
+        it.actor.ref !== it.userId ||
+        (it.actor.agent && isPersonalMention(it)),
     );
     const users = await getUsers(env, [
       ...new Set(candidates.map((it) => it.userId)),
@@ -240,7 +243,7 @@ export async function deliverSharedMentions(
         !user ||
         isOutsideUser(env, user) ||
         c.author.kind === "guest" ||
-        c.author.ref === user.id
+        (c.author.ref === user.id && !c.author.agent)
       )
         continue;
       const key = `person:${c.id}`;
@@ -314,7 +317,7 @@ const ORDER: ItemKind[] = ["mention", "reply", "comment"];
 /**
  * A new thread or reply: the owner hears of a comment, the people already in a
  * thread hear of a reply, an agent's owner hears of an @-mention of it. One
- * item per person, the most specific kind. Never the author; a guest's comment
+ * item per person, the most specific kind. A guest's comment
  * mentions no one and tells no agent's owner; an agent's comment does not
  * count as its person being "in the thread".
  */

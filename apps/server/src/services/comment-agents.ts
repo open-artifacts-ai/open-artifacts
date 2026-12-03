@@ -505,6 +505,7 @@ export function commentNoticeText(
   /** #3139: the comment your user typed (a mention, reply or question), so the agent needs no read. */
   typedText?: string,
   workChoice = false,
+  pictureSummary?: string,
 ): string {
   const both =
     ids?.threadId && ids.commentId && isId(ids.threadId) && isId(ids.commentId);
@@ -536,6 +537,7 @@ export function commentNoticeText(
     } (version ${version}).`,
     url,
     ...idLine,
+    ...(pictureSummary ? [pictureSummary] : []),
     ...typed,
     ...readLine,
     // #3649: on every notice, ids or not, just before the tier tail (which stays last).
@@ -582,6 +584,7 @@ export async function notifyAgent(
   fromYourUser = false,
   /** #3139: that comment's text; sent only with `fromYourUser`. */
   typedText?: string,
+  pictureSummary?: string,
 ): Promise<DeliveryState> {
   const url = appOrigin(env) + viewerPath(artifactId);
   const roleId = roleIdFromKey(to.key);
@@ -607,6 +610,8 @@ export async function notifyAgent(
       fromYourUser,
       undefined,
       fromYourUser ? typedText : undefined,
+      false,
+      pictureSummary,
     ),
     // A reply to an ask's author coalesces per thread (#1614): replies sent
     // while its agent is away leave one waiting notice, never a pile.
@@ -675,6 +680,8 @@ export async function notifyAnswered(
   /** #2895: the answer is the person's own words (their own user's, typed): sent in the text. */
   ownWords?: string,
   workChoice = false,
+  pictureSummary?: string,
+  signedOff = false,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
@@ -704,16 +711,21 @@ export async function notifyAnswered(
           ? { toIdentity: to.identityId }
           : {}),
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      text: commentNoticeText(
-        "answered",
-        version,
-        url,
-        { threadId, commentId, artifactId },
-        fromYourUser,
-        ownWords,
-        undefined,
-        workChoice,
-      ),
+      text:
+        commentNoticeText(
+          "answered",
+          version,
+          url,
+          { threadId, commentId, artifactId },
+          fromYourUser,
+          ownWords,
+          undefined,
+          workChoice,
+          pictureSummary,
+        ) +
+        (signedOff
+          ? " Everyone is Ready. This sign-off records readiness only."
+          : ""),
       coalesceKey: `${artifactId}:${commentId}:answered`,
       notBefore: Date.now() + ANSWER_WINDOW_MS,
       threadId,
@@ -741,26 +753,17 @@ export async function notifyAskLater(
   /** The person who put it off, and when they will look (ms), with the time in their words ("tomorrow at 8:00"). */
   later: { userId: string; until: number; when: string },
 ): Promise<void> {
-  const targets = await askerAgents(env, artifactId, askerId, asker);
-  if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
-  const scope = newDeliveryScope();
-  for (const to of targets) {
-    const n: BusNotice = {
-      id: newId(),
+  await sendAskUpdate(
+    env,
+    artifactId,
+    version,
+    threadId,
+    commentId,
+    askerId,
+    asker,
+    {
       kind: "ask_later",
-      from: NOTICE_SENDER,
-      artifactId,
-      version,
-      url,
-      to: { namespace: to.namespace, name: to.name },
-      ...(to.roleId
-        ? { toRoleId: to.roleId }
-        : to.identityId
-          ? { toIdentity: to.identityId }
-          : {}),
-      ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      // Fixed words and the time only: no name, nothing a person typed.
       text: [
         `Open Artifacts: this ask was put off. It will be looked at ${later.when} (${new Date(later.until).toISOString()}).`,
         url,
@@ -769,11 +772,69 @@ export async function notifyAskLater(
       userId: later.userId,
       until: new Date(later.until).toISOString(),
       coalesceKey: `${artifactId}:${commentId}:later`,
+    },
+  );
+}
+
+export async function notifyAskPassed(
+  env: Env,
+  artifactId: string,
+  version: number,
+  threadId: string,
+  commentId: string,
+  askerId: string,
+  asker: AskerAddress | null,
+  userId: string,
+) {
+  await sendAskUpdate(
+    env,
+    artifactId,
+    version,
+    threadId,
+    commentId,
+    askerId,
+    asker,
+    {
+      kind: "ask_passed",
+      userId,
+      text: `The decider changed. Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
+      coalesceKey: `${artifactId}:${commentId}:passed`,
+    },
+  );
+}
+
+async function sendAskUpdate(
+  env: Env,
+  artifactId: string,
+  version: number,
+  threadId: string,
+  commentId: string,
+  askerId: string,
+  asker: AskerAddress | null,
+  update: Pick<BusNotice, "kind" | "text" | "userId" | "until" | "coalesceKey">,
+) {
+  const targets = await askerAgents(env, artifactId, askerId, asker);
+  const scope = newDeliveryScope();
+  for (const to of targets) {
+    const n: BusNotice = {
+      id: newId(),
+      ...update,
+      from: NOTICE_SENDER,
+      artifactId,
+      version,
+      url: appOrigin(env) + viewerPath(artifactId),
+      to: { namespace: to.namespace, name: to.name },
+      ...(to.roleId
+        ? { toRoleId: to.roleId }
+        : to.identityId
+          ? { toIdentity: to.identityId }
+          : {}),
+      ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
       threadId,
       commentId,
     };
     const out = await deliverNotice(env, askerId, n, scope);
-    logInfo("comment_notice", { artifactId, kind: "later", outcome: out });
+    logInfo("comment_notice", { artifactId, kind: update.kind, outcome: out });
   }
 }
 

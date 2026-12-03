@@ -481,6 +481,7 @@ export const AgentInfo = z.object({
   /** #2029: mail pending to an `away` agent, capped at 100. */
   waiting: z.number().int().min(1).max(100).optional(),
   global: z.boolean(),
+  name_chosen: z.boolean().optional(),
   /** The agent's machine (B13); absent when the hub is older. */
   machine_label: MachineLabelSchema.optional(),
   /** The agent's own status claim, from the hub. */
@@ -675,6 +676,7 @@ export const StatusReply = z.object({
         z.object({
           name: z.string(),
           kind: KIND_TOKEN,
+          name_chosen: z.boolean().optional(),
           /** Empty when the hub does not say which machine. */
           machine: z.string(),
           state: z.enum(["live", "queued"]),

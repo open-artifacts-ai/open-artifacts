@@ -1402,6 +1402,35 @@ export const commentPictures = sqliteTable(
   ],
 );
 
+export const chatPictures = sqliteTable(
+  "chat_pictures",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    /** The type the reservation asked for, then the checked one. */
+    type: text("type").notNull(),
+    r2Key: text("r2_key").notNull(),
+    /** Declared at reserve; the stored size after the PUT. */
+    bytes: integer("bytes").notNull(),
+    w: integer("w").notNull().default(0),
+    h: integer("h").notNull().default(0),
+    expectedSha256: text("expected_sha256"),
+    alt: text("alt"),
+    messageId: text("message_id"),
+    position: integer("position"),
+    createdAt: integer("created_at").notNull(),
+    /** Null until the PUT stored the bytes; -1 while one is in flight. */
+    receivedAt: integer("received_at"),
+  },
+  (t) => [
+    index("chat_pictures_artifact_idx").on(t.artifactId, t.messageId),
+    index("chat_pictures_user_idx").on(t.userId, t.createdAt),
+  ],
+);
+
 /**
  * Connected GitHub repositories (#2619 Step 1). Managed exclusively by org
  * owners/admins. `suspendedAt` marks installations or repos suspended/removed

@@ -54,6 +54,23 @@ test("Settings › Agents shows the three sections, with no box around them", as
   await expect(page.locator("[data-slot=card]")).toHaveCount(0);
 });
 
+for (const width of [1280, 390]) {
+  test(`checks who holds a bus name at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/settings/agents?mock=bus");
+    await page.getByLabel("Check a reserved name").fill("oa-manager");
+    await page.getByRole("button", { name: "Check name" }).click();
+    const result = page.getByRole("status", { name: "Name reservations" });
+    await expect(result).toContainText("oa-manager on");
+    await expect(result).toContainText("While live");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+  });
+}
+
 test("the old Agents › Namespaces link lands on Projects, same namespace", async ({
   page,
 }) => {

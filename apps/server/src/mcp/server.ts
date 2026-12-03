@@ -44,6 +44,7 @@ import {
 } from "./skill.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
+import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
@@ -201,6 +202,7 @@ export function createServer(ctx: McpContext): McpServer {
   enforceToolPolicy(server, t);
   registerArtifactTools(server, t);
   registerDataTools(server, t);
+  registerChatTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);

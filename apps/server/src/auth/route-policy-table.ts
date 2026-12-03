@@ -375,6 +375,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // settings (or its own chat setting): the handler applies chat_off, and a
   // guest may read but never write.
   [`GET ${ARTS}/chat`]: art("comments.read"),
+  [`POST ${ARTS}/chat/pictures`]: art("comments.write", { anon401: COMMENT }),
+  [`PUT ${ARTS}/chat/pictures/:pictureId`]: {
+    signed: "picture reservation signature",
+  },
+  [`GET ${ARTS}/chat/pictures/:pictureId`]: art("comments.read"),
   [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
@@ -705,7 +710,10 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_set: art("data.write"),
   artifact_data_update: art("data.write"),
   artifact_data_delete: art("data.write"),
+  list_chat: art("comments.read"),
+  post_chat: art("comments.write"),
   list_comments: art("comments.read"),
+  get_chat_picture: art("comments.read"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
   resolve_comment: art("comments.write"),

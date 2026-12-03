@@ -138,6 +138,7 @@ describe("comment tools over MCP", () => {
       content:
         "<h2 hidden>Plans &amp; costs</h2><h2>Plans <em>&amp; costs</em></h2><table><tr><td>Monthly total</table>",
     });
+    const labels: string[] = [];
     for (const [anchor, expected] of [
       [
         { kind: "element", heading: "Plans & costs" },
@@ -161,9 +162,10 @@ describe("comment tools over MCP", () => {
           anchor,
         }),
       );
-      const list = sc<CommentList>(
-        await tool(owner.client, "list_comments", { id }),
-      );
+      const result = await tool(owner.client, "list_comments", { id });
+      const list = sc<CommentList>(result);
+      labels.push(`${threadId}: "${expected.label}"`);
+      for (const label of labels) expect(textOf(result)).toContain(label);
       expect(list.threads.find((t) => t.id === threadId)?.anchor).toEqual({
         kind: "element",
         version: 1,

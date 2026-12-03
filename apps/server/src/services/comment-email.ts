@@ -2,7 +2,7 @@
 // told of a new thread or reply, once per comment, with the most specific
 // reason (ask, mention, reply, new thread). Best effort and out of band:
 // callers run it in the background and a failure only logs.
-import { viewerPath } from "@oa/shared";
+import { askPictureSummary, viewerPath } from "@oa/shared";
 import {
   accessLevel,
   callerOf,
@@ -226,7 +226,12 @@ export async function emailCommentRecipients(
     const logoUrl = `${origin}/email/logo@2x.png`;
     const url = `${origin}${viewerPath(j.artifactId)}?thread=${encodeURIComponent(j.threadId)}`;
     const settingsUrl = `${origin}/settings/profile`;
-    const excerpt = excerptOf(j.comment.body);
+    const excerpt = [
+      excerptOf(j.comment.body),
+      askPictureSummary(j.comment.ask),
+    ]
+      .filter(Boolean)
+      .join(" · ");
     let sent = 0;
     for (const e of eligible) {
       if (!won.has(e.id)) continue;

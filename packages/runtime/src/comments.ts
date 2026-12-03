@@ -5,13 +5,18 @@ import {
   createTextAnchor,
   createTextResolver,
   type PinBadge,
+  PROTOCOL_COMMENT_ENTRY,
   PROTOCOL_ELEMENT_PINS,
   type Resolution,
   type ShellToArtifact,
   type TextAnchor,
 } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
-import { elementPin, visibleBox } from "./element-pin.js";
+import {
+  elementPin,
+  resolveEarlierElement,
+  visibleBox,
+} from "./element-pin.js";
 import {
   indexText,
   nodeAtIndex,
@@ -52,6 +57,7 @@ type Slot = {
   state: Pos["state"];
   /** The highlight range (exact/partial), or the char beside a collapsed spot. */
   range: Range | null;
+  earlier?: ReturnType<typeof resolveEarlierElement>;
 };
 type Mode = "off" | "view" | "select" | "pin";
 type Pos = {
@@ -103,6 +109,9 @@ const OVERLAY_CSS = `
 /* Placing: a translucent accent bubble with a dashed edge. */
 .pin.ghost{background:#1f5fbf55;border:2px dashed #1f5fbf;box-sizing:border-box;box-shadow:none;pointer-events:none;color:#1f5fbf;line-height:26px}
 button.pin{border:0;padding:0}
+button.pin.fallback{border:2px dashed currentColor;background:white;color:#1f5fbf;line-height:26px}
+.pin.fallback::after{content:attr(data-from-version);position:absolute;left:0;top:100%;margin-top:3px;padding:2px 5px;border-radius:4px;background:white;color:#1f5fbf;font:600 11px/1.3 system-ui;white-space:nowrap;box-shadow:0 1px 3px #0004}
+.pin.fallback.flip-x::after{left:auto;right:0}
 .pin.ghost.initials{background:#1f5fbf;color:#fff;border:0;line-height:30px;box-shadow:0 0 0 2px #fff,0 0 0 4px #1f5fbf,0 3px 8px rgba(0,0,0,.3)}
 /* A pin whose page changed: a dashed outline outside the ring, not a colour alone, plus a title. */
 .pin.changed{outline:2px dashed #8a5a00;outline-offset:4px}
@@ -127,6 +136,14 @@ button.pin{border:0;padding:0}
 .dark .pin.ask{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
 .dark .pin.ask.face.dashed{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
 `;
+// The bottom tip is the hotspot. A crosshair remains available on browsers
+// which decline image cursors (including pages with a restrictive CSP).
+const PIN_CURSOR =
+  'html,body,body *{cursor:url("data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="32" viewBox="0 0 26 32"><path d="M13 30C11 26 2 18 2 12a11 11 0 1 1 22 0c0 6-9 14-11 18Z" fill="#1f5fbf" stroke="white" stroke-width="2"/><path d="M8 12h10m-5-5v10" stroke="white" stroke-width="2"/></svg>',
+  ) +
+  '") 13 30,crosshair!important}';
 const PAGE_CSS =
   "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}";
 
@@ -330,13 +347,15 @@ export function createComments(
    * ours with it, so it is adopted again by anything that can notice: a paint,
    * a page mutation, a click or a selection change.
    */
+  const pageCss = () =>
+    PAGE_CSS + (mode === "pin" && htmlPins() ? PIN_CURSOR : "");
   let sheet: CSSStyleSheet | undefined;
   const adoptSheet = () => {
     if (typeof CSSStyleSheet === "undefined") return;
     if (!sheet) {
       try {
         sheet = new CSSStyleSheet();
-        sheet.replaceSync(PAGE_CSS);
+        sheet.replaceSync(pageCss());
       } catch {
         return;
       }
@@ -437,6 +456,13 @@ export function createComments(
     const idx = getIndex();
     const resolve = createTextResolver(idx.text);
     slots = threads.map((thread): Slot => {
+      if (thread.anchor.kind === "element" && thread.earlierVersion)
+        return {
+          thread,
+          state: "pin",
+          range: null,
+          earlier: resolveEarlierElement(thread.anchor),
+        };
       if (thread.anchor.kind !== "text") {
         return { thread, state: "pin", range: null };
       }
@@ -559,6 +585,57 @@ export function createComments(
       marks.push(d);
       return d;
     };
+    function drawPin(s: Slot, x: number, y: number, isActive: boolean) {
+      const th = s.thread;
+      if (th.resolved && (th.anchor.kind === "element" || !isActive)) return;
+      const flip = flips(x, clampTop(y));
+      const cls = [
+        "pin",
+        isActive ? "on" : "",
+        th.resolved ? "resolved" : "",
+        th.changed ? "changed" : "",
+        th.ask && !th.resolved ? "ask" : "",
+        flip,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const d = mark(
+        cls,
+        x,
+        clampTop(y),
+        String(th.n ?? ""),
+        th.badge,
+        th.id,
+        !!th.ask && !th.resolved,
+      );
+      if (s.earlier?.fallback) {
+        const from = `from version ${th.anchor.version}`;
+        d.classList.add("fallback");
+        d.dataset.fromVersion = from;
+        d.title = from;
+        d.setAttribute(
+          "aria-label",
+          `${d.getAttribute("aria-label") ?? "Pin"}, ${from}`,
+        );
+      }
+      if (th.changed) d.title = "Changed since this was placed.";
+      d.addEventListener("click", () => open(th.id));
+      if (th.ask && !th.resolved) {
+        // #3128: the ring marks the ask, the chip names it: a colour alone
+        // is not the signal. Past the bubble, so the number or the initials
+        // stay visible; a flipped pin hangs the other way, so the chip does.
+        const chip = mark(
+          ["askchip", "at-pin", flip].filter(Boolean).join(" "),
+          x - (flip.includes("flip-x") ? 30 : 0),
+          clampTop(y),
+          "Ask",
+          undefined,
+          th.id,
+          "Ask",
+        );
+        chip.addEventListener("click", () => open(th.id));
+      }
+    }
     for (const s of list) {
       const th = s.thread;
       const isActive = !!th.active || th.id === flashId;
@@ -568,7 +645,11 @@ export function createComments(
           th.anchor.kind === "pin"
             ? pinBox(th.anchor)
             : htmlPins()
-              ? visibleBox(document.querySelector(th.anchor.path))
+              ? visibleBox(
+                  th.earlierVersion
+                    ? (s.earlier?.target ?? null)
+                    : document.querySelector(th.anchor.path),
+                )
               : null;
         if (!box) {
           out.push({ id: th.id, state: "pin", top: null });
@@ -582,46 +663,7 @@ export function createComments(
           top: clampTop(y),
           ...(element ? { x: clampTop(x), y: clampTop(y) } : {}),
         });
-        // A resolved thread is drawn (faded) only while it is the open one.
-        if (!th.resolved || isActive) {
-          const flip = flips(x, clampTop(y));
-          const cls = [
-            "pin",
-            isActive ? "on" : "",
-            th.resolved ? "resolved" : "",
-            th.changed ? "changed" : "",
-            th.ask && !th.resolved ? "ask" : "",
-            flip,
-          ]
-            .filter(Boolean)
-            .join(" ");
-          const d = mark(
-            cls,
-            x,
-            clampTop(y),
-            String(th.n ?? ""),
-            th.badge,
-            th.id,
-            !!th.ask && !th.resolved,
-          );
-          if (th.changed) d.title = "Changed since this was placed.";
-          d.addEventListener("click", () => open(th.id));
-          if (th.ask && !th.resolved) {
-            // #3128: the ring marks the ask, the chip names it: a colour alone
-            // is not the signal. Past the bubble, so the number or the initials
-            // stay visible; a flipped pin hangs the other way, so the chip does.
-            const chip = mark(
-              ["askchip", "at-pin", flip].filter(Boolean).join(" "),
-              x - (flip.includes("flip-x") ? 30 : 0),
-              clampTop(y),
-              "Ask",
-              undefined,
-              th.id,
-              "Ask",
-            );
-            chip.addEventListener("click", () => open(th.id));
-          }
-        }
+        drawPin(s, x, y, isActive);
         continue;
       }
       if (s.state === "orphan") {
@@ -1060,15 +1102,33 @@ export function createComments(
   // Esc in pin mode: the frame holds focus after a click, so tell the shell.
   // Not while an IME, a field or a modal owns the key, matching the shell's guard.
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || mode !== "pin") return;
+    const enter =
+      e.key.toLowerCase() === "c" &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.shiftKey &&
+      !e.repeat &&
+      !e.defaultPrevented &&
+      mode === "select" &&
+      htmlPins() &&
+      (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_COMMENT_ENTRY;
+    if (!enter && (e.key !== "Escape" || mode !== "pin")) return;
     if (e.isComposing) return;
-    const t = e.target;
     if (
-      t instanceof HTMLElement &&
-      (t.isContentEditable || t.closest(ESC_NOT_OURS) !== null)
+      e
+        .composedPath()
+        .some(
+          (t) =>
+            t instanceof HTMLElement &&
+            (t.isContentEditable || t.closest(ESC_NOT_OURS)),
+        )
     )
       return;
-    bridge.send({ oa: 1, type: "comment.escape" });
+    if (enter) {
+      e.preventDefault();
+      bridge.send({ oa: 1, type: "comment.pinMode" });
+    } else bridge.send({ oa: 1, type: "comment.escape" });
   }
 
   // A pointer down anywhere in the page but our own overlay: the shell drops
@@ -1084,6 +1144,10 @@ export function createComments(
     if (m.type === "comments.mode") {
       const was = mode;
       mode = m.mode;
+      if (was !== mode && htmlPins()) {
+        sheet?.replaceSync(pageCss());
+        adoptSheet();
+      }
       if (mode !== "pin") {
         hovered = null;
         paintHover();
@@ -1169,6 +1233,12 @@ export function createComments(
     adoptSheet();
     if (records.every(ours)) return;
     if (records.every((r) => r.type === "attributes")) {
+      if (
+        records.some((r) =>
+          ["id", "aria-label", "alt"].includes(r.attributeName ?? ""),
+        )
+      )
+        slots = null;
       // Visibility and layout can change without invalidating the text index.
       if (
         hovered ||

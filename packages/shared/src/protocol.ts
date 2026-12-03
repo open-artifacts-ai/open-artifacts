@@ -46,7 +46,10 @@ import { utf8Exceeds } from "./utf8.js";
  * document x/y positions. Both ends gate them on the peer announcement.
  */
 export const PROTOCOL_ELEMENT_PINS = 9;
-export const PROTOCOL_VERSION = PROTOCOL_ELEMENT_PINS;
+/** A newer HTML version can re-find an earlier version’s element or use its heading. */
+export const PROTOCOL_ELEMENT_VERSIONS = 10;
+export const PROTOCOL_COMMENT_ENTRY = 11;
+export const PROTOCOL_VERSION = PROTOCOL_COMMENT_ENTRY;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -368,6 +371,12 @@ export const ArtifactToShellSchema = z.union([
       )
       .max(ASK_SLOTS_MAX),
   }),
+  /** The reader pressed C in an HTML frame in selection mode. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("comment.pinMode"),
+  }),
   /**
    * Esc pressed in the frame while in pin mode: leave pin mode. Carries no
    * data; the shell acts only when it is in pin mode.
@@ -478,6 +487,7 @@ export const ShellToArtifactSchema = z.union([
     event: z.literal("db.offline"),
     collection: DataNameSchema,
   }),
+  z.strictObject({ oa: z.literal(1), type: z.literal("print") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("thumb.request") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("theme"), theme: Theme }),
   /** After a live swap: scroll to where the previous version's frame was. */
@@ -515,6 +525,7 @@ export const ShellToArtifactSchema = z.union([
           resolved: z.boolean().optional(),
           /** #1657: a pin whose page changed since it was placed (the card says so too). */
           changed: z.boolean().optional(),
+          earlierVersion: z.literal(true).optional(),
           /** #2019: what the pin's bubble shows (pins on images and pdfs only). */
           badge: PinBadgeSchema.optional(),
           /** #2426: an unanswered ask for this viewer: the mark is amber and says "Ask". */
