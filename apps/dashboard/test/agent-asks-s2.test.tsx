@@ -3,7 +3,7 @@ import { type Me, R, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { teammatesHandlers } from "../src/mockTeammates";
 import { whenText } from "../src/settings/AskHistory";
 import { installClock, settle } from "./clock";
@@ -49,8 +49,13 @@ const pickOption = async (label: string, option: string | RegExp) => {
   fireEvent.click(await screen.findByRole("option", { name: option }));
 };
 
-// A clock, not the wall (test/clock.ts).
+// A clock, not the wall (test/clock.ts), pinned to local midday: the history
+// fixture's "today" row is two minutes old, so the wall clock just after local
+// midnight made it "yesterday" (#2700).
 installClock();
+beforeEach(() => {
+  vi.setSystemTime(new Date(2026, 10, 19, 12, 0));
+});
 
 describe("Settings: Add a teammate", () => {
   const openDialog = async () => {
