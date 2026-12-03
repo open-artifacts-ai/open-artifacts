@@ -420,7 +420,7 @@ describe("the domain join", () => {
     mountLogin("/settings/login", "admin");
     expect(
       await screen.findByText(
-        "Seat limit for people who join by themselves: 25. 18 members now.",
+        "Seat limit for people who join by themselves: 25. 18 members now. Only the owner can change it.",
       ),
     ).toBeInTheDocument();
     expect(

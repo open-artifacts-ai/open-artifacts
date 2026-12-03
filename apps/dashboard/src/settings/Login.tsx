@@ -455,7 +455,8 @@ function SeatLimitField({
   if (!owner)
     return (
       <Line id="oa-login-seat-limit">
-        {SEAT_LIMIT.label}: {current}. {SEAT_LIMIT.now(s.members)}
+        {SEAT_LIMIT.label}: {current}. {SEAT_LIMIT.now(s.members)}{" "}
+        {SEAT_LIMIT.ownerOnly}
       </Line>
     );
   const save = async () => {

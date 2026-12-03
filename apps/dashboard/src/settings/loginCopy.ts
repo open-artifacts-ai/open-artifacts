@@ -80,6 +80,8 @@ export const SEAT_LIMIT = {
     `When this many members is reached, new people from your domains have to be invited. Each member adds ${price} a month.`,
   /** Under the field: how many members there are now. */
   now: (n: number) => (n === 1 ? "1 member now." : `${n} members now.`),
+  /** After the limit, for an admin. */
+  ownerOnly: "Only the owner can change it.",
   save: "Save limit",
   saved: "Saved.",
   failed: "Couldn't save the limit. Try again.",
