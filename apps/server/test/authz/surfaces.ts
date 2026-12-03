@@ -2646,11 +2646,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       }),
       allow: ok(200),
     },
+    // A write is a person in a browser: the probe sends the cookie session.
+    instance: true,
   },
   // #3313: idempotent, so a real delete of a host that is not there is 204.
   "DELETE /api/v1/sites/:host": {
     refuse: invalid(),
     real: { req: () => ({ path: "/docs.example.com" }), allow: ok(204) },
+    instance: true,
   },
   "PUT /api/v1/bus/run-version": {
     refuse: invalid(),
