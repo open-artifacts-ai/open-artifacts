@@ -504,8 +504,6 @@ type UploadRow = {
   content_type: string;
   path: string;
   consumed: number;
-  durable_key: string | null;
-  stage_phase: string | null;
   received_at: number | null;
   digest: string | null;
 };
@@ -567,11 +565,7 @@ export async function materialize(
     )
       .bind(JSON.stringify(ids))
       .all<UploadRow>();
-    for (const row of r.results) {
-      if (row.durable_key && row.stage_phase === "ready")
-        row.r2_key = row.durable_key;
-      rows.set(row.id, row);
-    }
+    for (const row of r.results) rows.set(row.id, row);
   }
   let total = 0;
   for (const f of plan.files) {
@@ -589,7 +583,6 @@ export async function materialize(
       row.artifact_id !== artifactId ||
       row.user_id !== userId ||
       row.consumed !== 0 ||
-      (row.durable_key && row.stage_phase !== "ready") ||
       row.path !== f.path
     )
       throw bad(f.path, "invalid_upload");

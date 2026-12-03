@@ -373,12 +373,3 @@ describe("GET /upgrade.md", () => {
     );
   });
 });
-
-it("served upgrade explains irreversible staging activation and truthful rollback recovery", async () => {
-  const md = await upgrade();
-  expect(md).toContain("Upload staging activation is one-way");
-  expect(md).toContain("--recover-upload-rollback");
-  expect(md).toContain("docs/ops/upload-staging.md");
-  expect(md).toContain("Only after rollback exits 0");
-  expect(md).toContain("do not report a successful rollback");
-});

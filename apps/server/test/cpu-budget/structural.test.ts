@@ -16,7 +16,6 @@ import {
   AUDIT_SWEEP_STATEMENTS,
   sweepAuditEvents,
 } from "../../src/services/audit.js";
-import { stagedUploadPrefix } from "../../src/services/upload-staging.js";
 import { fetchAndWait, login } from "../helpers.js";
 
 /** Binding calls by kind, i.e. the subrequests a request makes. */
@@ -317,55 +316,11 @@ describe("cron purge", () => {
     }
     const { env: e, n } = counted();
     expect(await purgeDeleted(e, Date.now())).toBe(50); // PURGE_BATCH
-    // One list and delete per legacy prefix. The 11 D1 calls per artifact
-    // include protocol/fence checks, legacy and lease handling, and the
-    // terminal batch. The scan itself uses two D1 calls.
+    // Per artifact: list + delete + DO destroy + one D1 batch.
     expect(n.r2).toBe(100);
     expect(n.do).toBe(50);
-    expect(n.d1).toBe(2 + 50 * 11);
+    expect(n.d1).toBe(51);
     expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
-    expect(await purgeDeleted(env, Date.now())).toBe(5);
-  }, 30_000);
-
-  it("the active window clears both prefixes, including durable bytes without a lease row", async () => {
-    const old = Date.now() - (LIMITS.softDeleteDays + 1) * 86400_000;
-    const ids: string[] = [];
-    for (let i = 0; i < 13; i++) {
-      const row = await env.DB.prepare(
-        `insert into artifacts (id, owner_id, title, format, created_at, updated_at, deleted_at)
-         values (lower(hex(randomblob(8))), ?, 'old staged artifact', 'html', ?, ?, ?)
-         returning id`,
-      )
-        .bind(userId, old, old, old + i)
-        .first<{ id: string }>();
-      if (!row) throw new Error("Missing staged fixture artifact");
-      const { id } = row;
-      ids.push(id);
-      await env.FILES.put(`files/${id}/v1/index.html`, "<p>old</p>");
-      await env.FILES.put(`${stagedUploadPrefix(id)}prepared`, "durable");
-    }
-    await env.DB.prepare(
-      "insert into settings (key, value) values ('upload_protocol', '2')",
-    ).run();
-    try {
-      const { env: e, n } = counted();
-      expect(await purgeDeleted(e, Date.now())).toBe(12);
-      expect(n.r2).toBe(48);
-      expect(n.do).toBe(12);
-      expect(n.d1).toBe(2 + 12 * 12);
-      expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
-      for (const [index, id] of ids.entries()) {
-        for (const prefix of [`files/${id}/`, stagedUploadPrefix(id)])
-          expect((await env.FILES.list({ prefix })).objects).toHaveLength(
-            index === 12 ? 1 : 0,
-          );
-      }
-      expect(await purgeDeleted(env, Date.now())).toBe(1);
-    } finally {
-      await env.DB.prepare(
-        "delete from settings where key = 'upload_protocol'",
-      ).run();
-    }
   }, 30_000);
 
   it("the audit retention sweep over a backlog is AUDIT_SWEEP_STATEMENTS D1 calls", async () => {

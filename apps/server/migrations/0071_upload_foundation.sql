@@ -1,5 +1,4 @@
--- oa:non-additive
--- oa:verify Existing upload rows retain their keys and consumed states. New staging leases use bounded member-scoped unique cells, and incompatible writes to those leases abort.
+-- Additive upload schema foundation only; no protocol activation or write guards.
 ALTER TABLE uploads ADD COLUMN stage_cell integer CHECK (stage_cell >= 0 AND stage_cell < 2000);--> statement-breakpoint
 ALTER TABLE uploads ADD COLUMN stage_revision integer NOT NULL DEFAULT 0;--> statement-breakpoint
 ALTER TABLE uploads ADD COLUMN stage_phase text;--> statement-breakpoint
@@ -16,20 +15,3 @@ CREATE UNIQUE INDEX uploads_durable_key_idx ON uploads(durable_key) WHERE durabl
 CREATE TABLE upload_legacy_gc (r2_key text PRIMARY KEY NOT NULL);--> statement-breakpoint
 CREATE TABLE upload_purge_fences (artifact_id text PRIMARY KEY NOT NULL, purge_now integer NOT NULL DEFAULT 0 CHECK (purge_now IN (0, 1)));--> statement-breakpoint
 CREATE TABLE upload_admission_rate (member_id text PRIMARY KEY NOT NULL, minute integer NOT NULL, starts integer NOT NULL);--> statement-breakpoint
-CREATE TRIGGER uploads_staged_update_guard BEFORE UPDATE ON uploads
-WHEN OLD.durable_key IS NOT NULL AND NEW.stage_revision <> OLD.stage_revision + 1
-BEGIN
-  SELECT RAISE(ABORT, 'upload protocol incompatible update');
-END;--> statement-breakpoint
-CREATE TRIGGER uploads_staged_delete_guard BEFORE DELETE ON uploads
-WHEN OLD.durable_key IS NOT NULL AND OLD.stage_phase IS NOT 'released'
-BEGIN
-  SELECT RAISE(ABORT, 'upload protocol incompatible delete');
-END;--> statement-breakpoint
-CREATE TRIGGER uploads_legacy_insert_guard BEFORE INSERT ON uploads
-WHEN NEW.durable_key IS NULL AND EXISTS (
-  SELECT 1 FROM settings WHERE key = 'upload_protocol' AND value = '2'
-)
-BEGIN
-  SELECT RAISE(ABORT, 'upload protocol incompatible insert');
-END;--> statement-breakpoint
