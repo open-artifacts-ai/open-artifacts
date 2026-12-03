@@ -1037,10 +1037,7 @@ function Viewer({
           <>
             {role === "guest" && authed ? (
               <GuestBar
-                sender={
-                  (artifact as { sharedBy?: { name: string } | null }).sharedBy
-                    ?.name ?? null
-                }
+                sender={artifact.sharedBy?.name ?? null}
                 hosted={hosted}
               />
             ) : (

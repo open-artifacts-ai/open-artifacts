@@ -139,11 +139,17 @@ describe("person @mention candidates", () => {
       expect.objectContaining({
         id: named.id,
         name: "Alex Brooks",
+        invited: true,
         canRead: false,
       }),
     ]);
     expect(await search(local)).toEqual([
-      expect.objectContaining({ id: unnamed.id, canRead: false }),
+      expect.objectContaining({
+        id: unnamed.id,
+        name: unnamed.email,
+        invited: true,
+        canRead: false,
+      }),
     ]);
     await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
@@ -153,6 +159,7 @@ describe("person @mention candidates", () => {
       expect.objectContaining({
         id: named.id,
         name: "Alex Brooks",
+        invited: true,
         canRead: true,
       }),
     ]);
@@ -160,17 +167,71 @@ describe("person @mention candidates", () => {
     expect(faces).toEqual([
       expect.objectContaining({
         id: unnamed.id,
-        name: expect.stringMatching(/^Invited member · [a-f0-9]{6}$/),
+        name: unnamed.email,
+        invited: true,
+        canRead: true,
       }),
     ]);
-    expect(JSON.stringify(faces)).not.toContain(local);
     expect(await search(local.replace("_", "x"))).toEqual([]);
     expect(await search(`${local}@x`)).toEqual([]);
     expect(await search("invite%")).toEqual([]);
     expect(await search(unnamed.email)).toEqual(faces);
+
+    // Posting a comment mentioning the unnamed invitee exposes address + invited to inside members,
+    // but masks both from guests and anonymous viewers (#3565, #2770).
+    const postRes = await api(app, R.comments(id), owner.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: `Can you check, @${unnamed.email}?`,
+        people: [unnamed.id],
+      },
+    });
+    expect(postRes.status).toBe(201);
+    const posted = (await postRes.json()) as {
+      comments: {
+        people?: { id: string; name: string; invited?: boolean }[];
+      }[];
+    };
+    expect(posted.comments[0]?.people).toEqual([
+      expect.objectContaining({
+        id: unnamed.id,
+        name: unnamed.email,
+        invited: true,
+      }),
+    ]);
+    const guest = await login(`guest-view-${tag}@partner.test`, "guest");
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `guest-view-${tag}@partner.test`, role: "viewer" },
+    });
+    const guestCommentsRes = await api(app, R.comments(id), guest.cookie);
+    expect(guestCommentsRes.status).toBe(200);
+    const guestComments = (await guestCommentsRes.json()) as {
+      threads: {
+        comments: {
+          people?: { id: string; name: string; invited?: boolean }[];
+        }[];
+      }[];
+    };
+    const guestPerson = guestComments.threads[0]?.comments[0]?.people?.[0];
+    expect(guestPerson).toMatchObject({ id: unnamed.id, name: "Member" });
+    expect(guestPerson?.invited).toBeUndefined();
+    expect(guestPerson?.name).not.toContain("@");
+
+    // Signing in replaces the invitee's name and drops the invited flag.
     const signedIn = await upsertOnLogin(E, named.email, "Alex Rivera");
     expect(signedIn?.name).toBe("Alex Rivera");
     expect(await search("broo")).toEqual([]);
+    const afterSignIn = await search("rivera");
+    expect(afterSignIn).toEqual([
+      expect.objectContaining({
+        id: named.id,
+        name: "Alex Rivera",
+        canRead: true,
+      }),
+    ]);
+    expect(afterSignIn[0]?.invited).toBeUndefined();
   });
 
   it("a display name marks someone who cannot read the page as canRead: false (#3376 part 2)", async () => {

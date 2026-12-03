@@ -224,8 +224,9 @@ async function startMocks() {
       }),
     );
   }
-  // #2590 (PROVISIONAL): a guest's artifact says who shared it (`sharedBy`);
-  // &sharedBy=none answers null. #2702: as the server does, the guest's own
+  // #2590/#3619: a guest's artifact says who shared it (`sharedBy`, now a
+  // real @oa/shared field); &sharedBy=none answers without it, as the server
+  // does for a guest who reached the page another way. #2702: as the server does, the guest's own
   // share decides can.comment (&share=viewer: View only; else Can comment).
   if (role === "guest")
     extra.push(
@@ -245,8 +246,9 @@ async function startMocks() {
             dataWrite: false,
             comment: params.get("share") !== "viewer",
           },
-          sharedBy:
-            params.get("sharedBy") === "none" ? null : { name: "Ada Lovelace" },
+          ...(params.get("sharedBy") === "none"
+            ? {}
+            : { sharedBy: { name: "Ada Lovelace" } }),
         });
       }),
     );

@@ -198,6 +198,36 @@ describe("publish into a space", () => {
     expect((await row(ownId))?.space_id).toBe(ed.userId);
   });
 
+  it("adding a space viewer delivers their earlier page mention (#3567)", async () => {
+    const space = await createSpace();
+    const author = await mk("author");
+    const viewer = await mk("viewer");
+    await addMember(space.id, author, "editor");
+    const page = await publishTo(author, {
+      spaceId: space.id,
+      visibility: "private",
+    });
+    const { id } = await json<{ id: string }>(page);
+    const mention = await call(R.comments(id), author.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: "Please review",
+        people: [viewer.userId],
+      },
+    });
+    expect(mention.status).toBe(201);
+    const count = () =>
+      one<{ n: number }>(
+        "select count(*) as n from inbox_items where user_id=? and artifact_id=? and kind='mention' and level='needs_you'",
+        viewer.userId,
+        id,
+      );
+    expect((await count())?.n).toBe(0);
+    await addMember(space.id, viewer, "viewer");
+    expect((await count())?.n).toBe(1);
+  });
+
   it("publish with spaceId = someone else's personal space → 404; nothing written", async () => {
     const a = await mk("pa");
     const b = await mk("pb");

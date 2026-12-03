@@ -1,5 +1,8 @@
 import type { CommentAuthor, CommentThread, ThreadAgent } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { commentsKey } from "../../api/comments";
+import { useMuteToggle } from "../../foryou/muteToggle";
 import { TXT } from "../ui";
 import { AuthorFace, initials, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
@@ -32,6 +35,51 @@ const Person = ({ a }: { a: CommentAuthor }) => (
     {initials(a.name)}
   </span>
 );
+
+/**
+ * #2921: mute one of your own agents from browser notifications, right where it
+ * talks. The server resolves the thread's agent from the post; the Muted list
+ * (here, or in Settings, Notifications) undoes it.
+ */
+function AgentMute({
+  a,
+  artifactId,
+  t,
+}: {
+  a: ThreadAgent;
+  artifactId: string;
+  t: CommentThread;
+}) {
+  const qc = useQueryClient();
+  // Muted or not comes from the server (ThreadAgent.muted), so it holds across
+  // reopening and reloads; no identity id ever reaches the page.
+  const m = useMuteToggle(
+    {
+      kind: "agent",
+      post: { kind: "agent", artifactId, threadId: t.id, agentKey: a.key },
+      muted: a.muted === true,
+      changed: () =>
+        void qc.invalidateQueries({ queryKey: commentsKey(artifactId) }),
+    },
+    a.name,
+  );
+  if (!m.available || !m.loaded) return null;
+  return (
+    <button
+      type="button"
+      data-agent-mute={a.key}
+      aria-label={
+        m.muted
+          ? `Unmute ${a.name} in browser notifications`
+          : `Mute ${a.name} in browser notifications`
+      }
+      className="cursor-pointer whitespace-nowrap rounded-md border-0 bg-transparent p-0 px-1 text-[length:var(--oa-text-xs)] text-muted-foreground underline hover:text-foreground"
+      onClick={m.toggle}
+    >
+      {m.muted ? "Unmute" : "Mute"}
+    </button>
+  );
+}
 
 /**
  * #2174: who is in this thread, at its top right. People are circles, agents
@@ -246,6 +294,9 @@ export function ThreadParticipants({
                             : "Another agent"}
                         </button>
                       </Tip>
+                    )}
+                    {a.canMute && (
+                      <AgentMute a={a} artifactId={api.artifactId} t={t} />
                     )}
                     {mayRemove(a) && !off && (
                       <button

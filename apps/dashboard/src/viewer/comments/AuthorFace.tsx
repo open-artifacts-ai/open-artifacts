@@ -3,9 +3,13 @@ import { Bot } from "lucide-react";
 import { AppMark, agentLocation, tidyToken } from "../../bus/AgentApp";
 import { AnimalIcon } from "../presence/animals";
 
-/** Up to two initials of a display name. */
+/** Up to two initials of a display name, or the first letter of an invited email address (#3565). */
 export function initials(name: string): string {
-  const w = name.trim().split(/\s+/).filter(Boolean);
+  const trimmed = name.trim();
+  if (trimmed.includes("@")) {
+    return (Array.from(trimmed)[0] ?? "?").toUpperCase();
+  }
+  const w = trimmed.split(/\s+/).filter(Boolean);
   const first = (x?: string) => Array.from(x ?? "")[0] ?? "";
   const out =
     w.length > 1
@@ -101,12 +105,18 @@ export function AuthorFace({
   small?: boolean;
 }) {
   if (a.kind !== "agent") {
+    const invited = a.invited === true;
     return (
       <span
         aria-hidden="true"
         title={a.handle ? `${a.name} @${a.handle}` : undefined}
         data-avatar=""
-        className={`flex ${small ? "size-4 text-[8px]" : "size-6 text-[length:var(--oa-text-xs)]"} shrink-0 items-center justify-center rounded-full border border-primary/30 bg-primary/10 font-medium text-foreground`}
+        data-invited={invited ? "true" : undefined}
+        className={`flex ${small ? "size-4 text-[8px]" : "size-6 text-[length:var(--oa-text-xs)]"} shrink-0 items-center justify-center rounded-full font-medium ${
+          invited
+            ? "border-[1.5px] border-dashed border-muted-foreground bg-transparent text-muted-foreground"
+            : "border border-primary/30 bg-primary/10 text-foreground"
+        }`}
       >
         {initials(a.name)}
       </span>

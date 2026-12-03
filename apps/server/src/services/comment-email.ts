@@ -3,8 +3,14 @@
 // reason (ask, mention, reply, new thread). Best effort and out of band:
 // callers run it in the background and a failure only logs.
 import { viewerPath } from "@oa/shared";
-import { accessLevel, callerOf, capOfCaller } from "../auth/authz.js";
-import { capsReads, isGuestRole } from "../auth/policy.js";
+import {
+  accessLevel,
+  callerOf,
+  canCtx,
+  capOfCaller,
+  inheritedCommentAccess,
+} from "../auth/authz.js";
+import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import {
   COMMENT_UNSUB_PATH,
@@ -20,8 +26,16 @@ import { appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { noteTestCommentEmail } from "../test-hooks/comment-email.js";
 import { getSettings } from "./members.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { getUser } from "./users.js";
+
+// `false` in release builds (build-flags.d.ts): no reference to test-hooks/.
+const noteCommentEmail =
+  typeof __OA_TEST_HOOKS_ALLOWED__ !== "undefined" &&
+  __OA_TEST_HOOKS_ALLOWED__ === true &&
+  noteTestCommentEmail;
 
 /** At most one comment email per (thread, person) in this window. */
 export const COMMENT_EMAIL_WINDOW_MS = 15 * 60 * 1000;
@@ -36,7 +50,11 @@ type Job = {
   comment: StoredComment;
   /** A reply (tells the thread's people) rather than a new thread (tells the owner). */
   reply: boolean;
+  /** #3565: user ids newly granted share access alongside this comment. */
+  shared?: ReadonlyMap<string, "commenter" | "viewer">;
   now?: number;
+  /** Deliver only this newly readable person mention after a share. */
+  deferredMention?: string;
 };
 
 const ORDER: CommentEmailReason[] = ["ask", "mention", "reply", "thread"];
@@ -51,14 +69,17 @@ async function recipients(
   j: Job,
 ): Promise<Map<string, CommentEmailReason>> {
   const c = j.comment;
+  if (j.deferredMention) return new Map([[j.deferredMention, "mention"]]);
   const by = new Map<CommentEmailReason, Set<string>>(
     ORDER.map((r) => [r, new Set<string>()]),
   );
   for (const p of c.ask?.to ?? [])
     if (p.kind === "user") by.get("ask")?.add(p.key);
-  // A mention names an agent, not a person: nobody is emailed for it (the
-  // agent's person is not told). The "mention" reason stays for when a
-  // mention can name a person.
+  // #3564: a person @-mention emails the mentioned person (guests cannot
+  // mention people, matching inbox-items.ts). An agent mention in `c.mentions`
+  // still emails no one (the agent's person is not told).
+  if (c.author.kind !== "guest")
+    for (const id of c.people ?? []) by.get("mention")?.add(id);
   if (j.reply) {
     const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
     for (const x of t.comments)
@@ -135,6 +156,9 @@ export async function emailCommentRecipients(
       id: string;
       email: string;
       reason: CommentEmailReason;
+      invited: boolean;
+      canReply: boolean;
+      sharedRole?: "commenter" | "viewer";
     }[] = [];
     for (const [id, reason] of await recipients(env, j)) {
       const user = await getUser(env, id);
@@ -143,20 +167,45 @@ export async function emailCommentRecipients(
       if (
         !user ||
         isGuestRole(user.role) ||
+        (reason === "mention" && isOutsideUser(env, user)) ||
         capsReads(capOfCaller(callerOf(user)))
       )
         continue;
       const pref = await stmt(
         env.DB,
-        "select comment_email as v from users where id = ?",
+        "select comment_email as v, invited_at as invitedAt, last_seen_at as lastSeenAt from users where id = ?",
       )
         .bind(id)
-        .first<{ v: number }>();
+        .first<{
+          v: number;
+          invitedAt: number | null;
+          lastSeenAt: number | null;
+        }>();
       if (!pref || pref.v !== 1) continue;
       // Access now, not when the comment was posted.
-      if (!(await accessLevel(env, callerOf(user), j.artifactId))?.artifact)
-        continue;
-      eligible.push({ id, email: user.email, reason });
+      const caller = callerOf(user);
+      const access = await accessLevel(env, caller, j.artifactId);
+      if (!access?.artifact) continue;
+      const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
+      const sharedRole = j.shared?.get(id);
+      const canReply = can(access.level, "comments.write", {
+        ...canCtx(caller, access.artifact),
+        personal: access.personal,
+        shareRole: access.shareRole,
+        inheritedCommentAccess: inheritedCommentAccess(
+          caller,
+          access.artifact.visibility,
+          access.spaceRank,
+        ),
+      });
+      eligible.push({
+        id,
+        email: user.email,
+        reason,
+        invited,
+        canReply,
+        ...(sharedRole ? { sharedRole } : {}),
+      });
     }
     if (eligible.length === 0) return 0;
     const at = new Date(now).toISOString();
@@ -174,6 +223,7 @@ export async function emailCommentRecipients(
       getSettings(env),
     ]);
     const origin = appOrigin(env);
+    const logoUrl = `${origin}/email/logo@2x.png`;
     const url = `${origin}${viewerPath(j.artifactId)}?thread=${encodeURIComponent(j.threadId)}`;
     const settingsUrl = `${origin}/settings/profile`;
     const excerpt = excerptOf(j.comment.body);
@@ -201,6 +251,18 @@ export async function emailCommentRecipients(
               unsubUrl,
               settingsUrl,
               leftOut,
+              ...(e.invited
+                ? {
+                    invited: {
+                      instance: settings.name,
+                      email: e.email,
+                      appHost: env.APP_HOST,
+                      logoUrl,
+                      canReply: e.canReply,
+                      ...(e.sharedRole ? { sharedRole: e.sharedRole } : {}),
+                    },
+                  }
+                : {}),
             }),
           { kind: "comment", instance: settings.name, now, outcome },
         );
@@ -214,8 +276,15 @@ export async function emailCommentRecipients(
           await addLeftOut(env, e.id, now, back).catch(() => undefined);
       }
       // The slot is spent only by a send that went out.
-      if (ok) sent++;
-      else
+      if (ok) {
+        sent++;
+        if (noteCommentEmail)
+          await noteCommentEmail(env, e.email, {
+            reason: e.reason,
+            artifactId: j.artifactId,
+            threadId: j.threadId,
+          });
+      } else
         await stub
           .commentsEmailRefund({ threadId: j.threadId, userId: e.id, at })
           .catch(() => undefined);

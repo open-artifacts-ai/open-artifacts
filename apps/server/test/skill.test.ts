@@ -515,7 +515,7 @@ describe("skill.md drift", () => {
     for (const h of ["pi", "omp"] as const) {
       const md = await (await get(`${APP}/skill.md?harness=${h}`)).text();
       expect(md).toContain(
-        "Several harnesses read this copy, and each names the bus tools differently: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode. Use the names your harness shows.",
+        "Several harnesses share this copy with different bus tool names: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode and CyberStrike. Use your harness's names.",
       );
       expect(md).not.toContain("This copy is for one harness");
       shared.push(md);
@@ -536,7 +536,7 @@ describe("skill.md drift", () => {
     const offPi = await (
       await get(`${APP}/skill.md?harness=pi`, {}, E({ BUS_HUB: undefined }))
     ).text();
-    expect(offPi).not.toContain("Several harnesses read this copy");
+    expect(offPi).not.toContain("Several harnesses share this copy");
   });
 
   it("304s a harness ETag and 200s the plain one", async () => {

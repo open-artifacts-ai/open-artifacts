@@ -15,6 +15,7 @@ import {
   TestAuditInputSchema,
   type TestAuditResult,
   TestCodeCapsResetInputSchema,
+  TestCommentEmailLatestInputSchema,
   TestDirectoryGroupsInputSchema,
   TestDirectoryHeldInputSchema,
   type TestHookRefusal,
@@ -48,6 +49,7 @@ import {
 } from "../services/members.js";
 import { getUserWithEpoch, insertUser, toMember } from "../services/users.js";
 import { b64urlEncode, sameKey } from "../util/crypto.js";
+import { readTestCommentEmail } from "./comment-email.js";
 import { type HookEnv, testHooksOn } from "./on.js";
 import { OTP_WAIT_CAP_MS } from "./otp-wait.js";
 
@@ -222,6 +224,7 @@ const BEARER = /^\s*Bearer\s+(\S+)\s*$/i;
 type HookName =
   | "session"
   | "otp_latest"
+  | "comment_email_latest"
   | "oauth_client"
   | "audit"
   | "code_caps_reset"
@@ -238,19 +241,21 @@ const hookName = (path: string): HookName =>
     ? "session"
     : path === TEST_HOOKS.otpLatest
       ? "otp_latest"
-      : path === TEST_HOOKS.oauthClient
-        ? "oauth_client"
-        : path === TEST_HOOKS.audit
-          ? "audit"
-          : path === TEST_HOOKS.codeCapsReset
-            ? "code_caps_reset"
-            : path === TEST_HOOKS.directoryGroups
-              ? "directory_groups"
-              : path === TEST_HOOKS.directoryHeld
-                ? "directory_held"
-                : path === TEST_HOOKS.peoplePurge
-                  ? "people_purge"
-                  : "unknown";
+      : path === TEST_HOOKS.commentEmailLatest
+        ? "comment_email_latest"
+        : path === TEST_HOOKS.oauthClient
+          ? "oauth_client"
+          : path === TEST_HOOKS.audit
+            ? "audit"
+            : path === TEST_HOOKS.codeCapsReset
+              ? "code_caps_reset"
+              : path === TEST_HOOKS.directoryGroups
+                ? "directory_groups"
+                : path === TEST_HOOKS.directoryHeld
+                  ? "directory_held"
+                  : path === TEST_HOOKS.peoplePurge
+                    ? "people_purge"
+                    : "unknown";
 
 // directory_groups seed: `test-` ids with an email exactly under TEST_DOMAIN
 // only, enforced here in SQL too (no LIKE wildcards), so a handler slip can't
@@ -773,6 +778,18 @@ export function mountTestHooks(app: AppType): void {
       return "code" in got
         ? c.json({ code: got.code })
         : refused("no_code", { outcome: got.outcome });
+    }
+
+    if (hook === "comment_email_latest") {
+      const input = TestCommentEmailLatestInputSchema.safeParse(body);
+      const email = input.success ? normalizeEmail(input.data.email) : null;
+      if (!email || !inTestDomain(env, email)) {
+        await audit(env, hook, ip, "refused", email ? { email } : {});
+        return refused("bad_input");
+      }
+      const got = await readTestCommentEmail(env, email);
+      await audit(env, hook, ip, got ? "ok" : "none", { email });
+      return got ? c.json({ email, ...got }) : refused("no_email");
     }
 
     if (hook === "code_caps_reset") {

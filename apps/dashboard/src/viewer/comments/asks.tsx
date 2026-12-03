@@ -306,6 +306,19 @@ function useDetail() {
   const float = useRef<HTMLSpanElement>(null);
   const [shift, setShift] = useState(0);
   const open = hover || focus || tap;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setHover(false);
+      setFocus(false);
+      setTap(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured once per opening
   useLayoutEffect(() => {
     const t = float.current;
@@ -419,6 +432,55 @@ function MarkedChip({
           {...float}
         >
           {detail}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** #3565: a posted mention pill for an invited member who hasn't signed in yet. */
+function InvitedPersonChip({
+  text,
+  person,
+}: {
+  text: string;
+  person: CommentAuthor;
+}) {
+  const { open, props, float } = useDetail();
+  const did = useId();
+  const detail = "Invited, hasn't signed in yet. Sent by email.";
+  return (
+    <span className="relative inline-block align-middle">
+      <span id={did} hidden>
+        {`${person.name}: ${detail}`}
+      </span>
+      <button
+        type="button"
+        data-mention-chip=""
+        data-invited="true"
+        aria-describedby={did}
+        aria-expanded={open}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-warning-soft)] px-1.5 py-0.5 font-[inherit] text-[length:inherit] font-medium text-[var(--oa-warning)]"
+        {...props}
+      >
+        <span
+          aria-hidden="true"
+          data-invited-dot=""
+          className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
+        />
+        {text}
+      </button>
+      {open && (
+        <span
+          role="tooltip"
+          data-invited-detail=""
+          className={`${FLOAT} left-0 w-[230px] min-w-0 whitespace-normal ${TXT}`}
+          {...float}
+        >
+          <strong className="block truncate font-semibold">
+            {person.name}
+          </strong>
+          <span className="text-muted-foreground">{detail}</span>
         </span>
       )}
     </span>
@@ -1433,8 +1495,11 @@ export function AskBlock({
 /** The @ picker's matches for the text before the caret, or null when no mention is being typed. */
 export function mentionQuery(before: string): string | null {
   // A trailing "-" or "." is punctuation after the name ("@Bob-"), not part of it.
-  const m = /(?:^|\s)@([\w .-]{0,40}?)[.-]*$/.exec(before);
-  return m ? (m[1] ?? "") : null;
+  // Also allow an email address after "@" ("@pablo.reyes@mit.edu") without swallowing prior "@Name " tokens.
+  const m = /(?:^|\s)@((?:[\w.+-]+@[\w.-]+|[\w .-]{0,40}?))[.-]*$/.exec(before);
+  if (!m) return null;
+  const q = m[1] ?? "";
+  return q.length <= 40 ? q : null;
 }
 
 /**
@@ -1462,6 +1527,8 @@ export function matchAgents(
 
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
+
 /**
  * Keys of the agents named as "@Name" in the text: after the start or
  * whitespace (so not in an email), before the end, whitespace or punctuation.
@@ -1483,10 +1550,7 @@ export function mentionSpans(
   let rest = text;
   const out: { key: string; start: number; end: number }[] = [];
   for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(
-      `(^|\\s)@${esc(a.name)}(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))`,
-      "i",
-    );
+    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
     const m = re.exec(rest);
     if (!m) continue;
     const at = m.index + (m[1]?.length ?? 0);
@@ -1531,7 +1595,50 @@ export function atomicBackspace(
   return s ? { start: s.start, end: s.end } : null;
 }
 
-const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
+/**
+ * #2306: the `@Name` tokens in the text that name no listed agent. A token is
+ * `@` at the start or after whitespace, then capitalised words ("@OA Platform
+ * how" is "OA Platform"). Lower-case words, emails, "@ 5pm" and code never
+ * count, so the warning stays rare and right.
+ */
+export function unmatchedMentions(
+  text: string,
+  agents: readonly ArtifactAgent[],
+): string[] {
+  let rest = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) =>
+    " ".repeat(m.length),
+  );
+  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
+    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+    for (;;) {
+      const m = re.exec(rest);
+      if (!m) break;
+      const at = m.index + (m[1]?.length ?? 0);
+      rest =
+        rest.slice(0, at) +
+        " ".repeat(a.name.length + 1) +
+        rest.slice(at + a.name.length + 1);
+    }
+  }
+  const out: string[] = [];
+  const re = /(^|\s)@([A-Z][\w]*(?:[ \t]+[A-Z][\w]*)*)(?!\.\w|[\w@/])/g;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const name = m[2] ?? "";
+    if (!out.some((n) => n.toLowerCase() === name.toLowerCase()))
+      out.push(name);
+  }
+  return out;
+}
+
+/** #2306: inline status line for `@Name` tokens that match no listed agent or picked person. */
+export function unmatchedMessage(names: readonly string[]): string {
+  const tail =
+    "won't be notified. To notify someone, pick them from the @ list.";
+  const [a, b] = names;
+  if (a && names.length === 1) return `@${a} ${tail}`;
+  if (a && b && names.length === 2) return `@${a} and @${b} ${tail}`;
+  return `@${a}, @${b} and ${names.length - 2} more ${tail}`;
+}
 
 /** Drops every `@name` that `mentionedKeys` would count (same boundary), with a
     trailing `'s` and the space before it. An `@name` that is the start of a longer agent's
@@ -1631,6 +1738,21 @@ function mentioned(
       last = end;
       continue;
     }
+    if (!guest && face?.person?.invited) {
+      out.push(
+        <InvitedPersonChip
+          key={at}
+          text={
+            face.person.handle
+              ? `${face.person.name} @${face.person.handle}`
+              : body.slice(at, end)
+          }
+          person={face.person}
+        />,
+      );
+      last = end;
+      continue;
+    }
     out.push(
       <span
         key={at}
@@ -1654,14 +1776,14 @@ function mentioned(
   return out;
 }
 
-/** Who gets notified: the mentioned agents and readable people. */
+/** Who gets notified: the mentioned agents and readable signed-in people (invitees have their own note). */
 export function notifyNames(
   text: string,
-  agents: readonly (ArtifactAgent & { canRead?: boolean })[],
+  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[],
 ): string[] {
   const keys = new Set(mentionedKeys(text, agents));
   return agents
-    .filter((a) => keys.has(a.key) && a.canRead !== false)
+    .filter((a) => keys.has(a.key) && a.canRead !== false && !a.invited)
     .map((a) => a.name);
 }
 
@@ -1672,7 +1794,7 @@ export function MentionChips({
   onRemove,
 }: {
   text: string;
-  agents: readonly (ArtifactAgent & { canRead?: boolean })[];
+  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[];
   onRemove: (a: ArtifactAgent) => void;
 }) {
   const keys = mentionedKeys(text, agents);
@@ -1686,8 +1808,20 @@ export function MentionChips({
             <li
               key={a.key}
               data-chip={a.key}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--oa-accent-soft)] py-0.5 pr-1 pl-2 text-[var(--oa-accent-fg)]"
+              data-invited={a.invited ? "true" : undefined}
+              className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 ${
+                a.invited
+                  ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
+                  : "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+              }`}
             >
+              {a.invited && (
+                <span
+                  aria-hidden="true"
+                  data-invited-dot=""
+                  className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
+                />
+              )}
               @{a.name}
               <button
                 type="button"
@@ -1989,8 +2123,17 @@ export function MentionMenu({
   }, [anchorRef]);
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
   const grouped = matches.some((a) => a.owner && a.askState);
-  const row = (a: ArtifactAgent & { canRead?: boolean }, i: number) => {
-    const noAccess = isPersonKey(a.key) && a.canRead === false;
+  const row = (
+    a: ArtifactAgent & {
+      personName?: string;
+      canRead?: boolean;
+      invited?: boolean;
+    },
+    i: number,
+  ) => {
+    const isPerson = isPersonKey(a.key);
+    const noAccess = isPerson && a.canRead === false;
+    const isInvited = isPerson && a.invited === true;
     return (
       <div
         key={a.key}
@@ -2007,8 +2150,16 @@ export function MentionMenu({
           if (a.askState !== "off") onPick(a);
         }}
       >
-        {isPersonKey(a.key) ? (
-          <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
+        {isPerson ? (
+          <AuthorFace
+            a={{
+              kind: "user",
+              name: a.personName ?? a.name,
+              me: false,
+              ...(isInvited ? { invited: true } : {}),
+            }}
+            small
+          />
         ) : (
           <>
             {!isUnknown(a) && (
@@ -2022,15 +2173,29 @@ export function MentionMenu({
         )}
         <span className="flex min-w-0 flex-1 flex-col">
           <b
-            className={`min-w-0 truncate font-semibold ${a.state === "away" ? MUTED : ""}`}
+            className={`flex min-w-0 items-center gap-1.5 font-semibold ${a.state === "away" ? MUTED : ""}`}
           >
-            {rowName(a)}
+            <span className="min-w-0 truncate">{rowName(a)}</span>
+            {isInvited && (
+              <span
+                data-invited-badge=""
+                className="shrink-0 rounded-full bg-[var(--oa-warning-soft)] px-[7px] text-[11px] leading-[18px] font-semibold text-[var(--oa-warning)]"
+              >
+                Invited
+              </span>
+            )}
           </b>
-          {noAccess ? (
+          {isInvited ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              {noAccess
+                ? "Hasn't signed in · can't see this page"
+                : "Hasn't signed in · gets an email"}
+            </span>
+          ) : noAccess ? (
             <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
               Can't see this page
             </span>
-          ) : isPersonKey(a.key) ? (
+          ) : isPerson ? (
             <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
               Person
             </span>

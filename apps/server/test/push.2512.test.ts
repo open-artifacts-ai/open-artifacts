@@ -1455,6 +1455,45 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
     );
   });
 
+  it("#2921: a muted connection is not pushed, whether or not its agent also has a bus identity", async () => {
+    const { E } = await world();
+    const { u } = await enroll(E);
+    await env.DB.prepare(
+      "insert into inbox_mutes (user_id, kind, target_id, name, created_at) values (?, 'agent', 'g:grant-muted', 'Claude', ?)",
+    )
+      .bind(u.userId, T0)
+      .run();
+    const { sent } = fakePush();
+    await queuePush(
+      E,
+      [u.userId],
+      item("ask:g1", {
+        agentKey: "idn-free g:grant-muted",
+        askerRef: u.userId,
+      }),
+      T0,
+    );
+    await queuePush(
+      E,
+      [u.userId],
+      item("ask:g2", { agentKey: "g:grant-muted", askerRef: u.userId }),
+      T0,
+    );
+    await drainPush(E, T0);
+    expect(sent).toHaveLength(0);
+    await queuePush(
+      E,
+      [u.userId],
+      item("ask:g3", {
+        agentKey: "idn-free g:grant-other",
+        askerRef: u.userId,
+      }),
+      T0 + BUNDLE_MS,
+    );
+    await drainPush(E, T0 + BUNDLE_MS);
+    expect(sent).toHaveLength(1);
+  });
+
   it("a put-off item whose time has come is pushed once; a closed ask, an old return and a returned one are not", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E, { browserAllAsks: false });

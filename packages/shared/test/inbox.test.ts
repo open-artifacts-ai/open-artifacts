@@ -223,3 +223,34 @@ describe("notifications contract", () => {
     ).toBe(false);
   });
 });
+
+describe("InboxItem excerpt (#2570)", () => {
+  const item = (excerpt: string) =>
+    InboxSchema.safeParse({
+      needsYou: [],
+      later: [],
+      updates: [
+        {
+          id: "itm:m",
+          level: "update",
+          kind: "mention",
+          artifact: { id: "a1", title: "Plan" },
+          actor: { kind: "user", name: "Sam", me: false },
+          text: "Sam mentioned you",
+          excerpt,
+          href: "/a/a1",
+          createdAt: "2026-11-14T10:00:00.000Z",
+          readAt: null,
+        },
+      ],
+      cursor: null,
+      counts: { needsYou: 0, unreadUpdates: 1 },
+    }).success;
+
+  it("counts 120 characters as the server does: code points, not UTF-16 units", () => {
+    expect(item("🎉".repeat(120))).toBe(true);
+    expect(item("🎉".repeat(121))).toBe(false);
+    expect(item("a".repeat(120))).toBe(true);
+    expect(item("a".repeat(121))).toBe(false);
+  });
+});

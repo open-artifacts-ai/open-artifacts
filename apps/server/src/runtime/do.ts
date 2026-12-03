@@ -2393,6 +2393,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Page through live person mentions after a grant, including pre-upgrade comments. */
+  commentsOpenMentions(userId: string | null, after: number) {
+    this.ensureSchema();
+    return this.sql
+      .exec<{
+        cursor: number;
+        userId: string;
+        threadId: string;
+        id: string;
+        body: string;
+        author: string;
+        createdAt: string;
+        editedAt: string | null;
+        held: number;
+      }>(
+        `select m.rowid as cursor, m.key as userId, t.id as threadId,
+              c.id, c.body, c.author, c.created_at as createdAt, c.edited_at as editedAt,
+              exists(select 1 from comment_targets h where h.comment_id = c.id and h.kind = 'held' and h.owner = m.key) as held
+         from comment_targets m join comment_threads t on t.id = m.thread_id join comments c on c.id = m.comment_id
+        where m.kind = 'person' and m.state in ('deferred','noted') and t.status = 'open'
+          and (?1 is null or m.key = ?1) and m.rowid > ?2 order by m.rowid limit 50`,
+        userId,
+        after,
+      )
+      .toArray()
+      .map(({ cursor, userId, threadId, held, author, ...fields }) => ({
+        cursor,
+        userId,
+        threadId,
+        held,
+        comment: { ...fields, author: JSON.parse(author) as StoredActor },
+      }));
+  }
+
   /** One thread, or not_found. */
   commentsGet(threadId: string): StoredThread {
     this.ensureSchema();
@@ -3324,6 +3358,7 @@ type RpcMethods =
   | "storageDelete"
   | "storageList"
   | "commentsList"
+  | "commentsOpenMentions"
   | "commentsTypedFirsts"
   | "commentsGet"
   | "commentsGetWithLatest"

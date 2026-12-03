@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  MIN_PROMPT_ID_VERSION,
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import {
@@ -37,6 +38,8 @@ import {
   codexProxyProblem,
   type Harness,
   opencodeProxyProblem,
+  opencodeV1Configured,
+  opencodeV2Configured,
   skippedProxyEntries,
 } from "../steps/adapters.ts";
 import { agyPagesState } from "../steps/agy-proof.ts";
@@ -341,6 +344,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
   for (const h of [
     "claude",
     "opencode",
+    "cyberstrike",
     "pi",
     "omp",
     "codex",
@@ -403,20 +407,29 @@ export async function doctor(ctx: Ctx): Promise<number> {
       continue;
     }
     let version: string | undefined;
+    let opencodeIsV1 = false;
     if (h === "opencode") {
-      // Checked before wiring: an OpenCode install skipped is not wired.
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
       version = await opencodeVersion(ctx.exec);
       if (version === undefined) {
         warn(c.opencodeUnknown());
         continue;
       }
-      if (!supportsPromptId(version)) {
-        warn(c.opencodeTooOld(version, MIN_PROMPT_ID_VERSION));
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
         continue;
       }
+      opencodeIsV1 = supportsOpenCodeV1(version);
     }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const wired =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
     if (
-      wiring[h] === "configured" &&
+      wired &&
       (h !== "hermes" ||
         (await hermesEnabled({
           home: ctx.userHome,
@@ -490,7 +503,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         else fail(ls);
       }
     }
-    if (h === "opencode") {
+    if (h === "opencode" && !opencodeIsV1) {
       const gone = opencodeProxyProblem({
         home: ctx.userHome,
         busHome: ctx.home,

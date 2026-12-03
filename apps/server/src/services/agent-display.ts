@@ -120,6 +120,7 @@ const PRODUCTS: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "pi",
   omp: "oh-my-pi",
   hermes: "Hermes",

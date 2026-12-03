@@ -52,6 +52,8 @@ export type DaemonClient = {
   }) => Promise<DaemonFrame>;
   /** Confirms a delivery was injected. Fire-and-forget: the daemon sends no reply. */
   ack: (msg_id: string) => void;
+  /** Sends a session rename when the welcome listed `rename`. Fire-and-forget. */
+  rename?: (name: string, name_chosen?: boolean) => void;
   onDeliver: (
     cb: (frame: Extract<DaemonFrame, { type: "deliver" }>) => void,
   ) => void;
@@ -252,6 +254,18 @@ export async function connectDaemon(opts: {
       if (state === "closed") return;
       sock.write(
         `${JSON.stringify({ v: 1, type: "ack", id: `ack-${++seq}`, msg_id })}\n`,
+      );
+    },
+    rename: (name, name_chosen) => {
+      if (state === "closed") return;
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          type: "rename",
+          id: `rename-${++seq}`,
+          name,
+          ...(name_chosen ? { name_chosen: true } : {}),
+        })}\n`,
       );
     },
     onDeliver: (cb) => {
