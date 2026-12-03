@@ -1023,3 +1023,22 @@ describe("admitted read after a 4401 with edits unsent (a team or public doc, #2
     room.destroy();
   });
 });
+
+it("a negotiated room stays saving after drain until storage acknowledges", () => {
+  const room = open();
+  fake.autoHello = {
+    type: "hello",
+    role: "edit",
+    bytes: 0,
+    cap: 2097152,
+    version: 1,
+    updateAcks: true,
+  };
+  fake.connect();
+  type(room, "stored proof");
+  vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
+  expect(room.getSnapshot().status).toBe("saving");
+  fake.frame('{"type":"update_ack"}');
+  expect(room.getSnapshot().status).toBe("saved");
+  room.destroy();
+});

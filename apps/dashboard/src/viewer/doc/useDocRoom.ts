@@ -320,6 +320,7 @@ export function defaultProvider(artifactId: string, ydoc: Y.Doc): RoomProvider {
   // disableBc: other tabs sync through the server, so "Saved" means saved.
   return new WebsocketProvider(roomServerUrl(), roomName(artifactId), ydoc, {
     disableBc: true,
+    params: { acks: "1" },
     shouldReconnect: roomShouldReconnect,
   }) as unknown as RoomProvider;
 }
@@ -413,6 +414,8 @@ export function createDocRoom(
   // Local updates written but not yet sent, and sent but not yet drained.
   let buffer: Uint8Array | null = null;
   let draining = false;
+  let updateAcks = false;
+  let awaitingAcks = 0;
   let unsent = false;
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -423,7 +426,9 @@ export function createDocRoom(
 
   const compute = (): DocStatus => {
     if (!connected) return sawDisconnect ? "offline" : "connecting";
-    return synced && !buffer && !draining && !unsent ? "saved" : "saving";
+    return synced && !buffer && !draining && !unsent && awaitingAcks === 0
+      ? "saved"
+      : "saving";
   };
   const publish = () => {
     const next: DocSnapshot = {
@@ -479,6 +484,7 @@ export function createDocRoom(
     const update = buffer;
     buffer = null;
     if (update) {
+      if (updateAcks && connected) awaitingAcks++;
       sendUpdate?.(update, null);
       if (connected && synced) {
         draining = true;
@@ -638,9 +644,11 @@ export function createDocRoom(
           version?: unknown;
           from?: unknown;
           throttle?: unknown;
+          updateAcks?: unknown;
         };
         if (frame.type === "hello") {
           welcomed.add(ws);
+          updateAcks = frame.updateAcks === true;
           if (
             frame.throttle &&
             typeof frame.throttle === "object" &&
@@ -710,6 +718,10 @@ export function createDocRoom(
             error = null;
             fullFromHello = false;
           }
+          publish();
+        }
+        if (frame.type === "update_ack") {
+          awaitingAcks = Math.max(0, awaitingAcks - 1);
           publish();
         }
         if (frame.type === "saved" && typeof frame.version === "number") {
@@ -787,6 +799,7 @@ export function createDocRoom(
       clearTimeout(stableTimer);
       connected = false;
       sawDisconnect = true;
+      awaitingAcks = 0;
       synced = false;
     }
     watchSocket();

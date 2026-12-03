@@ -236,6 +236,7 @@ export type DocRole = "edit" | "read";
 interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
+  updateAcks?: boolean;
   actor: string;
   /** Display name of an agent socket (trusted header, optional). */
   name?: string;
@@ -496,6 +497,7 @@ export class DocRoom extends DurableObject<Env> {
     const t = this.now();
     server.serializeAttachment({
       write: granted === "edit",
+      updateAcks: new URL(req.url).searchParams.get("acks") === "1",
       actor,
       ...(rawName ? { name: rawName.slice(0, 80) } : {}),
       t,
@@ -538,6 +540,9 @@ export class DocRoom extends DurableObject<Env> {
     server.send(
       JSON.stringify({
         type: "hello",
+        ...(new URL(req.url).searchParams.get("acks") === "1"
+          ? { updateAcks: true }
+          : {}),
         role: granted,
         ...(reason ? { reason } : {}),
         bytes: this.storedBytes(),
@@ -698,7 +703,7 @@ export class DocRoom extends DurableObject<Env> {
       ws.close(1013, "try_again");
       return;
     }
-    this.acceptUpdate(ws, att, update);
+    this.acceptUpdate(ws, att, update, sub === SYNC_UPDATE);
   }
 
   /** clientID -> owning actor, loaded from the clients table on first use. */
@@ -841,7 +846,12 @@ export class DocRoom extends DurableObject<Env> {
     return doc;
   }
 
-  private acceptUpdate(ws: WebSocket, att: Attachment, update: Uint8Array) {
+  private acceptUpdate(
+    ws: WebSocket,
+    att: Attachment,
+    update: Uint8Array,
+    acknowledge = false,
+  ) {
     // Decode the whole update (structs and delete set) before accepting it:
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
@@ -939,6 +949,7 @@ export class DocRoom extends DurableObject<Env> {
     if (this.rowCount > COMPACT_ROWS || this.rowBytes > COMPACT_ROW_BYTES)
       this.compactPending = true;
     this.armAlarmLogged(this.now() + this.flushMs());
+    if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
     this.touch(contributorOf(att));
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, MSG_SYNC);

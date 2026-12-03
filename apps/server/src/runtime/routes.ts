@@ -651,15 +651,18 @@ export function mountRuntime(app: AppType): void {
         : "read";
     return rooms
       .get(rooms.idFromName(artifactId))
-      .fetch("https://runtime.invalid/doc", {
-        headers: {
-          Upgrade: "websocket",
-          [ACTOR_HEADER]: actor,
-          [AUTHZ_AT_HEADER]: String(authzAt),
-          [DOC_ROLE_HEADER]: role,
-          [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+      .fetch(
+        `https://runtime.invalid/doc${c.req.query("acks") === "1" ? "?acks=1" : ""}`,
+        {
+          headers: {
+            Upgrade: "websocket",
+            [ACTOR_HEADER]: actor,
+            [AUTHZ_AT_HEADER]: String(authzAt),
+            [DOC_ROLE_HEADER]: role,
+            [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          },
         },
-      });
+      );
   });
 
   app.get(STORAGE, async (c) => {
