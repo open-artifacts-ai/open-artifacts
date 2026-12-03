@@ -40,6 +40,8 @@ function hub(n: number): Hub {
       format: "markdown",
       currentVersion: 2,
       updatedAt: 0,
+      dataWriters: "viewers",
+      capabilities: "{}",
     });
     items.push({ slug, title: `Page ${i}` });
   }

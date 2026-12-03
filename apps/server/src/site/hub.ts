@@ -65,14 +65,22 @@ type Ctx = {
   origin: string;
 };
 
-const notFound = () =>
-  new Response("Not found", {
-    status: 404,
+/** A 404, 405 or 500: never cached, never indexed. */
+const plain = (
+  status: number,
+  body: string,
+  extra: Record<string, string> = {},
+) =>
+  new Response(body, {
+    status,
     headers: siteHeaders({
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Robots-Tag": NOINDEX,
+      ...extra,
     }),
   });
+const notFound = () => plain(404, "Not found");
 
 /** False when the site's row says not to index it. */
 const indexable = (site: Site) => site.robotsIndex;
@@ -270,10 +278,10 @@ async function htmlEntry(
   if (v.files.size > 1 && (isHome || !path.endsWith("/"))) {
     const to = new URL(`/${p.slug}/`, c.url);
     to.search = c.url.search;
-    return new Response(null, {
-      status: isHome ? 302 : 308,
-      headers: siteHeaders({ Location: to.href, "Cache-Control": "no-store" }),
-    });
+    const h = siteHeaders({ Location: to.href, "Cache-Control": "no-store" });
+    if (p.status === "unlisted" || !indexable(c.site))
+      h.set("X-Robots-Tag", NOINDEX);
+    return new Response(null, { status: isHome ? 302 : 308, headers: h });
   }
   return serveEntry(c, e, p.status === "unlisted");
 }
@@ -349,22 +357,30 @@ export async function ftsHits(
     pin: p.pinnedVersion ?? null,
     o: i,
   }));
+  // `elig` keeps one row per artifact (its first eligible page: SQLite takes
+  // the bare column from the min() row) before the MATCH, so many pages on
+  // one artifact can't use up the limit.
   const { results } = await env.DB.prepare(
-    `select a.id, json_extract(j.value, '$.s') as slug,
+    `with e as (
+        select json_extract(value, '$.id') as id, json_extract(value, '$.s') as s,
+               json_extract(value, '$.pin') as pin, json_extract(value, '$.o') as o
+          from json_each(?1)),
+      elig as (
+        select a.rowid as rid, a.id as id, e.s as slug, min(e.o) as o
+          from e join artifacts a on a.id = e.id
+         where a.visibility = 'public' and a.deleted_at is null
+           and (e.pin is null or e.pin = a.current_version)
+         group by a.id)
+     select elig.id, elig.slug,
         snippet(artifact_search, 3, char(2), char(3), '…', 12) as sb,
         snippet(artifact_search, 2, char(2), char(3), '…', 12) as sd,
         snippet(artifact_search, 1, char(2), char(3), '…', 12) as st
-      from artifact_search
-      join artifacts a on a.rowid = artifact_search.rowid
-      join json_each(?1) j on json_extract(j.value, '$.id') = a.id
+      from artifact_search join elig on elig.rid = artifact_search.rowid
       where artifact_search match ?2
-        and a.visibility = 'public' and a.deleted_at is null
-        and (json_extract(j.value, '$.pin') is null
-             or json_extract(j.value, '$.pin') = a.current_version)
-      order by bm25(artifact_search, 0, 10, 5, 1), a.id, json_extract(j.value, '$.o')
+      order by bm25(artifact_search, 0, 10, 5, 1), elig.id
       limit ?3`,
   )
-    .bind(JSON.stringify(eligible), m, SEARCH_LIMIT * 4)
+    .bind(JSON.stringify(eligible), m, SEARCH_LIMIT)
     .all<SearchRow>();
   const hits: Array<{ page: HubPage; snippet: string }> = [];
   const seen = new Set<string>();
@@ -534,14 +550,7 @@ export async function serveHub(
   site: Site,
 ): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD")
-    return new Response("Method not allowed", {
-      status: 405,
-      headers: siteHeaders({
-        Allow: "GET, HEAD",
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-      }),
-    });
+    return plain(405, "Method not allowed", { Allow: "GET, HEAD" });
   const url = new URL(req.url);
   try {
     const hub = await loadHub(env, site.artifactId);
@@ -556,12 +565,6 @@ export async function serveHub(
     });
   } catch (err) {
     logError("site.hub_failed", err, { host: site.host });
-    return new Response("Something went wrong", {
-      status: 500,
-      headers: siteHeaders({
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-      }),
-    });
+    return plain(500, "Something went wrong");
   }
 }

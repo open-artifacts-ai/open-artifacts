@@ -259,6 +259,10 @@ describe("hub pages", () => {
     const r = await get(hub, "/bespoke?x=1");
     expect(r.status).toBe(308);
     expect(r.headers.get("location")).toBe(`${ORIGIN}/bespoke/?x=1`);
+    expect(r.headers.get("x-robots-tag")).toBeNull();
+    expect(
+      (await get(hub, "/bespoke", {}, false)).headers.get("x-robots-tag"),
+    ).toBe("noindex, nofollow");
     const s = await get(hub, "/bespoke/");
     expect(s.status).toBe(200);
     const csp = s.headers.get("content-security-policy") ?? "";
@@ -315,6 +319,10 @@ describe("hub pages", () => {
     const r = await get(hub, "/hello", { method: "POST" });
     expect(r.status).toBe(405);
     expect(r.headers.get("allow")).toBe("GET, HEAD");
+    expect(r.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect((await get(hub, "/nope")).headers.get("x-robots-tag")).toBe(
+      "noindex, nofollow",
+    );
     expect((await get(hub, "/hello", { method: "HEAD" })).status).toBe(200);
   });
 });
@@ -527,6 +535,26 @@ describe("hub search", () => {
     expect(hits[0]?.snippet).toContain("secret");
   });
 
+  it("keeps one row per artifact before the limit, whatever the aliases", async () => {
+    const other = await mdPage("Other", `other zebra${tag} page`);
+    const base = {
+      title: "A",
+      summary: "",
+      tags: [],
+      status: "published" as const,
+    };
+    const pages = [
+      ...Array.from({ length: 85 }, (_, i) => ({
+        ...base,
+        slug: `alias-${i}`,
+        artifactId: hello,
+      })),
+      { ...base, slug: "other", artifactId: other },
+    ];
+    const hits = await ftsHits(env as Env, pages, `"zebra${tag}"*`);
+    expect(hits.map((h) => h.page.slug).sort()).toEqual(["alias-0", "other"]);
+  });
+
   it("escapes the query and snippet text", async () => {
     const t = await search(`<img src=x onerror=1>`);
     expect(t).not.toContain("<img src=x");
@@ -579,6 +607,23 @@ describe("immediate takedown", () => {
     await softDelete(env, owner, h);
     for (const p of ["/", "/robots.txt", "/_theme/styles.css", "/search?q=x"])
       expect((await get(h, p)).status, p).toBe(404);
+  });
+});
+
+describe("hub eligibility", () => {
+  it("stops serving when the Hub lets viewers write its data", async () => {
+    const h = await mkHub();
+    await setDoc(h, "pages", "hello", {
+      artifactId: hello,
+      title: "Hello",
+      status: "published",
+    });
+    expect((await get(h, "/hello")).status).toBe(200);
+    await patch(env, owner, h, { dataWriters: "viewers" } as never);
+    for (const p of ["/", "/hello", "/search?q=x", "/robots.txt"])
+      expect((await get(h, p)).status, p).toBe(404);
+    await patch(env, owner, h, { dataWriters: "editors" } as never);
+    expect((await get(h, "/hello")).status).toBe(200);
   });
 });
 

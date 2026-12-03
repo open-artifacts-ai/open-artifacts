@@ -50,6 +50,9 @@ export type LiveArtifact = {
   format: Format;
   currentVersion: number;
   updatedAt: number;
+  /** Who may write its live data ("editors" for a Hub, design 3.3). */
+  dataWriters: string;
+  capabilities: string;
 };
 
 export type Hub = {
@@ -176,6 +179,8 @@ type LiveRow = {
   format: Format;
   current_version: number;
   updated_at: number;
+  data_writers: string;
+  capabilities: string;
 };
 
 /**
@@ -189,7 +194,8 @@ export async function liveArtifacts(
   const out = new Map<string, LiveArtifact>();
   if (!ids.length) return out;
   const { results } = await env.DB.prepare(
-    `select a.id, a.format, a.current_version, a.updated_at from artifacts a
+    `select a.id, a.format, a.current_version, a.updated_at, a.data_writers, a.capabilities
+       from artifacts a
       where a.id in (select value from json_each(?1))
         and a.visibility = 'public' and a.deleted_at is null`,
   )
@@ -201,6 +207,8 @@ export async function liveArtifacts(
       format: r.format,
       currentVersion: r.current_version,
       updatedAt: r.updated_at,
+      dataWriters: r.data_writers,
+      capabilities: r.capabilities,
     });
   return out;
 }
@@ -239,8 +247,23 @@ export async function loadHub(env: Env, hubId: string): Promise<Hub | null> {
   }
   const ids = [hubId, ...new Set([...pages.values()].map((p) => p.artifactId))];
   const live = await liveArtifacts(env, ids);
-  if (!live.has(hubId)) return null;
+  if (!isHubArtifact(live.get(hubId))) return null;
   return { config: parseConfig(cfg?.data), pages, live };
+}
+
+/**
+ * A Hub may serve a site only while viewers can't write its live data: its
+ * pages and config are what the site shows (design 3.3). Checked on every
+ * request, so a Hub switched to viewer writes stops serving at once.
+ */
+export function isHubArtifact(a: LiveArtifact | undefined): boolean {
+  if (!a || a.format !== "html" || a.dataWriters !== "editors") return false;
+  try {
+    const caps = JSON.parse(a.capabilities) as { db?: unknown };
+    return caps.db === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The page's live target, if it may be served at all at `now`. */
