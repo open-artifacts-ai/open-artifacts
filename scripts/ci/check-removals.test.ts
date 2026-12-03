@@ -382,6 +382,29 @@ describe("whole-row access", () => {
       "SQL naming legacy with an unresolved table name: table",
     ],
   ];
+  // Review on 2b73511f.
+  cases.push(
+    [
+      "a helper reading select * from a table it is given",
+      'const rowOf = (db, t: string) => db.prepare(`select * from ${t} where id = ?`);\nconst legacy = (await rowOf(db, "widgets").first()).legacy;',
+      "select * reads every column (unresolved table name: t)",
+    ],
+    [
+      "a schema-qualified insert with no column list",
+      'db.prepare("INSERT INTO main.widgets VALUES (?, ?)");',
+      "insert with no column list",
+    ],
+    [
+      "a quoted, schema-qualified insert with no column list",
+      'db.prepare(\'insert into "main"."widgets" values (?, ?)\');',
+      "insert with no column list",
+    ],
+    [
+      "a helper inserting a whole row into a table it is given",
+      "const put = (db, t: string) => db.prepare(`insert into ${t} values (?, ?)`);",
+      "insert with no column list writes every column (unresolved table name: t)",
+    ],
+  );
   for (const [name, src, why] of cases) {
     it(`${name} fails at HEAD and in the previous release`, () => {
       const at = both([c("w.ts", src)]);

@@ -220,13 +220,25 @@ export function readsAll(sql: string): boolean {
   );
 }
 
-/** Tables an `insert into t values|select` (no column list) writes in full. */
+const NAME = String.raw`(?:"(?:""|[^"])*"|\`(?:\`\`|[^\`])*\`|\[[^\]]*\]|[A-Za-z_][\w$]*)`;
+const unquote = (n: string) => (/^["`[]/.test(n) ? n.slice(1, -1) : n);
+
+/**
+ * Tables an `insert into [schema.]t values|select` with no column list writes
+ * in full. "" stands for a table name the scanner could not resolve.
+ */
 export function positionalInserts(sql: string): Set<string> {
   const out = new Set<string>();
-  const re =
-    /\b(?:insert|replace)\s+(?:or\s+[a-z]+\s+)?into\s+["`[]?([A-Za-z_][\w$]*)["`\]]?\s+(?:as\s+[A-Za-z_][\w$]*\s+)?(?:values|select|with|default)\b/gi;
-  for (const m of bare(sql).matchAll(re))
-    out.add((m[1] as string).toLowerCase());
+  const re = new RegExp(
+    String.raw`\b(?:insert|replace)\s+(?:or\s+[a-z]+\s+)?into\s+(?:(?:${NAME})\s*\.\s*)?(${NAME})?\s+(?:as\s+[A-Za-z_][\w$]*\s+)?(?:values|select|with|default)\b`,
+    "gi",
+  );
+  for (const m of bare(sql).matchAll(re)) {
+    const name = m[1] ? unquote(m[1]).toLowerCase() : "";
+    // `into values`: the table was a hole (blanked before this runs).
+    if (["values", "select", "with", "default"].includes(name)) out.add("");
+    else out.add(name);
+  }
   return out;
 }
 
@@ -630,20 +642,27 @@ export function references(rev: string, code: Scanned, r: Removal): Hit[] {
     const at = (q: Query, why: string) =>
       hits.push({ rev, path: f.path, line: q.line, why });
     for (const q of s.sql) {
+      // The query's table is this one, or a hole that could be it.
       const here = q.ids.has(r.table);
+      const maybe = here || q.opaqueTable;
+      const unresolved =
+        q.opaqueTable && !here
+          ? ` (unresolved table name: ${q.holes.join(", ")})`
+          : "";
       if (q.ids.has(column) && (mentions || q.opaqueTable))
         // Named, in a file that queries the table or in a statement whose
         // table is unresolved (a helper called with the table name).
         at(
           q,
-          q.opaqueTable && !mentions
+          q.opaqueTable && !here
             ? `SQL naming ${column} with an unresolved table name: ${q.holes.join(", ")}`
             : "SQL",
         );
-      else if (q.positional.has(r.table))
-        at(q, "insert with no column list writes every column");
-      else if (q.wildcard && here) at(q, "select * reads every column");
-      else if (q.opaque && here)
+      else if (q.positional.has(r.table) || q.positional.has(""))
+        at(q, `insert with no column list writes every column${unresolved}`);
+      else if (q.wildcard && maybe)
+        at(q, `select * reads every column${unresolved}`);
+      else if (q.opaque && maybe)
         at(
           q,
           `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
