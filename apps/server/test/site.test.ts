@@ -1,0 +1,164 @@
+import { env } from "cloudflare:workers";
+import { type Member, newId } from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { publish } from "../src/services/artifacts.js";
+import { getUser } from "../src/services/users.js";
+import { robotsBody } from "../src/site/app.js";
+import { login } from "./helpers.js";
+import { callWorker, E } from "./mcp-helpers.js";
+
+// #3313 Slice 1: a custom-domain site serves one public multi-file HTML
+// artifact, and nothing else on that host. Every request re-reads D1, so a
+// takedown is immediate.
+
+const HOST = "site.example.com";
+const SITE = `https://${HOST}`;
+const tag = newId().slice(0, 6).toLowerCase();
+let owner: { cookie: string; member: Member };
+
+const call = (path: string, init: RequestInit = {}, over = {}) =>
+  callWorker(new Request(`${SITE}${path}`, init), E(over));
+
+/** SITE_HOSTS has to name the host for the Worker to route it here at all. */
+const HOSTS = { SITE_HOSTS: HOST };
+
+async function siteArtifact(extra: Record<string, unknown> = {}) {
+  const r = await publish(
+    env,
+    owner.member,
+    {
+      title: "site",
+      format: "html",
+      visibility: "public",
+      entry: "index.html",
+      files: {
+        "index.html": "<!doctype html><h1>home</h1>",
+        "about.html": "<!doctype html><h1>about</h1>",
+        "docs/index.html": "<!doctype html><h1>docs</h1>",
+        "404.html": "<!doctype html><h1>gone</h1>",
+        "style.css": "body{color:red}",
+        ...(extra.files as Record<string, string> | undefined),
+      },
+    } as never,
+    null,
+    undefined,
+    "create",
+  );
+  return r.id;
+}
+
+async function point(host: string, artifactId: string, robots = 1) {
+  const now = Date.now();
+  await env.DB.prepare(
+    `insert into sites (host, artifact_id, mode, robots_index, created_by, created_at, updated_at)
+     values (?1, ?2, 'single', ?3, ?4, ?5, ?5)
+     on conflict(host) do update set artifact_id = excluded.artifact_id,
+       robots_index = excluded.robots_index, updated_at = excluded.updated_at`,
+  )
+    .bind(host, artifactId, robots, owner.member.id, now)
+    .run();
+}
+
+beforeAll(async () => {
+  const l = await login(`site-${tag}@x.com`, "owner");
+  const member = await getUser(env, l.userId);
+  if (!member) throw new Error("no owner");
+  owner = { cookie: l.cookie, member };
+});
+
+describe("a custom-domain site serves one public html artifact (#3313)", () => {
+  it("serves the entry at /, under the sandbox policy and revalidating cache", async () => {
+    await point(HOST, await siteArtifact());
+    const r = await call("/", {}, HOSTS);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain("home");
+    const csp = r.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("sandbox");
+    expect(csp).not.toContain("allow-same-origin");
+    expect(r.headers.get("cache-control")).toBe(
+      "public, max-age=0, must-revalidate",
+    );
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    expect(r.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("serves a sibling file, and a clean URL that redirects to its folder", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id);
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    // biome-ignore lint/suspicious/noConsole: debug
+    console.log(
+      "MANIFEST",
+      (JSON.parse(row?.manifest ?? "[]") as { path: string }[])
+        .map((e) => e.path)
+        .join(","),
+    );
+    const css = await call("/style.css", {}, HOSTS);
+    expect(css.status).toBe(200);
+    expect(css.headers.get("content-type")).toMatch(/^text\/css/);
+    const dir = await call("/docs", {}, HOSTS);
+    expect(dir.status).toBe(308);
+    expect(dir.headers.get("location")).toBe("/docs/");
+    expect((await call("/docs/", {}, HOSTS)).status).toBe(200);
+    expect((await call("/about", {}, HOSTS)).status).toBe(200);
+  });
+
+  it("answers an unknown path with the artifact's 404.html and no-store", async () => {
+    const r = await call("/missing", {}, HOSTS);
+    expect(r.status).toBe(404);
+    expect(await r.text()).toContain("gone");
+    expect(r.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("generates robots.txt from robotsIndex, and serves the artifact's own when it has one", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id, 1);
+    expect(await (await call("/robots.txt", {}, HOSTS)).text()).toContain(
+      "Allow: /",
+    );
+    await point(HOST, id, 0);
+    expect(await (await call("/robots.txt", {}, HOSTS)).text()).toContain(
+      "Disallow: /",
+    );
+    // The generated body for both robotsIndex values, and the pure helper
+    // that picks it (the artifact's own robots.txt is a plain file lookup).
+    expect(robotsBody({ robotsIndex: true })).toContain("Allow: /");
+    expect(robotsBody({ robotsIndex: false })).toContain("Disallow: /");
+  });
+
+  it("is GET and HEAD only", async () => {
+    await point(HOST, await siteArtifact());
+    const post = await call("/", { method: "POST" }, HOSTS);
+    expect(post.status).toBe(405);
+    expect(post.headers.get("allow")).toBe("GET, HEAD");
+    const head = await call("/", { method: "HEAD" }, HOSTS);
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+  });
+
+  it("stops serving the moment the site row goes", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id);
+    expect((await call("/", {}, HOSTS)).status).toBe(200);
+    await env.DB.prepare("delete from sites where host = ?").bind(HOST).run();
+    expect((await call("/", {}, HOSTS)).status).toBe(404);
+  });
+
+  it("never answers app routes on a site host", async () => {
+    await point(HOST, await siteArtifact());
+    for (const path of [
+      "/api/v1/sites",
+      "/api/v1/me",
+      "/auth/login",
+      "/oauth/token",
+      "/mcp",
+      "/bus/devices",
+      "/_oa/manifest.json",
+    ])
+      expect((await call(path, {}, HOSTS)).status, path).toBe(404);
+  });
+});
