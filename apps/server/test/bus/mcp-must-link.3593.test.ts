@@ -360,3 +360,42 @@ describe("must-link registration failure (#3593 review)", () => {
     }
   });
 });
+
+describe("must-link refusal keeps the normal write path's target semantics (#3593 review)", () => {
+  it("a reserved first publish that lost its proof is refused retryable; the reservation stays; the relinked retry publishes", async () => {
+    const proof = proofOf();
+    const m = await bound(proof);
+    const pat = await createPat(e, m.userId, "reserved-first");
+    const linked = await connect(pat.token, {
+      env: e,
+      headers: { [LINK_PROOF_HEADER]: proof },
+    });
+    const bare = await connect(pat.token, { env: e });
+    try {
+      const up = await tool(linked, "create_upload", {
+        path: "index.md",
+        size: 2,
+      });
+      expect(up.isError, textOf(up)).toBeFalsy();
+      const id = (up.structuredContent as { artifactId: string }).artifactId;
+      const body = { id, title: "Reserved", format: "markdown", content: "v1" };
+
+      const refused = await tool(bare, "publish_artifact", body);
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toMatch(/^not_linked: /);
+      expect(refused.structuredContent).toMatchObject({ retryable: true });
+      const row = (sql: string) => e.DB.prepare(sql).bind(id).first();
+      expect(
+        await row("select 1 as x from reserved_artifacts where id = ?"),
+      ).not.toBeNull();
+      expect(await row("select 1 as x from artifacts where id = ?")).toBeNull();
+
+      const ok = await tool(linked, "publish_artifact", body);
+      expect(ok.isError, textOf(ok)).toBeFalsy();
+      expect((ok.structuredContent as { id: string }).id).toBe(id);
+    } finally {
+      await close(linked);
+      await close(bare);
+    }
+  });
+});
