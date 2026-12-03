@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.327.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.326.0...v0.327.0) (2026-12-03)
+
+
+### Features
+
+* **search:** add filters and sort to Search and search_artifacts ([#3747](https://github.com/open-artifacts-ai/open-artifacts/issues/3747)) ([b35655b](https://github.com/open-artifacts-ai/open-artifacts/commit/b35655b86ecdef48f643547994ceb30c30905eb7))
+
 ## [0.326.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.325.0...v0.326.0) (2026-12-03)
 
 
