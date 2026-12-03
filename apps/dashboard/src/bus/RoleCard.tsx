@@ -26,6 +26,11 @@ const REFUSED: Record<string, string> = {
 export function roleDecideError(e: unknown): string {
   if (e instanceof ApiClientError) {
     const reason = (e.details as { reason?: unknown } | undefined)?.reason;
+    if (
+      reason === "name_taken" &&
+      Array.isArray((e.details as { reservations?: unknown }).reservations)
+    )
+      return e.message;
     if (typeof reason === "string" && REFUSED[reason]) return REFUSED[reason];
     if (e.status === 404) return "This ask is gone.";
   }

@@ -197,9 +197,13 @@ const REFUSED: Record<
   },
 };
 
-const refused = (c: Context<AppEnv>, why: keyof typeof REFUSED) => {
+const refused = (
+  c: Context<AppEnv>,
+  why: keyof typeof REFUSED,
+  message?: string,
+) => {
   const r = REFUSED[why];
-  return page(c, r.title, r.message, r.status);
+  return page(c, r.title, message ?? r.message, r.status);
 };
 
 /** The decision may have applied before the audit write failed: a card the script renders, never "nothing changed". */
@@ -421,7 +425,7 @@ export function mountRoleConfirm(app: AppType): void {
     try {
       const v = await viewBusRoleProposal(c.env, who.user.id, secret);
       if (v === null) return refused(c, "unknown");
-      if (!v.ok) return refused(c, v.reason);
+      if (!v.ok) return refused(c, v.reason, v.conflictMessage);
       const p = v.proposal;
       return cardResponse(
         renderRoleConfirm({
@@ -498,7 +502,7 @@ export function mountRoleConfirm(app: AppType): void {
         decision,
       );
       if (r === null) return refused(c, "unknown");
-      if (!r.ok) return refused(c, r.reason);
+      if (!r.ok) return refused(c, r.reason, r.conflictMessage);
       const p = r.proposal;
       const message =
         p.action === "clear"

@@ -2200,6 +2200,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const sent = calls("DELETE");
     mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
+    const invalidations = vi.spyOn(lastClient, "invalidateQueries");
     expect(t).toHaveTextContent("manageroa-manageropen-artifacts");
     expect(t).toHaveTextContent("reviewerVacantopen-bus");
     fireEvent.click(screen.getByRole("button", { name: "Remove reviewer" }));
@@ -2208,6 +2209,91 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const id = fixtures.busRoles[1]?.id as string;
     await waitFor(() =>
       expect(sent.map((c) => c.path)).toEqual([R.busRole(id)]),
+    );
+    await waitFor(() =>
+      expect(invalidations).toHaveBeenCalledWith({ queryKey: qk.busAgents }),
+    );
+  });
+
+  it("looks up the holder and expiry of a reserved name in Settings (#3755)", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busRoles}`, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("reservedName") === "Product"
+            ? {
+                reservations: [
+                  {
+                    name: "Product",
+                    namespace: OA,
+                    holder: "Reviewer",
+                    machine: "MacBook",
+                    kind: "former",
+                    expiresAt: "2026-12-03T20:45:00.000Z",
+                  },
+                ],
+              }
+            : { roles: [], proposals: [], live: true },
+        ),
+      ),
+    );
+    mount("/settings/agents");
+    fireEvent.change(await screen.findByLabelText("Check a reserved name"), {
+      target: { value: "Product" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check name" }));
+    const result = await screen.findByRole("status", {
+      name: "Name reservations",
+    });
+    await waitFor(() =>
+      expect(result).toHaveTextContent("Reviewer on MacBook"),
+    );
+    expect(result.querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-12-03T20:45:00.000Z",
+    );
+    expect(result).toHaveTextContent(OA);
+  });
+
+  it("assigns the entered Product role to a live unnamed session from Settings (#3755)", async () => {
+    withBus();
+    const target = {
+      ...agentNamed("oa-design"),
+      name: "claude-code-24e2",
+      handedOver: true as const,
+      unnamed: true as const,
+    };
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [target], droppedNotices: 0 }),
+      ),
+    );
+    const sent = calls("PUT");
+    mount("/settings/agents");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Add a role" }),
+    );
+    expect(dialog.getByLabelText("Name")).toHaveValue("");
+    fireEvent.click(dialog.getByRole("combobox", { name: "Namespace" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(dialog.getByRole("combobox", { name: "Held by" }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: "claude-code-24e2 on leo-work",
+      }),
+    );
+    expect(dialog.getByRole("button", { name: "Add role" })).toBeDisabled();
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Product" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Add role" }));
+    await waitFor(() =>
+      expect(sent.map((c) => c.body)).toEqual([
+        { name: "Product", namespace: OA, agentId: target.id },
+      ]),
     );
   });
 

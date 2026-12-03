@@ -587,7 +587,7 @@ export function createComments(
     };
     function drawPin(s: Slot, x: number, y: number, isActive: boolean) {
       const th = s.thread;
-      if (th.resolved && !isActive) return;
+      if (th.resolved && (th.anchor.kind === "element" || !isActive)) return;
       const flip = flips(x, clampTop(y));
       const cls = [
         "pin",
@@ -676,15 +676,6 @@ export function createComments(
         state: s.state,
         top: rect ? docTop(rect) : null,
       });
-      if (
-        rect &&
-        htmlPins() &&
-        (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_COMMENT_ENTRY &&
-        th.n
-      ) {
-        drawPin(s, rect.left + scrollX, docTop(rect), isActive);
-        continue;
-      }
       if (s.state === "collapsed" && rect && !th.resolved) {
         const ask = !!th.ask;
         const d = mark(
