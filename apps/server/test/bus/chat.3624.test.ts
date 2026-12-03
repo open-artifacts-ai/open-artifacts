@@ -162,9 +162,12 @@ describe("page chat tools and delivery", () => {
         publisher.id,
         true,
       );
-      await e.DB.prepare("update artifacts set chat_agent = ? where id = ?")
-        .bind(`role:${role.id}`, id)
-        .run();
+      const pick = (chatAgent: string | null, cookie = owner.cookie) =>
+        api(app, R.artifact(id), cookie, {
+          method: "PATCH",
+          body: { chatAgent },
+        });
+      expect((await pick(`role:${role.id}`)).status).toBe(200);
       expect(await read()).toMatchObject({ agent: role.name, answering: true });
       const rolePost = await api(app, R.chat(id), owner.cookie, {
         method: "POST",
@@ -182,6 +185,26 @@ describe("page chat tools and delivery", () => {
           })
         ).isError,
       ).toBeFalsy();
+      expect((await pick(newId())).status).toBe(400);
+      expect(await read()).toMatchObject({ agent: role.name });
+      expect((await pick(publisher.id, (await member()).cookie)).status).toBe(
+        404,
+      );
+      expect((await pick(publisher.id)).status).toBe(200);
+      expect(
+        await e.DB.prepare("select chat_agent from artifacts where id = ?")
+          .bind(id)
+          .first(),
+      ).toEqual({ chat_agent: reply.author.id });
+      expect(await read()).toMatchObject({ answering: true });
+      expect((await pick(`role:${role.id}`)).status).toBe(200);
+      expect((await pick(null)).status).toBe(200);
+      expect(
+        await e.DB.prepare("select chat_agent from artifacts where id = ?")
+          .bind(id)
+          .first(),
+      ).toEqual({ chat_agent: null });
+      expect(await read()).toMatchObject({ answering: true });
       d.send({ v: 1, type: "agent_down", id: "close", agent_ref: "publisher" });
       d.send(hello("barrier"));
       await waitFor(d, "hello_ok");

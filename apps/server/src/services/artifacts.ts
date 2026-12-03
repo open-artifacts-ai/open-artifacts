@@ -98,6 +98,7 @@ import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
+import { resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -2452,6 +2453,15 @@ export async function patch(
   // #3624: the page's own chat switch. It is set explicitly from here on; a
   // page that never sets it keeps following its comments setting.
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
+  if (p.chatAgent !== undefined) {
+    if (a.ownerId !== user.id) throw notFound();
+    set(
+      "chat_agent = ?",
+      p.chatAgent === null
+        ? null
+        : await resolveChatBinding(env, user.id, p.chatAgent),
+    );
+  }
   if (dataWriters !== undefined) {
     set("data_writers = ?", dataWriters);
     // Kept in step for one release (#681): a rollback reads it.
@@ -2465,8 +2475,13 @@ export async function patch(
     const upd = env.DB.prepare(
       `update artifacts set ${sets.join(", ")} where id = ? and deleted_at is null${
         cas ? " and visibility = ? and space_id is ?" : ""
-      }${toPublic ? LINKS_STILL_ON : ""}`,
-    ).bind(...vals, id, ...(cas ? [a.visibility, a.spaceId] : []));
+      }${p.chatAgent !== undefined ? " and owner_id = ?" : ""}${toPublic ? LINKS_STILL_ON : ""}`,
+    ).bind(
+      ...vals,
+      id,
+      ...(cas ? [a.visibility, a.spaceId] : []),
+      ...(p.chatAgent !== undefined ? [user.id] : []),
+    );
     const batch = [upd];
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
@@ -2474,6 +2489,7 @@ export async function patch(
       batch.push(syncTitleStmt(env, id));
     const res =
       batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+    if (p.chatAgent !== undefined && !res?.meta.changes) throw changed();
     if (cas && !res?.meta.changes) {
       const live = await env.DB.prepare(
         "select 1 from artifacts where id = ? and deleted_at is null",

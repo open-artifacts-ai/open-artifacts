@@ -6627,6 +6627,28 @@ export class BusHub extends DurableObject<Env> {
     return "unbound";
   }
 
+  /** Translate a picker row from this owner's roster into a durable chat binding. */
+  async chatBinding(selection: string): Promise<string | null> {
+    const sql = this.ctx.storage.sql;
+    if (selection.startsWith("role:")) {
+      const role = one<{ id: string }>(
+        sql,
+        "select id from roles where org_id = ? and id = ?",
+        OWNER_ORG_ID,
+        selection.slice(5),
+      );
+      return role ? selection : null;
+    }
+    const agent = one<{ identity: string | null }>(
+      sql,
+      `select a.identity_id as identity from agents a join machines m on m.id = a.machine_id
+       where a.org_id = ? and a.id = ? and m.revoked_at is null`,
+      OWNER_ORG_ID,
+      selection,
+    );
+    return agent?.identity ?? null;
+  }
+
   /** Resolve the page owner's selected session or role in this hub only. */
   async chatTarget(ref: string) {
     const role = ref.startsWith("role:");
