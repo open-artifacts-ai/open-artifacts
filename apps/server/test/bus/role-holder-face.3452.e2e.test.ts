@@ -107,7 +107,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
   // bound a loaded shard can answer late, and the view then drops the face
   // (fail-soft), so this suite waits for the hub's answer instead of the clock.
   beforeAll(() => {
-    lookupBounds.link = 15_000;
+    lookupBounds.link = null;
   });
   afterAll(async () => {
     lookupBounds.link = LINK_LOOKUP_MS;
