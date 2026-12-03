@@ -100,6 +100,10 @@ type World = {
   /** Called with each MCP method the app host sees. */
   onMcp?: (method: string) => void;
   /** Any statement matching this fails (earlier statements keep their effects). */
+  uploadProtocol?: string;
+  onRollback?: () => Promise<void>;
+  beforeRollbackClaim?: () => Promise<void>;
+  loseActivationReply?: boolean;
   failOn?: RegExp;
   /** The first d1 command answers with one result fewer than statements. */
   shortResult?: boolean;
@@ -300,6 +304,8 @@ export function world(w: World = {}) {
     !st.includes(" AND EXISTS (") ||
     db.users.some((u) => u.email === me && u.role === "owner" && isActive(u));
   /** Runs each statement in order (a failure keeps earlier effects, as D1 does without a transaction). */
+  let uploadProtocol = w.uploadProtocol ?? "1";
+  let uploadEpoch = "idle:initial";
   const d1 = (sql: string) => {
     sqls.push(sql);
     const out: {
@@ -321,6 +327,47 @@ export function world(w: World = {}) {
       if (w.d1Fails && st.includes("INSERT INTO tokens"))
         throw new Error("D1 down");
       if (w.failOn?.test(st)) throw new Error("D1 statement failed");
+      if (st.includes("AS protocol") && st.includes("'upload_protocol'")) {
+        results = [{ protocol: uploadProtocol, epoch: uploadEpoch }];
+        out.push({ results, success: true, meta: { changes: 0 } });
+        continue;
+      }
+      const claim = st.match(
+        /SELECT 'upload_rollback_epoch', '(busy:[0-9a-f-]+)'/,
+      );
+      const release = st.match(
+        /SET value = '(idle:[0-9a-f-]+)' WHERE key = 'upload_rollback_epoch' AND value = '(busy:[0-9a-f-]+)'/,
+      );
+      const activate = st.match(
+        /coalesce\(\(SELECT value FROM settings WHERE key = 'upload_rollback_epoch'\), 'idle:initial'\) = '([^']+)'/,
+      );
+      if (claim || release || activate) {
+        if (
+          claim &&
+          uploadProtocol === "1" &&
+          uploadEpoch.startsWith("idle:")
+        ) {
+          uploadEpoch = claim[1];
+          results = [{ value: uploadEpoch }];
+        } else if (
+          release &&
+          uploadProtocol === "1" &&
+          uploadEpoch === release[2]
+        ) {
+          uploadEpoch = release[1];
+          results = [{ value: uploadEpoch }];
+        } else if (
+          activate &&
+          uploadProtocol === "1" &&
+          uploadEpoch === activate[1]
+        ) {
+          uploadProtocol = "2";
+          if (w.loseActivationReply) throw new Error("activation reply lost");
+          results = [{ value: uploadProtocol }];
+        }
+        out.push({ results, success: true, meta: { changes: results.length } });
+        continue;
+      }
       if (is(/^SELECT id FROM tokens WHERE id = '([^']*)'/)) {
         const id = m[1];
         results = db.tokens.filter((t) => t.id === id && !t.revoked_at);
@@ -542,12 +589,15 @@ export function world(w: World = {}) {
         secrets = secrets?.filter((n) => n !== del[1]);
       } else if (exe) {
         try {
+          if (exe[2].includes("SELECT 'upload_rollback_epoch', 'busy:"))
+            await w.beforeRollbackClaim?.();
           stdout = `wrangler 4.151.1 (update available [4.152])\n${JSON.stringify(d1(exe[2]))}`;
         } catch (e) {
           return { code: 1, stdout: "", stderr: (e as Error).message };
         }
       } else if (mig) ops.push(`migrate ${mig[1]}`);
       else if (rollback) {
+        await w.onRollback?.();
         if (w.rollbackFails)
           return { code: 1, stdout: "", stderr: w.rollbackFails };
         ops.push(`rollback ${rollback[1]}`);

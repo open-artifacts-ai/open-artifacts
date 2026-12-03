@@ -5,6 +5,7 @@
 // rounds, each a p95 of RUNS requests after warm-up for the route and for
 // GET /api/v1/me back to back; the bar is the median per-round ratio.
 // Part of `pnpm test:cpu`.
+import { createHash } from "node:crypto";
 import { GOOGLE_JWKS_URL, GOOGLE_TOKEN_URL } from "@oa/auth-core";
 import { AUTH, LIMITS, newId } from "@oa/shared";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -15,13 +16,15 @@ import {
   type Ctx,
   call,
   htmlDoc,
+  makeEnv,
   ok,
   type Scenario,
   sample,
   setup,
   summarize,
 } from "../../scripts/bench.js";
-import { FakeSocket, meterDo } from "../../scripts/bench-env.js";
+import { FakeSocket, meterDo, R2Shim } from "../../scripts/bench-env.js";
+import { createPat } from "../../src/auth/pat.js";
 import { getDb } from "../../src/db/client.js";
 import { users } from "../../src/db/schema.js";
 import type { ArtifactRuntime } from "../../src/runtime/do.js";
@@ -85,7 +88,10 @@ beforeAll(async () => {
     vi.spyOn(console, k).mockImplementation(() => {});
   c = await setup();
 }, 120_000);
-afterAll(() => vi.restoreAllMocks());
+afterAll(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 /** The bench env with direct sign-in (Google direct and codes) and a fake mailer. */
 function signInEnv(): { env: BenchEnv; codeFor: (to: string) => string } {
@@ -278,6 +284,320 @@ async function upload(env: BenchEnv, page: string, put = true) {
   return { ...up, putReq };
 }
 
+// Workerd v1.20261012.1: HTTP ingress and FixedLengthStream both use
+// internal byte sources/sinks with our compatibility flags. Only the
+// actual native request-to-fixed-length pipe is modeled as native below.
+const fixedLengthSinks = new WeakSet<WritableStream>();
+class BenchFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+  constructor(length: number) {
+    let remaining = length;
+    super({
+      transform(chunk, controller) {
+        remaining -= chunk.byteLength;
+        if (remaining < 0) throw new Error("Fixed-length overflow");
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (remaining !== 0) throw new Error("Fixed-length underflow");
+      },
+    });
+    fixedLengthSinks.add(this.writable);
+  }
+}
+
+const PUMP_SEGMENT_BYTES = 64 * 1024;
+
+/** Only fixture-owned HTTP bytes can use the internal-pipe model. */
+function fixtureIngress(url: string, body: Uint8Array, chunkSize: number) {
+  let offset = 0;
+  const request = new Request(url, {
+    method: "PUT",
+    body: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset === body.length) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(offset + chunkSize, body.length);
+        controller.enqueue(body.subarray(offset, end));
+        offset = end;
+      },
+    }),
+    duplex: "half",
+    headers: { "content-length": String(body.length) },
+  } as RequestInit);
+  const ingress = request.body;
+  if (!ingress) throw new Error("Missing benchmark HTTP body");
+  const standardPipe = ingress.pipeTo.bind(ingress);
+  let nativePipes = 0;
+  ingress.pipeTo = async (destination, options) => {
+    if (
+      !fixedLengthSinks.has(destination) ||
+      ingress.locked ||
+      request.bodyUsed ||
+      options?.signal?.aborted ||
+      options?.preventAbort ||
+      options?.preventCancel ||
+      options?.preventClose
+    )
+      return standardPipe(destination, options);
+
+    nativePipes++;
+    const reader = ingress.getReader();
+    let position = 0;
+    try {
+      await new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (position === body.length) {
+            controller.close();
+            return;
+          }
+          // Views share the original fixture allocation. Only one segment is
+          // queued at a time, and the Node surrogate's dispatch stays metered.
+          const end = Math.min(position + PUMP_SEGMENT_BYTES, body.length);
+          controller.enqueue(body.subarray(position, end));
+          position = end;
+        },
+      }).pipeTo(destination, options);
+      await reader.cancel();
+    } catch (e) {
+      await reader.cancel(e);
+      throw e;
+    } finally {
+      reader.releaseLock();
+    }
+  };
+  return { request, nativePipes: () => nativePipes };
+}
+
+describe("native upload transport model", () => {
+  it("uses the ordinary pipe for a locked or partly consumed ingress", async () => {
+    const raw = new Uint8Array(8192).fill(11);
+    raw.fill(22, 4096);
+    const { request, nativePipes } = fixtureIngress(APP, raw, 4096);
+    const ingress = request.body;
+    if (!ingress) throw new Error("Missing test HTTP body");
+    const reader = ingress.getReader();
+    try {
+      await expect(
+        ingress.pipeTo(new BenchFixedLengthStream(8192).writable),
+      ).rejects.toThrow(TypeError);
+      expect(request.bodyUsed).toBe(false);
+      expect(await reader.read()).toMatchObject({
+        done: false,
+        value: raw.subarray(0, 4096),
+      });
+    } finally {
+      reader.releaseLock();
+    }
+    expect(request.bodyUsed).toBe(true);
+    const remaining = new BenchFixedLengthStream(4096);
+    const bytes = new Response(remaining.readable).arrayBuffer();
+    await ingress.pipeTo(remaining.writable);
+    expect(new Uint8Array(await bytes)).toEqual(raw.subarray(4096));
+    expect(nativePipes()).toBe(0);
+  });
+
+  it("keeps JavaScript transform callbacks on the ordinary pipe", async () => {
+    const { request, nativePipes } = fixtureIngress(
+      APP,
+      new Uint8Array(8192),
+      4096,
+    );
+    const transform = vi.fn(
+      (chunk: Uint8Array, controller: TransformStreamDefaultController) => {
+        controller.enqueue(chunk);
+      },
+    );
+    const stream = new TransformStream({ transform });
+    const content = new Response(stream.readable).arrayBuffer();
+    await request.body?.pipeTo(stream.writable);
+    expect((await content).byteLength).toBe(8192);
+    expect(transform).toHaveBeenCalledTimes(2);
+    expect(nativePipes()).toBe(0);
+
+    const transformed = fixtureIngress(APP, new Uint8Array(8192), 4096);
+    const frame = new BenchFixedLengthStream(8192);
+    const outcome = new Response(frame.readable).arrayBuffer();
+    const body = transformed.request.body?.pipeThrough(
+      new TransformStream({ transform }),
+    );
+    await body?.pipeTo(frame.writable);
+    expect((await outcome).byteLength).toBe(8192);
+    expect(transform).toHaveBeenCalledTimes(4);
+    expect(transformed.nativePipes()).toBe(0);
+  });
+
+  it("reuses the fixture backing bytes in ordered bounded views", async () => {
+    const raw = new Uint8Array(2 * PUMP_SEGMENT_BYTES + 1);
+    const { request, nativePipes } = fixtureIngress(APP, raw, 4096);
+    const framed = new BenchFixedLengthStream(raw.length);
+    const pipe = request.body?.pipeTo(framed.writable);
+    const reader = framed.readable.getReader();
+    const views: [number, number][] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      expect(value.buffer).toBe(raw.buffer);
+      views.push([value.byteOffset, value.byteLength]);
+    }
+    await pipe;
+    expect(views).toEqual([
+      [0, PUMP_SEGMENT_BYTES],
+      [PUMP_SEGMENT_BYTES, PUMP_SEGMENT_BYTES],
+      [2 * PUMP_SEGMENT_BYTES, 1],
+    ]);
+    expect(nativePipes()).toBe(1);
+  });
+
+  it("keeps byte order and rejects a wrong native SHA", async () => {
+    const raw = new Uint8Array(2 * PUMP_SEGMENT_BYTES + 1);
+    raw.forEach((_, index) => {
+      raw[index] = index >>> 12;
+    });
+    const { request, nativePipes } = fixtureIngress(APP, raw, 4096);
+    const framed = new BenchFixedLengthStream(raw.length);
+    const r2 = new R2Shim();
+    const sha256 = createHash("sha256").update(raw).digest("hex");
+    const [stored] = await Promise.all([
+      r2.put("raw", framed.readable, { sha256 }),
+      request.body?.pipeTo(framed.writable),
+    ]);
+    expect(stored?.size).toBe(raw.length);
+    expect(request.bodyUsed).toBe(true);
+    expect(nativePipes()).toBe(1);
+
+    const wrong = fixtureIngress(APP, raw, 4096);
+    const bad = new BenchFixedLengthStream(raw.length);
+    await expect(
+      Promise.all([
+        r2.put("bad", bad.readable, { sha256: "0".repeat(64) }),
+        wrong.request.body?.pipeTo(bad.writable),
+      ]),
+    ).rejects.toThrow("Checksum mismatch");
+    expect(await r2.head("bad")).toBeNull();
+    expect(wrong.nativePipes()).toBe(1);
+  });
+
+  it("propagates abort and fixed-length errors on the modeled path", async () => {
+    const raw = new Uint8Array(8192);
+    const aborted = fixtureIngress(APP, raw, 4096);
+    const abort = new AbortController();
+    const blocked = new BenchFixedLengthStream(raw.length);
+    const pipe = aborted.request.body?.pipeTo(blocked.writable, {
+      signal: abort.signal,
+    });
+    const completion = Promise.all([
+      new R2Shim().put("aborted", blocked.readable),
+      pipe,
+    ]);
+    abort.abort(new Error("request aborted"));
+    await expect(completion).rejects.toThrow("request aborted");
+    await expect(pipe).rejects.toThrow("request aborted");
+    expect(aborted.request.bodyUsed).toBe(true);
+    expect(aborted.nativePipes()).toBe(1);
+
+    for (const [length, error] of [
+      [raw.length + 1, "underflow"],
+      [raw.length - 1, "overflow"],
+    ] as const) {
+      const fixture = fixtureIngress(APP, raw, 4096);
+      const frame = new BenchFixedLengthStream(length);
+      await expect(
+        Promise.all([
+          new R2Shim().put("incomplete", frame.readable),
+          fixture.request.body?.pipeTo(frame.writable),
+        ]),
+      ).rejects.toThrow(error);
+      expect(fixture.nativePipes()).toBe(1);
+    }
+  });
+});
+
+function stagedUploadPut(
+  bytes: number,
+  label: string,
+  chunkSize: number,
+): Scenario {
+  const name = `staged upload PUT with native SHA (${label})`;
+  let body: Uint8Array;
+  let sha256: string;
+  let scenario: Promise<{ env: BenchEnv; token: string }> | undefined;
+  let previous: string | undefined;
+  return {
+    name,
+    budgetMs: BAR_MS,
+    bucket: "worker",
+    prepare: async () => {
+      scenario ??= (async () => {
+        body = new Uint8Array(bytes).fill(0x61);
+        // Distinct 4 KiB blocks expose duplicated or reordered transport.
+        for (let offset = 0; offset < body.length; offset += 4096) {
+          body[offset] = offset >>> 12;
+          body[offset + 1] = offset >>> 20;
+        }
+        sha256 = createHash("sha256").update(body).digest("hex");
+        const env = makeEnv();
+        const id = newId();
+        await getDb(env).insert(users).values({
+          id,
+          email: "staging-cpu@example.com",
+          name: "Staging CPU",
+          role: "owner",
+          createdAt: Date.now(),
+        });
+        const { token } = await createPat(env, id, "staging-cpu");
+        env.DB.sqlite.exec(
+          "insert into settings(key, value) values ('upload_protocol', '2')",
+        );
+        vi.stubGlobal("FixedLengthStream", BenchFixedLengthStream);
+        return { env, token };
+      })();
+      const { env, token } = await scenario;
+      if (previous) {
+        env.DB.sqlite
+          .prepare(
+            "update uploads set stage_phase = 'released', stage_revision = stage_revision + 1 where id = ?",
+          )
+          .run(previous);
+        env.DB.sqlite.prepare("delete from uploads where id = ?").run(previous);
+        env.FILES.objects.clear();
+      }
+      const up = (await (
+        await ok(
+          await call(
+            env,
+            apiReq(
+              token,
+              "/api/v1/uploads",
+              "POST",
+              json({
+                path: "index.html",
+                size: body.length,
+                sha256,
+              }),
+            ),
+          ),
+          name,
+        )
+      ).json()) as { url: string; uploadId: string };
+      previous = up.uploadId;
+      const url = new URL(up.url);
+      const { request, nativePipes } = fixtureIngress(
+        `${APP}${url.pathname}${url.search}`,
+        body,
+        chunkSize,
+      );
+      const fetch = step(env, request, name);
+      return async () => {
+        await fetch();
+        if (nativePipes() !== 1)
+          throw new Error("Expected exactly one internal HTTP body pipe");
+      };
+    },
+  };
+}
+
 function routes(): Scenario[] {
   const { env } = c;
   const spacesOn = { ...env, FEATURES: "spaces" } as BenchEnv;
@@ -348,6 +668,9 @@ function routes(): Scenario[] {
         "upload create",
       ),
     ),
+    stagedUploadPut(250 * 1024, "250 KB, 4 KiB ingress", 4096),
+    stagedUploadPut(LIMITS.fileBytes, "25 MiB, 4 KiB ingress", 4096),
+    stagedUploadPut(LIMITS.fileBytes, "25 MiB, 64 KiB ingress", 65536),
     w("upload PUT 250 KB", async () => {
       const up = await upload(env, page, false);
       return step(env, up.putReq(), "upload PUT");
@@ -534,6 +857,9 @@ describe(`code CPU ≤ ${BAR_MS} ms per route (p95, median of ${REPEATS})`, () =
     "search (spaces)",
     "inline publish 128 KB escape-heavy",
     "upload create",
+    "staged upload PUT with native SHA (250 KB, 4 KiB ingress)",
+    "staged upload PUT with native SHA (25 MiB, 4 KiB ingress)",
+    "staged upload PUT with native SHA (25 MiB, 64 KiB ingress)",
     "upload PUT 250 KB",
     "publish { uploadId } 250 KB html",
     "data doc write 256 KB (worker)",

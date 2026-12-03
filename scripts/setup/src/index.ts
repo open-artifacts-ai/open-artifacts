@@ -448,6 +448,8 @@ export const HELP = `Usage: pnpm oa:setup [options]
                 are listed (zoneScope) for the zone-scoped tokens.
   --repo <owner/name>  With --token-links/--token-page: store each token as a
                 GitHub secret there (gh secret set) instead of an env var.
+  --activate-upload-staging  Show or apply the persisted upload protocol activation (see docs/ops/upload-staging.md).
+  --recover-upload-rollback  Recover a busy rollback epoch with attested drain evidence.
   --rollback    Roll the Worker back to the version the last deploy replaced
                 (state previousWorkerVersion; wrangler rollback), run nothing else,
                 and swap the two ids so a second --rollback undoes it. With --json:
@@ -476,7 +478,12 @@ export async function run(
   }
   if (isTokenCommand(argv)) return tokenCommand(argv, deps, root);
   if (argv.includes("--uninstall")) return uninstallCommand(argv, deps, root);
-  if (argv.includes("--rollback")) return rollbackCommand(argv, deps, root);
+  if (
+    argv.includes("--rollback") ||
+    argv.includes("--activate-upload-staging") ||
+    argv.includes("--recover-upload-rollback")
+  )
+    return rollbackCommand(argv, deps, root);
   const ci = argv.includes("--ci");
   const json = argv.includes("--json") || ci;
   let human: string | undefined;

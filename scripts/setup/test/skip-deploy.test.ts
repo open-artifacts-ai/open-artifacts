@@ -19,6 +19,153 @@ const installed = async (o: Opts = {}) => {
   return { w, opts };
 };
 
+const activation = "--activate-upload-staging";
+const epochOf = (w: W) => {
+  const report = [...w.lines]
+    .reverse()
+    .map((entry) => JSON.parse(entry))
+    .find((entry) => entry.step === "upload_activation");
+  if (typeof report?.data?.epoch !== "string")
+    throw new Error("Missing activation epoch");
+  return report.data.epoch as string;
+};
+const activate = (w: W, epoch: string, recovery = false) =>
+  run(
+    [
+      ...HOSTS,
+      activation,
+      "--upload-drain-epoch",
+      epoch,
+      "--upload-drained",
+      "--upload-compatible-version",
+      w.state().workerVersion ?? "",
+      ...(recovery ? ["--recover-upload-rollback"] : []),
+    ],
+    w.deps,
+    ROOT,
+  );
+
+async function withRollback(o: Opts = {}) {
+  const { w } = await installed(o);
+  w.files.set(
+    PKG,
+    JSON.stringify({ name: "open-artifacts", version: "0.1.1" }),
+  );
+  expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+  expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+  return w;
+}
+
+describe("upload activation and remote rollback", () => {
+  it("blocks activation during rollback and invalidates an earlier proof after release", async () => {
+    let entered!: () => void;
+    let resume!: () => void;
+    const enteredRemote = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const resumeRemote = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const w = await withRollback({
+      onRollback: async () => {
+        entered();
+        await resumeRemote;
+      },
+    });
+    const before = epochOf(w);
+    const rollback = run([...HOSTS, "--rollback"], w.deps, ROOT);
+    try {
+      await Promise.race([
+        enteredRemote,
+        rollback.then(() => {
+          throw new Error("Missing remote rollback");
+        }),
+      ]);
+      expect(await activate(w, before)).toBe(2);
+      expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+      const busy = epochOf(w);
+      expect(busy).toMatch(/^busy:/);
+      expect(await activate(w, busy)).toBe(1);
+    } finally {
+      resume();
+    }
+    expect(await rollback).toBe(0);
+    expect(await activate(w, before)).toBe(2);
+    expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+    expect(await activate(w, epochOf(w))).toBe(0);
+  });
+
+  it("allows winning activation to stop rollback before its remote mutation", async () => {
+    let enter!: () => void;
+    let resume!: () => void;
+    const enteredClaim = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const resumeClaim = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const w = await withRollback({
+      beforeRollbackClaim: async () => {
+        enter();
+        await resumeClaim;
+      },
+    });
+    const proof = epochOf(w);
+    const rollback = run([...HOSTS, "--rollback"], w.deps, ROOT);
+    try {
+      await Promise.race([
+        enteredClaim,
+        rollback.then(() => {
+          throw new Error("Missing claim gate");
+        }),
+      ]);
+      expect(await activate(w, proof)).toBe(0);
+    } finally {
+      resume();
+    }
+    expect(await rollback).toBe(2);
+    expect(w.ops.some((op) => op.startsWith("rollback"))).toBe(false);
+  });
+
+  it("treats an activation with a lost acknowledgement as active on retry", async () => {
+    const w = await withRollback({ loseActivationReply: true });
+    expect(await activate(w, epochOf(w))).toBe(1);
+    expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(0);
+    expect(await run([...HOSTS, "--rollback"], w.deps, ROOT)).toBe(2);
+    expect(w.ops.some((op) => op.startsWith("rollback"))).toBe(false);
+  });
+
+  it("retains an ambiguous remote rollback until recovery with the exact epoch", async () => {
+    const w = await withRollback({ rollbackFails: "lost remote reply" });
+    expect(await run([...HOSTS, "--rollback"], w.deps, ROOT)).toBe(1);
+    expect(await run([...HOSTS, "--rollback"], w.deps, ROOT)).toBe(2);
+    expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+    const busy = epochOf(w);
+    expect(busy).toMatch(/^busy:/);
+    expect(await activate(w, busy)).toBe(1);
+    expect(
+      await run(
+        [
+          ...HOSTS,
+          "--recover-upload-rollback",
+          "--upload-drain-epoch",
+          busy,
+          "--upload-drained",
+          "--upload-compatible-version",
+          w.state().workerVersion ?? "",
+        ],
+        w.deps,
+        ROOT,
+      ),
+    ).toBe(0);
+    expect(await activate(w, busy, true)).toBe(2);
+    w.lines.length = 0;
+    expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+    expect(epochOf(w)).toBe(busy.replace("busy:", "idle:"));
+    expect(await activate(w, epochOf(w))).toBe(0);
+  });
+});
+
 describe("#25: an identical deploy is skipped", () => {
   it("a rerun with the same config, version and bundle skips wrangler deploy (status skipped) but still migrates", async () => {
     const { w } = await installed();
@@ -78,6 +225,18 @@ describe("#25: an identical deploy is skipped", () => {
     w.files.set(path, JSON.stringify(s));
     expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
     expect(deploys(w)).toBe(1);
+  });
+
+  it("blocks automatic rollback when a staged upload protocol is active", async () => {
+    const { w } = await installed({ uploadProtocol: "2" });
+    w.files.set(
+      PKG,
+      JSON.stringify({ name: "open-artifacts", version: "0.1.1" }),
+    );
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    w.ops.length = 0;
+    expect(await run([...HOSTS, "--rollback"], w.deps, ROOT)).toBe(2);
+    expect(w.ops.some((op) => op.startsWith("rollback"))).toBe(false);
   });
 
   it("#25: a varying source map and README beside a stable index.js do not stop the skip; a code change still does", async () => {
