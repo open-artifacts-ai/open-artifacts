@@ -321,6 +321,41 @@ describe("oa-bus mcp antigravity", () => {
     expect(un.isError).toBe(true);
     expect(textOf(un)).toContain("couldn't be attributed");
     expect(hellos).toHaveLength(3);
+    // Malformed ids are refused too, and nothing connects.
+    for (const bad of [42, null, "", "a/b", "..", "x".repeat(129), ["a"]]) {
+      const m = await client.callTool({
+        name: "self",
+        arguments: {},
+        _meta: { "antigravity.google/conversation_id": bad },
+      });
+      expect(m.isError).toBe(true);
+      expect(textOf(m)).toContain("couldn't be attributed");
+    }
+    expect(hellos).toHaveLength(3);
+    await client.close();
+  });
+
+  it("malformed _meta is refused even with one live conversation (#3593)", async () => {
+    const h = home();
+    writeAgyConversation(h, conv, () => true);
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
+    const m = await client.callTool({
+      name: "self",
+      arguments: {},
+      _meta: { "antigravity.google/conversation_id": 42 },
+    });
+    expect(textOf(m)).toContain("couldn't be attributed");
+    expect(hellos).toHaveLength(0);
     await client.close();
   });
 

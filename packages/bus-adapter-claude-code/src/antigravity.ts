@@ -727,10 +727,16 @@ export function antigravityServer(deps: AntigravityDeps): Server {
       const named = (req.params._meta as Record<string, unknown> | undefined)?.[
         AGY_META_CONVERSATION
       ];
+      // A named conversation of the wrong type or shape is never guessed at.
+      if (
+        named !== undefined &&
+        (typeof named !== "string" || !FILE_SAFE_ID.test(named))
+      )
+        return refused(AGY_UNATTRIBUTED);
       // No conversation named and several live: the shown-last one may not be
       // the caller (a parent after its subagent's hook), so fail closed.
       if (
-        typeof named !== "string" &&
+        named === undefined &&
         start !== null &&
         countAgyConversations(deps.busHome(), agy, start) > 1
       )
