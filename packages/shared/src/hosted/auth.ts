@@ -45,7 +45,9 @@ export type AuthProviders = z.infer<typeof AuthProvidersSchema>;
  * tenant: Google account outside the verified domains; identity_conflict: the
  * account was replaced (admin resets the link); expired: attempt too old or in
  * another tab; failed: anything else; removed: the person was removed or
- * suspended; no_access: a valid identity that isn't admitted. Direct mode
+ * suspended; no_access: a valid identity that isn't admitted; seat_limit
+ * (#2580): a new person at the login domains, refused because the domain
+ * join's seat limit is reached. Direct mode
  * always sends refusals to SIGN_IN_PAGE?error=..., never PAGES.noAccess.
  */
 export const SignInErrorSchema = z.enum([
@@ -55,6 +57,7 @@ export const SignInErrorSchema = z.enum([
   "no_access",
   "needs_code",
   "invite_expired",
+  "seat_limit",
   "expired",
   "failed",
 ]);
@@ -178,6 +181,8 @@ export const CodeVerifyFailureDetailsSchema = z.discriminatedUnion("reason", [
   z.object({ reason: z.literal("expired") }),
   /** No or bad __Host-oa_code cookie: start over. */
   z.object({ reason: z.literal("no_pending") }),
+  /** #2580: a new person at the login domains; the join's seat limit is reached. */
+  z.object({ reason: z.literal("seat_limit") }),
 ]);
 export type CodeVerifyFailureDetails = z.infer<
   typeof CodeVerifyFailureDetailsSchema

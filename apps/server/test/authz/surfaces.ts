@@ -2114,6 +2114,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("reauth_required"),
     },
   },
+  // Refuse: a body that isn't a limit. Real: the owner sets one.
+  "PUT /api/v1/settings/login/seat-limit": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { seatLimit: 50 } }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/settings": {
     refuse: invalid(),
     // An empty patch: settings.manage, then nothing to change.

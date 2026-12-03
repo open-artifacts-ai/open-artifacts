@@ -19,6 +19,7 @@ import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
+import { seatLimitAllows, seatLimitRefused } from "./seat-limit.js";
 import { googleLinkStmts, inviteLoginName, toMember } from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
@@ -37,7 +38,9 @@ export type AdmitResult =
         /** Weak evidence for a first link to an existing row: the code step (slice 2) is not built, so refused. */
         | "needs_code"
         /** A never-signed-in invited row past its window (30 days, 7 for an admin). */
-        | "invite_expired";
+        | "invite_expired"
+        /** #2580: a new member by the domain join, past its seat limit. */
+        | "seat_limit";
     };
 
 type UserRow = {
@@ -239,6 +242,15 @@ export async function admit(
     if (!googleEvidenceStrong(email, true, id.hd ?? id.tenant))
       return { ok: false, reason: "needs_code" };
     role = "guest";
+  }
+  // #2580: a new member made by the domain join (no row, not the owner)
+  // stops at the seat limit. Invites, guests and existing rows never do.
+  if (!existing && role === "member") {
+    const seats = await seatLimitAllows(env);
+    if (!seats.ok) {
+      await seatLimitRefused(env, email, seats.limit, now);
+      return { ok: false, reason: "seat_limit" };
+    }
   }
 
   // An invited row (never seen) accepts its invite here: the audit statement

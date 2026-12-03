@@ -1,5 +1,6 @@
 import {
   type DomainUnprovenDetails,
+  LoginSeatLimitPutSchema,
   LoginSettingsPutSchema,
   R,
   SettingsPatchSchema,
@@ -25,6 +26,7 @@ import {
 } from "../services/login.js";
 import { applyLoginChange } from "../services/login-apply.js";
 import { patchSettings, settingsView } from "../services/members.js";
+import { setSeatLimit } from "../services/seat-limit.js";
 import { spacesOn } from "../services/spaces.js";
 import type { AppType } from "./index.js";
 import { requireManager } from "./members.js";
@@ -90,6 +92,23 @@ export function mountSettings(app: AppType): void {
     return c.body(null, 204);
   });
 
+  // #2580: the owner changes the domain join's seat limit. No fresh login:
+  // it only narrows or widens who the join admits, never the domains.
+  app.put(R.loginSeatLimit, async (c) => {
+    const user = requireUser(c);
+    if (!orgCan(user, "login.manage", { cap: capOfCaller(caller(c)) }))
+      throw new ApiError("not_found", "Not found");
+    const body = await jsonBody(c, LoginSeatLimitPutSchema);
+    if (soloPlan(planOfMember(user)))
+      throw new ApiError("forbidden", "Joining by domain is a Team feature.", {
+        reason: "plan_required",
+      });
+    await setSeatLimit(c.env, body.seatLimit, userActor(user.id));
+    return c.json(
+      await loginSettings(c.env, user.id, c.var.sessionHd, planOfMember(user)),
+    );
+  });
+
   // Order: the body, a fresh login, the proof of every domain, then the
   // apply, which waits for a platform route (409 apply_pending until then).
   app.put(R.loginSettings, async (c) => {
@@ -121,6 +140,12 @@ export function mountSettings(app: AppType): void {
       domains: body.domains,
       autoJoin: body.autoJoin,
     });
+    // #2580: turning the join on sets its seat limit (the dashboard sends
+    // the owner's number, members + 10 by default); a later PUT without one
+    // keeps it. The platform accepted the change, so the limit is in force
+    // before the redeploy brings the join on.
+    if (body.autoJoin && body.seatLimit !== undefined)
+      await setSeatLimit(c.env, body.seatLimit, userActor(user.id));
     return c.json(
       await loginSettings(c.env, user.id, c.var.sessionHd, planOfMember(user)),
     );

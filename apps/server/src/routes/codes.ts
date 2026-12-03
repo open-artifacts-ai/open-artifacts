@@ -33,6 +33,7 @@ import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
+import { seatLimitAllows, seatLimitRefused } from "../services/seat-limit.js";
 import {
   getUserWithEpoch,
   googleLinkStmts,
@@ -595,6 +596,17 @@ export function mountCodes(app: AppType): void {
       ]);
     }
     const first = r.ok ? await codeEligibility(c.env, cfg, email) : null;
+    // #2580: a new member by the domain join stops at the seat limit; the
+    // mailbox is proven, so the refusal can say why.
+    if (first?.kind === "member" && first.userId === null) {
+      const seats = await seatLimitAllows(c.env);
+      if (!seats.ok) {
+        await seatLimitRefused(c.env, email, seats.limit);
+        logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
+        if (forgetOtp) await forgetOtp(c.env, email, p.ek);
+        return unauthorized({ reason: "seat_limit" }, [clearPending(c)]);
+      }
+    }
     // A new address gets its row now; role and link are then read again, so
     // a row that a concurrent sign-in or invite created is what's checked.
     const elig =

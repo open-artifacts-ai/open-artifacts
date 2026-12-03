@@ -2060,12 +2060,33 @@ export const LoginSettingsSchema = z.object({
   firstInviteSeen: z.boolean(),
   /** A change was accepted and is still being applied. */
   applying: z.boolean().optional(),
+  /**
+   * #2580: the most members the domain join fills; past it, new people at
+   * the domains need an invite. Null: none set yet (the server sets the
+   * default, members + SEAT_LIMIT_HEADROOM, when the join is next used).
+   */
+  seatLimit: z.number().int().positive().nullable(),
+  /** #2580: members billed now (owner, admins, members who have logged in). */
+  members: z.number().int().nonnegative(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
-/** PUT R.loginSettings body. */
+/** #2580: the largest seat limit an owner can set. */
+export const SEAT_LIMIT_MAX = 100_000;
+/** #2580: the default seat limit is the member count plus this. */
+export const SEAT_LIMIT_HEADROOM = 10;
+const SeatLimit = z.number().int().min(1).max(SEAT_LIMIT_MAX);
+
+/** PUT R.loginSettings body. `seatLimit` (#2580) is set with the join. */
 export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
+  seatLimit: SeatLimit.optional(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
+
+/** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
+export const LoginSeatLimitPutSchema = z.strictObject({
+  seatLimit: SeatLimit,
+});
+export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;

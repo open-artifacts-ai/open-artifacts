@@ -13,7 +13,7 @@ import {
 import { safeNext } from "../auth/safeNext";
 import { Notice } from "../layout/Notice";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
-import { CodeSignIn } from "./CodeSignIn";
+import { CodeSignIn, SEAT_LIMIT } from "./CodeSignIn";
 import { useCodeLink } from "./codeLink";
 import { MarkFormation } from "./MarkFormation";
 
@@ -189,6 +189,8 @@ const errorCopy = (
       return NEEDS_CODE;
     case "invite_expired":
       return INVITE_EXPIRED;
+    case "seat_limit":
+      return SEAT_LIMIT(name);
     default:
       return "Login didn't work. Try again.";
   }

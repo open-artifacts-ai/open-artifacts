@@ -24,6 +24,7 @@ import {
 import {
   FIRST_INVITE_SEEN,
   type InviteReach,
+  LOGIN_SEAT_LIMIT,
   LOGIN_SETTINGS,
   type LoginSettings,
   type LoginSettingsPut,
@@ -58,13 +59,15 @@ export const scenarioSettings = (s: LoginScenario): LoginSettings => {
     provable: DOMAIN,
     joined: 0,
     firstInviteSeen: s !== "first-invite" && s !== "gmail",
+    seatLimit: null,
+    members: 5,
   };
   switch (s) {
     case "owner-on":
     case "admin":
     case "codes-off":
     case "no-google":
-      return { ...off, autoJoin: true, joined: 14 };
+      return { ...off, autoJoin: true, joined: 14, seatLimit: 25, members: 18 };
     case "gmail":
       return { ...off, domains: [], provable: null };
     case "selfhost":
@@ -75,6 +78,8 @@ export const scenarioSettings = (s: LoginScenario): LoginSettings => {
         provable: null,
         joined: 3,
         firstInviteSeen: true,
+        seatLimit: null,
+        members: 3,
       };
     default:
       return off;
@@ -167,6 +172,11 @@ export const loginHandlers = (
         ...settings,
         applying: scenario === "pending",
       });
+    }),
+    http.put(`*${LOGIN_SEAT_LIMIT}`, async ({ request }) => {
+      const body = (await request.json()) as { seatLimit: number };
+      settings = { ...settings, seatLimit: body.seatLimit };
+      return HttpResponse.json({ ...settings, applying: false });
     }),
     http.post(`*${FIRST_INVITE_SEEN}`, () => {
       settings = { ...settings, firstInviteSeen: true };
