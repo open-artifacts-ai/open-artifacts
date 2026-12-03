@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { UPLOAD_MAINTENANCE_READY } from "../../../apps/server/src/maintenance-capability.ts";
 import { type Deps, makeApi, makeWrangler, realFs } from "./cf.ts";
 import { readState, writeState } from "./state.ts";
 import { NeedInput } from "./step.ts";
@@ -9,7 +10,6 @@ import {
   readUploadProtocol,
   releaseUploadRollback,
 } from "./upload-protocol.ts";
-import { UPLOAD_MAINTENANCE_READY } from "../../../apps/server/src/maintenance-capability.ts";
 import { currentVersion } from "./worker.ts";
 
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
