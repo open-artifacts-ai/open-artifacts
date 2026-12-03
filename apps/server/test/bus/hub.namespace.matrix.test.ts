@@ -638,6 +638,7 @@ describe("RPC surface", () => {
       "agentByProof",
       "awaitProofLink",
       "busyOf",
+      "chatTarget",
       "closeAll",
       "codexCallCheck",
       "codexCallDecision",
