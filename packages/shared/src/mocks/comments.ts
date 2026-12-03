@@ -1081,6 +1081,7 @@ export function createCommentMock({
       c.createdAt = new Date(Date.now() - 4 * 60_000).toISOString();
       c.ask = {
         question: "Ship the landing with the waitlist?",
+        recommended: { optionId: "ship", why: "The landing page is ready." },
         options: [
           {
             id: "ship",

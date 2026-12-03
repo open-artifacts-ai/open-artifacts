@@ -26,15 +26,27 @@ for (const width of [1280, 800, 390]) {
       await expect(
         comment.getByText(/decides; you can weigh in/),
       ).toBeVisible();
-      const recommended = comment
-        .getByRole("listitem")
-        .filter({ hasText: "Recommended" });
-      await expect(recommended).toContainText(
+      const recommended = comment.getByRole("button", { name: /Recommended/ });
+      await expect(recommended).toHaveAccessibleDescription(
         "Why: It reads faster on a phone.",
       );
-      await expect(recommended.getByRole("button")).not.toHaveAccessibleName(
-        /Why:/,
+      await expect(recommended).not.toHaveAccessibleName(/Why:/);
+      const detail = recommended.getByText(
+        "Solo and Team; Business as a line under them.",
       );
+      const why = recommended.getByText("Why: It reads faster on a phone.");
+      await expect(detail).toBeVisible();
+      await expect(why).toHaveCSS(
+        "color",
+        await detail.evaluate((el) => getComputedStyle(el).color),
+      );
+      expect(
+        await detail.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.scrollHeight <= el.clientHeight,
+        ),
+      ).toBe(true);
       await expect(comment.locator("[data-option]").last()).toHaveText(
         "Something else…",
       );
@@ -46,6 +58,25 @@ for (const width of [1280, 800, 390]) {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
+
+      if (process.env.ASK_CARD_SHOTS_DIR && width !== 800) {
+        await comment.screenshot({
+          path: `${process.env.ASK_CARD_SHOTS_DIR}/${width}-${theme}.png`,
+        });
+      }
+      await page
+        .getByRole("tab", { name: /Decisions/ })
+        .first()
+        .click();
+      const decision = page
+        .locator("[data-decision]")
+        .filter({ hasText: "Which plan card is shown first?" });
+      await decision.getByRole("button").click();
+      const thread = page.locator("[data-decision-thread]");
+      await thread.locator("[data-ask-decided]").click();
+      await expect(
+        thread.getByRole("button", { name: /Recommended/ }),
+      ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
       await page.getByRole("button", { name: /^Comments/ }).click();
@@ -59,24 +90,29 @@ for (const width of [1280, 800, 390]) {
   }
 }
 
-for (const theme of ["light", "dark"] as const) {
-  test(`For you shows the same ask on a 390px phone in ${theme}`, async ({
-    page,
-  }) => {
-    await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.emulateMedia({ colorScheme: theme });
-    await page.goto("/?mock=foryou");
-    await page.locator("[data-for-you-bell]").click();
-    const question = "Ship the landing with the waitlist?";
-    await page.getByRole("button", { name: question }).click();
-    const card = page.locator("[data-for-you-ask]");
-    await expect(card.locator("[data-ask-from]")).toContainText(
-      "OA Manager asks you ·",
-    );
-    await expect(card.getByText(question, { exact: true })).toHaveCount(1);
-    await expect(card.locator("[data-option]").last()).toHaveText(
-      "Something else…",
-    );
-  });
+for (const width of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`For you shows the same ask at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto("/?mock=foryou");
+      await page.locator("[data-for-you-bell]").click();
+      const question = "Ship the landing with the waitlist?";
+      await page.getByRole("button", { name: question }).click();
+      const card = page.locator("[data-for-you-ask]");
+      await expect(card.locator("[data-ask-from]")).toContainText(
+        "OA Manager asks you ·",
+      );
+      await expect(card.getByText(question, { exact: true })).toHaveCount(1);
+      await expect(
+        card.getByRole("button", { name: /Recommended/ }),
+      ).toHaveAccessibleDescription("Why: The landing page is ready.");
+      await expect(card.locator("[data-option]").last()).toHaveText(
+        "Something else…",
+      );
+    });
+  }
 }

@@ -1438,6 +1438,8 @@ export function AskBlock({
                   return null;
                 const isOwn = o.id === ownId;
                 const rec = ask.recommended?.optionId === o.id;
+                const why = rec ? ask.recommended?.why : undefined;
+                const whyId = why ? `${qid}-why` : undefined;
                 const sel = picked === o.id;
                 // The decision keeps full strength in green; only unpicked options fade.
                 const isDecision =
@@ -1477,6 +1479,7 @@ export function AskBlock({
                           // Own words can be sent again once Change reopens the options.
                           (isOwn ? locked : sel || (locked && !sel))
                         }
+                        aria-describedby={whyId}
                         aria-pressed={sel}
                         aria-expanded={isOwn ? ownOpen : undefined}
                         data-option={o.id}
@@ -1516,7 +1519,7 @@ export function AskBlock({
                             {letter(i)}
                           </span>
                         )}
-                        <span className="min-w-0 flex-1 break-words">
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <b>{isOwn ? `${o.label}…` : o.label}</b>
                             {rec && (
@@ -1532,16 +1535,18 @@ export function AskBlock({
                               <MarkdownInline body={o.detail} links={false} />
                             </span>
                           )}
+                          {why && (
+                            <span
+                              id={whyId}
+                              aria-hidden="true"
+                              className={`mt-1 block font-normal ${MUTED}`}
+                            >
+                              Why: {why}
+                            </span>
+                          )}
                         </span>
                       </Button>
                     </div>
-                    {rec && ask.recommended?.why && (
-                      <p
-                        className={`m-0 px-2 py-1 break-words text-[var(--oa-success-fg)] ${TXT}`}
-                      >
-                        Why: {ask.recommended.why}
-                      </p>
-                    )}
                     {isOwn && ownOpen && canAnswer && (
                       <form
                         data-own-words-box=""

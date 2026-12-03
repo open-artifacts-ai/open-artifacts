@@ -356,10 +356,9 @@ describe("asks on the comments column", () => {
     expect(within(c).getByText("Detail on its own screen")).toBeInTheDocument();
     expect(within(c).getByText("Recommended")).toBeInTheDocument();
     const recommended = within(c).getByRole("button", { name: /Side by side/ });
-    expect(recommended.closest("li")).toHaveTextContent(
-      "Why: Both stay in view.",
-    );
+    expect(recommended).toHaveTextContent("Why: Both stay in view.");
     expect(recommended).not.toHaveAccessibleName(/Both stay in view/);
+    expect(recommended).toHaveAccessibleDescription("Why: Both stay in view.");
     expect(within(c).getByText(/1 ask for you/)).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
