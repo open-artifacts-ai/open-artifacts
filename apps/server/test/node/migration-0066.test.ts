@@ -12,13 +12,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   writeFileSync(
     join(root, "wrangler.json"),
     JSON.stringify({
-      name: "slides-0065-rehearsal",
+      name: "slides-0066-rehearsal",
       compatibility_date: "2026-01-01",
       d1_databases: [
         {
           binding: "DB",
           database_name: "rehearsal",
-          database_id: "00000000-0000-0000-0000-000000000065",
+          database_id: "00000000-0000-0000-0000-000000000066",
         },
       ],
     }),
@@ -38,12 +38,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   };
   try {
     const names = readdirSync(migrations)
-      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0065_slides_format.sql")
+      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0066_slides_format.sql")
       .sort();
     for (const name of names.filter((n) => n.endsWith(".sql")))
       await apply(readFileSync(join(migrations, name), "utf8"));
     const seeds = [
       "insert into users (id,email,name,role,created_at) values ('owner','owner@example.test','Owner','member',1)",
+      "insert into notification_prefs (user_id,needs_you_browser,interrupt,paused_until,updated_at) values ('owner',1,'mentions',12345,1)",
       ...["html", "markdown", "code", "pdf", "image"].flatMap((format, i) => [
         `insert into artifacts (rowid,id,owner_id,title,format,current_version,created_at,updated_at,comments,comment_access,archived,copied_from_id,doc) values (${50 * (i + 1)},'${format}','owner','Title','${format}',1,1,1,0,'signed-in',1,'source',${format === "markdown" ? 1 : 0})`,
         `insert into versions (rowid,artifact_id,version,entry,created_by,created_at,format,agent_identity,doc_save) values (${50 * (i + 1)},'${format}',1,'entry','owner',1,${format === "html" ? "null" : `'${format}'`},'{"namespace":"local"}','{"kind":"named"}')`,
@@ -94,7 +95,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     for (const table of ["artifacts", "versions"])
       for (const row of before[table] ?? []) row.slides = 0;
     await apply(
-      readFileSync(join(migrations, "0065_slides_format.sql"), "utf8"),
+      readFileSync(join(migrations, "0066_slides_format.sql"), "utf8"),
     );
     assert.deepEqual(await snapshot(), before);
     const afterSchema = await query(
@@ -141,7 +142,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       /CHECK constraint/,
     );
     await apply(
-      readFileSync(join(migrations, "0066_presenter_notes.sql"), "utf8"),
+      readFileSync(join(migrations, "0067_presenter_notes.sql"), "utf8"),
     );
     assert.deepEqual(
       await query(
@@ -199,7 +200,7 @@ it("applies the complete clean migration chain and rejects duplicate raw ALTERs"
           return c.name === "presenter_notes" && c.notnull === 0;
         }),
     );
-    for (const name of ["0065_slides_format.sql", "0066_presenter_notes.sql"])
+    for (const name of ["0066_slides_format.sql", "0067_presenter_notes.sql"])
       assert.throws(
         () => db.exec(readFileSync(join(migrations, name), "utf8")),
         /duplicate column name/,
