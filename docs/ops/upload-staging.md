@@ -1,6 +1,6 @@
 # Upload staging rollout
 
-The staged upload protocol is opt-in for an existing database. Apply migration 0067 through the guarded migration path and serve the compatible Worker before enabling it. The setting `upload_protocol = 2` is a one-way compatibility boundary. An upload already signed under the legacy protocol can still complete through the compatible Worker when its slot remains valid.
+This foundation build deliberately refuses upload staging activation. Install the separately validated scheduler repair before obtaining fresh serving-version and drain proof; do not bypass the refusal with SQL. The staged upload protocol is opt-in for an existing database. Apply migration 0068 through the guarded migration path and serve the compatible Worker before enabling it. The setting `upload_protocol = 2` is a one-way compatibility boundary. An upload already signed under the legacy protocol can still complete through the compatible Worker when its slot remains valid.
 
 ## Activation
 
