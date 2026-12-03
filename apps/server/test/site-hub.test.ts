@@ -13,6 +13,7 @@ import { parsePage } from "../src/site/hub-data.js";
 import { embedSrc, renderMarkdown } from "../src/site/hub-markdown.js";
 import { fill, snippetHtml } from "../src/site/hub-render.js";
 import { login, runIndex } from "./helpers.js";
+import { callWorker, E } from "./mcp-helpers.js";
 
 // #3313 Slice 2: hub mode. serveHub is what site/app.ts calls for a live
 // hub row; these tests call it with that row, against real D1, R2 and the
@@ -690,5 +691,49 @@ describe("hub helpers", () => {
         publishedAt: "soon",
       })?.publishedAt,
     ).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("hub through the Worker entry (SITE_HOSTS + sites row)", () => {
+  const WHOST = `hub-${tag}.example.com`;
+  const call = (path: string, init: RequestInit = {}) =>
+    callWorker(
+      new Request(`https://${WHOST}${path}`, init),
+      E({ SITE_HOSTS: WHOST }),
+    );
+  const bind = async (hubId: string) => {
+    const now = Date.now();
+    await env.DB.prepare(
+      `insert into sites (host, artifact_id, mode, robots_index, created_by, created_at, updated_at)
+       values (?1, ?2, 'hub', 1, ?3, ?4, ?4)
+       on conflict(host) do update set artifact_id = excluded.artifact_id, updated_at = excluded.updated_at`,
+    )
+      .bind(WHOST, hubId, owner.id, now)
+      .run();
+  };
+
+  it("serves hub pages with their CSP, and takes them down live", async () => {
+    const h = await mkHub();
+    const a = await mdPage("Live", `live${tag}`);
+    await setDoc(h, "config", "site", { title: "W", kind: "docs" });
+    await setDoc(h, "pages", "live", {
+      artifactId: a,
+      title: "Live",
+      status: "published",
+    });
+    await bind(h);
+    const page = await call("/live");
+    expect(page.status).toBe(200);
+    expectDocCsp(page);
+    expect(await page.text()).toContain(`live${tag}`);
+    const svg = await call("/_theme/favicon.svg");
+    expect(svg.headers.get("content-security-policy")).toContain("sandbox");
+    for (const p of ["/api/v1/me", "/auth/login", "/mcp", "/_oa/x.js"])
+      expect((await call(p)).status, p).toBe(404);
+    expect((await call("/live", { method: "POST" })).status).toBe(405);
+    await patch(env, owner, a, { visibility: "private" } as never);
+    expect((await call("/live")).status).toBe(404);
+    await env.DB.prepare("delete from sites where host = ?1").bind(WHOST).run();
+    expect((await call("/")).status).toBe(404);
   });
 });
