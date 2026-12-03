@@ -1,6 +1,11 @@
-// #3533 option C, the project rail. Leo's pick, 2026-12-03: "A left rail of
-// projects, machines and apps; the list shows one project at a time" (mockup
-// JYp9pz9P4i6ckiDu v3, ask thread MTJgmfJntajacAAX, typed pick).
+// #3533 option C, the project rail's model. Leo's pick, 2026-12-03: "A left
+// rail of projects, machines and apps; the list shows one project at a time"
+// (mockup JYp9pz9P4i6ckiDu v3, ask thread MTJgmfJntajacAAX, typed pick).
+//
+// This file is the plain-data half of the rail, and its name says so: it must
+// never share a name, ignoring case, with a sibling module. `agentRail.ts` sat
+// beside `AgentRail.tsx` and a case-insensitive filesystem (macOS) resolved
+// `./AgentRail` to this file, so /agents rendered blank there. Refs #3663.
 //
 // The rail is the page's filter, not a second navigation model: every item it
 // lists carries the same `Chip` the filter row already uses, so a rail item and
@@ -99,9 +104,14 @@ export function railBlocks(rows: readonly AgentRow[]): RailBlock[] {
   ];
 }
 
-/** Whether a rail item is the selection in force (one selection across blocks). */
+/**
+ * Whether a rail item is the selection in force (one selection across blocks).
+ * The "All" items are selections too: the page opens on All with nothing
+ * filtered, so every block's All reads as picked from the first render, as the
+ * mockup draws it (#3663, Design).
+ */
 export const railIsOn = (item: RailItem, chip: Chip): boolean =>
-  item.chip.kind !== "all" && chipId(item.chip) === chipId(chip);
+  chipId(item.chip) === chipId(chip);
 
 /**
  * Nothing to choose between: one project, one machine and one app, so a rail

@@ -17,7 +17,7 @@ import {
   railBlocks,
   railIsFlat,
   railIsOn,
-} from "./agentRail";
+} from "./agentRailModel";
 import type { AgentRow, Chip } from "./agentRows";
 import { chipId } from "./agentRows";
 

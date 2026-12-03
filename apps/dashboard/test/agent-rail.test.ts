@@ -7,7 +7,7 @@
 // selection as the filter chip of that name.
 import type { BusAgent } from "@oa/shared";
 import { describe, expect, it } from "vitest";
-import { railBlocks, railIsFlat, railIsOn } from "../src/bus/agentRail";
+import { railBlocks, railIsFlat, railIsOn } from "../src/bus/agentRailModel";
 import { type AgentRow, type Chip, rowsOf } from "../src/bus/agentRows";
 
 const NOW = Date.parse("2026-01-03T12:00:00.000Z");
@@ -149,11 +149,17 @@ describe("the rail and the chips are one selection", () => {
     expect(railIsOn(jobs, { kind: "all" })).toBe(false);
   });
 
-  it('an "all" item is never pressed: it is the way back', () => {
-    for (const b of blocks) {
-      expect(railIsOn(b.all, { kind: "all" })).toBe(false);
-      expect(railIsOn(b.all, { kind: "project", value: "notes" })).toBe(false);
-    }
+  it("opens with All picked in every block, so a first render shows a pick", () => {
+    // #3663, Design: the page opens on All with nothing filtered, and the rail
+    // has to read that way from the first render, as the mockup draws it.
+    for (const b of blocks) expect(railIsOn(b.all, { kind: "all" })).toBe(true);
+    // One selection runs the page, so picking one thing leaves no All pressed:
+    // a rail item and a chip are the same selection seen twice.
+    for (const chip of [
+      { kind: "project", value: "notes" } as const,
+      { kind: "live" } as const,
+    ])
+      for (const b of blocks) expect(railIsOn(b.all, chip)).toBe(false);
   });
 
   it("the app and machine blocks light up for their own chips", () => {

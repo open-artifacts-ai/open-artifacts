@@ -32,13 +32,20 @@ export const roleChip = (r: Pick<AgentRow, "role" | "label">): string | null =>
   r.role && r.role !== r.label ? r.role : null;
 
 /**
- * A row's second line: what the agent is doing, said once (#3533 option C,
- * "Rows say what the agent is doing"). It is the honest status first, so a
- * row always reads Live, Away, Queued or Waiting, and then the agent's own
- * words when it reported any. Never blank: every row has a status.
+ * The status words a row's second line starts with (#3533 option C, "Rows say
+ * what the agent is doing"): the honest status, so a row always reads Live,
+ * Away 3 h, Queued or Waiting for your OK. Never blank.
+ */
+export const statusWords = (r: Pick<AgentRow, "status">): string =>
+  r.status.text ?? r.status.status;
+
+/**
+ * A row's second line in full: the status words, then the agent's own words
+ * when it reported any. This is the row's status said once, never a line plus
+ * a pill (#3663, Design).
  */
 export function statusLine(r: Pick<AgentRow, "status" | "says">): string {
-  const words = r.status.text ?? r.status.status;
+  const words = statusWords(r);
   return r.says ? `${words} · ${r.says}` : words;
 }
 

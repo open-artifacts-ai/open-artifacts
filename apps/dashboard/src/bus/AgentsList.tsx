@@ -15,10 +15,10 @@ import {
   chipsAfter,
   type Group,
   roleChip,
-  statusLine,
+  statusWords,
   unnamedToggle,
 } from "./agentRows";
-import { StatusBadge } from "./ui";
+import { statusTone } from "./ui";
 
 /**
  * The row's grid: the name, then App, Machine and Status on a wide screen.
@@ -27,8 +27,8 @@ import { StatusBadge } from "./ui";
  */
 const COLUMNS = (compact: boolean) =>
   compact
-    ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)]"
-    : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)] min-[700px]:grid-cols-[minmax(0,1fr)_110px_120px_104px]";
+    ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)]"
+    : "grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-x-[var(--oa-space-3)] gap-y-[2px] px-[var(--oa-space-2)] min-[700px]:grid-cols-[minmax(0,1fr)_110px_120px]";
 
 /** A phone's row facts; with the rail, every width is a phone's width. */
 const FACTS = "flex flex-wrap items-center gap-x-[6px]";
@@ -106,10 +106,15 @@ function Row({
               </span>
             )}
           </span>
-          {/* The row's second line: what this agent is doing (#3533 option C).
-              Live, Away 3 h, Queued or Waiting for your OK, then its own
-              words when it reported any. */}
-          <span className={`min-w-0 truncate ${muted}`}>{statusLine(r)}</span>
+          {/* The row's second line is the row's status (#3533 option C): one
+              place, not a line and a pill. The words are the honest status,
+              then the agent's own when it reported any. */}
+          <span className="min-w-0 truncate">
+            <span className={statusTone(r.status.status)}>
+              {statusWords(r)}
+            </span>
+            {r.says && <span className={muted}>{` · ${r.says}`}</span>}
+          </span>
           {/* App, machine and project: the rail and the panel list them at every
               width, so the row keeps them on one muted line instead of two
               columns, and only where there is no column for them. */}
@@ -162,13 +167,6 @@ function Row({
         >
           <MachineIcon machine={r.machineShort} />
           <span className={`truncate ${muted}`}>{r.machineShort}</span>
-        </span>
-        <span className="justify-self-end">
-          <StatusBadge
-            status={r.status.status}
-            text={r.status.text}
-            title={r.status.title}
-          />
         </span>
       </button>
     </li>

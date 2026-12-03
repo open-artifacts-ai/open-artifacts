@@ -1446,6 +1446,8 @@ describe("Agents › the project rail (#3533 option C)", () => {
     });
   /** The filter chips that sit above the list. */
   const chips = () => screen.getByRole("group", { name: "Filter agents" });
+  const panel = () =>
+    screen.findByRole("complementary", { name: "Agent details" });
   const items = async () =>
     within(await rail())
       .getAllByRole("button")
@@ -1561,6 +1563,28 @@ describe("Agents › the project rail (#3533 option C)", () => {
     expect(rowEls()[0]).toHaveTextContent("oa-design");
   });
 
+  it("a phone: opening the panel brings it into view and moves focus there", async () => {
+    withBus();
+    const restore = onPhone();
+    const scrolled = vi.fn();
+    const realScroll = Element.prototype.scrollIntoView;
+    // jsdom has no layout: record the call instead of scrolling.
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      mount("/agents");
+      fireEvent.click(await rowOf("oa-design"));
+      const p = await panel();
+      expect(p).toHaveTextContent("oa-design");
+      // #3663, Design: the panel opens under the list, so it has to be brought
+      // into view, with the focus following it.
+      expect(scrolled).toHaveBeenCalled();
+      expect(p.parentElement).toHaveFocus();
+    } finally {
+      Element.prototype.scrollIntoView = realScroll;
+      restore();
+    }
+  });
+
   it("a phone: the rail is one picker line, and it still switches the list", async () => {
     withBus();
     const restore = onPhone();
@@ -1657,6 +1681,50 @@ describe("Agents › the project rail (#3533 option C)", () => {
     const row = within(unnamed).getByText("pi-9").closest("button");
     expect(row).toHaveTextContent("pi-9not named yetLive");
     expect(row).toHaveTextContent("Claude Code·leo-work·open-artifacts");
+  });
+
+  it("the status is said once: the line, and no status pill beside it", async () => {
+    withBus();
+    mount("/agents");
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    // #3663, Design: the pill and the line said the same thing twice.
+    for (const row of rowEls()) {
+      expect(row.querySelector("[data-slot=badge]")).toBeNull();
+      expect(row.textContent?.match(/\bLive\b/g)?.length ?? 0).toBeLessThan(2);
+    }
+    // The status is still there, as the row's second line, in its own colour.
+    expect(await rowOf("oa-manager")).toHaveTextContent(
+      "Live · Reviewing the release candidate",
+    );
+    expect(
+      within(await rowOf("oa-product")).getByText("Queued", { exact: true }),
+    ).toHaveClass("text-[var(--oa-warning)]");
+    // The panel still carries the pill: it is the one place it belongs.
+    fireEvent.click(await rowOf("oa-manager"));
+    const p = await panel();
+    expect(p.querySelector("[data-slot=badge]")).not.toBeNull();
+  });
+
+  it("the rail reads as picked from the first render: All, nothing filtered", async () => {
+    withBus();
+    mount("/agents");
+    const nav = await rail();
+    await waitFor(() => expect(rowEls()).toHaveLength(A.length));
+    // #3663, Design: the page opens on All, so the rail says so on load.
+    for (const name of ["All projects (8)", "Any machine (8)", "Any app (8)"])
+      expect(within(nav).getByRole("button", { name })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    // One selection: picking a project clears the All items.
+    fireEvent.click(within(nav).getByRole("button", { name: "notes (2)" }));
+    await waitFor(() => expect(rowEls()).toHaveLength(2));
+    expect(
+      within(nav).getByRole("button", { name: "All projects (8)" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(nav).getByRole("button", { name: "notes (2)" }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   it("a machine shows its short host, and the full one only in the panel", async () => {

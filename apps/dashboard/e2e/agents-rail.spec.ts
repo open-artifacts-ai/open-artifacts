@@ -9,7 +9,10 @@
 //
 // Shots only when RAIL_C_SHOTS_DIR is set; the assertions always run. The mock
 // roster is rewritten here (one tailnet host, one role equal to its name) so
-// the two fixes that need that data are proven on the real page.
+// the fixes that need that data are proven on the real page. To refresh the
+// shots kept in the repo (e2e/shots/, so Design can open them):
+//   RAIL_C_SHOTS_DIR=apps/dashboard/e2e/shots \
+//     pnpm --filter @oa/dashboard exec playwright test e2e/agents-rail.spec.ts
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -120,6 +123,20 @@ for (const theme of ["light", "dark"] as const)
       );
       expect(lines.slice(2).join(" ")).toContain(SHORT);
 
+      const desktop = width >= 1024;
+
+      // (i) The rail says what is picked from the first render: All, with
+      // nothing filtered (#3663, Design).
+      if (desktop)
+        await expect(
+          page.getByRole("button", { name: "All projects (8)" }),
+        ).toHaveAttribute("aria-pressed", "true");
+      else await expect(picker(page)).toHaveValue("all");
+
+      // (j) The status is said once: the row's own line, never a pill beside
+      // it (#3663, Design).
+      await expect(manager.locator("[data-slot=badge]")).toHaveCount(0);
+
       // (e) Nothing scrolls sideways, before or after the rail is used.
       const sideways = () =>
         page.evaluate(
@@ -127,7 +144,6 @@ for (const theme of ["light", "dark"] as const)
         );
       expect(await sideways()).toBe(false);
 
-      const desktop = width >= 1024;
       // (a) The rail is a column at 1280 and a picker line at 390: one or the
       // other, never both, so a phone keeps its page for the list.
       await expect(rail(page))[desktop ? "toBeVisible" : "toBeHidden"]();
@@ -181,9 +197,21 @@ for (const theme of ["light", "dark"] as const)
       await expect(panel(page)).toContainText(
         "github.com/open-artifacts-ai/open-artifacts",
       );
+      // The panel is where the status pill belongs.
+      await expect(panel(page).locator("[data-slot=badge]")).toHaveCount(1);
       // Details only, as #3607 left it.
       for (const name of ["Message", "Rename", "Stop"])
         await expect(panel(page).getByRole("button", { name })).toHaveCount(0);
+
+      if (!desktop) {
+        // (k) A tap on a row opens the panel below the list, out of view, so
+        // opening it must bring it into view (#3663, Design).
+        await expect(panel(page)).toBeInViewport({ ratio: 0.5 });
+        const inView = await panel(page).boundingBox();
+        if (!inView) throw new Error("no panel box");
+        expect(inView.y).toBeGreaterThanOrEqual(0);
+        expect(inView.y).toBeLessThan(height);
+      }
 
       if (!desktop) {
         // Stacked: the panel starts below the list, not beside it.

@@ -15,7 +15,7 @@
 import type { BusAgent, BusRole } from "@oa/shared";
 import { Button, useIsMobile } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useAwayRoleAction,
   useBusAgents,
@@ -29,7 +29,7 @@ import { agentLocation, appName } from "./AgentApp";
 import { AgentPanel } from "./AgentPanel";
 import { AgentRail } from "./AgentRail";
 import { AgentsList } from "./AgentsList";
-import { railIsFlat } from "./agentRail";
+import { railIsFlat } from "./agentRailModel";
 import {
   awayAge,
   type Chip,
@@ -251,6 +251,20 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
   /** Closed by its ×, or never opened on a phone. */
   const [closed, setClosed] = useState(false);
   const [freed, setFreed] = useState<string | null>(null);
+  /** The panel, so a phone can bring it into view when a tap opens it. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // A phone stacks the panel under the list, so the tap that opens it is
+  // usually a screen above it. Bring it into view and move focus with it, or
+  // the panel is open and nobody can see it (#3663, Design).
+  useEffect(() => {
+    if (!stacked || closed || picked === null) return;
+    const el = panelRef.current;
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    // preventScroll: the panel is already where it should be.
+    el.focus?.({ preventScroll: true });
+  }, [stacked, closed, picked]);
 
   if (agents.isPending || roles.isPending)
     return <p className={`m-0 ${muted}`}>Loading…</p>;
@@ -356,7 +370,10 @@ export function AgentRoster({ scope: raw }: { scope?: string }) {
             card on a phone only. */}
         {showPanel && (
           <div
-            className={`min-w-0 min-[768px]:col-start-2 min-[768px]:row-span-2 min-[768px]:row-start-1 min-[768px]:border-s min-[768px]:border-border min-[768px]:ps-[var(--oa-space-5)] ${cols.panel}`}
+            ref={panelRef}
+            // Focusable only so the tap that opens it can move focus here.
+            tabIndex={-1}
+            className={`min-w-0 outline-none min-[768px]:col-start-2 min-[768px]:row-span-2 min-[768px]:row-start-1 min-[768px]:border-s min-[768px]:border-border min-[768px]:ps-[var(--oa-space-5)] ${cols.panel}`}
           >
             <AgentPanel
               row={row}
