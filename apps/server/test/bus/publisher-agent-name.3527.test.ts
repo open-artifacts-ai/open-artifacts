@@ -17,7 +17,7 @@ import {
   type TrashItem,
   type VersionInfo,
 } from "@oa/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -29,6 +29,7 @@ import {
   softDelete,
   versionEvent,
 } from "../../src/services/artifacts.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
 import {
   NAMES_OWNERS_MAX,
   resetNameClashCache,
@@ -61,7 +62,13 @@ const RAW_OAUTH_CLIENT = "Claude Code (open-artifacts-mit-ai)";
 describe("linked publisher agent name (#3527)", () => {
   const clients: Awaited<ReturnType<typeof connect>>[] = [];
   const daemons: Awaited<ReturnType<typeof daemon>>[] = [];
+  // #2700: live role/name lookups are bounded at LINK_LOOKUP_MS and fail soft;
+  // on a loaded runner that drops a face, so wait for the hub's real answer.
+  beforeAll(() => {
+    lookupBounds.link = null;
+  });
   afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
     for (const d of daemons) d.close();
   });
