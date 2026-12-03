@@ -148,8 +148,8 @@ describe("pricing", () => {
       "✓",
       "✓",
     ]);
+    expect(cells("Outside-sharing controls")).toEqual(["✓", "✓", "✓", "✓"]);
     // "Soon" only replaces a tick we cannot deliver yet; a dash stays a dash
-    expect(pricing).not.toContain("Outside-sharing");
     expect(cells("Audit log")).toEqual([
       "–",
       "30 days",
