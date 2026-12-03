@@ -25,7 +25,7 @@
   },
   {
     "name": "share_artifact",
-    "description": "Open Artifacts: Share an artifact with an email address as viewer or editor."
+    "description": "Open Artifacts: Share an artifact with an email address as Viewer, Commenter, or Editor (the default)."
   },
   {
     "name": "unshare_artifact",
@@ -70,6 +70,14 @@
   {
     "name": "artifact_data_delete",
     "description": "Open Artifacts: Delete a document from a collection."
+  },
+  {
+    "name": "list_chat",
+    "description": "Read a page's chat or a single message from a chat notice."
+  },
+  {
+    "name": "post_chat",
+    "description": "Reply as the page's linked agent with text, JSON data or a wordless completion."
   },
   {
     "name": "list_comments",

@@ -3,7 +3,7 @@ import { type Me, R, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { teammatesHandlers } from "../src/mockTeammates";
 import { whenText } from "../src/settings/AskHistory";
 import { installClock, settle } from "./clock";
@@ -49,8 +49,13 @@ const pickOption = async (label: string, option: string | RegExp) => {
   fireEvent.click(await screen.findByRole("option", { name: option }));
 };
 
-// A clock, not the wall (test/clock.ts).
+// A clock, not the wall (test/clock.ts), pinned to local midday: the history
+// fixture's "today" row is two minutes old, so the wall clock just after local
+// midnight made it "yesterday" (#2700).
 installClock();
+beforeEach(() => {
+  vi.setSystemTime(new Date(2026, 10, 19, 12, 0));
+});
 
 describe("Settings: Add a teammate", () => {
   const openDialog = async () => {
@@ -261,12 +266,12 @@ describe("Share: the tick box", () => {
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Editor");
     const box = await screen.findByRole("checkbox", {
-      name: "bob@example.com can ask my agents about this page",
+      name: "Bob can ask my agents about this page",
     });
     expect(box).not.toBeChecked();
     expect(
       screen.getByText(
-        /Without asking me each time, for 30 days\. My agents treat their words as a teammate.s, not mine/,
+        /Without asking me each time, for 30 days\. They treat their words as a teammate.s, not mine/,
       ),
     ).toBeInTheDocument();
     fireEvent.click(box);
@@ -375,6 +380,11 @@ describe("Share: the tick box", () => {
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
+    expect(
+      await screen.findByText(
+        "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("is not offered to a viewer", async () => {
@@ -385,6 +395,9 @@ describe("Share: the tick box", () => {
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
+    expect(
+      await screen.findByText("No tick box: viewers can't mention agents."),
+    ).toBeInTheDocument();
   });
 
   it("is not offered to an outsider", async () => {
@@ -397,6 +410,11 @@ describe("Share: the tick box", () => {
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
+    expect(
+      await screen.findByText(
+        "No tick box: people outside your team can't ask your agents.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 

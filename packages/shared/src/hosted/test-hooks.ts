@@ -21,6 +21,7 @@ export const TEST_HOOKS_ALLOWED: boolean =
 export const TEST_HOOKS = {
   session: "/__test/session",
   otpLatest: "/__test/otp/latest",
+  commentEmailLatest: "/__test/comment-email/latest",
   oauthClient: "/__test/oauth-client",
   audit: "/__test/audit",
   codeCapsReset: "/__test/code-caps/reset",
@@ -47,6 +48,8 @@ export const TEST_HOOK_REFUSALS = [
   "grant_refused",
   /** otp/latest: no code to read for that address (details.outcome says why). */
   "no_code",
+  /** comment-email/latest: no comment email recorded for that address. */
+  "no_email",
 ] as const;
 export type TestHookRefusal = (typeof TEST_HOOK_REFUSALS)[number];
 
@@ -96,10 +99,36 @@ export const TestSessionResultSchema = z.object({ cookie: z.string() });
 export type TestSessionResult = z.infer<typeof TestSessionResultSchema>;
 
 /** POST TEST_HOOKS.otpLatest -> OtpLatestResult, or 404 when none. */
-export const OtpLatestInputSchema = z.strictObject({ email: z.string() });
+export const OtpLatestInputSchema = z.strictObject({
+  email: z.string(),
+  /**
+   * Hold the request up to this many ms while the send is still `pending`,
+   * answering as soon as its outcome is final (an event from the install, not
+   * a poll). Capped by the server; absent or 0 answers at once.
+   */
+  wait: z.number().int().min(0).max(60_000).optional(),
+});
 export type OtpLatestInput = z.infer<typeof OtpLatestInputSchema>;
 export const OtpLatestResultSchema = z.object({ code: z.string() });
 export type OtpLatestResult = z.infer<typeof OtpLatestResultSchema>;
+
+/** POST TEST_HOOKS.commentEmailLatest -> TestCommentEmailLatestResult, or 404 when none. */
+export const TestCommentEmailLatestInputSchema = z.strictObject({
+  email: z.string(),
+});
+export type TestCommentEmailLatestInput = z.infer<
+  typeof TestCommentEmailLatestInputSchema
+>;
+export const TestCommentEmailLatestResultSchema = z.object({
+  email: z.string(),
+  reason: z.enum(["ask", "mention", "reply", "thread"]),
+  artifactId: z.string(),
+  threadId: z.string(),
+  at: z.number(),
+});
+export type TestCommentEmailLatestResult = z.infer<
+  typeof TestCommentEmailLatestResultSchema
+>;
 
 /** POST TEST_HOOKS.oauthClient (no body) -> a real MCP OAuth grant for a member. */
 export const OAuthClientHookResultSchema = z.object({
@@ -204,9 +233,22 @@ export type TestDirectoryHeldResult = z.infer<
 /** Most rows POST TEST_HOOKS.audit returns. */
 export const TEST_AUDIT_LIMIT = 200;
 
-/** POST TEST_HOOKS.audit: `since` is ms since the epoch (rows with at >= since). */
+/**
+ * A suite names its own hook calls with this header (a TEST_RUN_TAG value). The
+ * audit row of a call whose key verified carries the tag. An unfiltered
+ * POST TEST_HOOKS.audit leaves tagged rows out, so one suite's many calls never
+ * push another suite's rows past TEST_AUDIT_LIMIT; `run` reads that suite's own.
+ */
+export const TEST_RUN_HEADER = "x-oa-test-run";
+export const TEST_RUN_TAG = /^[A-Za-z0-9_-]{1,40}$/;
+
+/**
+ * POST TEST_HOOKS.audit: `since` is ms since the epoch (rows with at >= since).
+ * Without `run`: the rows no suite tagged. With `run`: only that tag's rows.
+ */
 export const TestAuditInputSchema = z.strictObject({
   since: z.number().int().nonnegative(),
+  run: z.string().regex(TEST_RUN_TAG).optional(),
 });
 export type TestAuditInput = z.infer<typeof TestAuditInputSchema>;
 /** One `test_hook.*` audit row. Never any other event. */

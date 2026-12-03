@@ -17,7 +17,12 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
-import { callerOf, capOfCaller, requireUser } from "../auth/authz.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { withCred } from "../auth/cred.js";
 import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
@@ -42,15 +47,17 @@ import {
   type GrantIdentity,
   type GrantUsage,
   grantUsage,
+  lateVersion,
   pruneGrantUsage,
   redirectInfo,
+  setGrantGithubReads,
   setGrantLabel,
   touchGrant,
   uaFamily,
 } from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
-import { expireBusRoleProposalsOf } from "../services/bus.js";
+import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
@@ -168,12 +175,18 @@ async function apiFetch(
     const grantId = grantIdOf(
       (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
     );
+    const verdict = grantId
+      ? await reportLink(env, user.id, `grant:${grantId}`, link)
+      : "never";
     const agent: AgentAttr = {
       name: props?.clientName || "unknown agent",
       version: null,
       ...(grantId ? { via: { kind: "grant" as const, id: grantId } } : {}),
+      ...(link.late ? { [lateVersion]: link.late } : {}),
       ...(link.identity ? { identity: link.identity } : {}),
       ...(!link.identity && link.why ? { unlinked: link.why } : {}),
+      ...(verdict === "must" ? { mustLink: true } : {}),
+      ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
     let server: ReturnType<typeof createServer> | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
@@ -666,6 +679,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
       ? { clientVersion: clientVersionOf(u?.clientVersion) as string }
       : {}),
     ...(from.success ? { versionsPublished: u?.versionsPublished ?? 0 } : {}),
+    ...(u?.githubReads === 1 ? { githubReads: true } : {}),
   };
 }
 
@@ -695,6 +709,19 @@ async function listClients(
 }
 
 /** The caller's grant named by :grantId (a direct lookup, not a listing), or 404. */
+/** #2921: one of `userId`'s own grants as Settings lists it, or null (bad shape, absent, or another member's). */
+export async function ownGrantClient(
+  env: Env,
+  userId: string,
+  grantId: string,
+): Promise<OAuthClient | null> {
+  if (!GRANT_ID.test(grantId)) return null;
+  const g = await lookupUserGrant(env, userId, grantId);
+  if (!g) return null;
+  const usage = await grantUsage(env, userId, [g.id]);
+  return toClient(g, usage.get(g.id));
+}
+
 async function ownGrant(
   c: Context<AppEnv>,
 ): Promise<{ user: Member; grant: OAuthClient }> {
@@ -717,12 +744,61 @@ export function mountOAuth(app: AppType): void {
 
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
-    if (!canConnect(requireUser(c))) throw notFound();
+    const u = requireUser(c);
+    if (!canConnect(u)) throw notFound();
     const { user, grant } = await ownGrant(c);
-    const { label } = await jsonBody(c, OAuthClientPatchSchema);
-    await setGrantLabel(c.env, grant.grantId, user.id, label);
-    const { label: _old, ...rest } = grant;
-    return c.json(label === null ? rest : { ...rest, label });
+    const patch = await jsonBody(c, OAuthClientPatchSchema);
+    if (patch.githubReads !== undefined) {
+      if (c.var.tokenId || !interactiveSession(c)) {
+        throw new ApiError(
+          "forbidden",
+          "Browser session required to change GitHub repo read access",
+        );
+      }
+      if (
+        patch.githubReads &&
+        !orgCan(user, "github.read", { cap: capOfCaller(caller(c)) })
+      ) {
+        throw notFound();
+      }
+    }
+    if (patch.label !== undefined) {
+      await setGrantLabel(c.env, grant.grantId, user.id, patch.label);
+    }
+    if (patch.githubReads !== undefined) {
+      await setGrantGithubReads(
+        c.env,
+        grant.grantId,
+        user.id,
+        patch.githubReads,
+      );
+      await audit(
+        c.env,
+        "github.grant",
+        { type: "agent_grant", id: grant.grantId },
+        userActor(user.id),
+        {
+          detail: {
+            clientName: auditText(grant.clientName),
+            label:
+              (patch.label ?? grant.label)
+                ? auditText(patch.label ?? grant.label ?? "")
+                : null,
+            githubReads: patch.githubReads,
+          },
+        },
+      ).run();
+    }
+    const next: OAuthClient = { ...grant };
+    if (patch.label !== undefined) {
+      if (patch.label === null) delete next.label;
+      else next.label = patch.label;
+    }
+    if (patch.githubReads !== undefined) {
+      if (patch.githubReads) next.githubReads = true;
+      else delete next.githubReads;
+    }
+    return c.json(next);
   });
 
   app.delete(`${R.oauthClients}/:grantId`, async (c) => {

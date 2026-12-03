@@ -1,49 +1,31 @@
 /**
  * The inbox as this client reads it (#2512). Items are parsed one at a time
- * against @oa/shared's InboxItemSchema and kept only when their kind is one v1
- * shows: an item that doesn't parse, or a kind this client doesn't show (a new
- * kind, or an approval row: "machine" or contract v6's "proposal", which v1
- * leaves out), is skipped, so it can never blank the list.
+ * against @oa/shared's InboxItemSchema and kept only when their kind is one the
+ * list shows: an item that doesn't parse, or a kind it doesn't show, is
+ * skipped, so it can never blank the list. The list of kinds is shared with the
+ * server, which counts only those (#3024 step 5).
  */
-import { type Inbox, type InboxItem, InboxItemSchema } from "@oa/shared";
+import {
+  type Inbox,
+  type InboxItem,
+  InboxItemSchema,
+  isShownInboxKind,
+  type ShownInboxKind,
+} from "@oa/shared";
 import { z } from "zod";
 
-/** The kinds v1 shows. No approval rows (Product, #2512). */
-export const SHOWN_KINDS = [
-  "ask",
-  "mention",
-  "reply",
-  "comment",
-  "share",
-  "decision",
-  "away",
-  // #2577: someone asked one of your agents; held for you.
-  "request",
-] as const;
-type ShownKind = (typeof SHOWN_KINDS)[number];
+export type Item = InboxItem & { kind: ShownInboxKind };
 
-export type Item = InboxItem & {
-  kind: ShownKind;
-  /** #2570 (contract v7, PROVISIONAL until @oa/shared has it): a mention's comment quote. */
-  excerpt?: string;
-};
-
-const shown = (x: InboxItem): x is Item =>
-  (SHOWN_KINDS as readonly string[]).includes(x.kind);
-
-/** #2570: the quote, when the server sends one (the shared schema drops it). */
-const excerptOf = (raw: unknown) => {
-  const e = (raw as { excerpt?: unknown } | null)?.excerpt;
-  return typeof e === "string" && e.trim() ? e.trim() : undefined;
-};
+const shown = (x: InboxItem): x is Item => isShownInboxKind(x.kind);
 
 /** One item, or null when it isn't one this client shows. */
 export function readItem(raw: unknown): Item | null {
   const p = InboxItemSchema.safeParse(raw);
   if (!p.success || !shown(p.data)) return null;
-  const excerpt = excerptOf(raw);
-  // The schema may now pass a raw excerpt through: a blank one is dropped.
-  return { ...p.data, excerpt };
+  // #2570: a mention's comment quote (InboxItem.excerpt); a blank one is dropped.
+  const { excerpt, ...rest } = p.data;
+  const quote = excerpt?.trim();
+  return quote ? { ...rest, excerpt: quote } : rest;
 }
 
 /** Keeps the items it can show; drops the rest. */

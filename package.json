@@ -14,6 +14,7 @@
     "check-no-test-hooks": "node --experimental-strip-types scripts/ci/check-no-test-hooks.ts",
     "check-no-fake-idp": "node --experimental-strip-types scripts/ci/check-no-fake-idp.ts",
     "check-no-sleeps": "node --experimental-strip-types scripts/ci/no-test-sleeps.ts",
+    "check-migrations-additive": "node --experimental-strip-types --no-warnings scripts/ci/check-removals.ts",
     "typecheck": "pnpm run test:prep && tsc --noEmit -p tsconfig.json && pnpm -r --if-present typecheck",
     "dev": "pnpm --parallel --filter @oa/server --filter @oa/dashboard --if-present dev",
     "oa:setup": "pnpm --reporter=silent --filter @oa/setup start"
@@ -25,5 +26,5 @@
     "vitest": "^4.1.12",
     "yaml": "^2.9.1"
   },
-  "version": "0.248.1"
+  "version": "0.324.1"
 }

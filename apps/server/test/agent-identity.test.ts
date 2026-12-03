@@ -579,6 +579,45 @@ describe("PATCH labels", () => {
     await api(app, R.token(id), u.cookie, { method: "DELETE" });
     expect((await patch(u.cookie, { label: "z" })).status).toBe(404);
   });
+
+  it("grant & token: githubReads defaults off and toggles only via browser session", async () => {
+    const { member, card } = await grant(`card-gh-${tag}@x.com`);
+    expect(card.githubReads).toBeUndefined();
+
+    const pat = await createPat(env, member.userId, "pat-gh");
+    // PAT bearer cannot enable githubReads on an OAuth grant or on itself
+    const patOnGrant = await api(app, R.oauthClient(card.grantId), pat.token, {
+      method: "PATCH",
+      body: { githubReads: true },
+    });
+    expect(patOnGrant.status).toBe(403);
+
+    // Member browser session enables on OAuth grant without clearing label
+    await api(app, R.oauthClient(card.grantId), member.cookie, {
+      method: "PATCH",
+      body: { label: "My Agent" },
+    });
+    const enabled = await api(app, R.oauthClient(card.grantId), member.cookie, {
+      method: "PATCH",
+      body: { githubReads: true },
+    });
+    expect(enabled.status).toBe(200);
+    expect(OAuthClientSchema.parse(await enabled.json())).toMatchObject({
+      grantId: card.grantId,
+      label: "My Agent",
+      githubReads: true,
+    });
+    expect((await clients(member.cookie))[0]?.githubReads).toBe(true);
+
+    const disabled = await api(
+      app,
+      R.oauthClient(card.grantId),
+      member.cookie,
+      { method: "PATCH", body: { githubReads: false } },
+    );
+    expect(disabled.status).toBe(200);
+    expect(await disabled.json()).not.toHaveProperty("githubReads");
+  });
 });
 
 describe("member removal", () => {

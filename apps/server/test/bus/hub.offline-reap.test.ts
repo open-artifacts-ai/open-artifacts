@@ -18,18 +18,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BusHub, OFFLINE_REAP_MS, SWEEP_BATCH } from "../../src/bus/hub.js";
 import { busCloseKind } from "../../src/services/bus.js";
 import {
+  closing,
   type Daemon,
   daemon,
   e,
   hello,
+  hubIdle,
   hubOf,
   machine,
   member,
   ns,
-  up,
+  up as plainUp,
   waitFor,
 } from "./helpers.js";
 import { eventually } from "./helpers.ts";
+
+/** #3143: only a name a person gave is a role, so these tests' sessions choose theirs. */
+const up = (...a: Parameters<typeof plainUp>): ReturnType<typeof plainUp> =>
+  ({ ...plainUp(...a), name_chosen: true }) as ClientFrame;
 
 const inHub = async <R>(
   fn: (i: BusHub, s: DurableObjectState) => R,
@@ -158,7 +164,9 @@ describe("offline reap (open-bus #422)", () => {
     const a = await connect(away.token);
     const w = await connect(watch.token);
     const o = await connect(other.token);
-    const gone = await reg(a, "ga", uniq("Gone"), n);
+    const gone = uniq("Gone");
+    a.send(plainUp(id("u"), "ga", gone, n));
+    expect((await waitFor(a, "agent_ok")).bus_name).toBe(gone);
     await reg(w, "wa", uniq("Watch"), n);
     const stay = await reg(o, "oa", uniq("Stay"), n2);
 
@@ -226,11 +234,13 @@ describe("offline reap (open-bus #422)", () => {
     const m = await machine("Twice");
     const d1 = await connect(m.token);
     const name = await reg(d1, "t", uniq("Twice"), ns("twice"));
-    const d2 = await connect(m.token);
-    const c = await d1.closed;
-    expect(c.reason).toBe("replaced");
-    // sleep-ok: absence — a replaced machine must not be marked offline at all
-    await new Promise((r) => setTimeout(r, 20));
+    let d2!: Daemon;
+    // The new socket replaces d1; the hub's close handling of d1 is the end event.
+    await closing(await hubOf(), async () => {
+      d2 = await connect(m.token);
+      expect((await d1.closed).reason).toBe("replaced");
+      d1.close(); // the client's echo is what reaches the hub's close handler
+    });
     expect(await disconnectedAt(m.id)).toBeNull();
     await alarmAtTime(t0 + 2 * OFFLINE_REAP_MS);
     expect(await liveOf(m.id)).toEqual([name]);
@@ -270,6 +280,7 @@ describe("offline reap (open-bus #422)", () => {
       v: 1,
       id: fid,
       type: "rename",
+      name_chosen: true,
       agent_ref: "f",
       proposed_name: now,
     });
@@ -313,10 +324,10 @@ describe("offline reap (open-bus #422)", () => {
     const w = await machine("Watcher");
     const v = await connect(w.token, true);
     await reg(v, "s", uniq("Sender"), n);
-    // The chosen former name stays reserved; the current one, away, goes to a
-    // restarted session (#1742).
+    // The chosen former name stays reserved; the current one, away, is its
+    // holder's: a new session asking it gets a suffix and asks (#3132).
     expect(await reg(v, "y", old, n)).toBe(`${old}-2`);
-    expect(await reg(v, "x", now, n)).toBe(now);
+    expect(await reg(v, "x", now, n)).toBe(`${now}-2`);
     v.close();
     // A close keeps the rename log (OpenBus #446): the rolling hour purges it.
     expect(await count("rename_rl")).toBeGreaterThan(0);
@@ -542,10 +553,11 @@ describe("closeAll and the offline clock (#1350)", () => {
 
   it('closeAll "access" leaves the clock unset; a reconnect reaps nothing', async () => {
     const { uid, t0, m, d, name, stub } = await setup("Access");
-    expect(await stub.closeAll("space role lowered", "access")).toBe(1);
-    expect((await d.closed).code).toBe(4403);
-    // sleep-ok: absence — an access close is not an offline machine
-    await new Promise((r) => setTimeout(r, 20));
+    await closing(stub, async () => {
+      expect(await stub.closeAll("space role lowered", "access")).toBe(1);
+      expect((await d.closed).code).toBe(4403);
+      d.close(); // the client's echo is what reaches the hub's close handler
+    });
     expect(await disconnectedAt(m.id, uid)).toBeNull();
     const d2 = await connect(m.token);
     await alarmAtTime(t0 + 2 * OFFLINE_REAP_MS, uid);

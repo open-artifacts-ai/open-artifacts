@@ -1,5 +1,6 @@
 import type {
   ArtifactSummary,
+  ArtifactToShell,
   CommentThread,
   SelectionAnchor,
 } from "@oa/shared";
@@ -28,6 +29,7 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
+import { chatIsOff, useChat } from "./useChat";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -41,18 +43,23 @@ export type Lost = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type PinPoint = { x: number; y: number; page?: number };
+export type PinPoint = Extract<ArtifactToShell, { type: "comment.pin" }>["pin"];
 /** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
 export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
-/** Formats that take pins (#1490); the server refuses them on html. */
-export type PinFormat = "image" | "pdf";
+/** Images and PDFs use coordinate pins. HTML uses element anchors. */
+export type PinFormat = "image" | "pdf" | "html";
 
 export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
   enabled: boolean;
+  chatEnabled?: boolean;
+  chatOwner?: boolean;
+  chatOwnerName?: string;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
+  /** #3376 part 2: owner or editor with share rights: may share when @-mentioning a non-reader. */
+  canShare: boolean;
   /** A guest or restricted member: the server refuses their writes as read-only. */
   capped: boolean;
   /** Not signed in: composers ask for a display name. */
@@ -123,8 +130,8 @@ export type CommentsApi = {
   showResolved: boolean;
   setShowResolved: (v: boolean) => void;
   /** #2381: the pane shows the comments, or the decided asks. */
-  view: "comments" | "decisions";
-  setView: (v: "comments" | "decisions") => void;
+  view: "comments" | "decisions" | "chat";
+  setView: (v: "comments" | "decisions" | "chat") => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -135,7 +142,7 @@ export type CommentsApi = {
   /** Bridge callbacks. Every argument is a hint from page code. */
   onSelect: (a: SelectionAnchor) => void;
   onPositions: (
-    p: { id: string; state: FramePosition["state"]; top: number | null }[],
+    p: (FramePosition & { id: string })[],
     ghost?: { x: number; y: number },
   ) => void;
   onOpen: (id: string) => void;
@@ -215,7 +222,7 @@ export function useCommentsController({
   pinned,
   authed,
   readOnly = false,
-  pinFormat = null,
+  pinFormat: requestedFormat = null,
   contentHash = null,
   getBridge,
   openSurface,
@@ -263,10 +270,15 @@ export function useCommentsController({
       older
         ? (all ?? []).filter(
             // A whole-page note isn't tied to a version: it shows on every one.
-            (t) => t.version === version || t.anchor.kind === "note",
+            (t) =>
+              t.version === version ||
+              t.anchor.kind === "note" ||
+              (requestedFormat === "html" &&
+                t.anchor.kind === "element" &&
+                t.anchor.version < version),
           )
         : (all ?? []),
-    [all, older, version],
+    [all, older, version, requestedFormat],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());
@@ -279,7 +291,18 @@ export function useCommentsController({
   // without a frame in between. Cancel drops it at once.
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
-  const [view, setView] = useState<"comments" | "decisions">("comments");
+  const [selectedView, setView] = useState<"comments" | "decisions" | "chat">(
+    "comments",
+  );
+  const wantsChat = !isEmbed() && artifact.chat === true;
+  const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
+  const chatEnabled = wantsChat && !chatIsOff(chatState.error);
+  const view =
+    !enabled && chatEnabled
+      ? "chat"
+      : selectedView === "chat" && !chatEnabled
+        ? "comments"
+        : selectedView;
   const [openDecision, setOpenDecision] = useState<string | null>(null);
   const decisions = useMemo(() => decisionsOf(all ?? []), [all]);
   const [guestName, setGuestName] = useState("");
@@ -290,6 +313,12 @@ export function useCommentsController({
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
+  const pinFormat =
+    requestedFormat === "html" && !getBridge()?.supportsElementPins?.()
+      ? null
+      : requestedFormat;
+  const formatRef = useRef(pinFormat);
+  formatRef.current = pinFormat;
   const pins = wantPin ?? pinFormat === "image";
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
@@ -333,15 +362,21 @@ export function useCommentsController({
     // `?.`: older test doubles of the bridge have no comment methods.
     b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
-    const pin =
-      draft && "pin" in draft
-        ? {
-            ...draft.pin,
-            badge: draftBadge(
-              authed ? (viewerName ?? "") : guestName.trim() || "Guest",
-            ),
-          }
-        : undefined;
+    let pin: Parameters<Bridge["setComments"]>[1];
+    if (draft && "pin" in draft) {
+      const point = draft.pin;
+      if ("kind" in point) {
+        if (pinFormat === "html")
+          pin = { path: point.path, x: point.x, y: point.y };
+      } else if (pinFormat === "image" || pinFormat === "pdf") {
+        pin = {
+          ...point,
+          badge: draftBadge(
+            authed ? (viewerName ?? "") : guestName.trim() || "Guest",
+          ),
+        };
+      }
+    }
     // #1834: the quote being written about stays highlighted while the
     // composer takes the page's selection away.
     const quote: SelectionAnchor | undefined =
@@ -352,8 +387,11 @@ export function useCommentsController({
           threads,
           active,
           contentHash,
-          pinFormat ? threadBadge(!authed || readOnly) : undefined,
+          pinFormat === "image" || pinFormat === "pdf"
+            ? threadBadge(!authed || readOnly)
+            : undefined,
           isAskForMe,
+          pinFormat === "html" ? version : undefined,
         ),
         pin,
         quote,
@@ -368,6 +406,7 @@ export function useCommentsController({
     heldQuote,
     contentHash,
     hello,
+    version,
     getBridge,
     pinFormat,
     authed,
@@ -437,6 +476,7 @@ export function useCommentsController({
   const revealDone = useRef(0);
   const reveal = useCallback(
     (tid: string) => {
+      setView("comments");
       select(tid, true);
       setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
     },
@@ -455,6 +495,7 @@ export function useCommentsController({
     dirty.current = false;
     typed.current = false;
     draftText.current = "";
+    setView("comments");
     setDraft({ anchor });
     surface.current();
   }, []);
@@ -464,6 +505,7 @@ export function useCommentsController({
     // Page code can send this any time: only a click in pin mode counts, and
     // only for a viewer who can comment.
     if (modeRef.current !== "pin" || !mayRef.current) return;
+    if ("kind" in pin !== (formatRef.current === "html")) return;
     if (!gates.current.pin()) return;
     if (draftRef.current && (dirty.current || typed.current)) {
       // Never swap the draft under typed words: show it, so it can be sent or discarded.
@@ -473,6 +515,7 @@ export function useCommentsController({
     dirty.current = false;
     typed.current = false;
     draftText.current = "";
+    setView("comments");
     setDraft({ pin });
     setPinAt(at ?? null);
     // #1698: a chosen pin mode holds for the view, so the next pin is one
@@ -550,12 +593,16 @@ export function useCommentsController({
     const next = new Map<string, FramePosition>();
     // Only ids in the shell's own list count.
     for (const p of list)
-      if (ids.current.has(p.id)) next.set(p.id, { state: p.state, top: p.top });
+      if (ids.current.has(p.id))
+        next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
     setPositions((prev) =>
       prev.size === next.size &&
       [...next].every(
         ([k, v]) =>
-          prev.get(k)?.state === v.state && prev.get(k)?.top === v.top,
+          prev.get(k)?.state === v.state &&
+          prev.get(k)?.top === v.top &&
+          prev.get(k)?.x === v.x &&
+          prev.get(k)?.y === v.y,
       )
         ? prev
         : next,
@@ -565,6 +612,7 @@ export function useCommentsController({
   // thread: part A of #2426 used to float an ask card beside the mark instead.
   const onOpen = useCallback((tid: string) => {
     if (!gates.current.open() || !ids.current.has(tid)) return;
+    setView("comments");
     setActive(tid);
     surface.current();
   }, []);
@@ -577,13 +625,14 @@ export function useCommentsController({
   return useMemo(
     () => ({
       enabled,
+      chatEnabled,
+      chatOwner: authed && !outsider && artifact.access === "owner",
+      chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
       canComment: mayComment,
-      canMention:
-        authed &&
-        !readOnly &&
-        !outsider &&
-        (artifact.can?.edit ??
-          (artifact.access === "owner" || artifact.access === "editor")),
+      // #3376: any signed-in non-guest member who can comment may @-mention
+      // people and their own agents.
+      canMention: authed && !readOnly && !outsider && mayComment,
+      canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,
       guest: !authed,
       outsider,
@@ -668,12 +717,14 @@ export function useCommentsController({
     }),
     [
       enabled,
+      chatEnabled,
+      artifact.owner,
       mayComment,
-      artifact.can?.edit,
-      artifact.access,
       readOnly,
       authed,
       outsider,
+      artifact.can?.share,
+      artifact.access,
       id,
       version,
       older,

@@ -7,6 +7,7 @@ export { FOR_YOU_ASK } from "./comments.js";
 export * from "./events.js";
 export * from "./fixtures.js";
 export type { ForYouVariant } from "./for-you.js";
+export type { GithubMockOptions } from "./github.js";
 export * from "./handlers.js";
 export type { HostedMockOptions } from "./hosted.js";
 export type { PasskeyMockState } from "./passkeys.js";

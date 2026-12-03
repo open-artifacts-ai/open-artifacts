@@ -235,7 +235,10 @@ describe("two instances, one bus (#2793)", () => {
         ...(instance === undefined ? {} : { instance }),
       });
     expect(await proof(4343, HASH_B, "b")).toBe(true);
-    expect(await proof(4242, HASH_B, "b")).toBe(false);
+    // #3290: a live peer lane stashes the proof (returns true) without sending
+    // any frame to A or B before tool use; an unknown lane is still refused.
+    expect(await proof(4242, HASH_B, "b")).toBe(true);
+    expect(await proof(4242, HASH_B, "unknown")).toBe(false);
     expect(await proof(4242, HASH_A)).toBe(true);
     await vi.waitFor(() => expect(hubB.of("link_bind")).toHaveLength(1));
     await h.next("link_bind");
@@ -258,13 +261,11 @@ describe("two instances, one bus (#2793)", () => {
     expect(h.raw.join("\n")).not.toContain('"su2"');
     expect(hubB.raw.join("\n")).not.toContain('"su2"');
     const me = await c.request({ type: "self", row: true });
-    const files = me.type === "agent" ? (me.agent?.config_files ?? []) : [];
-    expect(files).toEqual([
-      expect.objectContaining({
-        state: "noted",
-        reason: expect.stringContaining("use in this folder"),
-      }),
-    ]);
+    expect(me).toMatchObject({
+      type: "error",
+      code: "hub_unavailable",
+      message: expect.stringContaining("not connected to a bus instance"),
+    });
   });
 });
 

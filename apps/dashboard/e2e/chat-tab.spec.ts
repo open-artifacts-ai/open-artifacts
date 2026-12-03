@@ -1,0 +1,71 @@
+import { createRequire } from "node:module";
+import { expect, test } from "@playwright/test";
+
+const axeScript = createRequire(import.meta.url).resolve(
+  "axe-core/axe.min.js",
+  {
+    paths: [new URL("../../../packages/ui", import.meta.url).pathname],
+  },
+);
+
+for (const width of [1280, 390]) {
+  test(`chat at ${width}px: pick an answering role and send`, async ({
+    page,
+  }, testInfo) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
+    await page
+      .getByRole("button", { name: /^Comments/ })
+      .first()
+      .click();
+    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await expect(page.getByText("No agent is answering.")).toBeVisible();
+    await page.getByRole("button", { name: "Pick an agent" }).click();
+    await page.getByLabel("Who answers this page?").selectOption({
+      label: "manager (github.com/open-artifacts-ai/open-artifacts)",
+    });
+    await page.getByRole("button", { name: "Save agent" }).click();
+    await expect(page.getByText("No agent is answering.")).toHaveCount(0);
+    const input = page.getByRole("textbox", { name: "Message" });
+    await input.fill("Are you there?");
+    await input.press("Enter");
+    await expect(
+      page.getByText("Are you there?", { exact: true }),
+    ).toBeVisible();
+    // A write outside the composer does not invalidate its cache: the visible
+    // panel receives it on its next poll.
+    await page.evaluate(async () => {
+      const response = await fetch("/api/v1/artifacts/Cd5fGhJkLm6nPqRs/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OA-Request": "1" },
+        body: JSON.stringify({ text: "From another window" }),
+      });
+      if (!response.ok)
+        throw new Error(`Chat POST returned ${response.status}`);
+    });
+    await page.clock.fastForward(5000);
+    await expect(
+      page.getByText("From another window", { exact: true }),
+    ).toBeVisible();
+    await page.addScriptTag({ path: axeScript });
+    const violations = await page.evaluate(async () => {
+      // @ts-expect-error injected by addScriptTag
+      const result = await axe.run("#oa-panel-chat", {
+        resultTypes: ["violations"],
+      });
+      return result.violations.map((v: { id: string }) => v.id);
+    });
+    expect(violations).toEqual([]);
+    const screenshot = testInfo.outputPath("chat.png");
+    await page.screenshot({ path: screenshot });
+    await testInfo.attach("chat", {
+      path: screenshot,
+      contentType: "image/png",
+    });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  });
+}

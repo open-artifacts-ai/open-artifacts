@@ -11,7 +11,7 @@ import {
   LINK_PROOF_HEADER,
 } from "@oa/bus-protocol";
 import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { BusHub } from "../../src/bus/hub.js";
 import { linkRequest } from "../../src/services/bus.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -156,21 +156,28 @@ describe("proof_seen (#2793 S3b)", () => {
     expect(seen(d)).toEqual([]);
   });
 
-  it("is handed to ctx.waitUntil, only for a tools/call", async () => {
+  it("awaits guest link_bind only for a tools/call, never for tools/list (#3290)", async () => {
     const { m, d } = await scene();
-    const waitUntil = vi.fn();
-    await linkRequest(e as never, m.userId, call("tools/list", proofOf()), {
-      waitUntil,
+    await linkRequest(e as never, m.userId, call("tools/list", proofOf()));
+    await settle(d);
+    expect(seen(d)).toEqual([]);
+
+    const proof = proofOf();
+    const pending = linkRequest(
+      e as never,
+      m.userId,
+      call("tools/call", proof),
+    );
+    const f = await waitFor(d, "proof_seen");
+    expect(f.hash).toBe(await sha256Hex(proof));
+    await guestUp(d, "s-first", "Visitor");
+    await bindGuest(d, "s-first", proof);
+    const r = await pending;
+    expect(r.identity).toMatchObject({
+      name: "Visitor",
+      kind: "claude-code",
+      namespace: "guest",
     });
-    expect(waitUntil).not.toHaveBeenCalled();
-    await linkRequest(e as never, m.userId, call("tools/call", proofOf()), {
-      waitUntil,
-    });
-    expect(waitUntil).toHaveBeenCalledTimes(1);
-    const p = waitUntil.mock.calls[0]?.[0];
-    expect(p).toBeInstanceOf(Promise);
-    await p;
-    await waitFor(d, "proof_seen");
   });
 
   it("is not sent for a proof a session holds", async () => {
@@ -386,7 +393,6 @@ describe("what reaches a guest (#2793 S3b)", () => {
   );
 
   it.each([
-    ["shared", {}],
     ["changed", {}],
     ["commented", {}],
     ["ask_later", {}],

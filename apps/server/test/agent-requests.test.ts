@@ -60,6 +60,7 @@ import {
 } from "../src/services/mention-guards.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { api, fetchAndWait, login } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
 import { png } from "./picture-fixtures.js";
@@ -110,6 +111,9 @@ let editor: U;
 beforeAll(async () => {
   owner = await mk("ar-owner");
   editor = await mk("ar-editor");
+  await connectBusAgents(owner.userId, [
+    { identityId: "id-pub-ar-1", namespace: "ns-o", name: "Claude" },
+  ]);
 });
 
 const typed = (u: U): CommentWho => ({
@@ -264,7 +268,7 @@ describe("allow", () => {
     // Delivered as someone else's words, never as the receiver's own (the "your user" tier).
     expect(toOwnerAgent(s.id)[0]?.notice.text).not.toContain("Your user typed");
     expect(toOwnerAgent(s.id)[0]?.notice.text).toContain(
-      "Someone else wrote this comment",
+      "Someone else wrote this.",
     );
     expect((await listAs(s.id, asAgent(owner)))[0]?.comments[0]?.body).toBe(
       "one",

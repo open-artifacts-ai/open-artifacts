@@ -27,9 +27,12 @@ import {
   MentionMenu,
   matchAgents,
   mentionedKeys,
+  mentionMenuPos,
   mentionQuery,
   nextAskFor,
   removeMention,
+  unmatchedMentions,
+  unmatchedMessage,
 } from "../src/viewer/comments/asks";
 import { installClock, settle } from "./clock";
 import {
@@ -898,6 +901,54 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).getByText("You asked Sam to decide")).toBeInTheDocument();
   });
 
+  it("passes to an existing editor on a full ask with an optional reason", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: me,
+        role: "decide",
+        canPass: true,
+        passWithin: ["sam", "me"],
+      },
+    );
+    serveThreads(() => [t]);
+    let body: unknown;
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [sam, maya] }),
+      ),
+      http.post(
+        `*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          body = await request.json();
+          return HttpResponse.json(t.comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    expect(within(c).getByText(/This ask has ten people/)).toBeInTheDocument();
+    await within(c).findByRole("option", { name: "Sam" });
+    expect(within(c).queryByRole("option", { name: "Maya" })).toBeNull();
+    fireEvent.change(within(c).getByLabelText("New decider"), {
+      target: { value: "sam" },
+    });
+    fireEvent.change(within(c).getByLabelText("Why (optional)"), {
+      target: { value: "Sam owns pricing" },
+    });
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to Sam" }));
+    await waitFor(() =>
+      expect(body).toEqual({
+        passTo: "sam",
+        reason: "Sam owns pricing",
+        expectedMoves: 0,
+      }),
+    );
+  });
   it("'I'll decide this' shows only with canTakeBack and posts the take back", async () => {
     let body: unknown = null;
     serveThreads(() => [
@@ -1955,7 +2006,7 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     ]);
   });
 
-  const open = (agents: ArtifactAgent[], active = 0) =>
+  const open = (agents: ArtifactAgent[], active = 0, unnamedCount?: number) =>
     render(
       <MentionMenu
         id="m"
@@ -1963,17 +2014,62 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
         all={agents}
         active={active}
         onPick={() => {}}
+        unnamedCount={unnamedCount}
       />,
     );
 
-  it("away reads 'away 19h' with a hollow dot, online reads 'online'", () => {
-    open(matchAgents(MENU, "oa") ?? []);
-    expect(
-      screen.getByRole("option", { name: /OA Backend.*away 19h/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("option", { name: /OA Comments.*online(?! ·)/ }),
-    ).toBeInTheDocument();
+  it("away reads 'away 19h' with a hollow dot; live own rows show app mark, machine icon, folder and since HH:MM with no 'online' text (#3143)", () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const rich: ArtifactAgent[] = [
+      {
+        key: "a:mgr",
+        name: "OA Manager L",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "a:kiro",
+        name: "OA Kiro",
+        online: true,
+        state: "online",
+        appKind: "kiro",
+        machine: "workstation",
+        folder: "subtitles",
+        startedAt: started,
+      },
+      {
+        key: "a:away-role",
+        name: "OA Backend",
+        session: "backend-1",
+        online: false,
+        state: "away",
+        product: "Codex",
+        machine: "workstation",
+        lastActiveAt: hoursAgo(19),
+      },
+    ];
+    open(rich);
+    const mgr = screen.getByRole("option", { name: /OA Manager L/ });
+    expect(mgr).toHaveTextContent(/Claude Code/);
+    expect(mgr).toHaveTextContent(/MacBook/);
+    expect(mgr).toHaveTextContent(/open-artifacts/);
+    expect(mgr).toHaveTextContent(/since 08:10/);
+    expect(mgr.textContent).not.toMatch(/\bonline\b/i);
+    expect(mgr.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(mgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
+
+    const kiro = screen.getByRole("option", { name: /OA Kiro/ });
+    expect(kiro).toHaveTextContent(/kiro/);
+    expect(kiro).toHaveTextContent(/workstation/);
+    expect(kiro).toHaveTextContent(/subtitles/);
+    expect(kiro.querySelector("[data-app-mark]")).toBeInTheDocument();
+
+    const away = screen.getByRole("option", { name: /OA Backend.*away 19h/ });
+    expect(away).toBeInTheDocument();
     const dots = screen
       .getAllByRole("option")
       .map((o) => o.querySelector("span[aria-hidden]")?.className ?? "");
@@ -1982,22 +2078,147 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(dots[2]).not.toMatch(/bg-\[var/);
   });
 
-  it("adds the machine only on rows whose name stem repeats", () => {
+  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and omits it when unlinked/vacant (#3452)", () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    open([
+      {
+        key: "role:u1:r1",
+        name: "OA Manager L",
+        online: true,
+        state: "online",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "parrot", color: 3 },
+        machine: "Laptop",
+        folder: "open-artifacts",
+        startedAt: started,
+        askState: "listening",
+      },
+      {
+        key: "role:u1:r2",
+        name: "OA Vacant",
+        online: false,
+        state: "away",
+        askState: "listening",
+      },
+      {
+        key: "role:u2:r3",
+        name: "OA Design",
+        online: true,
+        state: "online",
+        linked: true,
+        product: "Codex",
+        animal: { id: "fox", color: 1 },
+        owner: "Sam",
+        askState: "listening",
+      },
+    ]);
+
+    const mgr = screen.getByRole("option", { name: /OA Manager L/ });
+    expect(mgr.querySelector("span[aria-hidden]")?.className).toMatch(
+      /bg-\[var\(--oa-success-fg/,
+    );
+    const parrot = mgr.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(parrot).toBeInTheDocument();
+    expect(parrot?.dataset.linked).toBe("true");
+    expect(parrot?.dataset.animal).toBe("parrot");
+    expect(parrot?.className).toMatch(/\bsize-4\b/);
+
+    const vacant = screen.getByRole("option", { name: /OA Vacant/ });
+    expect(vacant.querySelector("span[aria-hidden]")?.className).toMatch(
+      /border/,
+    );
+    expect(vacant.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(vacant.querySelector("[data-animal]")).toBeNull();
+
+    const design = screen.getByRole("option", { name: /OA Design/ });
+    const fox = design.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(fox).toBeInTheDocument();
+    expect(fox?.dataset.linked).toBe("true");
+    expect(fox?.dataset.animal).toBe("fox");
+  });
+
+  it("shows 'N agents not named yet · Name them' footer linking to /agents when unnamedCount > 0 (#3143)", () => {
+    const { rerender } = open(MENU, 0, 1);
+    expect(screen.getByText(/1 agent not named yet/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Name them" })).toHaveAttribute(
+      "href",
+      "/agents",
+    );
+
+    rerender(
+      <MentionMenu
+        id="m"
+        matches={MENU}
+        all={MENU}
+        active={0}
+        onPick={() => {}}
+        unnamedCount={3}
+      />,
+    );
+    expect(screen.getByText(/3 agents not named yet/)).toBeInTheDocument();
+
+    rerender(
+      <MentionMenu
+        id="m"
+        matches={MENU}
+        all={MENU}
+        active={0}
+        onPick={() => {}}
+        unnamedCount={0}
+      />,
+    );
+    expect(screen.queryByText(/not named yet/)).not.toBeInTheDocument();
+  });
+
+  it.each(["online", "away"] as const)(
+    "shows the %s role holder’s machine in the @ menu",
+    (state) => {
+      const role: ArtifactAgent = {
+        key: "a:plat",
+        name: "OA Platform",
+        session: "OA Platform-2",
+        online: state === "online",
+        state,
+        lastActiveAt: hoursAgo(0),
+        machine: "workstation",
+      };
+      open([role]);
+      expect(
+        screen.getByRole("option", {
+          name: /OA Platform.*workstation/,
+        }),
+      ).toBeInTheDocument();
+      if (state === "away") {
+        expect(screen.getByRole("option")).toHaveTextContent(/away/);
+      } else {
+        expect(screen.getByRole("option").textContent).not.toMatch(
+          /\bonline\b/i,
+        );
+      }
+      expect(screen.getByRole("option")).not.toHaveTextContent("OA Platform-2");
+      expect(matchAgents([role], "oa plat")?.map((a) => a.key)).toEqual([
+        "a:plat",
+      ]);
+    },
+  );
+
+  it("shows the machine on every own row that has one (#3143)", () => {
     open(matchAgents(MENU, "oa") ?? []);
     expect(
-      screen.getByRole("option", { name: /OA Manager-2.*online · laptop/ }),
+      screen.getByRole("option", { name: /OA Manager-2.*laptop/ }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("option", {
-        name: /OA Manager(?!-).*away 19h · workstation/,
+        name: /OA Manager(?!-).*workstation.*away 19h|OA Manager(?!-).*away 19h.*workstation/,
       }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("option", { name: /OA Backend/ }).textContent,
-    ).not.toMatch(/workstation/);
+    ).toMatch(/workstation/);
     expect(
       screen.getByRole("option", { name: /OA Comments/ }).textContent,
-    ).not.toMatch(/laptop/);
+    ).toMatch(/laptop/);
   });
 
   it("another member's agent leads with its owner, shows state only, and no machine", () => {
@@ -2029,10 +2250,10 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     const away = screen.getByRole("option", { name: /away · Sam's$/ });
     expect(away.querySelector("b")?.textContent).toBe("OA Manager-2");
     expect(away.textContent).not.toMatch(/\d+[mhd]|laptop|workstation/);
-    // A stem repeating only against someone else's agent adds no machine.
+    // Your own agent shows its machine; teammate's never does (#3143).
     expect(
       screen.getByRole("option", { name: /OA Comments/ }).textContent,
-    ).not.toMatch(/laptop/);
+    ).toMatch(/laptop/);
   });
 
   it("an agent with no state (the bus did not answer) is a plain row: no dot, empty state, not dimmed, sorted last", () => {
@@ -2132,6 +2353,8 @@ describe("@ picker details", () => {
   it("mentions only whole @names after whitespace, longest first", async () => {
     withAgents();
     const posts = calls("POST");
+    const commentPosts = () =>
+      posts.filter((p) => p.path === R.comments(OWNED));
     mount(viewerPath(OWNED));
     const { c, box } = await noteBox();
     fireEvent.change(box, {
@@ -2139,8 +2362,8 @@ describe("@ picker details", () => {
     });
     // Close the menu the trailing text may open, then send.
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(posts.length).toBeGreaterThan(0));
-    const sent = posts[0]?.body as { mentions: { key: string }[] };
+    await waitFor(() => expect(commentPosts().length).toBeGreaterThan(0));
+    const sent = commentPosts()[0]?.body as { mentions: { key: string }[] };
     const keys = sent.mentions.map((m) => m.key).sort();
     expect(keys).toEqual(["agent:bob", "agent:product"]);
   });
@@ -2190,12 +2413,14 @@ describe("@ picker details", () => {
     expect(await within(c).findByRole("alert")).toHaveTextContent(
       "Mention at most 10 agents or people in one comment.",
     );
-    expect(posts).toHaveLength(0);
+    expect(posts.filter((p) => p.path === R.comments(OWNED))).toHaveLength(0);
   });
 
   it("lists who will be notified and removes chips", async () => {
     withAgents();
     const posts = calls("POST");
+    const commentPosts = () =>
+      posts.filter((p) => p.path === R.comments(OWNED));
     mount(viewerPath(OWNED));
     const c = await col();
     const box = await within(c).findByRole("textbox", {
@@ -2219,8 +2444,8 @@ describe("@ picker details", () => {
     expect(box).toHaveValue("@OA Design and go");
     expect(within(c).getByText("Will notify OA Design")).toBeTruthy();
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(posts.length).toBeGreaterThan(0));
-    const sent = posts[0]?.body as Record<string, unknown>;
+    await waitFor(() => expect(commentPosts().length).toBeGreaterThan(0));
+    const sent = commentPosts()[0]?.body as Record<string, unknown>;
     expect(sent.mentions).toEqual([{ key: "agent:design" }]);
     expect(sent).not.toHaveProperty("assign");
   });
@@ -2245,7 +2470,7 @@ describe("@ picker details", () => {
     expect(removeMention("hi @Bob Smith go", "Bob Smith", both)).toBe("hi go");
   });
 
-  it("marks agents online or away in text; one with no state shows no dot or text", async () => {
+  it("marks live agents with a green dot and no 'online' text; one with no state shows no dot or text (#3143)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
     const c = await col();
@@ -2257,12 +2482,14 @@ describe("@ picker details", () => {
     const menu = await within(c).findByRole("listbox", {
       name: "Agents on this page",
     });
-    expect(
-      within(menu).getByRole("option", { name: /OA Product.*online/ }),
-    ).toBeTruthy();
-    expect(
-      within(menu).getByRole("option", { name: /OA Design/ }).textContent,
-    ).toBe("OA Design");
+    const prod = within(menu).getByRole("option", { name: /OA Product/ });
+    expect(prod.querySelector("span[aria-hidden]")?.className).toMatch(
+      /bg-\[var\(--oa-success-fg/,
+    );
+    expect(prod.textContent).not.toMatch(/\bonline\b/i);
+    const design = within(menu).getByRole("option", { name: /OA Design/ });
+    expect(design.textContent).toBe("OA Design");
+    expect(design.querySelector("span[aria-hidden]")).toBeNull();
   });
 
   it("does not resend the answer already picked", async () => {
@@ -2414,7 +2641,7 @@ describe("agent list loads on composer focus", () => {
     );
   });
 
-  it("keeps the plain placeholder for a viewer", async () => {
+  it("hints at @ in the placeholder for a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2437,11 +2664,11 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     expect(await wholePage(c)).toHaveAttribute(
       "placeholder",
-      "Comment on the whole page",
+      "Add a comment. Type @ to mention an agent or a person.",
     );
   });
 
-  it("makes no call for a viewer who can't mention", async () => {
+  it("loads agents on focus for a member commenter (#3376)", async () => {
     const n = agentCalls();
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
@@ -2465,8 +2692,7 @@ describe("agent list loads on composer focus", () => {
     const c = await col();
     const box = await wholePage(c);
     fireEvent.focus(box);
-    await settle(50);
-    expect(n.count).toBe(0);
+    await waitFor(() => expect(n.count).toBe(1));
   });
 
   it("retries a 5xx on the next focus but never a 404", async () => {
@@ -2538,10 +2764,286 @@ describe("agent list loads on composer focus", () => {
     await settle(50);
     expect(hits).toBe(1);
   });
+
+  it("refreshes the roster on @ reopen in the same composer without offering stale rows, retaining explicit Away roles and #3382 metadata (#3479)", async () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const initialRoster: ArtifactAgent[] = [
+      {
+        key: "role:r1:cedar",
+        name: "Cedar Exit",
+        online: true,
+        state: "online",
+        product: "Codex",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+    ];
+    const afterExitRoster: ArtifactAgent[] = [
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: false,
+        state: "away",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        lastActiveAt: twoHoursAgo,
+        startedAt: started,
+      },
+    ];
+
+    let hits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        hits++;
+        return HttpResponse.json(initialRoster);
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    const firstMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    const cedar = within(firstMenu).getByRole("option", {
+      name: /Cedar Exit/,
+    });
+    expect(cedar).toHaveTextContent(/Codex/);
+    expect(cedar).toHaveTextContent(/MacBook/);
+    expect(cedar).toHaveTextContent(/open-artifacts/);
+    expect(cedar).toHaveTextContent(/since 08:10/);
+    expect(
+      within(firstMenu).getByRole("option", { name: /Manager/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirstOpen = hits;
+
+    // Close the picker via Escape, exit Cedar Exit (auto_name=1) and move
+    // Manager (explicit auto_name=0 role) to Away, then reopen @ in the same composer.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefetch = () => {};
+    const pendingRefetch = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        await pendingRefetch;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+
+    // Clear and reopen @ within staleTime (30s) in the same composer.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    // Reopening must request a fresh roster immediately and must NOT offer the
+    // stale cached Cedar Exit row while the fresh roster is still in flight.
+    await waitFor(() => expect(hits).toBeGreaterThan(hitsAfterFirstOpen));
+    expect(within(c).queryByRole("option", { name: /Cedar Exit/ })).toBeNull();
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Once the fresh roster lands, Cedar Exit is gone and Manager stays as Away
+    // with its #3382 metadata intact.
+    releaseRefetch();
+    const reopenedMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    expect(
+      within(reopenedMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+    const awayMgr = within(reopenedMenu).getByRole("option", {
+      name: /Manager.*away 2h/,
+    });
+    expect(awayMgr).toHaveTextContent(/Claude Code/);
+    expect(awayMgr).toHaveTextContent(/workstation/);
+    expect(awayMgr).toHaveTextContent(/open-artifacts/);
+    expect(awayMgr.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(awayMgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
+    const dot = awayMgr.querySelector("span[aria-hidden]")?.className ?? "";
+    expect(dot).toMatch(/border/);
+    expect(dot).not.toMatch(/bg-\[var/);
+  });
+
+  it("keeps cached people selectable immediately on bare @ reopen while /agents refetches, hiding stale agents until settle (#3479, #3432)", async () => {
+    const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const initialRoster: ArtifactAgent[] = [
+      {
+        key: "role:r1:cedar",
+        name: "Cedar Exit",
+        online: true,
+        state: "online",
+        product: "Codex",
+        machine: "MacBook",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        startedAt: started,
+      },
+    ];
+    const afterExitRoster: ArtifactAgent[] = [
+      {
+        key: "role:r2:manager",
+        name: "Manager",
+        online: false,
+        state: "away",
+        product: "Claude Code",
+        machine: "workstation",
+        folder: "open-artifacts",
+        lastActiveAt: twoHoursAgo,
+        startedAt: started,
+      },
+    ];
+    const dana = {
+      kind: "user",
+      id: "usr_dana",
+      name: "Dana Whitfield",
+      me: false,
+    };
+
+    let agentHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        agentHits++;
+        return HttpResponse.json(initialRoster);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [dana] }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    // Initial open populates both agents and the cached bare-@ people list.
+    const firstMenu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(firstMenu).findByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(firstMenu).getByRole("option", { name: /Cedar Exit/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirst = agentHits;
+
+    // Close picker, defer the next /agents response (Cedar gone, Manager Away).
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefetch = () => {};
+    const pendingRefetch = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentHits++;
+        await pendingRefetch;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+
+    // Reopen bare @ while /agents is still pending: cached person must be
+    // visible & selectable immediately, while stale Cedar Exit is suppressed.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    await waitFor(() => expect(agentHits).toBeGreaterThan(hitsAfterFirst));
+    const pendingMenu = within(c).getByRole("listbox", {
+      name: "Agents and people",
+    });
+    const danaOpt = within(pendingMenu).getByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    expect(danaOpt).toHaveAttribute("aria-selected", "true");
+    expect(
+      within(pendingMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+    expect(
+      within(pendingMenu).queryByRole("option", { name: /Manager/ }),
+    ).toBeNull();
+
+    // Verify Dana is actually selectable immediately while /agents is still deferred.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box).toHaveValue("@Dana Whitfield ");
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Open bare @ again (still before releaseRefetch? Re-defer a fresh promise
+    // so we also verify Manager appears Away as soon as /agents settles).
+    let releaseSecond = () => {};
+    const pendingSecond = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentHits++;
+        await pendingSecond;
+        return HttpResponse.json(afterExitRoster);
+      }),
+    );
+    releaseRefetch();
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    const secondPending = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      within(secondPending).getByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(secondPending).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+
+    // Once /agents settles, Manager appears Away alongside Dana and Cedar stays gone.
+    releaseSecond();
+    const settledMenu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(settledMenu).findByRole("option", {
+        name: /Manager.*away 2h/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(settledMenu).getByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(settledMenu).queryByRole("option", { name: /Cedar Exit/ }),
+    ).toBeNull();
+  });
 });
 
 describe("round 3 copy", () => {
-  it("shows the wake hint to a commenter who can't mention", async () => {
+  it("does not show the editors-only wake hint to a member commenter (#3376)", async () => {
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -2566,11 +3068,8 @@ describe("round 3 copy", () => {
       name: "Comment on the whole page",
     });
     fireEvent.focus(box);
-    expect(within(c).queryByText(/can wake agents/)).toBeNull();
     fireEvent.change(box, { target: { value: "hi @Codex" } });
-    expect(
-      within(c).getByText("Only the owner and editors can wake agents."),
-    ).toBeInTheDocument();
+    expect(within(c).queryByText(/can wake agents/)).toBeNull();
   });
 });
 
@@ -3054,6 +3553,55 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(within(c).getByText("Ideas 1 + 3 + 5")).toBeInTheDocument();
   });
 
+  it("adds words under a decided card against the answer the decider saw", async () => {
+    const at = "2026-11-05T10:05:00Z";
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          canAddToAnswer: true,
+          answer: {
+            optionId: "a",
+            by: { kind: "user", name: "Me", me: true },
+            at,
+            typed: true,
+            yes: true,
+          },
+        },
+      ),
+    ]);
+    let sent: unknown;
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    const c = await open();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Add to your answer" }),
+    );
+    expect(
+      within(c).getByRole("button", { name: "Add to my answer" }),
+    ).toBeDisabled();
+    fireEvent.change(
+      within(c).getByRole("textbox", { name: "Add to your answer" }),
+      { target: { value: "  Include the archive  " } },
+    );
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Add to my answer" }),
+    );
+    await waitFor(() =>
+      expect(sent).toEqual({
+        addToAnswer: at,
+        ownWords: { text: "Include the archive" },
+      }),
+    );
+  });
+
   it("Change reopens the box with the earlier words, and sending again posts the new ones", async () => {
     let sent: unknown = null;
     serveThreads(() => [
@@ -3162,11 +3710,23 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
           ...OWN,
           question: "Which team case first?",
           closed: true,
+          picks: ["a", "b"].map((optionId, i) => ({
+            by: {
+              kind: "user",
+              name: `Reviewer ${i}`,
+              id: `reviewer${i}`,
+              me: false,
+            },
+            optionId,
+            at: "2026-11-05T10:01:00Z",
+            typed: true,
+          })),
           answer: {
             by: { kind: "user", id: "me", name: "Me", me: true },
             at: "2026-11-05T10:05:00Z",
             typed: true,
             yes: false,
+            startedFromOptionId: "a",
             ownWords: { text: "Ideas 1 + 3 + 5" },
           },
         },
@@ -3180,6 +3740,8 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       return r as HTMLElement;
     });
     expect(row).toHaveTextContent("Ideas 1 + 3 + 5");
+    expect(row).toHaveTextContent("1 differed");
+    expect(row).toHaveTextContent("Started from: List only");
     // The question above the words; then who decided, Own words, then the time.
     const text = row.textContent ?? "";
     expect(text.indexOf("Which team case first?")).toBeLessThan(
@@ -3211,5 +3773,526 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     ]);
     const c = await open();
     expect(await something(c)).toBeInTheDocument();
+  });
+});
+
+describe("mentionMenuPos (#3426)", () => {
+  it("opens below on desktop when room below is ample", () => {
+    const pos = mentionMenuPos(
+      { top: 120, bottom: 186, right: 1260 },
+      { innerWidth: 1280, innerHeight: 820 },
+    );
+    expect(pos.top).toBe(190);
+    expect(pos.bottom).toBeUndefined();
+    expect(pos.width).toBe(400);
+    expect(pos.maxHeight).toBe(460);
+  });
+
+  it("anchors bottom to composer top when opening above on a scrolled phone sheet", () => {
+    const pos = mentionMenuPos(
+      { top: 597, bottom: 663, right: 360 },
+      { innerWidth: 390, innerHeight: 664 },
+    );
+    expect(pos.top).toBeUndefined();
+    // bottom = innerHeight - (anchor.top - 4) = 664 - 593 = 71
+    expect(pos.bottom).toBe(71);
+    expect(pos.left).toBe(12);
+    expect(pos.width).toBe(366);
+    expect(pos.maxHeight).toBe(460);
+  });
+
+  it("respects visualViewport height and offsetTop when the mobile keyboard is open", () => {
+    const pos = mentionMenuPos(
+      { top: 338, bottom: 404, right: 360 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 60,
+        vvLeft: 0,
+        vvWidth: 390,
+        vvHeight: 420,
+      },
+    );
+    // Below is 480 - 408 - 8 = 64 (< 220), above is 338 - 4 - 68 = 266 -> opens above
+    expect(pos.top).toBeUndefined();
+    expect(pos.bottom).toBe(664 - 334);
+    expect(pos.maxHeight).toBe(266);
+    // Menu top edge can never rise above vvTop + 8 = 68
+    expect(664 - (pos.bottom ?? 0) - pos.maxHeight).toBeGreaterThanOrEqual(68);
+  });
+
+  it("clamps maxHeight above the keyboard when opening below near the top", () => {
+    const pos = mentionMenuPos(
+      { top: 100, bottom: 166, right: 360 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 0,
+        vvLeft: 0,
+        vvWidth: 390,
+        vvHeight: 340,
+      },
+    );
+    // Below is 340 - 170 - 8 = 162 >= above (88) -> opens below, capped above keyboard
+    expect(pos.top).toBe(170);
+    expect(pos.bottom).toBeUndefined();
+    expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(332);
+  });
+});
+
+describe("delete confirmation placement on ask cards (#3532)", () => {
+  it("keeps Edit/Delete and Delete/Keep directly below the ask header, above the ask body and options", async () => {
+    let threads = [
+      askThread({
+        comments: [
+          {
+            ...askThread().comments[0],
+            body: "Context note before the decision card.",
+            can: { edit: true, delete: true },
+          },
+          {
+            id: "c-reply",
+            body: "Follow-up reply under the ask card.",
+            author: {
+              kind: "user",
+              id: "me",
+              name: "Me",
+              me: true,
+            },
+            createdAt: "2026-11-05T10:05:00Z",
+            editedAt: null,
+            typed: true,
+            can: { edit: true, delete: true },
+          },
+        ],
+      }),
+    ];
+    serveThreads(() => threads);
+    const deleted: string[] = [];
+    server.use(
+      http.delete(
+        `*${R.comments(OWNED)}/:threadId/comments/:commentId`,
+        ({ params }) => {
+          const cid = String(params.commentId);
+          deleted.push(cid);
+          if (cid === "c-ask") {
+            threads = [];
+          } else {
+            threads = threads.map((t) => ({
+              ...t,
+              comments: t.comments.filter((c) => c.id !== cid),
+            }));
+          }
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const askBody = await within(c).findByText(
+      "Context note before the decision card.",
+    );
+    const askRow = askBody.closest("li") as HTMLElement;
+    const askHeader = askRow.querySelector(
+      "[data-header-stage]",
+    ) as HTMLElement;
+    const askQuestion = within(askRow).getByText("Which layout?");
+
+    fireEvent.click(
+      within(askRow).getByRole("button", { name: "Comment actions" }),
+    );
+    const askEditBtn = within(askRow).getByRole("button", { name: "Edit" });
+    const askDelBtn = within(askRow).getByRole("button", { name: "Delete" });
+    expect(
+      askHeader.compareDocumentPosition(askEditBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDelBtn.compareDocumentPosition(askBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    fireEvent.click(askDelBtn);
+    const askDialog = within(askRow).getByRole("alertdialog", {
+      name: "Delete",
+    });
+    expect(
+      within(askDialog).getByText("Delete this thread? Its replies go too."),
+    ).toBeInTheDocument();
+    expect(
+      askHeader.compareDocumentPosition(askDialog) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDialog.compareDocumentPosition(askBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      askDialog.compareDocumentPosition(askQuestion) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Keep closes cleanly with no DELETE request.
+    fireEvent.click(within(askDialog).getByRole("button", { name: "Keep" }));
+    expect(
+      within(askRow).queryByRole("alertdialog", { name: "Delete" }),
+    ).toBeNull();
+    expect(deleted).toEqual([]);
+
+    // Reply under the ask card also places confirm above its body.
+    const replyBody = within(c).getByText(
+      "Follow-up reply under the ask card.",
+    );
+    const replyRow = replyBody.closest("li") as HTMLElement;
+    const replyHeader = replyRow.querySelector(
+      "[data-header-stage]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(replyRow).getByRole("button", { name: "Comment actions" }),
+    );
+    fireEvent.click(within(replyRow).getByRole("button", { name: "Delete" }));
+    const replyDialog = within(replyRow).getByRole("alertdialog", {
+      name: "Delete",
+    });
+    expect(
+      within(replyDialog).getByText("Delete this reply?"),
+    ).toBeInTheDocument();
+    expect(
+      replyHeader.compareDocumentPosition(replyDialog) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      replyDialog.compareDocumentPosition(replyBody) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Confirming Delete on the root ask thread deletes it.
+    fireEvent.click(within(replyDialog).getByRole("button", { name: "Keep" }));
+    fireEvent.click(
+      within(askRow).getByRole("button", { name: "Comment actions" }),
+    );
+    fireEvent.click(within(askRow).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        within(askRow).getByRole("alertdialog", { name: "Delete" }),
+      ).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(deleted).toEqual(["c-ask"]));
+    await waitFor(() =>
+      expect(
+        within(c).queryByText("Context note before the decision card."),
+      ).toBeNull(),
+    );
+  });
+});
+
+describe("an @name that notifies no one (#2306)", () => {
+  const bob = { key: "agent:bob", name: "Bob", online: true } as ArtifactAgent;
+
+  it("finds capitalised names no agent matches", () => {
+    expect(unmatchedMentions("@OA Platform how do we know", [bob])).toEqual([
+      "OA Platform",
+    ]);
+    expect(unmatchedMentions("@Bob and @Zed, hi", [bob])).toEqual(["Zed"]);
+    expect(unmatchedMentions("@Bob hi @Bob", [bob])).toEqual([]);
+    expect(unmatchedMentions("@Zed @Zed", [bob])).toEqual(["Zed"]);
+  });
+
+  it("stays quiet for emails, a lone @, lower case, code and matched names", () => {
+    for (const t of [
+      "mail a@b.com",
+      "Mail Me@Example today",
+      "@Pablo.Reyes@mit.edu",
+      "npm i @Types/node",
+      "meet @ 5pm",
+      "see @ Home",
+      "ask @bob later",
+      "run `npm i @Types/node` now",
+      "```\n@Decorator\n```",
+      "hi @Bob's idea",
+      "hi @Bob.",
+      "",
+    ])
+      expect(unmatchedMentions(t, [bob])).toEqual([]);
+  });
+
+  it("words the line for one, two and more names", () => {
+    expect(unmatchedMessage(["A"])).toBe(
+      "@A won't be notified. To notify someone, pick them from the @ list.",
+    );
+    expect(unmatchedMessage(["A", "B"])).toBe(
+      "@A and @B won't be notified. To notify someone, pick them from the @ list.",
+    );
+    expect(unmatchedMessage(["A", "B", "C", "D"])).toBe(
+      "@A, @B and 2 more won't be notified. To notify someone, pick them from the @ list.",
+    );
+  });
+
+  const box = async () => {
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    return { c, b };
+  };
+
+  const commentCalls = () => {
+    const all = calls("POST");
+    return () => all.filter((p) => p.path === R.comments(OWNED));
+  };
+
+  it("shows the line for an unknown name, and sending still works", async () => {
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json([bob])),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@Zed look" } });
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "@Zed won't be notified. To notify someone, pick them from the @ list.",
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions ??
+        [],
+    ).toEqual([]);
+  });
+
+  it("does not warn for a person picked from the @ menu", async () => {
+    const dana = {
+      kind: "user",
+      id: "usr_dana",
+      name: "Dana Whitfield",
+      me: false,
+      canRead: true,
+    };
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json([bob])),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [dana] }),
+      ),
+    );
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
+    const menu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    fireEvent.mouseDown(
+      await within(menu).findByRole("option", { name: /Dana Whitfield/ }),
+    );
+    expect(b).toHaveValue("@Dana Whitfield ");
+    expect(within(c).queryByRole("status")).toBeNull();
+  });
+
+  it("warns and does not notify a person typed by name without picking from the @ list", async () => {
+    const dana = {
+      kind: "user",
+      id: "usr_dana",
+      name: "Dana Whitfield",
+      me: false,
+      canRead: true,
+    };
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json([bob])),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [dana] }),
+      ),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
+    const menu = await within(c).findByRole("listbox", {
+      name: "Agents and people",
+    });
+    expect(
+      await within(menu).findByRole("option", { name: /Dana Whitfield/ }),
+    ).toBeInTheDocument();
+    fireEvent.change(b, {
+      target: { value: "@Dana Whitfield check", selectionStart: 21 },
+    });
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "@Dana Whitfield won't be notified. To notify someone, pick them from the @ list.",
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const posted = posts()[0]?.body as
+      | { mentions?: unknown[]; people?: unknown[] }
+      | undefined;
+    expect(posted?.mentions ?? []).toEqual([]);
+    expect(posted?.people).toBeUndefined();
+  });
+
+  it("waits for a loading list on Ctrl+Enter, then posts once with the resolved mention without a second click", async () => {
+    let hits = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        await gate;
+        return HttpResponse.json([bob]);
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    const send = await within(c).findByRole("button", {
+      name: "Checking names…",
+    });
+    expect(send).toBeEnabled();
+    fireEvent.keyDown(b, { key: "Enter", ctrlKey: true });
+    expect(send).toBeDisabled();
+    expect(b).toHaveAttribute("readonly");
+    expect(posts()).toHaveLength(0);
+    expect(hits).toBe(1);
+    release();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions,
+    ).toEqual([{ key: "agent:bob" }]);
+  });
+
+  it("allows a pointer submit while the list loads, prevents edits while waiting, and posts once on resolution", async () => {
+    let hits = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        await gate;
+        return HttpResponse.json([bob]);
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    const send = await within(c).findByRole("button", {
+      name: "Checking names…",
+    });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    expect(send).toBeDisabled();
+    expect(b).toHaveAttribute("readonly");
+    fireEvent.change(b, { target: { value: "@Bob look newer edit" } });
+    expect(b).toHaveValue("@Bob look");
+    expect(posts()).toHaveLength(0);
+    expect(hits).toBe(1);
+    release();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
+    expect(
+      posts()[0]?.body as { body?: string; mentions?: unknown[] } | undefined,
+    ).toMatchObject({
+      body: "@Bob look",
+      mentions: [{ key: "agent:bob" }],
+    });
+    expect(b).toHaveValue("");
+  });
+
+  it("after a 404 list, the first Send warns without retrying, and the second sends", async () => {
+    let hits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        hits++;
+        return HttpResponse.json(
+          { error: { code: "not_found", message: "no" } },
+          { status: 404 },
+        );
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    await waitFor(() => expect(hits).toBe(1));
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway.",
+    );
+    expect(hits).toBe(1);
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(hits).toBe(1);
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions ??
+        [],
+    ).toEqual([]);
+  });
+
+  it("after a failed list, the first Send retries once then warns, and the second sends", async () => {
+    let hits = 0;
+    let releaseRetry: () => void = () => {};
+    const retryGate = new Promise<void>((r) => {
+      releaseRetry = r;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        if (hits >= 2) await retryGate;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "no" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    await waitFor(() => expect(hits).toBe(1));
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    // Typing @ triggers a fresh check (#3479); let that settle first, then test Send retry.
+    await waitFor(() => expect(hits).toBe(2));
+    releaseRetry();
+    const sendBtn = await within(c).findByRole("button", { name: "Comment" });
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(hits).toBe(3));
+    expect(await within(c).findByRole("status")).toHaveTextContent(
+      "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway.",
+    );
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions ??
+        [],
+    ).toEqual([]);
+  });
+
+  it("after a failed list, a successful retry on Send resolves the mention and posts", async () => {
+    let hits = 0;
+    let releaseInitial: () => void = () => {};
+    const initialGate = new Promise<void>((r) => {
+      releaseInitial = r;
+    });
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        hits++;
+        if (hits === 1) {
+          await initialGate;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "no" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json([bob]);
+      }),
+    );
+    const posts = commentCalls();
+    const { c, b } = await box();
+    fireEvent.change(b, { target: { value: "@Bob look" } });
+    releaseInitial();
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    expect(
+      (posts()[0]?.body as { mentions?: unknown[] } | undefined)?.mentions,
+    ).toEqual([{ key: "agent:bob" }]);
   });
 });

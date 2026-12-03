@@ -1,8 +1,10 @@
 import { Buffer } from "node:buffer";
 import type { McpServer } from "@modelcontextprotocol/server";
+import type { CommentThread, Comment as CommentView } from "@oa/shared";
 import { authorize, canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
+import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
   previewForAgent,
@@ -14,10 +16,19 @@ import {
   type CommentWho,
   editComment,
   listComments,
+  listThread,
   setStatus,
   withdrawAsk,
 } from "../../services/comments.js";
+import { isOutsideMember } from "../../services/mention-guards.js";
+import { mentionedHandles } from "../../services/person-handles.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  clipJsonUtf8,
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 // #682 part 2: the comments service over /mcp. The same service functions
@@ -41,6 +52,153 @@ async function threadOf<T>(p: Promise<T>): Promise<T> {
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+function commentForTool(c: CommentView) {
+  return c.people?.length
+    ? { ...c, mentions: [...(c.mentions ?? []), ...c.people] }
+    : c;
+}
+
+function threadForTool(thread: CommentThread) {
+  return { ...thread, comments: thread.comments.map(commentForTool) };
+}
+
+function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
+  return { ...list, threads: list.threads.map(threadForTool) };
+}
+
+type ToolThread = ReturnType<typeof threadForTool>;
+type ToolComment = ReturnType<typeof commentForTool>;
+
+/** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
+function summarizeOversizedThread(thread: ToolThread) {
+  const first = thread.comments[0];
+  const last =
+    thread.comments.length > 1
+      ? thread.comments[thread.comments.length - 1]
+      : undefined;
+  const previewAuthor = (a: ToolComment["author"]) => ({
+    kind: a.kind,
+    ...(a.id !== undefined ? { id: a.id } : {}),
+    name: clipJsonUtf8(a.name, 80),
+    ...(a.for !== undefined ? { for: clipJsonUtf8(a.for, 80) } : {}),
+    ...(a.me ? { me: true } : {}),
+  });
+  const preview = (c: ToolComment) => ({
+    id: c.id,
+    author: previewAuthor(c.author),
+    createdAt: c.createdAt,
+    body: clipJsonUtf8(c.body, 300),
+    ...(c.typed ? { typed: true } : {}),
+    ...(c.ask
+      ? {
+          ask: {
+            question: clipJsonUtf8(c.ask.question, 200),
+            closed: c.ask.closed,
+            ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.withdrawn
+              ? { withdrawn: { at: c.ask.withdrawn.at } }
+              : {}),
+            ...(c.ask.answer
+              ? {
+                  answer: {
+                    ...(c.ask.answer.optionId !== undefined
+                      ? { optionId: c.ask.answer.optionId }
+                      : {}),
+                    ...(c.ask.answer.ownWords !== undefined
+                      ? {
+                          ownWords: {
+                            text: clipJsonUtf8(c.ask.answer.ownWords.text, 200),
+                          },
+                        }
+                      : {}),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
+                    by: previewAuthor(c.ask.answer.by),
+                    at: c.ask.answer.at,
+                    typed: c.ask.answer.typed,
+                    ...(c.ask.answer.was ? { was: c.ask.answer.was } : {}),
+                    ...(c.ask.answer.verified
+                      ? { verified: c.ask.answer.verified }
+                      : {}),
+                    yes: c.ask.answer.yes,
+                    ...(c.ask.answer.workChoice ? { workChoice: true } : {}),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+  });
+  const anchor =
+    thread.anchor.kind === "element" ||
+    utf8Bytes(JSON.stringify(thread.anchor)) <= 512
+      ? thread.anchor
+      : { kind: thread.anchor.kind };
+  return {
+    id: thread.id,
+    status: thread.status,
+    anchor,
+    createdAt: thread.createdAt,
+    commentCount: thread.comments.length,
+    truncated: true as const,
+    comments: [
+      ...(first ? [preview(first)] : []),
+      ...(last ? [preview(last)] : []),
+    ],
+  };
+}
+
+/** #3473 P3: trim default thread lists (including a lone oversized thread) to <= 10 KiB unless `verbose` is set. */
+function budgetThreads<T extends { threads: ToolThread[]; truncated: boolean }>(
+  list: T,
+  verbose: boolean | undefined,
+) {
+  if (verbose || list.threads.length === 0) return list;
+  const wrapperBytes = utf8Bytes(
+    JSON.stringify({ ...list, threads: [], truncated: true }),
+  );
+  const {
+    items: threads,
+    trimmed,
+    oversized,
+  } = fitItemsToBudget(
+    list.threads,
+    wrapperBytes,
+    MCP_DEFAULT_JSON_BUDGET_BYTES,
+    summarizeOversizedThread,
+  );
+  return trimmed || oversized ? { ...list, threads, truncated: true } : list;
+}
+
+/**
+ * #3163: what a write returns by default: ids and status, not the comment.
+ * Kept: `notice` (a non-fatal note, such as a cross-page replace that did not
+ * finish), `askedBy`, and the mentioned agents a notice could not reach.
+ * `status` only when it is known: a plain reply never says the thread's.
+ */
+function compact(
+  threadId: string,
+  c: CommentView | undefined,
+  status?: string,
+): Record<string, unknown> {
+  const gone = (c?.mentions ?? [])
+    .filter((m) => m.delivery === "gone")
+    .map((m) => m.name);
+  return {
+    threadId,
+    ...(c ? { commentId: c.id } : {}),
+    ...(status ? { status } : {}),
+    ...(c?.ask ? { askId: c.id } : {}),
+    ...(c?.askedBy ? { askedBy: c.askedBy } : {}),
+    ...(c?.people?.length ? { mentions: c.people } : {}),
+    ...(c?.notice ? { notice: c.notice } : {}),
+    ...(gone.length ? { notReached: gone } : {}),
+  };
+}
 
 export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
@@ -73,6 +231,61 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
       const { viewer } = await open(i.id, "comments.read");
+      if (i.commentId !== undefined && i.threadId === undefined)
+        throw new ApiError("bad_request", "commentId needs threadId.");
+      if (i.threadId !== undefined) {
+        if (
+          i.answeredSince !== undefined ||
+          i.mentionedSince !== undefined ||
+          i.compact ||
+          i.since !== undefined
+        )
+          throw new ApiError(
+            "bad_request",
+            "threadId reads one thread; leave out since, answeredSince, mentionedSince and compact.",
+          );
+        const one = await listThread(
+          env,
+          i.id,
+          viewer,
+          i.threadId,
+          i.commentId,
+          { withCursor: true },
+        );
+        const n = one.threads[0]?.comments.length ?? 0;
+        return ok(
+          `Thread ${i.threadId} on ${i.id}: ${plural(n, "comment")}${
+            i.commentId !== undefined
+              ? " (that comment, the one before it and the first)"
+              : ""
+          }.`,
+          threadsForTool(one),
+        );
+      }
+      // #3168: delta read from an earlier list_comments cursor.
+      if (i.since !== undefined) {
+        if (
+          i.answeredSince !== undefined ||
+          i.mentionedSince !== undefined ||
+          i.compact
+        )
+          throw new ApiError(
+            "bad_request",
+            "since combines with status only; leave out answeredSince, mentionedSince and compact.",
+          );
+        const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+          since: i.since,
+          withCursor: true,
+        });
+        if (out.threads.length === 0)
+          return ok(`No changes on ${i.id} since your cursor.`, out);
+        return ok(
+          `${plural(out.threads.length, "changed thread")} on ${i.id} since your cursor (${out.open} open)${
+            out.truncated ? ", more exist than are shown" : ""
+          }.`,
+          threadsForTool(out),
+        );
+      }
       if (
         i.compact &&
         i.answeredSince === undefined &&
@@ -91,13 +304,14 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             ? { mentionedSince: i.mentionedSince }
             : {}),
           ...(i.compact ? { compact: true } : {}),
+          withCursor: true,
         });
         if ("threads" in found) {
           return ok(
             `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
               found.truncated ? ", more exist than are shown" : ""
             }.`,
-            found,
+            threadsForTool(found),
           );
         }
         return ok(
@@ -105,12 +319,15 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           found,
         );
       }
-      const out = await listComments(env, i.id, i.status ?? "all", viewer);
+      const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+        withCursor: true,
+      });
+      const capped = budgetThreads(threadsForTool(out), i.verbose);
       return ok(
-        `${plural(out.threads.length, "thread")} on ${i.id} (${out.open} open)${
-          out.truncated ? ", more exist than are shown" : ""
+        `${plural(capped.threads.length, "thread")} on ${i.id} (${capped.open} open)${
+          capped.truncated ? ", more exist than are shown" : ""
         }.`,
-        out,
+        capped,
       );
     }),
   );
@@ -146,6 +363,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("add_comment", toolConfig("add_comment"), (i) =>
     guard(async () => {
       const { artifact, viewer, who } = await open(i.id, "comments.write");
+      const labels =
+        !viewer.guest &&
+        !viewer.capped &&
+        !(await isOutsideMember(env, t.user.id))
+          ? await mentionedHandles(env, i.body, i.id)
+          : {};
+      const targets = { people: Object.keys(labels), personLabels: labels };
       const opts = {
         moderator: viewer.moderator === true,
         after: {
@@ -173,6 +397,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             viewer,
             i.body,
             {
+              ...targets,
               ...(i.ask ? { ask: i.ask } : {}),
               ...(i.requestCommentId
                 ? { requestCommentId: i.requestCommentId }
@@ -181,10 +406,21 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             opts,
           ),
         );
-        return ok(`Replied in thread ${i.threadId} on ${i.id}.`, {
-          threadId: i.threadId,
-          comment,
-        });
+        // #3163: ids and status by default; verbose: true keeps the full comment.
+        return ok(
+          `Replied in thread ${i.threadId} on ${i.id}.`,
+          i.verbose
+            ? { threadId: i.threadId, comment: commentForTool(comment) }
+            : compact(
+                i.threadId,
+                comment,
+                comment.ask
+                  ? comment.ask.closed
+                    ? "resolved"
+                    : "open"
+                  : undefined,
+              ),
+        );
       }
       const thread = await addThread(
         env,
@@ -194,11 +430,18 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         {
           anchor: i.anchor ?? { kind: "note" },
           body: i.body,
+          ...targets,
           ...(i.ask ? { ask: i.ask } : {}),
         },
         opts,
       );
-      return ok(`Started thread ${thread.id} on ${i.id}.`, { thread });
+      // #3163: ids and status by default; verbose: true keeps the full thread.
+      return ok(
+        `Started thread ${thread.id} on ${i.id}.`,
+        i.verbose
+          ? { thread: threadForTool(thread) }
+          : compact(thread.id, thread.comments[0], thread.status),
+      );
     }),
   );
 
@@ -216,10 +459,17 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           i.replacedBy,
         ),
       );
-      return ok(`Withdrew the ask ${i.commentId} on ${i.id}.`, {
-        threadId: i.threadId,
-        comment,
-      });
+      // #3163: ids and status by default; verbose: true keeps the full comment.
+      return ok(
+        `Withdrew the ask ${i.commentId} on ${i.id}.`,
+        i.verbose
+          ? { threadId: i.threadId, comment }
+          : compact(
+              i.threadId,
+              comment,
+              comment.ask?.withdrawn ? "withdrawn" : "open",
+            ),
+      );
     }),
   );
 
@@ -259,9 +509,43 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           resolved ? "resolved" : "open",
         ),
       );
+      // #3163: ids and status by default; verbose: true keeps the full thread.
       return ok(
         `Thread ${i.threadId} on ${i.id} is ${resolved ? "resolved" : "open again"}.`,
-        { thread },
+        i.verbose
+          ? { thread }
+          : {
+              threadId: thread.id,
+              ...(thread.comments[0]
+                ? { commentId: thread.comments[0].id }
+                : {}),
+              status: thread.status,
+            },
+      );
+    }),
+  );
+
+  server.registerTool("place_ask", toolConfig("place_ask"), (i) =>
+    guard(async () => {
+      const slot = await placeAskSlot(env, caller, i, {
+        userId: t.user.id,
+        agent: t.agentNow()?.name ?? null,
+      });
+      return ok(
+        `Placed ask ${slot.commentId} (from ${slot.homeArtifactId}) in slot "${slot.key}" on ${slot.id}.`,
+        slot,
+      );
+    }),
+  );
+
+  server.registerTool("remove_ask_slot", toolConfig("remove_ask_slot"), (i) =>
+    guard(async () => {
+      const out = await removeAskSlot(env, caller, i.id, i.key);
+      return ok(
+        out.removed
+          ? `Removed ask slot "${out.key}" from ${out.id}.`
+          : `No ask slot "${out.key}" on ${out.id}.`,
+        out,
       );
     }),
   );

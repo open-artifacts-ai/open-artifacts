@@ -16,6 +16,7 @@ import {
   inject,
   MAX_SOCKET_PATH,
 } from "@oa/bus-adapter-claude-code";
+import { formatAgeStamp } from "@oa/bus-ipc";
 import { isId, LIMITS, newMsgId } from "@oa/bus-protocol";
 import type { AgentRecord } from "../agents.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
@@ -215,6 +216,10 @@ export type ClaudeTransportOptions = {
   returnIndexFile?: string;
   /** Test seam: the clock for the reply TTL. */
   now?: () => number;
+  /** Test seam: called after each line a return socket received was handled (acted on or dropped). */
+  onLineHandled?: () => void;
+  /** Test seam: called with the outcome of each delivery attempt, as it settles. */
+  onDeliverSettled?: (outcome: DeliverOutcome) => void;
   log?: (msg: string) => void;
   /**
    * A native reply from `agentRef`'s session to `peerName` in `namespace`.
@@ -299,11 +304,16 @@ export class ClaudeTransport {
   deliver(agent: AgentRecord, mail: Mail): Promise<DeliverOutcome> {
     const running = this.#inflight.get(mail.msg_id);
     if (running) return running; // a hub redelivery never injects twice
-    const p = this.#deliver(agent, mail).finally(() => {
-      this.#inflight.delete(mail.msg_id);
-      this.#expecting.delete(mail.msg_id);
-      this.#buffered.delete(mail.msg_id);
-    });
+    const p = this.#deliver(agent, mail)
+      .finally(() => {
+        this.#inflight.delete(mail.msg_id);
+        this.#expecting.delete(mail.msg_id);
+        this.#buffered.delete(mail.msg_id);
+      })
+      .then((outcome) => {
+        this.opts.onDeliverSettled?.(outcome);
+        return outcome;
+      });
     this.#inflight.set(mail.msg_id, p);
     return p;
   }
@@ -373,13 +383,17 @@ export class ClaudeTransport {
     sink.claudeFrom = `uds:${target.socketPath}`;
     this.#expecting.set(mail.msg_id, sink.key);
     try {
+      const age =
+        mail.sentAt !== undefined
+          ? formatAgeStamp(mail.sentAt, this.opts.now?.())
+          : undefined;
       await inject({
         socketPath: target.socketPath,
         peerToken: target.peerToken,
         fromSocket: sink.path,
         fromName: mail.from_name,
         msgId: mail.msg_id,
-        text: mail.body,
+        text: age ? `${age}\n${mail.body}` : mail.body,
         timeoutMs: this.opts.injectTimeoutMs,
       });
     } catch (e) {
@@ -614,9 +628,10 @@ export class ClaudeTransport {
         conns.add(sock);
         sock.on("close", () => conns.delete(sock));
         sock.on("error", () => {});
-        createInterface({ input: sock }).on("line", (l) =>
-          this.#onLine(sink, l),
-        );
+        createInterface({ input: sock }).on("line", (l) => {
+          this.#onLine(sink, l);
+          this.opts.onLineHandled?.();
+        });
       }),
     };
     await new Promise<void>((resolve, reject) => {

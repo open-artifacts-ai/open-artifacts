@@ -1,8 +1,10 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
-import { viewerPath } from "@oa/shared";
+import { roleCardText, viewerPath } from "@oa/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
+import { machineUpdateNotices, readUpdateState } from "../bus/updates.js";
 import { getDb } from "../db/client.js";
 import { artifactAsks, artifacts, inboxItems } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -12,6 +14,7 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { receiverCanOpen } from "./agent-requests.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
+import { listBusMachines, pendingRoleCards } from "./bus.js";
 import { notifyAskLater } from "./comment-agents.js";
 import {
   askerFaces,
@@ -32,9 +35,6 @@ import {
   laterWhen,
   recordLater,
 } from "./inbox-later.js";
-import { getSettings } from "./members.js";
-import { setUpNoticeKey } from "./onboarding.js";
-import { getUser } from "./users.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -56,6 +56,48 @@ const forMe = (caller: Me) =>
     sql`${artifacts.deletedAt} is null and ${artifacts.comments} = 1`,
   );
 
+function machineItemId(row: {
+  id: string;
+  failureAt: number | null;
+  since: number | null;
+}) {
+  return `machine:${row.id}:${row.failureAt ?? row.since}`;
+}
+async function machineItems(env: Env, caller: Me): Promise<InboxItem[]> {
+  const rows = await machineUpdateNotices(env, caller.user.id, Date.now());
+  if (!rows.length) return [];
+  const [policy, machines] = await Promise.all([
+    readUpdateState(env),
+    listBusMachines(env, caller.user.id),
+  ]);
+  return rows.map((row) => {
+    const connected = machines.find((m) => m.id === row.id)?.connected;
+    const reason = row.failed
+      ? `failed the self-check for ${row.failed}`
+      : policy.paused
+        ? "updates are paused"
+        : policy.named
+          ? `updates are pinned to ${policy.named}`
+          : connected === false
+            ? "machine offline"
+            : "update pending";
+    return {
+      id: machineItemId(row),
+      level: "needs_you",
+      kind: "machine_update",
+      urgency: "plain",
+      artifact: null,
+      actor: null,
+      text: `${row.label} · ${reason}`,
+      href: "/agents",
+      createdAt: new Date(
+        row.failureAt ?? (row.since ?? 0) + 3600000,
+      ).toISOString(),
+      readAt: null,
+    };
+  });
+}
+
 /** How many open asks wait for the caller (the /me badge): one indexed query. */
 export async function needsYouCount(env: Env, caller: Me): Promise<number> {
   const now = Date.now();
@@ -67,6 +109,10 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
     .where(
       and(
         forMe(caller),
+        // #3024 step 5: only what the list can show. A row written before
+        // #2512 has no question, asker or time: the list leaves it out (it is
+        // repaired on read), so the red dot must not count it.
+        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
       ),
     );
@@ -90,8 +136,17 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${now})`,
       ),
     );
+  const machines = (
+    await machineUpdateNotices(env, caller.user.id, now)
+  ).filter((row) => (away.get(machineItemId(row)) ?? 0) <= now);
+  // #3132: handover cards (a hub that can't be read adds none).
+  const roles = await roleItems(env, caller).catch(() => [] as InboxItem[]);
   return Math.min(
-    (r[0]?.n ?? 0) + shown.length + (m[0]?.n ?? 0),
+    (r[0]?.n ?? 0) +
+      shown.length +
+      (m[0]?.n ?? 0) +
+      roles.length +
+      machines.length,
     NEEDS_YOU_MAX,
   );
 }
@@ -194,7 +249,12 @@ export async function needsYou(env: Env, caller: Me): Promise<InboxItem[]> {
       r.question !== null && r.asker !== null && r.askedAt !== null,
   );
   const actors = ready.map((r) => JSON.parse(r.asker) as StoredActor);
-  const faces = await askerFaces(env, viewer, actors);
+  const faces = await askerFaces(
+    env,
+    viewer,
+    actors,
+    ready.map((r) => iso(r.askedAt)),
+  );
   // Only my own agents can wait on me: their status is in my hub.
   const waiting = await waitingAgents(env, caller.user.id, actors);
   const items = ready.map((r, i): InboxItem & { rank: number } => {
@@ -279,6 +339,7 @@ async function itemsOf(
     env,
     viewer,
     rows.map((r) => JSON.parse(r.actor) as StoredActor),
+    rows.map((r) => new Date(r.createdAt).toISOString()),
   );
   return rows.map((r, i): InboxItem => {
     const face = faces[i] as CommentAuthor;
@@ -299,52 +360,6 @@ async function itemsOf(
       readAt: r.readAt === null ? null : new Date(r.readAt).toISOString(),
     };
   });
-}
-
-/** How long a "member is set up" line stays (there is no read state for it yet). */
-const SET_UP_DAYS = 30;
-
-/**
- * #2632: "{name} is set up in {org}." for each member whose setup finished and
- * whose inviter (else the owner) is the caller; written once, at that moment.
- */
-export async function memberSetUpUpdates(
-  env: Env,
-  caller: Me,
-): Promise<InboxItem[]> {
-  const rows = (
-    await env.DB.prepare(
-      "select key, value from settings where substr(key, 1, length(?1)) = ?1 order by cast(value as integer) desc limit 50",
-    )
-      .bind(setUpNoticeKey(caller.user.id, ""))
-      .all<{ key: string; value: string }>()
-  ).results;
-  const since = Date.now() - SET_UP_DAYS * 86_400_000;
-  const fresh = rows
-    .map((r) => ({
-      memberId: r.key.slice(setUpNoticeKey(caller.user.id, "").length),
-      at: Number(r.value),
-    }))
-    .filter((r) => r.at >= since);
-  if (!fresh.length) return [];
-  const org = (await getSettings(env).catch(() => null))?.name ?? "your team";
-  const out: InboxItem[] = [];
-  for (const r of fresh) {
-    const u = await getUser(env, r.memberId);
-    if (!u) continue;
-    out.push({
-      id: `member_set_up:${u.id}`,
-      level: "update",
-      kind: "member_set_up",
-      artifact: null,
-      actor: { kind: "user", id: u.id, name: u.name ?? u.email, me: false },
-      text: `${u.name ?? u.email} is set up in ${org}.`,
-      href: "/settings/members",
-      createdAt: new Date(r.at).toISOString(),
-      readAt: null,
-    });
-  }
-  return out;
 }
 
 /** Requests to the caller's agents that wait for them, not quieted by "Not now": one row each. */
@@ -412,6 +427,32 @@ export async function heldRequestItems(
   });
 }
 
+/**
+ * #3132: an agent asks to take over (or set, or remove) one of the caller's
+ * roles: one Needs-you item per pending proposal, from the caller's own hub
+ * (never another member's). A person's browser answers it on the card; an
+ * unreadable hub adds nothing.
+ */
+export async function roleItems(env: Env, caller: Me): Promise<InboxItem[]> {
+  if (!canConnect(caller.user)) return [];
+  const now = Date.now();
+  return (await pendingRoleCards(env, caller.user.id, now)).map(
+    ({ card, createdAt }): InboxItem => ({
+      id: `role:${card.proposalId}`,
+      level: "needs_you",
+      kind: "role",
+      urgency: "approval",
+      artifact: null,
+      actor: null,
+      role: card,
+      text: roleCardText(card, now),
+      href: "/agents/roles",
+      createdAt,
+      readAt: null,
+    }),
+  );
+}
+
 /** The key an item sits under in inbox_later: an ask's and a request's id are theirs; a stored mention's is "mention:" and its id. */
 const laterKey = (i: Pick<InboxItem, "id" | "kind">): string =>
   i.kind === "mention" ? `mention:${i.id}` : i.id;
@@ -422,11 +463,15 @@ export async function inboxOf(
   caller: Me,
   cursor?: string,
 ): Promise<Inbox> {
-  const [asks, requests, mentionRows, page, unread, setUp, awayRow] =
+  const [asks, requests, roles, mentionRows, page, unread, awayRow] =
     await Promise.all([
       needsYou(env, caller),
       heldRequestItems(env, caller).catch((e) => {
         logWarn("inbox_held_requests_failed", e);
+        return [] as InboxItem[];
+      }),
+      roleItems(env, caller).catch((e) => {
+        logWarn("inbox_roles_failed", e);
         return [] as InboxItem[];
       }),
       // #2770: people who @mentioned me, still waiting.
@@ -436,13 +481,6 @@ export async function inboxOf(
       }),
       updatesPage(env, caller, cursor),
       unreadUpdateCount(env, caller),
-      // #2632: synthesized lines (no stored row), on the first page only.
-      cursor
-        ? Promise.resolve([] as InboxItem[])
-        : memberSetUpUpdates(env, caller).catch((e) => {
-            logWarn("inbox_member_set_up_failed", e);
-            return [] as InboxItem[];
-          }),
       // "While you were away": the quiet-hours summary, on the first page only.
       cursor
         ? Promise.resolve(null)
@@ -459,14 +497,17 @@ export async function inboxOf(
   );
   const ordered = [
     ...asks.filter((i) => i.urgency === "waiting"),
-    ...[...asks.filter((i) => i.urgency === "approval"), ...requests].sort(
-      byAge,
-    ),
+    ...[
+      ...asks.filter((i) => i.urgency === "approval"),
+      ...requests,
+      ...roles,
+    ].sort(byAge),
     ...[
       ...asks.filter(
         (i) => i.urgency !== "waiting" && i.urgency !== "approval",
       ),
       ...mentions,
+      ...(await machineItems(env, caller)),
     ].sort(byAge),
   ];
   // #2762: put-off items sit in Later until their time, then return on top,
@@ -498,8 +539,8 @@ export async function inboxOf(
     (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
   );
   const list = [...back, ...rest].slice(0, NEEDS_YOU_MAX);
-  const updates = [...(await itemsOf(env, caller, page.rows)), ...setUp].sort(
-    (x, y) => y.createdAt.localeCompare(x.createdAt),
+  const updates = [...(await itemsOf(env, caller, page.rows))].sort((x, y) =>
+    y.createdAt.localeCompare(x.createdAt),
   );
   // The summary leads the Updates; the rows it sums up stay listed below it,
   // so it adds nothing to the unread count.
@@ -509,7 +550,7 @@ export async function inboxOf(
     later: laterList,
     updates,
     cursor: page.next,
-    counts: { needsYou: list.length, unreadUpdates: unread + setUp.length },
+    counts: { needsYou: list.length, unreadUpdates: unread },
   };
 }
 
@@ -539,7 +580,12 @@ export async function deferItem(
   const mentions = (await itemsOf(env, caller, mentionRows)).map(
     (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
   );
-  const item = [...asks, ...requests, ...mentions].find((i) => i.id === id);
+  const item = [
+    ...asks,
+    ...requests,
+    ...mentions,
+    ...(await machineItems(env, caller)),
+  ].find((i) => i.id === id);
   if (!item) throw new ApiError("not_found", "Not found");
   const key = laterKey(item);
   if (away.has(key))
@@ -588,7 +634,13 @@ async function tellAsker(
       row.thread_id,
       commentId,
       c.author.ref,
-      await askingAddress(env, row.artifact_id, row.thread_id, c.author),
+      await askingAddress(
+        env,
+        row.artifact_id,
+        row.thread_id,
+        c.author,
+        c.createdAt,
+      ),
       { userId: caller.user.id, until: at.until, when: at.when },
     );
   } catch (e) {

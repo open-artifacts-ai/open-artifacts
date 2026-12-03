@@ -21,6 +21,7 @@ import {
   type PublishResult,
   R,
   resolveDataWriters,
+  type ShareRole,
   type UserRef,
   VERSIONS_PAGE_SIZE,
   type VersionInfo,
@@ -38,6 +39,7 @@ import {
   capOfCaller,
   checkListSpace,
   firstThumbnailEligible,
+  inheritedCommentAccess,
   levelSql,
   listFilterSql,
   planOfMember,
@@ -47,7 +49,13 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, capsReads, dataWritersOf, isGuestRole } from "../auth/policy.js";
+import {
+  can,
+  canSelectChatAgent,
+  capsReads,
+  dataWritersOf,
+  isGuestRole,
+} from "../auth/policy.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -59,23 +67,44 @@ import {
 } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
+import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
   agentFor,
   isPrivateAgent,
-  linkedFields,
+  knownProduct,
+  linkedAgentName,
   ownersAgent,
+  parseVersionIdentity,
   SCRUBBED_VIA,
   shownName,
+  type VersionLiveFace,
+  versionAgentRef,
 } from "./agent-display.js";
-import { type AgentAttr, countVersionStmt, viaKey } from "./agent-usage.js";
+import {
+  currentAgentFaces,
+  NAMES_OWNERS_MAX,
+  ownerScopedKey,
+} from "./agent-faces.js";
+import {
+  type AgentAttr,
+  countVersionStmt,
+  lateVersion,
+  viaKey,
+} from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
+import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
+import { resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -100,7 +129,7 @@ import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
-import { effectiveName, toUserRef } from "./users.js";
+import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 const CAPS = { db: false, viewer: false, storage: false };
@@ -174,6 +203,15 @@ export function versionEvent(
   at: number,
   restoredFrom?: number,
 ): VersionEvent {
+  // #3527: a bus-linked publish announces its bus identity name (not the raw
+  // OAuth client string or PAT label) with no private owner split.
+  if (agent?.identity) {
+    return {
+      at: new Date(at).toISOString(),
+      by: { kind: "agent", name: linkedAgentName(agent.identity) },
+      ...(restoredFrom === undefined ? {} : { restoredFrom }),
+    };
+  }
   const hidden =
     agent !== null && isPrivateAgent(agent.via ? viaKey(agent.via) : null);
   return {
@@ -536,6 +574,7 @@ export async function publish(
       ],
     ];
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
+    if (input.description !== undefined) extra.push(["copied_from_id", null]);
   }
   const bump = stmts.length;
   stmts.push(
@@ -635,6 +674,7 @@ export async function publish(
           );
     throw notFound();
   }
+  agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that
   // may have lost access never sees this version; reconnects get hello.
   if (accessChanged) await closeRuntimeSockets(env, [id], "access changed");
@@ -837,7 +877,12 @@ export function allocateVersion(
               name: a.agent.identity.name,
               kind: a.agent.identity.kind,
             })
-          : null,
+          : a.agent?.[lateVersion]
+            ? JSON.stringify({
+                reason: "timeout",
+                ticket: a.agent[lateVersion].ticket,
+              })
+            : null,
         a.userId,
         a.now,
         a.format,
@@ -867,6 +912,7 @@ export function toSummary(
     currentVersion: a.currentVersion,
     createdAt: iso(a.createdAt),
     updatedAt: iso(a.updatedAt),
+    ...(a.archived && { archived: true }),
     deletedAt: a.deletedAt == null ? null : iso(a.deletedAt),
     lastAgent:
       a.lastAgentName == null
@@ -885,6 +931,8 @@ export function toSummary(
     allowAnonymousWrites: dataWritersOf(a) === "viewers",
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
+    // #3624: the page's own chat setting, else its comments setting.
+    chat: a.chat === null ? a.comments === 1 : a.chat === 1,
   };
 }
 
@@ -910,55 +958,196 @@ const publisherOf = (id: string, u: NameCols) => ({
 /**
  * The current version's publisher for `lastAgent`, as one JSON array
  * [agent_via, created_by, email, name, display_name, agent_name,
- * agent_version], or null with no row. The artifacts row keeps no via, so this
- * reads the version row the same batch wrote (allocateVersion): a correlated
- * PK lookup per output row, inside the list, search and trash SELECTs (no
- * extra D1 call). The name comes from this row too: a via applied to another
- * row's name would leak that row's label to a concurrent reader.
+ * agent_version, agent_identity, created_at], or null with no row. The artifacts
+ * row keeps no via or identity, so this reads the version row the same batch
+ * wrote (allocateVersion): a correlated PK lookup per output row, inside the
+ * list, search and trash SELECTs (no extra D1 call). The name comes from this
+ * row too: a via applied to another row's name would leak that row's label to a
+ * concurrent reader.
  * Qualified by hand: drizzle drops the table name in a one-table select,
  * and a bare "id" would bind to lu.id.
  */
 export const lastPublisherSql = sql<string | null>`(select json_array(
     lv.agent_via, lv.created_by, lu.email, lu.name, lu.display_name,
-    lv.agent_name, lv.agent_version)
+    lv.agent_name, lv.agent_version, lv.agent_identity, lv.created_at)
   from versions lv join users lu on lu.id = lv.created_by
   where lv.artifact_id = "artifacts"."id"
     and lv.version = "artifacts"."current_version")`;
 
 /**
- * `lastAgent` as `caller` sees it (agentFor), from lastPublisherSql's value
- * alone. A missing version row hides the name.
+ * #2610: a signed-out visitor, a guest-role member or a guest or restricted
+ * cap sees the person who published, never the agent: no name, no face. The
+ * server decides it here, whatever the client does.
+ */
+export const hidesAgents = (caller: Caller): boolean =>
+  caller.kind !== "user" ||
+  isGuestRole(caller.user.role) ||
+  capsReads(capOfCaller(caller));
+
+type LastPublisherTuple = [
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  (string | null)?,
+  (number | null)?,
+];
+
+/**
+ * #3527: batch-loads live bus agent names and role intervals for linked
+ * `lastPublisherSql` values in a page, one bounded cached hub read per distinct
+ * publisher. Zero RPCs for outsiders or when no row is bus-linked. When `skip`
+ * is passed, `(owner, identityId)` keys already looked up in earlier batches of
+ * the same request are omitted and newly queried keys are added to it.
+ */
+export async function lastAgentFaces(
+  env: Env,
+  caller: Caller,
+  pubs: readonly (string | null | undefined)[],
+  skip?: Set<string>,
+): Promise<Map<string, VersionLiveFace>> {
+  if (hidesAgents(caller)) return new Map();
+  const byOwner = new Map<string, Set<string>>();
+  for (const pub of pubs) {
+    const linked = linkedKeyOf(pub);
+    if (!linked) continue;
+    if (skip?.has(linked.key)) continue;
+    const set = byOwner.get(linked.owner) ?? new Set<string>();
+    set.add(linked.identityId);
+    byOwner.set(linked.owner, set);
+  }
+  if (skip) {
+    for (const [owner, ids] of byOwner) {
+      for (const id of ids) skip.add(ownerScopedKey(owner, id));
+    }
+  }
+  return currentAgentFaces(env, byOwner);
+}
+
+/** The owner-scoped live-face key of a bus-linked `lastPublisherSql` value, else null. */
+function linkedKeyOf(
+  pub: string | null | undefined,
+): { owner: string; identityId: string; key: string } | null {
+  if (!pub) return null;
+  const [via, by, , , , agentName, , agentIdentity] = JSON.parse(
+    pub,
+  ) as LastPublisherTuple;
+  if (agentName == null || via === SCRUBBED_VIA || !by) return null;
+  const identity = parseVersionIdentity(agentIdentity);
+  if (!identity) return null;
+  return {
+    owner: by,
+    identityId: identity.identityId,
+    key: ownerScopedKey(by, identity.identityId),
+  };
+}
+
+/**
+ * `lastAgent` as `caller` sees it (`versionAgentRef`), from `lastPublisherSql`'s
+ * value plus optional live `faces` from `lastAgentFaces`. A missing version row
+ * hides the name; an outsider gets none (#2610); a bus-linked version shows its
+ * session/role name (#3527).
  */
 export function shownLastAgent(
   pub: string | null | undefined,
   caller: Caller,
+  faces?: ReadonlyMap<string, VersionLiveFace>,
 ): AgentRef | null {
-  if (!pub) return null;
-  const [via, by, email, name, displayName, agentName, agentVersion] =
-    JSON.parse(pub) as (string | null)[];
+  if (!pub || hidesAgents(caller)) return null;
+  const [
+    via,
+    by,
+    email,
+    name,
+    displayName,
+    agentName,
+    agentVersion,
+    agentIdentity,
+    createdAt,
+  ] = JSON.parse(pub) as LastPublisherTuple;
   if (agentName == null) return null;
-  return agentFor(
-    { name: agentName, version: agentVersion ?? null },
-    via ?? null,
+  const identity =
+    via === SCRUBBED_VIA ? null : parseVersionIdentity(agentIdentity);
+  const face =
+    identity && by && faces
+      ? faces.get(ownerScopedKey(by, identity.identityId))
+      : undefined;
+  return versionAgentRef(
+    {
+      agentName,
+      agentVersion: agentVersion ?? null,
+      agentVia: via ?? null,
+      agentIdentity: agentIdentity ?? null,
+      createdAt: typeof createdAt === "number" ? createdAt : null,
+    },
     publisherOf(by ?? "", {
       email: email ?? "",
       name: name ?? null,
       displayName: displayName ?? null,
     }),
     caller.kind === "user" ? caller.user.id : null,
+    false,
+    { face, markUnlinked: false },
   );
 }
 
 /**
- * The `agent` list filter: a private token label (isPrivateAgent on the
- * current version) matches only for its publisher, so the filter is no
- * oracle for another member's label. A scrubbed row matches for nobody.
+ * SQL candidate pre-filter for `?agent=<name>` (#3527): narrows the scan to
+ * non-scrubbed current versions that can match `agent` once `list()` resolves
+ * live bus session names, role holding intervals, and #1894 normalization
+ * through `shownLastAgent`.
+ * - Bus-linked rows pass through as candidates because their displayed name can
+ *   differ from the stored `$.name` (session rename, role attribution, #1894).
+ * - Unlinked rows preserve the existing contract: the caller's own publishes or
+ *   OAuth grants (`g:`), plus case-insensitive grant matches for canonical known
+ *   products. Private token labels of other users and scrubbed rows (`r:`) never
+ *   pass.
  */
-const agentShownSql = (caller: Caller) =>
-  sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
+const agentCandidateSql = (caller: Caller, agent: string) => {
+  const uid = caller.kind === "user" ? caller.user.id : null;
+  const isProduct = knownProduct(agent) === agent;
+  const unlinkedMatch = isProduct
+    ? sql`((v.created_by = ${uid} and v.agent_name = ${agent})
+        or (v.agent_via like 'g:%' and trim(v.agent_name) = ${agent} collate nocase))`
+    : sql`(v.agent_name = ${agent} and (v.agent_via like 'g:%' or v.created_by = ${uid}))`;
+  return sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
     and v.version = "artifacts"."current_version"
-    and (v.agent_via like 'g:%' or (v.created_by = ${caller.kind === "user" ? caller.user.id : null}
-      and (v.agent_via is null or v.agent_via <> ${SCRUBBED_VIA}))))`;
+    and v.agent_name is not null
+    and (v.agent_via is null or v.agent_via <> ${SCRUBBED_VIA})
+    and (
+      (v.agent_identity is not null
+        and json_valid(v.agent_identity)
+        and json_extract(v.agent_identity, '$.identityId') is not null
+        and json_extract(v.agent_identity, '$.kind') is not null)
+      or ${unlinkedMatch}
+    ))`;
+};
+
+/**
+ * #3527: exact match check for `?agent=<agent>` after `shownLastAgent` runs.
+ * Bus-linked rows match strictly on their resolved unmasked `lastAgent.name`
+ * (live renamed session, role held at publish time, or #1894-normalized name).
+ * Unlinked rows match on their resolved unmasked `lastAgent.name`, plus
+ * non-scrubbed OAuth grants (`g:`) whose stored client name equals `agent`.
+ * Private PAT labels of other users and scrubbed rows (`r:`) never match.
+ */
+function matchesAgentFilter(
+  pub: string | null | undefined,
+  lastAgent: AgentRef | null,
+  agent: string,
+): boolean {
+  if (!pub || !lastAgent) return false;
+  if (!lastAgent.masked && lastAgent.name === agent) return true;
+  if (lastAgent.linked) return false;
+  const [via, , , , , agentName, , agentIdentity] = JSON.parse(
+    pub,
+  ) as LastPublisherTuple;
+  if (via === SCRUBBED_VIA || parseVersionIdentity(agentIdentity)) return false;
+  return Boolean(via?.startsWith("g:") && agentName === agent);
+}
 
 /**
  * The `agentVia` filter (#589): artifacts with any version from this
@@ -1000,6 +1189,83 @@ async function ownerRef(env: Env, ownerId: string, caller: Caller) {
   return redact(u, caller);
 }
 
+/** #3461: dynamic provenance description, only shown to readers of the original. */
+export const copiedFromDescription = (
+  env: Env,
+  title: string,
+  origId: string,
+): string => `Copied from "${title}" (${appOrigin(env)}${viewerPath(origId)})`;
+
+/**
+ * #3461: derive `description` dynamically from `copied_from_id` only when
+ * `caller` can still read the original (live and permitted). Nothing is ever
+ * stored in `description` or indexed into FTS, so the original's title and
+ * link cannot leak to people who cannot see it.
+ */
+export async function resolveCopiedDescriptions(
+  env: Env,
+  caller: Caller,
+  pairs: readonly {
+    row: Pick<ArtifactRow, "copiedFromId" | "description">;
+    out: Pick<ArtifactSummary, "description">;
+  }[],
+): Promise<void> {
+  const need = pairs.filter(
+    (p) => p.row.description == null && p.row.copiedFromId != null,
+  );
+  if (need.length === 0) return;
+  const ids = [...new Set(need.map((p) => p.row.copiedFromId as string))];
+  const resolved = await Promise.all(
+    ids.map(async (srcId) => {
+      const a = await accessLevel(env, caller, srcId);
+      return [srcId, a ? a.artifact.title : null] as const;
+    }),
+  );
+  const titles = new Map<string, string>();
+  for (const [srcId, title] of resolved)
+    if (title !== null) titles.set(srcId, title);
+  for (const p of need) {
+    const srcId = p.row.copiedFromId as string;
+    const title = titles.get(srcId);
+    if (title !== undefined)
+      p.out.description = copiedFromDescription(env, title, srcId);
+  }
+}
+
+/** #3292 S4: direct share count via covering PK lookup on shares(artifact_id, email). */
+export const shareCountSql = sql<number>`(select count(*) from shares sc where sc.artifact_id = "artifacts"."id")`;
+
+/**
+ * #3619: who shared this page with the caller, for a guest viewer only: the
+ * person whose share row let them in (shares.created_by). One PK read, and
+ * only for a guest who got here through a share. Null for everyone else, and
+ * for a guest who reached the page another way (a public link), so the guest
+ * bar never names someone who did not share it with them.
+ */
+async function sharedByName(
+  env: Env,
+  c: Caller,
+  id: string,
+  shareRole: ShareRole | null,
+): Promise<{ name: string } | null> {
+  if (c.kind !== "user" || !isGuestRole(c.user.role) || shareRole === null)
+    return null;
+  const email = normalizeEmail(c.user.email);
+  if (!email) return null;
+  const [row] = await getDb(env)
+    .select({
+      email: users.email,
+      name: users.name,
+      displayName: users.displayName,
+    })
+    .from(shares)
+    .innerJoin(users, eq(users.id, shares.createdBy))
+    .where(and(eq(shares.artifactId, id), eq(shares.email, email)))
+    .limit(1);
+  if (!row) return null;
+  return { name: shownEffectiveName(row) };
+}
+
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
@@ -1020,16 +1286,48 @@ export async function getSummary(
           .then((rows) => rows[0]?.p ?? null),
   ]);
   const out = toSummary(env, r.artifact, owner, r.level);
-  out.lastAgent = shownLastAgent(pub, caller);
-  if (!decorates(env, caller))
-    return decorate(env, caller, out, r.level, null, null, r.commenter);
-  // One PK read for the space (lists and search read it from their join).
-  const [sp] = await getDb(env)
-    .select(spaceCols(caller, true, sql`${spaces.id}`))
-    .from(spaces)
-    .where(eq(spaces.id, r.artifact.spaceId ?? ""))
-    .limit(1);
-  return withSpace(caller, out, r.level, r.artifact.spaceId, sp, r.commenter);
+  const faces = await lastAgentFaces(env, caller, [pub]);
+  out.lastAgent = shownLastAgent(pub, caller, faces);
+  await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
+  let decorated: ArtifactSummary;
+  if (!decorates(env, caller)) {
+    decorated = decorate(
+      env,
+      caller,
+      out,
+      r.level,
+      null,
+      null,
+      r.shareRole,
+      r.spaceRank,
+    );
+  } else {
+    // One PK read for the space (lists and search read it from their join).
+    const [sp] = await getDb(env)
+      .select(spaceCols(caller, sql`${spaces.id}`))
+      .from(spaces)
+      .where(eq(spaces.id, r.artifact.spaceId ?? ""))
+      .limit(1);
+    decorated = withSpace(
+      caller,
+      out,
+      r.level,
+      r.artifact.spaceId,
+      sp,
+      r.shareRole,
+    );
+  }
+  if (decorated.can?.share) {
+    const row = await env.DB.prepare(
+      "select count(*) as n from shares where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    decorated.shareCount = row?.n ?? 0;
+  }
+  const by = await sharedByName(env, caller, id, r.shareRole);
+  if (by) decorated.sharedBy = by;
+  return decorated;
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
@@ -1043,19 +1341,16 @@ export type SpaceCols = {
 
 /**
  * The joined space's columns for a list, search or get SELECT (no extra
- * statement). `rank` is computed only when the row is decorated (`on`).
+ * statement). Its rank also supplies comment access independently of a share.
  */
 export const spaceCols = (
   c: Caller,
-  on: boolean,
   spaceId: SQL = sql`${artifacts.spaceId}`,
 ) => ({
   kind: spaces.kind,
   name: spaces.name,
   publicLinks: spaces.publicLinks,
-  rank: on
-    ? sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c, spaceId)} else 0 end`
-    : sql<number>`0`,
+  rank: sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c, spaceId)} else 0 end`,
 });
 
 /**
@@ -1065,27 +1360,45 @@ export const spaceCols = (
  */
 function canComment(
   caller: Caller,
-  out: Pick<ArtifactSummary, "comments" | "commenters">,
-  commenter = false,
+  level: AccessLevel,
+  out: Pick<ArtifactSummary, "visibility" | "comments" | "commenters">,
+  shareRole: ShareRole | null,
+  spaceRank: number,
 ): boolean {
   const cap = capOfCaller(caller);
-  if ((cap && !(cap === "guest" && commenter)) || out.comments === false)
+  if (
+    !can(level, "comments.write", {
+      personal: false,
+      cap,
+      shareRole,
+      inheritedCommentAccess: inheritedCommentAccess(
+        caller,
+        out.visibility,
+        spaceRank,
+      ),
+    }) ||
+    out.comments === false
+  )
     return false;
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
 }
 
 /**
- * `comments` after `can`, the schema's key order (responses are byte-equal to
- * their schema's parse).
+ * `comments`, `commenters` and `chat` after `can`, the schema's key order
+ * (responses are byte-equal to their schema's parse). #3624: chat rides here so
+ * every response puts it in the same place, whatever decorates the summary.
  */
 function commentsLast<T extends ArtifactSummary>(out: T): T {
   const c = out.comments;
-  if (c === undefined) return out;
+  const chat = out.chat;
+  if (c === undefined && chat === undefined) return out;
   const k = out.commenters;
   delete out.comments;
   delete out.commenters;
-  out.comments = c;
+  delete out.chat;
+  if (c !== undefined) out.comments = c;
   if (k !== undefined) out.commenters = k;
+  if (chat !== undefined) out.chat = chat;
   return out;
 }
 
@@ -1113,8 +1426,7 @@ export function withSpace<T extends ArtifactSummary>(
   level: AccessLevel,
   spaceId: string | null,
   sp: SpaceCols | null | undefined,
-  /** The caller's own share is a commenter one (#2590). */
-  commenter = false,
+  shareRole: ShareRole | null = null,
 ): T {
   const shared = sp?.kind === "shared";
   if (sp?.kind && (!shared || (sp.rank ?? 0) > 0))
@@ -1129,7 +1441,8 @@ export function withSpace<T extends ArtifactSummary>(
     cap: capOfCaller(caller),
     dataWriters: out.dataWriters,
   });
-  out.can.comment = canComment(caller, out, commenter);
+  out.can.comment = canComment(caller, level, out, shareRole, sp?.rank ?? 0);
+  if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0));
 }
 
@@ -1169,7 +1482,8 @@ export function withCan<T extends ArtifactSummary>(
   caller: Caller,
   out: T,
   level: AccessLevel,
-  commenter = false,
+  shareRole: ShareRole | null = null,
+  spaceRank = 0,
 ): T {
   out.can = {
     ...artifactCan(level, {
@@ -1179,8 +1493,9 @@ export function withCan<T extends ArtifactSummary>(
     }),
     move: false,
     transfer: false,
-    comment: canComment(caller, out, commenter),
+    comment: canComment(caller, level, out, shareRole, spaceRank),
   };
+  if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true));
 }
 
@@ -1195,7 +1510,8 @@ export function decorate<T extends ArtifactSummary>(
   level: AccessLevel,
   spaceId: string | null,
   sp: SpaceCols | null | undefined,
-  commenter = false,
+  shareRole: ShareRole | null = null,
+  spaceRank = sp?.rank ?? 0,
 ): T {
   if (caller.kind !== "user") {
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
@@ -1205,8 +1521,8 @@ export function decorate<T extends ArtifactSummary>(
     return out;
   }
   return decorates(env, caller)
-    ? withSpace(caller, out, level, spaceId, sp, commenter)
-    : withCan(caller, out, level, commenter);
+    ? withSpace(caller, out, level, spaceId, sp, shareRole)
+    : withCan(caller, out, level, shareRole, spaceRank);
 }
 
 // --------------------------------------------------------------------- list
@@ -1257,15 +1573,38 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
+    eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
   ];
+  const me = caller.kind === "user" ? caller.user.id : "";
   // #1100: a doc is stored as markdown with doc = 1.
   if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
   else if (q.format)
     conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
+  // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
+  else if (q.audience === "public")
+    conds.push(eq(artifacts.visibility, "public"));
+  else if (q.audience === "only_me")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      eq(artifacts.ownerId, me),
+      sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
+      sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
+    );
+  else if (q.audience === "shared")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}))`,
+    );
+  // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
-    conds.push(eq(artifacts.lastAgentName, q.agent), agentShownSql(caller));
+    conds.push(
+      ...(hidesAgents(caller)
+        ? [sql`0`]
+        : [agentCandidateSql(caller, q.agent)]),
+    );
   if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
   // owner "me" (any case) is the caller; anything else is an email.
   if (q.owner !== undefined && q.owner.trim().toLowerCase() === "me") {
@@ -1281,7 +1620,6 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   // #1623: open asks addressed to the caller, from the asks index. The row's
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
-  const me = caller.kind === "user" ? caller.user.id : "";
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
@@ -1305,11 +1643,12 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller, { allowDeleted: q.includeDeleted }),
-      commenter: sql<number>`(case when ${shares.role} = 'viewer' and ${shares.canComment} = 1 then 1 else 0 end)`,
+      shareRole: shareRoleSql(),
       lastPub: lastPublisherSql,
       asksForYou: sql<number>`(select count(*) from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
+      shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
-      space: spaceCols(caller, decorates(env, caller)),
+      space: spaceCols(caller),
     })
     .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
@@ -1326,11 +1665,17 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     .limit(q.limit + 1);
 }
 
+/** Max keyset candidate batches scanned per `?agent=` list request (#3527). */
+const AGENT_SCAN_ROUNDS = 10;
+const AGENT_SCAN_BATCH_MIN = 100;
+const AGENT_SCAN_BATCH_MAX = 200;
+
 /** Signed-in callers only (anonymous → 401). */
 export async function list(
   env: Env,
   caller: Caller,
   q: ListQuery,
+  opts?: { maxBytes?: number },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1341,16 +1686,132 @@ export async function list(
     if (q.scope === "mine" && q.spaceId !== caller.user.id)
       throw bad('scope "mine" is the personal space; use owner=me', "spaceId");
   }
-  const rows = await listQuery(env, caller, q);
-  const page = rows.slice(0, q.limit);
-  const last = page[page.length - 1];
-  // The level comes from SQL (levelSql, decide's twin). Belt and braces with
-  // listFilterSql: a row it denies is dropped, never shown with a guessed
-  // level. The cursor still follows the SQL page.
+  type ListRow = Awaited<ReturnType<typeof listQuery>>[number];
+  type ListEntry = {
+    row: ListRow;
+    level: AccessLevel;
+    lastAgent: AgentRef | null;
+  };
+  const entries: ListEntry[] = [];
+  let nextCursor: string | null = null;
+  if (q.agent === undefined) {
+    const rows = await listQuery(env, caller, q);
+    const page = rows.slice(0, q.limit);
+    const last = page[page.length - 1];
+    // The level comes from SQL (levelSql, decide's twin). Belt and braces with
+    // listFilterSql: a row it denies is dropped, never shown with a guessed
+    // level. The cursor still follows the SQL page.
+    const lastFaces = await lastAgentFaces(
+      env,
+      caller,
+      page.map((r) => r.lastPub),
+    );
+    for (const r of page) {
+      if (!r.level) continue;
+      entries.push({
+        row: r,
+        level: r.level,
+        lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
+      });
+    }
+    nextCursor =
+      rows.length > q.limit && last
+        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
+        : null;
+  } else {
+    // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
+    // (live bus session renames, role intervals, and #1894 normalization) so
+    // every agent name the Library offers returns that agent's pages.
+    const batchLimit = Math.min(
+      Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
+      AGENT_SCAN_BATCH_MAX,
+    );
+    const faces = new Map<string, VersionLiveFace>();
+    const lookedUp = new Set<string>();
+    // #2700: each owner lookup is a D1 read plus a hub call, so one request
+    // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
+    // is never matched on a stale name: the page stops before it and the
+    // cursor resumes there.
+    const hides = hidesAgents(caller);
+    let ownerLookups = 0;
+    let budgetCut = false;
+    let scanCursor = q.cursor;
+    for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
+      const raw = await listQuery(env, caller, {
+        ...q,
+        cursor: scanCursor,
+        limit: batchLimit,
+      });
+      const moreInSql = raw.length > batchLimit;
+      let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
+      if (batch.length === 0) break;
+      if (!hides) {
+        const owners = new Set<string>();
+        const keys = new Set<string>();
+        let cut = batch.length;
+        for (let i = 0; i < batch.length; i++) {
+          const linked = linkedKeyOf(batch[i]?.lastPub);
+          if (!linked || lookedUp.has(linked.key) || keys.has(linked.key))
+            continue;
+          if (!owners.has(linked.owner)) {
+            if (ownerLookups + owners.size >= NAMES_OWNERS_MAX) {
+              cut = i;
+              break;
+            }
+            owners.add(linked.owner);
+          }
+          keys.add(linked.key);
+        }
+        ownerLookups += owners.size;
+        if (cut < batch.length) {
+          budgetCut = true;
+          batch = batch.slice(0, cut);
+        }
+      }
+      const batchFaces = await lastAgentFaces(
+        env,
+        caller,
+        batch.map((r) => r.lastPub),
+        lookedUp,
+      );
+      for (const [k, v] of batchFaces) faces.set(k, v);
+      let foundExtra = false;
+      for (const r of batch) {
+        if (!r.level) continue;
+        const la = shownLastAgent(r.lastPub, caller, faces);
+        if (!matchesAgentFilter(r.lastPub, la, q.agent)) continue;
+        if (entries.length < q.limit) {
+          entries.push({ row: r, level: r.level, lastAgent: la });
+        } else {
+          const lastMatch = entries[entries.length - 1];
+          if (lastMatch)
+            nextCursor = encodeCursor({
+              u: lastMatch.row.a.updatedAt,
+              i: lastMatch.row.a.id,
+            });
+          foundExtra = true;
+          break;
+        }
+      }
+      if (foundExtra) break;
+      const batchLast = batch[batch.length - 1];
+      if (budgetCut) {
+        nextCursor = batchLast
+          ? encodeCursor({ u: batchLast.a.updatedAt, i: batchLast.a.id })
+          : (scanCursor ?? null);
+        break;
+      }
+      if (!moreInSql || !batchLast) break;
+      scanCursor = encodeCursor({
+        u: batchLast.a.updatedAt,
+        i: batchLast.a.id,
+      });
+      if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
+    }
+  }
   const items: ArtifactSummary[] = [];
-  for (const r of page) {
-    const { level } = r;
-    if (!level) continue;
+  const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
+  for (const { row: r, level, lastAgent } of entries) {
     const out = toSummary(
       env,
       r.a,
@@ -1365,20 +1826,22 @@ export async function list(
       ),
       level,
     );
-    out.lastAgent = shownLastAgent(r.lastPub, caller);
+    out.lastAgent = lastAgent;
     if (r.asksForYou > 0) out.asksForYou = r.asksForYou;
-    items.push(
-      decorate(
-        env,
-        caller,
-        out,
-        level,
-        r.a.spaceId,
-        r.space,
-        r.commenter === 1,
-      ),
+    const decorated = decorate(
+      env,
+      caller,
+      out,
+      level,
+      r.a.spaceId,
+      r.space,
+      r.shareRole,
     );
+    if (decorated.can?.share) decorated.shareCount = r.shareCount;
+    copiedPairs.push({ row: r.a, out: decorated });
+    items.push(decorated);
   }
+  await resolveCopiedDescriptions(env, caller, copiedPairs);
   // #2512: the "waiting" mark: one read of my open asks on this page and one
   // hub call, only when a card has an ask for me. Fails soft to no mark.
   const withAsks = items.filter((i) => (i.asksForYou ?? 0) > 0);
@@ -1397,13 +1860,25 @@ export async function list(
         };
     }
   }
-  return {
-    items,
-    nextCursor:
-      rows.length > q.limit && last
-        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-        : null,
-  };
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 160, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
+      const lastKept = copiedPairs[kept.length - 1]?.row;
+      return {
+        items: kept,
+        nextCursor: trimmed
+          ? lastKept
+            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            : null
+          : nextCursor,
+      };
+    }
+  }
+  return { items, nextCursor };
 }
 
 // ----------------------------------------------------------------- versions
@@ -1430,27 +1905,6 @@ type VersionRow = {
 
 /** A versions page stops once its manifests' cumulative length passes this. */
 export const VERSIONS_PAGE_BYTES = 1024 * 1024;
-
-/** The face fields of a version's stored bus identity; none when unlinked, malformed or outsider. */
-function versionFace(
-  raw: string | null,
-  outsider: boolean,
-): {
-  linked?: boolean;
-  product?: string;
-  animal?: { id: string; color: number };
-} {
-  // Unlinked, to a viewer who may see faces: linked false (a dashed tile), as comments do.
-  if (!raw) return outsider ? {} : { linked: false };
-  try {
-    const i = JSON.parse(raw) as { identityId?: unknown; kind?: unknown };
-    if (typeof i.identityId !== "string" || typeof i.kind !== "string")
-      return outsider ? {} : { linked: false };
-    return linkedFields({ identityId: i.identityId, kind: i.kind }, outsider);
-  } catch {
-    return outsider ? {} : { linked: false };
-  }
-}
 
 type DocSaveRaw = {
   kind: "auto" | "named" | "before_agent" | "restore";
@@ -1508,6 +1962,9 @@ function docSaveField(
   const by = d.by;
   const u = by?.userId ? people.get(by.userId) : undefined;
   if (!by || !u) return { docSave: { kind: d.kind } };
+  // #2610: an outsider sees no agent's name, not even as a save's author.
+  if (by.kind === "agent" && hidesAgents(caller))
+    return { docSave: { kind: d.kind } };
   if (by.kind === "agent")
     return {
       docSave: {
@@ -1543,6 +2000,38 @@ function docSaveField(
  * summed in SQL so oversized manifests are never read. A version's format
  * falls back to the artifact's for rows written before migration 0002.
  */
+/**
+ * listVersions with GET versions' `wait`: the plain read first (so access is
+ * the plain read's, refused before any hold), then, on the first page while
+ * the newest version is not text-indexed, a hold on that version's index job
+ * in the artifact's DO (answers when it settles, or at `waitMs`, capped), and
+ * the list read again, access included, whether the hold ended or failed.
+ * Nothing is written.
+ */
+export async function listVersionsWaiting(
+  env: Env,
+  caller: Caller,
+  id: string,
+  before: number | undefined,
+  waitMs: number,
+): Promise<VersionInfo[]> {
+  const first = await listVersions(env, caller, id, before);
+  const newest = first[0];
+  if (waitMs <= 0 || before !== undefined || !newest || newest.textIndexed)
+    return first;
+  const ns = env.ARTIFACT_RUNTIME;
+  try {
+    await ns
+      .get(ns.idFromName(id))
+      .whenIndexed(newest.version, Math.min(waitMs, LIMITS.indexWaitMaxMs));
+  } catch {
+    // The hold failed, not the read: whatever it did, answer from a fresh read.
+  }
+  // Released, timed out or failed: the answer is current and the access
+  // check is run again (it may have changed while the request waited).
+  return listVersions(env, caller, id, before);
+}
+
 export async function listVersions(
   env: Env,
   caller: Caller,
@@ -1578,55 +2067,74 @@ export async function listVersions(
     )
     .all<VersionRow>();
   const viewerId = caller.kind === "user" ? caller.user.id : null;
-  // #2004: signed out, a guest role, or a guest or restricted cap gets no face.
-  const outsider =
-    caller.kind !== "user" ||
-    isGuestRole(caller.user.role) ||
-    capsReads(capOfCaller(caller));
+  // #2004 / #2610: signed out, a guest role, or a guest or restricted cap gets no agent or face.
+  const outsider = hidesAgents(caller);
   const saves = new Map<number, DocSaveRaw>();
+  const faceOwners = new Map<string, Set<string>>();
   for (const v of results) {
     const d = parseDocSave(v.doc_save);
     if (d) saves.set(v.version, d);
+    if (outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA)
+      continue;
+    const identity = parseVersionIdentity(v.agent_identity);
+    if (!identity) continue;
+    const set = faceOwners.get(v.created_by) ?? new Set<string>();
+    set.add(identity.identityId);
+    faceOwners.set(v.created_by, set);
   }
-  const people = await docSavePeople(env, [...saves.values()]);
-  return results.map((v) => ({
-    version: v.version,
-    message: v.message,
-    ...docSaveField(saves.get(v.version), people, caller, viewerId),
-    agent:
-      v.agent_name == null
+  const [people, faces] = await Promise.all([
+    docSavePeople(env, [...saves.values()]),
+    currentAgentFaces(env, faceOwners),
+  ]);
+  return results.map((v) => {
+    const identity =
+      outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA
         ? null
-        : {
-            ...agentFor(
-              { name: v.agent_name, version: v.agent_version },
-              v.agent_via,
-              publisherOf(v.created_by, v),
-              viewerId,
-            ),
-            ...versionFace(v.agent_identity, outsider),
-          },
-    createdBy: redact(
-      {
-        id: v.created_by,
-        email: v.email,
-        name: v.name ?? "",
-        displayName: v.displayName,
-      },
-      caller,
-    ),
-    createdAt: iso(v.created_at),
-    entry: v.entry,
-    files: (JSON.parse(v.manifest) as ManifestEntry[]).map(
-      ({ path, size, contentType }) => ({ path, size, contentType }),
-    ),
-    language: v.language,
-    textIndexed: v.text_indexed === 1,
-    format: v.format,
-    contentHash:
-      (JSON.parse(v.manifest) as ManifestEntry[]).find(
-        (e) => e.path === v.entry,
-      )?.digest ?? null,
-  }));
+        : parseVersionIdentity(v.agent_identity);
+    const face = identity
+      ? faces.get(ownerScopedKey(v.created_by, identity.identityId))
+      : undefined;
+    return {
+      version: v.version,
+      message: v.message,
+      ...docSaveField(saves.get(v.version), people, caller, viewerId),
+      // #2610 / #3527: outsiders get null; linked versions resolve their bus/role name + face; unlinked fall back to agentFor.
+      agent: versionAgentRef(
+        {
+          agentName: v.agent_name,
+          agentVersion: v.agent_version,
+          agentVia: v.agent_via,
+          agentIdentity: v.agent_identity,
+          createdAt: v.created_at,
+        },
+        publisherOf(v.created_by, v),
+        viewerId,
+        outsider,
+        { face, markUnlinked: true },
+      ),
+      createdBy: redact(
+        {
+          id: v.created_by,
+          email: v.email,
+          name: v.name ?? "",
+          displayName: v.displayName,
+        },
+        caller,
+      ),
+      createdAt: iso(v.created_at),
+      entry: v.entry,
+      files: (JSON.parse(v.manifest) as ManifestEntry[]).map(
+        ({ path, size, contentType }) => ({ path, size, contentType }),
+      ),
+      language: v.language,
+      textIndexed: v.text_indexed === 1,
+      format: v.format,
+      contentHash:
+        (JSON.parse(v.manifest) as ManifestEntry[]).find(
+          (e) => e.path === v.entry,
+        )?.digest ?? null,
+    };
+  });
 }
 
 /** Viewer+. The R2 body of one file of one version, with the manifest's content type. */
@@ -1907,7 +2415,7 @@ export async function patch(
     env,
     who,
     id,
-    lock ? "visibility" : "publish",
+    lock ? "visibility" : p.archived !== undefined ? "delete" : "publish",
   );
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
@@ -1917,7 +2425,9 @@ export async function patch(
     p.capabilities !== undefined ||
     p.dataWriters !== undefined ||
     p.allowAnonymousWrites !== undefined ||
-    p.comments !== undefined;
+    p.comments !== undefined ||
+    // #3624: the chat switch is a page setting, guarded like comments.
+    p.chat !== undefined;
   if (
     sharing &&
     !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
@@ -1931,8 +2441,12 @@ export async function patch(
     sets.push(col);
     vals.push(v);
   };
+  if (p.archived !== undefined) set("archived = ?", p.archived ? 1 : 0);
   if (p.title !== undefined) set("title = ?", p.title);
-  if (p.description !== undefined) set("description = ?", p.description);
+  if (p.description !== undefined) {
+    set("description = ?", p.description);
+    set("copied_from_id = ?", null);
+  }
   if (p.visibility !== undefined) set("visibility = ?", p.visibility);
   if (p.capabilities !== undefined)
     set(
@@ -1942,6 +2456,18 @@ export async function patch(
   const cs = commentsSettingOf(p.comments);
   if (cs.comments !== undefined) set("comments = ?", cs.comments ? 1 : 0);
   if (cs.commenters !== undefined) set("comment_access = ?", cs.commenters);
+  // #3624: the page's own chat switch. It is set explicitly from here on; a
+  // page that never sets it keeps following its comments setting.
+  if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
+  if (p.chatAgent !== undefined) {
+    if (!canSelectChatAgent(user, a)) throw notFound();
+    set(
+      "chat_agent = ?",
+      p.chatAgent === null
+        ? null
+        : await resolveChatBinding(env, user.id, p.chatAgent),
+    );
+  }
   if (dataWriters !== undefined) {
     set("data_writers = ?", dataWriters);
     // Kept in step for one release (#681): a rollback reads it.
@@ -1955,8 +2481,13 @@ export async function patch(
     const upd = env.DB.prepare(
       `update artifacts set ${sets.join(", ")} where id = ? and deleted_at is null${
         cas ? " and visibility = ? and space_id is ?" : ""
-      }${toPublic ? LINKS_STILL_ON : ""}`,
-    ).bind(...vals, id, ...(cas ? [a.visibility, a.spaceId] : []));
+      }${p.chatAgent !== undefined ? " and owner_id = ?" : ""}${toPublic ? LINKS_STILL_ON : ""}`,
+    ).bind(
+      ...vals,
+      id,
+      ...(cas ? [a.visibility, a.spaceId] : []),
+      ...(p.chatAgent !== undefined ? [user.id] : []),
+    );
     const batch = [upd];
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
@@ -1964,6 +2495,7 @@ export async function patch(
       batch.push(syncTitleStmt(env, id));
     const res =
       batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+    if (p.chatAgent !== undefined && !res?.meta.changes) throw changed();
     if (cas && !res?.meta.changes) {
       const live = await env.DB.prepare(
         "select 1 from artifacts where id = ? and deleted_at is null",
@@ -1972,6 +2504,7 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
+    invalidateAskSlotsCache(id);
   }
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
@@ -2107,6 +2640,7 @@ export async function softDelete(
     deleteFollowsStmt(env, id),
   ]);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
+  invalidateAskSlotsCache(id);
 }
 
 /** Owner only, within LIMITS.softDeleteDays; re-indexes the current version. */
@@ -2340,6 +2874,10 @@ async function purgeOne(
     env.DB.prepare("delete from comment_pictures where artifact_id = ?").bind(
       id,
     ),
+    // #2536: drop slots on this page or pointing at asks homed on this page.
+    env.DB.prepare(
+      "delete from artifact_ask_slots where artifact_id = ? or home_artifact_id = ?",
+    ).bind(id, id),
     env.DB.prepare(
       "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
     ).bind(id, cutoff),

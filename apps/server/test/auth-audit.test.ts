@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
+import { backgroundWork } from "./drain.js";
 import { fakeGoogle } from "./fixtures/fake-google.js";
 
 // P2 Task 10: one auth event per sign-in outcome, and nothing secret in any log.
@@ -34,7 +35,7 @@ const get = (e: Env, path: string, cookie?: string) =>
     ctx,
   );
 const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
-  const waits: Promise<unknown>[] = [];
+  const work = backgroundWork();
   const r = await app.fetch(
     new Request(`${APP}${path}`, {
       method: "POST",
@@ -49,11 +50,11 @@ const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
     }),
     e,
     {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      waitUntil: work.ctx.waitUntil,
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await work.drain();
   return r;
 };
 

@@ -1,4 +1,4 @@
-// agy S1b: `oa-bus install` wires Antigravity (agy) behind OA_BUS_EXPERIMENTAL_AGY=1.
+// agy S1b: `oa-bus install` wires Antigravity (agy).
 // A fake agy on PATH (deps.which) and a scratch HOME only: no real agy runs.
 import {
   lstatSync,
@@ -29,7 +29,6 @@ import { leftoverTargets } from "../src/steps/leftovers.ts";
 import { type Fake, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
 const BIN = ["/opt/node/bin/node", "/h/.oa-bus/bin/oa-bus.js"];
-const ON = { OA_BUS_EXPERIMENTAL_AGY: "1" };
 
 function setup(opts: { env?: Record<string, string>; onPath?: boolean } = {}): {
   h: string;
@@ -39,7 +38,7 @@ function setup(opts: { env?: Record<string, string>; onPath?: boolean } = {}): {
   const h = mkdtempSync(join(tmpdir(), "ob-agy-"));
   const deps: AdapterDeps = {
     home: h,
-    env: opts.env ?? ON,
+    env: opts.env ?? {},
     busBin: BIN,
     assets: { pi: "PI_ASSET", opencodePlugin: "PLUGIN_JS" },
     which: (cmd) => (opts.onPath ?? true) && cmd === "agy",
@@ -53,10 +52,12 @@ const put = (path: string, text: string) => {
   writeFileSync(path, text);
 };
 const read = (path: string) => readFileSync(path, "utf8");
-const OURS = {
+/** Our entry, pinned to the bus home it was installed for, default too (agy S2b). */
+const ours = (busHome: string) => ({
   command: BIN[0],
   args: [BIN[1], "mcp", "antigravity"],
-};
+  env: { OA_BUS_HOME: busHome },
+});
 
 // The shape `agy mcp add` writes, with comments and a trailing comma agy accepts.
 const THEIRS = `{
@@ -73,8 +74,8 @@ const THEIRS = `{
 `;
 
 describe("Antigravity wiring (agy S1b)", () => {
-  it("is off without OA_BUS_EXPERIMENTAL_AGY=1: nothing found, nothing written", async () => {
-    const { deps, file } = setup({ env: {} });
+  it("skips wiring when agy is absent", async () => {
+    const { deps, file } = setup({ onPath: false });
     const r = await installAdapters(deps);
     expect(r.installed).not.toContain("antigravity");
     expect(r.absent).toContain("antigravity");
@@ -83,10 +84,12 @@ describe("Antigravity wiring (agy S1b)", () => {
   });
 
   it("adds the oa_bus stdio entry when agy is on PATH", async () => {
-    const { deps, file } = setup();
+    const { h, deps, file } = setup();
     const r = await installAdapters(deps);
     expect(r.installed).toEqual(["antigravity"]);
-    expect(JSON.parse(read(file))).toEqual({ mcpServers: { oa_bus: OURS } });
+    expect(JSON.parse(read(file))).toEqual({
+      mcpServers: { oa_bus: ours(join(h, ".oa-bus")) },
+    });
     expect(checkAdapters(deps).antigravity).toBe("configured");
     expect(checkAdapters({ ...deps, busBin: undefined }).antigravity).toBe(
       "configured",
@@ -99,7 +102,9 @@ describe("Antigravity wiring (agy S1b)", () => {
     mkdirSync(join(h, ".gemini/antigravity"), { recursive: true });
     expect(checkAdapters(deps).antigravity).toBe("missing");
     await installAdapters(deps);
-    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(OURS);
+    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(
+      ours(join(h, ".oa-bus")),
+    );
   });
 
   it("keeps every other key and entry byte for byte, and uninstall gives the file back", async () => {
@@ -134,14 +139,16 @@ describe("Antigravity wiring (agy S1b)", () => {
     const { h, deps, file } = setup();
     put(file, "");
     await installAdapters(deps);
-    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(OURS);
+    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(
+      ours(join(h, ".oa-bus")),
+    );
     await uninstallAdapters(deps);
     expect(JSON.parse(read(file))).toEqual({});
     expect(leftoverTargets({ home: h, env: deps.env }).files).toContain(file);
   });
 
   it("keeps the user's own keys on our entry, like a server they turned off", async () => {
-    const { deps, file } = setup();
+    const { h, deps, file } = setup();
     put(
       file,
       JSON.stringify({
@@ -157,14 +164,14 @@ describe("Antigravity wiring (agy S1b)", () => {
     );
     await installAdapters(deps);
     expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual({
-      ...OURS,
+      ...ours(join(h, ".oa-bus")),
       disabled: true,
-      env: { DEBUG: "1" },
+      env: { DEBUG: "1", OA_BUS_HOME: join(h, ".oa-bus") },
     });
     expect(agyProblem(deps)).toEqual({ file, problem: "disabled" });
   });
 
-  it("a moved bus home goes in the entry's env, and back out", async () => {
+  it("a moved bus home goes in the entry's env, and back to the default pin", async () => {
     const { h, deps, file } = setup();
     const moved = { ...deps, busHome: join(h, "elsewhere") };
     await installAdapters(moved);
@@ -174,7 +181,9 @@ describe("Antigravity wiring (agy S1b)", () => {
     expect(checkAdapters(moved).antigravity).toBe("configured");
     expect(checkAdapters(deps).antigravity).toBe("missing");
     await installAdapters(deps);
-    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(OURS);
+    expect(JSON.parse(read(file)).mcpServers.oa_bus).toEqual(
+      ours(join(h, ".oa-bus")),
+    );
   });
 
   it("writes through a symlink: the link stays a link", async () => {
@@ -185,7 +194,9 @@ describe("Antigravity wiring (agy S1b)", () => {
     symlinkSync(real, file);
     await installAdapters(deps);
     expect(lstatSync(file).isSymbolicLink()).toBe(true);
-    expect(jsoncValue(read(real), ["mcpServers", "oa_bus"])).toEqual(OURS);
+    expect(jsoncValue(read(real), ["mcpServers", "oa_bus"])).toEqual(
+      ours(join(h, ".oa-bus")),
+    );
     expect(realpathSync(file)).toBe(realpathSync(real));
   });
 
@@ -209,7 +220,7 @@ describe("Antigravity wiring (agy S1b)", () => {
     expect(checkAdapters(deps).antigravity).toBe("missing");
   });
 
-  it("uninstall removes only our entry, even with the switch off", async () => {
+  it("uninstall removes only our entry, even when agy is absent", async () => {
     const { deps, file } = setup();
     put(file, THEIRS);
     await installAdapters(deps);
@@ -220,11 +231,11 @@ describe("Antigravity wiring (agy S1b)", () => {
   });
 });
 
-/** A ctx with agy on PATH and the switch on, approved on HUB. */
+/** A ctx with agy on PATH, approved on HUB. */
 function make(second = false, over: Partial<Ctx> = {}): Fake {
   const ctx = fakeCtx({
     which: (c) => c === "agy",
-    env: { ...ON },
+    env: {},
     service: {
       kind: "launchd" as const,
       ensure: vi.fn(async () => ({})),
@@ -257,7 +268,9 @@ describe("install, doctor and uninstall commands (agy S1b)", () => {
     const ctx = make();
     expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
     expect(ctx.out().join("\n")).toContain("Configured Antigravity");
-    expect(JSON.parse(read(agyFile(ctx))).mcpServers.oa_bus).toEqual(OURS);
+    expect(JSON.parse(read(agyFile(ctx))).mcpServers.oa_bus).toEqual(
+      ours(ctx.home),
+    );
     await doctor(ctx);
     expect(ctx.all()).toContain("[[success]]✓[[/success]]  Antigravity wired");
     expect(await uninstall({ purge: false }, ctx)).toBe(0);
@@ -285,8 +298,8 @@ describe("install, doctor and uninstall commands (agy S1b)", () => {
     );
   });
 
-  it("doctor says nothing about Antigravity with the switch off", async () => {
-    const ctx = make(false, { env: {} });
+  it("doctor says nothing about Antigravity when agy is absent", async () => {
+    const ctx = make(false, { which: () => false });
     await doctor(ctx);
     expect(ctx.all().join("\n")).not.toContain("Antigravity");
   });

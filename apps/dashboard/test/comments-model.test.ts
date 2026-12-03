@@ -44,13 +44,73 @@ const text = {
 describe("frameThreads", () => {
   it("carries only ids, anchors and numbers: never comment text or names", () => {
     const out = frameThreads(
-      [thread("a", text), thread("bb", { kind: "note" })],
+      [
+        thread("a", text),
+        thread("bb", { kind: "note" }),
+        thread(
+          "c",
+          {
+            kind: "element",
+            path: "#section",
+            label: "private label",
+            x: 0.5,
+            y: 0.5,
+            version: 1,
+          },
+          { createdAt: "2026-11-06T00:00:00Z" },
+        ),
+      ],
       "a",
     );
     expect(out).toEqual([{ id: "a", anchor: text, n: 1, active: true }]);
     const json = JSON.stringify(out);
     expect(json).not.toContain("private words");
     expect(json).not.toContain("Sam Secret");
+  });
+  it("sends a numbered element from its version onward, without a badge or comment", () => {
+    const anchor = {
+      kind: "element",
+      path: "#heading",
+      label: "heading",
+      x: 0.5,
+      y: 0.5,
+      version: 2,
+    } as const;
+    const threads = [thread("one", anchor)];
+    const badge = () => ({
+      initials: "SS",
+      label: "Sam Secret",
+    });
+    expect(frameThreads(threads, null, null, badge, undefined, 1)).toEqual([]);
+    expect(frameThreads(threads, null, null, badge, undefined, 3)).toEqual([
+      { id: "one", anchor, n: 1, earlierVersion: true },
+    ]);
+    expect(frameThreads(threads, null, null, badge, undefined, 2)).toEqual([
+      { id: "one", anchor, n: 1 },
+    ]);
+  });
+  it("numbers HTML quotes and element pins together, skipping whole-page notes", () => {
+    const threads = [
+      thread("quote", text),
+      thread("n", { kind: "note" }),
+      thread("pin", {
+        kind: "element",
+        version: 1,
+        path: "#section",
+        label: "section",
+        x: 0.5,
+        y: 0.5,
+      }),
+    ];
+    expect(
+      frameThreads(threads, null, null, undefined, undefined, 1).map((t) => [
+        t.id,
+        t.n,
+      ]),
+    ).toEqual([
+      ["quote", 2],
+      ["pin", 1],
+    ]);
   });
   it("marks resolved threads and skips ids the frame schema would refuse", () => {
     const out = frameThreads(

@@ -395,6 +395,10 @@ bearer_token_env_var = "OA_TOKEN"",
       "url": "https://oa.example.com/mcp",
       "headers": {
         "Authorization": "Bearer \${OA_TOKEN}"
+      },
+      "toolExposure": {
+        "create_upload": "direct",
+        "publish_artifact": "direct"
       }
     }
   }
@@ -480,6 +484,7 @@ exports[`agentClients snapshots > default output is unchanged (file form) 1`] = 
   {
     "agent": "pi",
     "code": "pi mcp add open-artifacts --url https://oa.example.com/mcp",
+    "hint": "In Pi 1.6+, add \`"toolExposure": { "create_upload": "direct", "publish_artifact": "direct" }\` under this server in ~/.pi/agent/mcp.json so file uploads skip codemode.",
     "language": "bash",
     "reload": "Run \`/reload\` in a running pi session, or start a new one.",
     "variant": "oauth",
@@ -582,6 +587,10 @@ http_headers_helper = "T=$(cat ~/.open-artifacts/oa-example-com-pat-token) && pr
       "url": "https://oa.example.com/mcp",
       "headers": {
         "Authorization": "!T=$(cat ~/.open-artifacts/oa-example-com-pat-token) && printf 'Bearer %s' \\"$T\\""
+      },
+      "toolExposure": {
+        "create_upload": "direct",
+        "publish_artifact": "direct"
       }
     }
   }

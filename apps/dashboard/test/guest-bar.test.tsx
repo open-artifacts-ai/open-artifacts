@@ -1,5 +1,5 @@
 // #2590 slice 2: the guest bar, the "Get your own" offer and a guest's home.
-// `sharedBy` on GET R.artifact is PROVISIONAL (OA Backend's draft contract).
+// GET R.artifact names the sharer to a guest viewer (`sharedBy`, #3619).
 import { R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
@@ -25,6 +25,7 @@ import { FIRST_LOAD_MS } from "./timeouts";
 installHarness();
 
 const NOTES = "De6gHjKmNp7qRsTu";
+/** A guest's GET R.artifact: the server sends `sharedBy` only for a share. */
 const asGuest = (sharedBy: { name: string } | null, hosted = false) =>
   server.use(
     http.get("*/api/v1/me", () =>
@@ -36,7 +37,9 @@ const asGuest = (sharedBy: { name: string } | null, hosted = false) =>
     ),
     http.get("*/api/v1/artifacts/:id", ({ params }) => {
       const a = fixtures.artifacts.find((x) => x.id === params.id);
-      return a ? HttpResponse.json({ ...a, sharedBy }) : undefined;
+      return a
+        ? HttpResponse.json({ ...a, ...(sharedBy ? { sharedBy } : {}) })
+        : undefined;
     }),
   );
 

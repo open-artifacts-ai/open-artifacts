@@ -38,15 +38,22 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
-import { ownAccessLabel, useCan } from "../auth/permissions";
+import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
+import {
+  PublisherLine,
+  usePictureOnly,
+  usePublisherStage,
+} from "./PublisherLine";
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
+import { publisherFor } from "./publisher";
 import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
@@ -246,11 +253,13 @@ const PRESSED =
 /** #2622: phone buttons trim their padding so the second row fits 360px. */
 const BARP = `${BAR} max-[600px]:px-2.5`;
 /** #2622: gold means "waiting for you": the Comments button with asks, as the bell's badge. */
+// #2622: the outline variant's own `dark:bg-input/30` wins over a plain bg in
+// dark, which left amber ink on #32363c. Name the fill for dark too.
 const GOLD =
-  "border-[var(--oa-warning)] bg-[var(--oa-warning)] font-semibold text-[var(--oa-surface)] hover:bg-[var(--oa-warning)] hover:text-[var(--oa-surface)]";
+  "border-[var(--oa-warning)] bg-[var(--oa-warning)] font-semibold text-[var(--oa-surface)] hover:bg-[var(--oa-warning)] hover:text-[var(--oa-surface)] dark:bg-[var(--oa-warning)] dark:hover:bg-[var(--oa-warning)]";
 /** #2622: the version pill on an older version turns amber (phone). */
 const OLD =
-  "border-[var(--oa-warning)] bg-[var(--oa-warning-soft)] text-[var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)]";
+  "border-[var(--oa-warning)] bg-[var(--oa-warning-soft)] text-[var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)] dark:bg-[var(--oa-warning-soft)] dark:hover:bg-[var(--oa-warning-soft)]";
 
 export function TitleBar({
   artifact,
@@ -268,7 +277,10 @@ export function TitleBar({
   asks,
   org = "",
   outsider = false,
+  meId = null,
 }: {
+  /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
+  meId?: string | null;
   /** #2509: the instance's name, which a team badge shows. */
   org?: string;
   /** #2590: a signed-in guest, outside the team: no Share. */
@@ -280,6 +292,7 @@ export function TitleBar({
   asks?: { count: number; onClick: () => void; inPanel?: boolean };
   /** The Comments button (#682): the open count, and what it toggles. Absent when comments are off. */
   comments?: {
+    chatOnly?: boolean;
     open: number;
     expanded: boolean;
     onClick: () => void;
@@ -339,6 +352,11 @@ export function TitleBar({
   const del = useDeleteArtifact(artifact.id);
   const offerUndo = useOfferUndo();
   const [confirm, setConfirm] = useState(false);
+  const [copying, setCopying] = useState(false);
+  // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
+  const hosted = useHosted();
+  const canCreate =
+    authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
   const canShare = authed && !outsider && (can.share || can.setVisibility);
   const canDelete = authed && can.delete;
@@ -362,7 +380,55 @@ export function TitleBar({
     else go("/");
   };
 
-  const info = useVersionInfo(artifact.id, version, authed).data;
+  // #2610: every viewer reads who published the version on screen (a
+  // signed-out visitor too, on a page they may open).
+  const info = useVersionInfo(artifact.id, version).data;
+  const publisher = info
+    ? publisherFor(
+        info,
+        // Guests and signed-out visitors: the person only, never the agent.
+        // Signed out: the real name or nothing, never an email (OA Axe).
+        { outsider: outsider || !authed, meId, signedOut: !authed },
+        artifact.currentVersion,
+      )
+    : null;
+  const pictureOnly = usePictureOnly();
+  const left = useRef<HTMLDivElement>(null);
+  const right = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState(false);
+  const pStage = usePublisherStage(
+    bar,
+    left,
+    right,
+    pictureOnly,
+    [
+      artifact.title,
+      artifact.visibility,
+      org,
+      version,
+      publisher?.agent?.name ?? publisher?.person.id ?? "",
+      pill ? asks.count : "",
+      comments?.open,
+      !!live,
+      authed,
+    ].join("|"),
+  );
+  // On a phone, tapping the picture, the title or the access chip opens the
+  // combined access-plus-publisher sheet (screens v4).
+  const opensSheet = phone && authed && publisher !== null;
+  // Who first published the page (version 1) for the desktop card: already on
+  // `info` when viewing v1; fetched lazily on v2+ with `artifact.owner` as fallback.
+  const v1 = useVersionInfo(
+    artifact.id,
+    1,
+    authed && !phone && sheet && version !== 1,
+  ).data;
+  const firstPublisher =
+    version === 1 && info
+      ? { person: info.createdBy, createdAt: info.createdAt }
+      : v1
+        ? { person: v1.createdBy, createdAt: v1.createdAt }
+        : { person: artifact.owner, createdAt: artifact.createdAt };
   const entry = info?.entry;
   const iconFormat =
     info?.format ??
@@ -388,6 +454,8 @@ export function TitleBar({
         ? versionDate(info.createdAt)
         : "";
   const label = `v${version}${suffix ? ` · ${suffix}` : ""}`;
+  /** #2622: a phone showing an older version: the pill turns amber, and its name is the approved line. */
+  const older = phone && version !== artifact.currentVersion;
   // #2860: mute where the noise is. A signed-in person's page menu, on a server with For you.
   const pageMute = useMuteToggle(
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
@@ -395,7 +463,12 @@ export function TitleBar({
   );
   const items: (
     | "separator"
-    | { label: string; danger?: boolean; onSelect: () => void }
+    | {
+        label: string;
+        danger?: boolean;
+        disabled?: boolean;
+        onSelect: () => void;
+      }
   )[] = [
     {
       label: "Copy link",
@@ -415,6 +488,15 @@ export function TitleBar({
           () => {},
         ),
     },
+    ...(authed && canCreate
+      ? [
+          {
+            label: "Make a copy",
+            disabled: gone,
+            onSelect: () => setCopying(true),
+          },
+        ]
+      : []),
     ...(authed && entry
       ? [
           {
@@ -451,7 +533,10 @@ export function TitleBar({
       data-bar-stage={inBetween ? stage : undefined}
       className="oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2 [@media(width>600px)_and_(width<960px)]:flex-nowrap"
     >
-      <div className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]">
+      <div
+        ref={left}
+        className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]"
+      >
         {phone && !outsider && (
           <ShButton
             variant="ghost"
@@ -473,16 +558,42 @@ export function TitleBar({
           </h1>
         ) : canEdit ? (
           <EditableTitle artifact={artifact} />
+        ) : opensSheet ? (
+          <h1 className={H1}>
+            <button
+              type="button"
+              data-title-opens-sheet=""
+              onClick={() => setSheet(true)}
+              className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+            >
+              {artifact.title}
+            </button>
+          </h1>
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
-        <VisibilityBadge
-          visibility={artifact.visibility}
-          iconOnly={stage >= 2 || phone}
-          org={org}
-        />
+        {opensSheet ? (
+          <button
+            type="button"
+            data-chip-opens-sheet=""
+            onClick={() => setSheet(true)}
+            className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+          >
+            <VisibilityBadge
+              visibility={artifact.visibility}
+              iconOnly={stage >= 2 || phone}
+              org={org}
+            />
+          </button>
+        ) : (
+          <VisibilityBadge
+            visibility={artifact.visibility}
+            iconOnly={stage >= 2 || phone}
+            org={org}
+          />
+        )}
         {/* #2932: one access label. A signed-in person sees their access named
-            (Viewer, Can comment, Editor…), in a space or on a page shared with
+            (Viewer, Commenter, Editor…), in a space or on a page shared with
             them; the owner off a space sees none. "View only" is only for a
             visitor with no role to name (a link visitor) who can't write data.
             The data note rides on the label as a tooltip. */}
@@ -490,9 +601,7 @@ export function TitleBar({
           const named =
             authed && (!!artifact.space || artifact.access !== "owner");
           if (!named && !viewOnly) return null;
-          const label = named
-            ? ownAccessLabel(artifact, outsider)
-            : "View only";
+          const label = named ? ownAccessLabel(artifact) : "View only";
           return viewOnly ? (
             <TooltipProvider>
               <Tooltip>
@@ -520,8 +629,28 @@ export function TitleBar({
             </span>
           );
         })()}
+        {publisher && (
+          <PublisherLine
+            p={publisher}
+            first={firstPublisher}
+            phone={phone}
+            stage={pStage}
+            signedIn={authed}
+            artifact={artifact}
+            org={org}
+            open={sheet}
+            onOpenChange={setSheet}
+            canSeeVersions={authed && !outsider}
+            onVersions={() => {
+              if (!versionsOpen) onVersions();
+            }}
+          />
+        )}
       </div>
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap">
+      <div
+        ref={right}
+        className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+      >
         {pill && (
           <ShButton
             variant="outline"
@@ -556,7 +685,9 @@ export function TitleBar({
                     : "Comment on selection"
                   : comments.open > 0
                     ? `Comments, ${comments.open} open`
-                    : "Comments"
+                    : comments.chatOnly
+                      ? "Chat"
+                      : "Comments"
             }
             aria-expanded={
               comments.selecting || goldComments ? undefined : comments.expanded
@@ -584,7 +715,7 @@ export function TitleBar({
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
               <span className={stage >= 1 ? "sr-only" : undefined}>
-                Comments
+                {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
             {!comments.selecting && !goldComments && comments.open > 0 && (
@@ -598,14 +729,17 @@ export function TitleBar({
           <ShButton
             variant="outline"
             size="xs"
-            className={`${BARP} ${phone && version !== artifact.currentVersion ? OLD : ""}`}
+            className={`${BARP} ${older ? OLD : ""}`}
+            // #2622: on an older version a phone's name is the approved
+            // "Version 15, not the latest" exactly, so it cannot also start
+            // with the visible "v15"; the visible text leaves the name and a
+            // clipped copy carries it, which keeps label-in-name true.
             aria-label={
-              phone
-                ? // The name starts with the visible "v15" (axe label-in-name).
-                  version === artifact.currentVersion
+              older
+                ? undefined
+                : phone
                   ? `v${version}, the latest version`
-                  : `v${version}, not the latest version`
-                : `Version: ${label}`
+                  : `Version: ${label}`
             }
             aria-expanded={versionsOpen}
             aria-controls={versionsOpen ? VERSIONS_PANEL_ID : undefined}
@@ -613,10 +747,19 @@ export function TitleBar({
             disabled={gone}
             onClick={onVersions}
           >
-            v{version}
-            {/* Phones show the number alone. */}
-            {suffix && (
-              <span className="-ml-1 whitespace-pre max-[960px]:hidden">{` · ${suffix}`}</span>
+            {older ? (
+              <>
+                <span aria-hidden="true">v{version}</span>
+                <span className="sr-only">{`Version ${version}, not the latest`}</span>
+              </>
+            ) : (
+              <>
+                v{version}
+                {/* Phones show the number alone. */}
+                {suffix && (
+                  <span className="-ml-1 whitespace-pre max-[960px]:hidden">{` · ${suffix}`}</span>
+                )}
+              </>
             )}
             {newer && !gone && <VersionsDot />}
           </ShButton>
@@ -699,6 +842,7 @@ export function TitleBar({
                     <DropdownMenuItem
                       key={it.label}
                       variant={it.danger ? "destructive" : "default"}
+                      disabled={it.disabled}
                       onSelect={it.onSelect}
                     >
                       {it.label}
@@ -746,6 +890,12 @@ export function TitleBar({
             },
           });
         }}
+      />
+      <CopyDialog
+        open={copying}
+        onClose={() => setCopying(false)}
+        artifact={artifact}
+        version={version}
       />
     </div>
   );

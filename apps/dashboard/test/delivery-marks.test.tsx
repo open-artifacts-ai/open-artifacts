@@ -469,3 +469,285 @@ describe("a queued notice is sending until the comment is 30s old", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("#3425 busy live session vs away vs delivered", () => {
+  const T0 = Date.parse("2026-11-29T08:30:00Z");
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  afterEach(() => vi.useRealTimers());
+
+  it("mention chip, Delivery line, and DeliveryFaces show busy wording immediately with duration", () => {
+    vi.useFakeTimers({ now: T0 });
+    const busyMention: CommentNotified = {
+      ...ag("OA Agy Link", "queued"),
+      busy: true,
+      busySince: at(-25 * 60_000),
+    };
+    const { container, rerender } = render(
+      <>
+        <MentionedText
+          body="hi @OA Agy Link"
+          mentions={[busyMention]}
+          marks
+          createdAt={at(-2_000)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(-2_000), mentions: [busyMention] })}
+        />
+        <DeliveryFaces mentions={[busyMention]} createdAt={at(-2_000)} />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(true);
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Will reach OA Agy Link when it finishes its current step (busy for 25 min)",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:OA Agy Link"]')
+        ?.textContent,
+    ).toBe(
+      "Will reach OA Agy Link when it finishes its current step (busy for 25 min)",
+    );
+    // Flip to delivered without reload: busy wording and Delivery line disappear.
+    const delivered: CommentNotified = ag("OA Agy Link", "delivered");
+    rerender(
+      <>
+        <MentionedText
+          body="hi @OA Agy Link"
+          mentions={[delivered]}
+          marks
+          createdAt={at(-2_000)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(-2_000), mentions: [delivered] })}
+        />
+        <DeliveryFaces mentions={[delivered]} createdAt={at(-2_000)} />
+      </>,
+    );
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "OA Agy Link: delivered",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:OA Agy Link"]'),
+    ).toBeNull();
+  });
+
+  it("busy live session without busySince omits duration and never shows bare queued or offline", () => {
+    vi.useFakeTimers({ now: T0 });
+    const busyMention: CommentNotified = {
+      ...ag("OA Agy Link", "queued"),
+      busy: true,
+    };
+    const { container } = render(
+      <MentionedText
+        body="hi @OA Agy Link"
+        mentions={[busyMention]}
+        marks
+        createdAt={at(-1_000)}
+      />,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    fireEvent.mouseEnter(chip);
+    const text = screen.getByRole("tooltip").textContent ?? "";
+    expect(text).toBe(
+      "Will reach OA Agy Link when it finishes its current step",
+    );
+    expect(text.toLowerCase()).not.toContain("queued");
+    expect(text.toLowerCase()).not.toContain("offline");
+  });
+
+  it("away or offline session keeps its own wording and never shows busy", () => {
+    vi.useFakeTimers({ now: T0 + HELD_AFTER_MS + 1_000 });
+    const awayMention = ag("Sirius", "queued");
+    const { container } = render(
+      <>
+        <MentionedText
+          body="hi @Sirius"
+          mentions={[awayMention]}
+          marks
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", { createdAt: at(0), mentions: [awayMention] })}
+        />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Sirius: held until it's back",
+    );
+    expect(
+      container.querySelector('[data-mention="agent:Sirius"]')?.textContent,
+    ).toBe("Sirius is offline. Held until it's back.");
+  });
+});
+
+describe("#2577 sender-side requestFacts (gap 1)", () => {
+  const T0 = Date.UTC(2026, 10, 29, 12, 0, 0);
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  const lapses = new Date(Date.UTC(2026, 11, 6, 12, 0, 0)).toISOString();
+
+  afterEach(() => vi.useRealTimers());
+
+  it("shows Waiting for <owner> immediately on waiting_owner instead of generic queued/sending", () => {
+    vi.useFakeTimers({ now: T0 + 1_000 });
+    const web: CommentNotified = {
+      ...ag("Web", "queued"),
+      for: "Sam Patel",
+    };
+    const facts = [
+      { key: "agent:Web", status: "waiting_owner" as const, lapsesAt: lapses },
+    ];
+    const { container } = render(
+      <>
+        <MentionedText
+          body="hi @Web"
+          mentions={[web]}
+          requestFacts={facts}
+          marks
+          createdAt={at(0)}
+        />
+        <DeliveryFaces
+          mentions={[web]}
+          requestFacts={facts}
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", {
+            createdAt: at(0),
+            mentions: [web],
+            requestFacts: facts,
+          })}
+        />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.getAttribute("data-request-fact")).toBe("waiting_owner");
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "Waiting for Sam",
+    );
+    expect(screen.getByRole("tooltip").textContent).not.toContain(
+      "held until it's back",
+    );
+    fireEvent.mouseLeave(chip);
+
+    const line = container.querySelector('[data-mention="agent:Web"]');
+    expect(line?.getAttribute("data-request-fact")).toBe("waiting_owner");
+    expect(line?.textContent).toContain("Waiting for Sam");
+    expect(line?.textContent).not.toContain("offline");
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "Waiting for Sam",
+    );
+  });
+
+  it("shows the 7-day lapsed chip, line, and multi-target row without framing as a refusal", () => {
+    vi.useFakeTimers({ now: T0 + 8 * 24 * 3600_000 });
+    const web: CommentNotified = {
+      ...ag("Web", "queued"),
+      for: "Sam Patel",
+    };
+    const facts = [
+      { key: "agent:Web", status: "lapsed" as const, lapsesAt: lapses },
+    ];
+    const { container } = render(
+      <>
+        <MentionedText
+          body="hi @Web"
+          mentions={[web]}
+          requestFacts={facts}
+          marks
+          createdAt={at(0)}
+        />
+        <DeliveryFaces
+          mentions={[web]}
+          requestFacts={facts}
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", {
+            createdAt: at(0),
+            mentions: [web],
+            requestFacts: facts,
+          })}
+        />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.getAttribute("data-request-fact")).toBe("lapsed");
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe("Lapsed after 7 days");
+    fireEvent.mouseLeave(chip);
+
+    const line = container.querySelector('[data-mention="agent:Web"]');
+    expect(line?.getAttribute("data-request-fact")).toBe("lapsed");
+    expect(line?.textContent).toBe(
+      "Sam didn't pass this on. Mention Sam to reach them.",
+    );
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Web: lapsed after 7 days",
+    );
+  });
+
+  it("shows the offline line immediately when requestFacts reports observed offline", () => {
+    vi.useFakeTimers({ now: T0 + 1_000 });
+    const web: CommentNotified = {
+      ...ag("Web", "queued"),
+      for: "Sam Patel",
+    };
+    const facts = [{ key: "agent:Web", status: "offline" as const }];
+    const { container } = render(
+      <>
+        <MentionedText
+          body="hi @Web"
+          mentions={[web]}
+          requestFacts={facts}
+          marks
+          createdAt={at(0)}
+        />
+        <DeliveryFaces
+          mentions={[web]}
+          requestFacts={facts}
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", {
+            createdAt: at(0),
+            mentions: [web],
+            requestFacts: facts,
+          })}
+        />
+      </>,
+    );
+    const chip = container.querySelector("[data-mention-chip]") as Element;
+    expect(chip.getAttribute("data-request-fact")).toBe("offline");
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Sent. Web is offline and gets it when it is back.",
+    );
+    fireEvent.mouseLeave(chip);
+    const line = container.querySelector('[data-mention="agent:Web"]');
+    expect(line?.getAttribute("data-request-fact")).toBe("offline");
+    expect(line?.textContent).toBe(
+      "Sent. Web is offline and gets it when it is back.",
+    );
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Web: offline, gets it when back",
+    );
+  });
+});

@@ -10,6 +10,8 @@ import {
 export type FramePosition = {
   state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
   top: number | null;
+  x?: number;
+  y?: number;
 };
 export type Positions = ReadonlyMap<string, FramePosition>;
 
@@ -30,7 +32,24 @@ export const pinChanged = (
 
 /** Pin numbers ("Pin 3"): by creation order among pins only, so notes and text don't take one. */
 export const pinNumbering = (threads: readonly CommentThread[]) =>
-  numbering(threads.filter((t) => t.anchor.kind === "pin"));
+  numbering(
+    threads.filter(
+      (t) => t.anchor.kind === "pin" || t.anchor.kind === "element",
+    ),
+  );
+
+/** Text and element anchors share one sequence on HTML pages. */
+export const htmlPinNumbers = (
+  threads: readonly CommentThread[],
+  version: number,
+) =>
+  numbering(
+    threads.filter(
+      (t) =>
+        t.anchor.kind === "text" ||
+        (t.anchor.kind === "element" && t.anchor.version <= version),
+    ),
+  );
 
 /**
  * The comments.set payload. Anchors, opaque ids and numbers only: no text, no
@@ -45,16 +64,27 @@ export function frameThreads(
   badgeOf?: (t: CommentThread) => PinBadge | undefined,
   /** #2426: true for an unanswered ask addressed to the viewer (the frame marks it amber). */
   askOf?: (t: CommentThread) => boolean,
+  elementVersion?: number,
 ): Extract<ShellToArtifact, { type: "comments.set" }>["threads"] {
-  const n = numbering(threads);
+  const n = elementVersion
+    ? htmlPinNumbers(threads, elementVersion)
+    : numbering(threads);
   const pins = pinNumbering(threads);
   const out: Extract<ShellToArtifact, { type: "comments.set" }>["threads"] = [];
   for (const t of threads) {
-    if (t.anchor.kind === "note" || !CommentIdSchema.safeParse(t.id).success)
+    if (
+      t.anchor.kind === "note" ||
+      (t.anchor.kind === "element" &&
+        (elementVersion === undefined || t.anchor.version > elementVersion)) ||
+      !CommentIdSchema.safeParse(t.id).success
+    )
       continue;
     out.push({
       id: t.id,
       anchor: t.anchor,
+      ...(t.anchor.kind === "element" && t.anchor.version !== elementVersion
+        ? { earlierVersion: true as const }
+        : {}),
       n: (t.anchor.kind === "pin" ? pins : n).get(t.id),
       ...(t.id === active ? { active: true } : {}),
       ...(t.status === "resolved" ? { resolved: true } : {}),

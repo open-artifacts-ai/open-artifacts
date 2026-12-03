@@ -142,13 +142,16 @@ describe("through /mcp", () => {
     }
   });
 
-  it("a member who never connected a bus machine gets no note, proof or not", async () => {
+  it("a proof sent to an instance with no approved bus machine explains why in plain words (#3290)", async () => {
     const m = await member();
     const none = await clientFor(m.userId, proofOf());
     try {
       const r = await tool(none, "publish_artifact", publishArgs("N"));
       expect(r.isError).toBeFalsy();
-      expect(textOf(r)).not.toMatch(NOTE);
+      expect(textOf(r)).toMatch(NOTE);
+      expect(textOf(r)).toContain(
+        "this computer isn't connected to this instance's bus yet",
+      );
     } finally {
       await close(none);
     }
@@ -210,6 +213,14 @@ describe("the note's table", () => {
     [
       "revoked",
       `${lead("this computer's approval was revoked")} Tell your person: run \`oa-bus install\` to approve this computer again, then restart this session.`,
+    ],
+    [
+      "not_added",
+      `${lead("this computer isn't connected to this instance's bus yet")} Tell your person: run \`oa-bus add\` for this instance and restart the bus.`,
+    ],
+    [
+      "daemon_offline",
+      `${lead("no bus daemon is connected to this instance")} You can run \`oa-bus doctor\` to check. Tell your person: check that \`oa-bus\` is running and connected to this instance (\`oa-bus status\`), then restart the bus if you just added this instance.`,
     ],
     ["no_hub", `${lead("the bus couldn't be reached")} ${RETRY}`],
     ["timeout", `${lead("the link check timed out")} ${RETRY}`],

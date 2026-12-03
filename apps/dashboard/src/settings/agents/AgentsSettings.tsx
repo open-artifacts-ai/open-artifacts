@@ -1,0 +1,46 @@
+// #3533 slice 1: Settings › Agents. Everything the redesigned Agents page no
+// longer carries (Leo's pick, 2026-11-26: "List plus a side panel"): the apps
+// you let in, Projects (today's Agents › Namespaces) and Roles and access.
+// Plain sections on the Settings page, no inner box and no tabs of its own
+// (mockup tajqieSRhov2WcKy, Screen 2).
+import { useDocumentTitle } from "../../layout/useDocumentTitle";
+import { AppsYouLetIn } from "./Apps";
+import { Projects } from "./Projects";
+import { RolesAndAccess } from "./RolesAndAccess";
+
+/** A section people can link to (`/settings/agents#projects`). */
+const Section = ({
+  id,
+  first = false,
+  children,
+}: {
+  id: string;
+  first?: boolean;
+  children: React.ReactNode;
+}) => (
+  <div
+    id={id}
+    className={`min-w-0 scroll-mt-[var(--oa-space-5)]${
+      first ? "" : " border-t pt-[var(--oa-space-5)]"
+    }`}
+  >
+    {children}
+  </div>
+);
+
+export function AgentsSettings({ ns }: { ns?: string }) {
+  useDocumentTitle("Agents");
+  return (
+    <div className="grid min-w-0 gap-[var(--oa-space-5)]">
+      <Section id="apps" first>
+        <AppsYouLetIn />
+      </Section>
+      <Section id="projects">
+        <Projects ns={ns} />
+      </Section>
+      <Section id="roles">
+        <RolesAndAccess />
+      </Section>
+    </div>
+  );
+}

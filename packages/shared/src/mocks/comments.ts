@@ -28,6 +28,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
   },
   {
     key: "agent:manager-2",
@@ -36,6 +39,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: "laptop",
+    product: "Claude Code",
+    folder: "open-artifacts",
+    startedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
   },
   {
     key: "agent:codex",
@@ -44,6 +50,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
     machine: "laptop",
+    product: "Codex",
+    folder: "open-artifacts",
   },
   {
     key: "agent:sam-bot",
@@ -52,6 +60,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "online",
     lastActiveAt: null,
     machine: null,
+    product: "Codex",
+    folder: null,
+    startedAt: null,
     owner: "Sam",
     askState: "held",
   },
@@ -62,6 +73,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     state: "away",
     lastActiveAt: new Date(Date.now() - 19 * 3600_000).toISOString(),
     machine: "workstation",
+    product: "Claude Code",
+    folder: "open-artifacts",
   },
 ];
 
@@ -171,6 +184,8 @@ export function createCommentMock({
   asksForYou: (id: string) => number;
   /** Whether that thread's ask still waits for the caller's answer. */
   askOpen: (id: string, thread: string) => boolean;
+  /** #3461: copy open and resolved threads to a newly created copy (fresh ids/timestamps, authors kept). */
+  copyThreads: (fromId: string, toId: string) => void;
 } {
   const threads = new Map<string, CommentThread[]>();
   /** Comment ids of asks with no `confirm` whose decider's switches ask for a passkey at pick time (#2381). */
@@ -451,6 +466,7 @@ export function createCommentMock({
         to: [mine(), maya, other, priya, lee, dana],
         decider: mine(),
         role: "decide",
+        canPass: true,
         picks: [
           { by: maya, optionId: "a", at: at(50), typed: true },
           { by: other, optionId: "a", at: at(45), typed: true },
@@ -954,6 +970,26 @@ export function createCommentMock({
         ),
         pin(0.4, 0.8, mine(), "Axis label looks wrong.", "resolved"),
       );
+      // #3048: an ask pin as an agent posts it, unanswered and addressed to the
+      // viewer. Its face is the dashed robot's grey; the pin reads amber, not grey.
+      const asking = pin(
+        0.86,
+        0.24,
+        { kind: "agent", name: "Claude Code", linked: false, me: false },
+        "Steps: check the December bar.",
+      );
+      const askComment = asking.comments[0];
+      if (askComment)
+        askComment.ask = {
+          question: "Which bar is Q4?",
+          options: [
+            { id: "q4", label: "Q4" },
+            { id: "ytd", label: "Year to date" },
+          ],
+          to: [mine()],
+          closed: false,
+        };
+      faces.push(asking);
     }
     if (seedMarkdown) {
       const bot: CommentAuthor = {
@@ -1173,6 +1209,21 @@ export function createCommentMock({
   const answer = `${A}/:tid/comments/:cid/answer`;
   const challenge = `${A}/:tid/comments/:cid/answer/challenge`;
   const handlers = [
+    ...(seedDeciders
+      ? [
+          http.post(
+            "*/api/v1/artifacts/:id/mention-candidates",
+            async ({ request }) => {
+              const { q } = (await request.json()) as { q: string };
+              return HttpResponse.json({
+                items: other.name.toLowerCase().includes(q.toLowerCase())
+                  ? [other]
+                  : [],
+              });
+            },
+          ),
+        ]
+      : []),
     http.post(challenge, async ({ params }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
       if (bad) return bad;
@@ -1283,22 +1334,53 @@ export function createCommentMock({
       emit(String(params.id), open(String(params.id)));
       return HttpResponse.json(c);
     }),
-    http.post(`${A}/:tid/comments/:cid/ask/decider`, ({ params }) => {
-      const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
-      if (bad) return bad;
-      const c = list(String(params.id))
-        .find((x) => x.id === params.tid)
-        ?.comments.find((x) => x.id === params.cid);
-      if (!c?.ask) return err("not_found", "Not found");
-      if (!c.ask.canTakeBack)
-        return err("forbidden", "Only the person who asked can take it back");
-      c.ask.decider = mine();
-      c.ask.role = "decide";
-      c.ask.chosenBy = undefined;
-      c.ask.canTakeBack = undefined;
-      emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(c);
-    }),
+    http.post(
+      `${A}/:tid/comments/:cid/ask/decider`,
+      async ({ params, request }) => {
+        const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+        if (bad) return bad;
+        const c = list(String(params.id))
+          .find((x) => x.id === params.tid)
+          ?.comments.find((x) => x.id === params.cid);
+        if (!c?.ask) return err("not_found", "Not found");
+        const body = (await request.json()) as {
+          passTo?: string;
+          reason?: string;
+          expectedMoves?: number;
+        };
+        if (body.passTo) {
+          if (
+            !c.ask.canPass ||
+            body.passTo !== other.id ||
+            body.expectedMoves !== (c.ask.handoffs?.length ?? 0)
+          )
+            return err("conflict", "Open the ask again");
+          c.ask.handoffs = [
+            ...(c.ask.handoffs ?? []),
+            {
+              from: mine(),
+              to: other,
+              at: new Date().toISOString(),
+              reason: body.reason,
+            },
+          ];
+          c.ask.decider = other;
+          c.ask.role = "weigh";
+          c.ask.canPass = undefined;
+          c.ask.chosenBy = undefined;
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(c);
+        }
+        if (!c.ask.canTakeBack)
+          return err("forbidden", "Only the person who asked can take it back");
+        c.ask.decider = mine();
+        c.ask.role = "decide";
+        c.ask.chosenBy = undefined;
+        c.ask.canTakeBack = undefined;
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      },
+    ),
     http.get(base, async ({ params, request }) => {
       await delay(0);
       const bad = guard(params.id);
@@ -1500,5 +1582,40 @@ export function createCommentMock({
             (c) => c.ask && !c.ask.answer && c.ask.to.some((a) => a.me),
           ),
       ).length,
+    copyThreads: (fromId, toId) => {
+      const src = list(fromId);
+      if (src.length === 0) return;
+      const now = iso();
+      threads.set(
+        toId,
+        src.map((t) => {
+          const tid = newId();
+          const anchor =
+            t.anchor.kind === "note"
+              ? { kind: "note" as const }
+              : { ...t.anchor, version: 1 };
+          return {
+            ...t,
+            id: tid,
+            anchor,
+            version: 1,
+            createdAt: now,
+            resolvedAt: t.status === "resolved" ? now : null,
+            comments: t.comments.map((c) => ({
+              ...c,
+              id: newId(),
+              body: c.body || c.ask?.question || "",
+              createdAt: now,
+              editedAt: null,
+              ask: undefined,
+              mentions: undefined,
+              notified: undefined,
+              people: undefined,
+              can: { edit: c.author.me, delete: true },
+            })),
+          };
+        }),
+      );
+    },
   };
 }

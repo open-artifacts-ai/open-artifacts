@@ -19,12 +19,14 @@ import {
   readPolicy,
   setPending,
   stage,
+  startupRetryAt,
   unpackTo,
   type VerifiedRelease,
   verifyRelease,
 } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr } from "../context.ts";
 import { readMachine } from "../machine.ts";
+import { isMacPlatform } from "../steps/menubar.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { healthzBody } from "./status.ts";
 
@@ -76,10 +78,14 @@ async function serverVersion(
  */
 export async function upgrade(
   ctx: Ctx,
-  opts: { version?: string; allowFailed?: boolean },
+  opts: { version?: string; allowFailed?: boolean; menubar?: boolean },
   deps: UpgradeDeps = realUpgradeDeps(ctx),
 ): Promise<number> {
   const c = ctx.copy;
+  if (opts.menubar === true && !isMacPlatform(ctx.platform)) {
+    sayErr(ctx, c.menubarMacOnly());
+    return 1;
+  }
   const m = readMachine(ctx.home);
   if (m.state !== "ok") {
     sayErr(ctx, c.upgradeNotInstalled());
@@ -96,7 +102,7 @@ export async function upgrade(
   }
   const policy = readPolicy(ctx.home);
   const running = ctx.version;
-  // Same gates as `oa-bus update`: a person at a terminal, updates on.
+  // Same policy gate as `oa-bus update`: updates on.
   if (policy.unreadable) {
     sayErr(ctx, c.updateOff());
     return 1;
@@ -104,10 +110,6 @@ export async function upgrade(
   if (policy.off) {
     sayErr(ctx, c.updateOff());
     return 1;
-  }
-  if (ctx.stdinIsTTY !== true || ctx.stdout.isTTY !== true) {
-    sayErr(ctx, c.updateNotATerminal());
-    return 2;
   }
   let target = opts.version;
   if (target === undefined) {
@@ -132,7 +134,7 @@ export async function upgrade(
   // A step back only when the person names the version: a bare `upgrade`
   // follows the instance forward, never back.
   const isPrevious = named && policy.previous === target;
-  if (policy.failed.includes(target) && opts.allowFailed !== true) {
+  if (startupRetryAt(policy, target) > ctx.now() && opts.allowFailed !== true) {
     sayErr(ctx, c.upgradeFailedVersion(target));
     return 1;
   }
@@ -158,10 +160,13 @@ export async function upgrade(
     sayErr(ctx, c.updateBusy());
     return 1;
   }
-  const answer = (await ctx.readLine?.(c.updatePrompt(target))) ?? "";
-  if (answer.trim().toLowerCase() !== "yes") {
-    say(ctx, c.updateDeclined());
-    return 1;
+  // #3388: interactive terminals confirm with `yes`; agents (no terminal) proceed directly.
+  if (ctx.stdinIsTTY === true && ctx.stdout.isTTY === true) {
+    const answer = (await ctx.readLine?.(c.updatePrompt(target))) ?? "";
+    if (answer.trim().toLowerCase() !== "yes") {
+      say(ctx, c.updateDeclined());
+      return 1;
+    }
   }
   say(ctx, c.upgradeChecking(target));
   let verified: VerifiedRelease;
@@ -216,7 +221,9 @@ export async function upgrade(
   if (!isDefaultHome(ctx.home, ctx.userHome)) args.push("--home", ctx.home);
   if (ctx.service.kind === undefined && !ctx.service.fallback)
     args.push("--no-service");
-  // Never --habits or --no-habits: the person answers that question themselves.
+  if (opts.menubar === true) args.push("--menubar");
+  else if (opts.menubar === false) args.push("--no-menubar");
+  // Never --habits or --no-habits: install asks nothing about habits.
   // A switch under way, so a bad install steps back on its own: the daemon's
   // self-check reads `pending`, as it does for an update it started.
   setPending(ctx.home, { from: runBase, to: target, startedAt: ctx.now() });

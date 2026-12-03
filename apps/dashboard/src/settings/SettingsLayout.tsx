@@ -1,6 +1,7 @@
 import type { Role } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
+import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
@@ -30,8 +31,14 @@ const TABS: {
   spaces?: true;
   /** #1293: canUseBus, or revoke-only with a machine left (#1447). */
   bus?: true;
+  /** #3533: canUseBus only; the page reads the bus, so revoke-only has nothing to show. */
+  agents?: true;
   /** #2520: only once the server answers the login settings (an older one 404s). */
   login?: true;
+  /** #3017: hidden under usage_off (hosted instances). */
+  usage?: true;
+  /** #2619: self-hosted instances only (hidden when hosted). */
+  selfHosted?: true;
 }[] = [
   {
     to: "/settings/profile",
@@ -67,18 +74,42 @@ const TABS: {
     label: "Connections",
     roles: ["owner", "admin", "member"],
   },
+  // #3533: what the Agents page no longer carries (apps, projects, roles).
+  {
+    to: "/settings/agents",
+    label: "Agents",
+    roles: ["owner", "admin", "member"],
+    agents: true,
+  },
   {
     to: "/settings/machines",
     label: "Machines",
     roles: ["owner", "admin", "member"],
     bus: true,
   },
+  {
+    to: "/settings/integrations",
+    label: "Integrations",
+    roles: ["owner", "admin"],
+    selfHosted: true,
+  },
   { to: "/settings/instance", label: "Instance", roles: ["owner", "admin"] },
+  {
+    to: "/settings/usage",
+    label: "Usage",
+    roles: ["owner", "admin"],
+    usage: true,
+  },
   {
     to: "/settings/plan",
     label: "Plan and billing",
     roles: ["owner", "admin"],
     plan: true,
+  },
+  {
+    to: "/settings/audit",
+    label: "Audit log",
+    roles: ["owner", "admin"],
   },
 ];
 
@@ -123,7 +154,10 @@ export function SettingsLayout() {
             (!t.plan || me?.instance.billing || me?.instance.hosted) &&
             (!t.spaces || canAdminSpaces(me)) &&
             (!t.bus || machines === "full" || machines === "revoke") &&
+            (!t.agents || machines === "full") &&
             (!t.login || login) &&
+            (!t.usage || !hasFeature(me, "usage_off")) &&
+            (!t.selfHosted || !me?.instance.hosted) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
           <AppLink

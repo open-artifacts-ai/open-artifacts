@@ -1,9 +1,10 @@
 // #2512 S5: Web Push, with no dependency. The payload is encrypted as
 // RFC 8291 (aes128gcm, RFC 8188) to the browser's key and the request is
 // authorised with a VAPID JWT (RFC 8292, ES256), all through WebCrypto.
-// The VAPID key pair is an instance secret (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY:
-// base64url, the 65-byte uncompressed point and the 32-byte scalar). This
-// code never makes a key: without both, push is off.
+// The VAPID key pair is derived per instance from SESSION_SECRET (#3024,
+// auth/keys.ts); the legacy VAPID_* env values are ignored. Without a
+// SESSION_SECRET, push is off. The RFC 8291 payload crypto below is separate.
+import { deriveVapidPair } from "../auth/keys.js";
 import type { Env } from "../env.js";
 
 type Bytes = Uint8Array<ArrayBuffer>;
@@ -21,9 +22,36 @@ export const unb64u = (s: string): Bytes => {
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 };
 
-/** Push is on only when the instance holds a VAPID key pair. */
+/** Push is on whenever the instance has a SESSION_SECRET (the VAPID pair derives from it). */
 export const pushOn = (env: Env): boolean =>
-  !!env.VAPID_PUBLIC_KEY?.trim() && !!env.VAPID_PRIVATE_KEY?.trim();
+  typeof env.SESSION_SECRET === "string" && env.SESSION_SECRET.length > 0;
+
+type Vapid = { publicKey: string; signKey: CryptoKey };
+// One slot, keyed by the secret it came from: bounded, and a rotated
+// SESSION_SECRET misses it even in a warm worker.
+let vapidSlot: { secret: string; keys: Promise<Vapid> } | undefined;
+
+/**
+ * This instance's VAPID pair, derived from SESSION_SECRET (keys.ts). The
+ * private key is a non-extractable signing CryptoKey; only `publicKey`
+ * (base64url, 65-byte uncompressed point) is ever shown.
+ */
+export function vapidKeys(env: Pick<Env, "SESSION_SECRET">): Promise<Vapid> {
+  const secret = env.SESSION_SECRET;
+  if (typeof secret !== "string" || secret.length === 0)
+    return Promise.reject(new Error("SESSION_SECRET is not set"));
+  if (vapidSlot?.secret === secret) return vapidSlot.keys;
+  const keys = (async (): Promise<Vapid> => {
+    const { publicKey, signKey } = await deriveVapidPair(env);
+    return { publicKey: b64u(publicKey), signKey };
+  })();
+  const slot = { secret, keys };
+  vapidSlot = slot;
+  keys.catch(() => {
+    if (vapidSlot === slot) vapidSlot = undefined;
+  });
+  return keys;
+}
 
 /**
  * Whether a subscription's keys can be encrypted to: p256dh a 65-byte
@@ -186,6 +214,12 @@ export async function encryptPayload(
 
 const jwtPart = (o: unknown) => b64u(enc.encode(JSON.stringify(o)));
 
+const VAPID_REUSE_MS = 60 * 60_000;
+const MAX_VAPID_AUDIENCES = 64;
+type CachedHeader = { created: number; value: Promise<string> };
+// Rotating SESSION_SECRET yields a new signing key and therefore a fresh cache.
+const headersByKey = new WeakMap<CryptoKey, Map<string, CachedHeader>>();
+
 /**
  * The VAPID Authorization header value for a push to `endpoint` (RFC 8292):
  * a JWT valid 12 hours for the push service's origin, signed ES256 with the
@@ -196,27 +230,43 @@ export async function vapidHeader(
   endpoint: string,
   now = Date.now(),
 ): Promise<string> {
-  const pub = unb64u(env.VAPID_PUBLIC_KEY?.trim() ?? "");
-  const d = env.VAPID_PRIVATE_KEY?.trim() ?? "";
-  if (pub.length !== 65 || pub[0] !== 4 || !d) throw new Error("bad VAPID key");
-  const key = await crypto.subtle.importKey(
-    "jwk",
-    {
-      kty: "EC",
-      crv: "P-256",
-      d,
-      x: b64u(pub.slice(1, 33)),
-      y: b64u(pub.slice(33, 65)),
-      ext: true,
-    },
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
+  const { publicKey, signKey: key } = await vapidKeys(env);
+  const audience = new URL(endpoint).origin;
+  const subject = `https://${env.APP_HOST}`;
+  const cacheKey = JSON.stringify([audience, subject]);
+  let cache = headersByKey.get(key);
+  if (!cache) {
+    cache = new Map();
+    headersByKey.set(key, cache);
+  }
+  const cached = cache.get(cacheKey);
+  if (cached && now >= cached.created && now - cached.created < VAPID_REUSE_MS)
+    return cached.value;
+  if (!cached && cache.size >= MAX_VAPID_AUDIENCES) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  const value = signVapidHeader(key, publicKey, audience, subject, now);
+  cache.set(cacheKey, { created: now, value });
+  try {
+    return await value;
+  } catch (error) {
+    if (cache.get(cacheKey)?.value === value) cache.delete(cacheKey);
+    throw error;
+  }
+}
+
+async function signVapidHeader(
+  key: CryptoKey,
+  publicKey: string,
+  audience: string,
+  subject: string,
+  now: number,
+) {
   const input = `${jwtPart({ typ: "JWT", alg: "ES256" })}.${jwtPart({
-    aud: new URL(endpoint).origin,
+    aud: audience,
     exp: Math.floor(now / 1000) + 12 * 3600,
-    sub: `https://${env.APP_HOST}`,
+    sub: subject,
   })}`;
   const sig = new Uint8Array(
     await crypto.subtle.sign(
@@ -225,19 +275,70 @@ export async function vapidHeader(
       enc.encode(input),
     ),
   );
-  return `vapid t=${input}.${b64u(sig)}, k=${env.VAPID_PUBLIC_KEY?.trim()}`;
+  return `vapid t=${input}.${b64u(sig)}, k=${publicKey}`;
 }
 
-export type PushResult = "sent" | "gone" | "failed" | "unusable";
+export type PushResult =
+  | "failed"
+  | "unusable"
+  | { status: number; providerBody: string | null };
+
+// Providers can echo opaque credentials, registration URLs and recipient data in arbitrary
+// fields or plain text. Retain public diagnostic words only, even for malformed/truncated JSON.
+const diagnosticWords = new Set(
+  (
+    "reason error code message status errno detail details " +
+    "VapidPkHashMismatch BadAuthorizationHeader BadJwtToken BadVapidPublicKey BadTtl BadUrgency BadTopic BadPath " +
+    "BadRequest BadWebPushRequest BadWebPushTopic DeviceTokenNotForTopic Unregistered " +
+    "BadDeviceToken ExpiredProviderToken InvalidProviderToken TooManyProviderTokenUpdates " +
+    "TooManyRequests PayloadTooLarge MethodNotAllowed IdleTimeout InternalServerError ServiceUnavailable Shutdown " +
+    "InvalidRegistration NotRegistered UNREGISTERED INVALID_ARGUMENT UNAUTHENTICATED PERMISSION_DENIED " +
+    "THIRD_PARTY_AUTH_ERROR SENDER_ID_MISMATCH QUOTA_EXCEEDED UNAVAILABLE INTERNAL " +
+    "UnauthorizedRegistration Unauthorized Forbidden Gone Not Found invalid expired subscription " +
+    "VAPID JWT authorization authentication header public key audience subject token endpoint " +
+    "push request payload is has been no longer valid missing mismatch does not match too many requests"
+  )
+    .toLowerCase()
+    .split(/\s+/),
+);
+
+async function providerErrorPreview(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  // 200 Unicode code points occupy at most 800 UTF-8 bytes.
+  const bytes = new Uint8Array(800);
+  let length = 0;
+  try {
+    while (length < bytes.length) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const prefix = value.subarray(0, bytes.length - length);
+      bytes.set(prefix, length);
+      length += prefix.length;
+    }
+  } catch {
+    return "";
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  const prefix = Array.from(new TextDecoder().decode(bytes.subarray(0, length)))
+    .slice(0, 200)
+    .join("");
+  return prefix
+    .replace(/[^\s"{}[\],:]+/gu, (word) =>
+      diagnosticWords.has(word.toLowerCase()) ? word : "[redacted]",
+    )
+    .replace(/\s+/gu, " ")
+    .slice(0, 200);
+}
 
 /** How long the push service may hold a message for an offline browser. */
 const TTL_SECONDS = 4 * 3600;
 const SEND_TIMEOUT_MS = 8000;
 
 /**
- * Sends one encrypted message. A 404 or 410 is "gone" (the caller deletes the
- * subscription); any other refusal or error is "failed" (logged by the caller,
- * not retried). Refuses an endpoint that is not a known push service.
+ * Sends one encrypted message. HTTP errors include a redacted provider diagnostic.
+ * The caller removes subscriptions with unusable keys or a 404/410 response.
  */
 export async function sendPush(
   env: Env,
@@ -269,14 +370,16 @@ export async function sendPush(
         "content-encoding": "aes128gcm",
         "content-type": "application/octet-stream",
         ttl: String(TTL_SECONDS),
-        urgency: "normal",
-        // By kind, so an Updates push can't replace a waiting Needs-you one.
-        topic: payload.tag,
+        urgency: "high",
+        // APNs rejected "needs-you" with BadWebPushTopic. Its coalescing header is optional.
+        ...(new URL(sub.endpoint).hostname.endsWith(".push.apple.com")
+          ? {}
+          : { topic: payload.tag }),
       },
       body,
     });
-    if (r.status === 404 || r.status === 410) return "gone";
-    return r.status >= 200 && r.status < 300 ? "sent" : "failed";
+    if (r.ok) return { status: r.status, providerBody: null };
+    return { status: r.status, providerBody: await providerErrorPreview(r) };
   } catch {
     return "failed";
   } finally {

@@ -57,6 +57,10 @@ create table if not exists agents (
   status_at integer,
   status_next text,
   status_due integer,
+  waiting_kind text,
+  waiting_label text,
+  waiting_since integer,
+  waiting_notified_at integer,
   unique(machine_id, native_ref)
 );
 create unique index if not exists agents_live_name
@@ -98,7 +102,8 @@ create table if not exists receipts (
   acked_at integer,
   notified_at integer,
   held_at integer,
-  final_at integer
+  final_at integer,
+  replace_key text
 );
 create index if not exists receipts_to on receipts(to_agent, state);
 create index if not exists receipts_due on receipts(state, expires_at);
@@ -215,6 +220,48 @@ create table if not exists roles (
 );
 create index if not exists roles_lname on roles(org_id, lname);
 
+-- A legacy ask may identify its author only by address. Keep the last Free
+-- for that address across role deletion, name reuse and hub restarts.
+create table if not exists freed_role_names (
+  namespace text not null,
+  lname text not null,
+  freed_at integer not null,
+  primary key (namespace, lname)
+);
+
+-- #3132 role moves: a role re-pointed from one session to another
+-- (putRole). The from-session's address and identity are kept as they were,
+-- since its agents row may be gone, so a notice still sent there (an ask's
+-- answer, a mention, a follow) reaches the role's current holder
+-- (roleForward), for what it began while it held the role: held_from (the
+-- role's held_since then) to at. A name reclaim (#1816) is not a move: nothing follows a
+-- name by itself. A new table: create-if-not-exists adds it; wipe() deletes it.
+create table if not exists role_moves (
+  id text primary key,
+  org_id text not null,
+  role_id text not null,
+  from_agent_id text not null,
+  from_ns text not null,
+  from_lname text not null,
+  from_identity text,
+  to_agent_id text not null,
+  held_from integer not null,
+  at integer not null
+);
+create index if not exists role_moves_from on role_moves(org_id, from_ns, from_lname);
+create index if not exists role_moves_identity on role_moves(org_id, from_identity);
+
+-- #3132 a role's pages that its holder also follows for itself: one follow
+-- row (D1 follows, one per address and page) serves both, so the role's part
+-- is kept here, and the role's next move gives the page to the new holder
+-- while the old one keeps its own follow. A new table: create-if-not-exists
+-- adds it; wipe() deletes it.
+create table if not exists role_follows (
+  role_id text not null,
+  artifact_id text not null,
+  primary key (role_id, artifact_id)
+);
+
 -- #1372 role proposals: a role change an AI agent proposed over MCP
 -- (bus_role_propose). Nothing changes until the member confirms it in a
 -- browser on its link; token_hash is the sha256 of that link's secret (the
@@ -285,6 +332,25 @@ create table if not exists link_proposals (
   decided_at integer
 );
 create index if not exists link_proposals_machine on link_proposals(org_id, machine_id, created_at);
+
+-- #3593 must-link: the credentials (grant:<id> or token:<id>, ids only) that
+-- have proven a bus link, and a ring of the later proof-less write calls.
+-- New tables: create-if-not-exists adds them; wipe() deletes them.
+create table if not exists link_creds (
+  cred text primary key,
+  first_linked_at integer not null,
+  last_linked_at integer not null,
+  last_ref text,
+  -- #3593: the newest link_misses id of this cred when it last linked; a miss
+  -- with a higher id is still outstanding (ids order events, not clocks).
+  linked_after_miss integer not null default 0
+);
+create table if not exists link_misses (
+  id integer primary key autoincrement,
+  at integer not null,
+  cred text not null,
+  why text not null
+);
 
 -- #1346 reach grants: what the member allowed a role to reach. One row per
 -- role (role_ns, lname) and target namespace; the holder is read from roles,
@@ -377,9 +443,13 @@ create table if not exists notice_acks (
   msg_id text primary key,
   machine_id text not null,
   ack text not null,
-  expires_at integer not null
+  expires_at integer not null,
+  -- #3514: original notice row as JSON so an unacked send into a half-open
+  -- socket can be parked back in notices and replayed when the agent reconnects.
+  replay text
 );
 create index if not exists notice_acks_expiry on notice_acks(expires_at);
+create index if not exists notice_acks_machine on notice_acks(machine_id);
 
 -- #2211: the targets withdrawHeld withdrew, kept about an hour so a retried
 -- call (a lost reply) returns them again. agent is 'i:<identity>' or
@@ -461,9 +531,59 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["status_at", "integer"],
     ["status_next", "text"],
     ["status_due", "integer"],
+    ["waiting_kind", "text"],
+    ["waiting_label", "text"],
+    ["waiting_since", "integer"],
+    ["waiting_notified_at", "integer"],
   ] as const)
     if (!agentCols.has(col))
       sql.exec(`alter table agents add column ${col} ${type}`);
+  // #3132: when the role's current holder started holding it (set_at also
+  // moves on a rename). Backfill: set_at.
+  const roleCols = new Set(
+    sql
+      .exec<{ name: string }>("select name from pragma_table_info('roles')")
+      .toArray()
+      .map((r) => r.name),
+  );
+  if (!roleCols.has("held_since")) {
+    sql.exec("alter table roles add column held_since integer");
+    sql.exec("update roles set held_since = set_at");
+  }
+  // #3132: who moved a role (member: a browser or API write; holder: the
+  // holding session handed it over) and whether its bus.role.moved audit row
+  // is written. A move is recorded unaudited and settled once D1 has the row;
+  // a failed write keeps the request's credential here and is retried
+  // (services/bus.ts auditRoleMoves). Rows from before these columns were
+  // audited best effort and count as done.
+  const moveCols = new Set(
+    sql
+      .exec<{ name: string }>(
+        "select name from pragma_table_info('role_moves')",
+      )
+      .toArray()
+      .map((r) => r.name),
+  );
+  if (!moveCols.has("from_machine_label")) {
+    sql.exec("alter table role_moves add column from_machine_label text");
+    sql.exec(`update role_moves set from_machine_label = (
+      select m.label from agents a join machines m on m.id = a.machine_id
+      where a.id = role_moves.from_agent_id)`);
+  }
+  for (const [col, type] of [
+    ["personal_route", "text"],
+    ["route_retired_at", "integer"],
+    ["retired_from_name", "integer not null default 0"],
+    ["moved_by", "text not null default 'member'"],
+    ["audited", "integer not null default 1"],
+    ["cred_kind", "text"],
+    ["cred_id", "text"],
+  ] as const)
+    if (!moveCols.has(col))
+      sql.exec(`alter table role_moves add column ${col} ${type}`);
+  sql.exec(
+    "create index if not exists role_moves_unaudited on role_moves(at) where audited = 0",
+  );
   // #1822: the session link. identity_id is opaque and random, minted at the
   // first accepted link_bind; proof_hash is the sha256 of the session's
   // current proof, null unless the session is live and bound.
@@ -547,6 +667,12 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       "update receipts set final_at = coalesce(acked_at, expires_at) where state != 'pending'",
     );
   }
+  // #3539: optional sender-chosen key for superseding stale pending mail.
+  if (!cols.has("replace_key"))
+    sql.exec("alter table receipts add column replace_key text");
+  sql.exec(
+    "create index if not exists receipts_replace_key on receipts(org_id, from_agent, to_agent, replace_key) where state = 'pending' and replace_key is not null",
+  );
   if (fromB6) {
     sql.exec(
       `delete from mail where id in (select r.id from receipts r join agents a on a.id = r.to_agent
@@ -597,6 +723,20 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   // agent uses its machine's disconnected_at), null while open or after a
   // revoke. Its pending mail expires at away_since + MAILBOX_RETAIN_MS at
   // the latest. Add-only.
+  if (!agentCols.has("takeover_role_id")) {
+    sql.exec("alter table agents add column takeover_role_id text");
+    sql.exec("alter table agents add column takeover_route text");
+    // Existing accepted proposals still identify both the role and its recipient.
+    sql.exec(`update agents set (takeover_role_id, takeover_route) = (
+      select p.role_id, p.agent_name from role_proposals p join roles r on r.id = p.role_id
+      where p.org_id = agents.org_id and p.agent_id = agents.id and r.agent_id = agents.id
+        and p.action = 'repoint' and p.status = 'applied' and p.agent_name = agents.name
+        and lower(p.prior_holder_name) = p.lname
+        and substr(lower(p.agent_name), 1, length(p.lname) + 1) = p.lname || '-'
+        and cast(substr(p.agent_name, length(p.lname) + 2) as integer) >= 2
+        and cast(cast(substr(p.agent_name, length(p.lname) + 2) as integer) as text) = substr(p.agent_name, length(p.lname) + 2)
+      order by p.decided_at desc limit 1)`);
+  }
   if (!agentCols.has("away_since"))
     sql.exec("alter table agents add column away_since integer");
   // #2311: 1 once the name was set by a `rename` of kind chosen (a user or a
@@ -606,11 +746,19 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec(
       "alter table agents add column name_chosen integer not null default 0",
     );
+  // #3389: lowercase pre-role harness title superseded when a role was
+  // assigned to the session, so reconnects carrying the old title keep the role.
+  if (!agentCols.has("superseded_name"))
+    sql.exec("alter table agents add column superseded_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");
   sql.exec(
     "create trigger if not exists agent_proofs_close_unaway after update of live on agents when new.live = 0 and new.away_since is null begin delete from agent_proofs where agent_id = new.id; end",
+  );
+  // #3393: direct lookup of live sessions by harness-set native_ref (agy, Codex, OpenCode).
+  sql.exec(
+    "create index if not exists agents_live_native_ref on agents(org_id, kind, native_ref) where live = 1",
   );
   // B14: send_keys.final (1 once the key's receipt left pending), set
   // wherever a receipt is finalized (settle, #expire). Backfilled from
@@ -696,6 +844,37 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
          global = coalesce((select a.global from agents a where a.id = former_names.agent_id), 0)`,
     );
   }
+  // #3389: one identity per session (additive-only migration). Track
+  // auto-claimed name-roles (#3252) and index role holders; existing hubs keep
+  // their rows, follows, reach and away state intact, and sync lazily on the
+  // next assign or reconnect. Pre-#3389 roles stay auto_name = 0 because a
+  // role matching its holder's name has ambiguous provenance (it may have been
+  // created directly in Roles with no moves, proposals, or reach) and must
+  // never be silently folded or deleted.
+  if (!roleCols.has("auto_name")) {
+    sql.exec(
+      "alter table roles add column auto_name integer not null default 0",
+    );
+  }
+  sql.exec(
+    "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
+  );
+  // #3514: keep notice payload on notice_acks until acked so a notice sent
+  // into a half-open socket can be re-parked and replayed on reconnect.
+  const noticeAckCols = new Set(
+    sql
+      .exec<{ name: string }>(
+        "select name from pragma_table_info('notice_acks')",
+      )
+      .toArray()
+      .map((r) => r.name),
+  );
+  if (!noticeAckCols.has("replay")) {
+    sql.exec("alter table notice_acks add column replay text");
+  }
+  sql.exec(
+    "create index if not exists notice_acks_machine on notice_acks(machine_id)",
+  );
 }
 
 /**

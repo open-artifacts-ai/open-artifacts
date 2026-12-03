@@ -30,7 +30,7 @@ describe("notice_meta", () => {
 
   it("accepts meta from the reserved sender", () => {
     expect(deliver({ meta })).toBe(true);
-    expect(deliver({ meta: { kind: "shared", artifact_id: "art1" } })).toBe(
+    expect(deliver({ meta: { kind: "changed", artifact_id: "art1" } })).toBe(
       true,
     );
     expect(deliver({})).toBe(true);

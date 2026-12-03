@@ -34,8 +34,15 @@ import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
 import {
+  readSeatLimit,
+  SEAT_OK_SQL,
+  seatLimitAllows,
+  seatLimitRefused,
+} from "../services/seat-limit.js";
+import {
   getUserWithEpoch,
   identityLinkStmts,
+  insertJoiningMember,
   insertUser,
 } from "../services/users.js";
 import { forgetTestOtp, noteTestOtp } from "../test-hooks/index.js";
@@ -393,15 +400,26 @@ async function ensureUser(
   c: Context<AppEnv>,
   email: string,
   role: "member" | "guest",
+  /** #2580: a new member by the domain join, made only while a seat is left. */
+  seatGuard = false,
 ): Promise<string | null> {
   const now = Date.now();
-  await insertUser(c.env, {
-    email,
-    name: email.slice(0, email.lastIndexOf("@")) || email,
-    role,
-    createdAt: now,
-    lastSeenAt: now,
-  }).onConflictDoNothing();
+  const name = email.slice(0, email.lastIndexOf("@")) || email;
+  if (seatGuard && role === "member")
+    await insertJoiningMember(c.env, {
+      email,
+      name,
+      now,
+      seatGuard: SEAT_OK_SQL,
+    }).run();
+  else
+    await insertUser(c.env, {
+      email,
+      name,
+      role,
+      createdAt: now,
+      lastSeenAt: now,
+    }).onConflictDoNothing();
   const row = await stmt(
     c.env.DB,
     "select id from users where email = ?1 and status = 'active'",
@@ -664,15 +682,39 @@ export function mountCodes(app: AppType): void {
       ]);
     }
     const first = r.ok ? await codeEligibility(c.env, cfg, email) : null;
+    // #2580: a new member by the domain join stops at the seat limit: read
+    // first, then enforced again in the insert (ensureUser's seat guard), so
+    // two joins can't both take the last seat. The mailbox is proven, so the
+    // refusal can say why.
+    const joining = first?.kind === "member" && first.userId === null;
+    const seatRefusal = async (limit: number | null) => {
+      if (limit !== null) await seatLimitRefused(c.env, email, limit);
+      logAuth({ provider: "code", outcome: "refused", stage: "seat_limit" });
+      if (forgetOtp) await forgetOtp(c.env, email, p.ek);
+      return unauthorized({ reason: "seat_limit" }, [clearPending(c)]);
+    };
+    if (joining) {
+      const seats = await seatLimitAllows(c.env);
+      if (!seats.ok) return seatRefusal(seats.limit);
+    }
     // A new address gets its row now; role and link are then read again, so
     // a row that a concurrent sign-in or invite created is what's checked.
-    const elig =
+    const made =
       first && first.kind !== "none" && first.userId === null
-        ? (await ensureUser(
+        ? await ensureUser(
             c,
             email,
             first.kind === "guest" ? "guest" : "member",
-          )) && (await codeEligibility(c.env, cfg, email))
+            joining,
+          )
+        : null;
+    if (joining && made === null) {
+      const limit = await readSeatLimit(c.env);
+      if (limit !== null) return seatRefusal(limit);
+    }
+    const elig =
+      first && first.kind !== "none" && first.userId === null
+        ? made && (await codeEligibility(c.env, cfg, email))
         : first;
     if (!r.ok || !elig || elig.kind === "none") {
       const f = p.f + 1;
@@ -685,15 +727,21 @@ export function mountCodes(app: AppType): void {
     }
 
     const row = elig.userId ? await getUserWithEpoch(c.env, elig.userId) : null;
-    if (!row) return unauthorized({ reason: "expired" }, [clearPending(c)]);
+    // #3184 exact address: the row the session is signed for must still be
+    // at the mailbox just verified (its address may change between reads).
+    if (!row || row.user.email.toLowerCase() !== email)
+      return unauthorized({ reason: "expired" }, [clearPending(c)]);
     const user: Member = row.user;
     const guest = elig.kind === "guest";
     const domain = email.slice(email.lastIndexOf("@") + 1);
-    // An invited member outside the domains (codeRule, Google install): no
-    // tenant (it isn't a verified domain), the m marker instead; the
-    // middleware rechecks the row on every request.
-    const invited = !guest && !inDomains(cfg.domains, domain);
-    const tenant = guest || invited ? undefined : domain;
+    // A domain-code sign-in (domain codes on: trial, Google off) keeps its
+    // tenant, as before. Any other owner, admin or member row (#3184: outside
+    // the domains, or on an install without domain codes): no tenant, the m
+    // marker instead; the middleware rechecks the row on every request.
+    const domainCode =
+      !guest && cfg.domainCodes && inDomains(cfg.domains, domain);
+    const rowCode = !guest && !domainCode;
+    const tenant = domainCode ? domain : undefined;
     const maxAgeS = guest ? GUEST_MAX_AGE_S : undefined;
     const signedAt = Date.now();
     const sess = await signSession(c.env, user.id, signedAt, {
@@ -704,7 +752,7 @@ export function mountCodes(app: AppType): void {
       // The forced re-auth marker (#1372): a code sign-in is itself one, since
       // every code is new, emailed and typed by the person; no silent path.
       authAt: signedAt,
-      invitedMember: invited,
+      rowCode,
     });
     // The sign-in and its auth.signin audit row commit together; the last
     // statement reads the member's hosted fields (restriction included).

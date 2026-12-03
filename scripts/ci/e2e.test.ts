@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { root, sandbox, script, write } from "./stubs.ts";
@@ -113,21 +114,90 @@ describe("e2e.sh", () => {
       ]);
     }
   });
-  it("merge builds one html report per suite that has blobs, and nothing without any", () => {
+  it("merge builds one html report per suite that has intact blobs, and nothing without any", () => {
     const none = run("merge", { E2E_BLOB_DIR: "/nonexistent/blobs" });
     expect(none.code).toBe(0);
     expect(none.sb.log()).toEqual([]);
-    const sb = sandbox({ pnpm });
+
+    const mergePnpm =
+      'echo "PW_DIR=$PLAYWRIGHT_HTML_OUTPUT_DIR FILES=$(ls -1 "${!#}" | tr \'\\n\' \',\')" >> "$STUB_LOG"';
+    const sb = sandbox({ pnpm: mergePnpm });
     const blobs = join(sb.dir, "blobs");
-    write(join(blobs, "real", "shard-1.zip"), "");
+    const payload = join(sb.dir, "report.jsonl");
+    write(payload, '{"ok":true}\n');
+    mkdirSync(join(blobs, "real"), { recursive: true });
+    expect(
+      spawnSync("zip", ["-q", join(blobs, "real", "shard-1.zip"), payload])
+        .status,
+    ).toBe(0);
+    // Truncated / empty ZIPs are skipped before playwright merge-reports (#3414).
+    write(join(blobs, "real", "shard-2.zip"), "");
+    write(join(blobs, "mock", "shard-1.zip"), "");
+
     const r = sb.run(["bash", script("e2e.sh"), "merge"], {
       env: { ...EVENT, E2E_BLOB_DIR: blobs },
     });
     expect(r.code).toBe(0);
-    expect(sb.log()).toEqual([
-      `pnpm --filter @oa/dashboard exec playwright merge-reports --reporter=html ${join(blobs, "real")}`,
-      "PW_DIR=playwright-report/real",
-    ]);
+    const log = sb.log();
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatch(
+      /^pnpm --filter @oa\/dashboard exec playwright merge-reports --reporter=html .+$/,
+    );
+    expect(log[1]).toBe("PW_DIR=playwright-report/real FILES=shard-1.zip,");
+  });
+  it("stage-blobs preserves valid archives in place and refuses overlapping trees (#3414)", () => {
+    const sb = sandbox({});
+    const blobs = join(sb.dir, "blobs");
+    const payload = join(sb.dir, "report.jsonl");
+    write(payload, '{"ok":true}\n');
+    mkdirSync(join(blobs, "real"), { recursive: true });
+    const valid = join(blobs, "real", "shard-1.zip");
+    const corrupt = join(blobs, "real", "shard-2.zip");
+    expect(spawnSync("zip", ["-q", valid, payload]).status).toBe(0);
+    const originalBytes = readFileSync(valid);
+    write(corrupt, "PK\x03\x04truncated");
+
+    // In-place: valid shard survives unchanged; corrupt shard is removed.
+    const inPlace = sb.run(["bash", script("e2e.sh"), "stage-blobs", blobs], {
+      env: { ...EVENT, E2E_BLOB_DIR: blobs },
+    });
+    expect(inPlace.code).toBe(0);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
+    expect(existsSync(corrupt)).toBe(false);
+
+    // Destination nested inside source: refused without deleting valid shard.
+    const nestedDest = sb.run(
+      ["bash", script("e2e.sh"), "stage-blobs", sb.dir],
+      { env: { ...EVENT, E2E_BLOB_DIR: blobs } },
+    );
+    expect(nestedDest.code).toBe(2);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
+
+    // Source nested inside destination: refused without deleting valid shard.
+    const nestedSrc = sb.run(
+      ["bash", script("e2e.sh"), "stage-blobs", join(blobs, "real")],
+      { env: { ...EVENT, E2E_BLOB_DIR: blobs } },
+    );
+    expect(nestedSrc.code).toBe(2);
+    expect(existsSync(valid)).toBe(true);
+    expect(readFileSync(valid)).toEqual(originalBytes);
+
+    // Symlink source: refused before resolving, leaving target directory intact.
+    const target = join(sb.dir, "archive");
+    mkdirSync(join(target, "real"), { recursive: true });
+    const targetZip = join(target, "real", "shard-3.zip");
+    expect(spawnSync("zip", ["-q", targetZip, payload]).status).toBe(0);
+    const targetBytes = readFileSync(targetZip);
+    const link = join(sb.dir, "stage-link");
+    symlinkSync(target, link);
+    const sym = sb.run(["bash", script("e2e.sh"), "stage-blobs", link], {
+      env: { ...EVENT, E2E_BLOB_DIR: blobs },
+    });
+    expect(sym.code).toBe(2);
+    expect(existsSync(targetZip)).toBe(true);
+    expect(readFileSync(targetZip)).toEqual(targetBytes);
   });
   it("spaces runs its whole suite: an html report locally, a blob in a CI shard", () => {
     const local = run("spaces");

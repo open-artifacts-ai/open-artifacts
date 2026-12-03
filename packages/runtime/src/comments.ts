@@ -5,11 +5,18 @@ import {
   createTextAnchor,
   createTextResolver,
   type PinBadge,
+  PROTOCOL_COMMENT_ENTRY,
+  PROTOCOL_ELEMENT_PINS,
   type Resolution,
   type ShellToArtifact,
   type TextAnchor,
 } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
+import {
+  elementPin,
+  resolveEarlierElement,
+  visibleBox,
+} from "./element-pin.js";
 import {
   indexText,
   nodeAtIndex,
@@ -50,12 +57,15 @@ type Slot = {
   state: Pos["state"];
   /** The highlight range (exact/partial), or the char beside a collapsed spot. */
   range: Range | null;
+  earlier?: ReturnType<typeof resolveEarlierElement>;
 };
 type Mode = "off" | "view" | "select" | "pin";
 type Pos = {
   id: string;
   state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
   top: number | null;
+  x?: number;
+  y?: number;
 };
 
 const BLOCK =
@@ -99,6 +109,9 @@ const OVERLAY_CSS = `
 /* Placing: a translucent accent bubble with a dashed edge. */
 .pin.ghost{background:#1f5fbf55;border:2px dashed #1f5fbf;box-sizing:border-box;box-shadow:none;pointer-events:none;color:#1f5fbf;line-height:26px}
 button.pin{border:0;padding:0}
+button.pin.fallback{border:2px dashed currentColor;background:white;color:#1f5fbf;line-height:26px}
+.pin.fallback::after{content:attr(data-from-version);position:absolute;left:0;top:100%;margin-top:3px;padding:2px 5px;border-radius:4px;background:white;color:#1f5fbf;font:600 11px/1.3 system-ui;white-space:nowrap;box-shadow:0 1px 3px #0004}
+.pin.fallback.flip-x::after{left:auto;right:0}
 .pin.ghost.initials{background:#1f5fbf;color:#fff;border:0;line-height:30px;box-shadow:0 0 0 2px #fff,0 0 0 4px #1f5fbf,0 3px 8px rgba(0,0,0,.3)}
 /* A pin whose page changed: a dashed outline outside the ring, not a colour alone, plus a title. */
 .pin.changed{outline:2px dashed #8a5a00;outline-offset:4px}
@@ -107,13 +120,30 @@ button.pin{border:0;padding:0}
 /* #2426: an unanswered ask for the reader: amber, and the word Ask, never colour alone. */
 .askchip{position:absolute;margin-top:-16px;height:14px;padding:0 6px;border:0;border-radius:7px;background:#e0a000;color:#1b1300;font:700 10.5px/14px system-ui,sans-serif;pointer-events:auto;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .askchip:focus-visible{outline:2px solid #1b1300;outline-offset:2px}
+/* #3128: on a pin the chip hangs past the bubble (30px tall, a 4px gap), above
+   it, or below when the bubble hangs under its point: never on the number or
+   the initials. Left/right comes from the pin's own edge. */
+.askchip.at-pin{margin-top:-48px}
+.askchip.at-pin.flip-y{margin-top:34px}
 .mark.ask{width:auto;height:14px;padding:0 6px;font:700 10.5px/14px system-ui,sans-serif;color:#1b1300;background:#e0a000;border:0}
-.pin.ask{background:#e0a000;color:#1b1300;box-shadow:0 0 0 2px #fff,0 0 0 4px #1b1300,0 3px 8px rgba(0,0,0,.3)}
-.pin.ask.face{background:var(--face,#e0a000)}
-.pin.ask svg{stroke:#1b1300}
+/* #3128: an ask pin keeps its face, and the face's own colour (--face): the
+   amber ring marks the ask and the chip names it. Never a repaint. */
+.pin.ask{box-shadow:0 0 0 2px #fff,0 0 0 4px #e0a000,0 3px 8px rgba(0,0,0,.3)}
+/* A dashed robot brings its own ring (three classes); the ask's amber goes on
+   the outside of it, where the face's own ring was. */
+.pin.ask.face.dashed{box-shadow:0 0 0 2px #fff,0 0 0 4px #e0a000,0 3px 8px rgba(0,0,0,.3)}
 .dark .askchip,.dark .mark.ask{background:#f2b51d;color:#1b1300}
-.dark .pin.ask{background:#f2b51d;box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
+.dark .pin.ask{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
+.dark .pin.ask.face.dashed{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
 `;
+// The bottom tip is the hotspot. A crosshair remains available on browsers
+// which decline image cursors (including pages with a restrictive CSP).
+const PIN_CURSOR =
+  'html,body,body *{cursor:url("data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="32" viewBox="0 0 26 32"><path d="M13 30C11 26 2 18 2 12a11 11 0 1 1 22 0c0 6-9 14-11 18Z" fill="#1f5fbf" stroke="white" stroke-width="2"/><path d="M8 12h10m-5-5v10" stroke="white" stroke-width="2"/></svg>',
+  ) +
+  '") 13 30,crosshair!important}';
 const PAGE_CSS =
   "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}";
 
@@ -138,9 +168,10 @@ const BTN_MARGIN = 4;
 const POINTER = 5;
 /** #1732: the shell's touch bar (48px) plus a 12px gap; the selection's last line stays above it. */
 const BAR_CLEAR = 48 + 12;
-const SELECTION_MS = 100;
+/** How long a selection must hold still before the shell hears of it. */
+export const SELECTION_MS = 100;
 /** How long a collapsed selection stays usable for the shell's command. */
-const KEPT_MS = 1500;
+export const KEPT_MS = 1500;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICON_TAGS = new Set([
@@ -260,7 +291,7 @@ export function createComments(
   } | null = null;
   let threads: Thread[] = [];
   let ghost:
-    | { x: number; y: number; page?: number; badge?: PinBadge }
+    | { x: number; y: number; page?: number; path?: string; badge?: PinBadge }
     | undefined;
   /** Text index of the body, rebuilt when the text version or the body changes. */
   let index: TextIndex | null = null;
@@ -290,6 +321,8 @@ export function createComments(
   // ---- overlay: one host under <html>, closed shadow root ----
   let host: HTMLElement | undefined;
   let layer: HTMLElement | undefined;
+  let hovered: Element | null = null;
+  let outline: HTMLElement | undefined;
   let btn: HTMLButtonElement | undefined;
   const overlay = () => {
     if (host && layer) return layer;
@@ -314,13 +347,15 @@ export function createComments(
    * ours with it, so it is adopted again by anything that can notice: a paint,
    * a page mutation, a click or a selection change.
    */
+  const pageCss = () =>
+    PAGE_CSS + (mode === "pin" && htmlPins() ? PIN_CURSOR : "");
   let sheet: CSSStyleSheet | undefined;
   const adoptSheet = () => {
     if (typeof CSSStyleSheet === "undefined") return;
     if (!sheet) {
       try {
         sheet = new CSSStyleSheet();
-        sheet.replaceSync(PAGE_CSS);
+        sheet.replaceSync(pageCss());
       } catch {
         return;
       }
@@ -349,6 +384,40 @@ export function createComments(
     }
     return index;
   };
+
+  const htmlPins = () =>
+    format === "html" &&
+    (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_ELEMENT_PINS;
+  function paintHover() {
+    const rect = visibleBox(hovered);
+    if (!rect || mode !== "pin") {
+      outline?.remove();
+      outline = undefined;
+      return;
+    }
+    if (!outline) {
+      outline = document.createElement("div");
+      outline.style.cssText =
+        "position:absolute;pointer-events:none;outline:2px solid #1f5fbf";
+      overlay().before(outline);
+    }
+    Object.assign(outline.style, {
+      left: `${rect.left + scrollX}px`,
+      top: `${rect.top + scrollY}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+  }
+  function hover(e: PointerEvent) {
+    if (!htmlPins() || mode !== "pin") return;
+    hovered =
+      e.type !== "pointerout" &&
+      e.target instanceof Element &&
+      document.body.contains(e.target)
+        ? e.target
+        : null;
+    paintHover();
+  }
 
   /** Pin bubbles are this tall and wide; one near an edge flips so it is never clipped. */
   const BUBBLE_PX = 30;
@@ -387,6 +456,13 @@ export function createComments(
     const idx = getIndex();
     const resolve = createTextResolver(idx.text);
     slots = threads.map((thread): Slot => {
+      if (thread.anchor.kind === "element" && thread.earlierVersion)
+        return {
+          thread,
+          state: "pin",
+          range: null,
+          earlier: resolveEarlierElement(thread.anchor),
+        };
       if (thread.anchor.kind !== "text") {
         return { thread, state: "pin", range: null };
       }
@@ -469,6 +545,7 @@ export function createComments(
       clearPaint();
       return [];
     }
+    paintHover();
     const list = ensureSlots();
     paint();
     const out: Pos[] = [];
@@ -480,17 +557,24 @@ export function createComments(
       label?: string,
       badgeIn?: PinBadge,
       id?: string,
-      ask = false,
+      /** True for the ask look's own name; a string names it otherwise (#3128). */
+      ask: boolean | string = false,
     ) => {
       // #2388: a badge only belongs on image and pdf pins, here as well as in the shell.
       const badge = hasPins ? badgeIn : undefined;
       // A real pin with a badge is a button: keyboard reachable, named.
-      const live = (badge !== undefined || ask) && !cls.includes("ghost");
+      const live =
+        (badge !== undefined ||
+          ask ||
+          (id && htmlPins() && cls.startsWith("pin"))) &&
+        !cls.includes("ghost");
       const d = document.createElement(live ? "button" : "div");
       if (d instanceof HTMLButtonElement) {
         d.type = "button";
-        if (ask) d.setAttribute("aria-label", "Ask: answer here");
+        if (ask)
+          d.setAttribute("aria-label", ask === true ? "Ask: answer here" : ask);
         else if (badge?.label) d.setAttribute("aria-label", badge.label);
+        else if (label) d.setAttribute("aria-label", `Pin ${label}`);
       }
       d.className = cls;
       if (id) d.dataset.id = id;
@@ -501,42 +585,85 @@ export function createComments(
       marks.push(d);
       return d;
     };
+    function drawPin(s: Slot, x: number, y: number, isActive: boolean) {
+      const th = s.thread;
+      if (th.resolved && !isActive) return;
+      const flip = flips(x, clampTop(y));
+      const cls = [
+        "pin",
+        isActive ? "on" : "",
+        th.resolved ? "resolved" : "",
+        th.changed ? "changed" : "",
+        th.ask && !th.resolved ? "ask" : "",
+        flip,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const d = mark(
+        cls,
+        x,
+        clampTop(y),
+        String(th.n ?? ""),
+        th.badge,
+        th.id,
+        !!th.ask && !th.resolved,
+      );
+      if (s.earlier?.fallback) {
+        const from = `from version ${th.anchor.version}`;
+        d.classList.add("fallback");
+        d.dataset.fromVersion = from;
+        d.title = from;
+        d.setAttribute(
+          "aria-label",
+          `${d.getAttribute("aria-label") ?? "Pin"}, ${from}`,
+        );
+      }
+      if (th.changed) d.title = "Changed since this was placed.";
+      d.addEventListener("click", () => open(th.id));
+      if (th.ask && !th.resolved) {
+        // #3128: the ring marks the ask, the chip names it: a colour alone
+        // is not the signal. Past the bubble, so the number or the initials
+        // stay visible; a flipped pin hangs the other way, so the chip does.
+        const chip = mark(
+          ["askchip", "at-pin", flip].filter(Boolean).join(" "),
+          x - (flip.includes("flip-x") ? 30 : 0),
+          clampTop(y),
+          "Ask",
+          undefined,
+          th.id,
+          "Ask",
+        );
+        chip.addEventListener("click", () => open(th.id));
+      }
+    }
     for (const s of list) {
       const th = s.thread;
       const isActive = !!th.active || th.id === flashId;
-      if (th.anchor.kind === "pin") {
-        const box = pinBox(th.anchor);
+      if (th.anchor.kind === "pin" || th.anchor.kind === "element") {
+        const element = th.anchor.kind === "element";
+        const box =
+          th.anchor.kind === "pin"
+            ? pinBox(th.anchor)
+            : htmlPins()
+              ? visibleBox(
+                  th.earlierVersion
+                    ? (s.earlier?.target ?? null)
+                    : document.querySelector(th.anchor.path),
+                )
+              : null;
         if (!box) {
           out.push({ id: th.id, state: "pin", top: null });
           continue;
         }
         const x = box.left + scrollX + th.anchor.x * box.width;
         const y = box.top + scrollY + th.anchor.y * box.height;
-        out.push({ id: th.id, state: "pin", top: clampTop(y) });
-        // A resolved thread is drawn (faded) only while it is the open one.
-        if (!th.resolved || isActive) {
-          const cls = [
-            "pin",
-            isActive ? "on" : "",
-            th.resolved ? "resolved" : "",
-            th.changed ? "changed" : "",
-            th.ask && !th.resolved ? "ask" : "",
-            flips(x, clampTop(y)),
-          ]
-            .filter(Boolean)
-            .join(" ");
-          const d = mark(
-            cls,
-            x,
-            clampTop(y),
-            String(th.n ?? ""),
-            th.badge,
-            th.id,
-            !!th.ask && !th.resolved,
-          );
-          if (th.changed) d.title = "Changed since this was placed.";
-          d.addEventListener("click", () => open(th.id));
-        }
+        out.push({
+          id: th.id,
+          state: "pin",
+          top: clampTop(y),
+          ...(element ? { x: clampTop(x), y: clampTop(y) } : {}),
+        });
+        drawPin(s, x, y, isActive);
         continue;
       }
       if (s.state === "orphan") {
@@ -549,6 +676,15 @@ export function createComments(
         state: s.state,
         top: rect ? docTop(rect) : null,
       });
+      if (
+        rect &&
+        htmlPins() &&
+        (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_COMMENT_ENTRY &&
+        th.n
+      ) {
+        drawPin(s, rect.left + scrollX, docTop(rect), isActive);
+        continue;
+      }
       if (s.state === "collapsed" && rect && !th.resolved) {
         const ask = !!th.ask;
         const d = mark(
@@ -559,7 +695,7 @@ export function createComments(
           docTop(rect),
           ask ? "Ask" : undefined,
           undefined,
-          undefined,
+          th.id,
           ask,
         );
         d.addEventListener("click", () => open(th.id));
@@ -577,7 +713,7 @@ export function createComments(
           docTop(rect),
           "Ask",
           undefined,
-          undefined,
+          th.id,
           true,
         );
         d.addEventListener("click", () => open(th.id));
@@ -585,10 +721,13 @@ export function createComments(
     }
     ghostAt = null;
     if (ghost) {
-      const box = pinBox({ kind: "pin", page: ghost.page } as Extract<
-        Anchor,
-        { kind: "pin" }
-      >);
+      const box =
+        ghost.path && htmlPins()
+          ? visibleBox(document.querySelector(ghost.path))
+          : pinBox({ kind: "pin", page: ghost.page } as Extract<
+              Anchor,
+              { kind: "pin" }
+            >);
       if (box) {
         ghostAt = {
           x: box.left + ghost.x * box.width,
@@ -606,18 +745,35 @@ export function createComments(
       }
     }
     if (marks.length || layer) {
-      // A re-measure rebuilds the pins; keyboard focus stays on the same one.
+      // A re-measure between pointerdown and pointerup must keep the hit
+      // target attached, or the browser drops the click (#3181).
       const lay = overlay();
       const focused = (lay.getRootNode() as ShadowRoot).activeElement;
-      const keep =
-        focused instanceof HTMLElement && lay.contains(focused)
-          ? focused.dataset.id
-          : undefined;
-      lay.replaceChildren(...marks, ...(btn?.isConnected ? [btn] : []));
-      if (keep)
-        marks
-          .find((m) => m.dataset.id === keep)
-          ?.focus({ preventScroll: true });
+      const children = [...marks, ...(btn?.isConnected ? [btn] : [])];
+      for (const [i, next] of children.entries()) {
+        const prev = lay.children[i];
+        if (!prev) lay.append(next);
+        else if (!prev.isEqualNode(next)) {
+          if (
+            prev instanceof HTMLElement &&
+            next.classList.contains("at-pin") &&
+            prev.classList.contains("at-pin") &&
+            prev.dataset.id === next.dataset.id
+          ) {
+            prev.className = next.className;
+            prev.style.cssText = next.style.cssText;
+          } else {
+            prev.replaceWith(next);
+            if (
+              prev === focused &&
+              next.dataset.id === prev.getAttribute("data-id")
+            )
+              next.focus({ preventScroll: true });
+          }
+        }
+      }
+      while (lay.children.length > children.length)
+        lay.lastElementChild?.remove();
     }
     return out;
   }
@@ -877,10 +1033,13 @@ export function createComments(
     if (mode === "off" || e.composedPath()[0] === host) return;
     adoptSheet();
     if (mode === "pin") {
-      if (!hasPins) return;
+      if (!hasPins && !htmlPins()) return;
       const target = e.target instanceof Element ? e.target : null;
-      const el =
-        format === "image"
+      const el = htmlPins()
+        ? target && document.body.contains(target)
+          ? target
+          : null
+        : format === "image"
           ? target?.closest(".oa-image img")
           : target?.closest(".page");
       if (!el) return;
@@ -890,6 +1049,17 @@ export function createComments(
       e.stopPropagation();
       const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
       const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+      if (htmlPins()) {
+        const pin = elementPin(el, x, y);
+        if (pin)
+          bridge.send({
+            oa: 1,
+            type: "comment.pin",
+            pin,
+            at: { x: Math.max(0, e.clientX), y: Math.max(0, e.clientY) },
+          });
+        return;
+      }
       const pg = Number(el.getAttribute("data-page-number"));
       bridge.send({
         oa: 1,
@@ -941,15 +1111,33 @@ export function createComments(
   // Esc in pin mode: the frame holds focus after a click, so tell the shell.
   // Not while an IME, a field or a modal owns the key, matching the shell's guard.
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || mode !== "pin") return;
+    const enter =
+      e.key.toLowerCase() === "c" &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.shiftKey &&
+      !e.repeat &&
+      !e.defaultPrevented &&
+      mode === "select" &&
+      htmlPins() &&
+      (bridge.shellProtocol?.() ?? 0) >= PROTOCOL_COMMENT_ENTRY;
+    if (!enter && (e.key !== "Escape" || mode !== "pin")) return;
     if (e.isComposing) return;
-    const t = e.target;
     if (
-      t instanceof HTMLElement &&
-      (t.isContentEditable || t.closest(ESC_NOT_OURS) !== null)
+      e
+        .composedPath()
+        .some(
+          (t) =>
+            t instanceof HTMLElement &&
+            (t.isContentEditable || t.closest(ESC_NOT_OURS)),
+        )
     )
       return;
-    bridge.send({ oa: 1, type: "comment.escape" });
+    if (enter) {
+      e.preventDefault();
+      bridge.send({ oa: 1, type: "comment.pinMode" });
+    } else bridge.send({ oa: 1, type: "comment.escape" });
   }
 
   // A pointer down anywhere in the page but our own overlay: the shell drops
@@ -965,6 +1153,14 @@ export function createComments(
     if (m.type === "comments.mode") {
       const was = mode;
       mode = m.mode;
+      if (was !== mode && htmlPins()) {
+        sheet?.replaceSync(pageCss());
+        adoptSheet();
+      }
+      if (mode !== "pin") {
+        hovered = null;
+        paintHover();
+      }
       if (mode !== "select") {
         kept = null;
         clearTimeout(selTimer);
@@ -1045,6 +1241,22 @@ export function createComments(
     // observer is the first thing to notice (#1473 review).
     adoptSheet();
     if (records.every(ours)) return;
+    if (records.every((r) => r.type === "attributes")) {
+      if (
+        records.some((r) =>
+          ["id", "aria-label", "alt"].includes(r.attributeName ?? ""),
+        )
+      )
+        slots = null;
+      // Visibility and layout can change without invalidating the text index.
+      if (
+        hovered ||
+        ghost?.path ||
+        threads.some((t) => t.anchor.kind === "element")
+      )
+        schedule(true, false);
+      return;
+    }
     textVer++;
     const now = Date.now();
     if (!pendingSince) pendingSince = now;
@@ -1067,6 +1279,7 @@ export function createComments(
     childList: true,
     subtree: true,
     characterData: true,
+    ...(format === "html" ? { attributes: true } : {}),
   });
   // <html>, as for mutations: a replaced body stays observed. Our overlay is
   // absolutely placed, so moving the button never resizes the document.
@@ -1075,12 +1288,14 @@ export function createComments(
       ? undefined
       : new ResizeObserver(onResize);
   sizer?.observe(document.documentElement);
+  document.addEventListener("pointerover", hover, true);
+  document.addEventListener("pointerout", hover, true);
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("click", onClick, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKey, true);
   addEventListener("resize", onResize, { passive: true });
-  addEventListener("scroll", onScroll, { passive: true });
+  addEventListener("scroll", onScroll, { passive: true, capture: true });
 
   const fonts = fontSet();
   fonts?.addEventListener?.("loadingdone", onFontsLoaded);
@@ -1090,12 +1305,14 @@ export function createComments(
     fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
     observer?.disconnect();
     sizer?.disconnect();
+    document.removeEventListener("pointerover", hover, true);
+    document.removeEventListener("pointerout", hover, true);
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("keydown", onKey, true);
     removeEventListener("resize", onResize);
-    removeEventListener("scroll", onScroll);
+    removeEventListener("scroll", onScroll, true);
     clearTimeout(mutTimer);
     clearTimeout(flashTimer);
     clearTimeout(selTimer);

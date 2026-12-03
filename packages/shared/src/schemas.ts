@@ -17,8 +17,13 @@ import {
   TierSchema,
 } from "./hosted/core.js";
 import { isId } from "./ids.js";
-import { INLINE_TOO_LARGE_MESSAGE, LIMITS } from "./limits.js";
+import {
+  INLINE_TOO_LARGE_MESSAGE,
+  LIMITS,
+  VERSIONS_PAGE_SIZE,
+} from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
+import { PersonHandleSchema } from "./person-handle.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -75,13 +80,14 @@ export function resolveDataWriters(
 }
 export const RoleSchema = z.enum(["owner", "admin", "member", "guest"]);
 export type Role = z.infer<typeof RoleSchema>;
-/**
- * A share's role. "commenter" opens the page like a viewer and adds comments
- * and replies for a guest (a guest with "viewer" cannot comment); for a
- * member it reads as "viewer".
- */
+/** Viewer reads, Commenter may also comment, and Editor may publish versions. */
 export const ShareRoleSchema = z.enum(["viewer", "commenter", "editor"]);
 export type ShareRole = z.infer<typeof ShareRoleSchema>;
+
+/** Names used in the sharing menu, title bar and email. */
+export function shareRoleLabel(role: ShareRole): string {
+  return { viewer: "Viewer", commenter: "Commenter", editor: "Editor" }[role];
+}
 /**
  * The caller's level on one artifact. "owner": the personal owner only;
  * "manager": a space manager on a shared-space artifact (same actions as owner
@@ -143,6 +149,8 @@ export const AgentRefSchema = z.object({
   linked: z.boolean().optional(),
   /** A linked agent only: its product (for example "Claude Code"), from the bus. */
   product: z.string().optional(),
+  /** A linked agent with an unknown hub kind: its tidied kind token (agy S6). */
+  appKind: z.string().optional(),
   /** A linked agent only: its face. `color` is a presence palette index. */
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })
@@ -361,7 +369,35 @@ export const PublishResultSchema = z.object({
 });
 export type PublishResult = z.infer<typeof PublishResultSchema>;
 
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member. Never sent to a guest or a signed-out
+ * visitor; absent for a page a person published or when that agent is gone.
+ */
+export const PageAgentSchema = z.object({
+  /** The roster key (R.artifactAgents), what @mentions use. */
+  key: z.string(),
+  /** The agent's own name (or role name when published by a role holder). */
+  name: z.string(),
+  /** The person it acts for, by public name (never an email). */
+  for: z.string(),
+  /** The caller's own agent. */
+  me: z.boolean(),
+  /** #3452: live holder's bus-link face (absent on older servers; false when vacant or unlinked). */
+  linked: z.boolean().optional(),
+  /** #3452: live holder's product ("Claude Code", "Codex"...); absent when unknown or unlinked. */
+  product: z.string().optional(),
+  /** #3452: hub kind token when `product` is absent (at most 32 chars), for a letter tile. */
+  appKind: z.string().optional(),
+  /** #3452: live holder's animal tile, from its bus identity. */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
+});
+export type PageAgent = z.infer<typeof PageAgentSchema>;
+
 export const ArtifactSummarySchema = z.object({
+  archived: z.boolean().optional(),
   id: z.string(),
   title: z.string().min(1).max(200),
   description: z.string().nullable(),
@@ -373,6 +409,8 @@ export const ArtifactSummarySchema = z.object({
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
   lastAgent: AgentRefSchema.nullable(),
+  /** #2610: the page's publishing agent, GET R.artifact only and members only. */
+  pageAgent: PageAgentSchema.optional(),
   thumbnailUrl: z.string().nullable(),
   /**
    * The version the thumbnail depicts (server capture or client upload);
@@ -390,10 +428,18 @@ export const ArtifactSummarySchema = z.object({
   space: SpaceRefSchema.optional(),
   /** Hosted M1: what the caller may do (artifactCan). Optional: absent unless spaces are on. */
   can: ArtifactCanSchema.optional(),
+  /** The signed-in recipient’s directly assigned page role. */
+  shareRole: ShareRoleSchema.optional(),
   /** #682: the Comments setting (on by default). Absent: the server has no comments (older than #1496), so the shell shows none. */
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
   commenters: CommentersSchema.optional(),
+  /**
+   * #3624: whether this page has a chat with its agent, as it stands now: the
+   * page's own setting when it has one, else its comments setting. Absent:
+   * an older server, so the shell shows no chat.
+   */
+  chat: z.boolean().optional(),
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   asksForYou: z.number().int().min(0).optional(),
   /** #2512: open asks on this page waiting on the caller (their own agent, blocked now): how many and the oldest wait (ISO). Absent when none. */
@@ -403,6 +449,15 @@ export const ArtifactSummarySchema = z.object({
       oldestSince: z.string(),
     })
     .optional(),
+  /** #3292 S4: direct share count; only populated when the caller can share this page (never leaked to viewers/editors). */
+  shareCount: z.number().int().min(0).optional(),
+  /**
+   * #3619: who shared this page with the caller, set only for a guest viewer:
+   * the person whose share let them in. Absent for everyone else, and for a
+   * guest who reaches the page another way (a public link). The guest bar
+   * names them ("Shared by {name} · You're a guest").
+   */
+  sharedBy: z.object({ name: z.string() }).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -471,13 +526,25 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
  */
 export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
 
+/** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
+export const AudienceFilterSchema = z.enum([
+  "only_me",
+  "shared",
+  "team",
+  "public",
+]);
+export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
  * caller has a role in. spaceId narrows any scope; another user's personal
  * space is 400 space_personal.
  */
-const listQuery = (format: typeof FormatSchema) =>
+const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
+  format: F,
+  limit: L,
+) =>
   z
     .object({
       scope: z
@@ -487,13 +554,16 @@ const listQuery = (format: typeof FormatSchema) =>
       spaceId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
+      /** #3292 S4: "Who can see" audience filter chip. */
+      audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
       agent: z.string().optional(),
       q: z.string().optional(),
       updatedSince: z.string().optional(),
       cursor: z.string().optional(),
-      limit: z.coerce.number().int().min(1).max(100).default(25),
+      limit,
+      archived: z.union([z.boolean(), z.stringbool()]).optional(),
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
@@ -507,11 +577,17 @@ const listQuery = (format: typeof FormatSchema) =>
       message: 'scope "space" requires spaceId',
       path: ["spaceId"],
     });
-export const ListQuerySchema = listQuery(FormatSchema);
+const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
+const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
+const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+
+export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
-export const ListQueryNoDocSchema = listQuery(
-  z.enum(STORED_FORMATS) as unknown as typeof FormatSchema,
-);
+export const ListQueryNoDocSchema = listQuery(noDocFormat, restListLimit);
+/** MCP list_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpListQuerySchema = listQuery(FormatSchema, mcpListLimit);
+/** McpListQuerySchema without the doc format filter, while docs are unavailable. */
+export const McpListQueryNoDocSchema = listQuery(noDocFormat, mcpListLimit);
 
 export type ListQuery = z.infer<typeof ListQuerySchema>;
 export type ListQueryInput = z.input<typeof ListQuerySchema>;
@@ -596,7 +672,12 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * domain on an invite-only install, so an admin must invite them as a
  * member; outside_domains: outside the verified domains and no guest
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
- * only a Google Workspace account at that address can sign in (#2590).
+ * only a Google Workspace account at that address can sign in (#2590);
+ * no_sign_in_method: nothing offered admits them, including a removed or
+ * suspended person (#3620), whose row a sign-in refuses. For those, `status`
+ * says which, so the panel can say an admin restores them (Settings,
+ * Members). A separate optional field, not new `reason` values: an open
+ * tab's older dashboard parses this enum, and must keep accepting it.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -606,6 +687,8 @@ export const ShareRecipientSchema = z.object({
     "no_sign_in_method",
     "workspace_only",
   ]),
+  /** With no_sign_in_method: the address is a removed or suspended person. */
+  status: z.enum(["removed", "suspended"]).optional(),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;
 
@@ -652,6 +735,7 @@ export type ShareResult = z.infer<typeof ShareResultSchema>;
 
 export const ArtifactPatchSchema = z
   .strictObject({
+    archived: z.boolean(),
     title: z.string().trim().min(1).max(200),
     description: z.string().max(2000),
     visibility: VisibilitySchema,
@@ -662,9 +746,37 @@ export const ArtifactPatchSchema = z
     allowAnonymousWrites: z.boolean(),
     /** #682, #2080: owner and managers; a boolean, or "everyone" | "signed-in" | "off". */
     comments: CommentsSettingSchema,
+    /**
+     * #3624: the page's own chat switch (owner and managers). Absent leaves it
+     * as it is; a page that never sets it follows its comments setting.
+     */
+    chat: z.boolean(),
+    /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
+    chatAgent: z.string().min(1).max(256).nullable(),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
+
+/** #3461: POST R.copyArtifact(id) input (Google Docs "Make a copy"). */
+export const CopyArtifactInputSchema = z.strictObject({
+  /** Copy title; defaults to `Copy of <title>` (truncated to 200 chars). */
+  title: z.string().trim().min(1).max(200).optional(),
+  /** Target space id; defaults to the caller's personal space. */
+  spaceId: z.string().optional(),
+  /** Source version to copy as v1; defaults to the source's currentVersion. */
+  version: z.number().int().min(1).optional(),
+  /** Copy open and resolved comment threads (authors kept, fresh history). Default false. */
+  copyComments: z.boolean().optional(),
+  /** Copy shares (and visibility) from the original; requires share permission on the original. Default false. */
+  copyShares: z.boolean().optional(),
+});
+export type CopyArtifactInput = z.infer<typeof CopyArtifactInputSchema>;
+
+/** #3461: default title for a copy (`Copy of <title>`, max 200 chars). */
+export function defaultCopyTitle(title: string): string {
+  const full = `Copy of ${title.trim()}`;
+  return full.length <= 200 ? full : full.slice(0, 200).trimEnd();
+}
 
 /** #2632: one person's setup on GET R.members (owners and admins only; never a guest). */
 export const MemberSetupSchema = z.object({
@@ -713,6 +825,8 @@ export const MemberSchema = z.object({
   directoryManaged: z.boolean().optional(),
   /** GET R.members, owners and admins only, on every row but a guest's: that person's setup (#2632). */
   setup: MemberSetupSchema.optional(),
+  /** The person's @-mention handle (#3375), or null when not yet set. Optional: older servers omit it. */
+  handle: z.string().nullable().optional(),
 });
 export type Member = z.infer<typeof MemberSchema>;
 
@@ -720,12 +834,6 @@ export type Member = z.infer<typeof MemberSchema>;
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
 /** The roles a role change may name: an invite's, but never guest. */
 export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
-
-export const MemberInviteSchema = z.strictObject({
-  email: z.string().email(),
-  role: MemberRoleInputSchema,
-});
-export type MemberInvite = z.infer<typeof MemberInviteSchema>;
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
@@ -763,7 +871,7 @@ export type MemberPatch = z.infer<typeof MemberPatchSchema>;
 
 export const ShareInputSchema = z.strictObject({
   email: z.string().email(),
-  /** Absent: "commenter" for a guest, "viewer" for anyone else. */
+  /** Absent: Editor. A guest assigned Editor can only view until joining as a member. */
   role: ShareRoleSchema.optional(),
 });
 export type ShareInput = z.infer<typeof ShareInputSchema>;
@@ -910,6 +1018,7 @@ export const MeSchema = z.object({
     .optional(),
   /** The name the user chose (PATCH R.me), or null. */
   displayName: z.string().nullable(),
+  handle: z.string().nullable().optional(),
   /** The IdP's name for the user when it is a real name (not the email's local part), else null. */
   suggestedName: z.string().nullable(),
   /** No chosen name and no usable IdP name: ask the user for one. */
@@ -985,14 +1094,25 @@ export const DisplayNameSchema = z
   .refine((s) => !NAME_FILLERS.test(s), "Name contains invalid characters")
   .refine((s) => !namesAnAgent(s), "Name must not read as an agent");
 
+export const MemberInviteSchema = z.strictObject({
+  email: z.string().email(),
+  role: MemberRoleInputSchema,
+  name: DisplayNameSchema.refine(
+    (s) => !s.normalize("NFKC").includes("@"),
+    "Enter a name, not an email address",
+  ).optional(),
+});
+export type MemberInvite = z.infer<typeof MemberInviteSchema>;
+
 export const MePatchSchema = z
   .strictObject({
     displayName: DisplayNameSchema.optional(),
+    handle: PersonHandleSchema.optional(),
     commentEmail: z.boolean().optional(),
   })
   .refine(
-    (p) => p.displayName !== undefined || p.commentEmail !== undefined,
-    "Send displayName or commentEmail",
+    (p) => Object.keys(p).length > 0,
+    "Send displayName, handle or commentEmail",
   );
 export type MePatch = z.infer<typeof MePatchSchema>;
 
@@ -1004,6 +1124,8 @@ export const TokenSchema = z.object({
   lastUsedAt: z.string().nullable(),
   /** Versions published with this token (absent on older servers). */
   versionsPublished: z.number().int().nonnegative().optional(),
+  /** Whether shared GitHub repo reads are enabled on this token (#2619; default off). */
+  githubReads: z.boolean().optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 
@@ -1011,10 +1133,18 @@ export const TokenCreatedSchema = TokenSchema.extend({ token: z.string() });
 export type TokenCreated = z.infer<typeof TokenCreatedSchema>;
 
 /**
- * PATCH R.token(id) -> Token. The caller's own tokens only (else 404). A
- * token's label is required, so null is 400.
+ * PATCH R.token(id) -> Token. The caller's own tokens only (else 404). Provide
+ * `label`, `githubReads`, or both; toggling `githubReads` needs a browser session.
  */
-export const TokenPatchSchema = z.strictObject({ label: TokenLabelSchema });
+export const TokenPatchSchema = z
+  .strictObject({
+    label: TokenLabelSchema.optional(),
+    githubReads: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.label !== undefined || v.githubReads !== undefined,
+    "Send label or githubReads",
+  );
 export type TokenPatch = z.infer<typeof TokenPatchSchema>;
 export type TokenPatchInput = z.input<typeof TokenPatchSchema>;
 
@@ -1078,6 +1208,8 @@ export const OAuthClientSchema = z.object({
   clientVersion: z.string().optional(),
   /** Versions published through this grant. */
   versionsPublished: z.number().int().nonnegative().optional(),
+  /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
+  githubReads: z.boolean().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 
@@ -1088,6 +1220,7 @@ export type OAuthClient = z.infer<typeof OAuthClientSchema>;
  * asked in time (unknown), never true once revoked.
  */
 export const BusMachineSchema = z.strictObject({
+  busVersion: z.string().nullable().optional(),
   id: z.string(),
   /** Client-supplied at the device step; not editable in v1. */
   label: z.string(),
@@ -1100,6 +1233,7 @@ export type BusMachine = z.infer<typeof BusMachineSchema>;
 
 /** GET R.busMachines: active newest first, then revoked newest first, at most 100. */
 export const BusMachinesSchema = z.strictObject({
+  instanceVersion: z.string().optional(),
   machines: z.array(BusMachineSchema).max(100),
   /**
    * #2552: whether the owner paused every instance-driven machine update.
@@ -1118,12 +1252,24 @@ export const BUS_STATUS_STATES = [
   "blocked",
   "waiting_on_owner",
 ] as const;
+export const BUS_PERMISSION_WAIT_LABELS = [
+  "run a command",
+  "edit a file",
+  "use a tool",
+  "other",
+] as const;
+export const BusAgentWaitingSchema = z.strictObject({
+  kind: z.literal("permission"),
+  label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
+  since: z.string(),
+});
+export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
  * connected, queued otherwise, away (#1295) once its session closed: its
  * mailbox and name are kept for 7 days. `running` is true for open agents and
- * false for away ones; it is the field the share-notice picks match on.
+ * false for away ones.
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
@@ -1132,20 +1278,57 @@ export const BusAgentSchema = z.strictObject({
   namespace: z.string(),
   name: z.string(),
   kind: z.string(),
+  /** The app the kind runs ("Claude Code", "Antigravity"); absent when the server doesn't know the kind. */
+  product: z.string().max(80).optional(),
+  /** #3452: true when this session has a verified bus identity (linked). */
+  linked: z.boolean().optional(),
+  /** #3452: the linked session's animal tile, from its bus identity (never leaks identityId). */
+  animal: z
+    .object({ id: z.string(), color: z.number().int().min(0) })
+    .optional(),
   machineId: z.string(),
   machineLabel: z.string(),
   global: z.boolean(),
   state: z.enum(BUS_AGENT_STATES),
   running: z.boolean(),
   since: z.string().nullable(),
+  /** #3143: when the current session started (ISO); absent on older servers. */
+  startedAt: z.string().optional(),
   updatedAt: z.string(),
   status: z.enum(BUS_STATUS_STATES).optional(),
   statusLabel: z.string().optional(),
   statusAt: z.string().optional(),
-  /** #2311: still on a harness default name (never renamed); present only when true. */
+  /** #3363: daemon-set waiting state (never agent-writable via set_status). */
+  waiting: BusAgentWaitingSchema.optional(),
+  /** #2311: no person-chosen name or role; present only when true. */
   unnamed: z.boolean().optional(),
+  /** #3132: the role it holds in its own namespace: the address to @-mention it by. */
+  role: z.string().optional(),
+  roleId: z.string().optional(),
+  /** #3479: true when `role` is an automatic session-name role (`auto_name = 1`), not an explicit role. */
+  roleAutoName: z.literal(true).optional(),
+  /** #3132: it handed its role on and holds none: the @ list leaves it out (its mail follows the role). */
+  handedOver: z.boolean().optional(),
+  /** #3132: the role it asked to take over, while that waits: the @ list leaves it out (no "-2"). */
+  privateSessionName: z.boolean().optional(),
+  pendingRole: z.string().optional(),
 });
 export type BusAgent = z.infer<typeof BusAgentSchema>;
+
+/**
+ * agy S2b: an Antigravity session the bus found running before its first
+ * message. The daemon marks it with this status label (state `idle`); it is
+ * the bus's word, not the agent's. Same value as bus-protocol's
+ * AGY_STARTING_LABEL.
+ */
+export const BUS_STARTING_LABEL = "starting";
+export const busAgentStarting = (
+  a: Pick<BusAgent, "kind" | "state" | "status" | "statusLabel">,
+): boolean =>
+  a.kind === "antigravity" &&
+  a.state === "live" &&
+  a.status === "idle" &&
+  a.statusLabel === BUS_STARTING_LABEL;
 
 /**
  * GET R.busAgents. `live` is false when the bus could not be asked (off, unbound, timeout): agents is then [].
@@ -1161,11 +1344,17 @@ export type BusAgents = z.infer<typeof BusAgentsSchema>;
 
 /**
  * PATCH R.oauthClient(grantId) -> OAuthClient. The caller's own grants only
- * (else 404); null clears the label.
+ * (else 404); null clears the label. Toggling `githubReads` needs a browser session.
  */
-export const OAuthClientPatchSchema = z.strictObject({
-  label: AgentLabelSchema.nullable(),
-});
+export const OAuthClientPatchSchema = z
+  .strictObject({
+    label: AgentLabelSchema.nullable().optional(),
+    githubReads: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.label !== undefined || v.githubReads !== undefined,
+    "Send label or githubReads",
+  );
 export type OAuthClientPatch = z.infer<typeof OAuthClientPatchSchema>;
 export type OAuthClientPatchInput = z.input<typeof OAuthClientPatchSchema>;
 
@@ -1249,9 +1438,9 @@ export const TeammatesSchema = z.strictObject({
 });
 export type Teammates = z.infer<typeof TeammatesSchema>;
 
-/** PUT R.onboarding: a flag only turns on (true), never off. */
+/** PUT R.onboarding: `completed` only turns on (true); `dismissed` also turns off (false: the hidden checklist comes back). */
 export const OnboardingPatchSchema = z.strictObject({
-  dismissed: z.literal(true).optional(),
+  dismissed: z.boolean().optional(),
   completed: z.literal(true).optional(),
   /** #2287: the first open of the Welcome happened; a no-op for anyone but its user. */
   welcomeOpened: z.literal(true).optional(),
@@ -1577,6 +1766,30 @@ export const GetArtifactInputSchema = z.strictObject({
   path: z.string().optional(),
   includeContent: z.boolean().default(true),
   activity: z.string().max(PRESENCE_ACTIVITY_MAX).optional(),
+  // #3165: text view, search, and diff options for get_artifact.
+  view: z
+    .enum(["text"])
+    .optional()
+    .describe(
+      'Set to "text" to read an HTML page as plain text without CSS or markup.',
+    ),
+  find: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe(
+      "Return only matching text blocks (case-insensitive) with context, capped at 4 KB.",
+    ),
+  sinceVersion: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe(
+      "Return a unified text diff from this earlier version to the requested version, capped at 8 KB.",
+    ),
 });
 export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
@@ -1593,7 +1806,28 @@ export const SearchQuerySchema = z.strictObject({
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
+/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
+export const McpSearchQuerySchema = z.strictObject({
+  q: z.string().trim().min(1).max(500),
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  spaceId: z.string().optional(),
+  /** Narrows the hits to the caller's own connection (as the list's). */
+  agentVia: AgentViaSchema.optional(),
+});
+export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
+
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+export const ListChatInputSchema = IdInputSchema.extend({
+  messageId: IdSchema.optional(),
+});
+export const PostChatInputSchema = IdInputSchema.extend({
+  text: z.string().optional(),
+  inReplyTo: IdSchema.optional(),
+  done: z.boolean().optional(),
+  data: z.json().optional(),
+});
 export type IdInput = z.infer<typeof IdInputSchema>;
 
 /**
@@ -1609,6 +1843,8 @@ export const ListVersionsInputSchema = z.strictObject({
       "cursor must be a nextCursor from list_versions",
     )
     .optional(),
+  /** Optional explicit page size (up to 20); omitted pages stay under 10 KiB (#3473). */
+  limit: z.number().int().min(1).max(VERSIONS_PAGE_SIZE).optional(),
 });
 export type ListVersionsInput = z.infer<typeof ListVersionsInputSchema>;
 
@@ -1721,6 +1957,7 @@ export const GetArtifactResultSchema = z.object({
   version: VersionInfoSchema,
   content: z.string().optional(),
   downloadUrl: z.string().optional(),
+  matches: z.number().int().min(0).optional(),
 });
 export type GetArtifactResult = z.infer<typeof GetArtifactResultSchema>;
 
@@ -1853,12 +2090,57 @@ export const LoginSettingsSchema = z.object({
   firstInviteSeen: z.boolean(),
   /** A change was accepted and is still being applied. */
   applying: z.boolean().optional(),
+  /**
+   * #2580: the most members the domain join fills; past it, new people at
+   * the domains need an invite. Null: none set yet (the server sets the
+   * default, members + SEAT_LIMIT_HEADROOM, when the join is next used).
+   */
+  seatLimit: z.number().int().positive().nullable(),
+  /** #2580: members billed now (owner, admins, members who have logged in). */
+  members: z.number().int().nonnegative(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
-/** PUT R.loginSettings body. */
+/** #2580: the largest seat limit an owner can set. */
+export const SEAT_LIMIT_MAX = 100_000;
+/** #2580: the default seat limit is the member count plus this. */
+export const SEAT_LIMIT_HEADROOM = 10;
+const SeatLimit = z.number().int().min(1).max(SEAT_LIMIT_MAX);
+
+/** PUT R.loginSettings body. `seatLimit` (#2580) is set with the join. */
 export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
+  seatLimit: SeatLimit.optional(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
+
+/** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
+export const LoginSeatLimitPutSchema = z.strictObject({
+  seatLimit: SeatLimit,
+});
+export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;
+
+/** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
+export const SiteSchema = z.strictObject({
+  host: z.string(),
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** #3313: whether crawlers may index this site (default true). */
+  robotsIndex: z.boolean(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type Site = z.infer<typeof SiteSchema>;
+
+/**
+ * PUT R.site(host) (#3313): the artifact the host serves, and how. `single`
+ * serves one multi-file HTML artifact; `hub` serves a Site Hub artifact.
+ */
+export const SitePutSchema = z.strictObject({
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** Absent keeps the site's current answer; a new site defaults to true. */
+  robotsIndex: z.boolean().optional(),
+});
+export type SitePut = z.infer<typeof SitePutSchema>;

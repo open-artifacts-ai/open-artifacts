@@ -1,10 +1,11 @@
 // Hosted P4 Tasks 17 and 18: /settings/directory, Design D12 B (status first),
 // copy from the build spec t6cjQuskQ6zrZaJd v5 (lost sync freezes access, no
 // deadline: staleAt is never shown).
-import { BUSINESS_CONTACT_URL, type Me, R } from "@oa/shared";
+import { type Me, R } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { installClock, settle } from "./clock";
 import {
   calls,
   findVisibleToast,
@@ -14,6 +15,7 @@ import {
 } from "./harness";
 
 installHarness();
+installClock();
 
 const asAdmin = (m: Me): Me => ({ ...m, user: { ...m.user, role: "admin" } });
 
@@ -441,7 +443,7 @@ it("dismissing the connect error clears the query", async () => {
   await waitFor(() =>
     expect(router.state.location.href).toBe("/settings/directory"),
   );
-  expect(screen.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 it("Sync now POSTs, then shows Syncing… until the status changes", async () => {
@@ -591,7 +593,7 @@ it("a member never reaches the page, so no Disconnect", async () => {
   await waitFor(() =>
     expect(lastClient.getQueryState(["me"])?.status).toBe("success"),
   );
-  await new Promise((r) => setTimeout(r, 50));
+  await settle(50);
   expect(screen.queryByRole("status", { name: "Sync status" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
 });
@@ -1260,7 +1262,12 @@ it("frozen (Team after Business): the tab shows with no dot, read-only, with the
   expect(s).toHaveTextContent("Google group sync is part of Business.");
   expect(
     within(s).getByRole("link", { name: "Contact us about Business" }),
-  ).toHaveAttribute("href", BUSINESS_CONTACT_URL);
+  ).toHaveAttribute(
+    "href",
+    expect.stringContaining(
+      "https://signup.open-artifacts.app/contact?source=dashboard",
+    ),
+  );
   expect(within(s).queryByRole("button", { name: "Sync now" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   const t = await tabs();

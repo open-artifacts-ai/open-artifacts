@@ -19,6 +19,7 @@ import {
   usePictureDrawer,
 } from "../src/viewer/comments/pictures/drawer";
 import { fitSide, isHeic } from "../src/viewer/comments/pictures/shrink";
+import { installClock, settle } from "./clock";
 import { calls, installHarness, mount, mountHosted, server } from "./harness";
 
 // jsdom draws nothing: shrinking is the browser's, so it is stood in for here.
@@ -86,6 +87,7 @@ vi.mock("../src/viewer/bridge", async () => {
 });
 
 installHarness();
+installClock();
 
 const OWNED = (
   fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
@@ -139,9 +141,9 @@ beforeEach(() => {
 });
 
 describe("shrink rules", () => {
-  it("fits the longest side to 2,560px, keeping the shape", () => {
-    expect(fitSide(4000, 3000)).toEqual({ w: 2560, h: 1920 });
-    expect(fitSide(1200, 5120)).toEqual({ w: 600, h: 2560 });
+  it("fits the longest side to 1,568px, keeping the shape", () => {
+    expect(fitSide(4000, 3000)).toEqual({ w: 1568, h: 1176 });
+    expect(fitSide(1200, 5120)).toEqual({ w: 368, h: 1568 });
     expect(fitSide(800, 600)).toEqual({ w: 800, h: 600 });
   });
   it("knows HEIC by type or name", () => {
@@ -345,13 +347,75 @@ describe("in the viewer", () => {
     });
   });
 
+  it("#3610: a picture-only note shows no Notifying chip and no pending agent (the server notifies nobody for it)", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      ...uploads(),
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...fixtures.artifacts.find((x) => x.id === OWNED),
+          pageAgent: {
+            key: "agent:0123456789abcdef0123456789abcdef",
+            name: "OA Design",
+            for: "Ada Lovelace",
+            me: true,
+          },
+        }),
+      ),
+      http.post(`*${R.comments(OWNED)}`, async () => {
+        await held;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "x" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const posts = calls("POST");
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const card = noteCard(c);
+    const chip = () => card.querySelector("[data-notify-chip]");
+    await waitFor(() => expect(chip()).not.toBeNull());
+    const input = card.querySelector("[data-attach-input]") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [png()] } });
+    await waitFor(() =>
+      expect(
+        card.querySelector('[data-attached-picture="done"]'),
+      ).not.toBeNull(),
+    );
+    // A picture and no words: the chip goes.
+    expect(chip()).toBeNull();
+    try {
+      fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
+      await waitFor(() =>
+        expect(posts.some((x) => x.path === R.comments(OWNED))).toBe(true),
+      );
+      // In flight: the thread shows the person only.
+      expect(
+        await within(c).findByRole("button", {
+          name: "1 person in this thread",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(c).queryByRole("button", {
+          name: "1 person and 1 agent in this thread",
+        }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("no picture button for a guest", async () => {
     mountHosted(viewerPath(OWNED), true, (m) => ({
       ...m,
       user: { ...m.user, role: "guest" },
     }));
     await col();
-    await new Promise((r) => setTimeout(r, 200));
+    await settle(200);
     expect(document.querySelector("[data-attach-picture]")).toBeNull();
   });
 

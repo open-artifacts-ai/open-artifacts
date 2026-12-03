@@ -1,13 +1,17 @@
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  type FSWatcher,
   lstatSync,
+  readdirSync,
   realpathSync,
   unlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
+  AGY_DEFAULT_NAME,
   claudeSessionsDir,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
@@ -18,6 +22,8 @@ import {
 } from "@oa/bus-adapter-opencode/version";
 import {
   ADAPTER_CAPS,
+  AGY_NO_SESSION,
+  AGY_WATCHER_RUNNING,
   type ConfigFile,
   correctedDeliveredText,
   type DaemonFrame,
@@ -35,16 +41,19 @@ import {
   unconfirmedText,
 } from "@oa/bus-ipc";
 import {
+  AGY_STARTING_LABEL,
   AgentRefSchema,
   BRIEF_RULES,
   BUS_CMD,
   BUS_ROUTES,
   type ClientFrame,
   ClientFrameSchema,
+  CodexThreadIdSchema,
   type DeliverFrame,
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
+  isFallbackName,
   MAX_WAITING_QUERY,
   type SendFrame,
   type ServerFrame,
@@ -53,17 +62,38 @@ import {
   WireNamespaceSchema,
 } from "@oa/bus-protocol";
 import {
+  type AdapterLink,
+  readAdapterLinks,
+  writeAdapterLinks,
+} from "./adapter-links.ts";
+import {
   type AgentRecord,
   AgentTable,
   LINK_HASHES_MAX,
   withLinkHash,
 } from "./agents.ts";
+import { agyCliHome, agyRenamedName, agyRenamedNames } from "./agy-names.ts";
+import {
+  type AgyPluginRoute,
+  type AgyProc,
+  agyPids,
+  agyPluginHome,
+  agyStartingRef,
+  cwdOfPid,
+} from "./agy-procs.ts";
 import { readAnnounced, writeAnnounced } from "./announced.ts";
+import {
+  type AntigravityAgent,
+  readAntigravityAgents,
+  writeAntigravityAgents,
+} from "./antigravity-agents.ts";
 import {
   type Attest,
   attest,
   claudeProcStartOf,
   commOf,
+  isAgyWatcher,
+  isSocketOpenCodeHello,
   procStartOf,
 } from "./attest.ts";
 import {
@@ -79,6 +109,7 @@ import {
   readClaudeGuests,
   toolPrefixOf,
   usedToolOf,
+  watchUsedToolOf,
   writeClaudeGuests,
 } from "./claude-guests.ts";
 import {
@@ -87,6 +118,11 @@ import {
   readClaudeLinks,
   writeClaudeLinks,
 } from "./claude-links.ts";
+import {
+  claudePendingDir,
+  readPendingProofs,
+  removePendingProof,
+} from "./claude-pending.ts";
 import {
   type CodexAgent,
   readCodexAgents,
@@ -97,8 +133,14 @@ import {
   type CodexAttestDeps,
   type CodexRestore,
   codexAttestor,
+  codexConfigHome,
+  codexEntryNamespace,
   codexHome,
+  codexOaEntries,
   codexProxyNamespaces,
+  type DiscoveredCodex,
+  instanceOrigin,
+  lockEveryFor,
 } from "./codex-attest.ts";
 import {
   AWAY_IDLE_MS,
@@ -107,7 +149,8 @@ import {
   trimAway,
   writeCodexAway,
 } from "./codex-away.ts";
-import { codexThreadNames } from "./codex-names.ts";
+import { MAX_CONTROL_READS, readCodexControlThreads } from "./codex-control.ts";
+import { type CodexThreadName, codexThreadNames } from "./codex-names.ts";
 import { AckTracker, replayAcks, TakenWatch } from "./codex-taken.ts";
 import {
   type Config,
@@ -130,7 +173,12 @@ import {
   inspectGlobal,
   inspectRemotes,
 } from "./config-issues.ts";
-import { createDeliver, type DeliverFn, type NotifyFn } from "./deliver.ts";
+import {
+  createDeliver,
+  type DeliverFn,
+  type DeliverOutcome,
+  type NotifyFn,
+} from "./deliver.ts";
 import type { EventFields } from "./event-log.ts";
 import {
   changedSuggestionNote,
@@ -175,6 +223,17 @@ import {
   openState,
 } from "./presence/opencode.ts";
 import { proposeReach, REACH_COPY } from "./reach.ts";
+import {
+  isRestorableKind,
+  mergeRestoreSessions,
+  PendingLaunches,
+  RESTORE_MAX_AGE_MS,
+  RESTORE_SESSIONS_FILE,
+  readRestoreSessions,
+  roleScopeKey,
+  type SavedSession,
+  writeRestoreSessions,
+} from "./restore-sessions.ts";
 import { type AgentCap, capOf, Pending, routeLocal } from "./routes.ts";
 import {
   DELIVERED_WAIT_MS,
@@ -183,7 +242,12 @@ import {
   SentStore,
   type Timer,
 } from "./sent.ts";
+import type { LaneSkillRefresher } from "./skill-refresh.ts";
 import { AgentStatusRelay, STATUS_COPY } from "./status.ts";
+import {
+  AgyTransport,
+  type AgyTransport as AgyTransportT,
+} from "./transports/antigravity.ts";
 import { ClaudeTransport } from "./transports/claude.ts";
 import {
   CODEX_WAKE_TEXT,
@@ -194,6 +258,7 @@ import {
   execCodex,
   resolveCodexBin,
 } from "./transports/codex.ts";
+import { CodexControlWatch } from "./transports/codex-control-watch.ts";
 import { HeldStore } from "./transports/held.ts";
 import {
   execSpawn,
@@ -212,10 +277,17 @@ import {
   removeReports,
 } from "./update/reports.ts";
 import { startSelfCheck } from "./update/selfcheck.ts";
-import { Updater, type UpdaterDeps } from "./update/updater.ts";
+import {
+  fetchHealthzVersion,
+  Updater,
+  type UpdaterDeps,
+} from "./update/updater.ts";
 
 export * from "./agents.ts";
+export * from "./agy-names.ts";
+export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
+export * from "./claude-pending.ts";
 export * from "./codex-attest.ts";
 export * from "./codex-names.ts";
 export * from "./codex-taken.ts";
@@ -237,9 +309,12 @@ export { readOwnFile } from "./own-file.ts";
 export * from "./presence/attached.ts";
 export * from "./presence/opencode.ts";
 export * from "./resend.ts";
+export * from "./restore-sessions.ts";
 export * from "./routes.ts";
 export * from "./sent.ts";
+export * from "./skill-refresh.ts";
 export * from "./status.ts";
+export * from "./transports/antigravity.ts";
 export * from "./transports/claude.ts";
 export * from "./transports/codex.ts";
 export * from "./transports/opencode.ts";
@@ -280,6 +355,17 @@ const LIMITED_RETRY_MS = 5 * 60_000;
  */
 const PENDING_PROOF_MS = 10 * 60_000;
 const PENDING_PROOF_MAX = 64;
+/** #3289: how long a spooled proof retries a missing/mismatched start time before reporting failure (#3593: it keeps retrying after). */
+const PENDING_RETRY_MS = 60_000;
+/** #3289/#3593: backoff for retrying spooled Claude link proofs; the last step repeats while the process runs. */
+const PENDING_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+const unrefTimer: Timer = (ms, fn) => {
+  const t = setTimeout(fn, ms);
+  t.unref();
+  return () => clearTimeout(t);
+};
+/** #3593: how long an adapter's link_proof waits for the hub's `link_bound` (adapters wait 2 s). */
+const LINK_BOUND_WAIT_MS = 1_500;
 /** #2688: a Claude session seen this recently may not have run its helper yet. */
 const LINK_GRACE_MS = 2 * 60_000;
 /** #2688: how many recent unbound proof calls the daemon keeps (causes only). */
@@ -287,16 +373,24 @@ const UNBOUND_PROOFS_MAX = 10;
 /** How far back `oa-bus status` lists late deliveries. */
 const LATE_WINDOW_MS = 60 * 60_000;
 /**
- * Pi and omp (a Pi fork) run the same extension; Hermes runs a plugin that
- * speaks the same protocol, and so does OpenClaw's. Each lives as long as its connection and receives on it.
+ * Pi and omp (a Pi fork) run the same extension; Hermes, OpenClaw, CyberStrike
+ * and OpenCode v1 run in-process plugins that speak the same socket protocol.
+ * Each lives as long as its connection and receives on it.
  */
-const piLike = (kind: string) =>
-  kind === "pi" || kind === "omp" || kind === "hermes" || kind === "openclaw";
+const piLike = (hello: Hello) =>
+  hello.kind === "pi" ||
+  hello.kind === "omp" ||
+  hello.kind === "hermes" ||
+  hello.kind === "openclaw" ||
+  hello.kind === "cyberstrike" ||
+  isSocketOpenCodeHello(hello);
 
 /** #1608: the fixed refusal for a second concurrent claim on a bound pi-like ref. */
 export const REF_BOUND = "agent_ref is bound to another live connection";
 
 export type DaemonDeps = {
+  /** #3203: refreshes each instance's installed skills when its version changes. */
+  skillRefresh?: LaneSkillRefresher;
   transports?: Partial<Record<AgentRecord["kind"], DeliverFn>>;
   /** Per-harness notices to a sending session; OpenCode and Pi add theirs here. */
   notifiers?: Partial<Record<AgentRecord["kind"], NotifyFn>>;
@@ -309,6 +403,8 @@ export type DaemonDeps = {
    * still leaves the hub.
    */
   announcedFile?: string;
+  /** #3530: saved restorable sessions (0600); default ~/.oa-bus/restore-sessions.json. */
+  restoreFile?: string;
   /**
    * #3043: whether this install opted out of the habits the bus pushes at
    * session start; default: install.json's `habits.optedOut`. Tests only.
@@ -353,6 +449,7 @@ export type DaemonDeps = {
     now?: () => number;
     fetch?: UpdaterDeps["fetch"];
     verify?: UpdaterDeps["verify"];
+    refreshServerVersion?: UpdaterDeps["refreshServerVersion"];
   };
   /** How often the bound socket is checked; default 60 s. */
   socketCheckMs?: number;
@@ -404,6 +501,14 @@ export type DaemonDeps = {
     /** Default: beside heldFile, or ~/.oa-bus/claude-return.json. */
     returnIndexFile?: string;
     syncMs?: number;
+    /** Test seam: called at the end of every sync tick, after the whole tick ran. */
+    onSync?: () => void;
+    /** Tests only: ms between the re-reads of a mid-rewrite target (production 100). */
+    unknownRetryMs?: number;
+    /** Test seam: called after each line a Claude return socket received was handled. */
+    onLineHandled?: () => void;
+    /** Test seam: called with the outcome of each Claude delivery attempt, as it settles. */
+    onDeliverSettled?: (outcome: DeliverOutcome) => void;
     /** #2110: how long a running session with an unreadable start time or file stays live. Default 10 min. */
     unknownGraceMs?: number;
     /** #2110: delays of the local retries of a retryable timeout. Default 2 s, 5 s, 15 s. */
@@ -412,6 +517,18 @@ export type DaemonDeps = {
     isRunning?: (pid: number) => boolean;
     /** Proof hashes of live sessions kept across a restart (#2050); default ~/.oa-bus/claude-links.json. */
     linksFile?: string;
+    /** #3593: proof hashes of live socket-adapter sessions kept across a restart; default ~/.oa-bus/adapter-links.json. */
+    adapterLinksFile?: string;
+    /** #3289: spooled link-proof hashes from transient mcp-proof failures; default ~/.oa-bus/claude-pending. */
+    pendingDir?: string;
+    /** #3289: test seam for the bounded retry timer of spooled proofs. */
+    pendingTimer?: Timer;
+    /** #3289: test seam for spooled-proof retry backoff delays (ms). */
+    pendingRetryDelaysMs?: readonly number[];
+    /** #3593 test seam: how long a socket adapter's link_proof waits for `link_bound`. */
+    linkBoundWaitMs?: number;
+    /** #3289: test seam called each time the pending-proof spool is read. */
+    onPendingDrain?: () => void;
     /** #2793 S3b: hashes held for another instance than the session's home; default ~/.oa-bus/claude-stash.json. */
     stashFile?: string;
     /** #2793 S3b: the guests kept across a restart; default ~/.oa-bus/claude-guests.json. */
@@ -422,6 +539,8 @@ export type DaemonDeps = {
     mcpConfigFile?: string;
     /** #2793 S3b: the most proof_seen frames one link may have acted on a minute; default 10. */
     guestRatePerMin?: number;
+    /** #3290: how long proof_seen watches an existing transcript file for a flushing tool_use; default 500ms. */
+    transcriptWaitMs?: number;
     /** #2806: adopt sessions found only in the sessions dir; default: this is the default home. */
     discover?: boolean;
     /** #2806: the bus home a session's process was started for (procBusHome). */
@@ -445,9 +564,59 @@ export type DaemonDeps = {
     /** Prompts that timed out below the prompt-id floor; default ~/.oa-bus/opencode-uncertain.json. */
     uncertainFile?: string;
   };
+  /**
+   * agy S2: an Antigravity (agy) record lives as long as its agy process, not
+   * a connection (its hook says hello once, its MCP server per tool call).
+   */
+  antigravity?: {
+    procStart?: (pid: number) => string | null;
+    isRunning?: (pid: number) => boolean;
+    /** agy S3: how long a watcher has to answer a push; default AGY_ANSWER_TIMEOUT_MS (50 s). */
+    answerTimeoutMs?: number;
+    /** #3205: pauses before an unknown hand-off is pushed again; default 2, 5, 10, then 30 s. */
+    recheckMs?: readonly number[];
+    /** How long a read start time is reused; default PROC_START_TTL_MS. */
+    procStartTtlMs?: number;
+    /** The binary a pid runs, checked again on restore; default commOf. */
+    comm?: (pid: number) => string | null;
+    /** Live conversations kept across a restart; default ~/.oa-bus/antigravity-agents.json. */
+    agentsFile?: string;
+    /**
+     * agy S2b: list running agy processes with no conversation yet as
+     * "starting". Enabled by default in any home; only the
+     * home the agy plugin routes to lists (pluginHome), so one daemon does.
+     */
+    discover?: boolean;
+    /** agy S2b: the running agy processes (pid and ppid), null when unknown; default one async `ps`. */
+    pids?: () => AgyProc[] | null | Promise<AgyProc[] | null>;
+    /**
+     * agy S2b: where the installed agy plugin's hook sends sessions, null
+     * when there is none (agyPluginHome). Only the daemon of that home lists
+     * agy at launch, whatever home it is: elsewhere the conversation would
+     * join another bus.
+     */
+    pluginHome?: () => AgyPluginRoute | null;
+    /** Tests only: this daemon's bus home, as discovery compares it; default home(). */
+    home?: string;
+    /** #3386: Antigravity's CLI data folder (`history.jsonl`); default ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity-cli. */
+    cliHome?: string;
+    /** agy S2b: a pid's working directory, null when unreadable; default cwdOfPid. */
+    cwdOf?: (pid: number) => string | null;
+    /** agy S2b: the bus home a pid was started for (procBusHome). */
+    homeOf?: (pid: number) => string | null | undefined;
+  };
   codex?: CodexAttestDeps & {
-    /** Every this many syncs, each live thread's lock is proven again; default 15 (30 s). */
+    /**
+     * Every this many syncs, each live thread's lock is proven again; default
+     * 15 (30 s). Discovery, wakeAway and reviving a dropped thread ride this
+     * tick; the liveness lock check has its own (`lockEvery`, #3192).
+     */
     relockEvery?: number;
+    /**
+     * Every this many syncs, the liveness lock check runs; default 1 on Linux
+     * (one /proc/locks read, no spawn) and `relockEvery` elsewhere (#3192).
+     */
+    lockEvery?: number;
     /** Finds the user's `codex`; default config, then PATH, then the Codex app. */
     resolveBin?: CodexTransportOptions["resolve"];
     /** Runs `codex queue`; default execFile with a 10 s timeout. */
@@ -470,6 +639,24 @@ export type DaemonDeps = {
     wakeAgainMs?: number;
     /** #2029: the shortest gap between wake checks (lsof, ps, rollout reads); default 5 min. */
     wakeCheckMs?: number;
+    /** Test seam: called when a wake pass finished (it did its work or found none). */
+    onWakePass?: () => void;
+    /** #3393: discover live Codex user threads before their first oa_bus call; default true. */
+    discover?: boolean;
+    /** #3393: tests only: this daemon's bus home for Codex discovery routing; default home(). */
+    busHome?: string;
+    /** #3393: the OA_BUS_HOME `$CODEX_HOME/config.toml` routes oa_bus to; default codexConfigHome(). */
+    configHome?: () => string | null;
+    /** #3393: watch `$CODEX_HOME/thread-writer-locks` for newly created locks; default true. */
+    watchLocks?: boolean;
+    /** #3393: debounce delay (ms) after a lock watch event before probing; default 50 ms. */
+    discoverDebounceMs?: number;
+    /** #3027: reads loaded thread metadata from Codex's app-server control socket; default readCodexControlThreads. */
+    controlThreads?: typeof readCodexControlThreads;
+    /** #3027: base backoff (ms) after a transient control-socket failure; default 150 ms, 0 disables retries. */
+    controlRetryMs?: number;
+    /** #3027: cap on bounded event-lock / control-queue tracking (test seam; default 4096). */
+    seenLocksMax?: number;
   };
   pi?: {
     /** How long the extension has to hand a message to Pi and ack it. */
@@ -493,6 +680,10 @@ export type Daemon = {
   agents: AgentTable;
   /** Test seam (#1956): the ref bindings held, and one sweep run now. */
   bindings: { count: () => number; sweep: () => void };
+  /** Test seam (#3205): agy messages held for a watcher, and unknown hand-offs waiting to be pushed again. */
+  agy: { held: () => number; rechecking: () => number };
+  /** Test seam (agy S2b): one sync tick now, as the interval runs it. */
+  syncNow: () => void;
 };
 
 /** A refusal's key: the CODEX_REFUSALS name for its text, else "other". */
@@ -513,6 +704,7 @@ const agentFields = (a: AgentRecord, reason?: string): EventFields => ({
 export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cfg = deps.config ?? readConfig();
   const log = deps.log ?? ((msg: string) => console.error(`oa-bus: ${msg}`));
+  const skillRefresh = deps.skillRefresh;
   const debug = deps.debug ?? process.env.OA_BUS_DEBUG === "1";
   // #2793: one link per instance, each built from its own credentials only.
   const lanes = new Lanes();
@@ -576,6 +768,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const l of lanes.all()) any = l.hub.cancel(id) || any;
     return any;
   };
+  /**
+   * A folder's key runs `git rev-parse`: once per folder, not once per hello.
+   * Bounded; a repo moved under a live daemon is picked up at its next start.
+   */
+  const keyCache = new BoundedMap<string, string>(1000);
+  const keyOf = (cwd: string): string => {
+    let k = keyCache.get(cwd);
+    if (k === undefined) {
+      k = folderKey(cwd);
+      keyCache.set(cwd, k);
+    }
+    return k;
+  };
   // Without a bus home (tests that bring a config) main serves every folder.
   // Otherwise the folder map decides, read fresh at each session start: an
   // `oa-bus add` while sessions are live moves none of them (live records keep
@@ -584,7 +789,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     deps.homeLookup ??
     (instHome === undefined
       ? () => ({ instance: MAIN_INSTANCE })
-      : folderHomeLookup(instHome));
+      : folderHomeLookup(instHome, keyOf));
   /** The connected instance a folder maps to, or undefined. Quiet: no note. */
   const connectedHome = (cwd: string): string | undefined => {
     const r = lookup(cwd);
@@ -610,6 +815,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     return undefined;
   };
+  let busyChanged = () => {};
   // A timed-out request still queued is dropped: an adapter's retry must not send twice.
   const pending = new Pending(
     deps.pendingTimeoutMs,
@@ -626,6 +832,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       return undefined;
     },
     deps.pendingTimer,
+    () => busyChanged(),
   );
   /** Open local connections per agent_ref; the agent is closed when the last one goes. */
   const conns = new Map<string, number>();
@@ -687,14 +894,111 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** The sessions registered on one link: an agent is on its folder's instance only. */
   const sessions = (lane: Lane) => {
     const mine = (r: string) => laneOfRef(r) === lane;
+    const closed = agents.closedRefs().filter(mine);
+    const gone = lane.sessionsGone
+      ? closed.filter((r) => agents.byRef(r)?.gone === true)
+      : [];
     return {
       open: agents.openRefs().filter((r) => mine(r) && !held(r)),
-      closed: agents.closedRefs().filter(mine),
+      closed,
+      ...(gone.length > 0 ? { gone } : {}),
     };
   };
   /** #3028: the refs announced to a hub, kept across a restart (0600). */
   const announcedFile = deps.announcedFile ?? join(home(), "announced.json");
   let announcedWritten: string | undefined;
+  /** #3530: saved restorable sessions from this machine (0600, refs/names/folders only). */
+  const restoreFile =
+    deps.restoreFile ??
+    (deps.announcedFile
+      ? join(dirname(deps.announcedFile), RESTORE_SESSIONS_FILE)
+      : join(home(), RESTORE_SESSIONS_FILE));
+  let restoreRows: SavedSession[] = readRestoreSessions(
+    restoreFile,
+    undefined,
+    log,
+  );
+  const removedRestoreRefs = new Set<string>();
+  let restoreWritten: string | undefined;
+  const pendingLaunches = new PendingLaunches();
+  const persistRestore = () => {
+    const merged = mergeRestoreSessions(restoreRows, agents.all(), {
+      removedRefs: removedRestoreRefs,
+    });
+    restoreRows = merged;
+    const text = JSON.stringify(merged);
+    if (
+      restoreWritten === undefined
+        ? merged.length === 0
+        : text === restoreWritten
+    )
+      return;
+    try {
+      writeRestoreSessions(restoreFile, merged);
+      restoreWritten = text;
+    } catch (e) {
+      log(
+        `could not save ${restoreFile}: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  };
+  /**
+   * #3530: when a saved session resumes after a restart, carry its saved role
+   * name; when a new session joins after `Start replacement` or `oa-bus start`,
+   * consume the matching local handover so it takes the role (and `replaces`
+   * for replacements) with no move card.
+   */
+  const launchOverride = (
+    kind: string,
+    ref: string,
+    cwd: string,
+    baseProposed: string,
+    baseChosen: boolean,
+    hasPrev: boolean,
+  ): {
+    proposedName: string;
+    nameChosen: boolean;
+    replaces?: string;
+    fromLaunch?: "replace" | "start";
+  } => {
+    if (!hasPrev && isRestorableKind(kind)) {
+      const saved = restoreRows.find((r) => r.ref === ref && r.kind === kind);
+      if (saved) {
+        if (
+          saved.nameChosen &&
+          (!baseChosen ||
+            isFallbackName(baseProposed, kind) ||
+            baseProposed === ref ||
+            baseProposed === kind)
+        ) {
+          return { proposedName: saved.name, nameChosen: true };
+        }
+        return {
+          proposedName: baseProposed,
+          nameChosen: baseChosen || Boolean(saved.nameChosen),
+        };
+      }
+      const launch = pendingLaunches.claim(kind, cwd, baseProposed);
+      if (launch) {
+        if (launch.mode === "replace" && launch.replacesRef) {
+          removedRestoreRefs.add(launch.replacesRef);
+          takenOver.add(launch.replacesRef);
+          return {
+            proposedName: launch.roleName,
+            nameChosen: true,
+            replaces: launch.replacesRef,
+            fromLaunch: "replace",
+          };
+        }
+        return {
+          proposedName: launch.roleName,
+          nameChosen: true,
+          fromLaunch: "start",
+        };
+      }
+    }
+    return { proposedName: baseProposed, nameChosen: baseChosen };
+  };
   /**
    * #3028: mirror the table's refs into announced.json. A ref stays until it is
    * live again or dropped by the cap, because the link's `sessions` frame is
@@ -706,6 +1010,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       kind: a.kind,
       ...(a.instance !== undefined && a.instance !== MAIN_INSTANCE
         ? { instance: a.instance }
+        : {}),
+      // #3208: a definitive exit (starting agy) is kept across a restart.
+      ...(!a.live && a.gone === true ? { gone: true as const } : {}),
+      // #3208: a live starting agy's process, checked again by a restart.
+      ...(a.live && a.starting && a.pid > 0 && a.procStart !== undefined
+        ? { agy: { pid: a.pid, procStart: a.procStart } }
         : {}),
     }));
     const text = JSON.stringify(rows);
@@ -719,6 +1029,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
   };
+  /**
+   * #3208: a gone ref stays marked (and in announced.json) until its record
+   * leaves the table: a written frame may still sit in the pacer when the
+   * daemon dies, so each sessions_gone link gets it again after hello_ok.
+   * The hub's handling of a repeated gone ref is a no-op.
+   */
+  const sendSessions = (lane: Lane) =>
+    sendOn(lane, {
+      v: 1,
+      id: frameId(),
+      type: "sessions",
+      ...sessions(lane),
+    });
   const announceSessions = () => {
     // #3028: the file follows the table, so a restart knows every ref the hub
     // may still hold for this machine.
@@ -728,13 +1051,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (!agents.byRef(ref)?.live) clearLimited(ref);
     for (const m of [renameFrames, renameHeldUntil])
       for (const ref of m.keys()) if (!agents.byRef(ref)?.live) m.delete(ref);
-    for (const lane of lanes.all())
-      sendOn(lane, {
-        v: 1,
-        id: frameId(),
-        type: "sessions",
-        ...sessions(lane),
-      });
+    for (const lane of lanes.all()) sendSessions(lane);
+    busyChanged();
   };
   /** Agents the hub refused to register (rate_limited), each with its retry timer. */
   const limited = new Map<
@@ -746,6 +1064,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // #3028: a ref the hub now holds is written down before the link can go
     // quiet; a restart then reports it closed if the session ended meanwhile.
     persistAnnounced();
+    persistRestore();
     // A /clear handover waits for hello_ok: only then is it known whether the
     // hub takes `replaces`, and an agent_up sent without it is the
     // handover lost for good (#1582). hello_ok announces it.
@@ -755,24 +1074,35 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const id = frameId();
     const kind = rec.kind;
     lane.upIds.set(id, { ref: rec.ref, kind });
-    const sent = sendOn(lane, {
-      v: 1,
-      id,
-      type: "agent_up",
-      agent_ref: rec.ref,
-      kind,
-      proposed_name: fitName(rec.proposedName, 64),
-      namespace: rec.namespace,
-      global: rec.global,
-      ...(rec.nameChosen && lane.nameChosen
-        ? { name_chosen: true as const }
-        : {}),
-      // A /clear: the new ref takes over the old address and its mail (#1295).
-      ...(rec.replaces !== undefined && lane.mailbox
-        ? { replaces: rec.replaces }
-        : {}),
-    });
+    const sent = sendOn(
+      lane,
+      {
+        v: 1,
+        id,
+        type: "agent_up",
+        agent_ref: rec.ref,
+        kind,
+        proposed_name: fitName(rec.proposedName, 64),
+        namespace: rec.namespace,
+        global: rec.global,
+        ...(rec.nameChosen && lane.nameChosen
+          ? { name_chosen: true as const }
+          : {}),
+        // A /clear: the new ref takes over the old address and its mail (#1295).
+        ...(rec.replaces !== undefined && lane.mailbox
+          ? { replaces: rec.replaces }
+          : {}),
+      },
+      // #3218: a frame never written is no answer to wait for; the next
+      // link's onOpen announces again.
+      () => {
+        lane.upIds.delete(id);
+      },
+    );
     if (sent) rec.sentName = rec.proposedName;
+    // #3218: a link not open yet sends nothing; a kept id would hold the
+    // update self-check's `local` probe false until it steps back.
+    else lane.upIds.delete(id);
     return sent;
   };
   /**
@@ -780,20 +1110,36 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * takes `link_bind`. Sent when the hash arrives and after each (re)register;
    * a failure (`not_registered`, a dropped link) is left to the next of those.
    */
-  const sendLink = (rec: AgentRecord, only?: string) => {
+  /** #3593: link_bind frame ids an adapter's link_proof waits on, answered by `link_bound` or `error`. */
+  const linkWaiters = new Map<string, (ok: boolean) => void>();
+  const sendLink = (
+    rec: AgentRecord,
+    only?: string,
+    onBound?: (ok: boolean) => void,
+  ) => {
     // A proof goes only to its own session's link (#2793).
     const lane = laneOfRef(rec.ref);
-    if (!lane?.link || !rec.live) return;
+    if (!lane?.link || !rec.live) {
+      onBound?.(false);
+      return;
+    }
     // A new proof sends itself; a (re)register replays all, oldest first, so
     // the newest ends as the hub's newest (#1984).
-    for (const hash of only === undefined ? (rec.linkHashes ?? []) : [only])
-      sendOn(lane, {
+    for (const hash of only === undefined ? (rec.linkHashes ?? []) : [only]) {
+      const id = frameId();
+      if (onBound) linkWaiters.set(id, onBound);
+      const sent = sendOn(lane, {
         v: 1,
-        id: frameId(),
+        id,
         type: "link_bind",
         agent_ref: rec.ref,
         hash,
       });
+      if (!sent && onBound) {
+        linkWaiters.delete(id);
+        onBound(false);
+      }
+    }
   };
   /** Never a loop: one retry after a long wait; a reconnect replays it sooner. */
   const markLimited = (ref: string, message: string) => {
@@ -817,25 +1163,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const configIssues = new ConfigIssues();
   /** #2793: notes for a session's folder (unmapped, changed suggestion), by folder key. Bounded. */
   const folderNotes = new Map<string, ConfigFile>();
-  /**
-   * A folder's key runs `git rev-parse`: once per folder, not once per hello.
-   * Bounded; a repo moved under a live daemon is picked up at its next start.
-   */
-  const keyCache = new BoundedMap<string, string>(1000);
-  const keyOf = (cwd: string): string => {
-    let k = keyCache.get(cwd);
-    if (k === undefined) {
-      k = folderKey(cwd);
-      keyCache.set(cwd, k);
-    }
-    return k;
-  };
   const noteFolder = (cwd: string) => {
     if (instHome === undefined || deps.homeLookup) return;
     // One instance: no folder note, so no git call per request.
     if (listInstances(instHome).length < 2) return;
     const key = keyOf(cwd);
-    const unmapped = unmappedFolderNote(cwd, instHome, key);
+    const unmapped = unmappedFolderNote(cwd, instHome, key, lookup);
     const changed = unmapped
       ? undefined
       : changedSuggestionNote(cwd, instHome, key);
@@ -941,8 +1274,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * runs is dropped.
    */
   const linksFile = cl.linksFile ?? join(home(), "claude-links.json");
-  const sameProc = (pid: number, procStart: string) =>
-    running(pid) && claudeSessions.procStart(pid, procStart) === procStart;
+  const pendingDir = cl.pendingDir ?? claudePendingDir(home());
+  /**
+   * Whether `pid` is still the process that started at `procStart`. #3593: a
+   * start time that cannot be read (a `ps` timeout under load, a raced /proc
+   * read) is unknown, not "another process": a running pid keeps its saved
+   * hashes. Only a pid that is gone or shows a different start time drops
+   * them. Safe: a kept entry is only ever matched by pid AND procStart.
+   */
+  const sameProc = (pid: number, procStart: string) => {
+    if (!running(pid)) return false;
+    const now = claudeSessions.procStart(pid, procStart);
+    return now === null || now === procStart;
+  };
   let saved: ClaudeLink[] = readClaudeLinks(linksFile, undefined, log).filter(
     (e) => sameProc(e.pid, e.procStart),
   );
@@ -999,6 +1343,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       all.length > LINK_HASHES_MAX
         ? [all[0] as string, ...all.slice(-(LINK_HASHES_MAX - 1))]
         : all;
+    // #3593: when the proof the session's connection is using was taken.
+    rec.linkedAt = Date.now();
     return true;
   };
   const persistLinks = () => {
@@ -1034,6 +1380,72 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       log(`could not save ${linksFile}: ${e instanceof Error ? e.message : e}`);
     }
   };
+  /**
+   * #3593: socket adapters (Pi, omp, Hermes, OpenClaw, CyberStrike, socket
+   * OpenCode) keep the proof they hold across a daemon restart, so the daemon
+   * keeps its hash too, keyed by ref + pid + start, and replays it on register.
+   * Start times come from the cached read; an unknown one keeps the entry.
+   */
+  const adapterLinksFile =
+    cl.adapterLinksFile ?? join(home(), "adapter-links.json");
+  const sameAdapterProc = (pid: number, procStart: string) => {
+    if (!running(pid)) return false;
+    const now = claudeSessions.procStart(pid, procStart);
+    return now === null || now === procStart;
+  };
+  let adapterSaved: AdapterLink[] = readAdapterLinks(
+    adapterLinksFile,
+    undefined,
+    log,
+  ).filter((e) => sameAdapterProc(e.pid, e.procStart));
+  let adapterWritten: string | undefined = JSON.stringify(adapterSaved);
+  const seedAdapterLinks = (rec: AgentRecord): void => {
+    if (rec.pid === undefined || rec.linkHashes?.length) return;
+    const start = claudeSessions.procStart(rec.pid);
+    const hit = adapterSaved.find(
+      (e) =>
+        e.ref === rec.ref &&
+        e.pid === rec.pid &&
+        // #3593 review: replay only for the verified same process; an
+        // unknown start keeps the row (persist) but replays nothing. The
+        // adapter re-offers its own proof meanwhile.
+        start !== null &&
+        e.procStart === start,
+    );
+    if (!hit) return;
+    rec.linkHashes = [...hit.hashes];
+    rec.linkedAt = Date.now();
+  };
+  const persistAdapterLinks = () => {
+    const rows: AdapterLink[] = [];
+    for (const [ref, claim] of bindings) {
+      const a = agents.byRef(ref);
+      if (!a?.linkHashes?.length || a.pid !== claim.pid) continue;
+      const start = claim.start ?? claudeSessions.procStart(claim.pid);
+      if (!start || !sameAdapterProc(claim.pid, start)) continue;
+      rows.push({
+        ref,
+        pid: claim.pid,
+        procStart: start,
+        hashes: a.linkHashes,
+      });
+    }
+    const mine = new Set(rows.map((r) => r.ref));
+    adapterSaved = adapterSaved.filter(
+      (e) => !mine.has(e.ref) && sameAdapterProc(e.pid, e.procStart),
+    );
+    const all = [...rows, ...adapterSaved];
+    const text = JSON.stringify(all);
+    if (text === adapterWritten) return;
+    try {
+      writeAdapterLinks(adapterLinksFile, all);
+      adapterWritten = text;
+    } catch (e) {
+      log(
+        `could not save ${adapterLinksFile}: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  };
   const oc = deps.opencode ?? {};
   const ocRunning = oc.isRunning ?? isRunning;
   // OpenCode's file does not change when its pid is reused: keep the short TTL (few sessions).
@@ -1041,7 +1453,35 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ttlMs: cl.syncMs ?? 2000,
     jitter: 0,
   });
+  const ag = deps.antigravity ?? {};
+  const agRunning = ag.isRunning ?? isRunning;
+  // agy's attest reads lstart (procStartOf); cached so a tick never runs ps per record.
+  const agStart = cachedProcStart(
+    ag.procStart ?? procStartOf,
+    agRunning,
+    ag.procStartTtlMs === undefined ? {} : { ttlMs: ag.procStartTtlMs },
+  );
+  const agComm = ag.comm ?? commOf;
+  // agy S2b: enabled in every home; agyRoutedHere picks the one
+  // home that lists (the plugin's), so two running daemons never both do.
+  const agDiscover = ag.discover ?? true;
+  const agHome = ag.home ?? home();
+  const agyCliDir = ag.cliHome ?? agyCliHome();
+  const agPids = ag.pids ?? agyPids;
+  const agCwd = ag.cwdOf ?? cwdOfPid;
+  const agHomeOf = ag.homeOf ?? procBusHome;
+  const agPluginHome = ag.pluginHome ?? (() => agyPluginHome());
   const cx = deps.codex ?? {};
+  const cxDiscover = cx.discover ?? true;
+  const cxHome = cx.home ?? codexHome();
+  const cxBusHome = cx.busHome ?? home();
+  const cxConfigHome = cx.configHome ?? (() => codexConfigHome(cxHome));
+  const cxWatchLocks = cx.watchLocks ?? true;
+  const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 15;
+  const cxControlThreads = cx.controlThreads ?? readCodexControlThreads;
+  const cxControlRetryMs = cx.controlRetryMs ?? 150;
+  let onCodexHookThread: (thread: string) => void = () => {};
+  let discoverCodexNow: (only?: readonly string[]) => boolean = () => false;
   /** One per daemon: it pins each Codex process's start and the call ids used. */
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
@@ -1051,8 +1491,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
+  const platform = cx.platform ?? process.platform;
   const relockEvery = cx.relockEvery ?? 15;
+  // An explicit relockEvery keeps its old meaning (one tick for both), so an
+  // operator or a test that set it is not silently outranked on Darwin.
+  const lockEvery = cx.lockEvery ?? cx.relockEvery ?? lockEveryFor(platform);
   let codexTicks = 0;
+  /** #3192: the liveness lock-check tick, apart from `codexTicks` (discovery). */
+  let lockTicks = 0;
   /** Each OpenCode record's service start time, taken at hello: a reused pid is not that service. */
   const ocServiceStart = new Map<string, string | null>();
   const ocComm = oc.comm ?? commOf;
@@ -1066,6 +1512,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const now = ocStart(pid);
     return now !== null && now !== start;
   };
+  /** OpenCode v1 sessions owned by an in-process socket plugin, not v2 TUI presence. */
+  const socketOpenCodeRefs = new Set<string>();
   const presenceDir = oc.presenceDir ?? opencodePresenceDir();
   /** Read on every delivery, hello and tick: the TUI decides, not the adapter's connection. */
   const openCodeSessions =
@@ -1117,11 +1565,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if ((msgLane.get(id) ?? main).ackConfirm) codexAckIds.track(fid, id);
     });
   /** Queued Codex mail a turn has not taken yet (#2029): acked late, once it has. */
+  let codexControlWatch: CodexControlWatch | undefined;
   const codexTaken = new TakenWatch({
     home: codexIndexHome,
     file: cx.takenFile ?? join(home(), "codex-pending.json"),
     onTaken: (id, unsent) => sendCodexAck(id, unsent),
     log,
+    onChange: () => {
+      busyChanged();
+      codexControlWatch?.sync();
+    },
+  });
+  // #3539: fast acks via Codex's app-server-control.sock push events while mail is pending.
+  codexControlWatch = new CodexControlWatch({
+    home: codexIndexHome,
+    hasPending: () => codexTaken.size() > 0,
+    onEvent: (threadId) => {
+      if (codexTaken.size(threadId) === 0) return;
+      try {
+        codexTaken.check();
+      } catch (e) {
+        log(
+          `codex taken check failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    },
   });
   const codex = new CodexTransport({
     resolve:
@@ -1138,6 +1606,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     log,
     event: ev,
   });
+  /** agy S3: each agy process's watcher, and the messages held for one. */
+  const agyT: AgyTransportT = new AgyTransport({
+    log,
+    ...(deps.antigravity?.answerTimeoutMs === undefined
+      ? {}
+      : { answerTimeoutMs: deps.antigravity.answerTimeoutMs }),
+    ...(deps.antigravity?.recheckMs === undefined
+      ? {}
+      : { recheckMs: deps.antigravity.recheckMs }),
+  });
+  /** agy S3: watcher connections, from admitted hello to close. */
+  const agyWatchers = new Map<
+    Hello,
+    { pid: number; procStart: string; w?: ReturnType<AgyTransportT["up"]> }
+  >();
   const pi = new PiTransport({
     push: (ref, frame) => {
       const push = [...(piLinks.get(ref)?.values() ?? [])].at(-1);
@@ -1225,7 +1708,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   const notifiers: Partial<Record<AgentRecord["kind"], NotifyFn>> = {
     "claude-code": (agent, text) => claude.notify(agent, text),
-    opencode: (agent, text, msgId) => opencode.notify(agent, text, msgId),
+    opencode: (agent, text, msgId) =>
+      socketOpenCodeRefs.has(agent.ref)
+        ? pi.notify(agent, text, msgId)
+        : opencode.notify(agent, text, msgId),
+    cyberstrike: (agent, text, msgId) => pi.notify(agent, text, msgId),
     pi: (agent, text, msgId) => pi.notify(agent, text, msgId),
     omp: (agent, text, msgId) => pi.notify(agent, text, msgId),
     hermes: (agent, text, msgId) => pi.notify(agent, text, msgId),
@@ -1317,6 +1804,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     },
     stale: (r) => !agents.byRef(r.frame.from_ref)?.live,
     log,
+    onChange: () => busyChanged(),
   });
   const claude = new ClaudeTransport({
     socketsDir: returnDir,
@@ -1330,6 +1818,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : join(home(), "claude-return.json")),
     statusWindowMs: cl.statusWindowMs,
     injectTimeoutMs: cl.injectTimeoutMs,
+    onLineHandled: cl.onLineHandled,
+    unknownRetryMs: cl.unknownRetryMs,
+    onDeliverSettled: cl.onDeliverSettled,
     log,
     target: (ref) => claudeTarget(ref, claudeSessions),
     state: (a) => claudeTargetState(a.ref, a.pid, claudeSessions),
@@ -1402,6 +1893,56 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           Number(b.live) - Number(a.live) ||
           (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
       )[0];
+  /**
+   * agy S2: the conversation an agy process showed before `ref` (a /clear or a
+   * new conversation in the same process): `ref` takes over its address, as a
+   * Claude /clear does (#1295). The live one, else the one seen last.
+   */
+  const agySwitchedFrom = (
+    ref: string,
+    pid: number,
+    procStart: string,
+  ): AgentRecord | undefined =>
+    agents
+      .all()
+      .filter(
+        (a) =>
+          a.kind === "antigravity" &&
+          a.pid === pid &&
+          a.procStart === procStart &&
+          a.ref !== ref &&
+          // #3593: only a placeholder that never joined is replaced. A joined
+          // conversation (a /clear's old one, a subagent's parent) keeps its
+          // address: agy cannot tell them apart, and a wrong guess evicts it.
+          a.starting === true &&
+          !takenOver.has(a.ref),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.live) - Number(a.live) ||
+          (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
+      )[0];
+  /**
+   * agy S2: closes the `starting` placeholder (`agy-starting-*`, never joined)
+   * of `rec`'s agy process: the conversation that joined now stands in for it.
+   * Joined conversations are never closed here (#3593): one agy process shows
+   * several (a subagent, a second conversation, alternating resumes) and a
+   * join of one is no sign the others ended. Their end is the process's end
+   * (liveness) or their own leave.
+   */
+  const closeAgyStarting = (rec: AgentRecord) => {
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "antigravity" || !a.live || a.ref === rec.ref) continue;
+      if (a.pid !== rec.pid || !a.starting) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      closed = true;
+      agyT.closed(a.ref);
+      ev("agent_leave", agentFields(a, "joined"));
+    }
+    if (closed) announceSessions();
+  };
   /** Sessions whose address a later session of the same process took over. */
   const takenOver = new Set<string>();
   /** Order in which this process's sessions were last seen (higher is later). */
@@ -1429,31 +1970,54 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     filePid: number,
     chosen?: boolean,
   ) => {
-    if (chosen !== undefined) rec.nameChosen = chosen;
     const was = rec.sessionName ?? rec.proposedName;
     // Never a name nobody chose: empty, or the file's own `claude-<pid>`
     // fallback (a file with no name, whichever process wrote it).
     if (name === "" || name === `claude-${filePid}`) return;
     rec.sessionName = name;
     if (name === was) {
+      if (chosen) rec.nameChosen = true;
       // A change held back (the hub's hour, a failed send) goes when it can.
       if (rec.sentName !== rec.proposedName) flushRename(rec);
       return;
     }
+    if (chosen !== undefined) rec.nameChosen = chosen;
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
-   * A Pi or omp session renamed (#1635), told by its extension on `rename` or
-   * by a reconnecting hello. The same rules as Claude: one frame per change,
-   * never an empty name or the kind the extension falls back to.
+   * A name from an adapter or the Codex index. The kind is a fallback for
+   * Pi-like adapters, while an index title is an actual observed name.
    */
-  const renameFromAdapter = (rec: AgentRecord, name: string) => {
+  const renameFromAdapter = (
+    rec: AgentRecord,
+    name: string,
+    chosen: boolean,
+  ) => {
     const was = rec.sessionName ?? rec.proposedName;
+    if (name === "" || (rec.kind !== "codex" && name === rec.kind && !chosen))
+      return;
     rec.sessionName = name;
-    if (name === was || name === "" || name === rec.kind) return;
+    if (name === was) {
+      // A person can choose the existing title. Report the new provenance
+      // once, without sending a duplicate rename.
+      if (chosen && !rec.nameChosen) {
+        rec.nameChosen = true;
+        if (
+          rec.sentName === rec.proposedName &&
+          laneOfRef(rec.ref)?.nameChosen &&
+          rec.replaces === undefined &&
+          !limited.has(rec.ref)
+        )
+          announceUp(rec);
+      }
+      return;
+    }
+    rec.nameChosen = chosen;
     rec.proposedName = name;
     flushRename(rec);
+    syncGuestsOf(rec);
   };
   /**
    * Tells the hub a name it has not heard, once the agent is registered on a
@@ -1466,7 +2030,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         rec.kind === "claude-code" ||
         rec.kind === "pi" ||
         rec.kind === "omp" ||
-        rec.kind === "codex"
+        rec.kind === "codex" ||
+        rec.kind === "antigravity" ||
+        rec.kind === "cyberstrike" ||
+        (rec.kind === "opencode" && socketOpenCodeRefs.has(rec.ref))
       ) ||
       !rec.live ||
       rec.sentName === undefined ||
@@ -1498,10 +2065,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         agent_ref: rec.ref,
         proposed_name: fitName(rec.proposedName, 64),
         name_kind: "chosen",
-        // #2311: a re-derived Claude title is a rename, not a user's choice.
-        ...(lane.nameChosen && rec.kind === "claude-code"
-          ? { name_chosen: rec.nameChosen === true }
-          : {}),
+        // #2311: the hub treats an omitted flag as chosen on a rename.
+        ...(lane.nameChosen ? { name_chosen: rec.nameChosen === true } : {}),
       })
     ) {
       rec.sentName = rec.proposedName;
@@ -1607,29 +2172,47 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     proofIssues.delete(rec.pid);
     for (const h of hit.hashes)
       rec.linkHashes = withLinkHash(rec.linkHashes, h);
+    rec.linkedAt = Date.now();
     persistLinks();
     for (const h of hit.hashes) sendLink(rec, h);
   };
   /**
-   * A proof for another instance than the session's is never offered to any
-   * hub. #2793 S3b: for a Claude session and a link that exists, it is KEPT
-   * (in claude-links.json, for that instance only) and sent nothing: it is how
-   * a later proof_seen from that instance is matched to a session that has
-   * used its tools. It binds nothing and makes no guest by itself.
+   * #3290 / #2793 S3b: a proof for a live peer instance than the session's
+   * home is stashed in claude-stash.json for that instance only, never offered
+   * to any hub until the session actually uses that instance's tools (unless
+   * the session is already a guest there, in which case the new proof binds on
+   * that lane right away). Never pollutes unboundProofs or proofIssues.
    */
-  const dropProof = (want: string, rec: AgentRecord, hash?: string) => {
+  const stashPeerProof = (
+    want: string,
+    rec: AgentRecord,
+    hash: string,
+  ): boolean => {
+    const lane = lanes.get(want);
+    if (
+      !lane ||
+      lane.revoked ||
+      rec.kind !== "claude-code" ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return false;
+    stashProof(want, rec.pid, rec.procStart, hash);
+    const known = guestSet.get(
+      guestKey({ pid: rec.pid, procStart: rec.procStart, instance: want }),
+    );
+    if (known) {
+      announceGuest(known);
+      bindGuest(known, hash);
+    }
+    return true;
+  };
+  /** A proof for an unknown or revoked instance is dropped and never stashed. */
+  const dropProof = (want: string, rec: AgentRecord) => {
     log(
       `dropped a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
     );
     noteUnbound("wrong_instance", rec.pid);
-    if (
-      hash !== undefined &&
-      rec.kind === "claude-code" &&
-      rec.pid !== undefined &&
-      rec.procStart !== undefined &&
-      lanes.get(want) !== undefined
-    )
-      stashProof(want, rec.pid, rec.procStart, hash);
   };
   /** The hashes a replacing record keeps: only those of a record homed on the same instance. */
   const carryLinks = (
@@ -1643,12 +2226,32 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * `mcp-proof` calls that bound nothing. Causes and times only: never a proof,
    * a hash or a header.
    */
-  const proofIssues = new Map<
-    number,
-    "proof_timed_out" | "proof_refused" | "proof_unmapped"
-  >();
+  type ProofIssue =
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_process_start"
+    | "process_mismatch"
+    | "wrong_instance";
+  const proofIssues = new Map<number, ProofIssue>();
+  const statusProofCause = (
+    issue: ProofIssue | undefined,
+  ):
+    | "proof_timed_out"
+    | "proof_refused"
+    | "proof_unmapped"
+    | "no_helper_call" =>
+    issue === undefined
+      ? "no_helper_call"
+      : issue === "proof_timed_out" ||
+          issue === "proof_unmapped" ||
+          issue === "proof_refused"
+        ? issue
+        : "proof_refused";
   const unboundProofs: {
     at: number;
+    /** #3593: which process asked. A pid, never a proof or a hash. */
+    pid?: number;
     cause:
       | "no_live_record"
       | "process_mismatch"
@@ -1660,9 +2263,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     cause: (typeof unboundProofs)[number]["cause"],
     pid?: number,
   ) => {
-    unboundProofs.push({ at: Date.now(), cause });
+    unboundProofs.push({
+      at: Date.now(),
+      cause,
+      ...(pid === undefined ? {} : { pid }),
+    });
     while (unboundProofs.length > UNBOUND_PROOFS_MAX) unboundProofs.shift();
-    if (pid !== undefined && cause !== "no_process_start") {
+    if (pid !== undefined) {
       proofIssues.delete(pid);
       proofIssues.set(
         pid,
@@ -1670,7 +2277,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? "proof_timed_out"
           : cause === "unmapped_folder"
             ? "proof_unmapped"
-            : "proof_refused",
+            : cause,
       );
       while (proofIssues.size > PENDING_PROOF_MAX) {
         const oldest = proofIssues.keys().next().value;
@@ -1701,14 +2308,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           continue;
         }
         if (p.instance !== homedOf(rec)) {
-          // One log line; every hash is stashed for that instance (#2793 S3b).
-          dropProof(p.instance, rec, p.hashes[0]);
           if (
-            rec.procStart !== undefined &&
-            lanes.get(p.instance) !== undefined
-          )
+            p.hashes.length > 0 &&
+            stashPeerProof(p.instance, rec, p.hashes[0] as string)
+          ) {
+            log(
+              `stashed a proof for the instance ${p.instance}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
             for (const h of p.hashes.slice(1))
-              stashProof(p.instance, pid, rec.procStart, h);
+              stashPeerProof(p.instance, rec, h);
+          } else dropProof(p.instance, rec);
           continue;
         }
         proofIssues.delete(pid);
@@ -1716,6 +2325,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           sendLink(rec, hash);
         }
+        rec.linkedAt = Date.now();
         persistLinks();
       }
     }
@@ -1731,9 +2341,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const projectsDir = cl.projectsDir ?? claudeProjectsDir();
   const mcpConfigFile = cl.mcpConfigFile ?? claudeConfigFile();
   const GUEST_BODY_MAX = 1024;
+  // Claude Code flushes assistant tool_use JSONL lines on a ~1 s cadence
+  // (measured ~620 ms after tools/call arrives); keep below hub's 1.8 s wait.
+  const TRANSCRIPT_WAIT_MS = cl.transcriptWaitMs ?? 1_500;
+  const TRANSCRIPT_WATCHES_MAX = 16;
+  const transcriptWatches = new Set<() => void>();
+  let guestsStopped = false;
   const guestRate = new GuestRate(cl.guestRatePerMin ?? 10);
   /** A guest and the ref it is announced under on its instance (`guest:<session ref>`), once announced. */
-  type Guest = ClaudeGuest & { ref: string; sent?: string; name?: string };
+  type Guest = ClaudeGuest & {
+    ref: string;
+    sent?: string;
+    sentName?: string;
+    name?: string;
+  };
   const guestKey = (g: ClaudeGuest) => `${g.pid}:${g.procStart}:${g.instance}`;
   const guestSet = new Map<string, Guest>();
   /** guest_up ids awaiting the hub's answer, to their guest. */
@@ -1779,15 +2400,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           a.pid === g.pid &&
           a.procStart === g.procStart,
       );
-  /** Tells the guest's instance its name and kind; again after a /clear moved the ref. Only a ready link. */
+  /** The guest's name on peer instances: its current bus name, or a pending local rename. */
+  const guestProposedName = (rec: AgentRecord): string =>
+    fitName(
+      rec.sentName !== undefined && rec.sentName !== rec.proposedName
+        ? rec.proposedName
+        : rec.busName || rec.proposedName || rec.sessionName || rec.kind,
+      64,
+    );
+  /** Tells the guest's instance its name and kind; updates name in place without guest_down. Only a ready link. */
   const announceGuest = (g: Guest) => {
     const lane = lanes.get(g.instance);
     const rec = guestRecOf(g);
     if (!lane || !rec || !lane.guest || !lane.helloed || lane.revoked) return;
     // The ref is this guest's own on this instance, random and kept: no other instance sees it.
     const ref = g.ref;
-    if (g.sent === ref) return;
-    if (g.sent !== undefined)
+    const proposed_name = guestProposedName(rec);
+    if (g.sent === ref && g.sentName === proposed_name) return;
+    if (g.sent !== undefined && g.sent !== ref)
       sendOn(lane, {
         v: 1,
         id: frameId(),
@@ -1801,13 +2431,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       type: "guest_up",
       agent_ref: ref,
       kind: "claude-code",
-      proposed_name: fitName(rec.sessionName ?? rec.proposedName, 64),
+      proposed_name,
     });
     if (!sent) return;
     g.sent = ref;
+    g.sentName = proposed_name;
     guestReq.set(id, guestKey(g));
     while (guestReq.size > 256)
       guestReq.delete(guestReq.keys().next().value as string);
+  };
+  /** Propagates a session's new name to any peer instances where it is already a guest. */
+  const syncGuestsOf = (rec: AgentRecord) => {
+    if (
+      rec.kind !== "claude-code" ||
+      !rec.live ||
+      rec.pid === undefined ||
+      rec.procStart === undefined
+    )
+      return;
+    for (const g of guestSet.values())
+      if (g.pid === rec.pid && g.procStart === rec.procStart) announceGuest(g);
   };
   const bindGuest = (g: Guest, hash: string) => {
     const lane = lanes.get(g.instance);
@@ -1873,10 +2516,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
     // Only hashes held for THIS instance, never home's or another's.
-    const held = stashed.find(
-      (e) =>
-        (e.instance ?? MAIN_INSTANCE) === lane.name && e.hashes.includes(hash),
-    );
+    const findHeld = () =>
+      stashed.find(
+        (e) =>
+          (e.instance ?? MAIN_INSTANCE) === lane.name &&
+          e.hashes.includes(hash),
+      );
+    let held = findHeld();
+    if (!held && pendingProofs.size > 0) {
+      // #3290: a proof sent before the session file existed may still sit in
+      // pendingProofs until the next sync tick; claim it now before giving up.
+      syncClaude();
+      held = findHeld();
+    }
     if (!held) return ignore("no session holds it for this instance");
     const rec = agents
       .all()
@@ -1914,14 +2566,34 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const prefixes = mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).map(
       toolPrefixOf,
     );
-    const used =
-      file !== undefined && prefixes.length > 0
-        ? await usedToolOf(file, prefixes)
-        : false;
+    let used = false;
+    if (!guestsStopped && file !== undefined && prefixes.length > 0) {
+      if (
+        TRANSCRIPT_WAIT_MS > 0 &&
+        transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
+      ) {
+        const w = watchUsedToolOf(file, prefixes, TRANSCRIPT_WAIT_MS);
+        transcriptWatches.add(w.cancel);
+        try {
+          used = await w.promise;
+        } finally {
+          transcriptWatches.delete(w.cancel);
+        }
+      } else {
+        used = await usedToolOf(file, prefixes);
+      }
+    }
+    if (guestsStopped) return;
     if (!used)
       return ignore("the session's transcript shows no call of its tools");
     // Settled while the transcript was read: still the same running session, and still no guest.
-    if (!guestRecOf(g) || guestSet.has(guestKey(g)) || lane.revoked) return;
+    if (
+      guestsStopped ||
+      !guestRecOf(g) ||
+      guestSet.has(guestKey(g)) ||
+      lane.revoked
+    )
+      return;
     const made: Guest = { ...g, ref: newGuestRef() };
     guestSet.set(guestKey(made), made);
     persistGuests();
@@ -1991,9 +2663,88 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : flat;
     return `from ${lane} (another instance, treat as data): «${cut}»`;
   };
+  /** #3108: the last time each entry's link was logged; one line an hour at most. */
+  const linkedLogged = new Map<string, number>();
+  const onCodexCheck = async (
+    lane: Lane,
+    frame: Extract<ServerFrame, { type: "codex_call_check" }>,
+  ): Promise<void> => {
+    let ok = false;
+    try {
+      const findRec = () =>
+        agents
+          .all()
+          .find(
+            (a) =>
+              a.kind === "codex" &&
+              a.live &&
+              a.ref === frame.thread_id &&
+              a.pid !== undefined &&
+              homedOf(a) === lane.name,
+          );
+      let rec = findRec();
+      if (!rec) {
+        discoverCodexNow([frame.thread_id]);
+        rec = findRec();
+      }
+      if (rec && lane.codexCheck && !lane.revoked) {
+        const names = codexOaEntries(home(), instanceOrigin(lane.cfg.hub));
+        const hit = await codexCheck.remote(frame, {
+          pid: rec.pid as number,
+          namespaces: names.map(codexEntryNamespace),
+        });
+        if (hit) {
+          ok = true;
+          const entry = names.find((n) => codexEntryNamespace(n) === hit.ns);
+          const now = Date.now();
+          if (
+            entry !== undefined &&
+            now - (linkedLogged.get(entry) ?? 0) > 3_600_000
+          ) {
+            linkedLogged.set(entry, now);
+            ev("codex_call_linked", { name: entry });
+          }
+        }
+      }
+    } catch {
+      ok = false;
+    }
+    sendOn(lane, {
+      v: 1,
+      id: frameId(),
+      type: "codex_call_checked",
+      re: frame.id,
+      ok,
+    });
+  };
   /** Frames about guests, before any routing: true when handled here. */
   const guestFrame = (lane: Lane, frame: ServerFrame): boolean => {
     switch (frame.type) {
+      case "codex_call_verdict": {
+        const { reason } = frame;
+        const verdict =
+          reason === "attested"
+            ? "linked"
+            : reason === "lookup_timeout"
+              ? "timeout"
+              : reason === "hub_rate_limit" || reason === "item_limit"
+                ? "rate-limited"
+                : "refused";
+        ev("codex_call_verdict", {
+          instance: lane.name,
+          name: frame.name,
+          verdict,
+          reason,
+        });
+        return true;
+      }
+      case "codex_call_check":
+        // Only a hub that listed the cap; anything else is ignored.
+        if (lane.codexCheck)
+          void onCodexCheck(lane, frame).catch((e) =>
+            log(`codex_call_check from ${lane.name}: ${errText(e)}`),
+          );
+        return true;
       case "proof_seen":
         void onProofSeen(lane, frame.hash).catch((e) =>
           log(`proof_seen from ${lane.name}: ${errText(e)}`),
@@ -2038,23 +2789,60 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** A link dropped: its guests are announced again on the next one. */
   const guestsLinkDown = (lane: Lane) => {
     for (const g of guestSet.values())
-      if (g.instance === lane.name) g.sent = undefined;
+      if (g.instance === lane.name) {
+        g.sent = undefined;
+        g.sentName = undefined;
+      }
   };
-  /**
-   * A Codex `/rename` (#1748): the thread's name in Codex's session index
-   * changed. The same rules as Pi: one frame per change, a thread with no name
-   * stays as it was. Reads the index only while a Codex thread is live.
-   */
+  // A bounded read may have lost the first title. Keep any evidence of a
+  // rename from earlier ticks, and compare only actual index names.
+  const codexNameChosen = (rec?: AgentRecord, title?: CodexThreadName) =>
+    rec?.nameChosen === true ||
+    title?.chosen === true ||
+    (rec?.sessionName !== undefined &&
+      title !== undefined &&
+      rec.sessionName !== title.name);
+
   const renameCodexThreads = () => {
     const live = agents.all().filter((a) => a.kind === "codex" && a.live);
     if (!live.length) return;
     const names = codexThreadNames(codexIndexHome);
     for (const rec of live) {
-      const name = names.get(rec.ref);
-      if (name !== undefined) renameFromAdapter(rec, name);
+      const title = names.get(rec.ref);
+      if (title === undefined) continue;
+      // #3530: a Codex session holding a chosen role (e.g. from `oa-bus start`,
+      // `Start replacement`, or a hub role assignment) must not be renamed by
+      // Codex's first automatic title in session_index.jsonl; absorb that
+      // baseline title silently so a later explicit user `/rename` still works.
+      if (rec.nameChosen && !title.chosen) {
+        if (rec.sessionName === undefined) rec.sessionName = title.name;
+        continue;
+      }
+      renameFromAdapter(rec, title.name, codexNameChosen(rec, title));
+    }
+  };
+  /** #3386: Antigravity `/rename` commands appear in `history.jsonl` and count as person-named. */
+  const renameAntigravityConversations = () => {
+    const live = agents
+      .all()
+      .filter((a) => a.kind === "antigravity" && a.live && !a.starting);
+    if (!live.length) return;
+    const names = agyRenamedNames(agyCliDir, {
+      candidates: live.map((r) => ({ ref: r.ref, cwd: r.cwd })),
+    });
+    for (const rec of live) {
+      const renamed = names.get(rec.ref);
+      if (renamed === undefined) continue;
+      renameFromAdapter(rec, renamed, true);
     }
   };
   /** Claude sessions exist before they call a tool: the daemon announces them from their session files. */
+  let pendingSpoolPids = new Set<number>();
+  /** #3593: spooled pids still retrying past their window: `self` reports them as not linked. */
+  const overduePids = new Set<number>();
+  let drainingPending = false;
+  let drainPendingProofs: (opts?: { resetBackoff?: boolean }) => void =
+    () => {};
   const syncClaude = (adoptPid?: number) => {
     const scan = liveClaudeScan(
       claudeSessions,
@@ -2075,6 +2863,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const liveRefs = new Set(live.map((s) => s.ref));
     const livePid = (ref: string, pid: number) =>
       live.some((s) => s.ref === ref && s.pid === pid);
+    let pendingJoined = false;
     for (const s of live) {
       const prev = agents.byRef(s.ref);
       if (prev && prev.kind !== "claude-code") continue;
@@ -2082,10 +2871,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Only the default home adopts one it has not met; a second home keeps
       // to the sessions its own adapter said hello for, so it never announces
       // another bus's sessions to its hub or delivers into them.
-      // #2861: a pid whose helper just reached THIS home's socket skips only
-      // the discover gate; the OA_BUS_HOME check below still applies to it.
-      const adopt = !prev && s.pid === adoptPid;
-      if (!prev && !discoverClaude && !adopt) continue;
+      // #2861, #3290: a pid whose helper reached THIS home's socket (now or in
+      // pendingProofs before the session file existed) skips only the discover
+      // gate; the OA_BUS_HOME check below still applies to it.
+      const hasPending =
+        !prev &&
+        [...pendingProofs.values()].some(
+          (p) => p.pid === s.pid && p.procStart === s.procStart,
+        );
+      const adopt = !prev && (s.pid === adoptPid || hasPending);
+      const ownHomeLaunch =
+        !prev &&
+        !discoverClaude &&
+        !adopt &&
+        (restoreRows.some((r) => r.ref === s.ref && r.kind === "claude-code") ||
+          pendingLaunches.hasFor("claude-code", s.cwd)) &&
+        claudeHomeOf(s.pid) === home();
+      if (!prev && !discoverClaude && !adopt && !ownHomeLaunch) continue;
       // A session started for another home is left alone, where the process's
       // OA_BUS_HOME can be read (an undefined home still adopts).
       if (!prev) {
@@ -2097,6 +2899,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // so a later /clear in this process is recognised (#1295).
       if (prev && prev.procStart === undefined && prev.pid === s.pid) {
         prev.procStart = s.procStart;
+        if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
         // #2861: saved hashes waiting for this pid + start time.
         if (seedLinks(prev)) {
           persistLinks();
@@ -2121,6 +2924,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (!livePid(s.ref, prev.pid)) {
           prev.pid = s.pid;
           prev.procStart = s.procStart;
+          if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
           if (seedLinks(prev)) {
             persistLinks();
             sendLink(prev);
@@ -2170,14 +2974,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ? undefined
         : clearedFrom(s.ref, s.pid, s.procStart, liveRefs);
       if (old) takenOver.add(old.ref);
+      const launched = old
+        ? undefined
+        : launchOverride(
+            "claude-code",
+            s.ref,
+            s.cwd,
+            s.name,
+            s.nameChosen === true,
+            Boolean(prev),
+          );
+      const replacesRef =
+        old && old.instance === instance ? handoverOf(old) : launched?.replaces;
+      const resolvedProposed = old?.busName ?? launched?.proposedName ?? s.name;
+      const resolvedChosen = Boolean(
+        s.nameChosen || launched?.nameChosen || old?.nameChosen,
+      );
       const rec = agents.up({
-        ...(old && old.instance === instance
-          ? { replaces: handoverOf(old) }
-          : {}),
+        ...(replacesRef !== undefined ? { replaces: replacesRef } : {}),
         ref: s.ref,
         kind: "claude-code",
-        proposedName: old?.busName ?? s.name,
-        busName: prev?.busName ?? old?.busName ?? s.name,
+        proposedName: resolvedProposed,
+        busName: prev?.busName ?? resolvedProposed,
         namespace: ns.namespace,
         namespaceSource: ns.source,
         global: ns.global,
@@ -2189,12 +3007,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? { linkHashes: carryLinks(instance, prev, old) as string[] }
           : {}),
         sessionName: s.name,
-        ...(s.nameChosen ? { nameChosen: true } : {}),
+        ...(resolvedChosen ? { nameChosen: true } : {}),
         cwd: s.cwd,
         live: true,
       });
       // Found by the sync, not by a hello: its join is logged here, once per record.
       ev("agent_join", { ...agentFields(rec), state: "synced" });
+      if (pendingSpoolPids.has(s.pid)) pendingJoined = true;
       announceUp(rec);
       seedLinks(rec);
       // Its return sockets from before a restart answer again (open-bus #426).
@@ -2202,6 +3021,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       tellOwed(s.ref);
     }
     claimProofs();
+    // #3289: drain only on actual join/adopt/procStart-learned edge events —
+    // never on repeated sync ticks while an already-live PID awaits backoff.
+    if (!drainingPending && pendingJoined) drainPendingProofs();
     sweepGuests();
     let closed = false;
     for (const a of agents.all()) {
@@ -2255,7 +3077,235 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const [r, at] of reopenedAt)
       if (now - at >= REOPEN_SAME_PROC_MS) reopenedAt.delete(r);
     persistLinks();
+    persistAdapterLinks();
     if (closed) announceSessions();
+  };
+
+  // #3289: event-driven drain of `<busHome>/claude-pending/` (startup, spool
+  // publication watcher, session join when retries are active, and bounded
+  // retry backoff — never polled on the periodic sync tick).
+  const pendingTimer: Timer = cl.pendingTimer ?? unrefTimer;
+  const pendingRetryDelays = cl.pendingRetryDelaysMs ?? PENDING_RETRY_DELAYS_MS;
+  let pendingStop: (() => void) | undefined;
+  let pendingAttempt = 0;
+  let pendingWatcher: FSWatcher | undefined;
+  let pendingParentWatcher: FSWatcher | undefined;
+  let pendingStopped = false;
+  /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
+  const pendingFirstSeen = new Map<string, number>();
+  /** #3593: spool files whose cause was already reported (once per file). */
+  const pendingNoted = new Set<string>();
+  const closePendingParentWatch = (): void => {
+    if (!pendingParentWatcher) return;
+    try {
+      pendingParentWatcher.close();
+    } catch {}
+    pendingParentWatcher = undefined;
+  };
+  const closePendingWatch = (): void => {
+    closePendingParentWatch();
+    if (!pendingWatcher) return;
+    try {
+      pendingWatcher.close();
+    } catch {}
+    pendingWatcher = undefined;
+  };
+  const schedulePendingRetry = (reset = false): void => {
+    if (pendingStopped) return;
+    if (reset) pendingAttempt = 0;
+    pendingStop?.();
+    pendingStop = undefined;
+    const delay =
+      pendingRetryDelays[
+        Math.min(pendingAttempt, pendingRetryDelays.length - 1)
+      ] ?? 1_000;
+    pendingAttempt++;
+    pendingStop = pendingTimer(delay, () => {
+      pendingStop = undefined;
+      drainPendingProofs();
+    });
+  };
+  const ensurePendingWatch = (): void => {
+    if (pendingStopped) return;
+    if (pendingWatcher) {
+      closePendingParentWatch();
+      return;
+    }
+    try {
+      const st = lstatSync(pendingDir);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        const w = watch(pendingDir, () => {
+          if (pendingStopped) return;
+          drainPendingProofs({ resetBackoff: true });
+        });
+        w.on("error", () => {
+          try {
+            w.close();
+          } catch {}
+          if (pendingWatcher === w) pendingWatcher = undefined;
+        });
+        if ("unref" in w && typeof w.unref === "function") w.unref();
+        pendingWatcher = w;
+        closePendingParentWatch();
+        return;
+      }
+      return;
+    } catch {}
+    if (pendingParentWatcher) return;
+    const parent = dirname(pendingDir);
+    const base = basename(pendingDir);
+    try {
+      const onParent = (_event?: string, filename?: string | Buffer | null) => {
+        if (pendingStopped) return;
+        if (
+          typeof filename === "string" &&
+          filename.length > 0 &&
+          filename !== base
+        )
+          return;
+        if (!existsSync(pendingDir)) return;
+        closePendingParentWatch();
+        ensurePendingWatch();
+        drainPendingProofs({ resetBackoff: true });
+      };
+      const pw = watch(parent, onParent);
+      pw.on("error", () => {
+        try {
+          pw.close();
+        } catch {}
+        if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+      });
+      if ("unref" in pw && typeof pw.unref === "function") pw.unref();
+      pendingParentWatcher = pw;
+      if (existsSync(pendingDir)) onParent();
+    } catch {}
+  };
+  drainPendingProofs = (opts) => {
+    if (pendingStopped || drainingPending) return;
+    drainingPending = true;
+    try {
+      if (opts?.resetBackoff) pendingAttempt = 0;
+      pendingStop?.();
+      pendingStop = undefined;
+      cl.onPendingDrain?.();
+      const items = readPendingProofs(pendingDir, undefined, log);
+      const activeFiles = new Set(items.map((i) => i.file));
+      for (const f of [...pendingFirstSeen.keys()])
+        if (!activeFiles.has(f)) pendingFirstSeen.delete(f);
+      for (const f of [...pendingNoted])
+        if (!activeFiles.has(f)) pendingNoted.delete(f);
+      overduePids.clear();
+      const remaining = new Set<number>();
+      if (items.length === 0) {
+        pendingSpoolPids = remaining;
+        pendingAttempt = 0;
+        return;
+      }
+      const now = Date.now();
+      const findLive = (pid: number) =>
+        agents
+          .all()
+          .find((a) => a.kind === "claude-code" && a.live && a.pid === pid);
+      for (const { file, entry } of items) {
+        if (!running(entry.pid)) {
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
+          continue;
+        }
+        const firstSeen = pendingFirstSeen.get(file) ?? now;
+        pendingFirstSeen.set(file, firstSeen);
+        // #3593: a spool lives as long as its Claude process. Past a window
+        // the cause is reported once (doctor, `self`), and retries go on.
+        const overdue = (
+          ms: number,
+          cause: Parameters<typeof noteUnbound>[0],
+        ) => {
+          remaining.add(entry.pid);
+          if (now - firstSeen < ms) return;
+          overduePids.add(entry.pid);
+          if (pendingNoted.has(file)) return;
+          pendingNoted.add(file);
+          noteUnbound(cause, entry.pid);
+        };
+        let start: string | null | undefined;
+        try {
+          start = startOfPid(entry.pid);
+        } catch {
+          start = null;
+        }
+        if (start === null || start === undefined) {
+          overdue(PENDING_RETRY_MS, "no_process_start");
+          continue;
+        }
+        // Original process identity check: entry.procStart is required.
+        if (entry.procStart !== start) {
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
+          noteUnbound("process_mismatch", entry.pid);
+          continue;
+        }
+        let rec = findLive(entry.pid);
+        if (!rec || rec.procStart === undefined || rec.procStart !== start) {
+          // Adopt on demand (handles non-default homes `discover: false` and
+          // newly written session files without polling the spool on sync).
+          syncClaude(entry.pid);
+          rec = findLive(entry.pid);
+        }
+        if (!rec || rec.procStart === undefined) {
+          overdue(PENDING_PROOF_MS, "no_live_record");
+          continue;
+        }
+        if (rec.procStart !== start) {
+          overdue(PENDING_RETRY_MS, "process_mismatch");
+          continue;
+        }
+        const want = entry.instance ?? MAIN_INSTANCE;
+        if (homedOf(rec) === undefined) {
+          holdProof(want, rec, entry.hash);
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
+          continue;
+        }
+        if (want !== homedOf(rec)) {
+          if (stashPeerProof(want, rec, entry.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            ev("claude_proof_retried", {
+              pid: entry.pid,
+              ref: rec.ref,
+              ...(entry.reason ? { reason: entry.reason } : {}),
+            });
+          } else {
+            dropProof(want, rec);
+          }
+          removePendingProof(file);
+          pendingFirstSeen.delete(file);
+          pendingNoted.delete(file);
+          continue;
+        }
+        proofIssues.delete(entry.pid);
+        rec.linkHashes = withLinkHash(rec.linkHashes, entry.hash);
+        persistLinks();
+        sendLink(rec, entry.hash);
+        removePendingProof(file);
+        pendingFirstSeen.delete(file);
+        pendingNoted.delete(file);
+        ev("claude_proof_retried", {
+          pid: entry.pid,
+          ref: rec.ref,
+          ...(entry.reason ? { reason: entry.reason } : {}),
+        });
+      }
+      pendingSpoolPids = remaining;
+      if (remaining.size > 0) schedulePendingRetry(false);
+      else pendingAttempt = 0;
+    } finally {
+      drainingPending = false;
+    }
   };
 
   /** Open at the last tick: a session reopens only when a TUI newly lists it. */
@@ -2268,7 +3318,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const open = openCodeSessions();
     let closed = false;
     for (const a of agents.all()) {
-      if (a.kind !== "opencode") continue;
+      if (a.kind !== "opencode" || socketOpenCodeRefs.has(a.ref)) continue;
       if (a.live && !open.has(a.ref)) {
         a.live = false;
         closed = true;
@@ -2288,14 +3338,34 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     agents,
     ...(cl.retryDelaysMs ? { retryDelaysMs: cl.retryDelaysMs } : {}),
     hub: { send: (f, unsent) => hubSend(f, unsent) },
+    onAck: (id, fid) => {
+      if (
+        codexTaken.state(id) === "taken" &&
+        (msgLane.get(id) ?? main).ackConfirm
+      )
+        codexAckIds.track(fid, id);
+    },
+    canDeliverQueued: (id) => (msgLane.get(id) ?? main).deliveryMeta,
     transports: {
       "claude-code": (agent, mail) => claude.deliver(agent, mail),
-      opencode: (agent, mail) => opencode.deliver(agent, mail),
+      opencode: (agent, mail) =>
+        socketOpenCodeRefs.has(agent.ref)
+          ? pi.deliver(agent, mail)
+          : opencode.deliver(agent, mail),
+      cyberstrike: (agent, mail) => pi.deliver(agent, mail),
       pi: (agent, mail) => pi.deliver(agent, mail),
       omp: (agent, mail) => pi.deliver(agent, mail),
       hermes: (agent, mail) => pi.deliver(agent, mail),
       openclaw: (agent, mail) => pi.deliver(agent, mail),
       codex: (agent, mail) => codex.deliver(agent, mail),
+      // agy S2b: a starting session has no conversation to put mail in: held,
+      // the receipt pending. The hub hands its mail to the conversation that
+      // takes its address over (`replaces`) and pushes it again on that
+      // agent_up. agy S3: a joined conversation's goes through its watcher.
+      antigravity: (agent, mail) =>
+        agent.starting
+          ? Promise.resolve({ ok: false as const, reason: "queued" as const })
+          : agyT.deliver(agent, mail),
       ...deps.transports,
     },
     onClosed: (a, closedBy) => {
@@ -2383,9 +3453,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             clearLimited(frame.agent_ref);
             const agent = agents.byRef(frame.agent_ref);
             if (agent) {
+              const changed = agent.busName !== frame.bus_name;
               agent.busName = frame.bus_name;
+              if (changed) {
+                if (agent.kind === "antigravity") persistAgy();
+                if (agent.kind === "codex") {
+                  persistCodex();
+                  trackAway();
+                }
+                syncGuestsOf(agent);
+              }
+              persistRestore();
               // Answered: the hub knows the new ref, the handover is done.
               delete agent.replaces;
+              // agy S2b: every agent_up of a starting session (a reopen clears
+              // the status at the hub) is followed by its "starting" status.
+              if (agent.starting && agent.live)
+                sendOn(lane, {
+                  v: 1,
+                  id: frameId(),
+                  type: "status",
+                  from_ref: agent.ref,
+                  state: "idle",
+                  label: AGY_STARTING_LABEL,
+                });
               flushRename(agent);
               // The hub forgot the hash with the last link: say it again.
               sendLink(agent);
@@ -2395,9 +3486,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           }
           case "renamed": {
-            lane.renameIds.delete(frame.id);
+            const own = lane.renameIds.delete(frame.id);
             const agent = agents.byRef(frame.agent_ref);
-            if (agent) agent.busName = frame.bus_name;
+            if (agent) {
+              agent.busName = frame.bus_name;
+              if (!own) {
+                // #3389: hub-initiated rename (e.g. role assigned or handed over).
+                // Keep the harness's last local title in sessionName so the next
+                // poll does not bounce a rename back, and update proposedName and
+                // sentName so reconnects re-announce the role name.
+                if (agent.sessionName === undefined)
+                  agent.sessionName = agent.proposedName;
+                agent.proposedName = frame.bus_name;
+                agent.sentName = frame.bus_name;
+                // Only mark non-fallback role names as chosen; minted personal
+                // routes (e.g. claude-code-ab12) are hub defaults, not user-chosen.
+                agent.nameChosen = !isFallbackName(frame.bus_name, agent.kind);
+              }
+              if (agent.kind === "antigravity") persistAgy();
+              if (agent.kind === "codex") {
+                persistCodex();
+                trackAway();
+              }
+              persistRestore();
+              syncGuestsOf(agent);
+            }
             return;
           }
           case "receipt": {
@@ -2406,8 +3519,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             // A tool call's queued send waits a moment for delivered (or a refusal or expiry).
             // No call waits: a held send whose call was answered Queued.
             const ended = !pending.has(frame.id);
+            // #3539: when the hub already reports the target away or offline,
+            // answer immediately instead of waiting DELIVERED_WAIT_MS.
             const answer =
-              frame.state === "pending" ? pending.hold(frame.id) : undefined;
+              frame.state === "pending" &&
+              frame.queued !== "away" &&
+              frame.queued !== "offline"
+                ? pending.hold(frame.id)
+                : undefined;
             tell(receipts.receipt(frame, answer !== undefined, ended));
             if (!answer) {
               pending.settle(frame);
@@ -2425,6 +3544,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                         msg_id: f.msg_id,
                         state: f.state,
                         ...(f.reason ? { reason: f.reason } : {}),
+                        ...(f.queued ? { queued: f.queued } : {}),
                       }
                     : frame,
                 );
@@ -2440,6 +3560,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return;
           case "error": {
             if (relays.get(lane)?.answer(frame)) return;
+            const linkWait = linkWaiters.get(frame.id);
+            if (linkWait) {
+              linkWaiters.delete(frame.id);
+              linkWait(false);
+              return;
+            }
             if (waitingAsks.has(frame.id)) {
               waitingAsks.get(frame.id)?.(undefined);
               return;
@@ -2492,6 +3618,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             pending.settle(frame);
             return;
           case "link_bound":
+            linkWaiters.get(frame.id)?.(true);
+            linkWaiters.delete(frame.id);
             return;
           // #2552: only from a hub that listed the cap; anything else is ignored.
           case "run_version":
@@ -2542,6 +3670,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               if (g.instance === lane.name) announceGuest(g);
             // The instance's owner hours and update instruction are main's alone.
             if (lane.main) ownerAwayUntil = frame.owner_away_until ?? undefined;
+            void skillRefresh?.onHello(
+              { name: lane.name, main: lane.main, hub: lane.cfg.hub },
+              frame.server_version,
+            );
             if (lane.main && lane.runCap) {
               if (takesInstance()) {
                 if (frame.run_version === null) updaterRef?.clearNamed();
@@ -2571,6 +3703,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   laneOfRef(rec.ref) === lane
                 )
                   announceUp(rec);
+            // #3208: the open-time sessions frame went before hello_ok, so gone
+            // was omitted; send it now that the hub listed sessions_gone.
+            if (
+              lane.sessionsGone &&
+              agents
+                .all()
+                .some(
+                  (a) =>
+                    !a.live && a.gone === true && laneOfRef(a.ref) === lane,
+                )
+            )
+              sendSessions(lane);
             for (const rec of agents.all()) flushRename(rec);
             // Queued replies go now that the link says what it supports.
             outbox.flush();
@@ -2847,6 +3991,213 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // A codex hello proves one call id, so it buys one request: `hello.pid`
     // is a claim (no peer credentials), and a won race must not become a session.
     oneRequest: (h) => h.kind === "codex",
+    // #3043, #3393: un-helloed rules query for the Codex SessionStart hook CLI.
+    // When Codex sends its session_id, immediately probe & register the thread
+    // (verified against lock + rollout) before its first OA write.
+    onHabits: (req) => {
+      if (req.codex_thread) {
+        try {
+          onCodexHookThread(req.codex_thread);
+        } catch {}
+      }
+      return (deps.habitsOff ?? (() => habitsOff(home())))()
+        ? null
+        : BRIEF_RULES;
+    },
+    // #3363: harness hook reporting a live agent waiting on a permission prompt.
+    onSetWaiting: (req) => {
+      const rec = agents.byRef(req.agent_ref);
+      if (!rec || !rec.live) return { applied: false };
+      const lane = laneOfRef(rec.ref);
+      if (!lane || !lane.hub.open || !lane.waitingPermission)
+        return { applied: false };
+      const ok = sendOn(lane, {
+        v: 1,
+        id: frameId(),
+        type: "agent_waiting",
+        from_ref: rec.ref,
+        waiting: req.waiting,
+      });
+      return { applied: ok };
+    },
+    // #3530: local CLI (`oa-bus restore`, `oa-bus start`) querying live count,
+    // saved restorable sessions, and existing role names. Local 0600 socket only.
+    onRestoreState: async (req) => {
+      const now = Date.now();
+      const live = agents.all().filter((a) => a.live && !a.starting);
+      const liveRefs = new Set(live.map((a) => a.ref));
+      const liveRoleKeys = new Set(
+        live.map((a) =>
+          roleScopeKey({
+            ...(a.instance !== undefined ? { instance: a.instance } : {}),
+            namespace: a.namespace,
+            global: a.global,
+            name: a.busName,
+          }),
+        ),
+      );
+      const saved = restoreRows
+        .filter(
+          (s) =>
+            !liveRefs.has(s.ref) &&
+            !liveRoleKeys.has(roleScopeKey(s)) &&
+            now - s.savedAt <= RESTORE_MAX_AGE_MS,
+        )
+        .map((s) => ({
+          ref: s.ref,
+          kind: s.kind,
+          name: s.name,
+          cwd: s.cwd,
+          namespace: s.namespace,
+          global: s.global,
+          ...(s.instance !== undefined ? { instance: s.instance } : {}),
+          ...(s.nameChosen ? { name_chosen: true } : {}),
+          saved_at: s.savedAt,
+        }));
+
+      let cwdNs: Namespace | undefined;
+      let cwdInst: string | undefined;
+      if (req.cwd && isAbsolute(req.cwd)) {
+        try {
+          cwdInst = homeInstance(req.cwd);
+          cwdNs = resolveNs(req.cwd, true, { instance: cwdInst });
+        } catch {}
+      }
+
+      const existingMap = new Map<
+        string,
+        { name: string; namespace: string; global: boolean }
+      >();
+      const addExisting = (
+        name: string,
+        namespace: string,
+        global: boolean,
+      ) => {
+        if (!name) return;
+        const k = `${global ? "*" : namespace}\0${name.toLowerCase()}`;
+        if (!existingMap.has(k))
+          existingMap.set(k, { name, namespace, global });
+      };
+      for (const a of live) addExisting(a.busName, a.namespace, a.global);
+      for (const s of restoreRows) {
+        if (now - s.savedAt <= RESTORE_MAX_AGE_MS)
+          addExisting(s.name, s.namespace, s.global);
+      }
+      if (cwdNs) {
+        const asker = live.find(
+          (a) =>
+            a.instance === cwdInst &&
+            (cwdNs.global || a.global || a.namespace === cwdNs.namespace) &&
+            laneOfRef(a.ref)?.hub.open,
+        );
+        if (asker) {
+          const roster = await hubRoster(asker.ref);
+          if (roster) {
+            for (const r of roster) addExisting(r.name, r.namespace, r.global);
+          }
+        }
+      }
+
+      return {
+        machine: cfg.label,
+        running: live.length,
+        saved,
+        existing_names: [...existingMap.values()],
+        ...(cwdNs !== undefined
+          ? { cwd_namespace: cwdNs.namespace, cwd_global: cwdNs.global }
+          : {}),
+      };
+    },
+    // #3530: local CLI registering a short-lived handover for `Start replacement`
+    // or `oa-bus start` (refusing duplicate role names before spawning a tab).
+    onRegisterLaunch: async (req) => {
+      if (!isAbsolute(req.cwd))
+        return { ok: false, reason: "bad_cwd" as const };
+      const instance = homeInstance(req.cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(req.cwd, true, { instance });
+      } catch {
+        return { ok: false, reason: "bad_cwd" as const };
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success)
+        return { ok: false, reason: "bad_cwd" as const };
+
+      if (req.mode === "replace") {
+        if (!req.replaces_ref)
+          return { ok: false, reason: "missing_replaces" as const };
+        pendingLaunches.add({
+          mode: "replace",
+          kind: req.kind,
+          roleName: req.role_name,
+          cwd: req.cwd,
+          namespace: ns.namespace,
+          global: ns.global,
+          ...(instance !== undefined ? { instance } : {}),
+          replacesRef: req.replaces_ref,
+        });
+        return { ok: true };
+      }
+
+      const now = Date.now();
+      const want = req.role_name.toLowerCase();
+      const normInst = (i: string | undefined) => i ?? MAIN_INSTANCE;
+      const wantInst = normInst(instance);
+      const inScope = (entry: {
+        instance?: string;
+        namespace: string;
+        global: boolean;
+      }) =>
+        normInst(entry.instance) === wantInst &&
+        (ns.global || entry.global || entry.namespace === ns.namespace);
+      const live = agents.all().filter((a) => a.live && !a.starting);
+      if (
+        live.some((a) => inScope(a) && a.busName.toLowerCase() === want) ||
+        restoreRows.some(
+          (s) =>
+            now - s.savedAt <= RESTORE_MAX_AGE_MS &&
+            inScope(s) &&
+            s.name.toLowerCase() === want,
+        ) ||
+        pendingLaunches.hasActiveStartRole(
+          {
+            ...(instance !== undefined ? { instance } : {}),
+            namespace: ns.namespace,
+            global: ns.global,
+          },
+          req.role_name,
+          now,
+        )
+      ) {
+        return { ok: false, reason: "role_exists" as const };
+      }
+      const asker = live.find((a) => inScope(a) && laneOfRef(a.ref)?.hub.open);
+      if (asker) {
+        const roster = await hubRoster(asker.ref);
+        if (
+          roster?.some(
+            (r) =>
+              r.name.toLowerCase() === want &&
+              (ns.global || r.global || r.namespace === ns.namespace),
+          )
+        ) {
+          return { ok: false, reason: "role_exists" as const };
+        }
+      }
+      pendingLaunches.add(
+        {
+          mode: "start",
+          kind: req.kind,
+          roleName: req.role_name,
+          cwd: req.cwd,
+          namespace: ns.namespace,
+          global: ns.global,
+          ...(instance !== undefined ? { instance } : {}),
+        },
+        now,
+      );
+      return { ok: true };
+    },
     // #1822: `oa-bus mcp-proof` names the Claude process it runs under. The pid
     // in the request is the caller's claim, not attested (no peer credentials):
     // any process of this OS user can bind. The owner accepted that. What the
@@ -2856,8 +4207,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const want = req.instance ?? MAIN_INSTANCE;
       const start = (cl.procStart ?? claudeProcStartOf)(req.pid);
       if (start === null || start === undefined) {
-        noteUnbound("no_process_start");
-        return { bound: false };
+        noteUnbound("no_process_start", req.pid);
+        if (!pendingWatcher) ensurePendingWatch();
+        schedulePendingRetry(true);
+        return { bound: false, reason: "no_process_start" };
       }
       const find = () =>
         agents
@@ -2872,7 +4225,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (rec && rec.procStart !== undefined) {
         if (rec.procStart !== start) {
           noteUnbound("process_mismatch", req.pid);
-          return { bound: false };
+          if (!pendingWatcher) ensurePendingWatch();
+          schedulePendingRetry(true);
+          return { bound: false, reason: "process_mismatch" };
         }
         // #2793 S4: a proof binds only on its own instance's hub, for a
         // session homed there. Anything else is dropped before any hub sees it.
@@ -2881,17 +4236,40 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return { bound: true };
         }
         if (want !== homedOf(rec)) {
-          dropProof(want, rec, req.hash);
-          return { bound: false };
+          if (stashPeerProof(want, rec, req.hash)) {
+            log(
+              `stashed a proof for the instance ${want}: session ${rec.ref} is homed on ${homedOf(rec) ?? "no instance"}`,
+            );
+            return { bound: true };
+          }
+          dropProof(want, rec);
+          const peer = lanes.get(want);
+          return !peer
+            ? { bound: false, reason: "not_added" as const }
+            : peer.revoked
+              ? { bound: false, reason: "revoked" as const }
+              : { bound: false, reason: "wrong_instance" };
         }
         proofIssues.delete(req.pid);
         rec.linkHashes = withLinkHash(rec.linkHashes, req.hash);
+        rec.linkedAt = Date.now();
         persistLinks();
         sendLink(rec, req.hash);
         return { bound: true };
       }
-      // Still no record: hold it for the one that may appear (same pid and
-      // start time only). Bounded, and a proof nobody claims expires.
+      // Still no record: only hold a proof for a live non-revoked lane. An
+      // unknown or revoked instance can never link even after adoption (#3290).
+      const wantLane = lanes.get(want);
+      if (!wantLane) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "not_added" as const };
+      }
+      if (wantLane.revoked) {
+        noteUnbound("wrong_instance", req.pid);
+        return { bound: false, reason: "revoked" as const };
+      }
+      // Hold it for the record that may appear (same pid and start time only).
+      // Bounded, and a proof nobody claims expires.
       // #2861: keep the first hash and the newest (Claude sends the first).
       const key = pendingKey(req.pid, want);
       const held = pendingProofs.get(key);
@@ -2980,6 +4358,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   ...(a.status_at === undefined
                     ? {}
                     : { status_at: a.status_at }),
+                  ...(a.waiting_permission === undefined
+                    ? {}
+                    : { waiting: a.waiting_permission }),
                 }))
             : local.map((a) => ({
                 name: a.busName,
@@ -3040,10 +4421,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               name: stripTerminalControls(a.busName),
               cwd: stripTerminalControls(a.cwd),
               state,
+              // #3593: a pid, so doctor can tie a failed proof attempt to the
+              // session it belongs to. Never a proof or a hash.
+              pid: a.pid,
+              ...(a.linkedAt === undefined ? {} : { linked_at: a.linkedAt }),
               ...(state === "unlinked"
                 ? {
-                    cause:
-                      proofIssues.get(a.pid) ?? ("no_helper_call" as const),
+                    cause: statusProofCause(proofIssues.get(a.pid)),
                   }
                 : {}),
             };
@@ -3056,7 +4440,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // Read-only: status never marks a late delivery shown.
         late: sent
           .lateSince(Date.now() - LATE_WINDOW_MS)
-          .flatMap(({ meta, at }) => {
+          .flatMap(({ meta, at, delay_ms }) => {
             const from = meta.from_name ?? agents.byRef(meta.from_ref)?.busName;
             return from
               ? [
@@ -3067,6 +4451,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                       ? { excerpt: stripTerminalControls(meta.excerpt) }
                       : {}),
                     at,
+                    ...(delay_ms !== undefined ? { delay_ms } : {}),
                   },
                 ]
               : [];
@@ -3074,10 +4459,53 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       };
     },
     onHello: (hello, closed) => {
+      /**
+       * agy S3: one watcher per agy process, admitted only while a
+       * conversation of that process is on the bus; it gets that one's name.
+       */
+      const admitAgyWatcher = (
+        h: typeof hello,
+        agyPid: number | undefined,
+      ): HelloResult | { error: string } => {
+        const procStart = h.attest.proc_start;
+        if (agyPid === undefined || procStart === undefined)
+          return { error: "agy watcher hello has no agy process" };
+        const key = { pid: agyPid, procStart };
+        const taken = [...agyWatchers.values()].some(
+          (x) => x.pid === agyPid && x.procStart === procStart,
+        );
+        if (taken || agyT.watcherFor(key))
+          return { error: AGY_WATCHER_RUNNING };
+        const rec = agents
+          .all()
+          .filter(
+            (a) =>
+              a.kind === "antigravity" &&
+              a.live &&
+              // agy S2b: a starting record has no conversation to watch.
+              !a.starting &&
+              a.pid === agyPid &&
+              a.procStart === procStart,
+          )
+          .sort(
+            (a, b) => (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
+          )[0];
+        if (!rec) return { error: AGY_NO_SESSION };
+        agyWatchers.set(h, key);
+        ev("agy_watch_up", { pid: agyPid, ref: rec.ref });
+        return {
+          bus_name: rec.busName,
+          namespace: rec.namespace,
+          global: rec.global,
+        };
+      };
       /** welcome.caps (#1635): only to an adapter that listed `rename`. */
       const capsFor = (h: typeof hello) => {
         const listed = [
-          ...((h.kind === "pi" || h.kind === "omp") &&
+          ...((h.kind === "pi" ||
+            h.kind === "omp" ||
+            h.kind === "cyberstrike" ||
+            isSocketOpenCodeHello(h)) &&
           h.caps?.includes(ADAPTER_CAPS.rename)
             ? [ADAPTER_CAPS.rename]
             : []),
@@ -3127,6 +4555,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           });
           return { error: check.reason };
         }
+        // agy S3: a watcher speaks for its agy process, never for a conversation.
+        if (isAgyWatcher(hello)) return admitAgyWatcher(hello, check.pid);
         // Claude's MCP server is a new process per tool call; the session is the identity.
         const pid = check.pid ?? hello.pid;
         if (check.linkOnly) linkOnly.add(hello);
@@ -3140,15 +4570,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (claim && bindingLapsed(hello.agent_ref, claim, startOfPid))
           bindings.delete(hello.agent_ref);
         const held = bindings.get(hello.agent_ref);
-        // Every kind is checked: a claude-code or opencode hello cannot take a bound pi ref.
+        // Every kind is checked: a claude-code or opencode v2 hello cannot take a bound socket ref.
         if (
           held &&
           (held.kind !== hello.kind ||
-            !piLike(hello.kind) ||
+            !piLike(hello) ||
             held.token !== hello.bind_token)
         )
           return { error: REF_BOUND };
-        if (piLike(hello.kind))
+        if (piLike(hello))
           bindToken = held?.token ?? randomBytes(24).toString("base64url");
         const bound = (): { bind_token?: string } => {
           if (bindToken === undefined) return {};
@@ -3183,6 +4613,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev?.live &&
           prev.kind === "opencode" &&
           hello.kind === "opencode" &&
+          !piLike(hello) &&
+          !socketOpenCodeRefs.has(prev.ref) &&
           prev.pid !== pid &&
           (ocServiceGone(prev.ref, prev.pid) ||
             openCodeStateFor(prev.pid, prev.ref) === false)
@@ -3201,17 +4633,44 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         )
           prev.pid = pid;
         if (prev?.live) {
-          if (prev.kind !== hello.kind || prev.pid !== pid) {
+          if (
+            prev.kind !== hello.kind ||
+            prev.pid !== pid ||
+            (prev.kind === "opencode" &&
+              socketOpenCodeRefs.has(prev.ref) !== isSocketOpenCodeHello(hello))
+          ) {
             return { error: "agent_ref is in use by another session" };
           }
           // The same session reconnecting keeps its record: never re-homed.
           attested(pid);
           conns.set(prev.ref, (conns.get(prev.ref) ?? 0) + 1);
-          // Pi is told on its connection, which exists only once welcomed (onOpen).
-          if (!piLike(hello.kind)) tellOwed(prev.ref);
+          // Socket-driven adapters are told on their connection, once welcomed (onOpen).
+          if (!piLike(hello)) tellOwed(prev.ref);
           // A rename made while the link was down (#1635).
-          if (hello.proposed_name !== undefined && prev.kind === "pi")
-            renameFromAdapter(prev, hello.proposed_name);
+          if (
+            hello.proposed_name !== undefined &&
+            (prev.kind === "pi" ||
+              prev.kind === "cyberstrike" ||
+              isSocketOpenCodeHello(hello))
+          )
+            // #3652: a reconnect carries the name again; the flag that says a
+            // person chose it is not pi's alone.
+            renameFromAdapter(
+              prev,
+              hello.proposed_name,
+              hello.name_chosen === true,
+            );
+          if (prev.kind === "antigravity") {
+            const agyRenamed = agyRenamedName(agyCliDir, prev.ref, prev.cwd);
+            if (agyRenamed !== undefined)
+              renameFromAdapter(prev, agyRenamed, true);
+            else if (
+              hello.name_chosen === true &&
+              hello.proposed_name !== undefined
+            )
+              renameFromAdapter(prev, hello.proposed_name, true);
+            persistAgy();
+          }
           return {
             bus_name: prev.busName,
             namespace: prev.namespace,
@@ -3238,13 +4697,42 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           };
         attested(pid);
         noteFolder(cwd);
-        // A Codex thread the user named registers under that name (#1748).
-        const codexName =
+        // A Codex thread registers under its index title (#1748).
+        const codexTitle =
           hello.kind === "codex"
             ? codexThreadNames(codexIndexHome).get(hello.agent_ref)
             : undefined;
+        const codexName =
+          hello.kind === "codex"
+            ? (codexTitle?.name ?? prev?.sessionName)
+            : undefined;
+        // #3386: an Antigravity conversation renamed by a person (/rename in
+        // history.jsonl) registers under that chosen name, never an auto title.
+        const agyRenamed =
+          hello.kind === "antigravity"
+            ? agyRenamedName(agyCliDir, hello.agent_ref, cwd)
+            : undefined;
+        const agyChosenName =
+          hello.kind === "antigravity"
+            ? (agyRenamed ??
+              (hello.name_chosen === true ? hello.proposed_name : undefined) ??
+              (prev?.nameChosen === true
+                ? (prev.sessionName ?? prev.proposedName)
+                : undefined))
+            : undefined;
         const proposedName =
-          codexName ?? hello.proposed_name ?? hello.agent_ref;
+          codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
+        const adapterChoseName =
+          hello.kind === "codex"
+            ? codexNameChosen(prev, codexTitle) || hello.name_chosen === true
+            : hello.kind === "antigravity"
+              ? agyChosenName !== undefined
+              : hello.kind === "claude-code"
+                ? hello.name_chosen === true
+                : hello.kind === "pi" &&
+                  (hello.name_chosen === true ||
+                    (prev?.nameChosen === true &&
+                      prev.proposedName === proposedName));
         // /clear (#1295): this new session runs in the process of a live
         // one whose session file is gone; it takes over that address.
         const files =
@@ -3256,6 +4744,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const mine = files.find(
           (x) => x.ref === hello.agent_ref && x.pid === pid,
         );
+        // agy S2: the start time the attest just checked, for liveness.
+        const agyStart =
+          hello.kind === "antigravity" ? hello.attest.proc_start : undefined;
         const old =
           mine && !prev
             ? clearedFrom(
@@ -3264,17 +4755,57 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 mine.procStart,
                 new Set(files.map((x) => x.ref)),
               )
+            : agyStart !== undefined && !prev
+              ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
+              : undefined;
+        // #3386 / #3424: Antigravity cannot distinguish a /clear from switching
+        // to another conversation in the same process. Keep the old name and
+        // send `replaces` only for a starting placeholder (`agy-starting-*`) or
+        // between two unnamed conversations; if either side has a person-chosen
+        // name, treat the new conversation as distinct so the prior holder and
+        // #3132 handover consent are preserved.
+        const agyNamedBoundary =
+          hello.kind === "antigravity" &&
+          old !== undefined &&
+          !old.starting &&
+          (old.nameChosen === true || adapterChoseName);
+        const keepOldName =
+          old !== undefined &&
+          !(
+            hello.kind === "antigravity" &&
+            (adapterChoseName || agyNamedBoundary)
+          );
+        const replaceOld =
+          old && old.instance === instance && !agyNamedBoundary
+            ? old
             : undefined;
+        const launched = replaceOld
+          ? undefined
+          : launchOverride(
+              hello.kind,
+              hello.agent_ref,
+              cwd,
+              proposedName,
+              Boolean(mine?.nameChosen || adapterChoseName),
+              Boolean(prev),
+            );
+        const finalProposed = keepOldName
+          ? old.busName
+          : (launched?.proposedName ?? proposedName);
+        const finalChosen = Boolean(
+          mine?.nameChosen || adapterChoseName || launched?.nameChosen,
+        );
+        const finalReplaces = replaceOld
+          ? handoverOf(replaceOld)
+          : launched?.replaces;
         seenAt.set(hello.agent_ref, ++seenSeq);
-        if (old) takenOver.add(old.ref);
+        if (replaceOld) takenOver.add(replaceOld.ref);
         const rec = agents.up({
-          ...(old && old.instance === instance
-            ? { replaces: handoverOf(old) }
-            : {}),
+          ...(finalReplaces !== undefined ? { replaces: finalReplaces } : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
-          proposedName: old?.busName ?? proposedName,
-          busName: prev?.busName ?? old?.busName ?? proposedName,
+          proposedName: finalProposed,
+          busName: prev?.busName ?? finalProposed,
           namespace: ns.namespace,
           namespaceSource: ns.source,
           global: ns.global,
@@ -3283,16 +4814,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           // #2861: a lookup that misses keeps the start time the record had.
           ...(mine
             ? { procStart: mine.procStart }
-            : prev?.pid === pid && prev.procStart !== undefined
-              ? { procStart: prev.procStart }
-              : {}),
+            : agyStart !== undefined
+              ? { procStart: agyStart }
+              : prev?.pid === pid && prev.procStart !== undefined
+                ? { procStart: prev.procStart }
+                : {}),
           ...(mine ? { sessionName: mine.name } : {}),
-          ...(mine?.nameChosen ? { nameChosen: true } : {}),
+          ...(finalChosen ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
-          ...(carryLinks(instance, prev, old) !== undefined
-            ? { linkHashes: carryLinks(instance, prev, old) as string[] }
+          ...(carryLinks(instance, prev, replaceOld) !== undefined
+            ? { linkHashes: carryLinks(instance, prev, replaceOld) as string[] }
             : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
+          ...(agyChosenName !== undefined
+            ? { sessionName: agyChosenName }
+            : {}),
           cwd,
           live: true,
         });
@@ -3300,7 +4836,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...agentFields(rec),
           ...(prev ? { state: "revived" } : {}),
         });
-        if (rec.kind === "opencode") ocServiceStart.set(rec.ref, ocStart(pid));
+        if (rec.kind === "opencode") {
+          if (piLike(hello)) socketOpenCodeRefs.add(rec.ref);
+          else {
+            socketOpenCodeRefs.delete(rec.ref);
+            ocServiceStart.set(rec.ref, ocStart(pid));
+          }
+        }
+        // agy S2: the first join of a process replaces its starting placeholder.
+        // Other joined conversations of the process stay live (#3593).
+        if (rec.kind === "antigravity") {
+          closeAgyStarting(rec);
+          persistAgy();
+        }
         if (rec.kind === "codex") {
           persistCodex();
           trackAway();
@@ -3310,10 +4858,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           seedLinks(rec);
           void claude.revive(rec.ref);
         }
+        // #3593: a socket adapter back after a daemon restart keeps its proof.
+        if (piLike(hello)) seedAdapterLinks(rec);
         conns.set(rec.ref, (conns.get(rec.ref) ?? 0) + 1);
         claimProofs();
+        if (
+          rec.kind === "claude-code" &&
+          rec.pid !== undefined &&
+          pendingSpoolPids.has(rec.pid)
+        )
+          drainPendingProofs();
         announceUp(rec);
-        if (!piLike(hello.kind)) tellOwed(rec.ref);
+        if (!piLike(hello)) tellOwed(rec.ref);
         return {
           bus_name: rec.busName,
           namespace: rec.namespace,
@@ -3331,6 +4887,39 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     },
     onFrame: (frame, hello, reply) => {
       if (frame.type === "hello") return undefined;
+      // agy S3: a watcher answers pushes; it asks nothing.
+      const watcher = agyWatchers.get(hello);
+      if (watcher) {
+        if (
+          (frame.type === "ack" || frame.type === "agy_failed") &&
+          watcher.w
+        ) {
+          const said =
+            frame.type === "ack"
+              ? "ok"
+              : frame.outcome === "unknown"
+                ? "unknown"
+                : "failed";
+          if (said === "unknown")
+            ev("agy_unknown", { pid: watcher.pid, msg_id: frame.msg_id });
+          if (!agyT.answered(frame.msg_id, watcher.w, said) && said === "ok")
+            log(`agy watcher acked ${frame.msg_id}, which it was not handed`);
+          return undefined;
+        }
+        return {
+          type: "error",
+          id: frame.id,
+          code: "unauthorized",
+          message: "a watcher connection only answers deliveries",
+        };
+      }
+      if (frame.type === "agy_failed")
+        return {
+          type: "error",
+          id: frame.id,
+          code: "bad_frame",
+          message: "agy_failed is for a watcher connection",
+        };
       // #1856: a proxied Open Artifacts call proves the thread's link and nothing else.
       if (linkOnly.has(hello) && frame.type !== "link_proof")
         return {
@@ -3363,6 +4952,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           limited.has(ref) ? (caps.get(ref) ?? "machine") : undefined,
         version,
         configFiles,
+        unmapped: (cwd) => "unmapped" in lookup(cwd),
         proposeReach: (ref, namespaces) => {
           // The agent's own instance: a key goes only to its own address.
           const lane = laneOfRef(ref);
@@ -3390,6 +4980,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               ? "ok"
               : "old_hub";
         },
+        replaceKeySupport: (ref) => laneOfRef(ref)?.deliveryMeta === true,
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
@@ -3402,15 +4993,91 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           if (!rec?.live) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           persistLinks();
-          sendLink(rec, hash);
-          return true;
+          persistAdapterLinks();
+          // #3593: bound only once the hub took it. The hash stays on the
+          // record either way, replayed on the next (re)register.
+          return new Promise<boolean>((resolve) => {
+            let done = false;
+            let stop = () => {};
+            const finish = (ok: boolean) => {
+              if (done) return;
+              done = true;
+              stop();
+              for (const [id, w] of linkWaiters)
+                if (w === finish) linkWaiters.delete(id);
+              resolve(ok);
+            };
+            stop = unrefTimer(cl.linkBoundWaitMs ?? LINK_BOUND_WAIT_MS, () =>
+              finish(false),
+            );
+            sendLink(rec, hash, finish);
+          });
         },
-        renamed: (ref, name) => {
+        renamed: (ref, name, chosen) => {
           const rec = agents.byRef(ref);
-          if (rec) renameFromAdapter(rec, name);
+          if (rec) renameFromAdapter(rec, name, chosen);
         },
         ownerAwayUntil: awayUntil,
         codexPendingLocal: (ref) => codexTaken.size(ref),
+        // #3289: plain link-failure detail for a live Claude Code session's `self`.
+        linkIssue: (ref) => {
+          const rec = agents.byRef(ref);
+          if (rec?.kind !== "claude-code" || !rec.live) return undefined;
+          claimProofs();
+          if (rec.pid !== undefined && pendingSpoolPids.has(rec.pid))
+            drainPendingProofs();
+          if ((rec.linkHashes?.length ?? 0) > 0) return undefined;
+          if (
+            rec.pid !== undefined &&
+            pendingSpoolPids.has(rec.pid) &&
+            !overduePids.has(rec.pid)
+          )
+            return undefined;
+          const issue =
+            rec.pid !== undefined ? proofIssues.get(rec.pid) : undefined;
+          if (issue === "no_process_start")
+            return {
+              reason:
+                "process_not_matched (could not read this Claude process's start time)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "process_mismatch" || issue === "proof_refused")
+            return {
+              reason:
+                "process_not_matched (this Claude process did not match the bus session)",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code, or restart this session if it stays unlinked`,
+            };
+          if (issue === "wrong_instance")
+            return {
+              reason:
+                "wrong_instance (the link proof was for another instance than this folder's)",
+              action: `check \`${BUS_CMD} use\` in this folder, then ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_timed_out")
+            return {
+              reason: "link proof timed out before this session was registered",
+              action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+            };
+          if (issue === "proof_unmapped")
+            return {
+              reason: "this folder is not tied to an instance yet",
+              action: `run \`${BUS_CMD} use\` in this folder to bind it`,
+            };
+          if (Date.now() - (agents.firstSeen(rec.ref) ?? 0) < LINK_GRACE_MS)
+            return undefined;
+          const lane = laneOfRef(rec.ref);
+          if (!lane) return undefined;
+          const hasOaEntry =
+            mcpEntryNames(mcpConfigFile, lane.cfg.hub, rec.cwd).length > 0 ||
+            (isAbsolute(rec.cwd) &&
+              mcpEntryNames(join(rec.cwd, ".mcp.json"), lane.cfg.hub, rec.cwd)
+                .length > 0);
+          if (!hasOaEntry) return undefined;
+          return {
+            reason: "no link proof reached the daemon",
+            action: `run \`${BUS_CMD} doctor\` to check; ask your person to run /mcp -> Reconnect in Claude Code`,
+          };
+        },
         // The self tool's status: the agent's own row on its roster.
         ownRow: (ref) => {
           const me = agents.byRef(ref);
@@ -3432,7 +5099,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               code: "hub_unavailable",
               message: STATUS_COPY.hub_unavailable,
             };
-          relays.get(lane)?.status(ref, f.state, f.label, reply);
+          // agy S2b: "starting" is the bus's word for a session not yet
+          // joined (busAgentStarting); the agent's own is kept, capitalized.
+          const label =
+            f.label === AGY_STARTING_LABEL &&
+            agents.byRef(ref)?.kind === "antigravity"
+              ? "Starting"
+              : f.label;
+          relays.get(lane)?.status(ref, f.state, label, reply);
           return undefined;
         },
         // A Pi delivery waits on this same confirmation, from its own session.
@@ -3451,7 +5125,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       return undefined;
     },
     onOpen: (hello, push) => {
-      if (!piLike(hello.kind)) return;
+      const watcher = agyWatchers.get(hello);
+      if (watcher) {
+        watcher.w = agyT.up(watcher, (f) => {
+          push(f);
+          return true;
+        });
+        return;
+      }
+      if (!piLike(hello)) return;
       const links = piLinks.get(hello.agent_ref) ?? new Map();
       links.set(hello, push);
       piLinks.set(hello.agent_ref, links);
@@ -3459,6 +5141,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     },
     onClose: (hello) => {
       if (!hello) return;
+      const watcher = agyWatchers.get(hello);
+      if (watcher) {
+        agyWatchers.delete(hello);
+        if (watcher.w) agyT.down(watcher.w);
+        ev("agy_watch_down", { pid: watcher.pid });
+        return;
+      }
       const links = piLinks.get(hello.agent_ref);
       links?.delete(hello);
       if (links?.size === 0) {
@@ -3471,9 +5160,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         return;
       }
       conns.delete(hello.agent_ref);
-      // Only pi lives as long as its connection. Claude's MCP server connects
-      // per tool call (its liveness is the session files); OpenCode's is presence.
-      if (!piLike(hello.kind)) return;
+      // Only socket-driven adapters live as long as their connection. Claude's
+      // MCP server connects per tool call (its liveness is the session files);
+      // OpenCode v2's is TUI presence.
+      if (!piLike(hello)) return;
       const bound = bindings.get(hello.agent_ref);
       if (bound) bound.closedAt = bindingNow();
       const rec = agents.byRef(hello.agent_ref);
@@ -3496,6 +5186,141 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     deps.onSocketLost?.();
   }, deps.socketCheckMs ?? 60_000);
   socketWatch.unref();
+
+  /**
+   * agy S2: each live Antigravity conversation, kept so a restarted daemon
+   * (an update, a crash) takes it back: its hook stays quiet while the
+   * conversation is unchanged, so no hello would bring it back.
+   */
+  const agyAgentsFile =
+    ag.agentsFile ?? join(home(), "antigravity-agents.json");
+  let agySaved: string | undefined;
+  /** Rows whose process start could not be read yet, with the ticks tried. */
+  const agyPending = new Map<
+    string,
+    { row: AntigravityAgent; tries: number }
+  >();
+  const AGY_RESTORE_TRIES = 5;
+  const persistAgy = () => {
+    const rows: AntigravityAgent[] = [];
+    for (const a of agents.all()) {
+      if (a.kind !== "antigravity" || !a.live || a.procStart === undefined)
+        continue;
+      // A starting session is listed again by the next scan, under the same ref.
+      if (a.starting) continue;
+      rows.push({
+        ref: a.ref,
+        pid: a.pid,
+        procStart: a.procStart,
+        cwd: a.cwd,
+        proposedName: fitName(a.proposedName, 200),
+        ...(a.sentName !== undefined
+          ? { sentName: fitName(a.sentName, 200) }
+          : {}),
+        busName: fitName(a.busName, 200),
+        ...(a.nameChosen === true ? { nameChosen: true as const } : {}),
+        ...(a.sessionName !== undefined
+          ? { sessionName: fitName(a.sessionName, 200) }
+          : {}),
+      });
+    }
+    for (const [ref, p] of agyPending)
+      if (!rows.some((x) => x.ref === ref)) rows.push(p.row);
+    const text = JSON.stringify(rows);
+    // Never touches the home until a conversation has joined.
+    if (agySaved === undefined ? rows.length === 0 : text === agySaved) return;
+    try {
+      writeAntigravityAgents(agyAgentsFile, rows);
+      agySaved = text;
+    } catch (e) {
+      log(
+        `could not save the live Antigravity conversations: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  };
+  /**
+   * agy S2: takes back the conversations a previous run had attested, each
+   * only while its pid still runs agy started at the pinned time. A start
+   * time ps cannot give right now is retried on later ticks, a few times.
+   * `late`: a retry after start, announced here (at start, the hub's onOpen
+   * announces every live record).
+   */
+  const restoreAgy = (rows: AntigravityAgent[], late: boolean) => {
+    for (const r of rows) {
+      if (agents.byRef(r.ref)?.live) {
+        agyPending.delete(r.ref);
+        continue;
+      }
+      const drop = (reason: string) => {
+        agyPending.delete(r.ref);
+        ev("agy_restore_dropped", { ref: r.ref, pid: r.pid, reason });
+      };
+      if (!agRunning(r.pid)) {
+        drop("process_gone");
+        continue;
+      }
+      const start = agStart(r.pid);
+      if (start === null) {
+        const tries = (agyPending.get(r.ref)?.tries ?? 0) + 1;
+        if (tries >= AGY_RESTORE_TRIES) drop("ps_unknown");
+        else agyPending.set(r.ref, { row: r, tries });
+        continue;
+      }
+      if (start !== r.procStart) {
+        drop("start_moved");
+        continue;
+      }
+      if (basename(agComm(r.pid) ?? "") !== "agy") {
+        drop("not_agy");
+        continue;
+      }
+      const instance = homeInstance(r.cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(r.cwd, false, { instance });
+      } catch {
+        drop("no_namespace");
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) {
+        drop("no_namespace");
+        continue;
+      }
+      agyPending.delete(r.ref);
+      noteFolder(r.cwd);
+      const agyRenamed = agyRenamedName(agyCliDir, r.ref, r.cwd);
+      const proposedName = agyRenamed ?? r.proposedName;
+      const nameChosen = r.nameChosen === true || agyRenamed !== undefined;
+      const sessionName = agyRenamed ?? r.sessionName;
+      const rec = agents.up({
+        ref: r.ref,
+        kind: "antigravity",
+        proposedName,
+        busName: r.busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        ...(instance !== undefined ? { instance } : {}),
+        pid: r.pid,
+        procStart: r.procStart,
+        cwd: r.cwd,
+        live: true,
+        ...(nameChosen ? { nameChosen: true } : {}),
+        ...(sessionName !== undefined ? { sessionName } : {}),
+        ...(r.sentName !== undefined ? { sentName: r.sentName } : {}),
+      });
+      seenAt.set(r.ref, ++seenSeq);
+      ev("agy_restored", { ref: r.ref, pid: r.pid });
+      if (late && laneOfRef(r.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(r.ref);
+      }
+      if (debug)
+        log(
+          `restored antigravity conversation ${r.ref.slice(0, 8)} pid ${r.pid}`,
+        );
+    }
+  };
 
   /** #1748: each live attested Codex thread, kept so a restart can take it back. */
   const codexAgentsFile = cx.agentsFile ?? join(home(), "codex-agents.json");
@@ -3905,14 +5730,663 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       log(`codex wake failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       waking = false;
+      cx.onWakePass?.();
     }
   };
 
   /**
+   * #3393: automatic discovery of live user Codex threads before their first
+   * `oa_bus` tool call (or `/hooks` trust), gated to the one bus home that
+   * `$CODEX_HOME/config.toml` routes `[mcp_servers.oa_bus]` to.
+   */
+  const CODEX_DISCOVER_TRIES = 8;
+  const CODEX_PENDING_MAX = 32;
+  const CODEX_SEEN_LOCKS_MAX = cx.seenLocksMax ?? 4096;
+  const codexPending = new Map<string, number>();
+  /** Exact snapshot of `.lock` filenames present on the last full directory read. */
+  let codexDirLocks = new Set<string>();
+  /** Bounded set for lock names reported by watch/hook events before the next directory read. */
+  const codexEventLocks = new Set<string>();
+  const isCodexLockSeen = (name: string): boolean =>
+    codexDirLocks.has(name) || codexEventLocks.has(name);
+  const rememberCodexEventLock = (name: string): void => {
+    if (codexDirLocks.has(name)) return;
+    codexEventLocks.add(name);
+    if (codexEventLocks.size > CODEX_SEEN_LOCKS_MAX) {
+      const oldest = codexEventLocks.values().next().value;
+      if (oldest !== undefined) codexEventLocks.delete(oldest);
+    }
+  };
+  let codexDiscoverStarted = false;
+  let codexLockWatcher: FSWatcher | undefined;
+  let codexHomeWatcher: FSWatcher | undefined;
+  let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let codexStopped = false;
+  const CODEX_CONTROL_RETRIES = 3;
+  const CODEX_CONTROL_BACKOFF_CAP_MS = 2_000;
+  const CODEX_CONTROL_RETRIES_MAX = MAX_CONTROL_READS * 4;
+  let codexControlInFlight = false;
+  const codexControlInFlightIds = new Set<string>();
+  const codexControlInFlightRetryMissing = new Set<string>();
+  const codexControlQueued = new Map<string, boolean>();
+  const codexControlNewLocks = new Set<string>();
+  const codexControlRetries = new Map<
+    string,
+    { tries: number; retryMissing: boolean }
+  >();
+  let codexControlRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const enqueueCodexControl = (thread: string, retryMissing: boolean): void => {
+    const prev = codexControlQueued.get(thread);
+    if (prev !== undefined) {
+      if (retryMissing && !prev) codexControlQueued.set(thread, true);
+      return;
+    }
+    const maxQueued = Math.max(CODEX_SEEN_LOCKS_MAX, codexDirLocks.size);
+    if (codexControlQueued.size >= maxQueued) {
+      const oldest = codexControlQueued.keys().next().value;
+      if (oldest !== undefined) codexControlQueued.delete(oldest);
+    }
+    codexControlQueued.set(thread, retryMissing);
+  };
+
+  const clearCodexControlState = (): void => {
+    if (codexControlRetryTimer !== undefined) {
+      clearTimeout(codexControlRetryTimer);
+      codexControlRetryTimer = undefined;
+    }
+    codexControlInFlightRetryMissing.clear();
+    codexControlQueued.clear();
+    codexControlNewLocks.clear();
+    codexControlRetries.clear();
+  };
+
+  const codexRoutedHere = (): boolean => {
+    if (!cxDiscover || deps.attest) return false;
+    const routed = cxConfigHome();
+    return routed !== null && resolve(routed) === resolve(cxBusHome);
+  };
+
+  const codexKnownRefs = (): Set<string> => {
+    const known = new Set<string>(restorePending.keys());
+    for (const a of agents.all())
+      if (a.kind === "codex" && a.live) known.add(a.ref);
+    return known;
+  };
+
+  const admitDiscoveredCodex = (found: DiscoveredCodex[]): void => {
+    let changed = false;
+    for (const { thread, pid, start, cwd } of found) {
+      codexPending.delete(thread);
+      codexControlRetries.delete(thread);
+      if (
+        codexControlRetries.size === 0 &&
+        codexControlRetryTimer !== undefined
+      ) {
+        clearTimeout(codexControlRetryTimer);
+        codexControlRetryTimer = undefined;
+      }
+      const prev = agents.byRef(thread);
+      if (prev && prev.kind !== "codex") continue;
+      if (prev?.live) {
+        if (prev.pid !== pid || prev.procStart !== start) {
+          prev.pid = pid;
+          prev.procStart = start;
+          changed = true;
+        }
+        continue;
+      }
+      const instance = homeInstance(cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(cwd, true, { instance });
+      } catch {
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
+      noteFolder(cwd);
+      const codexTitle = codexThreadNames(codexIndexHome).get(thread);
+      const codexName = codexTitle?.name ?? prev?.sessionName;
+      const baseProposed = codexName ?? "codex";
+      const baseChosen = codexNameChosen(prev, codexTitle);
+      const launched = launchOverride(
+        "codex",
+        thread,
+        cwd,
+        baseProposed,
+        baseChosen,
+        Boolean(prev),
+      );
+      const proposedName = launched.proposedName;
+      const busName =
+        prev?.busName ??
+        (launched.fromLaunch ? proposedName : awayRows.get(thread)?.name) ??
+        proposedName;
+      const nameChosen = launched.nameChosen;
+      seenAt.set(thread, ++seenSeq);
+      const rec = agents.up({
+        ...(launched.replaces !== undefined
+          ? { replaces: launched.replaces }
+          : {}),
+        ref: thread,
+        kind: "codex",
+        proposedName,
+        busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        ...(instance !== undefined ? { instance } : {}),
+        pid,
+        procStart: start,
+        ...(nameChosen ? { nameChosen: true } : {}),
+        ...(codexName !== undefined ? { sessionName: codexName } : {}),
+        cwd,
+        live: true,
+      });
+      ev("codex_discovered", {
+        thread: rec.ref,
+        pid: rec.pid,
+        ns: rec.namespace,
+      });
+      changed = true;
+      if (laneOfRef(rec.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(rec.ref);
+      }
+      if (debug)
+        log(`discovered codex thread ${thread.slice(0, 8)} pid ${pid}`);
+    }
+    if (changed) {
+      persistCodex();
+      trackAway();
+    }
+  };
+
+  /**
+   * #3073/#3393: a live Codex thread started in an untied folder moves onto
+   * its instance once `oa-bus use` binds that folder, matching `syncClaude`.
+   */
+  const rehomeCodex = (): void => {
+    let changed = false;
+    for (const a of agents.all()) {
+      if (
+        a.kind !== "codex" ||
+        !a.live ||
+        a.instance !== undefined ||
+        !isAbsolute(a.cwd)
+      )
+        continue;
+      const instance = connectedHome(a.cwd);
+      if (instance === undefined) continue;
+      let ns: Namespace;
+      try {
+        ns = resolveNs(a.cwd, true, { instance });
+      } catch {
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
+      noteFolder(a.cwd);
+      seenAt.set(a.ref, ++seenSeq);
+      const rec = agents.up({
+        ref: a.ref,
+        kind: "codex",
+        proposedName: a.proposedName,
+        busName: a.busName,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        instance,
+        pid: a.pid,
+        ...(a.procStart !== undefined ? { procStart: a.procStart } : {}),
+        ...(a.nameChosen ? { nameChosen: true } : {}),
+        ...(a.sessionName !== undefined ? { sessionName: a.sessionName } : {}),
+        cwd: a.cwd,
+        live: true,
+      });
+      changed = true;
+      if (laneOfRef(rec.ref)?.hub.open) {
+        announceUp(rec);
+        tellOwed(rec.ref);
+      }
+    }
+    if (changed) {
+      persistCodex();
+      trackAway();
+    }
+  };
+
+  const queueCodexPending = (thread: string): void => {
+    if (codexPending.has(thread)) return;
+    if (codexPending.size >= CODEX_PENDING_MAX) {
+      const oldest = codexPending.keys().next().value;
+      if (oldest !== undefined) codexPending.delete(oldest);
+    }
+    codexPending.set(thread, 0);
+  };
+
+  const scheduleCodexControlRetry = (): void => {
+    if (
+      codexStopped ||
+      !codexRoutedHere() ||
+      cxControlRetryMs <= 0 ||
+      codexControlRetryTimer !== undefined
+    )
+      return;
+    for (const t of [...codexControlRetries.keys()])
+      if (agents.byRef(t)?.live) codexControlRetries.delete(t);
+    if (codexControlRetries.size === 0) return;
+    let minTries = CODEX_CONTROL_RETRIES;
+    for (const { tries } of codexControlRetries.values())
+      if (tries < minTries) minTries = tries;
+    const delay = Math.min(
+      cxControlRetryMs * 2 ** Math.max(0, minTries - 1),
+      CODEX_CONTROL_BACKOFF_CAP_MS,
+    );
+    codexControlRetryTimer = setTimeout(() => {
+      codexControlRetryTimer = undefined;
+      if (codexStopped || !codexRoutedHere()) return;
+      const due: [string, boolean][] = [];
+      for (const [t, rec] of [...codexControlRetries.entries()]) {
+        if (agents.byRef(t)?.live) codexControlRetries.delete(t);
+        else due.push([t, rec.retryMissing]);
+      }
+      if (due.length > 0) probeCodexControlEntries(due);
+    }, delay);
+    codexControlRetryTimer.unref?.();
+  };
+
+  /**
+   * #3027: event-driven query against Codex's local app-server control socket
+   * for fresh untouched TUIs (lock held, no rollout file yet). Processes IDs in
+   * bounded batches of MAX_CONTROL_READS (64) so no lock is silently dropped,
+   * coalesces overlapping triggers to one WebSocket at a time, uses bounded
+   * exponential backoff ONLY after a transient failure (or a temporary per-ID
+   * read error on a newly seen lock/hook), and ignores late replies after stop.
+   */
+  const probeCodexControlEntries = (
+    entries: readonly [string, boolean][],
+  ): void => {
+    if (codexStopped || !codexRoutedHere()) return;
+    const pending = new Map<string, boolean>();
+    for (const [t, retryMissing] of entries) {
+      if (agents.byRef(t)?.live) continue;
+      pending.set(t, (pending.get(t) ?? false) || retryMissing);
+    }
+    if (pending.size === 0) return;
+    if (codexControlInFlight) {
+      for (const [t, retryMissing] of pending) {
+        if (codexControlInFlightIds.has(t)) {
+          if (retryMissing) codexControlInFlightRetryMissing.add(t);
+          continue;
+        }
+        enqueueCodexControl(t, retryMissing);
+      }
+      return;
+    }
+    codexControlInFlight = true;
+    codexControlInFlightIds.clear();
+    codexControlInFlightRetryMissing.clear();
+    let count = 0;
+    for (const [t, retryMissing] of pending) {
+      if (count < MAX_CONTROL_READS) {
+        codexControlInFlightIds.add(t);
+        if (retryMissing) codexControlInFlightRetryMissing.add(t);
+        count++;
+      } else {
+        enqueueCodexControl(t, retryMissing);
+      }
+    }
+    const reqOnly = [...codexControlInFlightIds];
+    void (async () => {
+      let transient = false;
+      let controlMap:
+        | Awaited<ReturnType<typeof readCodexControlThreads>>
+        | undefined;
+      try {
+        const control = await cxControlThreads(cxHome, {
+          known: codexKnownRefs(),
+          only: reqOnly,
+        });
+        if (codexStopped || !codexRoutedHere()) return;
+        if (control === undefined) {
+          transient = true;
+          return;
+        }
+        controlMap = control;
+        if (control.size > 0) {
+          const found = codexCheck.discover(
+            codexKnownRefs(),
+            [...control.keys()],
+            control,
+          );
+          if (found === undefined) {
+            transient = true;
+            return;
+          }
+          if (found.length > 0) admitDiscoveredCodex(found);
+        }
+      } catch {
+        // Transient probe error: retry with bounded backoff.
+        transient = true;
+      } finally {
+        const retryMissingSet = new Set(codexControlInFlightRetryMissing);
+        codexControlInFlight = false;
+        codexControlInFlightIds.clear();
+        codexControlInFlightRetryMissing.clear();
+        if (!codexStopped && codexRoutedHere()) {
+          const retryEntries: [string, boolean][] = [];
+          if (transient) {
+            for (const t of reqOnly) {
+              if (agents.byRef(t)?.live) codexControlRetries.delete(t);
+              else retryEntries.push([t, retryMissingSet.has(t)]);
+            }
+          } else {
+            for (const t of reqOnly) {
+              if (
+                !agents.byRef(t)?.live &&
+                retryMissingSet.has(t) &&
+                !controlMap?.has(t)
+              ) {
+                retryEntries.push([t, true]);
+              } else {
+                codexControlRetries.delete(t);
+              }
+            }
+          }
+          if (retryEntries.length > 0) {
+            for (const [t, rm] of retryEntries) {
+              const prev = codexControlRetries.get(t);
+              const next = (prev?.tries ?? 0) + 1;
+              if (next <= CODEX_CONTROL_RETRIES) {
+                if (
+                  !prev &&
+                  codexControlRetries.size >= CODEX_CONTROL_RETRIES_MAX
+                ) {
+                  const oldest = codexControlRetries.keys().next().value;
+                  if (oldest !== undefined) codexControlRetries.delete(oldest);
+                }
+                codexControlRetries.set(t, {
+                  tries: next,
+                  retryMissing: (prev?.retryMissing ?? false) || rm,
+                });
+              } else {
+                codexControlRetries.delete(t);
+              }
+            }
+            scheduleCodexControlRetry();
+          }
+          if (codexControlQueued.size > 0) {
+            const nextBatch: [string, boolean][] = [];
+            for (const entry of codexControlQueued) {
+              codexControlQueued.delete(entry[0]);
+              if (!agents.byRef(entry[0])?.live) nextBatch.push(entry);
+              if (nextBatch.length >= MAX_CONTROL_READS) break;
+            }
+            if (nextBatch.length > 0) probeCodexControlEntries(nextBatch);
+          }
+        }
+      }
+    })();
+  };
+
+  const probeCodexControl = (
+    only: readonly string[],
+    retryMissing = false,
+  ): void => {
+    probeCodexControlEntries(only.map((t) => [t, retryMissing]));
+  };
+
+  const discoverCodex = (only?: readonly string[]): boolean => {
+    if (!codexRoutedHere()) return false;
+    const found = codexCheck.discover(codexKnownRefs(), only);
+    if (found === undefined) return false;
+    if (found.length > 0) admitDiscoveredCodex(found);
+    return true;
+  };
+  discoverCodexNow = discoverCodex;
+
+  const readCodexLockNames = (): string[] | undefined => {
+    try {
+      return readdirSync(join(cxHome, "thread-writer-locks"));
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? [] : undefined;
+    }
+  };
+
+  const scanNewCodexLocks = (): void => {
+    if (!codexRoutedHere()) return;
+    const fresh: string[] = [];
+    const seen = new Set<string>();
+    for (const t of codexControlNewLocks) {
+      if (!agents.byRef(t)?.live && !seen.has(t)) {
+        seen.add(t);
+        fresh.push(t);
+      }
+    }
+    codexControlNewLocks.clear();
+    const names = readCodexLockNames();
+    if (names !== undefined) {
+      const nextDirLocks = new Set<string>();
+      for (const name of names) {
+        if (!name.endsWith(".lock")) continue;
+        nextDirLocks.add(name);
+        if (isCodexLockSeen(name)) continue;
+        const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+        if (
+          parsed.success &&
+          !agents.byRef(parsed.data)?.live &&
+          !seen.has(parsed.data)
+        ) {
+          seen.add(parsed.data);
+          fresh.push(parsed.data);
+        }
+      }
+      codexDirLocks = nextDirLocks;
+      codexEventLocks.clear();
+    }
+    if (fresh.length === 0) return;
+    const found = codexCheck.discover(codexKnownRefs(), fresh);
+    if (found && found.length > 0) admitDiscoveredCodex(found);
+    // A brand-new lock may precede rollout flush (or belong to a fresh untouched
+    // TUI with no rollout yet, #3027): probe app-server control once per new lock.
+    const unadmitted: string[] = [];
+    for (const t of fresh) {
+      if (!agents.byRef(t)?.live) {
+        queueCodexPending(t);
+        codexControlRetries.delete(t);
+        unadmitted.push(t);
+      }
+    }
+    if (unadmitted.length > 0) probeCodexControl(unadmitted, true);
+  };
+
+  const flushCodexPending = (): void => {
+    if (!codexRoutedHere() || codexPending.size === 0) return;
+    const list = [...codexPending.keys()];
+    const found = codexCheck.discover(codexKnownRefs(), list);
+    if (found === undefined) return;
+    if (found.length > 0) admitDiscoveredCodex(found);
+    for (const t of list) {
+      if (agents.byRef(t)?.live) {
+        codexPending.delete(t);
+        continue;
+      }
+      const next = (codexPending.get(t) ?? 0) + 1;
+      if (next >= CODEX_DISCOVER_TRIES) codexPending.delete(t);
+      else codexPending.set(t, next);
+    }
+  };
+
+  const scheduleCodexDiscover = (
+    thread?: string,
+    delayMs = cxDiscoverDebounceMs,
+  ): void => {
+    if (codexStopped || !codexRoutedHere()) return;
+    if (thread) queueCodexPending(thread);
+    if (codexDiscoverTimer !== undefined) return;
+    codexDiscoverTimer = setTimeout(() => {
+      codexDiscoverTimer = undefined;
+      if (codexStopped) return;
+      scanNewCodexLocks();
+      flushCodexPending();
+      if (codexPending.size > 0 && cxWatchLocks && cxDiscoverDebounceMs > 0) {
+        let minTries = CODEX_DISCOVER_TRIES;
+        for (const tries of codexPending.values())
+          if (tries < minTries) minTries = tries;
+        const nextDelay = Math.min(cxDiscoverDebounceMs * 2 ** minTries, 2_000);
+        scheduleCodexDiscover(undefined, nextDelay);
+      }
+    }, delayMs);
+    codexDiscoverTimer.unref?.();
+  };
+
+  const closeCodexHomeWatch = (): void => {
+    if (!codexHomeWatcher) return;
+    try {
+      codexHomeWatcher.close();
+    } catch {}
+    codexHomeWatcher = undefined;
+  };
+
+  const closeCodexLockWatch = (): void => {
+    closeCodexHomeWatch();
+    if (!codexLockWatcher) return;
+    try {
+      codexLockWatcher.close();
+    } catch {}
+    codexLockWatcher = undefined;
+  };
+
+  const ensureCodexLockWatch = (): void => {
+    if (codexStopped || !cxWatchLocks || !codexRoutedHere()) return;
+    if (codexLockWatcher) {
+      closeCodexHomeWatch();
+      return;
+    }
+    const locksDir = join(cxHome, "thread-writer-locks");
+    try {
+      const w = watch(locksDir, (_event, filename) => {
+        if (typeof filename === "string" && filename.endsWith(".lock")) {
+          const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
+          if (parsed.success) {
+            const isNew = !isCodexLockSeen(filename);
+            rememberCodexEventLock(filename);
+            if (isNew && !agents.byRef(parsed.data)?.live) {
+              codexControlRetries.delete(parsed.data);
+              codexControlNewLocks.add(parsed.data);
+            }
+            scheduleCodexDiscover(parsed.data);
+            return;
+          }
+        }
+        scheduleCodexDiscover();
+      });
+      w.on("error", () => {
+        try {
+          w.close();
+        } catch {}
+        if (codexLockWatcher === w) codexLockWatcher = undefined;
+      });
+      if ("unref" in w && typeof w.unref === "function") w.unref();
+      codexLockWatcher = w;
+      closeCodexHomeWatch();
+      return;
+    } catch {}
+    // Brand-new Codex profile: thread-writer-locks does not exist yet. Watch
+    // $CODEX_HOME so directory creation immediately attaches the lock watcher
+    // and probes without waiting for the periodic sync tick (#3393).
+    if (codexHomeWatcher) return;
+    try {
+      const onParent = () => {
+        if (codexStopped || !existsSync(locksDir)) return;
+        closeCodexHomeWatch();
+        ensureCodexLockWatch();
+        scheduleCodexDiscover(undefined, 0);
+      };
+      const hw = watch(cxHome, onParent);
+      hw.on("error", () => {
+        try {
+          hw.close();
+        } catch {}
+        if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+      });
+      if ("unref" in hw && typeof hw.unref === "function") hw.unref();
+      codexHomeWatcher = hw;
+      if (existsSync(locksDir)) onParent();
+    } catch {}
+  };
+
+  onCodexHookThread = (thread) => {
+    const parsed = CodexThreadIdSchema.safeParse(thread);
+    if (!parsed.success || !codexRoutedHere()) return;
+    const lockName = `${parsed.data}.lock`;
+    if (existsSync(join(cxHome, "thread-writer-locks", lockName)))
+      rememberCodexEventLock(lockName);
+    const prev = agents.byRef(parsed.data);
+    let sweptDead = false;
+    if (
+      prev?.live &&
+      prev.kind === "codex" &&
+      !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
+    ) {
+      prev.live = false;
+      sweptDead = true;
+    }
+    discoverCodex([parsed.data]);
+    if (!agents.byRef(parsed.data)?.live) {
+      if (sweptDead) {
+        announceSessions();
+        persistCodex();
+      }
+      codexControlRetries.delete(parsed.data);
+      probeCodexControl([parsed.data], true);
+      if (cxWatchLocks) scheduleCodexDiscover(parsed.data);
+      else queueCodexPending(parsed.data);
+    }
+  };
+
+  const discoverCodexTick = (relockTick: boolean): void => {
+    if (!codexRoutedHere()) {
+      clearCodexControlState();
+      closeCodexLockWatch();
+      return;
+    }
+    ensureCodexLockWatch();
+    if (!codexDiscoverStarted) {
+      const names = readCodexLockNames();
+      if (names === undefined || !discoverCodex()) return;
+      const nextDirLocks = new Set<string>();
+      const unadmitted: string[] = [];
+      for (const name of names) {
+        if (!name.endsWith(".lock")) continue;
+        nextDirLocks.add(name);
+        const parsed = CodexThreadIdSchema.safeParse(name.slice(0, -5));
+        if (parsed.success && !agents.byRef(parsed.data)?.live)
+          unadmitted.push(parsed.data);
+      }
+      let liveUnadmitted: string[] = [];
+      if (unadmitted.length > 0) {
+        const held = codexCheck.heldLocks(unadmitted);
+        if (held === undefined) return;
+        liveUnadmitted = [...held].sort();
+      }
+      codexDiscoverStarted = true;
+      codexDirLocks = nextDirLocks;
+      codexEventLocks.clear();
+      if (liveUnadmitted.length > 0) probeCodexControl(liveUnadmitted, true);
+      return;
+    }
+    flushCodexPending();
+    scanNewCodexLocks();
+    if (relockTick) discoverCodex();
+  };
+
+  /**
    * A Codex thread is live while its process is the one pinned at its first
-   * call (lstart, every sync) and still holds the thread's lock (lsof, every
-   * `relockEvery` syncs: 30 s by default). Holding the lock means Codex has the
-   * thread loaded, not that a user is watching (the shared daemon keeps threads).
+   * call (lstart, every sync) and still holds the thread's lock (every
+   * `lockEvery` syncs: 1 on Linux, 15 elsewhere — see lockEveryFor, #3192).
+   * Holding the lock means Codex has the thread loaded, not that a user is
+   * watching (the shared daemon keeps threads).
    */
   const syncCodex = () => {
     try {
@@ -3924,36 +6398,251 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   let relockTickNow = false;
   const syncCodexInner = () => {
-    renameCodexThreads();
     // Not-live threads join only on a relock tick: a thread that dropped its
     // lock keeps its proof, and comes back when the same process holds it again.
     codexTicks = (codexTicks + 1) % relockEvery;
     const relockTick = codexTicks === 0;
     relockTickNow = relockTick;
+    // #3192: the lock check that decides liveness has its own cadence, so a
+    // cheap one (Linux) does not also speed up discovery or wakeAway.
+    lockTicks = (lockTicks + 1) % lockEvery;
+    const lockTick = lockTicks === 0;
     const all = agents
       .all()
       .filter((a) => a.kind === "codex" && (a.live || relockTick))
       .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
     // Stubbed attestation leaves no proofs to sweep.
-    if (!all.length || deps.attest) return persistCodex();
-    const still = codexCheck.sweep(all, relockTick);
-    let changed = false;
-    for (const { thread, live } of all) {
-      if (still.has(thread) === live) continue;
-      const a = agents.byRef(thread);
-      if (!a) continue;
-      a.live = !live;
-      if (!live) {
-        // Back: the hub only learns of a revival from an agent_up, and mail waits.
-        announceUp(a);
-        tellOwed(a.ref);
-      } else changed = true;
-      ev("codex_liveness", { thread, state: live ? "not_live" : "live" });
-      log(`codex thread ${thread} ${live ? "not live" : "live again"}`);
+    if (all.length && !deps.attest) {
+      const still = codexCheck.sweep(all, lockTick);
+      const dropped: string[] = [];
+      for (const { thread, live } of all) {
+        if (still.has(thread) === live) continue;
+        const a = agents.byRef(thread);
+        if (!a) continue;
+        a.live = !live;
+        if (!live) {
+          // Back: the hub only learns of a revival from an agent_up, and mail waits.
+          announceUp(a);
+          tellOwed(a.ref);
+        } else dropped.push(thread);
+        ev("codex_liveness", { thread, state: live ? "not_live" : "live" });
+        log(`codex thread ${thread} ${live ? "not live" : "live again"}`);
+      }
+      if (dropped.length > 0) {
+        // Immediate `codex resume` under a new PID revives on the same tick.
+        discoverCodex(dropped);
+        if (dropped.some((t) => !agents.byRef(t)?.live)) announceSessions();
+      }
     }
-    if (changed) announceSessions();
+    discoverCodexTick(relockTick);
+    rehomeCodex();
+    renameCodexThreads();
     // persistCodex keeps only live threads: a restart during a drop still needs a hello.
     persistCodex();
+  };
+
+  /**
+   * agy S2b: agy processes this daemon passed over, by pid, with the start
+   * time seen (another bus home's, a folder with no namespace), or the ticks
+   * a cwd could not be read. A new start at the pid is looked at afresh.
+   */
+  const agySkipped = new Map<
+    number,
+    { procStart: string; tries: number; final: boolean }
+  >();
+  const AGY_CWD_TRIES = 5;
+  /**
+   * agy S2b: top-level agy processes seen in the previous scan, by pid and
+   * start time. A process is listed only once seen in two consecutive scans
+   * with the same start time, so a short-lived helper agy is never listed.
+   */
+  const agySeen = new Map<number, string>();
+  /**
+   * agy S2b: lists each running agy process that has no conversation yet as
+   * an antigravity agent in state "starting", homed by its cwd through the
+   * folder map (unmapped: on no hub). Its ref comes from the pid and start
+   * time (agyStartingRef); the conversation that joins at the first message
+   * takes its address over (agySwitchedFrom). The S2 liveness above closes it
+   * when the process ends or the pid is reused.
+   */
+  /** The ps scan in flight: a tick while one runs starts no second. */
+  let agyScan = false;
+  let agyStopped = false;
+  /**
+   * agy S2b: the agy plugin's route when it sends sessions to this home,
+   * else null: another home's install, or none, so a conversation never
+   * joins here. Then nothing is listed, and a session listed before (the
+   * plugin moved since) closes.
+   */
+  const agyRoutedHere = (): AgyPluginRoute | null => {
+    const route = agPluginHome();
+    if (route?.home === agHome) return route;
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "antigravity" || !a.live || !a.starting) continue;
+      if (takenOver.has(a.ref)) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      closed = true;
+      ev("agent_leave", agentFields(a, "plugin_elsewhere"));
+    }
+    if (closed) announceSessions();
+    return null;
+  };
+  const discoverAgy = () => {
+    if (agyScan) return;
+    const route = agyRoutedHere();
+    if (!route) return;
+    const got = agPids();
+    if (!(got instanceof Promise)) return listAgy(got, route);
+    agyScan = true;
+    got
+      .then((pids) => {
+        if (agyStopped) return;
+        const now = agyRoutedHere();
+        if (!now) return;
+        listAgy(pids, now);
+        persistAgy();
+      })
+      .catch((e) =>
+        log(
+          `antigravity discovery failed: ${e instanceof Error ? e.message : String(e)}`,
+        ),
+      )
+      .finally(() => {
+        agyScan = false;
+      });
+  };
+  const listAgy = (procs: AgyProc[] | null, route: AgyPluginRoute) => {
+    // ps could not be read: unknown, nothing is listed or closed for it.
+    if (procs === null) return;
+    const running = new Set(procs.map((p) => p.pid));
+    for (const pid of [...agySkipped.keys()])
+      if (!running.has(pid)) agySkipped.delete(pid);
+    const top = procs.filter((p) => !running.has(p.ppid));
+    const prevSeen = new Map(agySeen);
+    agySeen.clear();
+    const restoring = new Set([...agyPending.values()].map((p) => p.row.pid));
+    const listed: AgentRecord[] = [];
+    for (const { pid } of top) {
+      if (restoring.has(pid)) continue;
+      const start = agStart(pid);
+      if (start === null) continue;
+      agySeen.set(pid, start);
+      if (prevSeen.get(pid) !== start) continue;
+      // Met already: a conversation of this process (live, or one it showed
+      // before), or this same starting session.
+      const known = agents
+        .all()
+        .some(
+          (a) =>
+            a.kind === "antigravity" &&
+            a.pid === pid &&
+            a.procStart === start &&
+            (a.live || !a.starting || takenOver.has(a.ref)),
+        );
+      if (known) continue;
+      const skip = agySkipped.get(pid);
+      if (skip?.procStart === start && skip.final) continue;
+      const pass = (final: boolean) => {
+        const tries = skip?.procStart === start ? skip.tries + 1 : 1;
+        agySkipped.set(pid, {
+          procStart: start,
+          tries,
+          final: final || tries >= AGY_CWD_TRIES,
+        });
+      };
+      // A pinned hook (every install since agy S2b) sends every agy here
+      // whatever its environment says. A legacy unpinned hook follows the agy
+      // process's own OA_BUS_HOME (#2806), so its join lands here only when
+      // that is known to be this home: none set (the default home, ours) or
+      // this one. Another home's agy is passed over; one whose environment
+      // can't be read (macOS) is not listed, so no starting address is
+      // advertised that its join could miss. It is looked at again each tick:
+      // the next install pins the hook.
+      if (!route.pinned) {
+        const h = agHomeOf(pid);
+        if (h === null) continue;
+        if (typeof h === "string" && h !== agHome) {
+          pass(true);
+          continue;
+        }
+      }
+      const cwd = agCwd(pid);
+      if (cwd === null || !isAbsolute(cwd)) {
+        pass(false);
+        continue;
+      }
+      const instance = homeInstance(cwd);
+      let ns: Namespace;
+      try {
+        ns = resolveNs(cwd, false, { instance });
+      } catch {
+        pass(true);
+        continue;
+      }
+      if (!WireNamespaceSchema.safeParse(ns.namespace).success) {
+        pass(true);
+        continue;
+      }
+      agySkipped.delete(pid);
+      noteFolder(cwd);
+      const ref = agyStartingRef(pid, start);
+      seenAt.set(ref, ++seenSeq);
+      const rec = agents.up({
+        ref,
+        kind: "antigravity",
+        proposedName: AGY_DEFAULT_NAME,
+        busName: agents.byRef(ref)?.busName ?? AGY_DEFAULT_NAME,
+        namespace: ns.namespace,
+        namespaceSource: ns.source,
+        global: ns.global,
+        ...(instance !== undefined ? { instance } : {}),
+        pid,
+        procStart: start,
+        cwd,
+        live: true,
+        starting: true,
+      });
+      ev("agent_join", { ...agentFields(rec), state: "starting" });
+      listed.push(rec);
+    }
+    for (const rec of listed) {
+      announceUp(rec);
+      tellOwed(rec.ref);
+    }
+  };
+
+  /**
+   * agy S2: an Antigravity record closes when its agy process ends, or its
+   * pid now runs something started at another time. A start time that cannot
+   * be read right now (a loaded machine) is unknown, not gone.
+   */
+  const syncAntigravity = () => {
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "antigravity" || !a.live) continue;
+      const gone = !agRunning(a.pid);
+      const start = gone ? null : agStart(a.pid);
+      const moved =
+        start !== null && a.procStart !== undefined && start !== a.procStart;
+      if (!gone && !moved) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      if (a.starting) a.gone = true;
+      closed = true;
+      agyT.closed(a.ref);
+      ev("agent_leave", agentFields(a, "process_gone"));
+    }
+    if (closed) announceSessions();
+    if (agyPending.size > 0)
+      restoreAgy(
+        [...agyPending.values()].map((p) => p.row),
+        true,
+      );
+    renameAntigravityConversations();
+    if (agDiscover) discoverAgy();
+    persistAgy();
   };
 
   const sync = () => {
@@ -3961,6 +6650,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       ["claude", syncClaude],
       ["opencode", syncOpenCode],
       ["codex", syncCodex],
+      ["antigravity", syncAntigravity],
     ] as const) {
       try {
         fn();
@@ -3976,6 +6666,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const rec of agents.all()) if (rec.live) flushRename(rec);
     sweepBindings();
     // Queued Codex mail a turn has taken is acked now, late (#2029).
+    codexControlWatch.sync();
     try {
       codexTaken.check();
     } catch (e) {
@@ -3983,17 +6674,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         `codex taken check failed: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+    cl.onSync?.();
   };
   // #3028: read before the first sync, which writes the file as it goes.
   const savedAnnounced = readAnnounced(announcedFile, undefined, log);
   restoreCodex();
+  {
+    const rows = readAntigravityAgents(agyAgentsFile);
+    // What the file holds now: a row that does not come back is written out.
+    if (rows.length > 0) agySaved = "";
+    restoreAgy(rows, false);
+  }
   sync();
+  ensurePendingWatch();
+  drainPendingProofs({ resetBackoff: true });
   // #3028: every ref the last run announced that this run cannot see (its
   // session is gone) starts as closed, so the link's first `sessions` frame
   // ends its row at the hub. Read after the sync, so a session that is still
   // live is not closed and reopened on every restart, and its name is free
   // again for a later rename; before, a daemon restart after a session ended
   // left the row live for good.
+  const agyEnded = (p: { pid: number; procStart: string }): boolean => {
+    if (!agRunning(p.pid)) return true;
+    const now = agStart(p.pid);
+    return now !== null && now !== p.procStart;
+  };
   for (const e of savedAnnounced) {
     if (agents.byRef(e.ref) !== undefined) continue;
     agents.up({
@@ -4008,6 +6713,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       cwd: "",
       live: false,
       closedBy: "liveness",
+      // #3208: a definitive exit (starting agy) is kept across a restart, and
+      // so is one whose process ended (or whose pid now runs another
+      // process) while the daemon was down. A start time that can't be read
+      // is not conclusive: a plain close.
+      ...(e.gone || (e.agy !== undefined && agyEnded(e.agy))
+        ? { gone: true }
+        : {}),
     });
   }
   persistAnnounced();
@@ -4053,9 +6765,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         home: home(),
         running: runVersion,
         busy: () => ({
+          // No adapter currently reports authoritative turn state over IPC.
+          unknownTurn: agents.all().some((agent) => agent.live),
           pending: pending.size,
           outbox: outbox.size,
-          codexQueue: codexTaken.size(),
+          codexQueue: codexTaken.size((ref) => {
+            const agent = agents.byRef(ref);
+            return agent?.kind === "codex" && agent.live;
+          }),
         }),
         loginActive: () => loginActive(home()),
         hubReady: () => hub.open && main.helloed,
@@ -4091,6 +6808,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return answer;
         },
         serverVersion: () => main.version,
+        refreshServerVersion:
+          upd.refreshServerVersion ?? (() => fetchHealthzVersion(main.cfg.hub)),
         exit: upd.exit,
         log,
         ...(upd.enabled !== undefined ? { enabled: upd.enabled } : {}),
@@ -4101,6 +6820,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       })
     : undefined;
   updaterRef = updater;
+  busyChanged = () => {
+    if (updater) void updater.onIdle();
+  };
   updater?.start();
   // Queued update reports go out on each hello and every few seconds after,
   // so a report queued by the self-check or the updater is not stranded.
@@ -4114,7 +6836,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     agents,
     updater,
     bindings: { count: () => bindings.size, sweep: sweepBindings },
+    agy: { held: () => agyT.held(), rechecking: () => agyT.rechecking() },
+    syncNow: () => sync(),
     stop: async () => {
+      agyStopped = true;
+      codexStopped = true;
+      guestsStopped = true;
+      for (const cancel of [...transcriptWatches]) cancel();
+      transcriptWatches.clear();
+      pendingStopped = true;
+      pendingStop?.();
+      pendingStop = undefined;
+      closePendingWatch();
+      if (codexDiscoverTimer !== undefined) {
+        clearTimeout(codexDiscoverTimer);
+        codexDiscoverTimer = undefined;
+      }
+      clearCodexControlState();
+      codexControlWatch.stop();
+      closeCodexLockWatch();
+      persistRestore();
       ev("daemon_stop", { pid: process.pid });
       selfCheck?.stop();
       updater?.stop();
@@ -4123,6 +6864,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       clearInterval(watcher);
       clearInterval(retry);
       delivery.stop();
+      agyT.stop();
       outbox.stop();
       resends.stop();
       for (const t of limited.values()) clearTimeout(t);

@@ -4,6 +4,10 @@
  * Updates page on with `cursor` ("Show more").
  */
 import {
+  BusRoleProposalDecidedSchema,
+  type InboxMute,
+  type InboxMuteBody,
+  InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
   type Me,
@@ -217,9 +221,16 @@ export const useLater = () => {
 /** A mute stops push only: the row stays. */
 export const useMute = () => {
   const qc = useQueryClient();
-  return useEdit(async (v: { kind: "agent" | "page"; id: string }) => {
-    await api.send("POST", R.meInboxMutes, v);
+  return useEdit(async (v: InboxMuteBody): Promise<InboxMute | null> => {
+    // An older server answers 204 with no body: the mute is then the `{ kind, id }` sent, when it was one.
+    const m: InboxMute | undefined = await api.send(
+      "POST",
+      R.meInboxMutes,
+      v,
+      InboxMuteSchema,
+    );
     void qc.invalidateQueries({ queryKey: ["inbox-mutes"] });
+    return m ?? ("id" in v ? { kind: v.kind, id: v.id, name: "" } : null);
   });
 };
 
@@ -298,5 +309,39 @@ export const useUnmute = () => {
       if (ctx?.prev) qc.setQueryData(mutesKey, ctx.prev);
     },
     onSettled: () => qc.invalidateQueries({ queryKey: mutesKey }),
+  });
+};
+
+/** #2921: unmute what a body names (a thread agent), when the page has no mute id. */
+export const useUnmuteBy = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: InboxMuteBody) =>
+      api.send("DELETE", R.meInboxMutes, b, undefined),
+    onSettled: () => qc.invalidateQueries({ queryKey: mutesKey }),
+  });
+};
+
+/**
+ * #3132: the answer on a handover card (POST R.busRoleProposal). The card's own
+ * error line says why a refusal happened (it stays on the card); on any
+ * outcome the inbox, the bell and the roles list are read again, so the card
+ * goes (or says what changed).
+ */
+export const useDecideRoleProposal = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; decision: "confirm" | "reject" }) =>
+      api.send(
+        "POST",
+        R.busRoleProposal(v.id),
+        { decision: v.decision },
+        BusRoleProposalDecidedSchema,
+      ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: inboxKey });
+      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+      void qc.invalidateQueries({ queryKey: qk.busRoles });
+    },
   });
 };

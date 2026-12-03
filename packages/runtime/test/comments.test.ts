@@ -1,5 +1,7 @@
 import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KEPT_MS, SELECTION_MS } from "../src/comments.js";
+import { elementPin, resolveEarlierElement } from "../src/element-pin.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -193,10 +195,20 @@ const pointer = (coarse: boolean) =>
     matches: coarse && q === "(pointer: coarse)",
     media: q,
   }));
-const wait100 = () => new Promise((r) => setTimeout(r, 130));
+/** The selection debounce, on the fake clock the describes below install. */
+const debounce = () => vi.advanceTimersByTimeAsync(SELECTION_MS);
+const fakeClock = () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+};
 const sels = () => msgs().filter((m) => m.type === "comment.selection");
 
 describe("clicking away (Google Docs)", () => {
+  fakeClock();
   const down = (el: Element) =>
     el.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   it("tells the shell a pointer went down on the page, in any mode but off", async () => {
@@ -216,11 +228,11 @@ describe("clicking away (Google Docs)", () => {
   it("comments.clear collapses the live selection and reports it gone", async () => {
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     expect(last("comment.selection")).toMatchObject({ has: true });
     await send({ type: "comments.clear" });
     expect(getSelection()?.isCollapsed).toBe(true);
-    await wait100();
+    await debounce();
     expect(last("comment.selection")).toMatchObject({ has: false });
     // and the stale quote is gone: the shell command finds nothing to comment on
     await send({ type: "comments.comment" });
@@ -229,17 +241,18 @@ describe("clicking away (Google Docs)", () => {
 });
 
 describe("selection state for the shell (#1732)", () => {
+  fakeClock();
   it("posts has and the last rect bottom, debounced, once per change", async () => {
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
     select(textOf("a"), 4, textOf("a"), 10);
     expect(sels()).toHaveLength(0);
-    await wait100();
+    await debounce();
     expect(sels()).toHaveLength(1);
     expect(last("comment.selection")).toMatchObject({ has: true, bottom: 120 });
     getSelection()?.removeAllRanges();
     document.dispatchEvent(new Event("selectionchange"));
-    await wait100();
+    await debounce();
     expect(last("comment.selection")).toMatchObject({ has: false });
     expect(sels()).toHaveLength(2);
   });
@@ -247,7 +260,7 @@ describe("selection state for the shell (#1732)", () => {
   it("reports a selection made before the shell's mode, once select arrives", async () => {
     await start();
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     expect(sels()).toHaveLength(0);
     await send({ type: "comments.mode", mode: "select" });
     expect(last("comment.selection")).toMatchObject({ has: true, bottom: 120 });
@@ -257,7 +270,7 @@ describe("selection state for the shell (#1732)", () => {
   it("posts nothing in view or pin mode", async () => {
     await start("view");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     expect(sels()).toHaveLength(0);
   });
 
@@ -266,7 +279,7 @@ describe("selection state for the shell (#1732)", () => {
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
     expect(button()).toBeNull();
-    await wait100();
+    await debounce();
     expect(last("comment.selection")).toMatchObject({ has: true });
   });
 
@@ -274,13 +287,13 @@ describe("selection state for the shell (#1732)", () => {
     pointer(true);
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     getSelection()?.removeAllRanges(); // iOS: a tap outside the frame
     await send({ type: "comments.comment" });
     expect(last("comment.select")).toMatchObject({
       anchor: { kind: "text", exact: "quick" },
     });
-    await wait100();
+    await debounce();
     expect(last("comment.selection")).toMatchObject({ has: false });
   });
 
@@ -298,7 +311,7 @@ describe("selection state for the shell (#1732)", () => {
     Object.assign(rect, { bottom: 570 });
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     // bar 48 + 12 gap: the line must end by 540; it ends at 570.
     expect(by).toHaveBeenCalledWith(0, 30);
   });
@@ -311,11 +324,11 @@ describe("selection state for the shell (#1732)", () => {
     Object.assign(rect, { bottom: 570 });
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     expect(by).toHaveBeenCalledTimes(1);
     Object.assign(rect, { bottom: 580 });
     select(textOf("a"), 4, textOf("a"), 10);
-    await wait100();
+    await debounce();
     expect(by).toHaveBeenCalledTimes(1);
   });
 
@@ -323,11 +336,11 @@ describe("selection state for the shell (#1732)", () => {
     pointer(true);
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     getSelection()?.removeAllRanges();
     document.dispatchEvent(new Event("selectionchange"));
-    await wait100();
-    await new Promise((r) => setTimeout(r, 1600));
+    await debounce();
+    await vi.advanceTimersByTimeAsync(KEPT_MS);
     await send({ type: "comments.comment" });
     expect(last("comment.select")).toBeUndefined();
   });
@@ -339,7 +352,7 @@ describe("selection state for the shell (#1732)", () => {
     vi.stubGlobal("scrollBy", by);
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    await wait100();
+    await debounce();
     expect(by).not.toHaveBeenCalled();
   });
 });
@@ -979,6 +992,136 @@ describe("the body can change under the frame (N3)", () => {
   });
 });
 
+describe("HTML element pins", () => {
+  it("requests pin mode for plain C in a writable HTML frame, leaving fields and modifiers alone", async () => {
+    await start("select");
+    await send({ type: "shell.protocol", protocol: 10 });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeUndefined();
+    await send({ type: "shell.protocol", protocol: 11 });
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", ctrlKey: true }),
+    );
+    expect(last("comment.pinMode")).toBeUndefined();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+    await flush();
+    expect(last("comment.pinMode")).toBeDefined();
+  });
+  it("draws the shell’s number on an anchored HTML quote and opens its thread", async () => {
+    await start("view");
+    await send({ type: "shell.protocol", protocol: 11 });
+    await send({
+      type: "comments.set",
+      threads: [{ id: "quoted", n: 3, anchor: anchorOf("quick brown") }],
+    });
+    const mark = roots.at(-1)?.querySelector<HTMLButtonElement>(".pin");
+    expect(mark?.textContent).toBe("3");
+    mark?.click();
+    await flush();
+    expect(last("comment.open")).toMatchObject({ id: "quoted" });
+  });
+
+  it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>Revenue</h2><p>Margin</p></section>';
+    const el = document.querySelector("p");
+    if (!el) throw new Error("Missing paragraph fixture");
+    const pin = elementPin(el, 0.2, 0.4);
+    if (!pin) throw new Error("Missing anchor");
+    expect(pin.heading).toBe("Revenue");
+    const anchor = { ...pin, version: 1 };
+    el.before(document.createElement("p"));
+    el.hidden = true;
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: el,
+      fallback: false,
+    });
+    el.remove();
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: document.querySelector("h2"),
+      fallback: true,
+    });
+    expect(resolveEarlierElement({ ...anchor, heading: undefined })).toEqual({
+      target: document.querySelector("h2"),
+      fallback: true,
+    });
+    document.querySelector("h2")?.remove();
+    expect(resolveEarlierElement(anchor)).toBeUndefined();
+  });
+
+  it("keeps an ID anchor on the same element after a copy edit", () => {
+    document.body.innerHTML = '<p id="sales">Updated figures</p>';
+    const anchor = {
+      kind: "element" as const,
+      path: "#sales",
+      label: "p: Old figures",
+      version: 1,
+      x: 0.5,
+      y: 0.5,
+    };
+    expect(resolveEarlierElement(anchor)).toEqual({
+      target: document.querySelector("p"),
+      fallback: false,
+    });
+  });
+
+  it("uses a unique bounded path for a heading in a deeply nested page", () => {
+    document.body.innerHTML =
+      "<div>".repeat(25) + "<h2>Deep heading</h2>" + "</div>".repeat(25);
+    const heading = document.querySelector("h2");
+    if (!heading) throw new Error("Missing heading fixture");
+    const pin = elementPin(heading, 0.5, 0.5);
+    expect(pin?.path).toBe("h2:nth-of-type(1)");
+  });
+  it("builds an anchor on click only after protocol 9 and measures the saved element", async () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
+    const heading = document.querySelectorAll("h2")[1];
+    if (!heading) throw new Error("Missing heading fixture");
+    vi.spyOn(heading, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
+    await start("pin");
+    const click = () =>
+      heading.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
+      );
+    await send({ type: "shell.protocol", protocol: 8 });
+    click();
+    await flush();
+    expect(last("comment.pin")).toBeUndefined();
+    await send({ type: "shell.protocol", protocol: 9 });
+    heading.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    expect(roots.at(-1)?.querySelector('[style*="outline"]')).toBeTruthy();
+    click();
+    await flush();
+    const pin = {
+      kind: "element",
+      path: "#report > h2:nth-of-type(2)",
+      label: "heading: Q4 revenue",
+      heading: "First",
+      x: 0.25,
+      y: 0.5,
+    };
+    expect(last("comment.pin")).toMatchObject({ pin, at: { x: 35, y: 110 } });
+    const threads = [{ id: "p", n: 1, anchor: { ...pin, version: 1 } }];
+    await send({ type: "comments.set", threads });
+    expect(last("comment.positions")).toMatchObject({
+      positions: [{ id: "p", x: 35, y: 110, top: 110 }],
+    });
+    heading.hidden = true;
+    await send({ type: "comments.set", threads });
+    expect(last("comment.positions")).toMatchObject({
+      positions: [{ id: "p", top: null }],
+    });
+    expect(roots.at(-1)?.querySelector(".pin")).toBeNull();
+  });
+});
+
 describe("pins", () => {
   beforeEach(() => {
     const meta = document.createElement("meta");
@@ -1155,7 +1298,7 @@ describe("pins", () => {
     });
     const pin = () => roots.at(-1)?.querySelector<HTMLElement>(".pin") ?? null;
 
-    it("an ask pin is amber, named Ask, and a plain pin is neither", async () => {
+    it("an ask pin is named Ask, and a plain pin is not", async () => {
       await start("select");
       await send({
         type: "comments.set",
@@ -1167,6 +1310,83 @@ describe("pins", () => {
       await send({ type: "comments.set", threads: [pinThread()] });
       expect(pin()?.classList.contains("ask")).toBe(false);
       expect(pin()?.getAttribute("aria-label")).toBeNull();
+    });
+
+    it("an ask pin keeps its face, is ringed amber and named by its chip (#3128)", async () => {
+      await start("select");
+      const badge = {
+        icon: '<circle cx="3" cy="3" r="2"/>',
+        color: "#5f6670",
+        dashed: true,
+        label: "Comment by Claude Code",
+      };
+      await send({
+        type: "comments.set",
+        threads: [pinThread({ ask: true, badge })],
+      });
+      const p = pin();
+      // Both looks are asked for: the face it carries, and the ask on top.
+      expect(p?.classList.contains("ask")).toBe(true);
+      expect(p?.classList.contains("face")).toBe(true);
+      const css = roots.at(-1)?.querySelector("style")?.textContent ?? "";
+      const rule = (sel: string) => {
+        const re = new RegExp(`${sel.replace(/\./g, "\\.")}\\{([^}]*)\\}`);
+        return re.exec(css)?.[1] ?? "";
+      };
+      // The face keeps its own colour (--face), and no ask rule repaints the
+      // pin: the ring is the amber, outside the white ring.
+      expect(p?.style.getPropertyValue("--face")).toBe("#5f6670");
+      expect(rule(".pin.face")).toContain("background:var(--face,#1f5fbf)");
+      expect(rule(".pin.ask")).not.toContain("background");
+      expect(rule(".pin.ask")).toContain("0 0 0 4px #e0a000");
+      // A dashed face brings its own ring; the amber still shows outside it.
+      expect(rule(".pin.ask.face.dashed")).toContain("0 0 0 4px #e0a000");
+      expect(rule(".dark .pin.ask")).not.toContain("background");
+      expect(rule(".dark .pin.ask")).toContain("0 0 0 4px #f2b51d");
+      expect(rule(".dark .pin.ask.face.dashed")).toContain("0 0 0 4px #f2b51d");
+      // The dashed robot's grey ink, on its own white bubble, is still readable.
+      expect(rule(".pin.face.dashed")).toContain("background:#fff");
+      expect(rule(".pin.face.dashed svg")).toContain("stroke:#5f6670");
+      expect(rule(".pin.ask svg")).toBe("");
+      // A colour alone is not the signal: the chip the quote's ask uses names
+      // it, past the bubble so the initials or the number stay visible.
+      const chip =
+        roots.at(-1)?.querySelector<HTMLElement>(".askchip.at-pin") ?? null;
+      expect(chip?.tagName).toBe("BUTTON");
+      expect(chip?.textContent).toBe("Ask");
+      expect(chip?.getAttribute("aria-label")).toBe("Ask");
+      expect(rule(".askchip")).toContain("font:700 10.5px/14px");
+      expect(rule(".askchip.at-pin")).toContain("margin-top:-48px");
+      expect(chip?.classList.contains("flip-y")).toBe(false);
+      expect(chip?.style.left).toBe(p?.style.left);
+      expect(chip?.style.top).toBe(p?.style.top);
+      chip?.click();
+      await flush();
+      expect(last("comment.open")).toMatchObject({ id: "p1" });
+
+      // Near the top the bubble hangs below its point, and the chip does too.
+      await send({
+        type: "comments.set",
+        threads: [
+          pinThread({
+            ask: true,
+            badge,
+            anchor: {
+              kind: "pin",
+              version: 1,
+              x: 0.5,
+              y: 0.05,
+              contentHash: "h",
+            },
+          }),
+        ],
+      });
+      const flipped = pin();
+      expect(flipped?.classList.contains("flip-y")).toBe(true);
+      const below =
+        roots.at(-1)?.querySelector<HTMLElement>(".askchip.at-pin") ?? null;
+      expect(below?.classList.contains("flip-y")).toBe(true);
+      expect(rule(".askchip.at-pin.flip-y")).toContain("margin-top:34px");
     });
 
     it("clicking an ask pin opens its thread: comment.open carries the id only (#3048)", async () => {

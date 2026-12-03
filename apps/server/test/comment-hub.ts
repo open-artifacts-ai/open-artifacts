@@ -14,11 +14,19 @@ export type HubAgent = {
   owner: string;
   /** "away": closed, the bus still lists it. Default "live". */
   state?: "live" | "away";
+  /** #3143: the role the session holds; an away session stays listed only with one. */
+  role?: string;
 };
 
 export class FakeHubs {
   agents = new Map<string, HubAgent>();
   mode: "ok" | "hang" | "fail" = "ok";
+  /** #3610: a cold hub: this many of the next namesOf calls hang (past the lookup bound), then it answers. */
+  coldNames = 0;
+  /** #3610: as coldNames, for snapshot. */
+  coldSnapshots = 0;
+  /** Every namesOf and snapshot call, in order. */
+  asked: ("namesOf" | "snapshot")[] = [];
   /** Registers (or moves) an agent and returns it. */
   set(a: HubAgent): HubAgent {
     this.agents.set(a.identityId, a);
@@ -35,28 +43,42 @@ export class FakeHubs {
       const mine = () =>
         [...this.agents.values()].filter((a) => `bus:${a.owner}` === hubName);
       return {
-        snapshot: async () => ({
-          connected: [],
-          agents: mine().map((a) => ({
-            id: a.identityId,
-            namespace: a.namespace,
-            name: a.name,
-            kind: "claude",
-            machineId: "m",
-            machineLabel: "m",
-            global: false,
-            state: a.state ?? "live",
-            running: true,
-            since: null,
-            updatedAt: new Date().toISOString(),
-          })),
-        }),
-        namesOf: (ids: string[]) =>
-          guard(
+        snapshot: async () => {
+          this.asked.push("snapshot");
+          if (this.coldSnapshots > 0) {
+            this.coldSnapshots--;
+            return new Promise<never>(() => {});
+          }
+          return {
+            connected: [],
+            agents: mine().map((a) => ({
+              id: a.identityId,
+              namespace: a.namespace,
+              name: a.name,
+              kind: "claude",
+              machineId: "m",
+              machineLabel: "m",
+              global: false,
+              state: a.state ?? "live",
+              running: true,
+              ...(a.role ? { role: a.role } : {}),
+              since: null,
+              updatedAt: new Date().toISOString(),
+            })),
+          };
+        },
+        namesOf: (ids: string[]) => {
+          this.asked.push("namesOf");
+          if (this.coldNames > 0) {
+            this.coldNames--;
+            return new Promise<never>(() => {});
+          }
+          return guard(
             mine()
               .filter((a) => ids.includes(a.identityId))
               .map((a) => ({ identityId: a.identityId, name: a.name })),
-          ),
+          );
+        },
         identityOf: (namespace: string, name: string) => {
           const a = mine().find(
             (x) => x.namespace === namespace && x.name === name,

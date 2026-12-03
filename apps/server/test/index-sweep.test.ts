@@ -19,6 +19,7 @@ import {
 } from "../src/services/artifacts.js";
 import { putExtractedText } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
+import { backgroundWork } from "./drain.js";
 import { login, runIndex } from "./helpers.js";
 
 // Publish, restore and undelete enqueue indexing in waitUntil (the artifact
@@ -75,12 +76,8 @@ const gate = () => {
   return { p, open };
 };
 const ctxOf = () => {
-  const pending: Promise<unknown>[] = [];
-  return {
-    pending,
-    ctx: { waitUntil: (p: Promise<unknown>) => void pending.push(p) },
-    drain: () => Promise.all(pending),
-  };
+  const work = backgroundWork();
+  return { ctx: work.ctx, drain: work.drain, pending: work.jobs };
 };
 const inDo = <T>(
   id: string,
@@ -313,7 +310,7 @@ describe("sweepLostIndexJobs", () => {
         c.ctx as unknown as ExecutionContext,
       ),
     ).resolves.toBeUndefined();
-    // The tick sweep, and the run-version fan-out drain (#2719).
+    // The sweep and run-version fan-out each register one task.
     expect(c.pending).toHaveLength(2);
     await c.drain();
     expect(sweepLog(spy)).toMatchObject([{ mode: "tick" }]);

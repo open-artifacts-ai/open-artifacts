@@ -165,7 +165,8 @@ export type EmailKind =
   | "directory"
   | "comment"
   | "passkey"
-  | "setup_reminder";
+  | "setup_reminder"
+  | "seat_limit";
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 class EmailTimeout extends Error {}
@@ -199,7 +200,7 @@ const TAKE = `insert into counters (key, n, day) values (?1, 1, ?2)
 /** Daily cron: drops email, sign-in-code and bus notice (#1292) counters from before today (they reset anyway). */
 export async function sweepEmailCounters(env: Env, now = Date.now()) {
   await env.DB.prepare(
-    "delete from counters where (key like 'email:%' or key like 'code:%' or key like 'notice:%' or key like 'prefs:%') and day < ?",
+    "delete from counters where (key like 'email:%' or key like 'code:%' or key like 'notice:%' or key like 'prefs:%' or key like 'ghr:%') and day < ?",
   )
     .bind(utcDay(now))
     .run();

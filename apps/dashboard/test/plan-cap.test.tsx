@@ -237,7 +237,7 @@ it("instance: a locked admin sees the settings; the fields are disabled", async 
 });
 
 it("tokens: a locked admin sees the token list; Create token is disabled", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("region", { name: "Personal access tokens" }),
   ).toBeVisible();
@@ -246,7 +246,7 @@ it("tokens: a locked admin sees the token list; Create token is disabled", async
 });
 
 it("reads stay enabled for a locked admin: snippet tabs; Copy URL is off (Design)", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("button", { name: "Copy URL" }),
   ).toBeDisabled();
@@ -490,7 +490,7 @@ it("departed: a restricted caller still gets no Transfer all to me", async () =>
 });
 
 it("agents: a restricted member still gets no Create token or MCP URL", async () => {
-  mountHosted("/settings/agents", OPTS, (m) => ({
+  mountHosted("/settings/connections", OPTS, (m) => ({
     ...m,
     user: { ...m.user, role: "member" },
     auth: {
@@ -508,7 +508,7 @@ it("agents: a restricted member still gets no Create token or MCP URL", async ()
 });
 
 it("agents: a locked admin sees Add label on a connected agent, disabled", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const label = await screen.findByRole("button", { name: "Add label" });
   expect(label).toBeDisabled();
   fireEvent.click(label);
@@ -520,7 +520,7 @@ it("agents: a locked admin sees Add label on a connected agent, disabled", async
 // any cap (CAPPED_ALLOWED: DELETE /tokens/:id, DELETE /oauth-clients/:id).
 
 it("agents: a locked admin's copy buttons are disabled; the text stays readable", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("button", { name: "Copy setup prompt" }),
   ).toBeDisabled();
@@ -549,15 +549,15 @@ it("library: a locked admin's agent setup prompt shows, its Copy disabled", asyn
 });
 
 it("agents: both revokes stay enabled for a locked admin", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const token = await screen.findByRole("button", { name: /^Revoke / });
   expect(token).toBeEnabled();
   fireEvent.click(token);
   expect(await screen.findByRole("alertdialog")).toBeVisible();
   cleanup();
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const agents = await screen.findByRole("region", {
-    name: "Connected agents",
+    name: "Connected apps",
   });
   fireEvent.pointerDown(
     within(agents).getByRole("button", { name: /^More for / }),

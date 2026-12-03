@@ -114,12 +114,10 @@ describe("install: transcript state 1, first run", () => {
     expect(await run(ctx)).toBe(0);
     const [first, after] = transcript("## 1. First run, browser opens");
     const waiting = (first as string[]).length - 1;
-    expect(withoutHabitsQuestion(ctx.out())).toEqual([
+    expect(ctx.out()).toEqual([
       ...(first as string[]).slice(0, waiting),
       "Waiting for approval (up to 10 minutes)…",
       ...(after as string[]),
-      // #2966: no repository here, so the habits step says why it wrote nothing.
-      "This folder is not inside a git repository, so there is no project to write the habits to.",
     ]);
     expect(ctx.err()).toEqual([]);
     // The browser got the URL; the token never reached stdout.
@@ -227,14 +225,14 @@ describe("install: transcript state 1, first run", () => {
     );
   });
 
-  it("prints the upgrade line for an OpenCode below 2.0.0", async () => {
+  it("prints the upgrade line for an OpenCode below 1.0.0", async () => {
     const ctx = fakeCtx({
       fetch: hub([approved]),
       ...allHarnesses({
         which: (c) => c === "opencode",
         exec: vi.fn(async () => ({
           code: 0,
-          stdout: "opencode v1.4.2",
+          stdout: "opencode v0.9.2",
           stderr: "",
         })),
       }),
@@ -242,7 +240,7 @@ describe("install: transcript state 1, first run", () => {
     expect(await run(ctx)).toBe(0);
     // The same two lines as doctor's (transcript state 8).
     const doctor = transcript("## 8. doctor")[1] as string[];
-    const i = doctor.findIndex((l) => l.includes("OpenCode 1.4.2"));
+    const i = doctor.findIndex((l) => l.includes("OpenCode 0.9.2"));
     expect(ctx.out()).toEqual(expect.arrayContaining(doctor.slice(i, i + 2)));
   });
 
@@ -252,13 +250,12 @@ describe("install: transcript state 1, first run", () => {
       ...allHarnesses({ status: vi.fn(async () => withAgents([])) }),
     });
     await run(ctx);
-    expect(withoutHabitsQuestion(ctx.out()).slice(-6)).toEqual([
+    expect(ctx.out().slice(-5)).toEqual([
       `No agents in namespace [[accent]]${NS}[[/accent]] yet.`,
       "Start Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw",
       "in this folder. It joins.",
       "",
       "[[muted]]Check this machine anytime with npx @open-artifacts/bus status.[[/muted]]",
-      "This folder is not inside a git repository, so there is no project to write the habits to.",
     ]);
   });
 
@@ -1040,9 +1037,10 @@ describe("install: the Claude Code output style (#1970, #2095)", () => {
       "Turned on the Artifacts Teammate output style\n   Restart your Claude Code sessions to use it.",
     );
     const settings = join(ctx.userHome, ".claude/settings.json");
-    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
-      outputStyle: "open-artifacts:Artifacts Teammate",
-    });
+    const parsed = JSON.parse(readFileSync(settings, "utf8"));
+    expect(parsed.outputStyle).toBe("open-artifacts:Artifacts Teammate");
+    expect(parsed.hooks.PermissionRequest).toBeDefined();
+    expect(parsed.hooks.Notification).toBeDefined();
     expect(await uninstall({ purge: false }, ctx)).toBe(0);
     expect(existsSync(settings)).toBe(false);
   });
@@ -1059,8 +1057,8 @@ describe("install: the Claude Code output style (#1970, #2095)", () => {
     expect(ctx.out()).toContain(
       "[[success]]✓[[/success]]  Added the Artifacts Teammate output style. You're on Explanatory; switch with /output-style.",
     );
-    expect(readFileSync(settings, "utf8")).toBe(
-      '{"outputStyle":"Explanatory"}\n',
+    expect(JSON.parse(readFileSync(settings, "utf8")).outputStyle).toBe(
+      "Explanatory",
     );
   });
 });

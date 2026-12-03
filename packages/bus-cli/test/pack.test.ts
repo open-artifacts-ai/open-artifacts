@@ -67,6 +67,11 @@ afterAll(() => {
 describe("the published oa-bus package", () => {
   it("ships dist and assets only", () => {
     expect(files.sort()).toEqual([
+      // agy S2: the oa-bus agy plugin's fixed files.
+      "package/assets/agy-plugin/logo.svg",
+      "package/assets/agy-plugin/plugin.json",
+      // #3531: macOS menu-bar helper script.
+      "package/assets/menubar/menubar.jxa.js",
       "package/assets/oa-bus.ts",
       ...[
         "__init__.py",
@@ -87,6 +92,7 @@ describe("the published oa-bus package", () => {
         (f) => `package/assets/openclaw/${f}`,
       ),
       "package/assets/opencode-tui/tui.js",
+      "package/assets/opencode-v1/oa-bus.js",
       "package/assets/output-styles/artifacts-teammate.md",
       "package/dist/index.js",
       "package/package.json",
@@ -327,6 +333,9 @@ describe("the published oa-bus package", () => {
     expect(copied).toBe(join(copyHome, "bin/dist/index.js"));
     expect(existsSync(join(copyHome, "bin/assets/oa-bus.ts"))).toBe(true);
     expect(existsSync(join(copyHome, "bin/assets/opencode-tui/tui.js"))).toBe(
+      true,
+    );
+    expect(existsSync(join(copyHome, "bin/assets/opencode-v1/oa-bus.js"))).toBe(
       true,
     );
     expect(run([process.execPath, copied, "version"])).toBe(

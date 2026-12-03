@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scheduled } from "../src/cron.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
@@ -300,6 +300,7 @@ const isBackfilled = async () =>
 // Each test starts as if this install never served in d1 mode (leaving d1
 // is refused otherwise) and a copy completed (d1 needs one), with no
 // isolate's markers checked.
+afterEach(() => vi.useRealTimers());
 beforeEach(async () => {
   resetOAuthStoreMarkers();
   await env.DB.prepare("delete from settings where key = ?")
@@ -324,9 +325,11 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * listed deliveries older than 30 days (one D1 batch, counted per statement),
  * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
  * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * With the lapse's 5 that makes 30 on the merged tree.
+ * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
+ * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
+ * github_deliveries, old github_events, and expired github_read_cache, making 33.
  */
-const NIGHTLY_QUERIES = 30;
+const NIGHTLY_QUERIES = 33;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -972,7 +975,9 @@ describe("/healthz oauthStore", () => {
     const t1 = Number(await offSince());
     expect(t1).toBeGreaterThanOrEqual(before);
     // Later serves (another isolate too) leave it.
-    while (Date.now() <= t1) await Promise.resolve();
+    // Past the stamp: the clock is set, not waited on.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t1 + 1);
     resetOAuthStoreMarkers();
     await robots(inMode("d1"));
     expect((await health(inMode("d1"))).kvWritesOffSince).toBe(t1);
@@ -982,7 +987,9 @@ describe("/healthz oauthStore", () => {
   it("kvWritesOffSince only ever moves earlier (two d1 isolates racing to stamp)", async () => {
     await robots(inMode("d1"));
     const t1 = Number(await offSince());
-    while (Date.now() <= t1) await Promise.resolve();
+    // Past the stamp: the clock is set, not waited on.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t1 + 1);
     // An isolate whose marker read missed the first stamp writes a later one.
     const blind = new Proxy(env.DB, {
       get(t, p) {

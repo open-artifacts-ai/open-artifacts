@@ -36,7 +36,7 @@ const FORMATS = [
 const WAITING = [
   { value: ALL, label: "All" },
   { value: "needs_answer", label: "Needs your answer" },
-];
+] as const;
 const TEXT = "text-[length:var(--oa-text-sm)]";
 const ITEM = `h-[30px] px-[var(--oa-space-3)] ${TEXT}`;
 
@@ -47,6 +47,8 @@ export type FilterProps = {
   /** #1535: the waiting-on filter. */
   waiting?: "needs_answer";
   onWaiting: (f: "needs_answer" | undefined) => void;
+  /** #3292 S4: whether a "Who can see" audience chip is active (shows Clear filters). */
+  hasAudience?: boolean;
   /** The agentVia filter (#589) and its connection's name, shown in the Agent select. */
   via?: { label: string };
   view: "grid" | "list";
@@ -177,9 +179,7 @@ export function Filters(p: FilterProps) {
                 type="button"
                 aria-pressed={on}
                 onClick={() =>
-                  p.onWaiting(
-                    o.value === ALL ? undefined : (o.value as "needs_answer"),
-                  )
+                  p.onWaiting(o.value === ALL ? undefined : o.value)
                 }
                 className={`h-7 rounded-full border px-[var(--oa-space-3)] ${TEXT} transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${on ? "border-transparent bg-[var(--oa-accent)] text-[var(--oa-accent-text)]" : "border-input bg-background text-foreground hover:bg-muted"}`}
               >
@@ -189,7 +189,7 @@ export function Filters(p: FilterProps) {
           })}
         </div>
       )}
-      {(p.format || p.agent || p.via || p.waiting) && (
+      {(p.format || p.agent || p.via || p.waiting || p.hasAudience) && (
         <Button variant="ghost" size="sm" className={TEXT} onClick={p.onClear}>
           Clear filters
         </Button>

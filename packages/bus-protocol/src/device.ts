@@ -10,7 +10,7 @@ import { MachineLabelSchema } from "./refs.ts";
  */
 export const BUS_ROUTES = {
   /**
-   * The member's bus page (Machines and share notices). The client prints it
+   * The member's bus page (Machines). The client prints it
    * after sign-in as where to revoke this machine.
    */
   page: "/bus",
@@ -44,6 +44,15 @@ export const BUS_ROUTES = {
    * `proposal_limit`, `no_bus`.
    */
   reachProposals: "/api/v1/bus/reach/proposals",
+  /**
+   * `GET`, `Authorization: Bearer oa_machine_...` (#3593): the member's own
+   * hub link report, for `oa-bus doctor`: `{ creds: [{ cred, first_linked_at,
+   * last_linked_at, last_ref }], misses: [{ at, cred, why }] }`. `cred` is
+   * `grant:<id>` or `token:<id>` (ids only). `misses` are the last proof-less
+   * write calls of credentials that had linked before (newest first, at most
+   * 50). 404 while the bus is off.
+   */
+  linkReport: "/api/v1/bus/link-report",
 } as const;
 
 /** Most namespaces one reach proposal names; equals BUS_REACH_PER_ROLE in @oa/shared (a server test pins the two). */

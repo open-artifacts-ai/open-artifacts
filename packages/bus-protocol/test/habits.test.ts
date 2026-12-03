@@ -12,11 +12,11 @@ describe("the brief rules (#3043)", () => {
   const lines = BRIEF_RULES.trimEnd().split("\n");
   const rules = lines.slice(1);
 
-  it("is a lead line and seven rules, one line each", () => {
+  it("is a lead line and nine rules, one line each", () => {
     expect(lines[0]).toBe(
       "When you're connected to the Open Artifacts bus (details: the bus skill):",
     );
-    expect(rules).toHaveLength(7);
+    expect(rules).toHaveLength(9);
     for (const r of rules) expect(r.startsWith("- ")).toBe(true);
   });
 
@@ -31,7 +31,18 @@ describe("the brief rules (#3043)", () => {
 
   it("sends each habit to the skill rather than repeating it", () => {
     expect(BRIEF_RULES).toContain("the bus skill");
+    expect(BRIEF_RULES).toContain("on the text it decides");
+    expect(BRIEF_RULES).toContain("embed each card on its own row");
+    expect(BRIEF_RULES).toContain(
+      "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
+    );
     // No letters in option labels: the card adds them (#3040).
     expect(BRIEF_RULES).toContain("no letters or numbers");
+    // Check earlier answers and read-only state first; record steps the user does with "Done?" (#3079).
+    expect(BRIEF_RULES).toContain("look for an earlier answer");
+    expect(BRIEF_RULES).toContain("check the real state read-only");
+    expect(BRIEF_RULES).toContain(
+      'End each step they do outside Open Artifacts with a "Done?" ask.',
+    );
   });
 });

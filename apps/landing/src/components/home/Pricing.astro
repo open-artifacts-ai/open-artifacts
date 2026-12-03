@@ -9,26 +9,24 @@ interface Props {
 }
 const { signup } = Astro.props;
 
-// Business is "Contact us" (#2404), a mailto until the contact form is live.
+const contact = new URL(
+  "/contact",
+  import.meta.env.HOSTED_SIGNUP_URL?.trim() || BUSINESS_CONTACT_URL,
+).href;
 const CTAS = ["Sign up", "Sign up", "Contact us", "Self-host it"];
 const plans = PLAN_LIST.map((p, i) => ({
   ...p,
   cta: CTAS[i],
-  href:
-    p.name === "Business"
-      ? BUSINESS_CONTACT_URL
-      : p.monthly
-        ? signup
-        : "#self-host",
+  href: p.name === "Business" ? contact : p.monthly ? signup : "#self-host",
   strings: p.monthly ? priceStrings(p) : null,
 }));
 
 // Which plans include a row: Solo, Team, Business, Self-host. "S" is a feature
-// that is not there yet and shows "Soon".
+// that is not there yet and shows "Soon"; a string shows a plan-specific limit.
 const Y = true,
   N = false,
   S = "soon";
-type Cell = boolean | "soon";
+type Cell = boolean | "soon" | string;
 const groups: {
   name: string;
   rows: [string, [Cell, Cell, Cell, Cell]][];
@@ -57,8 +55,9 @@ const groups: {
   {
     name: "Admin and security",
     rows: [
+      ["Outside-sharing controls", [Y, Y, Y, Y]],
       ["Google group sync", [N, N, Y, Y]],
-      ["Audit log", [N, N, S, S]],
+      ["Audit log", [N, "30 days", "400 days", "400 days"]],
       ["Custom domain", [N, N, S, Y]],
     ],
   },
@@ -86,7 +85,7 @@ const groups: {
         {g.rows.map(([label, inc]) => (
           <tr><th scope="row">{label}</th>
             {inc.map((on, i) => (
-              <td class:list={{ "col-pop": i === 1 }}>{on === "soon" ? <><span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span></> : on ? <><span class="x-y" aria-hidden="true">{"✓"}</span><span class="sr-only">Included</span></> : <><span class="x-n" aria-hidden="true">{"–"}</span><span class="sr-only">Not included</span></>}</td>
+              <td class:list={{ "col-pop": i === 1 }}>{on === "soon" ? <><span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span></> : typeof on === "string" ? <span class="x-y">{on}</span> : on ? <><span class="x-y" aria-hidden="true">{"✓"}</span><span class="sr-only">Included</span></> : <><span class="x-n" aria-hidden="true">{"–"}</span><span class="sr-only">Not included</span></>}</td>
             ))}
           </tr>
         ))}

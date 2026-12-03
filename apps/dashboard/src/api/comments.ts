@@ -12,8 +12,10 @@ import {
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
+  type PageAgent,
   R,
   type ReplyBody,
+  type ThreadAgent,
 } from "@oa/shared";
 import {
   type QueryClient,
@@ -23,6 +25,7 @@ import {
 } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
+import { inboxKey } from "../foryou/api";
 import {
   isAnonToken,
   loadAnonToken,
@@ -30,7 +33,7 @@ import {
   withMintLock,
 } from "../viewer/anonId";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
-import { ASK_SLOTS_KEY } from "./askSlots";
+import { invalidateAskSlots } from "./askSlots";
 import { ApiClientError, api, type RequestExtra } from "./client";
 import {
   billingContext,
@@ -88,6 +91,22 @@ type Pending = {
 const NO_PENDING: readonly Pending[] = [];
 const pendingByArtifact = new Map<string, readonly Pending[]>();
 const pendingListeners = new Set<() => void>();
+/** #3376 part 2: transient server notices keyed by comment id so they survive the post-submit refetch. */
+const noticesByComment = new Map<string, string>();
+const noticeListeners = new Set<() => void>();
+const recordNotice = (id: string, notice: string) => {
+  noticesByComment.set(id, notice);
+  for (const l of noticeListeners) l();
+};
+export const useCommentNotice = (id: string): string | undefined =>
+  useSyncExternalStore(
+    (l) => {
+      noticeListeners.add(l);
+      return () => void noticeListeners.delete(l);
+    },
+    () => noticesByComment.get(id),
+    () => undefined,
+  );
 const setPending = (
   id: string,
   f: (cur: readonly Pending[]) => readonly Pending[],
@@ -239,8 +258,11 @@ const useRefetching = <V, T>(
       : undefined,
     // Settled, not success: a 404 or 403 means the list is stale too.
     onSettled: () => {
-      // #2426 B: an answer may be to an ask shown in other pages' slots.
-      void qc.invalidateQueries({ queryKey: ASK_SLOTS_KEY });
+      // #2426 B / #3504: an answer/edit/resolve may update slots on this or other pages.
+      void invalidateAskSlots(qc);
+      // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
+      void qc.invalidateQueries({ queryKey: inboxKey });
+      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       return qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
   });
@@ -332,6 +354,8 @@ function landed(
   p: Pending,
   server: Comment | CommentThread,
 ) {
+  const first = "comments" in server ? server.comments[0] : server;
+  if (first?.notice) recordNotice(first.id, first.notice);
   qc.setQueryData<CommentList>(commentsKey(id), (list) => {
     if (!list) return list;
     if (p.thread === null) {
@@ -365,13 +389,39 @@ const knownIds = (list: CommentList | undefined) => {
 type NewThreadVars = NewThreadBody & {
   /** The shown version's hash, for a pin's temp anchor. Not sent. */
   contentHash?: string | null;
+  /**
+   * #3610: the page agent the server will add (the composer's "Notifying"
+   * chip). Not sent: the server adds it itself. The thread shows it, sending,
+   * while the post is in flight, so a slow first delivery never reads as
+   * "nobody notified".
+   */
+  pageAgent?: PageAgent | null;
+};
+
+/** #3610: the page agent on a thread that hasn't reached the server: a participant, and a mention being sent. */
+const pendingPageAgent = (a: PageAgent) => {
+  const face = {
+    key: a.key,
+    name: a.name,
+    ...(a.me ? {} : { for: a.for }),
+    ...(a.linked !== undefined ? { linked: a.linked } : {}),
+    ...(a.product ? { product: a.product } : {}),
+    ...(a.appKind ? { appKind: a.appKind } : {}),
+    ...(a.animal ? { animal: a.animal } : {}),
+  };
+  return {
+    agent: { ...face, canRemove: false } satisfies ThreadAgent,
+    mention: { ...face, delivery: "queued" as const },
+  };
 };
 
 /**
  * Posting shows the comment at once (a pending post, see above) and takes it
  * back on any error. The caller restores the typed text.
  */
-function usePost<V extends { body: string; guestName?: string }>(
+function usePost<
+  V extends { body: string; guestName?: string; sharePeople?: string },
+>(
   id: string,
   guest: boolean,
   mentionsOf: (v: V) => { key: string }[] | undefined,
@@ -398,7 +448,13 @@ function usePost<V extends { body: string; guestName?: string }>(
       setPending(id, (cur) => [...cur, p]);
       return p;
     },
-    onSuccess: (server, _v, p) => landed(qc, id, p, server),
+    onSuccess: (server, v, p) => {
+      landed(qc, id, p, server);
+      if (v.sharePeople) {
+        void qc.invalidateQueries({ queryKey: qk.shares(id) });
+        void qc.invalidateQueries({ queryKey: ["mention-candidates", id] });
+      }
+    },
     onError: (_e, _v, p) =>
       p && setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp)),
     onSettled: () => qc.invalidateQueries({ queryKey: commentsKey(id) }),
@@ -412,6 +468,20 @@ export const useCreateThread = (id: string, guest = false) =>
     (v) => v.mentions,
     () => null,
     (v, comment) => ({
+      ...(v.pageAgent
+        ? (() => {
+            const p = pendingPageAgent(v.pageAgent);
+            return {
+              agents: [p.agent],
+              comments: [
+                {
+                  ...comment,
+                  mentions: [...(comment.mentions ?? []), p.mention],
+                },
+              ],
+            };
+          })()
+        : { comments: [comment] }),
       id: tmpId(),
       anchor: (v.anchor.kind === "note"
         ? v.anchor
@@ -427,10 +497,9 @@ export const useCreateThread = (id: string, guest = false) =>
       resolvedBy: null,
       resolvedAt: null,
       createdAt: comment.createdAt,
-      comments: [comment],
     }),
     (v, x) => {
-      const { contentHash: _h, ...body } = v;
+      const { contentHash: _h, pageAgent: _p, ...body } = v;
       return api.send(
         "POST",
         R.comments(id),
@@ -457,6 +526,7 @@ export const useReply = (id: string, guest = false) =>
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),
           ...(v.people?.length ? { people: v.people } : {}),
+          ...(v.sharePeople ? { sharePeople: v.sharePeople } : {}),
           ...(v.pictures?.length ? { pictures: v.pictures } : {}),
         },
         CommentSchema,
@@ -514,7 +584,8 @@ export const useArtifactAgents = (id: string, enabled: boolean) =>
     staleTime: 30_000,
     // A server without the route (404) stays answered: no refetch on mount or focus.
     refetchOnMount: (q) => q.state.status !== "error",
-    refetchOnWindowFocus: (q) => q.state.status !== "error",
+    refetchOnWindowFocus: (q) =>
+      q.state.status === "error" ? false : "always",
     queryFn: ({ signal }) => api.get(R.artifactAgents(id), AgentList, signal),
   });
 
@@ -536,13 +607,16 @@ export const useAnswerAsk = (id: string) =>
         comment: string;
         optionId?: string;
         ownWords?: { text: string };
+        addToAnswer?: string;
       },
       x,
     ) =>
       api.send(
         "POST",
         R.commentAnswer(id, v.thread, v.comment),
-        v.ownWords ? { ownWords: v.ownWords } : { optionId: v.optionId },
+        v.ownWords
+          ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+          : { optionId: v.optionId },
         CommentSchema,
         undefined,
         x,
@@ -555,6 +629,7 @@ export const useAnswerAsk = (id: string) =>
             c.id !== v.comment ||
             !c.ask ||
             c.ask.closed ||
+            v.addToAnswer ||
             // #2381: a weigh-in is not the decision; it shows when the server confirms.
             c.ask.role === "weigh"
               ? c
@@ -578,6 +653,7 @@ export const useAnswerAsk = (id: string) =>
           ),
         })),
       undo: (list, v, prev) => {
+        if (v.addToAnswer) return list;
         const was = prev.threads
           .find((t) => t.id === v.thread)
           ?.comments.find((c) => c.id === v.comment)?.ask?.answer;
@@ -604,6 +680,31 @@ export const useTakeBackAsk = (id: string) =>
       undefined,
       x,
     ),
+  );
+
+export const usePassAsk = (id: string) =>
+  useRefetching(
+    id,
+    false,
+    false,
+    (
+      v: {
+        thread: string;
+        comment: string;
+        passTo: string;
+        reason: string;
+        expectedMoves: number;
+      },
+      x,
+    ) =>
+      api.send(
+        "POST",
+        R.commentAskDecider(id, v.thread, v.comment),
+        { passTo: v.passTo, reason: v.reason, expectedMoves: v.expectedMoves },
+        CommentSchema,
+        undefined,
+        x,
+      ),
   );
 
 export const useSetThreadStatus = (id: string, guest = false) =>

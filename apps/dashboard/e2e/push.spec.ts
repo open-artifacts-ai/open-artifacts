@@ -42,7 +42,20 @@ async function stub(page: Page, s: Stub = {}) {
     });
     w.PushManager = function PushManager() {};
     let sub: object | null = null;
+    // Like a real PushSubscription: it keeps the key it was made with (#3024).
+    const asBuffer = (k: unknown): ArrayBuffer | null => {
+      if (k instanceof ArrayBuffer) return k.slice(0);
+      if (ArrayBuffer.isView(k))
+        return new Uint8Array(k.buffer, k.byteOffset, k.byteLength).slice()
+          .buffer;
+      if (typeof k === "string") {
+        const b = atob(k.replace(/-/g, "+").replace(/_/g, "/"));
+        return Uint8Array.from(b, (ch) => ch.charCodeAt(0)).buffer;
+      }
+      return null;
+    };
     const subscription = {
+      options: { applicationServerKey: null as ArrayBuffer | null },
       endpoint: "https://push.example.com/abc",
       toJSON: () => ({
         endpoint: "https://push.example.com/abc",
@@ -60,7 +73,10 @@ async function stub(page: Page, s: Stub = {}) {
       waiting: null,
       pushManager: {
         getSubscription: async () => sub,
-        subscribe: async () => {
+        subscribe: async (o?: PushSubscriptionOptionsInit) => {
+          subscription.options.applicationServerKey = asBuffer(
+            o?.applicationServerKey,
+          );
           sub = subscription;
           return subscription;
         },
@@ -125,15 +141,17 @@ const shot = async (page: Page, name: string) => {
     fullPage: true,
   });
 };
-const needs = (page: Page) =>
-  page.getByRole("switch", { name: "Needs you in this browser" });
+/** #3024 step 3: this device's banner, which is the only place it gets its own words. */
+const banner = (page: Page) => page.locator("[data-banner]");
+const turnOn = (page: Page) =>
+  banner(page).getByRole("button", { name: "Turn on" });
 
 test("off, then on from the click; the prompt waits for it", async ({
   page,
 }) => {
   await stub(page, { answer: "granted" });
   await page.goto("/settings/notifications?mock=foryou");
-  await expect(needs(page)).toHaveAttribute("aria-checked", "false");
+  await expect(banner(page)).toHaveAttribute("data-banner", "off");
   // Nothing was asked on load.
   expect(
     await page.evaluate(
@@ -146,40 +164,34 @@ test("off, then on from the click; the prompt waits for it", async ({
   const sub = page.waitForRequest(
     (r) => r.method() === "POST" && r.url().endsWith("/me/push/subscriptions"),
   );
-  await needs(page).click();
+  await turnOn(page).click();
   expect((await sub).postDataJSON()).toMatchObject({
     endpoint: "https://push.example.com/abc",
   });
-  await expect(needs(page)).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByText(/^On for /)).toBeVisible();
+  await expect(banner(page)).toHaveAttribute("data-banner", "on");
   expect(
     await page.evaluate(
       () =>
         (window as unknown as { __oaSwRegistered: unknown[] }).__oaSwRegistered,
     ),
   ).toEqual([["/sw.js", "/notifications/sw/"]]);
-  // Subscribed: Updates is this browser's own switch now.
-  await expect(
-    page.getByRole("switch", { name: "Updates in this browser" }),
-  ).toBeEnabled();
   await shot(page, "p2-settings-on");
   await axe(page);
 });
 
-test("the nudge in For you, asked once", async ({ page }) => {
+test("the nudge in For you is a one-line link to Settings", async ({
+  page,
+}) => {
   await stub(page, { answer: "granted" });
   await page.goto("/?mock=foryou");
   await page.getByRole("button", { name: /^For you/ }).click();
   const nudge = page.locator("[data-push-nudge]");
-  await expect(nudge).toContainText(
-    /An agent waited \d+ minutes? for you today\. Get told the moment one is waiting\?/,
+  await expect(nudge).toHaveText(
+    "Get notified when something needs you · Settings",
   );
+  await expect(nudge).toHaveAttribute("href", "/settings/notifications");
   await shot(page, "p6-nudge");
   await axe(page);
-  const put = page.waitForRequest(
-    (r) => r.method() === "PUT" && r.url().endsWith("/me/notification-prefs"),
-  );
-  await nudge.getByRole("button", { name: "Turn on" }).click();
-  expect((await put).postDataJSON().needsYou.browser).toBe(true);
-  await expect(nudge).toHaveCount(0);
+  await nudge.click();
+  await expect(page).toHaveURL(/\/settings\/notifications/);
 });

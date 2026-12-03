@@ -2,7 +2,7 @@
   "name": "{{WORKER_NAME}}",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   "browser": { "binding": "BROWSER" },
@@ -63,6 +63,11 @@
       "name": "RL_ANON_WRITES",
       "namespace_id": "1004",
       "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "RL_HOOKS",
+      "namespace_id": "1005",
+      "simple": { "limit": 600, "period": 60 }
     }
   ],
   "triggers": { "crons": ["17 3 * * *"] },
@@ -77,6 +82,8 @@
     "PUBLIC_HOME": "",
     "DATA_DOC_BYTES": "",
     "DATA_DAILY_WRITES": "",
+    "AUDIT_TEAM_WINDOW_DAYS": "",
+    "SITE_HOSTS": "",
     "EMBED_ORIGINS": "",
     "EMBED_ALLOW_SAME_SITE": "",
     "ACCESS_TEAM_DOMAIN": "{{ACCESS_TEAM_DOMAIN}}",

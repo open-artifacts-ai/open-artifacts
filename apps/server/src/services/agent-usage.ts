@@ -28,15 +28,27 @@ export type AgentIdentity = {
 export const NAMES_OF_MAX = 100;
 
 /** An agent ref plus the grant or token behind it, and the bus session it proved (server-internal; never serialized). */
+export const lateVersion = Symbol("late version attribution");
+export type LateVersion = {
+  ticket: string;
+  settle(target: { artifactId: string; version: number } | null): void;
+};
 export type AgentAttr = AgentRef & {
+  [lateVersion]?: LateVersion;
   via?: Via;
   identity?: AgentIdentity;
   /** Why this call carried no link (#2688): a fixed word, never an id or a hash. Server-internal; only a tool result's note reads it. */
   unlinked?: UnlinkedWhy;
+  /** #3593: this credential has linked before, so a proof-less write is refused (not_linked). Server-internal. */
+  mustLink?: boolean;
+  /** #3593: the hub could not say whether this credential is must-link: an unproven write is refused as retryable. */
+  linkUnknown?: boolean;
 };
 
 /** Why an MCP call is unlinked: the proof lookup's miss reasons (#2810, #2826), plus no_proof (none sent). */
 export type UnlinkedWhy =
+  | "refused"
+  | "rate_limited"
   | "no_proof"
   | "unbound"
   | "closed"
@@ -47,6 +59,8 @@ export type UnlinkedWhy =
   | "malformed"
   | "timeout"
   | "no_machine"
+  | "not_added"
+  | "daemon_offline"
   | "error";
 
 /** `versions.agent_via` for a publish: `g:<grantId>` or `t:<tokenId>` (a scrubbed row: SCRUBBED_VIA). */
@@ -219,6 +233,7 @@ export type GrantUsage = {
   lastUsedAt: number | null;
   clientVersion: string | null;
   versionsPublished: number;
+  githubReads: number;
 };
 
 /** The usage rows of these grants of `userId` (one PK-driven read). */
@@ -232,7 +247,8 @@ export async function grantUsage(
   const { results } = await stmt(
     env.DB,
     `select grant_id as grantId, label, last_used_at as lastUsedAt,
-       client_version as clientVersion, versions_published as versionsPublished
+       client_version as clientVersion, versions_published as versionsPublished,
+       github_reads as githubReads
      from agent_grants
      where grant_id in (select value from json_each(?)) and user_id = ?`,
   )
@@ -256,6 +272,23 @@ export async function setGrantLabel(
      where agent_grants.user_id = excluded.user_id`,
   )
     .bind(grantId, userId, label)
+    .run();
+}
+
+/** Enables or disables shared GitHub repo reads for an OAuth grant. The caller checked ownership + session. */
+export async function setGrantGithubReads(
+  env: Env,
+  grantId: string,
+  userId: string,
+  enabled: boolean,
+): Promise<void> {
+  await stmt(
+    env.DB,
+    `insert into agent_grants (grant_id, user_id, github_reads) values (?1, ?2, ?3)
+     on conflict (grant_id) do update set github_reads = excluded.github_reads
+     where agent_grants.user_id = excluded.user_id`,
+  )
+    .bind(grantId, userId, enabled ? 1 : 0)
     .run();
 }
 

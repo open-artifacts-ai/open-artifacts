@@ -4,12 +4,7 @@
 // have no button. Yearly Team and Business prices are proposed until the user
 // confirms them and Billing makes them: until then they show monthly prices.
 
-import {
-  BUSINESS_CONTACT_URL,
-  formatCents,
-  PLAN_PRICES,
-  planPriceDisplay,
-} from "@oa/shared";
+import { formatCents, PLAN_PRICES, planPriceDisplay } from "@oa/shared";
 import {
   Badge,
   Button,
@@ -29,6 +24,7 @@ import {
   TableRow,
 } from "@oa/ui/shadcn";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { businessContactHref } from "./businessContact";
 import { muted } from "./ui";
 
 export type Column = "solo" | "team" | "business";
@@ -86,15 +82,19 @@ const POINTS: Record<Column, string[]> = {
     "Everything in Solo",
     "Invite people; viewers are free",
     "Shared spaces and company login",
+    "Audit log (30 days)",
   ],
   business: [
     "Everything in Team",
     "Google group sync",
-    "Audit log (coming)",
+    "Audit log (400 days)",
     "Custom domain (coming)",
   ],
 };
-const GROUPS: { title: string; rows: { row: string; on: Column[] }[] }[] = [
+type CompareRow =
+  | { row: string; on: Column[]; cells?: undefined }
+  | { row: string; cells: Partial<Record<Column, string>>; on?: undefined };
+const GROUPS: { title: string; rows: CompareRow[] }[] = [
   {
     title: "Work with agents",
     rows: [
@@ -132,7 +132,7 @@ const GROUPS: { title: string; rows: { row: string; on: Column[] }[] }[] = [
     title: "Admin and security",
     rows: [
       { row: "Google group sync", on: ["business"] },
-      { row: "Audit log (coming)", on: ["business"] },
+      { row: "Audit log", cells: { team: "30 days", business: "400 days" } },
       { row: "Custom domain (coming)", on: ["business"] },
     ],
   },
@@ -322,6 +322,7 @@ function SeatStep({
 
 export function PlanCompare({
   column,
+  contactHref = businessContactHref(),
   upgrade,
   busy,
   trial = false,
@@ -330,6 +331,7 @@ export function PlanCompare({
 }: {
   /** The current plan's column (the invite trial is Team, #2113). */
   column: Column;
+  contactHref?: string;
   /** Start the existing upgrade flow; absent: no buttons (can't buy here). */
   upgrade?: (tier: "team", seats?: number) => void;
   busy: boolean;
@@ -439,7 +441,7 @@ export function PlanCompare({
                 ) : i > rank && c === "business" ? (
                   // #2404: Business has no checkout; it is by contact only.
                   <Button variant="outline" asChild>
-                    <a href={BUSINESS_CONTACT_URL}>Contact us</a>
+                    <a href={contactHref}>Contact us</a>
                   </Button>
                 ) : i > rank && c === "team" ? (
                   <Button
@@ -521,34 +523,41 @@ export function PlanCompare({
                     >
                       {r.row}
                     </TableHead>
-                    {ORDER.map((c) => (
-                      <TableCell
-                        key={c}
-                        className={`text-center ${c === "team" ? TINT : ""}`}
-                      >
-                        {r.on.includes(c) ? (
-                          <>
-                            <span
-                              aria-hidden="true"
-                              className="text-[var(--oa-success)]"
-                            >
-                              ✓
+                    {ORDER.map((c) => {
+                      const text = r.cells?.[c];
+                      return (
+                        <TableCell
+                          key={c}
+                          className={`text-center ${c === "team" ? TINT : ""}`}
+                        >
+                          {text ? (
+                            <span className="font-medium text-[var(--oa-success)]">
+                              {text}
                             </span>
-                            <span className="sr-only">Included</span>
-                          </>
-                        ) : (
-                          <>
-                            <span
-                              aria-hidden="true"
-                              className="text-muted-foreground"
-                            >
-                              —
-                            </span>
-                            <span className="sr-only">Not included</span>
-                          </>
-                        )}
-                      </TableCell>
-                    ))}
+                          ) : r.on?.includes(c) ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-[var(--oa-success)]"
+                              >
+                                ✓
+                              </span>
+                              <span className="sr-only">Included</span>
+                            </>
+                          ) : (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-muted-foreground"
+                              >
+                                —
+                              </span>
+                              <span className="sr-only">Not included</span>
+                            </>
+                          )}
+                        </TableCell>
+                      );
+                    })}
                   </TableRow>
                 ))}
               </Fragment>

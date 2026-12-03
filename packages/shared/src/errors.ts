@@ -57,6 +57,8 @@ export const ERROR_CODES = [
   "push_unavailable",
   "login_unavailable",
   "mutes_full",
+  // A must-link agent session sent a write with no link proof (#3593): retry.
+  "not_linked",
   // Self-serve billing (hosted/billing.ts).
   "plan_required",
   "plan_read_only",
@@ -68,6 +70,8 @@ export const ERROR_CODES = [
   "invalid_body",
   "anchor_not_in_version",
   "comments_off",
+  /** #3624: the page turned its chat off (or its comments off, when chat follows them). */
+  "chat_off",
   "comments_signed_in_only",
   "forbidden",
   "business_contact_only",
@@ -84,6 +88,7 @@ export const ERROR_CODES = [
   "already_replaced",
   "replaced",
   "withdrawn",
+  "slot_taken",
   // Publish with expectedVersion or edits (#1216, #1540).
   "version_conflict",
   "edit_failed",
@@ -98,6 +103,8 @@ export const ERROR_CODES = [
   // Login settings (#2520): PUT R.settings/login.
   "domain_unproven",
   "apply_pending",
+  // GitHub integration (#2619).
+  "github_unavailable",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -124,6 +131,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   /** A data write by a caller below editor on an artifact whose dataWriters is "editors" (#681). */
   data_editors_only: 403,
   internal: 500,
+  /** #3593: a write by a session that linked before but sent no valid proof this time; nothing was written, retry. */
+  not_linked: 503,
   /** Publish or move into a space the caller may not publish to (also capped callers creating). */
   space_forbidden: 403,
   /** A personal space as a move or bulk-transfer target, or as a spaces-route target. */
@@ -211,6 +220,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   invalid_body: 400,
   anchor_not_in_version: 422,
   comments_off: 403,
+  chat_off: 403,
   /** #2080: a signed-out caller wrote a comment where only signed-in people may. */
   comments_signed_in_only: 403,
   forbidden: 403,
@@ -238,6 +248,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   replaced: 409,
   /** #2511: the ask was withdrawn, so it takes no more picks. */
   withdrawn: 409,
+  /** #2536: the requested ask slot key is already occupied on this page. */
+  slot_taken: 409,
   /** Publish with an expectedVersion that is no longer current, or an edits publish whose base version was replaced first (#1216, #1540); details { currentVersion }. Nothing is published. */
   version_conflict: 409,
   /** Publish with edits where an edit's `old` is not found or found more than once; details { index, reason: "not_found" | "ambiguous", count }. Nothing is published. */
@@ -254,6 +266,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   domain_unproven: 403,
   /** PUT settings/login (#2520): refused, an earlier change is still being applied (a hosted redeploy, about a minute). */
   apply_pending: 409,
+  /** GitHub shared reads or App setup unavailable (credentials unset, permissions invalid/missing, or GitHub API unreachable; #2619). */
+  github_unavailable: 503,
 };
 
 /**

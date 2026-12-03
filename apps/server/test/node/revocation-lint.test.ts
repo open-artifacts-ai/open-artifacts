@@ -127,8 +127,6 @@ const WIDENS: Readonly<Record<string, string>> = {
   // no owner exists. It never writes back an earlier read, so it can't undo
   // a racing demotion.
   "services/identity.ts:touch": "login promotion from the current role only",
-  // Access sign-in: .set(set) holds only lastSeenAt and name.
-  "services/users.ts:upsertOnLogin": "login touch: last_seen_at and name",
   // Removing a restricted group only lifts caps (restricted_sync recomputed
   // from the groups that remain).
   "services/spaces.ts:deleteRestrictedGroup": "lifts a restriction only",
@@ -153,8 +151,14 @@ const WIDENS: Readonly<Record<string, string>> = {
   // expired) in the BusHub, never a member's status.
   "bus/role-proposals.ts:expireProposals":
     "a role proposal's status, not access",
-  "bus/role-proposals.ts:decideProposal":
-    "a role proposal's status, not access",
+  "bus/role-proposals.ts:decideStored": "a role proposal's status, not access",
+  "bus/role-proposals.ts:refuseFreedRoleProposals":
+    "settles pending name proposals for a freed bus role",
+  "bus/role-proposals.ts:closeStalePendingProposals":
+    "refuses stale pending role proposals on read, not access",
+  "bus/roles.ts:putRole": "marks a completed handover proposal applied",
+  "bus/roles.ts:closeStaleProposalsForRole":
+    "refuses pending role proposals invalidated by a role change",
   // #682: a comment thread's own status column (open, resolved) in the
   // artifact's DO, never a member's status.
   "runtime/do.ts:ArtifactRuntime.commentsStatus":
@@ -177,10 +181,11 @@ const WIDENS: Readonly<Record<string, string>> = {
     "a reach proposal's status, not access",
   "bus/reach-proposals.ts:decideReachProposal":
     "a reach proposal's status, not access",
-  // #2580: a read; its restricted_* = 0 is a filter, nothing is written.
-  "billing/seats.ts:memberCount": "only reads, shrinks no access",
   "bus/reach-proposals.ts:expireReachProposalsOfMachine":
     "a reach proposal's status, not access",
+  // #2619: GitHub repository visibility (never an artifact DO runtime socket).
+  "services/github.ts:patchGithubRepo":
+    "updates github_repos visibility and prunes follows (never opens artifact runtime sockets)",
 };
 
 /** Exempt from the scan: the primitives themselves. */

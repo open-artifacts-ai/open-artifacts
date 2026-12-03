@@ -2,19 +2,24 @@
 // nothing else: no login, no daemon, no service, no harness wiring. It works
 // when the bus install was refused or failed, because it needs only the
 // instance's origin. `--check` reads and changes nothing.
+import { readFileSync } from "node:fs";
 import { codexBinFile } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { originOf, readMachine } from "../machine.ts";
 import { checkAdapters, type Harness } from "../steps/adapters.ts";
 import { readCodexVersion } from "../steps/codex.ts";
 import {
+  ALL_HARNESSES,
   fetchSkillText,
   installSkill,
+  realOrResolved,
   savedSkill,
   skillFolder,
+  skillVersion,
 } from "../steps/skill.ts";
 
-type Opts = { hub?: string; check: boolean; json?: boolean };
+/** refresh (#3203, the daemon's run): rewrite only copies already saved for this instance. */
+type Opts = { hub?: string; check: boolean; json?: boolean; refresh?: boolean };
 
 /** Harnesses found on this machine, wired or not: the skill does not need the bus. */
 const detected = (ctx: Ctx): Harness[] =>
@@ -48,7 +53,48 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
     ]);
     return 1;
   }
-  const harnesses = detected(ctx);
+  let harnesses = detected(ctx);
+  let liveText: string | undefined;
+  let folder: string | undefined;
+  if (opts.refresh) {
+    // Never adds a skill where none was saved: only the instance's own folder,
+    // already there. Check every known harness so a daemon with a minimal PATH
+    // still refreshes saved copies (and exits 0 when none are saved).
+    try {
+      liveText = await fetchSkillText(ctx.fetch, `${origin}/skill.md`);
+      folder = skillFolder(liveText);
+      if (!folder) throw new Error("no skill name in the file");
+    } catch (e) {
+      sayErr(
+        ctx,
+        `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}).`,
+      );
+      return 1;
+    }
+    const foundSet = new Set(harnesses);
+    // Prefer the shared ~/.agents/skills harness first so a directory or file
+    // symlink from another harness into ~/.agents/skills deduplicates to the
+    // multi-harness copy, including on a minimal daemon PATH.
+    const sharedHarness: Harness =
+      foundSet.has("omp") && !foundSet.has("pi") ? "omp" : "pi";
+    const candidates = [
+      sharedHarness,
+      ...harnesses.filter((h) => h !== sharedHarness),
+      ...ALL_HARNESSES.filter((h) => h !== sharedHarness && !foundSet.has(h)),
+    ];
+    const seenPaths = new Set<string>();
+    const saved: Harness[] = [];
+    for (const h of candidates) {
+      const path = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
+      if (!path) continue;
+      const key = realOrResolved(path);
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      saved.push(h);
+    }
+    harnesses = saved;
+    if (harnesses.length === 0) return 0;
+  }
   if (harnesses.length === 0) {
     sayErr(ctx, [
       "No harness the bus knows was found here.",
@@ -74,28 +120,54 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
     const r = await installSkill(deps, origin, harnesses);
     for (const n of r.notes) sayErr(ctx, n);
     failedUrl = r.failedUrl;
-    if (failedUrl) sayErr(ctx, `Could not fetch the skill from ${failedUrl}.`);
+    if (failedUrl)
+      sayErr(
+        ctx,
+        r.failedReason
+          ? `Could not fetch the skill from ${failedUrl} (${r.failedReason}).`
+          : `Could not fetch the skill from ${failedUrl}.`,
+      );
   }
   // Only this instance's own copy counts, so its folder name must be known.
-  let folder: string | undefined;
-  try {
-    folder = skillFolder(await deps.fetchSkill(`${origin}/skill.md`));
-    if (!folder) throw new Error("no skill name in the file");
-  } catch (e) {
-    sayErr(
-      ctx,
-      `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}), so I can't check it is the one saved.`,
-    );
-    return 1;
+  if (!liveText || !folder) {
+    try {
+      liveText = await deps.fetchSkill(`${origin}/skill.md`);
+      folder = skillFolder(liveText);
+      if (!folder) throw new Error("no skill name in the file");
+    } catch (e) {
+      sayErr(
+        ctx,
+        `Could not read this instance's skill from ${origin}/skill.md (${e instanceof Error ? e.message : String(e)}), so I can't check it is the one saved.`,
+      );
+      return 1;
+    }
   }
+  const liveVersion = skillVersion(liveText);
   const where = Object.fromEntries(
     harnesses.map((h) => [h, savedSkill(deps, h, folder)]),
   ) as Record<Harness, string | undefined>;
   let ok = !failedUrl;
   for (const h of harnesses) {
     const path = where[h];
-    if (path) log(ctx, `${h}: skill saved at ${tilde(ctx, path)}`);
-    else {
+    if (path) {
+      let savedVersion: string | undefined;
+      if (liveVersion) {
+        try {
+          savedVersion = skillVersion(readFileSync(path, "utf8"));
+        } catch {
+          // Unreadable file: say nothing extra.
+        }
+      }
+      if (liveVersion && savedVersion && savedVersion !== liveVersion) {
+        ok = false;
+        sayErr(
+          ctx,
+          `${h}: skill at ${tilde(ctx, path)} is ${savedVersion}, the instance has ${liveVersion}. Run ${ctx.busCmd} skill to update it.`,
+        );
+      } else {
+        log(ctx, `${h}: skill saved at ${tilde(ctx, path)}`);
+      }
+    } else {
       ok = false;
       sayErr(
         ctx,

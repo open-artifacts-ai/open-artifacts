@@ -8,7 +8,8 @@
 // share the agent-name space of their namespace (case-insensitive), both
 // ways, and never equal a reserved (chosen) former name. Only the member sets
 // roles, through the hub's RPC (the dashboard's REST, roles.rest.test.ts);
-// no frame sets or claims one.
+// no frame sets or claims one. #3132: a session's chosen name is also a role
+// once a second session asks for it; the asker gets a suffix and a proposal.
 import { runInDurableObject } from "cloudflare:test";
 import {
   BUS_CAPS,
@@ -28,6 +29,7 @@ import { BusHub, OWNER_ORG_ID } from "../../src/bus/hub.js";
 import {
   type Daemon,
   daemon,
+  fence,
   hubOf,
   machine,
   member,
@@ -205,12 +207,12 @@ describe("sending to a role (#1296)", () => {
     expect(role).toMatchObject({
       namespace: n,
       name: "backend-lead",
-      holderName: alice,
+      holderName: "backend-lead",
       vacant: false,
     });
 
     const r = await send(d, "s", "Backend-Lead");
-    expect(r).toMatchObject({ state: "pending", to_name: alice });
+    expect(r).toMatchObject({ state: "pending", to_name: "backend-lead" });
     expect((await delivered(d, r.msg_id)).to_ref).toBe("a");
 
     const o = await send(old, "o", "backend-lead");
@@ -242,46 +244,49 @@ describe("sending to a role (#1296)", () => {
     const alice = await reg(d, "a", uniq("alice"), n);
     const bob = await reg(d, "b", uniq("bob"), n);
     await reg(d, "s", uniq("sender"), n);
-    const before = await setRole(uid, n, "oncall", await agentId(uid, alice));
+    const aliceId = await agentId(uid, alice);
+    const bobId = await agentId(uid, bob);
+    const before = await setRole(uid, n, "oncall", aliceId);
 
     // Waiting mail: carol's machine goes offline, so that send is stored.
     const offline = await at(uid, NEW);
     const carol = await reg(offline, "c", uniq("carol"), n);
-    await setRole(uid, n, "oncall", await agentId(uid, carol));
+    const carolId = await agentId(uid, carol);
+    await setRole(uid, n, "oncall", carolId);
     offline.close();
     await offline.closed;
     const waiting = await send(d, "s", "oncall");
-    expect(waiting).toMatchObject({ state: "pending", to_name: carol });
+    expect(waiting).toMatchObject({ state: "pending", to_name: "oncall" });
 
-    await setRole(uid, n, "oncall", await agentId(uid, alice));
+    await setRole(uid, n, "oncall", aliceId);
     const first = await send(d, "s", "oncall");
-    expect(first.to_name).toBe(alice);
+    expect(first.to_name).toBe("oncall");
     expect((await delivered(d, first.msg_id)).to_ref).toBe("a");
 
-    const after = await setRole(uid, n, "oncall", await agentId(uid, bob));
+    const after = await setRole(uid, n, "oncall", bobId);
     expect(after.id).toBe(before.id);
     const second = await send(d, "s", "oncall");
-    expect(second.to_name).toBe(bob);
+    expect(second.to_name).toBe("oncall");
     expect((await delivered(d, second.msg_id)).to_ref).toBe("b");
 
     // The receipts keep the agent each send resolved to.
     const to = await inHub(uid, (_, s) =>
       Object.fromEntries(
         s.storage.sql
-          .exec<{ id: string; toName: string }>(
-            "select id, to_name as toName from receipts where id in (?, ?, ?)",
+          .exec<{ id: string; toAgent: string }>(
+            "select id, to_agent as toAgent from receipts where id in (?, ?, ?)",
             waiting.msg_id,
             first.msg_id,
             second.msg_id,
           )
           .toArray()
-          .map((r) => [r.id, r.toName]),
+          .map((r) => [r.id, r.toAgent]),
       ),
     );
     expect(to).toEqual({
-      [waiting.msg_id]: carol,
-      [first.msg_id]: alice,
-      [second.msg_id]: bob,
+      [waiting.msg_id]: carolId,
+      [first.msg_id]: aliceId,
+      [second.msg_id]: bobId,
     });
     d.close();
   });
@@ -301,12 +306,20 @@ describe("sending to a role (#1296)", () => {
       type: "rename",
       agent_ref: "a",
       proposed_name: renamedTo,
-    });
-    expect((await waitFor(d, "renamed")).bus_name).toBe(renamedTo);
+      name_chosen: true,
+    } as ClientFrame);
+    for (;;) {
+      const f = await d.next();
+      if (f.type === "renamed" && f.id === fid) {
+        expect(f.bus_name).toBe(renamedTo);
+        break;
+      }
+    }
     const r = await send(d, "s", "lead");
     expect(r.to_name).toBe(renamedTo);
     expect((await delivered(d, r.msg_id)).to_ref).toBe("a");
     expect((await roles(uid))[0]).toMatchObject({
+      name: renamedTo,
       holderName: renamedTo,
       vacant: false,
     });
@@ -325,7 +338,7 @@ describe("sending to a role (#1296)", () => {
     const fid = id("s");
     const first = await send(d, "s", "lead", undefined, fid);
     const again = await send(d, "s", "lead", undefined, fid);
-    expect(again).toMatchObject({ msg_id: first.msg_id, to_name: alice });
+    expect(again).toMatchObject({ msg_id: first.msg_id, to_name: "lead" });
     const pid = id("s");
     const p1 = await send(plain, "p", "lead", undefined, pid);
     const p2 = await send(plain, "p", "lead", undefined, pid);
@@ -371,14 +384,14 @@ describe("sending to a role (#1296)", () => {
     });
     expect(await send(d, "g", "lead", n2)).toMatchObject({
       state: "pending",
-      to_name: a2,
+      to_name: "lead",
     });
     await (await hubOf(uid)).deleteRole(
       (await roles(uid)).find((r) => r.namespace === n2)?.id ?? "",
     );
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "pending",
-      to_name: a1,
+      to_name: "lead",
     });
     d.close();
   });
@@ -406,7 +419,7 @@ describe("a global sender's role in one other namespace (#1296 review)", () => {
       reason: "ambiguous",
     });
     // Named, each is reachable.
-    expect(await send(d, "g", "lead", b)).toMatchObject({ to_name: holder });
+    expect(await send(d, "g", "lead", b)).toMatchObject({ to_name: "lead" });
     d.send({ v: 1, id: id("d"), type: "agent_down", agent_ref: "x" });
     d.send({ v: 1, id: id("l"), type: "list", from_ref: "g" });
     await waitFor(d, "roster");
@@ -427,7 +440,7 @@ describe("a global sender's role in one other namespace (#1296 review)", () => {
     await setClock(uid, t0 + MAILBOX_RETAIN_MS);
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "pending",
-      to_name: holder,
+      to_name: "lead",
     });
     d.close();
   });
@@ -463,7 +476,7 @@ describe("a global sender's role in one other namespace (#1296 review)", () => {
     await setClock(uid, t0 + GRACE);
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "pending",
-      to_name: holder,
+      to_name: "lead",
     });
     d.close();
   });
@@ -498,7 +511,7 @@ describe("a global sender's role and left-behind former names (OpenBus #451, #45
       reason: "ambiguous",
     });
     // Named, the role is reachable.
-    expect(await send(d, "g", "lead", b)).toMatchObject({ to_name: holder });
+    expect(await send(d, "g", "lead", b)).toMatchObject({ to_name: "lead" });
     d.close();
   });
 
@@ -514,7 +527,7 @@ describe("a global sender's role and left-behind former names (OpenBus #451, #45
     expect(await reg(d, "s", now, a, true)).toBe(now);
     await setRole(uid, b, "lead", await agentId(uid, holder));
     const rc = await send(d, "s", "lead");
-    expect(rc).toMatchObject({ state: "pending", to_name: holder });
+    expect(rc).toMatchObject({ state: "pending", to_name: "lead" });
     expect((await delivered(d, rc.msg_id)).to_ref).toBe("h");
     d.close();
   });
@@ -573,14 +586,14 @@ describe("a vacant role (#1296)", () => {
       reason: "unknown_agent",
     });
     expect((await roles(uid))[0]).toMatchObject({
-      holderName: alice,
+      holderName: "lead",
       vacant: true,
     });
-    // Same session (agent ref) back: same agent id, so the role is held.
-    expect(await reg(d, "a", alice, n)).toBe(alice);
+    // Same session (agent ref) back: same agent id, keeps its role name.
+    expect(await reg(d, "a", alice, n)).toBe("lead");
     expect(await send(d, "s", "lead")).toMatchObject({
       state: "pending",
-      to_name: alice,
+      to_name: "lead",
     });
     d.close();
     old.close();
@@ -601,15 +614,14 @@ describe("a vacant role (#1296)", () => {
       state: "refused",
       reason: "role_vacant",
     });
-    // The away name: no role takes it.
+    // The former name and the role name: neither is free.
     expect(await put(uid, n, alice, null)).toEqual({
       ok: false,
       reason: "name_taken",
     });
-    // #1295: the closed agent's mailbox still takes mail while it is away.
-    expect((await send(d, "s", alice)).state).toBe("pending");
-    // A restarted session takes the away name back (#1742).
-    expect(await reg(d, "x", alice, n)).toBe(alice);
+    // A new session asking the former or away role name gets a suffix (#3132).
+    expect(await reg(d, "x", alice, n)).toBe(`${alice}-2`);
+    expect(await reg(d, "y", "lead", n)).toBe("lead-2");
     d.close();
   });
 
@@ -718,42 +730,49 @@ describe("a role whose holder is away (#1349)", () => {
     const r = await send(d, "s", "lead");
     expect(r).toMatchObject({
       state: "pending",
-      to_name: alice,
+      to_name: "lead",
       queued: "away",
       since: new Date(t0).toISOString(),
     });
-    // The same session back: its mail arrives.
-    expect(await reg(d, "a", alice, n)).toBe(alice);
+    // The same session back: keeps its role name and its mail arrives.
+    expect(await reg(d, "a", alice, n)).toBe("lead");
     expect((await delivered(d, r.msg_id)).to_ref).toBe("a");
     d.close();
   });
 
-  it("a newcomer that reclaims the away name takes the queued mail and the plain role (#1816)", async () => {
+  it("a newcomer asking the away name gets a suffix; the queued mail and the plain role stay with the holder (#1816, #3132)", async () => {
     const { d, n, alice } = await awayWorld();
     const r = await send(d, "s", "lead");
     expect(r.queued).toBe("away");
-    expect(await reg(d, "x", alice, n)).toBe(alice);
-    expect((await delivered(d, r.msg_id)).to_ref).toBe("x");
-    // A plain role follows the name: the next message reaches the newcomer.
+    expect(await reg(d, "x", alice, n)).toBe(`${alice}-2`);
+    // The role did not follow the name: the next message still queues for the
+    // away holder, and nothing is delivered to the newcomer.
     const r2 = await send(d, "s", "lead");
-    expect(r2).toMatchObject({ state: "pending", to_name: alice });
-    expect((await delivered(d, r2.msg_id)).to_ref).toBe("x");
+    expect(r2).toMatchObject({
+      state: "pending",
+      to_name: "lead",
+      queued: "away",
+    });
+    await fence(d);
+    expect(d.raw.some((t) => t.includes('"deliver"'))).toBe(false);
     d.close();
   });
 
-  it("a role with reach is not taken over by the newcomer: role_vacant after (#1816)", async () => {
+  it("a role with reach stays with the away holder when a newcomer asks its name (#1816, #3132)", async () => {
     const { uid, d, n, alice } = await awayWorld();
     expect((await (await hubOf(uid)).putReach(n, "lead", ns("rt"))).ok).toBe(
       true,
     );
     const r = await send(d, "s", "lead");
     expect(r.queued).toBe("away");
-    expect(await reg(d, "x", alice, n)).toBe(alice);
-    expect((await delivered(d, r.msg_id)).to_ref).toBe("x");
+    expect(await reg(d, "x", alice, n)).toBe(`${alice}-2`);
     expect(await send(d, "s", "lead")).toMatchObject({
-      state: "refused",
-      reason: "role_vacant",
+      state: "pending",
+      to_name: "lead",
+      queued: "away",
     });
+    await fence(d);
+    expect(d.raw.some((t) => t.includes('"deliver"'))).toBe(false);
     d.close();
   });
 
@@ -768,10 +787,10 @@ describe("a role whose holder is away (#1349)", () => {
   });
 
   it("a full mailbox: mailbox_full to a mailbox socket", async () => {
-    const { uid, t0, d, n, alice } = await awayWorld();
+    const { uid, t0, d, n } = await awayWorld();
     await inHub(uid, (_, s) => {
       const aid = s.storage.sql
-        .exec<{ id: string }>("select id from agents where name = ?", alice)
+        .exec<{ id: string }>("select id from agents where name = 'lead'")
         .one().id;
       for (let k = 0; k < MAILBOX_PENDING_CAP; k++)
         s.storage.sql.exec(
@@ -781,7 +800,7 @@ describe("a role whose holder is away (#1349)", () => {
           OWNER_ORG_ID,
           n,
           aid,
-          alice,
+          "lead",
           t0,
           t0 + MAILBOX_RETAIN_MS,
         );
@@ -830,11 +849,11 @@ describe("a role whose holder is away (#1349)", () => {
   });
 
   it("a global sender reaches the away holder's role as it reaches a live one", async () => {
-    const { d, n, alice } = await awayWorld();
+    const { d, n } = await awayWorld();
     await reg(d, "g", uniq("globe"), ns("gl"), true);
     expect(await send(d, "g", "lead", n)).toMatchObject({
       state: "pending",
-      to_name: alice,
+      to_name: "lead",
       queued: "away",
     });
     expect(await send(d, "g", "lead")).toMatchObject({
@@ -875,14 +894,21 @@ describe("role names share the agent-name space (#1296)", () => {
     const alice = await reg(d, "a", uniq("alice"), n);
     await reg(d, "b", uniq("bob"), n);
     await setRole(uid, n, "lead", await agentId(uid, alice));
+    const fid = id("r");
     d.send({
       v: 1,
-      id: id("r"),
+      id: fid,
       type: "rename",
       agent_ref: "b",
       proposed_name: "LEAD",
     });
-    expect((await waitFor(d, "renamed")).bus_name).toBe("LEAD-2");
+    for (;;) {
+      const f = await d.next();
+      if (f.type === "renamed" && f.id === fid) {
+        expect(f.bus_name).toBe("LEAD-2");
+        break;
+      }
+    }
     d.close();
   });
 
@@ -918,7 +944,7 @@ describe("role names share the agent-name space (#1296)", () => {
     await setClock(uid, t0 + GRACE);
     expect((await put(uid, n, g, aid)).ok).toBe(false);
     await setClock(uid, t0 + MAILBOX_RETAIN_MS);
-    expect((await put(uid, n, g, aid)).ok).toBe(true);
+    expect((await put(uid, n, g, null)).ok).toBe(true);
     d.close();
   });
 
@@ -1062,7 +1088,7 @@ describe("role names share the agent-name space (#1296)", () => {
     expect(r.ok).toBe(true);
     expect(await send(d, "s", minted)).toMatchObject({
       state: "pending",
-      to_name: chosen,
+      to_name: minted,
     });
     d.close();
   });
@@ -1096,12 +1122,12 @@ describe("role names share the agent-name space (#1296)", () => {
     await inHub(uid, (i) => BusHub.setMaxRolesForTests(i, 3));
     try {
       for (const r of ["r1", "r2", "r3"])
-        expect((await put(uid, n, r, aid)).ok).toBe(true);
+        expect((await put(uid, n, r, null)).ok).toBe(true);
       expect(await put(uid, n, "r4", aid)).toEqual({
         ok: false,
         reason: "role_limit",
       });
-      expect((await put(uid, n, "R1", null)).ok).toBe(true);
+      expect((await put(uid, n, "R1", aid)).ok).toBe(true);
       expect((await roles(uid)).map((r) => r.name)).toEqual(["R1", "r2", "r3"]);
     } finally {
       await inHub(uid, (i) => BusHub.setMaxRolesForTests(i, null));

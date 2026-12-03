@@ -37,6 +37,9 @@ export class PiTransport {
       namespace: mail.namespace,
       ...(mail.notice ? { notice: mail.notice } : { body: mail.body }),
       ...(mail.meta ? { meta: mail.meta } : {}),
+      ...(mail.sentAt !== undefined
+        ? { sent_at: new Date(mail.sentAt).toISOString() }
+        : {}),
     });
     if (!pushed) return { ok: false, reason: "closed" };
     this.#forget(mail.msg_id);

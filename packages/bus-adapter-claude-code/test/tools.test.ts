@@ -167,49 +167,56 @@ describe("claude mcp tools", () => {
     });
   });
 
-  it("lists the roster", async () => {
-    const r = await callTool(
-      "list_agents",
-      {},
-      client(async () => ({
-        v: 1,
-        id: "1",
-        type: "roster",
-        agents: [
-          {
-            name: "alpha",
-            kind: "pi",
-            namespace: "ns",
-            live: true,
-            state: "live",
-            global: false,
-          },
-          {
-            name: "beta",
-            kind: "claude-code",
-            namespace: "ns",
-            live: false,
-            state: "queued",
-            global: false,
-          },
-          {
-            name: "gamma",
-            kind: "claude-code",
-            namespace: "ns",
-            live: false,
-            state: "away",
-            since: "2026-11-05T10:00:00.000Z",
-            global: false,
-          },
-        ],
-      })),
-    );
-    expect(r.content[0].text).toBe(
-      "- alpha (pi, ns)\n- beta (claude-code, ns) (queued)\n- gamma (claude-code, ns) (away since 2026-11-05 10:00 UTC)",
-    );
+  it("lists the roster (default hides old away; all: true lists them)", async () => {
+    const c = client(async () => ({
+      v: 1,
+      id: "1",
+      type: "roster",
+      agents: [
+        {
+          name: "alpha",
+          kind: "pi",
+          namespace: "ns",
+          live: true,
+          state: "live",
+          global: false,
+        },
+        {
+          name: "beta",
+          kind: "claude-code",
+          namespace: "ns",
+          live: false,
+          state: "queued",
+          global: false,
+        },
+        {
+          name: "gamma",
+          kind: "claude-code",
+          namespace: "ns",
+          live: false,
+          state: "away",
+          since: "2026-11-05T10:00:00.000Z",
+          global: false,
+        },
+      ],
+    }));
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse("2026-11-09T12:00:00.000Z"));
+      const compact = await callTool("list_agents", {}, c);
+      expect(compact.content[0].text).toBe(
+        "Namespace ns:\n- alpha (pi)\n- beta (claude-code) (queued)\n1 away agent not listed (still reachable by name; all: true lists them)",
+      );
+      const full = await callTool("list_agents", { all: true }, c);
+      expect(full.content[0].text).toBe(
+        "- alpha (pi, ns)\n- beta (claude-code, ns) (queued)\n- gamma (claude-code, ns) (away since 2026-11-05 10:00 UTC)",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("#1860: collapses away fallback-named rows into one count", async () => {
+  it("#1860: with all: true, collapses away fallback-named rows into one count", async () => {
     const row = (name: string, state: string, kind = "claude-code") => ({
       name,
       kind,
@@ -219,27 +226,51 @@ describe("claude mcp tools", () => {
       ...(state === "away" ? { since: "2026-11-05T10:00:00.000Z" } : {}),
       global: false,
     });
-    const roster = (agents: unknown[]) =>
+    const roster = (agents: unknown[], args: Record<string, unknown> = {}) =>
       callTool(
         "list_agents",
-        {},
+        args,
         client(async () => ({ type: "roster", agents }) as never),
       );
-    const many = await roster([
-      row("claude-1262814", "live"),
-      row("claude-1", "away"),
-      row("omp-3", "away", "omp"),
-      row("gamma", "away"),
-    ]);
-    expect(many.content[0].text).toBe(
-      "- claude-1262814 (claude-code, ns)\n- gamma (claude-code, ns) (away since 2026-11-05 10:00 UTC)\n2 more away sessions with no chosen name (not listed, still reachable by name)",
-    );
-    const one = await roster([row("alpha", "live"), row("claude-1", "away")]);
-    expect(one.content[0].text).toBe(
-      "- alpha (claude-code, ns)\n1 more away session with no chosen name (not listed, still reachable by name)",
-    );
-    const none = await roster([row("alpha", "live")]);
-    expect(none.content[0].text).toBe("- alpha (claude-code, ns)");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse("2026-11-09T12:00:00.000Z"));
+      const many = await roster(
+        [
+          row("claude-1262814", "live"),
+          row("claude-1", "away"),
+          row("omp-3", "away", "omp"),
+          row("gamma", "away"),
+        ],
+        { all: true },
+      );
+      expect(many.content[0].text).toBe(
+        "- claude-1262814 (claude-code, ns)\n- gamma (claude-code, ns) (away since 2026-11-05 10:00 UTC)\n2 more away sessions with no chosen name (not listed, still reachable by name)",
+      );
+      // #3166: default merges old chosen-name away and fallback away into one count line.
+      const merged = await roster([
+        row("claude-1262814", "live"),
+        row("claude-1", "away"),
+        row("omp-3", "away", "omp"),
+        row("gamma", "away"),
+      ]);
+      expect(merged.content[0].text).toBe(
+        "Namespace ns:\n- claude-1262814 (claude-code)\n3 away agents not listed (still reachable by name; all: true lists them)",
+      );
+      const one = await roster(
+        [row("alpha", "live"), row("claude-1", "away")],
+        {
+          all: true,
+        },
+      );
+      expect(one.content[0].text).toBe(
+        "- alpha (claude-code, ns)\n1 more away session with no chosen name (not listed, still reachable by name)",
+      );
+      const none = await roster([row("alpha", "live")]);
+      expect(none.content[0].text).toBe("Namespace ns:\n- alpha (claude-code)");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the machine when the roster names one", async () => {
@@ -263,7 +294,7 @@ describe("claude mcp tools", () => {
         ],
       })),
     );
-    expect(r.content[0].text).toBe("- alpha (pi, ns, desktop)");
+    expect(r.content[0].text).toBe("Namespace ns:\n- alpha (pi, desktop)");
   });
 
   it("returns isError instead of throwing when the daemon is down", async () => {
@@ -461,7 +492,9 @@ describe("an unknown kind over the socket (C26h)", () => {
 
   it("list_agents and self show zz unchanged", async () => {
     const c = await connected(true);
-    expect(await say(c, "list_agents")).toBe("- alpha (zz, ns)\n- b (omp, ns)");
+    expect(await say(c, "list_agents")).toBe(
+      "Namespace ns:\n- alpha (zz)\n- b (omp)",
+    );
     expect(JSON.parse((await say(c, "self")) ?? "").kind).toBe("zz");
   });
 });
@@ -552,7 +585,7 @@ describe("linked projects (#1567)", () => {
       })),
     );
     expect(r.content[0].text).toBe(
-      "- me (claude, github.com/acme/app)\n- docs (claude, github.com/acme/docs)",
+      "Namespace github.com/acme/app:\n- me (claude)\n- docs (claude, github.com/acme/docs)",
     );
     const empty = await callTool(
       "list_agents",
@@ -682,5 +715,114 @@ describe("#2759: self says when the person is away", () => {
     const out = await selfWith();
     expect(JSON.parse(out).name).toBe("me");
     expect(out).not.toContain("away");
+  });
+});
+
+describe("send_message 3-state receipts, replace_key, and unknown_agent hints (#3539)", () => {
+  it("renders Delivered, Queued in active turn, and Offline receipts", async () => {
+    for (const [receipt, want] of [
+      [{ state: "delivered" as const }, "✓  Delivered to codex-a."],
+      [
+        { state: "pending" as const, queued: "active_turn" as const },
+        "◐  Queued in active turn for codex-a. Will process after current turn.",
+      ],
+      [
+        { state: "pending" as const, queued: "offline" as const },
+        "○  Offline: queued for codex-a. Not connected; expires within 7 days.",
+      ],
+    ] as const) {
+      const r = await callTool(
+        "send_message",
+        { to: "codex-a", text: "hi" },
+        client(async () => ({
+          v: 1,
+          id: "1",
+          type: "receipt",
+          msg_id: "mmmmmmmmmmmmmmm1",
+          ...receipt,
+        })),
+      );
+      expect(r.isError).toBe(false);
+      expect(r.content[0]?.text).toBe(want);
+    }
+  });
+
+  it("forwards valid replace_key and rejects malformed replace_key before hitting the daemon", async () => {
+    const request = vi.fn(async () => ({
+      v: 1 as const,
+      id: "1",
+      type: "receipt" as const,
+      msg_id: "mmmmmmmmmmmmmmm1",
+      state: "delivered" as const,
+    }));
+    const ok = await callTool(
+      "send_message",
+      { to: "peer", text: "v2", replace_key: "pr-3541:status" },
+      client(request),
+    );
+    expect(ok.isError).toBe(false);
+    expect(request).toHaveBeenCalledWith({
+      type: "send",
+      to: "peer",
+      body: "v2",
+      replace_key: "pr-3541:status",
+      late: true,
+    });
+
+    const badReq = vi.fn();
+    const bad = await callTool(
+      "send_message",
+      { to: "peer", text: "v2", replace_key: "bad key with spaces" },
+      client(badReq),
+    );
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0]?.text).toContain("replace_key");
+    expect(badReq).not.toHaveBeenCalled();
+  });
+
+  it("suggests matching active agent names on unknown_agent refusal", async () => {
+    const r = await callTool(
+      "send_message",
+      { to: "OA Efficiency L", text: "check" },
+      client(async (f) =>
+        f.type === "send"
+          ? {
+              v: 1,
+              id: "1",
+              type: "receipt",
+              msg_id: "mmmmmmmmmmmmmmm1",
+              state: "refused",
+              reason: "unknown_agent",
+            }
+          : {
+              v: 1,
+              id: "2",
+              type: "roster",
+              agents: [
+                {
+                  name: "OA Efficiency L - stuck prompt notice",
+                  namespace: "ns",
+                  kind: "claude-code",
+                  live: true,
+                  state: "live",
+                  global: false,
+                },
+                {
+                  name: "OA Efficiency L - old away",
+                  namespace: "ns",
+                  kind: "claude-code",
+                  live: false,
+                  state: "away",
+                  global: false,
+                },
+              ],
+            },
+      ),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toContain(
+      'Did you mean "OA Efficiency L - stuck prompt notice"?',
+    );
+    expect(r.content[0]?.text).not.toContain("old away");
   });
 });

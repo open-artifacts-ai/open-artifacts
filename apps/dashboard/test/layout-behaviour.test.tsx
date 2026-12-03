@@ -15,6 +15,7 @@ import { qk } from "../src/api/queries";
 import { makeQueryClient, QUOTA_KEY } from "../src/api/queryClient";
 import { RedirectProvider } from "../src/auth/redirect";
 import { createAppRouter } from "../src/router";
+import { installClock, settle } from "./clock";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -56,14 +57,15 @@ const signOut = async () => {
   fireEvent.keyDown(t, { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Log out" }));
 };
-const settle = () => new Promise((r) => setTimeout(r, 100));
+
+installClock();
 
 describe("layout behaviour", () => {
   // Backend: callback for a non-member responds 302 /no-access WITHOUT a session,
   // so /me is 401 there. Redirecting to login sends them straight back: infinite loop.
   it("anonymous at /no-access is not bounced to login (loop)", async () => {
     const { redirect } = mount(async () => unauth(), "/no-access");
-    await settle();
+    await settle(100);
     expect(redirect).not.toHaveBeenCalled();
   });
 
@@ -88,7 +90,7 @@ describe("layout behaviour", () => {
     const { redirect } = mount(async () => unauth(), "/A/x");
     // Wait for the viewer's redirect, then a beat for any extra one.
     await waitFor(() => expect(redirect).toHaveBeenCalled());
-    await settle();
+    await settle(100);
     // Only the viewer's own login redirect (to the lowercase path); the layout adds none.
     expect(redirect.mock.calls).toEqual([["/auth/login?next=%2Fa%2Fx"]]);
   });
@@ -100,7 +102,7 @@ describe("layout behaviour", () => {
       async () => (authed ? meAs("member") : unauth()),
       "/",
     );
-    await screen.findAllByRole("link", { name: "Team" });
+    await screen.findAllByRole("link", { name: "Settings" });
     authed = false;
     await act(() => client.invalidateQueries({ queryKey: qk.me }));
     await waitFor(() =>
@@ -115,8 +117,8 @@ describe("layout behaviour", () => {
       async () => json({ error: { code: "internal", message: "x" } }, 500),
       "/",
     );
-    await settle();
-    await settle();
+    await settle(100);
+    await settle(100);
     expect(screen.queryByRole("link", { name: "Library" })).toBeNull();
   });
 
@@ -206,7 +208,7 @@ describe("layout behaviour", () => {
   it("anonymous at /sign-in is not redirected and sees the login page", async () => {
     const { redirect } = mount(async () => unauth(), "/sign-in");
     await screen.findByRole("heading", { name: /Log in/ });
-    await settle();
+    await settle(100);
     expect(redirect).not.toHaveBeenCalled();
     expect(screen.getByRole("main")).toBeInTheDocument();
   });
@@ -232,17 +234,19 @@ describe("layout behaviour", () => {
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("/sign-in"));
   });
 
-  it("only owner/admin see Usage", async () => {
+  it("only owner/admin see Usage in Settings", async () => {
     for (const [role, usage] of [
       ["admin", true],
       ["member", false],
       ["guest", false],
     ] as const) {
-      mount(async () => meAs(role), "/shared");
-      // #2590: a guest's sidebar link reads "Shared with you".
-      await screen.findAllByRole("link", {
-        name: role === "guest" ? "Shared with you" : "Shared with me",
-      });
+      mount(
+        async () => meAs(role),
+        role === "guest" ? "/shared" : "/settings/profile",
+      );
+      if (role === "guest")
+        await screen.findAllByRole("link", { name: "Shared with you" });
+      else await screen.findByRole("navigation", { name: "Settings sections" });
       expect(!!screen.queryByRole("link", { name: "Usage" })).toBe(usage);
       cleanup();
     }
@@ -270,12 +274,12 @@ describe("layout behaviour", () => {
     const retry = await screen.findByRole("button", { name: "Retry" });
     fail = false;
     fireEvent.click(retry);
-    await screen.findAllByRole("link", { name: "Team" });
+    await screen.findAllByRole("link", { name: "Settings" });
   });
 
   it("quota banner clears after a later successful query", async () => {
     const { client } = mount(async () => meAs("member"), "/");
-    await screen.findAllByRole("link", { name: "Team" });
+    await screen.findAllByRole("link", { name: "Settings" });
     await act(async () => {
       client.setQueryData(QUOTA_KEY, true);
     });
@@ -293,13 +297,13 @@ describe("layout behaviour", () => {
           : meAs("member"),
       "/",
     );
-    await screen.findAllByRole("link", { name: "Team" });
+    await screen.findAllByRole("link", { name: "Settings" });
     fail = true;
     await act(() => client.invalidateQueries({ queryKey: qk.me }));
     expect(client.getQueryState(qk.me)?.status).toBe("error");
     expect(screen.queryByText("Couldn't load your account")).toBeNull();
     expect(
-      screen.getAllByRole("link", { name: "Team" }).length,
+      screen.getAllByRole("link", { name: "Settings" }).length,
     ).toBeGreaterThan(0);
   });
 });

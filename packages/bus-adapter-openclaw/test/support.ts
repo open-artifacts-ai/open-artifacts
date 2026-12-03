@@ -17,6 +17,10 @@ export class Hub {
   proofAnswer: "bound" | "unbound" | "error" | "hang" = "bound";
   /** Every link_proof the daemon got: which root's link, and the hash. */
   proofs: { ref: string; hash: string; client: FakeClient }[] = [];
+  /** How the daemon answers `habits`: a string, null (opted out), "error", or "hang". */
+  habitsAnswer: string | null | "error" | "hang" = "bus habits rules";
+  /** Count of `habits` requests received by the fake daemon. */
+  habitsRequests = 0;
   push(m: Msg): void {
     this.unacked.set(m.id, m);
     for (const c of this.clients) if (c.state === "open") c.deliver(m);
@@ -64,6 +68,25 @@ export class FakeClient {
   onNotice(cb: (t: string) => void) {
     this.ncb = cb;
   }
+  private ccb?: () => void;
+  /** #3593: while set, a link_proof reply waits until `settle` or `fail`. */
+  hold = false;
+  private deferred: { res: (v: unknown) => void; rej: (e: Error) => void }[] =
+    [];
+  settle(bound: boolean) {
+    this.deferred.shift()?.res({ type: "link_proofed", bound });
+  }
+  fail() {
+    this.deferred.shift()?.rej(new Error("closed"));
+  }
+  onClose(cb: () => void) {
+    this.ccb = cb;
+  }
+  /** The daemon went away: the link closes and its close callback runs. */
+  drop() {
+    this.state = "closed";
+    this.ccb?.();
+  }
   notice(t: string) {
     this.ncb?.(t);
   }
@@ -78,10 +101,19 @@ export class FakeClient {
         hash: String(f.hash),
         client: this,
       });
+      if (this.hold)
+        return new Promise((res, rej) => this.deferred.push({ res, rej }));
       if (this.hub.proofAnswer === "hang") return new Promise<never>(() => {});
       if (this.hub.proofAnswer === "error")
         return { type: "error", code: "bad_frame", message: "no" };
       return { type: "link_proofed", bound: this.hub.proofAnswer === "bound" };
+    }
+    if (f.type === "habits") {
+      this.hub.habitsRequests++;
+      if (this.hub.habitsAnswer === "hang") return new Promise<never>(() => {});
+      if (this.hub.habitsAnswer === "error")
+        return { type: "error", code: "bad_frame", message: "no" };
+      return { type: "habits", rules: this.hub.habitsAnswer };
     }
     if (f.type === "self")
       return {
@@ -104,11 +136,14 @@ export class FakeClient {
     return { type: "error", code: "bad_frame", message: "no" };
   }
   close() {
+    if (this.state === "closed") return;
     this.state = "closed";
+    this.ccb?.();
   }
 }
 
-export const flush = () => new Promise<void>((r) => setTimeout(r, 5));
+/** Lets every pending promise settle: one turn of the event loop, no wall time. */
+export const flush = () => new Promise<void>((r) => setImmediate(r));
 
 export const caller = (over: Record<string, unknown> = {}) => ({
   agentId: "main",
@@ -124,7 +159,8 @@ export function newBus(hub: Hub, over: Partial<BusDeps> = {}) {
     stateDir: () => "/state/.openclaw",
     settleMs: 0,
     sweepMs: 0,
-    habitsOn: () => true,
+    // #3593: backoff timers never fire on their own in tests; a test injects `schedule`.
+    schedule: () => () => {},
     ...over,
   });
 }
