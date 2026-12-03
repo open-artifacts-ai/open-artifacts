@@ -1979,6 +1979,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #3024 step 3: one test notification to the caller's own devices. No device
+  // is a 200 with sent 0, so an instance without push keys answers 404
+  // push_unavailable and a refusal mode writes nothing.
+  "POST /api/v1/me/push/test": {
+    refuse: {
+      req: async () => ({ path: "", body: {} }),
+      allow: (r) => ok(200)(r) || code("push_unavailable")(r),
+    },
+    real: {
+      req: async () => ({ path: "", body: {} }),
+      allow: (r) => ok(200)(r) || code("push_unavailable")(r),
+    },
+  },
   "POST /api/v1/me/push/subscriptions": {
     refuse: {
       req: async () => ({ path: "", body: {} }),
@@ -2843,6 +2856,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/me/notification-prefs", U],
   // Push reads succeed with a session secret. Older installs can report push_unavailable.
   ["GET /api/v1/me/push/key", U, [200, 404]],
+  ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],

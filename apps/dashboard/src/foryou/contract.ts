@@ -1,34 +1,22 @@
 /**
  * The inbox as this client reads it (#2512). Items are parsed one at a time
- * against @oa/shared's InboxItemSchema and kept only when their kind is one v1
- * shows: an item that doesn't parse, or a kind this client doesn't show (a new
- * kind, or an approval row: "machine" or contract v6's "proposal", which v1
- * leaves out), is skipped, so it can never blank the list.
+ * against @oa/shared's InboxItemSchema and kept only when their kind is one the
+ * list shows: an item that doesn't parse, or a kind it doesn't show, is
+ * skipped, so it can never blank the list. The list of kinds is shared with the
+ * server, which counts only those (#3024 step 5).
  */
-import { type Inbox, type InboxItem, InboxItemSchema } from "@oa/shared";
+import {
+  type Inbox,
+  type InboxItem,
+  InboxItemSchema,
+  isShownInboxKind,
+  type ShownInboxKind,
+} from "@oa/shared";
 import { z } from "zod";
 
-/** The kinds v1 shows. No approval rows (Product, #2512). */
-export const SHOWN_KINDS = [
-  "ask",
-  "mention",
-  "reply",
-  "comment",
-  "share",
-  "decision",
-  "machine_update",
-  "away",
-  // #2577: someone asked one of your agents; held for you.
-  "request",
-  // #3132: an agent asks to take over a role; the handover card.
-  "role",
-] as const;
-type ShownKind = (typeof SHOWN_KINDS)[number];
+export type Item = InboxItem & { kind: ShownInboxKind };
 
-export type Item = InboxItem & { kind: ShownKind };
-
-const shown = (x: InboxItem): x is Item =>
-  (SHOWN_KINDS as readonly string[]).includes(x.kind);
+const shown = (x: InboxItem): x is Item => isShownInboxKind(x.kind);
 
 /** One item, or null when it isn't one this client shows. */
 export function readItem(raw: unknown): Item | null {

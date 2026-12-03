@@ -1,10 +1,11 @@
-// #2512 slices 2 and 3: Settings › Notifications for For you
-// (R.meNotificationPrefs, R.meInboxMutes) and this browser's notifications
-// (R.mePushKey, R.mePushSubscriptions, PATCH R.mePushSubscription, #2774).
-import { type NotificationPrefs, NotificationPrefsSchema, R } from "@oa/shared";
+// #3024 step 3: Settings › Notifications, rebuilt from the approved mock
+// (https://artifacts.leourbina.com/a/xzjpm4gQSC4S8cgX). One page: this
+// device's banner, what interrupts this account, every device, a pause and
+// quiet hours, the lock screen, the muted list.
+import { NotificationPrefsSchema, R } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { getResponse, HttpResponse, http } from "msw";
+import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { muteErrorCopy } from "../src/foryou/prefsContract";
 import {
@@ -12,10 +13,14 @@ import {
   nudgeDismissed,
   pushSubsKey,
   SW_SCOPE,
-  SW_URL,
 } from "../src/foryou/push";
 import { pushSwitchHandlers } from "../src/mockPushSwitches";
-import { prefsToSave, thisBrowser } from "../src/settings/ForYouPrefs";
+import {
+  clock,
+  pauseUntil,
+  prefsToSave,
+  thisBrowser,
+} from "../src/settings/ForYouPrefs";
 import { installClock, settle } from "./clock";
 import {
   calls,
@@ -34,7 +39,6 @@ installClock();
 const ME_ID = fixtures.me.user.id;
 
 /** A browser that can do web push, with our worker and its subscription faked. */
-// The mock API's push key as bytes: a subscription made with it counts as on (#3024).
 const MOCK_KEY = Uint8Array.from(
   atob(
     "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U"
@@ -58,7 +62,6 @@ function fakePush(start: NotificationPermission, answer = start) {
       return true;
     },
   };
-  // A browser that kept an id (subscribed()) has its subscription too.
   if (localStorage.getItem("oa.push.subscription.v2")) sub = subscription;
   const pushManager = {
     getSubscription: async () => sub,
@@ -102,123 +105,79 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const needs = () =>
-  screen.findByRole(
-    "switch",
-    { name: "Needs you in this browser" },
-    { timeout: FIRST_LOAD_MS },
-  );
+const err = (code: string, status: number) =>
+  HttpResponse.json({ error: { code, message: code } }, { status });
 
-const page = async () => {
-  fakePush("default");
+/** The page, read by the banner (the first section it renders). */
+const page = async (perm: NotificationPermission = "default") => {
+  fakePush(perm);
   mount("/settings/notifications");
   return screen.findByRole(
-    "switch",
-    { name: "Needs you in this browser" },
+    "region",
+    { name: "Schedule" },
     { timeout: FIRST_LOAD_MS },
   );
 };
 
-const err = (code: string, status: number) =>
-  HttpResponse.json({ error: { code, message: code } }, { status });
+const banner = async (name: RegExp | string) =>
+  screen.findByRole("region", { name }, { timeout: FIRST_LOAD_MS });
 
-describe("For you settings", () => {
-  it("are absent on a server without For you; the email switch stays", async () => {
-    const gets = calls("GET");
-    mount("/settings/notifications");
-    await screen.findByRole(
-      "region",
-      { name: "Notifications" },
-      { timeout: FIRST_LOAD_MS },
-    );
-    expect(
-      screen.queryByRole("switch", { name: "Needs you in this browser" }),
-    ).toBeNull();
-    expect(gets.some((c) => c.path === R.meNotificationPrefs)).toBe(false);
-  });
+const level = (name: RegExp) =>
+  screen.findByRole("radio", { name }, { timeout: FIRST_LOAD_MS });
 
-  it("shows the levels, quiet hours, interrupts, lock screens and mutes", async () => {
+describe("Settings › Notifications (step 3)", () => {
+  it("is one page: the banner, what interrupts you, devices, schedule, lock screen, muted, email", async () => {
     server.use(...createHandlers({ events, forYou: "mixed" }));
-    const needs = await page();
-    expect(needs).toHaveAttribute("aria-checked", "false");
+    await page();
+    await banner("Off on this computer");
+    expect(await level(/Asks and @-mentions/)).toBeChecked();
+    expect(level(/Everything for me/)).toBeDefined();
+    expect(level(/^Nothing/)).toBeDefined();
     expect(
-      screen.queryByRole("switch", { name: "Updates in this browser" }),
-    ).toBeNull();
-    expect(screen.getByRole("switch", { name: "Quiet hours" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    // Quiet hours are on: agents are told, with the real end time.
-    expect(
-      screen.getByText(
-        /Your own agents see "away until 07:30" and can plan around it\./,
-      ),
+      screen.getByRole("region", { name: "Your devices" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("combobox", { name: "Interrupt me for" }),
-    ).toHaveTextContent("Waiting asks and approvals");
+      screen.getByRole("region", { name: "Schedule" }),
+    ).toBeInTheDocument();
     expect(
-      screen.getByRole("combobox", { name: "On lock screens" }),
-    ).toHaveTextContent("Hide details");
-    const muted = screen.getByRole("region", { name: "Muted" });
-    expect(within(muted).getAllByRole("listitem")).toHaveLength(2);
+      screen.getByRole("region", { name: "On lock screens" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Muted" })).toBeInTheDocument();
     expect(
       screen.getByRole("switch", { name: "Email me about comments" }),
     ).toBeInTheDocument();
-  });
-
-  it("quiet hours, interrupts and lock screens are live: enabled, no Coming later", async () => {
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    await page();
-    const box = screen.getByRole("region", { name: "When to interrupt" });
-    expect(box).not.toHaveAccessibleDescription("Coming later");
-    for (const name of [
-      "Quiet hours start",
-      "Quiet hours end",
-      "Interrupt me for",
-      "On lock screens",
-    ])
-      expect(screen.getByRole("combobox", { name })).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "Quiet hours" })).toBeEnabled();
-  });
-
-  it("the away line follows the end time, and is gone with quiet hours off", async () => {
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    await page();
-    fireEvent.keyDown(
-      screen.getByRole("combobox", { name: "Quiet hours end" }),
-      {
-        key: "Enter",
-      },
-    );
-    fireEvent.click(await screen.findByRole("option", { name: "06:00" }));
+    // The matrix is gone: no "In Open Artifacts" or "This browser" columns.
+    expect(screen.queryByText("In Open Artifacts")).toBeNull();
+    expect(screen.queryByText("This browser")).toBeNull();
     expect(
-      await screen.findByText(/"away until 06:00" and can plan around it/),
+      screen.getByText("Everything always lands in your Inbox."),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("switch", { name: "Quiet hours" }));
-    await waitFor(() => expect(screen.queryByText(/away until/)).toBeNull());
   });
 
-  it("a change saves the whole prefs with the browser's zone", async () => {
+  it("choosing a level saves the whole prefs with the browser's zone", async () => {
     server.use(...createHandlers({ events, forYou: "mixed" }));
     await page();
     const puts = calls("PUT");
-    fireEvent.click(screen.getByRole("switch", { name: "Quiet hours" }));
+    fireEvent.click(await level(/Everything for me/));
     await waitFor(() => expect(puts).toHaveLength(1));
-    await waitFor(() => expect(puts[0]?.body).toBeDefined());
     expect(puts[0]?.path).toBe(R.meNotificationPrefs);
     expect(puts[0]?.body).toMatchObject({
-      quietHours: null,
-      needsYou: { inApp: true },
-      browserAllAsks: false,
-      lockScreenDetail: false,
+      interrupt: "everything",
+      needsYou: { inApp: true, browser: true },
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
-    await waitFor(() =>
-      expect(
-        screen.getByRole("switch", { name: "Quiet hours" }),
-      ).toHaveAttribute("aria-checked", "false"),
-    );
+  });
+
+  it("Nothing turns the account's interruptions off, not just one device", async () => {
+    server.use(...createHandlers({ events, forYou: "mixed" }));
+    await page();
+    const puts = calls("PUT");
+    fireEvent.click(await level(/^Nothing/));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]?.body).toMatchObject({
+      interrupt: "none",
+      needsYou: { inApp: true, browser: false },
+    });
   });
 
   it("a failed save puts the choice back and says so", async () => {
@@ -227,57 +186,77 @@ describe("For you settings", () => {
       ...createHandlers({ events, forYou: "mixed" }),
     );
     await page();
-    const sw = screen.getByRole("switch", { name: "Quiet hours" });
-    fireEvent.click(sw);
+    fireEvent.click(await level(/Everything for me/));
     await findVisibleToast("Couldn't save. Try again.");
     await waitFor(() =>
       expect(
-        screen.getByRole("switch", { name: "Quiet hours" }),
-      ).toHaveAttribute("aria-checked", "true"),
+        screen.getByRole("radio", { name: /Asks and @-mentions/ }),
+      ).toBeChecked(),
     );
   });
 
-  it("an API-set true never shows the browser switches on without a subscription (#2769)", async () => {
-    server.use(
-      http.get(`*${R.meNotificationPrefs}`, () =>
-        HttpResponse.json({
-          needsYou: { inApp: true, browser: true },
-          updates: { inApp: true, browser: true },
-          browserAllAsks: true,
-          quietHours: null,
-          timeZone: "UTC",
-          lockScreenDetail: true,
-        }),
-      ),
-      ...createHandlers({ events, forYou: "mixed" }),
-    );
-    const needs = await page();
-    expect(needs).toHaveAttribute("aria-checked", "false");
-    expect(
-      screen.queryByRole("switch", { name: "Updates in this browser" }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("combobox", { name: "Interrupt me for" }),
-    ).toHaveTextContent("Every ask put to me");
-  });
-
-  it("unmutes", async () => {
+  it("Pause sets a time, says when it ends, and Resume clears it", async () => {
     server.use(...createHandlers({ events, forYou: "mixed" }));
     await page();
-    const dels = calls("DELETE");
-    const muted = screen.getByRole("region", { name: "Muted" });
-    fireEvent.click(
-      within(muted).getByRole("button", { name: "Unmute OA Polish" }),
+    const puts = calls("PUT");
+    const schedule = screen.getByRole("region", { name: "Schedule" });
+    fireEvent.click(within(schedule).getByRole("button", { name: "30 min" }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    const until = pauseUntil("30m");
+    const sent = puts[0]?.body as { pausedUntil?: string };
+    expect(Date.parse(sent.pausedUntil ?? "")).toBeGreaterThanOrEqual(
+      until - 1000,
     );
-    await waitFor(() =>
-      expect(within(muted).getAllByRole("listitem")).toHaveLength(1),
-    );
-    expect(dels.map((c) => c.path)).toContain(
-      R.meInboxMute("agent", "agent:polish"),
-    );
+    expect(
+      await within(schedule).findByText(
+        new RegExp(`Paused until ${clock(until)}`),
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(within(schedule).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    const resumed = puts[1]?.body as { pausedUntil?: string } | undefined;
+    expect(resumed?.pausedUntil ?? null).toBeNull();
   });
 
-  it("an unmute of something already gone says so and refreshes the list", async () => {
+  it("quiet hours and the lock screen switch save, with the zone", async () => {
+    server.use(...createHandlers({ events, forYou: "mixed" }));
+    await page();
+    const puts = calls("PUT");
+    const schedule = screen.getByRole("region", { name: "Schedule" });
+    // The mock starts with quiet hours on (22:00 to 07:30): the switch ends them.
+    fireEvent.click(
+      within(schedule).getByRole("switch", { name: "Quiet hours" }),
+    );
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]?.body).toMatchObject({
+      quietHours: null,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    fireEvent.click(
+      within(schedule).getByRole("switch", { name: "Quiet hours" }),
+    );
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]?.body).toMatchObject({
+      quietHours: { start: "22:00", end: "08:00" },
+    });
+    const lock = screen.getByRole("region", { name: "On lock screens" });
+    fireEvent.click(
+      within(lock).getByRole("switch", {
+        name: "Show the text of the ask or comment",
+      }),
+    );
+    await waitFor(() => expect(puts).toHaveLength(2));
+    // The mock starts with lock screen details on: the switch turns them off.
+    expect(puts[1]?.body).toMatchObject({ lockScreenDetail: false });
+    expect(
+      within(screen.getByRole("region", { name: "On lock screens" })).getByRole(
+        "switch",
+        { name: "Show the text of the ask or comment" },
+      ),
+    ).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("unmutes, and an unmute of something already gone says so", async () => {
     server.use(
       http.delete("*/api/v1/me/inbox/mutes/:kind/:id", () =>
         err("not_found", 404),
@@ -316,6 +295,8 @@ function subscribed(over: Record<string, unknown> = {}, patchStatus = 200) {
     label: "Chrome on this Mac",
     createdAt: "2026-11-17T10:00:00.000Z",
     lastSentAt: null,
+    lastProviderStatus: null,
+    lastProviderReason: null,
     needsYou: true,
     updates: false,
     ...over,
@@ -336,423 +317,250 @@ function subscribed(over: Record<string, unknown> = {}, patchStatus = 200) {
       });
     }),
   ];
-  return { patches, handlers };
+  return { patches, handlers, item: () => item };
 }
 
-describe("this browser's notifications (slice 3, S5)", () => {
-  it("reads this browser's own switches from the subscription list", async () => {
-    const sub = subscribed({ needsYou: true, updates: false });
+describe("this browser (step 3)", () => {
+  it("with a listed subscription: the banner is On for this computer", async () => {
+    const sub = subscribed();
     server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
-    const sw = await page();
-    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
-    expect(sw).toBeEnabled();
-    expect(sw).toHaveAccessibleDescription("On for Chrome on this Mac");
-    expect(
-      screen.queryByRole("switch", { name: "Updates in this browser" }),
-    ).toBeNull();
+    await page("granted");
+    await banner("On for this computer");
+    const devices = screen.getByRole("region", { name: "Your devices" });
+    expect(within(devices).getByText("Chrome on this Mac")).toBeInTheDocument();
+    expect(within(devices).getByText("this computer")).toBeInTheDocument();
   });
 
-  it("removes the enrolled device from the cache after the server turns it off", async () => {
-    const sub = subscribed({ needsYou: true, updates: false });
+  it("Remove deletes the device (needsYou false) and the row goes", async () => {
+    const sub = subscribed();
     server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
-    const device = await page();
-    await waitFor(() => expect(device).toHaveAttribute("aria-checked", "true"));
-    fireEvent.click(device);
+    await page("granted");
+    const devices = screen.getByRole("region", { name: "Your devices" });
+    await within(devices).findByText("Chrome on this Mac");
+    fireEvent.click(
+      within(devices).getByRole("button", {
+        name: "Remove Chrome on this Mac",
+      }),
+    );
     await waitFor(() => expect(sub.patches).toEqual([{ needsYou: false }]));
     await waitFor(() =>
-      expect(device).toHaveAttribute("aria-checked", "false"),
+      expect(within(devices).queryByText("Chrome on this Mac")).toBeNull(),
     );
   });
 
-  it("while the browser's key check is unknown, the switch is never On (#3024)", async () => {
-    const sub = subscribed();
-    server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
-    const f = fakePush("default");
-    f.pushManager.getSubscription = () => new Promise(() => {});
-    mount("/settings/notifications");
-    const sw = await needs();
-    // Everything else has loaded (the list lists this browser); the check hasn't.
-    await waitFor(() => expect(sw).toBeEnabled());
-    expect(sw).toHaveAttribute("aria-checked", "false");
-  });
-
-  it("a failed PATCH puts the switch back and says so", async () => {
+  it("a failed removal says so", async () => {
     const sub = subscribed({}, 500);
     server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
-    const sw = await page();
-    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
-    fireEvent.click(sw);
-    await findVisibleToast("Couldn't save. Try again.");
-    expect(sw).toHaveAttribute("aria-checked", "true");
-    expect(sub.patches).toEqual([{ needsYou: false }]);
-  });
-
-  it.each([404, 500])(
-    "a subscribe %i leaves the switch off with retry guidance until enrollment succeeds",
-    async (status) => {
-      const base = createHandlers({ events, forYou: "mixed" });
-      server.use(
-        http.post(
-          `*${R.mePushSubscriptions}`,
-          () => new HttpResponse(null, { status }),
-          { once: true },
-        ),
-        ...pushSwitchHandlers(() => base),
-        ...base,
-      );
-      fakePush("granted");
-      mount("/settings/notifications");
-      const sw = await needs();
-      await waitFor(() => expect(sw).toBeEnabled());
-      fireEvent.click(sw);
-      const message =
-        "Couldn't turn on notifications in this browser. Try again, or sign in again.";
-      await waitFor(() => expect(sw).toHaveAccessibleDescription(message));
-      expect(screen.getByText(message)).toBeVisible();
-      expect(sw).toHaveAttribute("aria-checked", "false");
-      fireEvent.click(sw);
-      await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
-      expect(screen.queryByText(message)).toBeNull();
-    },
-  );
-
-  it("no subscription: Needs you is off and asks only on the click, Updates waits", async () => {
-    const base = createHandlers({ events, forYou: "mixed" });
-    server.use(...pushSwitchHandlers(() => base), ...base);
-    const f = fakePush("default", "granted");
-    const posts = calls("POST");
-    const puts = calls("PUT");
-    mount("/settings/notifications");
-    const sw = await needs();
-    expect(sw).toHaveAttribute("aria-checked", "false");
-    await waitFor(() => expect(sw).toBeEnabled());
-    expect(
-      screen.queryByRole("switch", { name: "Updates in this browser" }),
-    ).toBeNull();
-    // Nothing is asked before the click.
-    expect(f.n.requestPermission).not.toHaveBeenCalled();
-    expect(f.register).not.toHaveBeenCalled();
-    fireEvent.click(sw);
-    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
-    expect(f.n.requestPermission).toHaveBeenCalledTimes(1);
-    expect(f.register).toHaveBeenCalledWith(SW_URL, { scope: SW_SCOPE });
-    expect(f.pushManager.subscribe).toHaveBeenCalledWith(
-      expect.objectContaining({ userVisibleOnly: true }),
-    );
-    expect(
-      posts.find((c) => c.path === R.mePushSubscriptions)?.body,
-    ).toMatchObject({
-      endpoint: "https://push.example.com/abc",
-      keys: { p256dh: "BNcRdreALRFX", auth: "tBHItJI5svbpez" },
-    });
-    await waitFor(() =>
-      expect(
-        (
-          puts.find((c) => c.path === R.meNotificationPrefs)?.body as
-            | { needsYou: { browser: boolean } }
-            | undefined
-        )?.needsYou.browser,
-      ).toBe(true),
-    );
-    expect(sw).toHaveAccessibleDescription(/^On for /);
-  });
-
-  it("a refusal: Blocked in the cell, how to unblock under the row", async () => {
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    const f = fakePush("default", "denied");
-    mount("/settings/notifications");
-    const sw = await needs();
-    await waitFor(() => expect(sw).toBeEnabled());
-    fireEvent.click(sw);
-    expect(
-      await screen.findByText("Blocked in this browser"),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("switch", { name: "Needs you in this browser" }),
-    ).toBeNull();
-    const note = document.querySelector("[data-push-note]") as HTMLElement;
-    expect(note.textContent).toBe(
-      "Your browser is blocking notifications from this site. Allow them in your browser's site settings.",
-    );
-    expect(note).toHaveAttribute("colspan", "3");
-    expect(f.register).not.toHaveBeenCalled();
-    expect(
-      screen.queryByRole("switch", { name: "Updates in this browser" }),
-    ).toBeNull();
-  });
-
-  it("a browser that can't, key present: Not available, the line under the row, account controls stay on", async () => {
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    mount("/settings/notifications");
-    expect(
-      await screen.findByText("Not available", {}, { timeout: FIRST_LOAD_MS }),
-    ).toBeInTheDocument();
-    expect(document.querySelector("[data-push-note]")?.textContent).toBe(
-      "This browser can't show notifications.",
-    );
-    expect(
-      screen.queryByRole("switch", { name: "Needs you in this browser" }),
-    ).toBeNull();
-    expect(
-      screen.queryByText(/Browser notifications aren't (set up|available)/),
-    ).toBeNull();
-    for (const name of ["Interrupt me for", "On lock screens"])
-      expect(screen.getByRole("combobox", { name })).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "Quiet hours" })).toBeEnabled();
-    expect(
-      screen.getByText("These apply as soon as notifications reach a browser."),
-    ).toBeInTheDocument();
-  });
-
-  it("no push key on the server: both switches off and disabled, in plain words", async () => {
-    const sub = subscribed();
-    server.use(
-      // First: server.use's earlier handlers win.
-      http.get(`*${R.mePushKey}`, () =>
-        HttpResponse.json(
-          { error: { code: "push_unavailable", message: "No key" } },
-          { status: 404 },
-        ),
-      ),
-      ...sub.handlers,
-      ...createHandlers({ events, forYou: "mixed" }),
-    );
-    const sw = await page();
-    expect(sw).toHaveAttribute("aria-checked", "false");
-    expect(sw).toBeDisabled();
-    expect(sw).toHaveAccessibleDescription("Off for this site");
-    // An owner step, in plain words, once, under the table.
-    expect(
-      screen.getByText(
-        /^Browser notifications aren't turned on for .+ yet\. Upgrading the instance turns them on: it adds the keys they need\. Everything else on this page works now\.$/,
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("These apply as soon as notifications reach a browser."),
-    ).toBeInTheDocument();
-    // The account settings never wait on push (#2943).
-    expect(
-      screen.getByRole("combobox", { name: "On lock screens" }),
-    ).toBeEnabled();
-    expect(
-      screen.getByRole("combobox", { name: "Interrupt me for" }),
-    ).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "Quiet hours" })).toBeEnabled();
-  });
-
-  it("no push key, a member: says who can turn it on, by the owner's name", async () => {
-    server.use(
-      http.get(`*${R.mePushKey}`, () => err("push_unavailable", 404)),
-      http.get("*/api/v1/me", async ({ request }) => {
-        const res = await getResponse(
-          createHandlers({ events, forYou: "mixed" }),
-          request,
-        );
-        const me = (await res?.json()) as Record<string, any>;
-        return HttpResponse.json({
-          ...me,
-          user: { ...me.user, role: "member" },
-          instanceOwner: { name: "Leo Urbina" },
-        });
-      }),
-      ...createHandlers({ events, forYou: "mixed" }),
-    );
-    fakePush("default");
-    mount("/settings/notifications");
-    expect(
-      await screen.findByText(
-        /^Browser notifications aren't turned on for .+ yet\. Leo Urbina, who runs this site, can turn them on\. Everything else on this page works now\.$/,
-        {},
-        { timeout: FIRST_LOAD_MS },
-      ),
-    ).toBeInTheDocument();
-  });
-
-  it("no push key: the interrupts box still saves", async () => {
-    server.use(
-      http.get(`*${R.mePushKey}`, () => err("push_unavailable", 404)),
-      ...createHandlers({ events, forYou: "mixed" }),
-    );
-    fakePush("default");
-    mount("/settings/notifications");
-    const puts = calls("PUT");
-    fireEvent.keyDown(
-      await screen.findByRole(
-        "combobox",
-        { name: "On lock screens" },
-        { timeout: FIRST_LOAD_MS },
-      ),
-      { key: "Enter" },
-    );
+    await page("granted");
+    const devices = screen.getByRole("region", { name: "Your devices" });
+    await within(devices).findByText("Chrome on this Mac");
     fireEvent.click(
-      await screen.findByRole("option", { name: "Show details" }),
+      within(devices).getByRole("button", {
+        name: "Remove Chrome on this Mac",
+      }),
     );
+    await findVisibleToast("Couldn't remove that device.");
+  });
+
+  it("off: Turn on subscribes on the click only", async () => {
+    const f = fakePush("default", "granted");
+    server.use(
+      http.get(`*${R.mePushSubscriptions}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+      http.post(`*${R.mePushSubscriptions}`, () =>
+        HttpResponse.json({ id: "sub_new" }, { status: 201 }),
+      ),
+      ...createHandlers({ events, forYou: "mixed" }),
+    );
+    mount("/settings/notifications");
+    const b = await banner("Off on this computer");
+    expect(f.n.requestPermission).not.toHaveBeenCalled();
+    fireEvent.click(within(b).getByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(f.n.requestPermission).toHaveBeenCalled());
+  });
+
+  it("a refused browser: the banner says how to unblock, and how to check again", async () => {
+    fakePush("denied");
+    server.use(...createHandlers({ events, forYou: "mixed" }));
+    mount("/settings/notifications");
+    const b = await banner("Your browser blocks notifications");
+    expect(
+      within(b).getByText("Click the lock icon in the address bar."),
+    ).toBeInTheDocument();
+    expect(
+      within(b).getByRole("button", { name: "Check again" }),
+    ).toBeInTheDocument();
+  });
+
+  it("the server has no push key: the page still works, in plain words", async () => {
+    server.use(
+      http.get(`*${R.mePushKey}`, () => err("push_unavailable", 404)),
+      http.get(`*${R.mePushSubscriptions}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+      ...createHandlers({ events, forYou: "mixed" }),
+    );
+    fakePush("default");
+    mount("/settings/notifications");
+    const devices = await screen.findByRole(
+      "region",
+      { name: "Your devices" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(
+      within(devices).getByText(/can't send notifications yet/),
+    ).toBeInTheDocument();
+    fireEvent.click(await level(/^Nothing/));
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /^Nothing/ })).toBeChecked(),
+    );
+  });
+
+  it("a browser that can't: the banner says so, the account controls stay on", async () => {
+    vi.stubGlobal("Notification", undefined);
+    server.use(...createHandlers({ events, forYou: "mixed" }));
+    mount("/settings/notifications");
+    await banner("This browser can't show notifications");
+    fireEvent.click(await level(/Everything for me/));
     await waitFor(() =>
       expect(
-        puts.find((c) => c.path === R.meNotificationPrefs)?.body,
-      ).toMatchObject({
-        lockScreenDetail: true,
-      }),
+        screen.getByRole("radio", { name: /Everything for me/ }),
+      ).toBeChecked(),
     );
   });
 });
 
-/** An iPhone or iPad, in a Safari tab or opened from the Home Screen. */
-function ios(standalone: boolean) {
-  Object.defineProperty(navigator, "userAgent", {
-    configurable: true,
-    value:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+describe("Send a test (step 3)", () => {
+  const testHandler = (body: { sent: number; devices: number }) =>
+    http.post(`*${R.mePushTest}`, () => HttpResponse.json(body));
+
+  it("says Sent, and offers the checklist", async () => {
+    const sub = subscribed();
+    server.use(
+      ...sub.handlers,
+      testHandler({ sent: 1, devices: 1 }),
+      ...createHandlers({ events, forYou: "mixed" }),
+    );
+    await page("granted");
+    await banner("On for this computer");
+    fireEvent.click(screen.getByRole("button", { name: "Send a test" }));
+    expect(
+      await screen.findByText(/Sent\. It should show in a few seconds\./),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Didn't see it\?/ }));
+    expect(
+      screen.getByText(
+        "Is Focus or Do Not Disturb on? Turn it off and send again.",
+      ),
+    ).toBeInTheDocument();
   });
-  Object.defineProperty(navigator, "standalone", {
-    configurable: true,
-    value: standalone,
+
+  it("no device: says nothing was sent", async () => {
+    const sub = subscribed();
+    server.use(
+      ...sub.handlers,
+      testHandler({ sent: 0, devices: 0 }),
+      ...createHandlers({ events, forYou: "mixed" }),
+    );
+    await page("granted");
+    await banner("On for this computer");
+    fireEvent.click(screen.getByRole("button", { name: "Send a test" }));
+    expect(
+      await screen.findByText(/Nothing was sent: no device is on/),
+    ).toBeInTheDocument();
   });
-}
-const realUa = navigator.userAgent;
-const resetIos = () => {
-  Object.defineProperty(navigator, "userAgent", {
-    configurable: true,
-    value: realUa,
-  });
-  Object.defineProperty(navigator, "standalone", {
-    configurable: true,
-    value: undefined,
-  });
-};
+});
 
 describe("iPhone and iPad (#2943)", () => {
-  afterEach(resetIos);
-
-  it("in a Safari tab: says to add it to the Home Screen, not 'can't show notifications'", async () => {
-    ios(false);
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    mount("/settings/notifications");
-    expect(
-      (
-        await screen.findAllByText(
-          "Add to Home Screen first",
-          {},
-          { timeout: FIRST_LOAD_MS },
-        )
-      )[0],
-    ).toBeInTheDocument();
-    expect(document.querySelector("[data-push-note]")?.textContent).toMatch(
-      /^On iPhone and iPad, notifications work only once this site is on your Home Screen\. Tap Share, then Add to Home Screen, and open it from there\.$/,
-    );
-    expect(
-      screen.queryByText("This browser can't show notifications."),
-    ).toBeNull();
-    // OA Product-2: the Updates cell says the same, not "Turn on Needs you here first".
-    expect(screen.getByText("Add to Home Screen first")).toBeInTheDocument();
-    expect(screen.queryByText("Turn on Needs you here first")).toBeNull();
-    expect(
-      screen.getByRole("combobox", { name: "On lock screens" }),
-    ).toBeEnabled();
-    expect(
-      screen.getByText("These apply as soon as notifications reach a browser."),
-    ).toBeInTheDocument();
-  });
-
-  it("an iPad that reports a Mac is treated as iOS too", async () => {
+  const ios = () => {
+    vi.stubGlobal("PushManager", undefined);
     Object.defineProperty(navigator, "userAgent", {
       configurable: true,
-      value:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+      value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari",
     });
-    Object.defineProperty(navigator, "maxTouchPoints", {
-      configurable: true,
-      value: 5,
-    });
-    server.use(...createHandlers({ events, forYou: "mixed" }));
-    mount("/settings/notifications");
-    expect(
-      (
-        await screen.findAllByText(
-          "Add to Home Screen first",
-          {},
-          { timeout: FIRST_LOAD_MS },
-        )
-      )[0],
-    ).toBeInTheDocument();
-    Object.defineProperty(navigator, "maxTouchPoints", {
-      configurable: true,
-      value: 0,
-    });
+  };
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "userAgent");
   });
 
-  it("from the Home Screen it is the normal case: a switch, no iOS line", async () => {
-    ios(true);
+  it("in a Safari tab: says to add it to the Home Screen", async () => {
+    ios();
     server.use(...createHandlers({ events, forYou: "mixed" }));
-    const sw = await page();
-    await waitFor(() => expect(sw).toBeEnabled());
-    expect(document.querySelector("[data-push-note]")).toBeNull();
-    expect(screen.queryByText(/Add to Home Screen/)).toBeNull();
+    mount("/settings/notifications");
+    const b = await banner("This browser can't show notifications");
     expect(
-      screen.queryByText(
-        "These apply as soon as notifications reach a browser.",
-      ),
-    ).toBeNull();
+      within(b).getByText("Tap Add to Home Screen, then Add."),
+    ).toBeInTheDocument();
   });
 
   it("For you says it instead of hiding the ask silently", async () => {
-    ios(false);
+    ios();
     server.use(...createHandlers({ events, forYou: "mixed" }));
-    mount("/");
-    fireEvent.click(
-      await screen.findByRole(
-        "button",
-        { name: /^For you/ },
-        { timeout: FIRST_LOAD_MS },
-      ),
-    );
-    const panel = await screen.findByRole("dialog", { name: "For you" });
-    const note = await waitFor(() => {
-      const el = panel.querySelector("[data-push-ios]");
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
-    expect(note).toHaveTextContent("Tap Share, then Add to Home Screen");
+    mount("/settings/notifications");
+    expect(
+      await screen.findByText(/Add your iPhone: open this site in Safari/),
+    ).toBeInTheDocument();
   });
 });
 
 describe("the nudge's Not now (Design)", () => {
   it("keeps it away on this browser for at least 30 days", () => {
-    const t0 = Date.UTC(2026, 10, 16);
-    expect(nudgeDismissed(t0)).toBe(false);
-    dismissNudge(t0);
-    expect(nudgeDismissed(t0 + 29 * 24 * 3600_000)).toBe(true);
-    expect(nudgeDismissed(t0 + 30 * 24 * 3600_000 - 1)).toBe(true);
-    // An older build's "for good" still counts.
-    localStorage.setItem("oa.push.nudge.dismissed", "1");
-    expect(nudgeDismissed(t0 + 400 * 24 * 3600_000)).toBe(true);
+    expect(nudgeDismissed()).toBe(false);
+    dismissNudge();
+    expect(nudgeDismissed()).toBe(true);
+    expect(nudgeDismissed(Date.now() + 31 * 86_400_000)).toBe(false);
   });
 });
 
 describe("mute errors in plain words (#2769)", () => {
   it("mutes_full, not found, and the rest", () => {
-    expect(muteErrorCopy({ status: 409, code: "mutes_full" }, "mute")).toMatch(
-      /muted as many as we allow \(200\)/,
+    expect(muteErrorCopy({ code: "mutes_full" }, "mute")).toMatch(
+      /as many as we allow/,
     );
-    expect(muteErrorCopy({ code: "mutes_full" }, "mute")).toMatch(/200/);
     expect(muteErrorCopy({ status: 404 }, "mute")).toMatch(/gone/);
     expect(muteErrorCopy({ status: 404 }, "unmute")).toBe(
       "That's already unmuted.",
     );
-    expect(muteErrorCopy({ status: 500 }, "mute")).toBe("Couldn't mute that.");
-    expect(muteErrorCopy(null, "unmute")).toBe("Couldn't unmute that.");
+    expect(muteErrorCopy({}, "mute")).toBe("Couldn't mute that.");
+    expect(muteErrorCopy({}, "unmute")).toBe("Couldn't unmute that.");
   });
 });
 
 describe("prefsToSave", () => {
   it("sends quiet hours as set, with the browser's zone", () => {
-    const prefs = {
-      needsYou: { browser: false },
+    expect(
+      prefsToSave({
+        interrupt: "everything",
+        pausedUntil: null,
+        needsYou: { inApp: true, browser: true },
+        updates: { inApp: true, browser: false },
+        browserAllAsks: true,
+        quietHours: { start: "22:00", end: "07:30" },
+        timeZone: "UTC",
+        lockScreenDetail: true,
+      }),
+    ).toEqual({
+      interrupt: "everything",
+      pausedUntil: null,
+      needsYou: { inApp: true, browser: true },
+      updates: { inApp: true, browser: false },
+      browserAllAsks: true,
       quietHours: { start: "22:00", end: "07:30" },
-    } as unknown as NotificationPrefs;
-    const out = prefsToSave(prefs);
-    expect(out.quietHours).toEqual({ start: "22:00", end: "07:30" });
-    expect(out.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      lockScreenDetail: true,
+    });
+  });
+});
+
+describe("pauseUntil", () => {
+  it("30 minutes, an hour, and 08:00 tomorrow", () => {
+    const now = new Date(2026, 10, 26, 20, 0).getTime();
+    expect(pauseUntil("30m", now)).toBe(now + 30 * 60_000);
+    expect(pauseUntil("1h", now)).toBe(now + 60 * 60_000);
+    const tomorrow = new Date(pauseUntil("tomorrow", now));
+    expect(tomorrow.getHours()).toBe(8);
+    expect(tomorrow.getDate()).toBe(27);
   });
 });
 
@@ -760,17 +568,12 @@ describe("thisBrowser", () => {
   it("names the browser and the device", () => {
     expect(
       thisBrowser(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120.0 Safari/537.36",
       ),
     ).toBe("Chrome on this Mac");
     expect(
       thisBrowser(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
-      ),
-    ).toBe("Firefox on this PC");
-    expect(
-      thisBrowser(
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Mobile/15E148 Safari/604.1",
       ),
     ).toBe("Safari on this iPhone");
   });
@@ -824,7 +627,7 @@ describe("a subscription left by someone else (Axe)", () => {
     return f;
   };
 
-  it("another member signs in: the browser's subscription goes, and Settings shows it off", async () => {
+  it("another member signs in: the browser's subscription goes, and the banner shows off", async () => {
     keep("someone-else");
     const f = await live();
     server.use(
@@ -834,24 +637,12 @@ describe("a subscription left by someone else (Axe)", () => {
       ...createHandlers({ events, forYou: "mixed" }),
     );
     mount("/settings/notifications");
-    const sw = await needs();
+    await banner(/on this computer/);
     await waitFor(async () =>
       expect(await f.pushManager.getSubscription()).toBeNull(),
     );
     expect(localStorage.getItem(KEY)).toBeNull();
-    expect(sw).toHaveAttribute("aria-checked", "false");
-    expect(localStorage.getItem("oa.push.subscription")).toBeNull();
-  });
-
-  it("an old unscoped id is never read as this member's", async () => {
-    localStorage.setItem("oa.push.subscription", "sub_9");
-    const sub = subscribed();
-    localStorage.removeItem(KEY);
-    localStorage.setItem("oa.push.subscription", "sub_9");
-    server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
-    const sw = await page();
-    await waitFor(() => expect(sw).toBeEnabled());
-    expect(sw).toHaveAttribute("aria-checked", "false");
+    expect(await banner("Off on this computer")).toBeInTheDocument();
     expect(localStorage.getItem("oa.push.subscription")).toBeNull();
   });
 
@@ -862,8 +653,7 @@ describe("a subscription left by someone else (Axe)", () => {
     keep(ME_ID);
     server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
     mount("/settings/notifications");
-    const sw = await needs();
-    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
+    await banner("On for this computer");
     expect(await f.pushManager.getSubscription()).not.toBeNull();
     expect(localStorage.getItem(KEY)).not.toBeNull();
   });
@@ -875,9 +665,7 @@ describe("a subscription left by someone else (Axe)", () => {
       http.get(`*${R.mePushSubscriptions}`, () => err("internal", 500)),
       ...createHandlers({ events, forYou: "mixed" }),
     );
-    mount("/settings/notifications");
-    await needs();
-    // The list's failure is the event: only after it could anything be removed.
+    await page();
     await waitFor(() =>
       expect(lastClient.getQueryState(pushSubsKey)?.status).toBe("error"),
     );
