@@ -27,6 +27,7 @@ export type NoticeKind =
   | "commented"
   | "ask_answered"
   | "ask_later"
+  | "ask_passed"
   | "github";
 
 /**
