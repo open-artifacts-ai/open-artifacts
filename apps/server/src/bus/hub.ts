@@ -108,7 +108,7 @@ import {
 } from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
-import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
+import { type AgentWithMachine, agentDto, iso, validAgents } from "./dto.js";
 import { PendingVersionLinks, type VersionTarget } from "./late-version.js";
 import {
   type LinkReport,
@@ -4778,6 +4778,38 @@ export class BusHub extends DurableObject<Env> {
   }
 
   #maxRoles = BUS_ROLE_MAX;
+
+  async nameReservations(name: string) {
+    const rows = all<{
+      name: string;
+      namespace: string | null;
+      holder: string;
+      machine: string | null;
+      kind: "live" | "former" | "minted";
+      until: number | null;
+    }>(
+      this.ctx.storage.sql,
+      `
+      with holds(agent_id, name, namespace, kind, until) as (
+        select id, name, case when global = 0 then namespace end, 'live', null
+        from agents where org_id = ?1 and lower(name) = ?2 and live = 1
+        union all
+        select agent_id, name, case when global = 0 then namespace end, 'former', expires_at
+        from former_names where org_id = ?1 and lname = ?2 and kind in ('chosen', 'held', 'away') and expires_at > ?3
+        union all
+        select agent_id, name, null, 'minted', null from minted_names where org_id = ?1 and lname = ?2
+      )
+      select distinct h.name, h.namespace, h.kind, h.until, coalesce(a.name, 'Former session ' || h.agent_id) as holder, m.label as machine
+      from holds h left join agents a on a.id = h.agent_id and a.org_id = ?1
+      left join machines m on m.id = a.machine_id
+      order by h.namespace, h.kind, holder, h.until desc
+    `,
+      OWNER_ORG_ID,
+      name.toLowerCase(),
+      this.#now(),
+    );
+    return rows.map(({ until, ...row }) => ({ ...row, expiresAt: iso(until) }));
+  }
 
   /**
    * #1296: the member's role addresses, for the dashboard (services/bus.ts).

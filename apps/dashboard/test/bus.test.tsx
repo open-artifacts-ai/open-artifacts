@@ -2211,6 +2211,46 @@ describe("Settings › Agents › Who can reach your agents", () => {
     );
   });
 
+  it("looks up the holder and expiry of a reserved name in Settings (#3755)", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busRoles}`, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("reservedName") === "Product"
+            ? {
+                reservations: [
+                  {
+                    name: "Product",
+                    namespace: OA,
+                    holder: "Reviewer",
+                    machine: "MacBook",
+                    kind: "former",
+                    expiresAt: "2026-12-03T20:45:00.000Z",
+                  },
+                ],
+              }
+            : { roles: [], proposals: [], live: true },
+        ),
+      ),
+    );
+    mount("/settings/agents");
+    fireEvent.change(await screen.findByLabelText("Check a reserved name"), {
+      target: { value: "Product" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check name" }));
+    const result = await screen.findByRole("status", {
+      name: "Name reservations",
+    });
+    await waitFor(() =>
+      expect(result).toHaveTextContent("Reviewer on MacBook"),
+    );
+    expect(result.querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-12-03T20:45:00.000Z",
+    );
+    expect(result).toHaveTextContent(OA);
+  });
+
   it("assigns the entered Product role to a live unnamed session from Settings (#3755)", async () => {
     withBus();
     const target = {

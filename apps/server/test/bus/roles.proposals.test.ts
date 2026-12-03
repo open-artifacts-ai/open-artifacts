@@ -853,12 +853,18 @@ describe("role proposals over MCP (#1372)", () => {
       agent_ref: carol.ref,
       proposed_name: uniq("right"),
     });
-    await waitFor(d, "renamed");
-    await refused(set(left), /^conflict: An agent or a reserved name/);
+    const holder = (await waitFor(d, "renamed")).bus_name;
+    await refused(
+      set(left),
+      new RegExp(`Reserved for ${holder} on MacBook until \\d{4}-`),
+    );
     // Another agent's minted name.
     const minted = await open(who.userId, d, n, "pi", "default");
     expect(minted.name).toMatch(/^pi-[0-9a-f]{4}$/);
-    await refused(set(minted.name), /^conflict: An agent or a reserved name/);
+    await refused(
+      set(minted.name),
+      new RegExp(`Reserved for ${minted.name} on MacBook with no expiry`),
+    );
     // The same checks putRole runs, answered the same way.
     for (const name of [bob.name, left, minted.name])
       expect(
