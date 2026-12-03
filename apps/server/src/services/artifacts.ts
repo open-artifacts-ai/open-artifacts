@@ -993,11 +993,6 @@ type LastPublisherTuple = [
  * publisher. Zero RPCs for outsiders or when no row is bus-linked. When `skip`
  * is passed, `(owner, identityId)` keys already looked up in earlier batches of
  * the same request are omitted and newly queried keys are added to it.
- *
- * `skip` marks the `?agent=` scan, which matches on the live name: there a
- * missed owner is a wrong answer, not a stale label, so every owner is read,
- * NAMES_OWNERS_MAX at a time, instead of only the first NAMES_OWNERS_MAX
- * (#2700).
  */
 export async function lastAgentFaces(
   env: Env,
@@ -1008,30 +1003,37 @@ export async function lastAgentFaces(
   if (hidesAgents(caller)) return new Map();
   const byOwner = new Map<string, Set<string>>();
   for (const pub of pubs) {
-    if (!pub) continue;
-    const [via, by, , , , agentName, , agentIdentity] = JSON.parse(
-      pub,
-    ) as LastPublisherTuple;
-    if (agentName == null || via === SCRUBBED_VIA || !by) continue;
-    const identity = parseVersionIdentity(agentIdentity);
-    if (!identity) continue;
-    const key = ownerScopedKey(by, identity.identityId);
-    if (skip?.has(key)) continue;
-    const set = byOwner.get(by) ?? new Set<string>();
-    set.add(identity.identityId);
-    byOwner.set(by, set);
+    const linked = linkedKeyOf(pub);
+    if (!linked) continue;
+    if (skip?.has(linked.key)) continue;
+    const set = byOwner.get(linked.owner) ?? new Set<string>();
+    set.add(linked.identityId);
+    byOwner.set(linked.owner, set);
   }
-  if (!skip) return currentAgentFaces(env, byOwner);
-  for (const [owner, ids] of byOwner) {
-    for (const id of ids) skip.add(ownerScopedKey(owner, id));
+  if (skip) {
+    for (const [owner, ids] of byOwner) {
+      for (const id of ids) skip.add(ownerScopedKey(owner, id));
+    }
   }
-  const owners = [...byOwner];
-  const out = new Map<string, VersionLiveFace>();
-  for (let i = 0; i < owners.length; i += NAMES_OWNERS_MAX) {
-    const chunk = new Map(owners.slice(i, i + NAMES_OWNERS_MAX));
-    for (const [k, v] of await currentAgentFaces(env, chunk)) out.set(k, v);
-  }
-  return out;
+  return currentAgentFaces(env, byOwner);
+}
+
+/** The owner-scoped live-face key of a bus-linked `lastPublisherSql` value, else null. */
+function linkedKeyOf(
+  pub: string | null | undefined,
+): { owner: string; identityId: string; key: string } | null {
+  if (!pub) return null;
+  const [via, by, , , , agentName, , agentIdentity] = JSON.parse(
+    pub,
+  ) as LastPublisherTuple;
+  if (agentName == null || via === SCRUBBED_VIA || !by) return null;
+  const identity = parseVersionIdentity(agentIdentity);
+  if (!identity) return null;
+  return {
+    owner: by,
+    identityId: identity.identityId,
+    key: ownerScopedKey(by, identity.identityId),
+  };
 }
 
 /**
@@ -1713,6 +1715,13 @@ export async function list(
     );
     const faces = new Map<string, VersionLiveFace>();
     const lookedUp = new Set<string>();
+    // #2700: each owner lookup is a D1 read plus a hub call, so one request
+    // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
+    // is never matched on a stale name: the page stops before it and the
+    // cursor resumes there.
+    const hides = hidesAgents(caller);
+    let ownerLookups = 0;
+    let budgetCut = false;
     let scanCursor = q.cursor;
     for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
       const raw = await listQuery(env, caller, {
@@ -1721,8 +1730,31 @@ export async function list(
         limit: batchLimit,
       });
       const moreInSql = raw.length > batchLimit;
-      const batch = moreInSql ? raw.slice(0, batchLimit) : raw;
+      let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
       if (batch.length === 0) break;
+      if (!hides) {
+        const owners = new Set<string>();
+        const keys = new Set<string>();
+        let cut = batch.length;
+        for (let i = 0; i < batch.length; i++) {
+          const linked = linkedKeyOf(batch[i]?.lastPub);
+          if (!linked || lookedUp.has(linked.key) || keys.has(linked.key))
+            continue;
+          if (!owners.has(linked.owner)) {
+            if (ownerLookups + owners.size >= NAMES_OWNERS_MAX) {
+              cut = i;
+              break;
+            }
+            owners.add(linked.owner);
+          }
+          keys.add(linked.key);
+        }
+        ownerLookups += owners.size;
+        if (cut < batch.length) {
+          budgetCut = true;
+          batch = batch.slice(0, cut);
+        }
+      }
       const batchFaces = await lastAgentFaces(
         env,
         caller,
@@ -1748,9 +1780,15 @@ export async function list(
           break;
         }
       }
-      if (foundExtra || !moreInSql) break;
+      if (foundExtra) break;
       const batchLast = batch[batch.length - 1];
-      if (!batchLast) break;
+      if (budgetCut) {
+        nextCursor = batchLast
+          ? encodeCursor({ u: batchLast.a.updatedAt, i: batchLast.a.id })
+          : (scanCursor ?? null);
+        break;
+      }
+      if (!moreInSql || !batchLast) break;
       scanCursor = encodeCursor({
         u: batchLast.a.updatedAt,
         i: batchLast.a.id,

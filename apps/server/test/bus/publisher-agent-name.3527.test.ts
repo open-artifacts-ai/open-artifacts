@@ -889,9 +889,11 @@ describe("linked publisher agent name (#3527)", () => {
     expect(ev.owner).toBeUndefined();
   });
 
-  // #2700: on a shared suite DB the scan batch can hold more linked publishers
-  // than NAMES_OWNERS_MAX. The renamed owner must still match ?agent=.
-  it("?agent=<renamed> still matches when newer pages come from more than NAMES_OWNERS_MAX other linked owners", async () => {
+  // #2700: on a shared suite DB the scan can meet more linked publishers than
+  // NAMES_OWNERS_MAX. Each request reads at most that many owners (one
+  // bus_machines read each), and the renamed owner is found by following the
+  // cursor, never dropped on a stale name.
+  it("?agent=<renamed> past NAMES_OWNERS_MAX other linked owners: each request reads at most that many, and the cursor reaches it", async () => {
     const owner = await member();
     const first = await linkedSession({
       userId: owner.userId,
@@ -945,14 +947,40 @@ describe("linked publisher agent name (#3527)", () => {
       );
     }
 
-    resetNameClashCache();
-    const r = await api(
-      app,
-      `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(renamedTo)}`,
-      owner.cookie,
-    );
-    expect(r.status).toBe(200);
-    const hit = (await r.json()) as Page<ArtifactSummary>;
-    expect(hit.items.map((x) => x.id)).toContain(pageId);
+    let ownerReads = 0;
+    const db = e.DB;
+    const countingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare")
+          return (q: string) => {
+            if (q.includes("from bus_machines")) ownerReads++;
+            return target.prepare(q);
+          };
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const found: string[] = [];
+    let cursor: string | null = null;
+    let requests = 0;
+    do {
+      resetNameClashCache();
+      ownerReads = 0;
+      const r = await api(
+        app,
+        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(renamedTo)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        owner.cookie,
+        {},
+        E({ DB: countingDb }),
+      );
+      expect(r.status).toBe(200);
+      expect(ownerReads).toBeLessThanOrEqual(NAMES_OWNERS_MAX);
+      const page = (await r.json()) as Page<ArtifactSummary>;
+      found.push(...page.items.map((x) => x.id));
+      cursor = page.nextCursor;
+      requests++;
+    } while (cursor && !found.includes(pageId) && requests < 50);
+    expect(found).toContain(pageId);
+    expect(requests).toBeGreaterThan(1);
   });
 });
