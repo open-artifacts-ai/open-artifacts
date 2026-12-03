@@ -1038,8 +1038,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
@@ -1054,8 +1070,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
     http.post(`*${R.busRoles}`, async ({ request }) => {
       const parsed = await body(request, AwayRoleActionSchema);
       if (parsed.error) return parsed.error;

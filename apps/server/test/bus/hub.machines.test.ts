@@ -112,6 +112,7 @@ const RPC_ALLOWLIST = [
   "listReach",
   "listRoleProposals",
   "listRoles",
+  "nameReservations",
   "namesOf",
   "observeRelease",
   "ownerAwayChanged",

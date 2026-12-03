@@ -319,6 +319,19 @@ export const BusRoleProposalSchema = z.strictObject({
 });
 export type BusRoleProposal = z.infer<typeof BusRoleProposalSchema>;
 
+export const BusNameReservationSchema = z.strictObject({
+  name: z.string(),
+  namespace: z.string().nullable(),
+  holder: z.string(),
+  machine: z.string().nullable(),
+  kind: z.enum(["live", "former", "minted"]),
+  expiresAt: z.string().nullable(),
+});
+export type BusNameReservation = z.infer<typeof BusNameReservationSchema>;
+export const BusNameLookupSchema = z.strictObject({
+  reservations: z.array(BusNameReservationSchema),
+});
+
 /**
  * GET R.busRoles, ordered by namespace then name. `live` false: the bus
  * could not be asked (roles and proposals are then []). `proposals`: the

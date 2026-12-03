@@ -595,7 +595,7 @@ export const useAwayRoleAction = () =>
 export const useDeleteBusRole = () =>
   useInvalidating(
     (id: string) => api.send("DELETE", R.busRole(id), undefined),
-    () => [qk.busRoles],
+    () => [qk.busRoles, qk.busAgents],
     "Couldn't remove the role.",
   );
 /** #1567: the member's namespace links (GET R.busLinks); polled while visible. */
