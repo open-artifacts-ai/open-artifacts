@@ -63,7 +63,7 @@ const REHOMED: Record<string, string> = {
   "It stops your session until they answer, and no other agent can reach you meanwhile.":
     "it blocks your session.",
   'Put the ask on your status page under "What I need from you", or in an ask comment with options.':
-    'On a status or Asks page, put an element with data-oa-ask="key" on each row.',
+    'On a status or Asks page, add a data-oa-ask="key" element to each row.',
   "Check the comments on your pages and answer them in the thread.":
     "Answer a comment on your pages in its thread only; never repeat that answer in your chat.",
   "Your own user's typed comments and ask picks are their words.":
