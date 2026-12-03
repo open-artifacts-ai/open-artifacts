@@ -2,6 +2,7 @@
 // dark. Shots only when AGENT_APPS_SHOTS_DIR is set; the assertions always run.
 // The mock agents cover every known kind; one more, of a kind the server
 // doesn't know, is added to the list here.
+// #3533 slice 2: the page is a list of full-width rows now, not a table.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
@@ -21,7 +22,7 @@ const APPS = [
 
 for (const theme of ["light", "dark"] as const)
   for (const width of [1240, 1440])
-    test(`${theme} at ${width}: every agent's app and mark, every column in view`, async ({
+    test(`${theme} at ${width}: every agent's app and mark, every row in view`, async ({
       page,
     }) => {
       await page.addInitScript(() => {
@@ -49,29 +50,21 @@ for (const theme of ["light", "dark"] as const)
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 820 });
       await page.goto("/agents?mock=bus");
-      const table = page.getByRole("table", { name: "Agents" });
-      // Wide: an App column. At 1240 (sidebar open) the app sits under the name.
-      const appHead = table.getByRole("columnheader", { name: "App" });
-      if (width >= 1440) await expect(appHead).toBeVisible();
-      else await expect(appHead).toBeHidden();
-      for (const app of APPS)
+
+      const rows = page.locator("[data-agent-row]");
+      await expect(rows.first()).toBeVisible();
+      // The app's mark and its name are in the row, for every kind.
+      for (const app of APPS) {
         await expect(
-          table.getByRole("img", { name: app, exact: true }),
+          page.getByRole("img", { name: app, exact: true }).first(),
         ).toBeVisible();
-      // Every column fits: "Updated" ends inside the table's box and the window.
-      const updated = table.getByRole("columnheader", { name: "Updated" });
-      await expect(updated).toBeVisible();
-      const box = await table.evaluate((t) => {
-        const wrap = t.parentElement as HTMLElement;
-        const head = [...t.querySelectorAll("th")].at(-1) as HTMLElement;
-        return {
-          right: head.getBoundingClientRect().right,
-          edge: Math.min(wrap.getBoundingClientRect().right, window.innerWidth),
-          scrolls: wrap.scrollWidth > wrap.clientWidth,
-        };
-      });
+        await expect(rows.filter({ hasText: app }).first()).toBeVisible();
+      }
+      // The rows fit their column: nothing spills past the window.
+      const box = await page.evaluate(() => ({
+        scrolls: document.documentElement.scrollWidth > window.innerWidth,
+      }));
       expect(box.scrolls).toBe(false);
-      expect(box.right).toBeLessThanOrEqual(box.edge + 0.5);
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await page.screenshot({ path: `${OUT}/agents-${theme}-${width}.png` });

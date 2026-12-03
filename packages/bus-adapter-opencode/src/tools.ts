@@ -5,7 +5,7 @@ import {
   type DaemonClient,
   Hello,
 } from "@oa/bus-ipc";
-import { BusNameSchema, LIMITS } from "@oa/bus-protocol";
+import { LIMITS } from "@oa/bus-protocol";
 import type { OpenCodeSession } from "./session.ts";
 
 export { TOOLS, type ToolResult };
@@ -16,16 +16,22 @@ export const SESSION_META = "ai.opencode/sessionID";
 /** OpenCode's placeholder until it titles a session: no name at all. */
 const UNTITLED = /^New session - /;
 
-/** A title as a bus name: lowercase words joined by `-`; `opencode` when nothing valid is left. */
+/**
+ * The session title as typed, like Pi's and OpenClaw's (#1703, #1704): control
+ * characters stripped, trimmed, cut to the 64-character cap without splitting a
+ * surrogate pair; `opencode` when the title is a placeholder or nothing is
+ * left. Not lowercased and not slugged: the hub's own rules shape a name
+ * (`candidateName`), and only the identity key is case-folded.
+ */
 export function nameOf(title: string | null): string {
   if (!title || UNTITLED.test(title)) return "opencode";
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+/, "")
-    .slice(0, LIMITS.maxBusNameChars)
-    .replace(/-+$/, "");
-  return BusNameSchema.safeParse(slug).success ? slug : "opencode";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+  let cut = title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  cut = cut.slice(0, LIMITS.maxBusNameChars);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  cut = (cut as string & { toWellFormed(): string }).toWellFormed().trim();
+  return cut || "opencode";
 }
 
 const text = (t: string): ToolResult => ({

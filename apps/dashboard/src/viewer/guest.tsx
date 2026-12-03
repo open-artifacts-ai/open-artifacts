@@ -24,7 +24,7 @@ export const offerUrl = (hosted: boolean) =>
 
 export const GUEST = {
   bar: (sender: string) => `Shared by ${sender} · You're a guest`,
-  /** Not in the issue: no sender known (sharedBy null). PROVISIONAL. */
+  /** Not in the issue: no sender known (a guest who reached the page without a share). */
   barNoSender: "You're a guest",
   home: "Shared with you",
   offerTitle: "Pages like this, made by your own AI agent",

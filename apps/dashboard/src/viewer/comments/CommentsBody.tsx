@@ -64,6 +64,8 @@ import {
   nextAskFor,
   removeMention,
   showsAskBody,
+  unmatchedMentions,
+  unmatchedMessage,
 } from "./asks";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
@@ -541,7 +543,11 @@ function Composer({
    */
   lead?:
     | React.ReactNode
-    | ((s: { agentMentioned: boolean }) => React.ReactNode);
+    | ((s: {
+        agentMentioned: boolean;
+        /** #3610: pictures and no text: the server notifies no page agent for it. */
+        picturesOnly: boolean;
+      }) => React.ReactNode);
   /** Called when the box gains or loses text the reader typed. */
   onDirty?: (dirty: boolean, unmounting?: boolean) => void;
   placeholder: string;
@@ -619,7 +625,9 @@ function Composer({
     };
   }, []);
   const [busy, setBusy] = useState(false);
+  const [waitingSubmit, setWaitingSubmit] = useState(false);
   const once = useRef(false);
+  const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
@@ -649,6 +657,15 @@ function Composer({
   };
   // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
+  const mentionOk = peopleOn;
+  const hasAt = /(^|\s)@/.test(text);
+  // #2306: never resolve against a missing list. While it loads, Send waits;
+  // after a failure, the first Send retries once and warns if it still fails.
+  const checking = mentionOk && hasAt && agentsQ.isFetching && !agents;
+  const [listFailed, setListFailed] = useState(false);
+  useEffect(() => {
+    if (agents) setListFailed(false);
+  }, [agents]);
   const [picked, setPicked] = useState<MentionCandidate[]>([]);
   const [shareConfirm, setShareConfirm] = useState(false);
   const query =
@@ -664,6 +681,10 @@ function Composer({
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
+  );
+  const unmatched = useMemo(
+    () => (mentionOk && agents ? unmatchedMentions(text, pool) : []),
+    [mentionOk, agents, text, pool],
   );
   // #3479: whenever the @ picker opens or reopens in this composer, bypass the
   // 30s cache and fetch a fresh roster before offering agent rows, so a session
@@ -737,6 +758,7 @@ function Composer({
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
   const pick = (a: ArtifactAgent) => {
+    if (waitingSubmit) return;
     // #2577: its person turned asking off; a mention would be refused.
     if (a.askState === "off") return;
     // Over the cap nothing more is added (the note under the list says so).
@@ -759,6 +781,7 @@ function Composer({
     pickedAt.current = at;
   };
   const mentionOwner = (owner: string) => {
+    if (waitingSubmit) return;
     const before = text
       .slice(0, caret)
       .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
@@ -858,10 +881,31 @@ function Composer({
     if (!canSend || once.current) return;
     setShareConfirm(false);
     once.current = true;
+    const rawAtSubmit = text;
+    const epoch = cancelEpoch.current;
+    let handedOff = false;
     setError(null);
     try {
+      let list = agents;
+      if (mentionOk && /(^|\s)@/.test(body) && !list && !listFailed) {
+        if (!agentsNotFound) {
+          setWaitingSubmit(true);
+          if (!wantAgents) setWantAgents(true);
+          list = (await agentsQ.refetch({ cancelRefetch: false })).data;
+        }
+        if (!mounted.current || cancelEpoch.current !== epoch) return;
+        if (!list) {
+          setListFailed(true);
+          return;
+        }
+        setWaitingSubmit(false);
+      }
       // Only agents whose @name is still in the text are mentioned.
-      const keys = mentionedKeys(body, pool);
+      const sendPool =
+        list === agents
+          ? pool
+          : [...(list ?? []), ...picked.map(personAsAgent)];
+      const keys = mentionedKeys(body, sendPool);
       if (keys.length > MENTIONS_MAX) throw new TooManyMentions();
       const mentions = keys
         .filter((k) => !isPersonKey(k))
@@ -872,8 +916,10 @@ function Composer({
       if (instant) {
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
-        setText("");
+        setText((cur) => (cur === rawAtSubmit ? "" : cur));
+        setListFailed(false);
         setBusy(false);
+        handedOff = true;
         setTimeout(() => {
           once.current = false;
         }, 0);
@@ -902,13 +948,15 @@ function Composer({
         ...(sharePeople ? { sharePeople } : {}),
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
-      setText("");
+      setText((cur) => (cur === rawAtSubmit ? "" : cur));
+      setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
     } catch (e) {
       setError(e);
     } finally {
-      if (!instant) {
+      setWaitingSubmit(false);
+      if (!handedOff) {
         once.current = false;
         setBusy(false);
       }
@@ -941,8 +989,11 @@ function Composer({
     return () => el.removeEventListener("focusout", out);
   }, [collapse]);
   const cancel = () => {
+    cancelEpoch.current++;
+    setWaitingSubmit(false);
     setText(initial);
     setError(null);
+    setListFailed(false);
     setShareConfirm(false);
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
@@ -1008,6 +1059,7 @@ function Composer({
               : placeholder
           }
           value={text}
+          readOnly={waitingSubmit}
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
@@ -1015,6 +1067,7 @@ function Composer({
           onPaste={
             attach
               ? (e) => {
+                  if (waitingSubmit) return;
                   const f = filesOf(e.clipboardData);
                   if (!f.length) return;
                   e.preventDefault();
@@ -1028,6 +1081,7 @@ function Composer({
             retryAgents();
           }}
           onChange={(e) => {
+            if (waitingSubmit) return;
             setText(e.target.value);
             setCaret(e.target.selectionStart);
             setMenuOff(false);
@@ -1043,6 +1097,7 @@ function Composer({
           onKeyDown={(e) => {
             if (
               e.key === "Backspace" &&
+              !waitingSubmit &&
               !e.nativeEvent.isComposing &&
               !e.shiftKey &&
               !e.metaKey &&
@@ -1162,6 +1217,7 @@ function Composer({
           text={text}
           agents={pool}
           onRemove={(a) => {
+            if (waitingSubmit) return;
             setShareConfirm(false);
             setText((t) => removeMention(t, a.name, pool));
           }}
@@ -1267,6 +1323,18 @@ function Composer({
           </div>
         </section>
       )}
+      {mentionOk &&
+        (unmatched.length > 0 || (listFailed && hasAt && !agents)) && (
+          <p
+            role="status"
+            data-unmatched-mention=""
+            className={`m-0 ${TXT} text-muted-foreground`}
+          >
+            {unmatched.length > 0
+              ? unmatchedMessage(unmatched)
+              : "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway."}
+          </p>
+        )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
           {commentError(error, capped, errCtx)}
@@ -1294,6 +1362,8 @@ function Composer({
                 {typeof lead === "function"
                   ? lead({
                       agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                      picturesOnly:
+                        text.trim() === "" && attach && pics.items.length > 0,
                     })
                   : lead}
                 {attach && <UploadStatus d={pics} />}
@@ -1306,10 +1376,10 @@ function Composer({
                   <Button
                     size="xs"
                     className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy}
+                    disabled={!canSend || busy || waitingSubmit}
                     onClick={() => void go()}
                   >
-                    {submit}
+                    {checking || waitingSubmit ? "Checking names…" : submit}
                   </Button>
                 </div>
               </div>
@@ -1323,10 +1393,10 @@ function Composer({
               {attach && <UploadStatus d={pics} />}
               <Button
                 size="xs"
-                disabled={!canSend || busy}
+                disabled={!canSend || busy || waitingSubmit}
                 onClick={() => void go()}
               >
-                {submit}
+                {checking || waitingSubmit ? "Checking names…" : submit}
               </Button>
               {extra}
               {cancelBtn}
@@ -2179,10 +2249,10 @@ function NewThread({
           )
         }
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned }) =>
+        lead={({ agentMentioned, picturesOnly }) =>
           api.guest ? (
             <SignInLink />
-          ) : notify.shown && !agentMentioned ? (
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
             <NotifyChip agent={notify.shown} onRemove={notify.remove} />
           ) : undefined
         }
@@ -2209,6 +2279,7 @@ function NewThread({
             ...extrasBody(x),
             ...guest,
             ...notify.bodyFor(x),
+            pageAgent: notify.pendingFor(body, x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
@@ -2231,6 +2302,9 @@ function NewThread({
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
                       ...notify.bodyFor(),
+                      pageAgent: notify.pendingFor(
+                        last.current || api.draftSeed?.text || "",
+                      ),
                     })
                     .then(
                       (t) => {
@@ -2286,10 +2360,10 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         pictures
         actions={ACTIONS_PLAIN}
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned }) =>
+        lead={({ agentMentioned, picturesOnly }) =>
           api.guest ? (
             <SignInLink />
-          ) : notify.shown && !agentMentioned ? (
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
             <NotifyChip agent={notify.shown} onRemove={notify.remove} />
           ) : undefined
         }
@@ -2301,6 +2375,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onSubmit={(body, x) => {
           lost.clear();
           const optOut = notify.bodyFor(x);
+          const pageAgent = notify.pendingFor(body, x);
           // The next thread starts with the chip again.
           notify.reset();
           return create
@@ -2310,6 +2385,7 @@ function NoteComposer({ api }: { api: CommentsApi }) {
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
               ...optOut,
+              pageAgent,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it

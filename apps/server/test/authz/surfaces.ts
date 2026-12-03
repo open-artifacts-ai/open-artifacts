@@ -1085,6 +1085,25 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/comments`],
     read((id) => `${A(id)}/comments`, 200),
   ),
+  // #3624: a page's chat with its agent reads like its comments, and a write
+  // stops at an empty body (400) after the access rules, so nothing is written.
+  rest(
+    "chat list",
+    "comments.read",
+    [`GET ${ARTS}/chat`],
+    read((id) => `${A(id)}/chat`, 200),
+  ),
+  rest(
+    "chat post",
+    "comments.write",
+    [`POST ${ARTS}/chat`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/chat`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   // #2426 B, #2536: the asks a viewer may see in a page's slots. It reads like
   // the comments (the handler then filters by access to each ask's home page).
   rest(
@@ -1801,6 +1820,8 @@ const fill = (path: string, t: OrgTarget) =>
     .replace(":userId", t.memberId)
     .replace(":groupId", "probe-group")
     .replace(":grantId", "probe-grant")
+    // #3313: a site host. A public hostname, never the literal route key.
+    .replace(":host", "docs.example.com")
     // An unknown query key: 400 past the guard, before any Google call.
     .replace(/\/directory\/groups$/, "/directory/groups?probe=1");
 
@@ -1938,6 +1959,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("bad_request"),
     },
   },
+  // #2921: unmute by body (a thread agent). A body that names nothing is a 400 past the guard.
+  "DELETE /api/v1/me/inbox/mutes": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
+  },
   "DELETE /api/v1/me/inbox/mutes/:kind/:id": {
     real: {
       req: () => ({ path: "/api/v1/me/inbox/mutes/page/none" }),
@@ -1960,6 +1989,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
         },
       }),
       allow: ok(200),
+    },
+  },
+  // #3024 step 3: one test notification to the caller's own devices. No device
+  // is a 200 with sent 0, so an instance without push keys answers 404
+  // push_unavailable and a refusal mode writes nothing.
+  "POST /api/v1/me/push/test": {
+    refuse: {
+      req: async () => ({ path: "", body: {} }),
+      allow: (r) => ok(200)(r) || code("push_unavailable")(r),
+    },
+    real: {
+      req: async () => ({ path: "", body: {} }),
+      allow: (r) => ok(200)(r) || code("push_unavailable")(r),
     },
   },
   "POST /api/v1/me/push/subscriptions": {
@@ -2641,19 +2683,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       needs: ["publicArtifactId"],
       req: (r) => ({
-        path: "/docs.example.com",
+        path: "/api/v1/sites/docs.example.com",
         body: { artifactId: r.publicArtifactId, mode: "single" },
       }),
       allow: ok(200),
     },
-    // A write is a person in a browser: the probe sends the cookie session.
-    instance: true,
   },
-  // #3313: idempotent, so a real delete of a host that is not there is 204.
+  // #3313: deleting is idempotent, so "refused" and "allowed" both answer
+  // 204 and write nothing: the refusal deletes a host nobody bound, the real
+  // leg the throwaway host.
   "DELETE /api/v1/sites/:host": {
-    refuse: invalid(),
-    real: { req: () => ({ path: "/docs.example.com" }), allow: ok(204) },
-    instance: true,
+    refuse: {
+      req: async () => ({ path: "/api/v1/sites/probe-unbound.example.com" }),
+      allow: ok(204),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/sites/docs.example.com" }),
+      allow: ok(204),
+    },
   },
   "PUT /api/v1/bus/run-version": {
     refuse: invalid(),
@@ -2842,11 +2889,13 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/me", U],
   ["GET /api/v1/me/inbox/mutes", U, [200]],
   ["POST /api/v1/me/inbox/mutes", U],
+  ["DELETE /api/v1/me/inbox/mutes", U],
   ["DELETE /api/v1/me/inbox/mutes/:kind/:id", U],
   ["GET /api/v1/me/notification-prefs", U, [200]],
   ["PUT /api/v1/me/notification-prefs", U],
   // Push reads succeed with a session secret. Older installs can report push_unavailable.
   ["GET /api/v1/me/push/key", U, [200, 404]],
+  ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],

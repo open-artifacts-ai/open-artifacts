@@ -298,6 +298,78 @@ describe("share box when the recipient can't log in", () => {
     noLink(box);
   });
 
+  // #3620: a removed member. The server answers no ways in, no sign-in methods
+  // and no recipient, so the panel promised a one-time code to someone whose
+  // code request is refused as ineligible.
+  it("a removed member (no ways in, no methods): the can't-log-in warning, not the code line", async () => {
+    mountHosted(PANEL, true, undefined, [
+      http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+        const { email, role } = (await request.json()) as {
+          email: string;
+          role: string;
+        };
+        return HttpResponse.json({
+          email,
+          role,
+          createdAt: "2026-01-04T10:00:00.000Z",
+          emailed: false,
+          signInMethods: [],
+          reach: { ways: [] },
+        });
+      }),
+      http.get(`*${R.shares(LANDING)}`, () =>
+        HttpResponse.json([
+          {
+            email: "gone@example.com",
+            role: "viewer",
+            createdAt: "2026-01-04T10:00:00.000Z",
+          },
+        ]),
+      ),
+    ]);
+    const box = await share("gone@example.com");
+    expect(box).toHaveTextContent(
+      "No login method here fits gone@example.com, so they can't open this. Share with another address.",
+    );
+    expect(box).not.toHaveTextContent("one-time code");
+    noLink(box);
+  });
+
+  // The same panel on an Access install: `ways` names guest ways only, so it is
+  // [] there even though the organization's sign-in admits them.
+  it("Access only (ways empty, methods not): still the success box", async () => {
+    mountHosted(PANEL, true, undefined, [
+      http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+        const { email, role } = (await request.json()) as {
+          email: string;
+          role: string;
+        };
+        return HttpResponse.json({
+          email,
+          role,
+          createdAt: "2026-01-04T10:00:00.000Z",
+          emailed: false,
+          signInMethods: ["access"],
+          reach: { ways: [] },
+        });
+      }),
+      http.get(`*${R.shares(LANDING)}`, () =>
+        HttpResponse.json([
+          {
+            email: "pat@example.com",
+            role: "viewer",
+            createdAt: "2026-01-04T10:00:00.000Z",
+          },
+        ]),
+      ),
+    ]);
+    const box = await share("pat@example.com");
+    expect(box).not.toHaveTextContent("can't log in");
+    expect(
+      within(box).getByRole("textbox", { name: "Artifact link" }),
+    ).toBeVisible();
+  });
+
   it("a recipient who can log in gets the success box, its link, and how they log in", async () => {
     mountHosted(PANEL);
     const box = await share("guest@elsewhere.org");

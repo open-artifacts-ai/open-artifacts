@@ -380,6 +380,13 @@ export const artifacts = sqliteTable(
      */
     commentAccess: text("comment_access").notNull().default("everyone"),
     /**
+     * #3624: whether the page has a chat with its agent. Null follows the
+     * comments setting (so an app page can have chat without comments).
+     */
+    chat: integer("chat"),
+    /** #3624: the agent behind the page: a bus identity id, or a role's id. */
+    chatAgent: text("chat_agent"),
+    /**
      * #1100: 1 when the artifact is a collaborative doc. Its `format` column
      * stays "markdown" (the stored text, rendered as markdown until the doc
      * editor lands) and the API reports format "doc". Set on create only:
@@ -849,6 +856,17 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
   needsYouBrowser: integer("needs_you_browser").notNull().default(0),
+  // #3024 step 3: what interrupts this account. "mentions" (asks and
+  // @-mentions, the default), "everything" (adds replies in my threads and
+  // shares) or "none". needs_you_browser is kept for older reads; it is 0 only
+  // when interrupt is "none".
+  // Nullable on purpose: a row written before this column reads as "none" when
+  // its old browser switch was off, else "mentions" (services/notification-prefs.ts).
+  interrupt: text("interrupt", {
+    enum: ["mentions", "everything", "none"],
+  }),
+  // Pause: nothing interrupts until this time (null: not paused).
+  pausedUntil: integer("paused_until"),
   // Legacy (#3024): Updates are list-only; never read or written. Dropped in step 8.
   updatesBrowser: integer("updates_browser").notNull().default(0),
   browserAllAsks: integer("browser_all_asks").notNull().default(0),
@@ -862,6 +880,34 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   phonePush: integer("phone_push").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// #3624: a page's chat with its agent, kept with the page. One conversation
+// per page, shared by everyone who can open it; each row names its sender.
+export const chatMessages = sqliteTable(
+  "chat_messages",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    authorKind: text("author_kind", {
+      enum: ["user", "agent", "page"],
+    }).notNull(),
+    authorRef: text("author_ref"),
+    authorName: text("author_name").notNull(),
+    text: text("text").notNull(),
+    data: text("data"),
+    inReplyTo: text("in_reply_to"),
+    done: integer("done").notNull().default(0),
+    suggestedByPage: integer("suggested_by_page").notNull().default(0),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("chat_messages_page_seq_idx").on(t.artifactId, t.seq),
+    index("chat_messages_page_at_idx").on(t.artifactId, t.createdAt),
+  ],
+);
 
 // #2512 S4: what a member muted from browser notifications. A mute stops push
 // only; the items stay in the list. kind "agent": target_id is the agent's bus

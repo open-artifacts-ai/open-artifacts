@@ -445,6 +445,13 @@ export const ArtifactSummarySchema = z.object({
     .optional(),
   /** #3292 S4: direct share count; only populated when the caller can share this page (never leaked to viewers/editors). */
   shareCount: z.number().int().min(0).optional(),
+  /**
+   * #3619: who shared this page with the caller, set only for a guest viewer:
+   * the person whose share let them in. Absent for everyone else, and for a
+   * guest who reaches the page another way (a public link). The guest bar
+   * names them ("Shared by {name} · You're a guest").
+   */
+  sharedBy: z.object({ name: z.string() }).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -659,7 +666,9 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * domain on an invite-only install, so an admin must invite them as a
  * member; outside_domains: outside the verified domains and no guest
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
- * only a Google Workspace account at that address can sign in (#2590).
+ * only a Google Workspace account at that address can sign in (#2590);
+ * no_sign_in_method: nothing offered admits them, including a removed or
+ * suspended person (#3620), whose row a code sign-in refuses.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),

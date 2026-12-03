@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -140,6 +140,38 @@ export type AgyConversation = {
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
 export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
 
+/**
+ * #3593: `<agy pid>.conv.<conversation id>.json`, one record per conversation
+ * the hook joined for that agy process (same content as `<pid>.json`, which
+ * stays the one shown last). The hook's shell fast path looks up its own
+ * conversation here, so conversations alternating on one process each skip
+ * Node without a re-join.
+ */
+/**
+ * An id safe as a file name part on any volume: lowercase only, so two ids
+ * never differ by case alone on a case-insensitive one. The hook's shell
+ * checks the same shape.
+ */
+const FILE_SAFE_ID = /^[a-z0-9_-]{1,128}$/;
+
+/**
+ * Every ref a join accepts (AgentRefSchema: dots and colons too) has a record.
+ * A file-safe (lowercase) id is the name (`<pid>.conv.<id>.json`, which the hook's shell
+ * reads); any other is `<pid>.convx.<sha256 hex of the id>.json` (a hex of the
+ * id itself could pass a file name's length limit), which the shell never
+ * reads: it falls through to Node. The record names its id, which is checked.
+ */
+const convFile = (busHome: string, pid: number, conversationId: string) =>
+  join(
+    agyStateDir(busHome),
+    FILE_SAFE_ID.test(conversationId)
+      ? `${pid}.conv.${conversationId}.json`
+      : `${pid}.convx.${createHash("sha256").update(conversationId).digest("hex")}.json`,
+  );
+
+/** A per-conversation record's file name: the pid it is for. */
+const CONV_NAME = /^(\d+)\.convx?\.[^/]+\.json$/;
+
 /** Whether a process exists: EPERM means it does. */
 export function pidAlive(pid: number): boolean {
   try {
@@ -161,13 +193,27 @@ export function writeAgyConversation(
 ): void {
   const dir = agyStateDir(busHome);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${c.pid}.json`);
-  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  for (const file of [
+    join(dir, `${c.pid}.json`),
+    convFile(busHome, c.pid, c.conversationId),
+  ]) {
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  }
   for (const name of readdirSync(dir)) {
+    // #3593: a record of an earlier process on this reused pid is not trusted.
+    const cm = CONV_NAME.exec(name);
+    if (cm && Number(cm[1]) === c.pid) {
+      const old = readOwnJson(join(dir, name)) as
+        | { procStart?: unknown }
+        | undefined;
+      if (old?.procStart !== c.procStart)
+        rmSync(join(dir, name), { force: true });
+      continue;
+    }
     // agy S3: the watcher's files of a gone agy process go with its record.
-    const m = /^(\d+)(?:\.watch|\.sent)?\.json$/.exec(name);
+    const m = /^(\d+)(?:\.watch|\.sent|\.convx?\.[^/]+)?\.json$/.exec(name);
     if (m && Number(m[1]) !== c.pid && !alive(Number(m[1])))
       rmSync(join(dir, name), { force: true });
   }
@@ -180,11 +226,39 @@ export function writeAgyConversation(
 export function readAgyConversation(
   busHome: string,
   pid: number,
+  /** #3593: that conversation's own record, not the one shown last. */
+  conversationId?: string,
+): AgyConversation | undefined {
+  const ref = conversationId === undefined ? undefined : refOf(conversationId);
+  if (conversationId !== undefined && ref === undefined) return undefined;
+  return readAgyFile(
+    conversationId === undefined
+      ? join(agyStateDir(busHome), `${pid}.json`)
+      : convFile(busHome, pid, conversationId),
+    pid,
+    conversationId,
+  );
+}
+
+/** The ref a join would accept, else undefined. */
+const refOf = (id: string): string | undefined => {
+  const r = AgentRefSchema.safeParse(id);
+  return r.success ? r.data : undefined;
+};
+
+/** Whether an id may name a conversation: what a join accepts. */
+export const isAgyConversationId = (id: unknown): id is string =>
+  typeof id === "string" && refOf(id) !== undefined;
+
+function readAgyFile(
+  file: string,
+  pid: number,
+  conversationId?: string,
 ): AgyConversation | undefined {
   let fd: number;
   try {
     fd = openSync(
-      join(agyStateDir(busHome), `${pid}.json`),
+      file,
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
@@ -203,6 +277,7 @@ export function readAgyConversation(
       doc.pid !== pid ||
       typeof doc.procStart !== "string" ||
       !ref.success ||
+      (conversationId !== undefined && ref.data !== conversationId) ||
       typeof doc.cwd !== "string" ||
       !isAbsolute(doc.cwd)
     )
@@ -220,6 +295,34 @@ export function readAgyConversation(
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * #3593: the conversations of agy process `pid` (started at `procStart`) that
+ * have a record now. Records of an earlier process on the pid are not listed.
+ */
+export function currentAgyConversations(
+  busHome: string,
+  pid: number,
+  procStart: string,
+): AgyConversation[] {
+  const found: AgyConversation[] = [];
+  try {
+    for (const name of readdirSync(agyStateDir(busHome))) {
+      const m = CONV_NAME.exec(name);
+      if (!m || Number(m[1]) !== pid) continue;
+      const c = readAgyFile(join(agyStateDir(busHome), name), pid);
+      // The file must be the one its own id names, so no id counts twice.
+      if (
+        c?.procStart === procStart &&
+        basename(convFile(busHome, pid, c.conversationId)) === name
+      )
+        found.push(c);
+    }
+  } catch {
+    return [];
+  }
+  return found;
 }
 
 /**
@@ -619,6 +722,10 @@ export const NOT_UNDER_AGY =
 /** agy started this server, but no conversation of it has joined yet. */
 export const AGY_NOT_JOINED = `oa-bus: this Antigravity session hasn't joined the bus yet. It joins at its first message, through the oa-bus plugin; run \`${BUS_CMD} doctor\` if it doesn't.`;
 
+/** #3593: several conversations of one agy are live and agy named none for this call. */
+export const AGY_UNATTRIBUTED =
+  "oa-bus: this call couldn't be attributed to one conversation: several Antigravity conversations are live and agy sent no conversation id with it. Nothing was done; try again once the others have ended.";
+
 const refused = (text: string): ToolResult => ({
   content: [{ type: "text", text }],
   isError: true,
@@ -632,6 +739,9 @@ export type AntigravityDeps = {
   /** This server's parent: agy, when agy started it. */
   ppid?: number;
 };
+
+/** The `_meta` key agy puts the calling conversation's id under (#3393). */
+export const AGY_META_CONVERSATION = "antigravity.google/conversation_id";
 
 /**
  * The bus tools for agy. Each call finds the agy process above this server,
@@ -654,7 +764,26 @@ export function antigravityServer(deps: AntigravityDeps): Server {
       const agy = findAgy(ppid, proc);
       if (agy === undefined) return refused(NOT_UNDER_AGY);
       const start = deps.procStart(agy);
-      const conv = readAgyConversation(deps.busHome(), agy);
+      // #3593: agy names the calling conversation in the call's _meta; that
+      // conversation's own record answers, so a parent and a subagent on one
+      // process each speak as themselves. Without it: the one shown last.
+      const named = (req.params._meta as Record<string, unknown> | undefined)?.[
+        AGY_META_CONVERSATION
+      ];
+      // A named conversation of the wrong type or shape is never guessed at.
+      if (named !== undefined && !isAgyConversationId(named))
+        return refused(AGY_UNATTRIBUTED);
+      // Named: that conversation's own record. Not named: the one current
+      // record there is; none is not joined, several can't be told apart
+      // (the shown-last one may be a subagent's), so fail closed.
+      let conv: AgyConversation | undefined;
+      if (typeof named === "string")
+        conv = readAgyConversation(deps.busHome(), agy, named);
+      else if (start !== null) {
+        const live = currentAgyConversations(deps.busHome(), agy, start);
+        if (live.length > 1) return refused(AGY_UNATTRIBUTED);
+        conv = live[0];
+      }
       if (!conv || start === null || conv.procStart !== start)
         return refused(AGY_NOT_JOINED);
       const hello = agyHello(conv);
