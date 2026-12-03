@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.315.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.0...v0.315.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** role-holder-face waits for the hub reply, not a 300 ms clock ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3680](https://github.com/open-artifacts-ai/open-artifacts/issues/3680)) ([7841621](https://github.com/open-artifacts-ai/open-artifacts/commit/784162184cb47cfd79ba1a229e645732b6b8c512))
+
 ## [0.315.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.314.0...v0.315.0) (2026-12-03)
 
 
