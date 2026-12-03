@@ -68,7 +68,8 @@ export async function upsertSite(
   // The row as it is now: a site may only serve what is public and present.
   const art = await stmt(
     env.DB,
-    `select visibility, format, deleted_at as deletedAt, capabilities
+    `select visibility, format, deleted_at as deletedAt, capabilities,
+       data_writers as dataWriters
        from artifacts where id = ?1`,
   )
     .bind(input.artifactId)
@@ -77,6 +78,7 @@ export async function upsertSite(
       format: string;
       deletedAt: number | null;
       capabilities: string;
+      dataWriters: string;
     }>();
   if (!art || art.deletedAt !== null)
     throw new ApiError("not_found", "No such artifact");
@@ -90,11 +92,19 @@ export async function upsertSite(
   } catch {
     // A malformed value reads as no capabilities, so a hub site is refused.
   }
-  if (input.mode === "hub" && !(caps.db === true && caps.viewer === true))
-    throw new ApiError(
-      "bad_request",
-      "A hub site needs an artifact with live data and a viewer",
-    );
+  if (input.mode === "hub") {
+    // Design 3.2: a hub is edited by the org's editors, so it must say so.
+    if (!(caps.db === true && caps.viewer === true))
+      throw new ApiError(
+        "bad_request",
+        "A hub site needs an artifact with live data and a viewer",
+      );
+    if (art.dataWriters !== "editors")
+      throw new ApiError(
+        "bad_request",
+        "A hub site needs an artifact whose live data the editors write (dataWriters: editors)",
+      );
+  }
   await stmt(
     env.DB,
     `insert into sites (host, artifact_id, mode, robots_index, created_by, created_at, updated_at)
