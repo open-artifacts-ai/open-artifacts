@@ -231,7 +231,8 @@ export type RouteCtx = {
    * link_proof (#1856): the proof hash of the agent `ref`, taken from its own
    * hello'd connection. True when a live record took it.
    */
-  linked?: (ref: string, hash: string) => boolean;
+  /** #3593: a promise answers once the hub said `link_bound` (or refused, or did not answer in time). */
+  linked?: (ref: string, hash: string) => boolean | Promise<boolean>;
   /**
    * #3043: the habits a session is told at start: the one short text the bus
    * pushes, or null when this install opted out. Without it, the bundled text
@@ -416,7 +417,14 @@ export function routeLocal(
           code: "bad_frame",
           message: "link_proof is not supported on this connection",
         };
-      return { type: "link_proofed", bound: ctx.linked(ref, frame.hash) };
+      {
+        const bound = ctx.linked(ref, frame.hash);
+        if (typeof bound === "boolean") return { type: "link_proofed", bound };
+        const answer = (ok: boolean) =>
+          reply({ type: "link_proofed", bound: ok, v: 1, id: frame.id });
+        bound.then(answer, () => answer(false));
+        return undefined;
+      }
     case "habits": {
       // Not `??`: null is the opt-out's answer, not a missing one.
       const rules = ctx.habits ? ctx.habits() : BRIEF_RULES;

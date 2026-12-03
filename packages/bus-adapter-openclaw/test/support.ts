@@ -68,6 +68,15 @@ export class FakeClient {
   onNotice(cb: (t: string) => void) {
     this.ncb = cb;
   }
+  private ccb?: () => void;
+  onClose(cb: () => void) {
+    this.ccb = cb;
+  }
+  /** The daemon went away: the link closes and its close callback runs. */
+  drop() {
+    this.state = "closed";
+    this.ccb?.();
+  }
   notice(t: string) {
     this.ncb?.(t);
   }
@@ -115,7 +124,9 @@ export class FakeClient {
     return { type: "error", code: "bad_frame", message: "no" };
   }
   close() {
+    if (this.state === "closed") return;
     this.state = "closed";
+    this.ccb?.();
   }
 }
 
@@ -136,6 +147,8 @@ export function newBus(hub: Hub, over: Partial<BusDeps> = {}) {
     stateDir: () => "/state/.openclaw",
     settleMs: 0,
     sweepMs: 0,
+    // #3593: backoff timers never fire on their own in tests; a test injects `schedule`.
+    schedule: () => () => {},
     ...over,
   });
 }

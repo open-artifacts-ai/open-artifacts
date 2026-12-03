@@ -81,6 +81,9 @@ const PROOF_HEADER = "X-OA-Agent-Proof-Token";
 const PROOF_MS = 2_000;
 /** A proof the daemon did not take is offered again at most this often. */
 const PROOF_RETRY_MS = 60_000;
+/** #3593: timer-driven retries of an offer the daemon did not take: 1 s, 2 s, 4 s, 8 s, then the cap. */
+const PROOF_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+const PROOF_BACKOFF_CAP_MS = 15_000;
 /** Written by `oa-bus install`: the instance's /mcp entry it moved out of Pi's mcp.json. */
 const ENTRY_FILE = "pi-mcp-entry.json";
 /** Written by `oa-bus install` for omp: `{ "origin": "<the instance origin>" }`. */
@@ -1447,8 +1450,20 @@ export default function oaBus(pi: Pi): void {
     at: number;
     busy: boolean;
     taken: boolean;
+    /** #3593: backoff retries made on this link so far. */
+    tries: number;
   };
   let proof: Proof | undefined;
+  /** #3593: the session's proof value, kept across link flaps so the header never changes; dropped with the header. */
+  let sessionProof: { ref: string; value: string } | undefined;
+  /** #3593: the pending backoff retry. */
+  let proofTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearProofTimer = () => {
+    if (proofTimer) clearTimeout(proofTimer);
+    proofTimer = undefined;
+  };
+  /** The proof header value on the registered entry now. */
+  let headedValue: string | undefined;
   /** Whether the registered entry carries a proof header now. */
   let headed = false;
   /** #3043: the bus rules the daemon gave this session; undefined when opted out or unavailable. */
@@ -1540,6 +1555,7 @@ export default function oaBus(pi: Pi): void {
     try {
       pi.registerMcpServer?.(entry.name, config);
       headed = headers[PROOF_HEADER] !== undefined;
+      headedValue = headed ? String(headers[PROOF_HEADER]) : undefined;
     } catch {}
   };
   // --- #1856 omp: omp reads its MCP servers from its own mcp.json and has no
@@ -1642,27 +1658,64 @@ export default function oaBus(pi: Pi): void {
       // Only for the link that is still this session's, and only once bound.
       if (bound && proof === p && !p.link.closed() && !stopped) {
         p.taken = true;
-        register(p.value);
+        clearProofTimer();
+        // The same value on a new link leaves the registered header as it is.
+        if (!(headed && headedValue === p.value)) register(p.value);
         if (ompWrap) face = p.value;
       }
     } catch {
     } finally {
       p.busy = false;
     }
+    armProof(p);
+  };
+  /** #3593: an offer the daemon did not take retries on the same open link: 1, 2, 4, 8 s, then every 15 s. */
+  const armProof = (p: Proof) => {
+    clearProofTimer();
+    if (
+      p.taken ||
+      proof !== p ||
+      p.link !== current ||
+      p.link.closed() ||
+      stopped
+    )
+      return;
+    const ms = PROOF_BACKOFF_MS[p.tries] ?? PROOF_BACKOFF_CAP_MS;
+    p.tries++;
+    proofTimer = setTimeout(() => {
+      proofTimer = undefined;
+      if (
+        !p.taken &&
+        proof === p &&
+        p.link === current &&
+        !p.link.closed() &&
+        !stopped
+      )
+        void offerProof(p);
+    }, ms);
+    proofTimer.unref?.();
   };
   /** A new proof for a new link; nothing for a daemon that did not list `link`. */
   const proveLink = (l: Link) => {
     proof = undefined;
+    clearProofTimer();
     const caps = l.welcome.caps;
     const entry = entryOf();
     if (!ompWrap && (!mcpHere() || !entry || !onHub(entry))) return;
     if (!Array.isArray(caps) || !caps.includes("link")) return;
+    // #3593: the same session offers the same value on a new link.
+    if (sessionProof?.ref !== l.ref)
+      sessionProof = {
+        ref: l.ref,
+        value: randomBytes(32).toString("base64url"),
+      };
     proof = {
       link: l,
-      value: randomBytes(32).toString("base64url"),
+      value: sessionProof.value,
       at: Date.now(),
       busy: false,
       taken: false,
+      tries: 0,
     };
     void offerProof(proof);
   };
@@ -1675,6 +1728,8 @@ export default function oaBus(pi: Pi): void {
    */
   const dropHeader = () => {
     proof = undefined;
+    sessionProof = undefined;
+    clearProofTimer();
     face = undefined;
     held = false;
     if (headed) register();
@@ -1748,6 +1803,8 @@ export default function oaBus(pi: Pi): void {
         } catch {}
       },
       lost: () => {
+        // Only a lost link of the current proof stops its retries.
+        if (proof?.link.closed()) clearProofTimer();
         rules = undefined;
         rulesFetch = undefined;
         reconnect();

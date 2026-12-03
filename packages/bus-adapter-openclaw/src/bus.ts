@@ -40,6 +40,9 @@ export const PROVEN_MAX = 2000;
 export const PROOF_MS = 2000;
 /** A link whose proof was not taken tries again on a later turn, at most this often. */
 export const PROOF_RETRY_MS = 60_000;
+/** #3593: timer-driven retries of an offer the daemon did not take: 1 s, 2 s, 4 s, 8 s, then the cap. */
+export const PROOF_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+export const PROOF_BACKOFF_CAP_MS = 15_000;
 /** Runs whose root the prompt hook has told us, so a tool hook can find its root. The oldest is dropped. */
 export const RUN_ROOTS_MAX = 500;
 /**
@@ -104,6 +107,11 @@ class Mailbox {
     at: number;
     busy?: boolean;
   };
+  /** #3593: this root's proof value, kept across link flaps; memory only, never logged. */
+  proofValue?: string;
+  /** #3593: cancels the pending backoff retry. */
+  proofCancel?: () => void;
+  proofTries = 0;
   connecting?: Promise<DaemonClient>;
   retryAt = 0;
   refusals = 0;
@@ -151,6 +159,8 @@ export type BusDeps = {
   random?: () => Buffer;
   /** Test seam: PROOF_MS. */
   proofMs?: number;
+  /** Test seam: runs `fn` after `ms`; returns a canceller. Default: unref'd setTimeout. */
+  schedule?: (fn: () => void, ms: number) => () => void;
   /** Test seam: called once a pushed message is queued for the next prompt. */
   onQueued?: (msgId: string) => void;
 };
@@ -236,6 +246,7 @@ export class Bus {
       this.expire(b);
       // Never a root with a run still open.
       if (b.lastActive > cutoff || b.connecting || b.runs.size > 0) continue;
+      this.disarmProof(b);
       b.client?.close();
       this.boxes.delete(ref);
     }
@@ -268,6 +279,10 @@ export class Bus {
         const client = await this.deps.connect(root);
         client.onDeliver((f) => void this.onDeliver(b, f, client));
         client.onNotice((t) => this.onNotice(b, t));
+        client.onClose(() => {
+          // #3593: the proof value survives a transient close; only its retry timer stops.
+          if (b.client === client) this.disarmProof(b);
+        });
         b.client = client;
         b.everLinked = true;
         b.refusals = 0;
@@ -326,13 +341,17 @@ export class Bus {
    * or a tool broken. The proof is never written or logged.
    */
   private async proveLink(b: Mailbox, client: DaemonClient): Promise<void> {
-    b.proof = undefined;
     b.offer = undefined;
+    this.disarmProof(b);
     const caps = client.welcome.caps;
     if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) return;
-    const value = (this.deps.random?.() ?? randomBytes(32)).toString(
-      "base64url",
-    );
+    // #3593: the same root re-offers the same value on a new link.
+    if (b.proofValue === undefined) {
+      b.proofValue = (this.deps.random?.() ?? randomBytes(32)).toString(
+        "base64url",
+      );
+    }
+    const value = b.proofValue;
     b.offer = { client, value, at: this.now() };
     await this.offerProof(b, b.offer);
   }
@@ -370,6 +389,39 @@ export class Bus {
       clearTimeout(timer);
       offer.busy = false;
     }
+    if (b.proof?.client === offer.client) this.disarmProof(b);
+    else this.armProof(b, offer);
+  }
+
+  private disarmProof(b: Mailbox): void {
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    b.proofTries = 0;
+  }
+
+  /** #3593: retries an untaken offer on the same open link: 1, 2, 4, 8 s, then every 15 s. */
+  private armProof(b: Mailbox, offer: NonNullable<Mailbox["offer"]>): void {
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    const current = () =>
+      b.offer === offer &&
+      b.client === offer.client &&
+      offer.client.state === "open" &&
+      b.proof?.client !== offer.client;
+    if (!current()) return;
+    const ms = PROOF_BACKOFF_MS[b.proofTries] ?? PROOF_BACKOFF_CAP_MS;
+    b.proofTries++;
+    const run = () => {
+      b.proofCancel = undefined;
+      if (current()) void this.offerProof(b, offer);
+    };
+    b.proofCancel =
+      this.deps.schedule?.(run, ms) ??
+      (() => {
+        const t = setTimeout(run, ms);
+        t.unref?.();
+        return () => clearTimeout(t);
+      })();
   }
 
   /**
@@ -381,7 +433,7 @@ export class Bus {
     const offer = b.offer;
     if (
       !offer ||
-      b.proof ||
+      b.proof?.client === offer.client ||
       b.client !== offer.client ||
       offer.client.state !== "open" ||
       this.now() - offer.at < PROOF_RETRY_MS
@@ -448,14 +500,12 @@ export class Bus {
       if (!b || !this.userRun(b.root)) return undefined;
       // A long run must keep its proof: tool calls count as use.
       b.lastActive = this.now();
-      // Never wait for a link: a closed one reopens in the background, and this call goes unlinked.
-      if (!this.open(b)) {
-        this.touch(b.root);
-        return undefined;
-      }
+      // Never wait for a link: a closed one reopens in the background (#3593: the
+      // call keeps the last bound proof meanwhile).
+      if (!this.open(b)) this.touch(b.root);
+      else this.retryProof(b);
       const p = b.proof;
-      if (!p || p.client !== b.client || p.client.state !== "open")
-        return undefined;
+      if (!p) return undefined;
       return { params: { [PROOF_ARG]: p.value } };
     } catch {
       return undefined;
@@ -482,6 +532,7 @@ export class Bus {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
     for (const b of this.boxes.values()) {
+      this.disarmProof(b);
       b.client?.close();
       b.client = undefined;
     }
