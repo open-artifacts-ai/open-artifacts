@@ -50,6 +50,18 @@ describe("wrangler.staging.jsonc env.staging", () => {
       ]),
     );
   });
+  it("serves every SITE_HOSTS entry on its own custom domain (#3313)", () => {
+    const sites = String(env.vars.SITE_HOSTS ?? "")
+      .split(",")
+      .filter(Boolean);
+    const domains = env.routes
+      .filter((r: { custom_domain?: boolean }) => r.custom_domain)
+      .map((r: { pattern: string }) => r.pattern);
+    expect(sites).toEqual(["staging-blog.open-artifacts.com"]);
+    for (const h of sites) expect(domains).toContain(h);
+    expect(sites).not.toContain(env.vars.APP_HOST);
+    expect(sites).not.toContain(env.vars.CONTENT_HOST);
+  });
   it("keeps workers.dev and preview URLs off", () => {
     expect(env.workers_dev).toBe(false);
     expect(env.preview_urls).toBe(false);
