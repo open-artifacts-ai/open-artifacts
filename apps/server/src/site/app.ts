@@ -4,10 +4,11 @@
 // a removed site, or an artifact made private or deleted, stops serving at
 // once (Cache-Control: public, max-age=0, must-revalidate on what it serves;
 // no-store on 404 and errors). Mode 1 serves one multi-file HTML artifact.
-// Mode 2 (the hub) arrives with site/hub.ts and a single dispatch line.
+// Mode 2 (the hub) is site/hub.ts.
 import type { Env } from "../env.js";
 import { type Site, siteByHost } from "../services/sites.js";
 import { ARTIFACT_SANDBOX_CSP, IMAGE_CSP, siteHeaders } from "./csp.js";
+import { serveHub } from "./hub.js";
 
 /** A site with robotsIndex off tells crawlers so on the response itself. */
 const withRobots = (headers: Headers, site: Site): Headers => {
@@ -219,9 +220,8 @@ export const siteApp = {
     // Live: a host that was removed stops serving on this request.
     const site = await siteByHost(env, host);
     if (!site) return notFound();
-    // Mode 2 (the hub) is wired when site/hub.ts lands; until then a hub row
-    // answers 404 rather than serving something half-built.
-    if (site.mode === "hub") return notFound();
+    // Mode 2: the hub checks the Hub and every page live itself.
+    if (site.mode === "hub") return serveHub(req, env, _ctx, site);
     return serveSingle(env, req, site, url);
   },
 };
