@@ -359,7 +359,8 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
+    cmt.chatEnabled ||
+    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
   // The panel's Comments tab: offered only where comments are on and the list
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
@@ -374,7 +375,7 @@ function Viewer({
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
-  const columnShown = colOpen ?? cmt.error != null;
+  const columnShown = colOpen ?? (cmt.enabled && cmt.error != null);
   // Where the list is on screen its Pin button is the cue; otherwise (a closed
   // column, another panel tab, a phone with no sheet) the bar is, so pin mode
   // never runs unannounced. Hidden under the sheet too: it would overlap it.
@@ -924,6 +925,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
+    chatOnly: !cmt.enabled,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
