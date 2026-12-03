@@ -525,20 +525,21 @@ describe("the routes", () => {
 
   it("the key route answers 200 with the derived key and no legacy VAPID env at all (#3024)", async () => {
     const E = { ...(env as Env) } as Env;
-    expect(E.VAPID_PUBLIC_KEY).toBeUndefined();
-    expect(E.VAPID_PRIVATE_KEY).toBeUndefined();
+    // #3024 step 6: the env type has no push key fields any more.
+    const keysInEnv = Object.keys(E).filter((k) => k.startsWith("VAPID_"));
+    expect(keysInEnv).toEqual([]);
     const u = await mk("derived");
     const r = await api(app, R.mePushKey, u.cookie, {}, E);
     expect(r.status).toBe(200);
     const { publicKey } = (await r.json()) as { publicKey: string };
     expect(publicKey).toBe((await vapidKeys(E)).publicKey);
     expect(unb64u(publicKey)).toHaveLength(65);
-    // Legacy values are ignored, not echoed.
+    // A legacy env still carrying them is ignored, not echoed.
     const legacy = {
       ...E,
       VAPID_PUBLIC_KEY: "legacy-pub",
       VAPID_PRIVATE_KEY: "legacy-priv",
-    } as Env;
+    } as unknown as Env;
     const r2 = await api(app, R.mePushKey, u.cookie, {}, legacy);
     expect(await r2.json()).toEqual({ publicKey });
   });
@@ -1731,6 +1732,146 @@ describe("what interrupts under Needs you (#3024)", () => {
         },
       ),
     ).toBe(0);
+  });
+});
+
+describe("what interrupts, a pause and a test notification (#3024 step 3)", () => {
+  /** A reply in a thread the member is in, written as the app writes it. */
+  const writeReply = async (E: Env, userId: string, id: string) =>
+    writeInboxItems(E, [
+      {
+        userId,
+        kind: "reply",
+        key: `reply:${id}`,
+        artifactId: PUB,
+        threadId: "th-r",
+        commentId: id,
+        actor: { kind: "user", ref: "someone-else", name: "Ann" },
+        excerpt: "Here are the numbers.",
+        at: T0,
+      },
+    ]);
+
+  it("asks and @-mentions is the default: a reply does not interrupt; Everything for me does", async () => {
+    const { E } = await world();
+    const quiet = await enroll(E, { interrupt: "mentions", pausedUntil: null });
+    expect(await writeReply(E, quiet.u.userId, "r-quiet")).toEqual([]);
+    expect(await pendingCount(quiet.u.userId)).toBe(0);
+    const all = await enroll(E, { interrupt: "everything", pausedUntil: null });
+    const { sent } = fakePush();
+    await writeReply(E, all.u.userId, "r-all");
+    expect(await pendingCount(all.u.userId)).toBe(1);
+    await drainPush(E, Date.now() + 1000);
+    const body = JSON.parse(
+      await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b),
+    ).body;
+    expect(body).toBe("Ann replied in your thread");
+    // Nothing at all: no level lets anything through.
+    const none = await enroll(E, { interrupt: "none", pausedUntil: null });
+    await writeReply(E, none.u.userId, "r-none");
+    await queuePush(E, [none.u.userId], item(`ask:${newId()}`), T0);
+    expect(await pendingCount(none.u.userId)).toBe(0);
+  });
+
+  it("a row written before the level existed keeps its own choice (#3024)", async () => {
+    const { E } = await world();
+    const off = await enroll(E);
+    const on = await enroll(E);
+    // What the old single switch wrote: a row with no interrupt column at all.
+    for (const [id, browser] of [
+      [off.u.userId, 0],
+      [on.u.userId, 1],
+    ] as const)
+      await E.DB.prepare(
+        `insert or replace into notification_prefs
+           (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
+         values (?, ?, 1, 'UTC', 0, ?)`,
+      )
+        .bind(id, browser, T0)
+        .run();
+    const { sent } = fakePush();
+    await queuePush(E, [off.u.userId], item(`ask:${newId()}`), T0);
+    expect(await pendingCount(off.u.userId)).toBe(0);
+    await queuePush(E, [on.u.userId], item(`ask:${newId()}`), T0);
+    expect(await pendingCount(on.u.userId)).toBe(1);
+    await drainPush(E, T0);
+    expect(sentTo(sent, off.b)).toHaveLength(0);
+    expect(sentTo(sent, on.b)).toHaveLength(1);
+    // And at send time, a row queued before the switch went off is dropped.
+    await queuePush(E, [on.u.userId], item(`ask:${newId()}`), T0);
+    await E.DB.prepare(
+      "update notification_prefs set interrupt = null, needs_you_browser = 0 where user_id = ?",
+    )
+      .bind(on.u.userId)
+      .run();
+    // The bundle held it 10 minutes after the last send; the drop happens then.
+    await drainPush(E, T0 + BUNDLE_MS + 1);
+    expect(sentTo(sent, on.b)).toHaveLength(1);
+    expect(await pendingCount(on.u.userId)).toBe(0);
+  });
+
+  it("a pause holds a notification until it ends, and the Inbox still has it", async () => {
+    const { E } = await world();
+    const pausedUntil = new Date(T0 + 3_600_000).toISOString();
+    const { u, b } = await enroll(E, { pausedUntil });
+    const { sent } = fakePush();
+    await queuePush(E, [u.userId], item(`ask:${newId()}`), T0);
+    await drainPush(E, T0);
+    expect(sentTo(sent, b)).toHaveLength(0);
+    // The row is still waiting, not dropped.
+    expect(await pendingCount(u.userId)).toBe(1);
+    await drainPush(E, T0 + 3_600_001);
+    expect(sentTo(sent, b)).toHaveLength(1);
+  });
+
+  it("a pause set after the item was queued still holds it", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
+    const { sent } = fakePush();
+    await queuePush(E, [u.userId], item(`ask:${newId()}`), T0);
+    await putPrefs(
+      E,
+      u.userId,
+      prefs({ pausedUntil: new Date(T0 + 600_000).toISOString() }),
+    );
+    await drainPush(E, T0);
+    expect(sentTo(sent, b)).toHaveLength(0);
+    await drainPush(E, T0 + 600_001);
+    expect(sentTo(sent, b)).toHaveLength(1);
+  });
+
+  it("send a test goes to every enrolled device and says how many took it", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
+    const second = await browser();
+    await subscribe(E, u.cookie, second.body);
+    const { sent } = fakePush();
+    const r = await api(app, R.mePushTest, u.cookie, { method: "POST" }, E);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ sent: 2, devices: 2 });
+    for (const device of [b, second]) {
+      const one = sentTo(sent, device);
+      expect(one).toHaveLength(1);
+      const got = JSON.parse(await decrypt((one[0] as Sent).body, device));
+      expect(got.body).toBe("Test notification. It works.");
+    }
+    const payload = JSON.parse(
+      await decrypt((sentTo(sent, b)[0] as Sent).body, b),
+    );
+    expect(payload.body).toBe("Test notification. It works.");
+    expect(payload.href).toBe("/settings/notifications");
+  });
+
+  it("send a test with no device says so, and an agent cannot ring a phone", async () => {
+    const { E } = await world();
+    const u = await mk("test-none");
+    const r = await api(app, R.mePushTest, u.cookie, { method: "POST" }, E);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ sent: 0, devices: 0 });
+    const pat = (await createPat(E, u.userId, "test")).token;
+    expect(
+      (await api(app, R.mePushTest, pat, { method: "POST" }, E)).status,
+    ).toBe(404);
   });
 });
 

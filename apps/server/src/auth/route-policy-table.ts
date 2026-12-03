@@ -136,6 +136,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/me/notification-prefs": { user: "the caller" },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
+  "POST /api/v1/me/push/test": { user: "the caller" },
   "GET /api/v1/me/push/subscriptions": { user: "the caller" },
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
@@ -366,6 +367,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
   [`POST ${ARTS}/comments`]: art("comments.write", { anon401: COMMENT }),
+  // #3624: a page's chat with its agent. It follows the page's comment
+  // settings (or its own chat setting): the handler applies chat_off, and a
+  // guest may read but never write.
+  [`GET ${ARTS}/chat`]: art("comments.read"),
+  [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
   }),
@@ -502,6 +508,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
   // #2552 the version the instance names: owner only, cookie session only (handler).
+  "GET /api/v1/sites": { org: "sites.manage" },
+  "PUT /api/v1/sites/:host": { org: "sites.manage" },
+  "DELETE /api/v1/sites/:host": { org: "sites.manage" },
   "PUT /api/v1/bus/run-version": { org: "bus.run_version" },
   "PUT /api/v1/bus/updates-paused": { org: "bus.updates_paused" },
   // #2552 "Install now" for the caller's own machine: browser session only (handler).

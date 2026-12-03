@@ -82,6 +82,13 @@ export function AgentPanel({
             <MachineIcon machine={info.machine} />
             <span className="truncate">{info.machine}</span>
           </span>
+          {/* #3533 option C: the short name is the label, and the bus's full
+              host sits under it, so a tailnet name is one quiet line. */}
+          {info.machineFull !== info.machine && (
+            <span className={`block text-[length:var(--oa-text-xs)] ${muted}`}>
+              {info.machineFull}
+            </span>
+          )}
         </Row>
         <Row label="Folder">
           <span
@@ -93,6 +100,15 @@ export function AgentPanel({
           >
             {info.folder}
           </span>
+          {/* #3533 option C: the short folder is the label; the path the bus
+              records sits under it, so a repository is one quiet line. */}
+          {info.folderFull !== info.folder && (
+            <span
+              className={`block font-mono text-[length:var(--oa-text-xs)] ${muted}`}
+            >
+              {info.folderFull}
+            </span>
+          )}
         </Row>
         <Row label="Project">{info.project}</Row>
         <Row label="Started">{info.started || "—"}</Row>

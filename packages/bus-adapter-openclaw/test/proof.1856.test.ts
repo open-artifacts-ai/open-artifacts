@@ -79,7 +79,7 @@ describe("proof on open and reconnect", () => {
     expect(s.hub.proofs[0]?.hash).not.toContain(proof);
   });
 
-  it("makes a new proof on reconnect, and the old one is gone", async () => {
+  it("offers the same proof again on reconnect (#3593)", async () => {
     const s = setup();
     const run = await userRun(s);
     const first = (await s.call("open-artifacts__get_artifact", run)).out
@@ -93,9 +93,8 @@ describe("proof on open and reconnect", () => {
     expect(s.hub.proofs).toHaveLength(2);
     const second = (await s.call("open-artifacts__get_artifact", "run-2")).out
       ?.params?.[ARG] as string;
-    expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(second).not.toBe(first);
-    expect(s.hub.proofs[1]?.hash).toBe(sha(second));
+    expect(second).toBe(first);
+    expect(s.hub.proofs[1]?.hash).toBe(sha(first));
   });
 
   it("sends the hash on that root's own link, one per root", async () => {
@@ -384,7 +383,7 @@ describe("how the hook runs", () => {
     expect(s.hub.proofs).toHaveLength(1);
   });
 
-  it("never waits for a link: a closed one is reopened in the background and this call goes unlinked", async () => {
+  it("never waits for a link: a closed one is reopened in the background and this call keeps the last proof (#3593)", async () => {
     const hub = new Hub();
     let hang = false;
     let attempts = 0;
@@ -401,7 +400,7 @@ describe("how the hook runs", () => {
     const { out } = await s.call("open-artifacts__get_artifact", run);
     // A wait for the link would last WARM_MS (1500 ms) or more.
     expect(Date.now() - t0).toBeLessThan(500);
-    expect(out).toBeUndefined();
+    expect(out?.params?.[ARG]).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(attempts).toBe(before + 1);
   });
 });
@@ -466,7 +465,7 @@ describe("a hub that was down when the link opened", () => {
     expect(hub.proofs).toHaveLength(0);
   });
 
-  it("a new link makes a new proof, not the old one's", async () => {
+  it("a new link offers the same proof, not a new one (#3593)", async () => {
     let t = 1_000_000;
     const hub = new Hub();
     hub.proofAnswer = "unbound";
@@ -478,7 +477,7 @@ describe("a hub that was down when the link opened", () => {
     await flush();
     const hashes = hub.proofs.map((p) => p.hash);
     expect(hashes.length).toBeGreaterThanOrEqual(2);
-    expect(hashes[hashes.length - 1]).not.toBe(hashes[0]);
+    expect(hashes[hashes.length - 1]).toBe(hashes[0]);
   });
 
   it("a retry never holds the prompt: the turn does not wait for the daemon", async () => {
