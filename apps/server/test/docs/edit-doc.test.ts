@@ -656,3 +656,33 @@ describe("edit rate", () => {
     expect((await post(room.id, { ops })).status).toBe(400);
   });
 });
+
+it("agent highlight hides names and its caret clock survives TTL removal", async () => {
+  const room = await fresh();
+  const client = await connect(room);
+  expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+  await client.until(() => client.frames.some((f) => f.type === "agent_edit"));
+  const frame = client.frames.find((f) => f.type === "agent_edit")!;
+  expect(frame.agent).not.toHaveProperty("name");
+  const readClock = () =>
+    inRoom(
+      room,
+      (r) =>
+        [
+          ...(
+            r as unknown as { agentCursors: Map<number, { clock: number }> }
+          ).agentCursors.values(),
+        ][0]?.clock,
+    );
+  const before = await readClock();
+  room.clock.t += 4000;
+  await runDurableObjectAlarm(room.stub);
+  expect(
+    (
+      await post(room.id, {
+        ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+      })
+    ).status,
+  ).toBe(200);
+  expect(await readClock()).toBeGreaterThan(before!);
+});

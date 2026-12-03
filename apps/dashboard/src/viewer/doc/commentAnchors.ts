@@ -270,6 +270,11 @@ export interface CommentAnchorsConfig {
   threads: readonly CommentThread[];
   selectedThreadId: string | null;
   draftAnchor: SelectionAnchor | null;
+  onWork?: (work: {
+    flattened: number;
+    resolved: number;
+    mapped: number;
+  }) => void;
   onSelectThread?: (threadId: string, anchorEl: HTMLElement) => void;
 }
 
@@ -333,6 +338,11 @@ function buildDecorations(
       );
     }
   }
+  cfg.onWork?.({
+    flattened: flattened ? 1 : 0,
+    resolved: attempts,
+    mapped: existing.size,
+  });
   return DecorationSet.create(doc, decos);
 }
 
@@ -344,44 +354,48 @@ export function commentAnchorsExtension(getConfig: () => CommentAnchorsConfig) {
   return Extension.create({
     name: "commentAnchors",
     addProseMirrorPlugins() {
-      return [
-        new Plugin({
-          key: COMMENT_ANCHORS_KEY,
-          state: {
-            init(_, state) {
-              return buildDecorations(state.doc, getConfig());
-            },
-            apply(tr, prev, _oldState, newState) {
-              if (tr.getMeta(COMMENT_ANCHORS_KEY)) {
-                return buildDecorations(newState.doc, getConfig());
-              }
-              if (tr.docChanged) {
-                return buildDecorations(
-                  newState.doc,
-                  getConfig(),
-                  prev.map(tr.mapping, tr.doc),
-                );
-              }
-              return prev;
-            },
-          },
-          props: {
-            decorations(state) {
-              return COMMENT_ANCHORS_KEY.getState(state) as DecorationSet;
-            },
-            handleClick(_view, _pos, event) {
-              const target = event.target as HTMLElement | null;
-              const hit = target?.closest<HTMLElement>("[data-thread-id]");
-              const threadId = hit?.dataset.threadId;
-              if (hit && threadId) {
-                getConfig().onSelectThread?.(threadId, hit);
-                return false;
-              }
-              return false;
-            },
-          },
-        }),
-      ];
+      return [createCommentAnchorsPlugin(getConfig)];
+    },
+  });
+}
+
+export function createCommentAnchorsPlugin(
+  getConfig: () => CommentAnchorsConfig,
+) {
+  return new Plugin({
+    key: COMMENT_ANCHORS_KEY,
+    state: {
+      init(_, state) {
+        return buildDecorations(state.doc, getConfig());
+      },
+      apply(tr, prev, _oldState, newState) {
+        if (tr.getMeta(COMMENT_ANCHORS_KEY)) {
+          return buildDecorations(newState.doc, getConfig());
+        }
+        if (tr.docChanged) {
+          return buildDecorations(
+            newState.doc,
+            getConfig(),
+            prev.map(tr.mapping, tr.doc),
+          );
+        }
+        return prev;
+      },
+    },
+    props: {
+      decorations(state) {
+        return COMMENT_ANCHORS_KEY.getState(state) as DecorationSet;
+      },
+      handleClick(_view, _pos, event) {
+        const target = event.target as HTMLElement | null;
+        const hit = target?.closest<HTMLElement>("[data-thread-id]");
+        const threadId = hit?.dataset.threadId;
+        if (hit && threadId) {
+          getConfig().onSelectThread?.(threadId, hit);
+          return false;
+        }
+        return false;
+      },
     },
   });
 }

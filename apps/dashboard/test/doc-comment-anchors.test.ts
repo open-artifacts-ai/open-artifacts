@@ -1,9 +1,12 @@
 import { docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
+import { EditorState } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   buildDocAnchor,
+  COMMENT_ANCHORS_KEY,
+  createCommentAnchorsPlugin,
   resolveDocAnchor,
   threadHasOpenAsk,
 } from "../src/viewer/doc/commentAnchors";
@@ -110,4 +113,27 @@ describe("doc comment anchors (#2535)", () => {
     } as unknown as CommentThread;
     expect(threadHasOpenAsk(answered)).toBe(false);
   });
+});
+
+it("maps 100 large-doc thread ranges without repeated quote scans", () => {
+  const { pmDoc, ydoc } = makeDocPair("repeated target ".repeat(12000));
+  const work: { flattened: number; resolved: number; mapped: number }[] = [];
+  const threads = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i),
+    status: "open",
+    anchor: { kind: "text", exact: "target", prefix: "", suffix: "" },
+    comments: [],
+  })) as unknown as CommentThread[];
+  const plugin = createCommentAnchorsPlugin(() => ({
+    ydoc,
+    threads,
+    selectedThreadId: null,
+    draftAnchor: null,
+    onWork: (w) => work.push(w),
+  }));
+  let state = EditorState.create({ doc: pmDoc, plugins: [plugin] });
+  expect(work[0]).toEqual({ flattened: 1, resolved: 100, mapped: 0 });
+  state = state.apply(state.tr.insertText("Remote-like prefix ", 1));
+  expect(work[1]).toEqual({ flattened: 0, resolved: 0, mapped: 100 });
+  expect(COMMENT_ANCHORS_KEY.getState(state).find()).toHaveLength(100);
 });
