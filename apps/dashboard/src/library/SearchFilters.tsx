@@ -25,6 +25,7 @@ const types: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
   code: "Code",
 };
 const day = 86400000;
