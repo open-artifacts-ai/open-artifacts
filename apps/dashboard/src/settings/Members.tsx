@@ -458,7 +458,7 @@ function Row({
   you: boolean;
   /** The spaces feature: only the copy names spaces (parity 1 ungates the rest). */
   spaces: boolean;
-  /** The viewer is the owner, uncapped: only they act on owner and admin rows. */
+  /** Show owner controls. A frozen row disables its write controls. */
   owner: boolean;
 }) {
   const denyAdmin = (id: string) => denyMember(id, ADMIN_ONLY);
@@ -956,7 +956,7 @@ export function Members() {
                     m={m}
                     you={m.id === me?.id}
                     spaces={spaces}
-                    owner={owner}
+                    owner={owner || (frozen && me?.role === "owner")}
                     otherOwners={activeOwners.filter(
                       (other) => other.id !== m.id,
                     )}

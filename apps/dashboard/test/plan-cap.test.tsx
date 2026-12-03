@@ -62,7 +62,7 @@ const LOCKED_BUSINESS = {
 };
 const NOTICE = "This instance is read-only right now. Ask your instance owner.";
 const locked =
-  (role: "member" | "admin") =>
+  (role: "member" | "admin" | "owner") =>
   (m: Me): Me => ({
     ...m,
     user: { ...m.user, role },
@@ -313,19 +313,31 @@ it("reads stay enabled for a locked admin: space people search and Load more", a
   ).toBeDisabled();
 });
 
-it("an admin sees the same members list with and without the plan cap", async () => {
-  mountHosted("/settings/members", true, (m) => ({
-    ...m,
-    user: { ...m.user, role: "admin" },
-  }));
-  await memberRow(BOB.name);
-  const names = () => screen.getAllByRole("listitem").map((l) => l.textContent);
-  const uncapped = names();
-  cleanup();
-  lockedAdmin("/settings/members");
-  await memberRow(BOB.name);
-  expect(names()).toEqual(uncapped);
-});
+it.each(["admin", "owner"] as const)(
+  "the %s sees the same members list with and without the plan cap",
+  async (role) => {
+    mountHosted("/settings/members", true, (m) => ({
+      ...m,
+      user: { ...m.user, role },
+    }));
+    await memberRow(BOB.name);
+    const names = () =>
+      screen.getAllByRole("listitem").map((l) => l.textContent);
+    const uncapped = names();
+    cleanup();
+    mountHosted("/settings/members", OPTS, locked(role));
+    await memberRow(BOB.name);
+    expect(names()).toEqual(uncapped);
+    if (role === "owner") {
+      expect(
+        screen.getByRole("button", { name: "Leave instance" }),
+      ).toBeDisabled();
+      expect(
+        screen.getByRole("combobox", { name: "Role for Erin Admin" }),
+      ).toBeDisabled();
+    }
+  },
+);
 
 it("the locked owner isn't read-only: controls stay enabled and refusals use the owner copy", async () => {
   const posts = calls("POST");
