@@ -62,7 +62,6 @@ import {
 } from "../limits.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
@@ -88,6 +87,7 @@ import {
   OnboardingPatchSchema,
   PublishInputSchema,
   resolveDataWriters,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -1851,32 +1851,44 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      const inSpace = filters.spaceId
+        ? h?.listScope("space", filters.spaceId)
+        : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria) &&
+            (!filters.madeByAgent || !!a.lastAgent) &&
+            (!filters.updatedSince ||
+              Date.parse(a.updatedAt) >= Date.parse(filters.updatedSince)) &&
+            (!filters.updatedBefore ||
+              Date.parse(a.updatedAt) < Date.parse(filters.updatedBefore)),
         )
         .map((a) => ({
           ...withShareCount(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
+          snippet: !needle
+            ? ""
+            : (mark(a.description ?? "", needle) ??
+              mark(a.title, needle) ??
+              a.title),
         }));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),
