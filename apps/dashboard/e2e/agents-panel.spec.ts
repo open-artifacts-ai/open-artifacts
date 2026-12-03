@@ -97,11 +97,18 @@ test("390: the panel stays closed until an agent is clicked, then stacks under t
   for (const word of ["App", "Machine", "Folder", "Project", "Started", "Role"])
     await expect(panel).toContainText(word);
 
-  // Stacked: the panel starts below the list, not beside it.
-  const listBox = await list.boundingBox();
-  const panelBox = await panel.boundingBox();
-  if (!listBox || !panelBox) throw new Error("no boxes");
-  expect(panelBox.y).toBeGreaterThan(listBox.y + listBox.height - 1);
+  // Stacked: the panel starts below the list, not beside it. Opening it on a
+  // phone smooth-scrolls it into view, so two boundingBox() calls can straddle
+  // a scroll step and disagree (#3696). Read both rects in one tick instead:
+  // their difference does not depend on the scroll position.
+  const listEl = await list.elementHandle();
+  const gap = await panel.evaluate(
+    (p, l) =>
+      p.getBoundingClientRect().top -
+      (l as Element).getBoundingClientRect().bottom,
+    listEl,
+  );
+  expect(gap).toBeGreaterThan(-1);
 
   // Its × closes it again.
   await panel.getByRole("button", { name: "Close the agent details" }).click();
