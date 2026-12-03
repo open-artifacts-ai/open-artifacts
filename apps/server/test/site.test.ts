@@ -226,7 +226,9 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
         }),
         E({}),
       );
-    expect((await withCookie("PUT", { artifactId: id, mode: "single" })).status).toBe(200);
+    expect(
+      (await withCookie("PUT", { artifactId: id, mode: "single" })).status,
+    ).toBe(200);
     expect((await withCookie("DELETE")).status).toBe(204);
   });
 

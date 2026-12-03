@@ -2643,16 +2643,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       needs: ["publicArtifactId"],
       req: (r) => ({
-        path: "/docs.example.com",
+        path: "/api/v1/sites/docs.example.com",
         body: { artifactId: r.publicArtifactId, mode: "single" },
       }),
       allow: ok(200),
     },
   },
-  // #3313: idempotent, so a real delete of a host that is not there is 204.
+  // #3313: deleting is idempotent, so "refused" and "allowed" both answer
+  // 204 and write nothing: the refusal deletes a host nobody bound, the real
+  // leg the throwaway host.
   "DELETE /api/v1/sites/:host": {
-    refuse: invalid(),
-    real: { req: () => ({ path: "/docs.example.com" }), allow: ok(204) },
+    refuse: {
+      req: async () => ({ path: "/api/v1/sites/probe-unbound.example.com" }),
+      allow: ok(204),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/sites/docs.example.com" }),
+      allow: ok(204),
+    },
   },
   "PUT /api/v1/bus/run-version": {
     refuse: invalid(),
