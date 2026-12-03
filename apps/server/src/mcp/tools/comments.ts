@@ -128,6 +128,7 @@ function summarizeOversizedThread(thread: ToolThread) {
       : {}),
   });
   const anchor =
+    thread.anchor.kind === "element" ||
     utf8Bytes(JSON.stringify(thread.anchor)) <= 512
       ? thread.anchor
       : { kind: thread.anchor.kind };

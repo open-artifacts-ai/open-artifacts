@@ -2071,3 +2071,27 @@ export const LoginSettingsPutSchema = z.strictObject({
   domains: z.array(z.string().min(1).max(253)).max(20),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
+
+/** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
+export const SiteSchema = z.strictObject({
+  host: z.string(),
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** #3313: whether crawlers may index this site (default true). */
+  robotsIndex: z.boolean(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type Site = z.infer<typeof SiteSchema>;
+
+/**
+ * PUT R.site(host) (#3313): the artifact the host serves, and how. `single`
+ * serves one multi-file HTML artifact; `hub` serves a Site Hub artifact.
+ */
+export const SitePutSchema = z.strictObject({
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** Absent keeps the site's current answer; a new site defaults to true. */
+  robotsIndex: z.boolean().optional(),
+});
+export type SitePut = z.infer<typeof SitePutSchema>;
