@@ -24,6 +24,7 @@ export function mountSearch(app: AppType): void {
         q.data.limit,
         q.data.spaceId,
         q.data.agentVia,
+        q.data,
       ),
     );
   });

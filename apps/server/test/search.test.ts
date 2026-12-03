@@ -126,6 +126,21 @@ describe("extractText", () => {
 });
 
 describe("search", () => {
+  it("combines format and owner for keywords and filter-only browsing", async () => {
+    const title = `filter${tag}`;
+    const a = await pub(o, { title, format: "html", content: "<p>text</p>" });
+    await pub(o, { title, format: "markdown", content: "text" });
+    for (const q of [title, ""]) {
+      const result = await hits(o, q, "&format=html&owner=me&sort=updated");
+      expect(result.items.map((row) => row.id)).toContain(a.id);
+      expect(
+        result.items.every(
+          (row) => row.format === "html" && row.owner.id === o.userId,
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("finds HTML body text but not script text, with a marked snippet", async () => {
     const a = await pub(o, {
       title: "Plan",
@@ -206,6 +221,24 @@ describe("search", () => {
       format: "markdown",
       content: "nothing relevant here at all ".repeat(3),
     });
+    await env.DB.batch([
+      env.DB.prepare("UPDATE artifacts SET updated_at = ? WHERE id = ?").bind(
+        Date.UTC(2026, 0, 1),
+        title.id,
+      ),
+      env.DB.prepare("UPDATE artifacts SET updated_at = ? WHERE id = ?").bind(
+        Date.UTC(2026, 0, 2),
+        body.id,
+      ),
+    ]);
+    const recent = await hits(o, w, "&sort=updated");
+    expect(recent.items.map((x) => x.id)).toEqual([body.id, title.id]);
+    const range = await hits(
+      o,
+      w,
+      "&updatedSince=2026-01-01&updatedBefore=2026-01-02",
+    );
+    expect(range.items.map((x) => x.id)).toEqual([title.id]);
     const h = await hits(o, w);
     expect(h.items.map((x) => x.id)).toEqual([title.id, body.id]);
   });

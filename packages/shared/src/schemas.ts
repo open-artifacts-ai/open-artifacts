@@ -1793,26 +1793,55 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-export const SearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
+const searchFields = {
+  q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
   agentVia: AgentViaSchema.optional(),
-});
+  owner: z.string().optional(),
+  format: FormatSchema.optional(),
+  scope: z
+    .enum(["mine", "shared", "team", "all", "space", "spaces"])
+    .optional(),
+  agent: z.string().optional(),
+  madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
+  updatedSince: z.string().optional(),
+  updatedBefore: z.string().optional(),
+  sort: z.enum(["best", "updated"]).optional(),
+};
+export function hasSearchCriteria(
+  q: Partial<z.output<z.ZodObject<typeof searchFields>>>,
+) {
+  return !!(
+    q.q?.trim() ||
+    q.spaceId ||
+    q.owner ||
+    q.agent ||
+    q.agentVia ||
+    q.madeByAgent ||
+    q.scope ||
+    q.updatedSince ||
+    q.updatedBefore ||
+    q.format ||
+    q.sort
+  );
+}
+export const SearchQuerySchema = z
+  .strictObject({
+    ...searchFields,
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
-/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
-export const McpSearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
-  cursor: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-  spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
-  agentVia: AgentViaSchema.optional(),
-});
+/** An omitted MCP limit selects the response byte budget. */
+export const McpSearchQuerySchema = z
+  .strictObject({
+    ...searchFields,
+    limit: mcpListLimit,
+  })
+  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });

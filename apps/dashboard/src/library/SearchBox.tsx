@@ -1,5 +1,6 @@
+import { hasSearchCriteria } from "@oa/shared";
 import { Input } from "@oa/ui/shadcn";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 
@@ -23,6 +24,10 @@ export function SearchBox() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onSearch = pathname === "/search";
+  const address = useSearch({ strict: false });
+  const filters = onSearch
+    ? { ...address, q: undefined, space: undefined }
+    : {};
   const urlQ = useRouterState({
     select: (s) =>
       s.location.pathname === "/search"
@@ -59,9 +64,15 @@ export function SearchBox() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs on route change only
   useEffect(() => () => clearTimeout(timer.current), [pathname]);
   const go = (search: object) =>
-    void navigate({ to: "/search", search, replace: onSearch } as never);
-  // An emptied box leaves the results page for the library: /search with no
-  // query has nothing to show (#1640).
+    void navigate({
+      to: "/search",
+      search: (previous: object) => ({
+        ...(onSearch ? previous : {}),
+        ...search,
+      }),
+      replace: onSearch,
+    } as never);
+  // Clearing an unfiltered keyword search returns to the Library (#1640).
   const leave = (space?: string) =>
     void navigate({
       to: "/",
@@ -74,7 +85,8 @@ export function SearchBox() {
     setUnscoped(scope.id);
     clearTimeout(timer.current);
     if (onSearch) {
-      if (value.trim()) go({ q: value });
+      if (value.trim() || hasSearchCriteria(filters))
+        go({ q: value, space: undefined });
       else leave();
     }
     input.current?.focus();
@@ -126,6 +138,10 @@ export function SearchBox() {
         className="h-[30px] min-w-0 flex-1 text-[length:var(--oa-text-sm)] md:text-[length:var(--oa-text-sm)]"
         value={value}
         onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            clearTimeout(timer.current);
+            go(withScope(value.trim()));
+          }
           if (e.key === "Backspace" && !value && scope) {
             e.preventDefault();
             unscope();
@@ -136,7 +152,8 @@ export function SearchBox() {
           setValue(q);
           clearTimeout(timer.current);
           if (!q.trim()) {
-            if (onSearch) leave(scope?.id);
+            if (onSearch && hasSearchCriteria(filters)) go(withScope(""));
+            else if (onSearch) leave(scope?.id);
             return;
           }
           timer.current = setTimeout(

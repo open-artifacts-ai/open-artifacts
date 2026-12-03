@@ -87,7 +87,7 @@ export const TOOL_DEFS = [
     inputSchema: McpSearchQuerySchema,
     example: { q: "roadmap" },
     description:
-      "Open Artifacts: Full-text search artifact titles, descriptions and content. Returns matches with snippets; page with cursor.",
+      "Open Artifacts: Full-text search artifact titles, descriptions and content. Filter by owner (me or email), format, update dates, scope, folder (spaceId) or agent. Sort by best match or recently updated. Omit q to browse filtered results.",
   },
   {
     name: "list_versions",
@@ -390,6 +390,7 @@ export const describeTool = (name: ToolName): string => defOf(name).description;
 export const NO_SPACES_TEXT: Readonly<
   Partial<Record<ToolName, readonly { from: string; to: string }[]>>
 > = {
+  search_artifacts: [{ from: ", folder (spaceId)", to: "" }],
   publish_artifact: [
     {
       from: " To create it in a shared space, pass `spaceId` from list_spaces (new artifacts only).",
