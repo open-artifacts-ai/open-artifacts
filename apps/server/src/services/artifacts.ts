@@ -924,6 +924,8 @@ export function toSummary(
     allowAnonymousWrites: dataWritersOf(a) === "viewers",
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
+    // #3624: the page's own chat setting, else its comments setting.
+    chat: a.chat === null ? a.comments === 1 : a.chat === 1,
   };
 }
 
@@ -2441,6 +2443,9 @@ export async function patch(
   const cs = commentsSettingOf(p.comments);
   if (cs.comments !== undefined) set("comments = ?", cs.comments ? 1 : 0);
   if (cs.commenters !== undefined) set("comment_access = ?", cs.commenters);
+  // #3624: the page's own chat switch. It is set explicitly from here on; a
+  // page that never sets it keeps following its comments setting.
+  if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
   if (dataWriters !== undefined) {
     set("data_writers = ?", dataWriters);
     // Kept in step for one release (#681): a rollback reads it.

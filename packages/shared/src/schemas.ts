@@ -205,6 +205,12 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     comments: CommentsSettingSchema.optional(),
     /**
+     * #3624: whether this page has a chat with its agent. Boolean only. Absent
+     * leaves it as it is; a page that never set it follows its comments
+     * setting (the default), and any explicit value overrides that.
+     */
+    chat: z.boolean().optional(),
+    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403
@@ -434,6 +440,12 @@ export const ArtifactSummarySchema = z.object({
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
   commenters: CommentersSchema.optional(),
+  /**
+   * #3624: whether this page has a chat with its agent, as it stands now: the
+   * page's own setting when it has one, else its comments setting. Absent:
+   * an older server, so the shell shows no chat.
+   */
+  chat: z.boolean().optional(),
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   asksForYou: z.number().int().min(0).optional(),
   /** #2512: open asks on this page waiting on the caller (their own agent, blocked now): how many and the oldest wait (ISO). Absent when none. */
@@ -740,6 +752,11 @@ export const ArtifactPatchSchema = z
     allowAnonymousWrites: z.boolean(),
     /** #682, #2080: owner and managers; a boolean, or "everyone" | "signed-in" | "off". */
     comments: CommentsSettingSchema,
+    /**
+     * #3624: the page's own chat switch (owner and managers). Absent leaves it
+     * as it is; a page that never sets it follows its comments setting.
+     */
+    chat: z.boolean(),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;

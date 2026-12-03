@@ -259,6 +259,50 @@ describe("summary, patch, delete", () => {
     expect((await api(app, R.artifact(id), null)).status).toBe(404);
   });
 
+  it("chat follows the comments setting until the page sets its own (#3624)", async () => {
+    const a = await api(app, R.artifact(id), owner.cookie);
+    const summary = (x: unknown) =>
+      ArtifactSummarySchema.parse(x) as { chat?: boolean; comments?: boolean };
+    // No choice made: the page follows its comments setting (on by default).
+    expect(summary(await a.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    // Comments off and no own setting: chat is off too.
+    const off = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(summary(await off.json())).toMatchObject({
+      comments: false,
+      chat: false,
+    });
+    // Its own switch: on, with comments still off.
+    const on = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: true },
+    });
+    expect(summary(await on.json())).toMatchObject({
+      comments: false,
+      chat: true,
+    });
+    // Comments back on, its own switch still off.
+    const own = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: true, chat: false },
+    });
+    expect(summary(await own.json())).toMatchObject({
+      comments: true,
+      chat: false,
+    });
+    // Like the comments setting beside it, an editor may switch it.
+    const editorTry = await api(app, R.artifact(id), editor.cookie, {
+      method: "PATCH",
+      body: { chat: true },
+    });
+    expect(summary(await editorTry.json())).toMatchObject({ chat: true });
+  });
+
   it("PATCH: unknown field → 400; editor may retitle but not change sharing", async () => {
     const bad = await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
