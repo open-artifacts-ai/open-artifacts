@@ -376,6 +376,50 @@ describe("composed SQL", () => {
     );
   });
 
+  // Review on 019cd3ef.
+  const U2 = [
+    ...W,
+    m(
+      "0001_u.sql",
+      "create table unrelated (id text primary key, legacy text);",
+    ),
+  ];
+  const prevOnly = (src: string, migrations = U2) =>
+    check({
+      tag: "v1.0.0",
+      target: "HEAD",
+      tagMigrations: migrations,
+      targetMigrations: [...migrations, DROP_LEGACY],
+      tagCode: [c("w.ts", src)],
+      targetCode: [],
+    });
+
+  it("a name SQLite rebinds to another table after the drop fails", () => {
+    const errors = prevOnly(
+      'db.prepare("select (select legacy from widgets limit 1) as value from unrelated");',
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "names legacy, which SQLite now binds elsewhere",
+    );
+  });
+
+  it("the second statement of a batch is checked", () => {
+    const errors = prevOnly(
+      'db.exec("select 1; select legacy from widgets;");',
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("no such column: legacy");
+  });
+
+  it("a harmless batch passes", () => {
+    expect(
+      prevOnly(
+        'db.exec("select 1; select id from widgets; -- legacy; done\n");',
+      ),
+    ).toEqual([]);
+  });
+
   it("a generated column that is dropped while still read fails", () => {
     const G = [
       m(

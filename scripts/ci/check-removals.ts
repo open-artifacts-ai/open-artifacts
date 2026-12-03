@@ -649,6 +649,23 @@ type Verdict = "clean" | "unknown" | { error: string };
 
 export type Schemas = { own: DatabaseSync; head: DatabaseSync };
 
+/** The statements of a SQL batch, split on `;` outside quotes and comments. */
+export function statements(sql: string): string[] {
+  const out: string[] = [];
+  const token =
+    /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|;|[^;'"`[\-/]+|[\s\S]/g;
+  let cur = "";
+  for (const m of sql.matchAll(token)) {
+    if (m[0] === ";") {
+      if (cur.trim()) out.push(cur);
+      cur = "";
+    } else cur += m[0];
+  }
+  // A trailing comment or blank is not a statement.
+  if (cur.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim()) out.push(cur);
+  return out;
+}
+
 function verdictOf(
   q: Query,
   db: Schemas,
@@ -657,19 +674,23 @@ function verdictOf(
   if (q.resolved === null) return "unknown";
   const hit = cache.get(q.resolved);
   if (hit) return hit;
-  const prepares = (d: DatabaseSync): string | null => {
+  const prepares = (d: DatabaseSync, sql: string): string | null => {
     try {
-      d.prepare(q.resolved as string);
+      d.prepare(sql);
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
   };
-  let v: Verdict;
-  if (prepares(db.own) !== null) v = "unknown";
-  else {
-    const error = prepares(db.head);
-    v = error === null ? "clean" : { error };
+  // Every statement of a batch (`exec("a; b")`), not only the first.
+  let v: Verdict = "clean";
+  for (const part of statements(q.resolved)) {
+    if (prepares(db.own, part) !== null) {
+      v = "unknown";
+      break;
+    }
+    const error = prepares(db.head, part);
+    if (error !== null && v === "clean") v = { error };
   }
   cache.set(q.resolved, v);
   return v;
@@ -706,9 +727,16 @@ export function references(
       const here = q.ids.has(r.table);
       const v = verdictOf(q, db, cache);
       if (v === "clean") {
-        // SQLite resolves every name; only a whole-row read is left.
         if (r.column && q.wildcard && here)
           at(q.line, "select * reads every column");
+        // It prepares on HEAD's schema, but it names the removed column
+        // and its table: SQLite may now bind that name to another table
+        // in scope (a correlated subquery) and silently read other data.
+        else if (r.column && here && q.ids.has(r.column))
+          at(
+            q.line,
+            `names ${r.column}, which SQLite now binds elsewhere on HEAD's schema`,
+          );
         continue;
       }
       if (v !== "unknown") {
