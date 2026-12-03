@@ -1249,7 +1249,7 @@ export class DocRoom extends DurableObject<Env> {
     for (const [id, entry] of this.agentCursors) {
       if (entry.clearAt <= now) {
         expired.push({ id, clock: entry.clock, state: "null" });
-        this.agentCursors.set(id, { ...entry, clearAt: Infinity });
+        this.agentCursors.delete(id);
       } else if (next === null || entry.clearAt < next) {
         next = entry.clearAt;
       }
@@ -1824,23 +1824,26 @@ export class DocRoom extends DurableObject<Env> {
             },
           };
         doc.clientID = this.serverClientId();
-        if ([...this.vs.who.values()].some((w) => w.c.kind === "person")) {
-          const saved = await this.doSave({
-            name: null,
-            by: null,
-            frame: "saved",
-            auto: true,
-            docSave: { kind: "before_agent", by },
-          });
-          savedVersion = saved?.version;
-        }
-        const before = Y.encodeStateVector(doc);
-        const r = applyDocOps(doc, o.ops, {
-          maxBytes: DOC_MAX_BYTES,
-          origin: "edit_doc",
-        });
+        // State-vector encoding includes historical deletes. Capture only
+        // updates emitted by this operation's actual transaction instead.
+        const freshUpdates: Uint8Array[] = [];
+        const capture = (delta: Uint8Array) => freshUpdates.push(delta);
+        doc.on("update", capture);
+        const r = (() => {
+          try {
+            return applyDocOps(doc, o.ops, {
+              maxBytes: DOC_MAX_BYTES,
+              origin: "edit_doc",
+            });
+          } finally {
+            doc.off("update", capture);
+          }
+        })();
         if (!r.ok) return r;
-        update = Y.encodeStateAsUpdate(doc, before);
+        update =
+          freshUpdates.length === 0
+            ? new Uint8Array(0)
+            : Y.mergeUpdates(freshUpdates);
         // The cap counts what the room stores, not only this copy.
         if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
           const size = this.storedBytes() + update.byteLength;
@@ -1853,6 +1856,21 @@ export class DocRoom extends DurableObject<Env> {
               sizeBytes: size,
             },
           };
+        }
+        // Save people's text before a real agent change, never for a no-op.
+        // The candidate is private; doSave still reads the unchanged live room.
+        if (
+          update.byteLength > 0 &&
+          [...this.vs.who.values()].some((w) => w.c.kind === "person")
+        ) {
+          const saved = await this.doSave({
+            name: null,
+            by: null,
+            frame: "saved",
+            auto: true,
+            docSave: { kind: "before_agent", by },
+          });
+          savedVersion = saved?.version;
         }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;
@@ -1879,25 +1897,34 @@ export class DocRoom extends DurableObject<Env> {
       } finally {
         doc.destroy();
       }
-      if (update.byteLength > 0) {
+      const changed = update.byteLength > 0;
+      if (changed) {
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
+        // Preserve the room's stream-relay contract: peers see each update
+        // immediately, regardless of which later consumer flushes the buffer.
+        // A relay is not a storage acknowledgment or successful agent caret.
         const out = encoding.createEncoder();
         encoding.writeVarUint(out, MSG_SYNC);
         encoding.writeVarUint(out, SYNC_UPDATE);
         encoding.writeVarUint8Array(out, update);
         this.broadcast(encoding.toUint8Array(out), null);
+        this.noteEdit(by);
       }
+      // Caret/highlight and HTTP success follow persistence. On failure the
+      // existing buffer retry contract remains, without a success indication.
+      this.flush();
+      const clock = this.committedCursorClock();
       if (
         by.kind === "agent" &&
+        changed &&
         agentPresence &&
+        clock !== null &&
         this.ctx.getWebSockets().length > 0
       ) {
         const cid = agentClientId(by.key);
         const name = by.agentName ?? "Agent";
         const color = agentColor(name);
-        const prev = this.agentCursors.get(cid);
-        const clock = (prev?.clock ?? 0) + 1;
         const user = { name, color, kind: "agent" as const, cid };
         // Broadcast transient agent caret via y-protocols awareness (#2118)...
         this.broadcast(
@@ -1934,9 +1961,6 @@ export class DocRoom extends DurableObject<Env> {
         this.agentCursors.set(cid, { clock: clock + 1, clearAt });
         this.armAlarmLogged(clearAt);
       }
-      this.noteEdit(by);
-      // Stored before ok: an eviction after the reply must not lose the edit.
-      this.flush();
       const row = await this.env.DB.prepare(
         "select current_version as v from artifacts where id = ?",
       )
@@ -1951,6 +1975,28 @@ export class DocRoom extends DurableObject<Env> {
         changes,
       };
     });
+  }
+
+  /** AUTOINCREMENT survives DELETE/compaction/eviction; read only committed IDs. */
+  private committedUpdateSequence(): string {
+    return (
+      this.sql
+        .exec<{ seq: string }>(
+          "SELECT CAST(seq AS TEXT) AS seq FROM sqlite_sequence WHERE name = 'updates'",
+        )
+        .toArray()[0]?.seq ?? "0"
+    );
+  }
+
+  private committedCursorClock(): number | null {
+    // Reserve the next integer for TTL removal. Never wrap a protocol clock;
+    // at numeric exhaustion only this optional transient caret is omitted.
+    const clock = Number(this.committedUpdateSequence()) * 2;
+    return Number.isSafeInteger(clock) &&
+      clock > 0 &&
+      clock < Number.MAX_SAFE_INTEGER
+      ? clock
+      : null;
   }
 
   /** The current version's saved text: Markdown, and doc.json when it has one. */

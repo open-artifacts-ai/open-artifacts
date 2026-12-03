@@ -91,17 +91,25 @@ interface Client {
 
 async function connect(
   room: Room,
-  o: { actor?: string; role?: "edit" | "read"; name?: string } = {},
+  o: {
+    actor?: string;
+    role?: "edit" | "read";
+    name?: string;
+    acks?: boolean;
+  } = {},
 ): Promise<Client> {
-  const res = await room.stub.fetch("https://room/ws", {
-    headers: {
-      Upgrade: "websocket",
-      [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
-      [DOC_ROLE_HEADER]: o.role ?? "edit",
-      [AUTHZ_AT_HEADER]: String(Date.now()),
-      ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),
+  const res = await room.stub.fetch(
+    `https://room/ws${o.acks ? "?acks=1" : ""}`,
+    {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
+        [DOC_ROLE_HEADER]: o.role ?? "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+        ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),
+      },
     },
-  });
+  );
   const ws = res.webSocket as WebSocket;
   ws.accept();
   const doc = new Y.Doc();
@@ -770,4 +778,253 @@ it("pending agent input refuses without saving or compacting, then works after m
   remote.destroy();
   client.ws.close();
   await client.closed;
+});
+
+/** Observe ordinary agent awareness frames without advancing real time. */
+function agentCaretFrames(client: Client) {
+  const frames: {
+    id: number;
+    clock: number;
+    state: Record<string, unknown> | null;
+  }[] = [];
+  const ids = new Set<number>();
+  client.ws.addEventListener("message", (event) => {
+    if (typeof event.data === "string") return;
+    const outer = decoding.createDecoder(
+      new Uint8Array(event.data as ArrayBuffer),
+    );
+    if (decoding.readVarUint(outer) !== 1) return;
+    const inner = decoding.createDecoder(decoding.readVarUint8Array(outer));
+    for (let n = decoding.readVarUint(inner); n > 0; n--) {
+      const id = decoding.readVarUint(inner);
+      const clock = decoding.readVarUint(inner);
+      const state = JSON.parse(decoding.readVarString(inner)) as {
+        user?: { kind?: string };
+      } | null;
+      if (state?.user?.kind === "agent") ids.add(id);
+      if (ids.has(id)) frames.push({ id, clock, state });
+    }
+  });
+  return frames;
+}
+
+/** Complete both sides of the fixture's WebSocket close handshake. */
+async function closeOrdinaryClients(room: Room, clients: Client[]) {
+  await runInDurableObject(room.stub, (_r, state) => {
+    for (const ws of state.getWebSockets()) ws.close(1000, "fixture complete");
+  });
+  for (const client of clients) client.ws.close();
+  await Promise.all(clients.map((client) => client.closed));
+}
+
+describe("ordinary agent relay and committed caret clocks", () => {
+  it("relays successive edits in order and keeps different agent ranges separate", async () => {
+    const room = await fresh();
+    const peer = await connect(room);
+    const carets = agentCaretFrames(peer);
+    const secondPat = (await createPat(env, owner.userId, "Second Bot")).token;
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Monday");
+      expect(
+        (
+          await post(room.id, {
+            ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+          })
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Tuesday");
+      expect(mdOf(peer)).not.toContain("Monday");
+      expect(carets).toHaveLength(2);
+      expect(carets[1].id).toBe(carets[0].id);
+      expect(carets[1].clock).toBeGreaterThan(carets[0].clock);
+      expect(
+        (
+          await post(
+            room.id,
+            { ops: [{ op: "replace", quote: "Tuesday", with: "Thursday" }] },
+            { bearer: secondPat },
+          )
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Thursday");
+      expect(carets).toHaveLength(3);
+      expect(carets[2].id).not.toBe(carets[1].id);
+      const highlights = peer.frames.filter(
+        (frame) => frame.type === "agent_edit",
+      );
+      expect(highlights).toHaveLength(3);
+      expect(highlights[2].agent).toMatchObject({
+        cid: carets[2].id,
+        kind: "agent",
+      });
+      expect(highlights[2].agent).not.toHaveProperty("name");
+      expect(highlights[2].from).not.toBe(highlights[2].to);
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  });
+
+  it.each([false, true])(
+    "identical replacement adds no row/contribution/before-agent save (historical deletion: %s)",
+    async (historicalDeletion) => {
+      const room = await fresh();
+      const peer = await connect(room);
+      const carets = agentCaretFrames(peer);
+      try {
+        if (historicalDeletion) {
+          expect(
+            (await post(room.id, { ops: [{ op: "delete", quote: "it on " }] }))
+              .status,
+          ).toBe(200);
+          await peer.ping();
+          // Leave a real person's edit dirty: a no-op must not save it on the
+          // person's behalf or manufacture a contribution from this agent.
+          write(peer, "# Plan\n\nShip Friday.\n\nPerson wrote this.\n");
+          await peer.ping();
+        }
+        await inRoom(room, (r) => r.flush());
+        const observe = () =>
+          runInDurableObject(room.stub, (r, state) => ({
+            memoryVs: JSON.stringify(
+              (r as unknown as { vs: unknown }).vs,
+              (_key, value) =>
+                value instanceof Map ? [...value.entries()] : value,
+            ),
+            rows: state.storage.sql
+              .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+              .one().n,
+            sequence:
+              state.storage.sql
+                .exec<{ seq: string }>(
+                  "SELECT CAST(seq AS TEXT) AS seq FROM sqlite_sequence WHERE name = 'updates'",
+                )
+                .toArray()[0]?.seq ?? null,
+            vs:
+              state.storage.sql
+                .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'vs'")
+                .toArray()[0]?.v ?? null,
+          }));
+        const noOpPat = (await createPat(env, owner.userId, "No-op Bot")).token;
+        const before = await observe();
+        const saved = await versions(room.id);
+        const caretCount = carets.length;
+        const highlightCount = peer.frames.filter(
+          (frame) => frame.type === "agent_edit",
+        ).length;
+        const response = await post(
+          room.id,
+          {
+            ops: [{ op: "replace", quote: "Friday", with: "Friday" }],
+          },
+          { bearer: noOpPat },
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).not.toHaveProperty("savedVersion");
+        await peer.ping();
+        expect(await observe()).toEqual(before);
+        expect(await versions(room.id)).toEqual(saved);
+        expect(carets).toHaveLength(caretCount);
+        expect(
+          peer.frames.filter((frame) => frame.type === "agent_edit"),
+        ).toHaveLength(highlightCount);
+        expect(mdOf(peer)).toContain("Friday");
+      } finally {
+        await closeOrdinaryClients(room, [peer]);
+      }
+    },
+  );
+
+  it("expires a caret once, leaves empty flush quiet, then increases the next clock", async () => {
+    const room = await fresh();
+    const peer = await connect(room);
+    const carets = agentCaretFrames(peer);
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await peer.ping();
+      expect(carets).toHaveLength(1);
+      room.clock.t += 4000;
+      await runDurableObjectAlarm(room.stub);
+      await peer.ping();
+      expect(carets).toHaveLength(2);
+      expect(carets[1].state).toBeNull();
+      expect(carets[1].clock).toBeGreaterThan(carets[0].clock);
+      expect(
+        await inRoom(
+          room,
+          (r) =>
+            (r as unknown as { agentCursors: Map<number, unknown> })
+              .agentCursors.size,
+        ),
+      ).toBe(0);
+      await inRoom(room, (r) => r.flush());
+      await peer.ping();
+      expect(carets).toHaveLength(2);
+      expect(
+        (
+          await post(room.id, {
+            ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+          })
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(carets).toHaveLength(3);
+      expect(carets[2].id).toBe(carets[0].id);
+      expect(carets[2].clock).toBeGreaterThan(carets[1].clock);
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  });
+
+  it("keeps normal agent plus socket edits and scoped socket ACK through save and fresh join", async () => {
+    const room = await fresh();
+    const writer = await connect(room, { acks: true });
+    const peer = await connect(room);
+    let joined: Client | undefined;
+    expect(writer.frames.find((frame) => frame.type === "hello")).toMatchObject(
+      { updateAcks: true },
+    );
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await writer.ping();
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Monday");
+      const beforeAcks = writer.frames.filter(
+        (frame) => frame.type === "update_ack",
+      ).length;
+      write(writer, "# Plan\n\nShip it on Monday.\n\nPerson added this.\n");
+      await writer.ping();
+      expect(writer.frames.some((frame) => frame.type === "error")).toBe(false);
+      await writer.until(
+        () =>
+          writer.frames.filter((frame) => frame.type === "update_ack").length >
+          beforeAcks,
+      );
+      await peer.ping();
+      expect(
+        peer.frames.filter((frame) => frame.type === "update_ack"),
+      ).toHaveLength(0);
+      expect(mdOf(peer)).toContain("Monday");
+      expect(mdOf(peer)).toContain("Person added this.");
+      await inRoom(room, (r) =>
+        r.saveVersion({
+          name: "Ordinary collaboration",
+          by: { kind: "person", key: owner.userId, userId: owner.userId },
+        }),
+      );
+
+      joined = await connect(room);
+      expect(mdOf(joined)).toBe(mdOf(peer));
+      expect(mdOf(joined)).toContain("Person added this.");
+    } finally {
+      await closeOrdinaryClients(room, [
+        writer,
+        peer,
+        ...(joined ? [joined] : []),
+      ]);
+    }
+  });
 });
