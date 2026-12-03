@@ -54,11 +54,20 @@ export function applyDocOps(
   const planned = applyOpsToDoc(before, ops);
   if (!planned.ok) return planned;
   if (size > limit) return tooLarge(size, limit);
-  // Growth estimate: one byte per added character or block token. Yjs adds
-  // some bytes per item on top, so this errs low; the next call measures.
-  const grown =
-    size + Math.max(0, planned.doc.content.size - before.content.size);
-  if (grown > limit) return tooLarge(grown, limit);
+  // Measure a disposable candidate: attributes and marks count as storage too.
+  const candidate = new Y.Doc();
+  try {
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(ydoc));
+    candidate.clientID = ydoc.clientID;
+    updateYFragment(candidate, docFragment(candidate), planned.doc, {
+      mapping: new Map(),
+      isOMark: new Map(),
+    });
+    const measured = Y.encodeStateAsUpdate(candidate).byteLength;
+    if (measured > limit) return tooLarge(measured, limit);
+  } finally {
+    candidate.destroy();
+  }
   const diffStart = before.content.findDiffStart(planned.doc.content);
   const diffEnd = before.content.findDiffEnd(planned.doc.content);
   const changedRange =

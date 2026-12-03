@@ -767,13 +767,12 @@ describe("DocEditor", () => {
         "rejected text",
       ),
     );
-    // Toolbar hides while full, but editor stays contenteditable so CapGuard
-    // can allow deletions to break the 2 MB deadlock.
+    // Recovery lives in a separate change; the base editor is read-only at cap.
     expect(screen.getByRole("alert")).toBeVisible();
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
       document.querySelector(".ProseMirror")?.getAttribute("contenteditable"),
-    ).toBe("true");
+    ).toBe("false");
     // A repeat error does not rebuild again.
     act(() => second.frame(frame));
     // The rebuild is queued with setTimeout(0); a timer queued now runs after it.

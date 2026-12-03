@@ -204,3 +204,25 @@ describe("doc_too_large", () => {
     expect(MAX_DOC_BYTES).toBe(2 * 1024 * 1024);
   });
 });
+
+describe("measured byte cap", () => {
+  it("rejects a character shrink that expands link attributes without mutating", () => {
+    const doc = ydocOf("abcdefghij\n");
+    const before = Y.encodeStateAsUpdate(doc);
+    for (let i = 0; i < 3; i++) {
+      const result = applyDocOps(
+        doc,
+        [
+          {
+            op: "replace",
+            quote: "abcdefghij",
+            with: `[abcdefghi](https://example.com/${"x".repeat(10000)})`,
+          },
+        ],
+        { maxBytes: before.length - 1 },
+      );
+      expect(result.ok).toBe(false);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+    }
+  });
+});

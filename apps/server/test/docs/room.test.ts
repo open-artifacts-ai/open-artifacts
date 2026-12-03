@@ -3,7 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
@@ -18,6 +18,14 @@ import {
   MAX_SOCKETS_PER_ACTOR,
 } from "../../src/docs/room.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
+
+const originalPlan = env.PLAN;
+beforeAll(() => {
+  (env as { PLAN?: string }).PLAN = "paid";
+});
+afterAll(() => {
+  (env as { PLAN?: string }).PLAN = originalPlan;
+});
 
 let seq = 0;
 const roomStub = () => {
@@ -1077,4 +1085,69 @@ describe("DocRoom per-actor budget and authorization time (#2154)", () => {
       expect(await closed).toBe(4403);
     }
   });
+});
+
+describe("Free server update enforcement", () => {
+  for (const plan of [undefined, "free", "paid"] as const) {
+    it(`enforces socket and actor limits with PLAN=${plan}`, async () => {
+      (env as { PLAN?: string }).PLAN = plan;
+      try {
+        const stub = roomStub();
+        const a = await connect(stub, { actor: "u:rate-owner" });
+        const b = await connect(stub, { actor: "u:rate-owner" });
+        const other = await connect(stub, { actor: "u:other-owner" });
+        await inRoom(stub, (r) => {
+          (r as unknown as { now: () => number }).now = () => 1800000000000;
+        });
+        for (let i = 0; i < 4; i++) {
+          type(a, "a");
+          await a.ping();
+        }
+        type(b, "b");
+        if (plan === "paid") {
+          await b.ping();
+          expect(b.texts.some((t) => t.includes("rate_limited"))).toBe(false);
+        } else {
+          await b.closed;
+          expect(b.texts.some((t) => t.includes("rate_limited"))).toBe(true);
+        }
+        type(other, "z");
+        await other.ping();
+        expect(other.texts.some((t) => t.includes("rate_limited"))).toBe(false);
+      } finally {
+        (env as { PLAN?: string }).PLAN = "paid";
+      }
+    });
+  }
+});
+
+it("Free daily socket budget refuses without storage growth and resets at UTC day", async () => {
+  (env as { PLAN?: string }).PLAN = "free";
+  try {
+    const stub = roomStub();
+    const a = await connect(stub);
+    await runInDurableObject(stub, (room, state) => {
+      (room as unknown as { now: () => number }).now = () => 1800000000000;
+      state.storage.sql.exec(
+        "INSERT INTO free_write_budget (id, day, updates) VALUES (1, ?, 2000)",
+        Math.floor(1800000000000 / 86400000),
+      );
+    });
+    const before = await rows(stub);
+    type(a, "rejected");
+    await a.closed;
+    expect(a.texts.some((t) => t.includes("rate_limited"))).toBe(true);
+    expect(await rows(stub)).toBe(before);
+    await inRoom(stub, (room) => {
+      (room as unknown as { now: () => number }).now = () => 1800086400000;
+    });
+    const b = await connect(stub);
+    type(b, "accepted");
+    await b.ping();
+    const c = await connect(stub);
+    expect(textOf(c)).toContain("accepted");
+    expect(textOf(c)).not.toContain("rejected");
+  } finally {
+    (env as { PLAN?: string }).PLAN = "paid";
+  }
 });

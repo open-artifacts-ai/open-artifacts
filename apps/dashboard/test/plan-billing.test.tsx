@@ -50,6 +50,12 @@ vi.mock("../src/viewer/bridge", () => ({
 
 installHarness();
 
+function pinNovember() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-09T12:00:00.000Z"));
+  onTestFinished(() => vi.useRealTimers());
+}
+
 globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}

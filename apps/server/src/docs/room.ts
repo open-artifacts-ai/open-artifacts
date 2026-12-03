@@ -70,7 +70,7 @@ export const AUTOSAVE_MAX_MS = 30 * 60_000;
 export const SAVE_RETRY_MS = 60_000;
 const MAX_VERSION_NAME = 200;
 
-/** Doc size cap, one for every plan (docs need Workers Paid): snapshot + pending. */
+/** Doc size cap, one for every plan: snapshot + pending. */
 export const DOC_MAX_BYTES = 2 * 1024 * 1024;
 /** The buffer is written as one merged row at most this often (paid/hosted). */
 export const FLUSH_MS = 1000;
@@ -363,7 +363,7 @@ export class DocRoom extends DurableObject<Env> {
   private agentCursors = new Map<number, { clock: number; clearAt: number }>();
 
   private isFreePlan(): boolean {
-    return !billingOn(this.env) && this.env.PLAN === "free";
+    return !billingOn(this.env) && this.env.PLAN !== "paid";
   }
 
   private flushMs(): number {
@@ -379,6 +379,9 @@ export class DocRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS free_write_budget (id INTEGER PRIMARY KEY CHECK (id = 1), day INTEGER NOT NULL, updates INTEGER NOT NULL)",
+    );
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS snapshot (
          id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -690,6 +693,11 @@ export class DocRoom extends DurableObject<Env> {
     if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
     if (!att.write) return;
     if (isEmptyUpdate(update)) return;
+    if (this.isFreePlan() && !this.takeUpdateRate(ws, att.actor)) {
+      ws.send(RATE_LIMITED_FRAME);
+      ws.close(1013, "try_again");
+      return;
+    }
     this.acceptUpdate(ws, att, update);
   }
 
@@ -838,11 +846,9 @@ export class DocRoom extends DurableObject<Env> {
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
     let structs: { id: { client: number; clock: number }; length: number }[];
-    let hasDeletes = false;
     try {
       const decoded = Y.decodeUpdate(update);
       structs = decoded.structs;
-      hasDeletes = decoded.ds.clients.size > 0;
     } catch {
       throw new BadFrame("undecodable update");
     }
@@ -859,6 +865,20 @@ export class DocRoom extends DurableObject<Env> {
       }
       ws.send(DOC_TOO_LARGE_FRAME);
       return;
+    }
+    const budgetDay = Math.floor(this.now() / 86_400_000);
+    if (this.isFreePlan()) {
+      const usage = this.sql
+        .exec<{ updates: number }>(
+          "SELECT updates FROM free_write_budget WHERE id = 1 AND day = ?",
+          budgetDay,
+        )
+        .toArray()[0];
+      if ((usage?.updates ?? 0) >= 2000) {
+        ws.send(RATE_LIMITED_FRAME);
+        ws.close(1013, "daily_write_budget");
+        return;
+      }
     }
     const fresh = this.checkClients(ws, att, update, structs);
     // Advance a client's clock only across structs that continue what we
@@ -893,6 +913,12 @@ export class DocRoom extends DurableObject<Env> {
     this.bufferBytes += update.byteLength;
     try {
       this.ctx.storage.transactionSync(() => {
+        if (this.isFreePlan()) {
+          this.sql.exec(
+            "INSERT INTO free_write_budget (id, day, updates) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET updates = CASE WHEN day = excluded.day THEN updates + 1 ELSE 1 END, day = excluded.day",
+            budgetDay,
+          );
+        }
         this.claimClients(att.actor, fresh);
         this.writeBuffer();
       });
@@ -1005,6 +1031,25 @@ export class DocRoom extends DurableObject<Env> {
         snap ? new Uint8Array(snap.state) : new Uint8Array([0, 0]),
       ),
     );
+  }
+
+  private updateSocketRate = new WeakMap<
+    WebSocket,
+    { at: number; n: number }
+  >();
+  private updateActorRate = new Map<string, { at: number; n: number }>();
+
+  private takeUpdateRate(ws: WebSocket, actor: string): boolean {
+    const at = Math.floor(this.now() / 1000);
+    for (const [key, value] of this.updateActorRate) {
+      if (value.at !== at) this.updateActorRate.delete(key);
+    }
+    const socket = this.updateSocketRate.get(ws);
+    const socketRate = socket?.at === at ? socket : { at, n: 0 };
+    const actorRate = this.updateActorRate.get(actor) ?? { at, n: 0 };
+    this.updateSocketRate.set(ws, socketRate);
+    this.updateActorRate.set(actor, actorRate);
+    return ++socketRate.n <= 4 && ++actorRate.n <= 4;
   }
 
   private awRate = new WeakMap<WebSocket, { sec: number; n: number }>();
@@ -1192,7 +1237,7 @@ export class DocRoom extends DurableObject<Env> {
     for (const [id, entry] of this.agentCursors) {
       if (entry.clearAt <= now) {
         expired.push({ id, clock: entry.clock, state: "null" });
-        this.agentCursors.delete(id);
+        this.agentCursors.set(id, { ...entry, clearAt: Infinity });
       } else if (next === null || entry.clearAt < next) {
         next = entry.clearAt;
       }
@@ -1852,7 +1897,7 @@ export class DocRoom extends DurableObject<Env> {
         // ...and a lightweight agent_edit frame for transient range highlight.
         const editFrame = JSON.stringify({
           type: "agent_edit",
-          agent: user,
+          agent: { color, kind: "agent", cid },
           from: agentPresence.fromB64,
           to: agentPresence.toB64,
         });

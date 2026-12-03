@@ -13,5 +13,4 @@ export const docsAvailable = (
 /** What /me tells the dashboard: absent while the switch is off. */
 export const docsState = (
   env: Parameters<typeof docsAvailable>[0],
-): "on" | "needs_paid" | undefined =>
-  docCreationOpen(env) ? (docsAvailable(env) ? "on" : "needs_paid") : undefined;
+): "on" | undefined => (docCreationOpen(env) ? "on" : undefined);

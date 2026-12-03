@@ -196,13 +196,15 @@ function flattenDocText(doc: PMNode): { text: string; posAt: number[] } {
 function findQuoteRange(
   doc: PMNode,
   anchor: Pick<TextAnchor, "exact" | "prefix" | "suffix">,
+  flattened?: ReturnType<typeof flattenDocText>,
 ): { from: number; to: number } | null {
   if (!anchor.exact) return null;
-  const { text, posAt } = flattenDocText(doc);
+  const { text, posAt } = flattened ?? flattenDocText(doc);
   let bestIdx = -1;
   let bestScore = -1;
   let searchFrom = 0;
-  while (searchFrom <= text.length - anchor.exact.length) {
+  let matches = 0;
+  while (searchFrom <= text.length - anchor.exact.length && matches++ < 64) {
     const idx = text.indexOf(anchor.exact, searchFrom);
     if (idx === -1) break;
     let score = 0;
@@ -240,6 +242,7 @@ export function resolveDocAnchor(
   doc: PMNode,
   ydoc: Y.Doc,
   anchor: Pick<TextAnchor, "exact" | "prefix" | "suffix" | "yjs">,
+  flattened?: ReturnType<typeof flattenDocText>,
 ): { from: number; to: number } | null {
   if (anchor.yjs) {
     const relFrom = decodeRelPos(anchor.yjs.from);
@@ -259,7 +262,7 @@ export function resolveDocAnchor(
       }
     }
   }
-  return findQuoteRange(doc, anchor);
+  return findQuoteRange(doc, anchor, flattened);
 }
 
 export interface CommentAnchorsConfig {
@@ -281,11 +284,25 @@ export function threadHasOpenAsk(t: CommentThread): boolean {
 function buildDecorations(
   doc: PMNode,
   cfg: CommentAnchorsConfig,
+  mapped?: DecorationSet,
 ): DecorationSet {
   const decos: Decoration[] = [];
+  let flattened: ReturnType<typeof flattenDocText> | undefined;
+  let attempts = 0;
+  const resolve = (anchor: TextAnchor) => {
+    if (++attempts > 128) return null;
+    flattened ??= flattenDocText(doc);
+    return resolveDocAnchor(doc, cfg.ydoc, anchor, flattened);
+  };
+  const existing = new Map(mapped?.find().map((d) => [d.spec.threadId, d]));
   for (const t of cfg.threads) {
     if (t.status === "resolved" || t.anchor.kind !== "text") continue;
-    const range = resolveDocAnchor(doc, cfg.ydoc, t.anchor);
+    const prior = existing.get(t.id);
+    if (prior) {
+      decos.push(prior);
+      continue;
+    }
+    const range = resolve(t.anchor);
     if (!range) continue;
     const isSelected = t.id === cfg.selectedThreadId;
     const hasAsk = threadHasOpenAsk(t);
@@ -293,16 +310,21 @@ function buildDecorations(
     if (hasAsk) classes.push("oa-doc-anchor-ask");
     if (isSelected) classes.push("oa-doc-anchor-active");
     decos.push(
-      Decoration.inline(range.from, range.to, {
-        class: classes.join(" "),
-        "data-thread-id": t.id,
-        ...(hasAsk ? { "data-ask": "" } : {}),
-        ...(isSelected ? { "data-selected": "" } : {}),
-      }),
+      Decoration.inline(
+        range.from,
+        range.to,
+        {
+          class: classes.join(" "),
+          "data-thread-id": t.id,
+          ...(hasAsk ? { "data-ask": "" } : {}),
+          ...(isSelected ? { "data-selected": "" } : {}),
+        },
+        { threadId: t.id },
+      ),
     );
   }
   if (cfg.draftAnchor) {
-    const range = resolveDocAnchor(doc, cfg.ydoc, cfg.draftAnchor);
+    const range = resolve(cfg.draftAnchor as TextAnchor);
     if (range) {
       decos.push(
         Decoration.inline(range.from, range.to, {
@@ -330,8 +352,15 @@ export function commentAnchorsExtension(getConfig: () => CommentAnchorsConfig) {
               return buildDecorations(state.doc, getConfig());
             },
             apply(tr, prev, _oldState, newState) {
-              if (tr.docChanged || tr.getMeta(COMMENT_ANCHORS_KEY)) {
+              if (tr.getMeta(COMMENT_ANCHORS_KEY)) {
                 return buildDecorations(newState.doc, getConfig());
+              }
+              if (tr.docChanged) {
+                return buildDecorations(
+                  newState.doc,
+                  getConfig(),
+                  prev.map(tr.mapping, tr.doc),
+                );
               }
               return prev;
             },
