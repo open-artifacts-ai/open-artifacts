@@ -332,24 +332,6 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  // #3313: a custom-domain site points at an existing artifact and its owner.
-  sites: {
-    rows: (c) => Math.min(4, c.count("artifacts")),
-    row(i, c) {
-      const a = c.artifacts[i % c.artifacts.length];
-      if (!a) return null;
-      const at = c.time();
-      return {
-        host: `site${i}.example.com`,
-        artifact_id: a.id,
-        mode: i % 3 === 0 ? "hub" : "single",
-        robots_index: i % 2 === 0 ? 1 : 0,
-        created_by: a.owner,
-        created_at: at,
-        updated_at: at,
-      };
-    },
-  },
   artifacts: {
     rows: (c) => c.count("artifacts"),
     row(i, c) {
@@ -393,6 +375,24 @@ export const RULES: Record<string, Rule> = {
         thumbnail_version: c.rand() < 0.8 ? 1 + (i % 4) : null,
         space_id: shared ? c.pick(c.sharedSpaces) : owner.id,
         data_writers: c.rand() < 0.9 ? "viewers" : "editors",
+      };
+    },
+  },
+  // #3313: a custom-domain site points at an existing artifact and its owner.
+  sites: {
+    rows: (c) => Math.min(4, c.count("artifacts")),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      const at = c.time();
+      return {
+        host: `site${i}.example.com`,
+        artifact_id: a.id,
+        mode: i % 3 === 0 ? "hub" : "single",
+        robots_index: i % 2 === 0 ? 1 : 0,
+        created_by: a.owner,
+        created_at: at,
+        updated_at: at,
       };
     },
   },

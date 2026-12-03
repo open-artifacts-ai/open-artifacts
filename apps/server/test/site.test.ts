@@ -209,6 +209,27 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
     void b;
   });
 
+  it("the owner's cookie binds a domain and unbinds it", async () => {
+    const id = await siteArtifact();
+    const withCookie = (method: string, body?: unknown) =>
+      callWorker(
+        new Request(`${APP}/api/v1/sites/${HOST}`, {
+          method,
+          headers: {
+            cookie: owner.cookie,
+            "x-oa-request": "1",
+            ...(body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        E({}),
+      );
+    expect((await withCookie("PUT", { artifactId: id, mode: "single" })).status).toBe(200);
+    expect((await withCookie("DELETE")).status).toBe(204);
+  });
+
   it("a PAT cannot bind or unbind a domain", async () => {
     const id = await siteArtifact();
     const pat = await createPat(env, owner.member.id, "agent");
