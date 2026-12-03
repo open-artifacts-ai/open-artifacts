@@ -11,7 +11,11 @@ import {
   type TextAnchor,
 } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
-import { elementPin, visibleBox } from "./element-pin.js";
+import {
+  elementPin,
+  resolveEarlierElement,
+  visibleBox,
+} from "./element-pin.js";
 import {
   indexText,
   nodeAtIndex,
@@ -52,6 +56,7 @@ type Slot = {
   state: Pos["state"];
   /** The highlight range (exact/partial), or the char beside a collapsed spot. */
   range: Range | null;
+  earlier?: ReturnType<typeof resolveEarlierElement>;
 };
 type Mode = "off" | "view" | "select" | "pin";
 type Pos = {
@@ -103,6 +108,9 @@ const OVERLAY_CSS = `
 /* Placing: a translucent accent bubble with a dashed edge. */
 .pin.ghost{background:#1f5fbf55;border:2px dashed #1f5fbf;box-sizing:border-box;box-shadow:none;pointer-events:none;color:#1f5fbf;line-height:26px}
 button.pin{border:0;padding:0}
+button.pin.fallback{border:2px dashed currentColor;background:white;color:#1f5fbf;line-height:26px}
+.pin.fallback::after{content:attr(data-from-version);position:absolute;left:0;top:100%;margin-top:3px;padding:2px 5px;border-radius:4px;background:white;color:#1f5fbf;font:600 11px/1.3 system-ui;white-space:nowrap;box-shadow:0 1px 3px #0004}
+.pin.fallback.flip-x::after{left:auto;right:0}
 .pin.ghost.initials{background:#1f5fbf;color:#fff;border:0;line-height:30px;box-shadow:0 0 0 2px #fff,0 0 0 4px #1f5fbf,0 3px 8px rgba(0,0,0,.3)}
 /* A pin whose page changed: a dashed outline outside the ring, not a colour alone, plus a title. */
 .pin.changed{outline:2px dashed #8a5a00;outline-offset:4px}
@@ -437,6 +445,13 @@ export function createComments(
     const idx = getIndex();
     const resolve = createTextResolver(idx.text);
     slots = threads.map((thread): Slot => {
+      if (thread.anchor.kind === "element" && thread.earlierVersion)
+        return {
+          thread,
+          state: "pin",
+          range: null,
+          earlier: resolveEarlierElement(thread.anchor),
+        };
       if (thread.anchor.kind !== "text") {
         return { thread, state: "pin", range: null };
       }
@@ -568,7 +583,11 @@ export function createComments(
           th.anchor.kind === "pin"
             ? pinBox(th.anchor)
             : htmlPins()
-              ? visibleBox(document.querySelector(th.anchor.path))
+              ? visibleBox(
+                  th.earlierVersion
+                    ? (s.earlier?.target ?? null)
+                    : document.querySelector(th.anchor.path),
+                )
               : null;
         if (!box) {
           out.push({ id: th.id, state: "pin", top: null });
@@ -604,6 +623,16 @@ export function createComments(
             th.id,
             !!th.ask && !th.resolved,
           );
+          if (s.earlier?.fallback) {
+            const from = `from version ${th.anchor.version}`;
+            d.classList.add("fallback");
+            d.dataset.fromVersion = from;
+            d.title = from;
+            d.setAttribute(
+              "aria-label",
+              `${d.getAttribute("aria-label") ?? "Pin"}, ${from}`,
+            );
+          }
           if (th.changed) d.title = "Changed since this was placed.";
           d.addEventListener("click", () => open(th.id));
           if (th.ask && !th.resolved) {
@@ -1169,6 +1198,12 @@ export function createComments(
     adoptSheet();
     if (records.every(ours)) return;
     if (records.every((r) => r.type === "attributes")) {
+      if (
+        records.some((r) =>
+          ["id", "aria-label", "alt"].includes(r.attributeName ?? ""),
+        )
+      )
+        slots = null;
       // Visibility and layout can change without invalidating the text index.
       if (
         hovered ||

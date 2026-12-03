@@ -26,10 +26,15 @@ const CHART = `data:image/svg+xml;utf8,${encodeURIComponent(
     .join("")}</svg>`,
 )}`;
 
-function frameHtml(kind: "html" | "image" | "pdf", schemas: string) {
+function frameHtml(
+  kind: "html" | "image" | "pdf",
+  schemas: string,
+  htmlBody?: string,
+) {
   const body =
     kind === "html"
-      ? '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>'
+      ? (htmlBody ??
+        '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>')
       : kind === "image"
         ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
         : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
@@ -46,6 +51,7 @@ async function open(
   kind: "html" | "image" | "pdf",
   w: number,
   theme = process.env.PINS_THEME ?? "light",
+  htmlBody?: () => string,
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -63,7 +69,7 @@ async function open(
     }
     return r.fulfill({
       contentType: "text/html",
-      body: frameHtml(kind, manifest["src/schemas.ts"].file),
+      body: frameHtml(kind, manifest["src/schemas.ts"].file, htmlBody?.()),
     });
   });
   // The overlay is a closed shadow root; open it for the test so roles can be read.
@@ -320,3 +326,90 @@ for (const width of [1280, 390]) {
     ).toBeVisible();
   });
 }
+
+test("an HTML element pin follows a move, then becomes hollow at the heading after deletion", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+  const heading = '<h2 style="margin-top:100px">Revenue</h2>';
+  let content = `<section>${heading}<p>Gross margin</p></section>`;
+  const frame = await open(page, "html", 1280, "light", () => content);
+  await page
+    .getByRole("button", { name: /^Comments/ })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Pin", exact: true }).click();
+  await frame.getByText("Gross margin").click({ position: { x: 12, y: 9 } });
+  const box = page.locator("[data-pin-beside]");
+  await box
+    .getByRole("textbox", { name: "Add a comment" })
+    .fill("Check this amount");
+  const posted = page.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/artifacts/${ID}/comments`) &&
+      r.request().method() === "POST",
+  );
+  await box.getByRole("button", { name: "Comment", exact: true }).click();
+  const post = await posted;
+  expect(post.ok()).toBe(true);
+  const { anchor } = await post.json();
+  const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
+  await expect(pin).toBeVisible();
+
+  async function publish(next: string) {
+    const iframe = page.locator("iframe.oa-vframe");
+    const previous = await iframe.getAttribute("src");
+    content = next;
+    const version = await page.evaluate(
+      async ({ id, content }) => {
+        const response = await fetch(`/api/v1/artifacts/${id}/versions`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id, format: "html", content }),
+        });
+        if (!response.ok)
+          throw new Error(`Mock publish returned ${response.status}`);
+        return (await response.json()).version;
+      },
+      { id: ID, content },
+    );
+    await page.getByRole("button", { name: `View version ${version}` }).click();
+    await expect(
+      page.getByRole("button", { name: `Version: v${version} · Current` }),
+    ).toBeVisible();
+    await expect(iframe).toHaveCount(1);
+    await expect(iframe).not.toHaveAttribute("src", previous ?? "");
+  }
+  await publish(
+    `<section>${heading}<p>Replacement</p><article style="margin-top:80px"><p>Gross margin</p></article></section>`,
+  );
+  const moved = frame.getByText("Gross margin");
+  await expect(pin).toBeVisible();
+  const flag = await pin.boundingBox(),
+    target = await moved.boundingBox();
+  if (!flag || !target) throw new Error("Missing moved pin");
+  expect(
+    Math.abs(flag.y + flag.height - target.y - target.height * anchor.y),
+  ).toBeLessThan(2);
+  await pin.click();
+  await publish(`<section>${heading}<p>Replacement</p></section>`);
+  const hollow = frame.getByRole("button", {
+    name: "Pin 1, from version 2",
+    exact: true,
+  });
+  await expect(hollow).toHaveCSS("border-top-style", "dashed");
+  await expect(hollow).toHaveAttribute("data-from-version", "from version 2");
+  const fallback = await hollow.boundingBox(),
+    section = await frame
+      .getByRole("heading", { name: "Revenue" })
+      .boundingBox();
+  if (!fallback || !section) throw new Error("Missing fallback pin");
+  expect(fallback.y + fallback.height).toBeGreaterThanOrEqual(section.y);
+  expect(fallback.y + fallback.height).toBeLessThanOrEqual(
+    section.y + section.height,
+  );
+  await hollow.click();
+  await expect(
+    page.getByText("Check this amount", { exact: true }).first(),
+  ).toBeVisible();
+});

@@ -69,6 +69,7 @@ export function findElement(
       const content = visit(child, next);
       const visible = normalizeText(content);
       const heading = headingTag.test(tag);
+      const previousHeading = nearestHeading;
       if (heading) {
         nearestHeading = shortLabel(visible) || undefined;
         // A text match inside this heading uses the enclosing heading as its fallback.
@@ -87,7 +88,9 @@ export function findElement(
           version,
           path: next,
           label: shortLabel(`${heading ? "heading" : tag}: ${visible}`),
-          heading: nearestHeading,
+          heading: heading
+            ? (previousHeading ?? nearestHeading)
+            : nearestHeading,
           x: 0.5,
           y: 0.5,
         });

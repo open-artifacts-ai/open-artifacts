@@ -26,6 +26,12 @@ const sha256Hex = async (s: string) =>
 const text = async (html: string) => normalizeText(await visibleText(html));
 
 describe("element lookup", () => {
+  it("keeps a nearby heading if the pinned heading itself disappears", () => {
+    expect(
+      findElement("<h1>Report</h1><h2>Revenue</h2>", { heading: "Revenue" }, 1)
+        ?.heading,
+    ).toBe("Report");
+  });
   it("uses the innermost matching element and stores plain text derived from its heading", () => {
     const html = "<h2>One <b>&lt; two</b></h2><p hidden>secret</p>";
     expect(findElement(html, { text: "< two" }, 3)).toMatchObject({

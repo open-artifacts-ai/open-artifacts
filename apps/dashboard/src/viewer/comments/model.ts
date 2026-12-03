@@ -59,13 +59,17 @@ export function frameThreads(
   for (const t of threads) {
     if (
       t.anchor.kind === "note" ||
-      (t.anchor.kind === "element" && t.anchor.version !== elementVersion) ||
+      (t.anchor.kind === "element" &&
+        (elementVersion === undefined || t.anchor.version > elementVersion)) ||
       !CommentIdSchema.safeParse(t.id).success
     )
       continue;
     out.push({
       id: t.id,
       anchor: t.anchor,
+      ...(t.anchor.kind === "element" && t.anchor.version !== elementVersion
+        ? { earlierVersion: true as const }
+        : {}),
       n: (t.anchor.kind === "pin" || t.anchor.kind === "element"
         ? pins
         : n
