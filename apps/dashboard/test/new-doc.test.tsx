@@ -68,11 +68,11 @@ describe("New doc (#1100)", () => {
     useDocs("needs_paid");
     const router = mount("/");
     const note = await screen.findByRole("region", {
-      name: "Docs need Cloudflare's Workers Paid plan",
+      name: "Update this instance to enable Docs",
     });
     expect(screen.queryByText(AGENT_LINE)).toBeNull();
     expect(
-      screen.getByRole("link", { name: "How to turn on Workers Paid" }),
+      screen.getByRole("link", { name: "How to update this instance" }),
     ).toHaveAttribute(
       "href",
       "https://open-artifacts.com/docs/self-hosting-costs",
