@@ -2211,6 +2211,45 @@ describe("Settings › Agents › Who can reach your agents", () => {
     );
   });
 
+  it("assigns the entered Product role to a live unnamed session from Settings (#3755)", async () => {
+    withBus();
+    const target = {
+      ...agentNamed("oa-design"),
+      name: "claude-code-24e2",
+      unnamed: true as const,
+    };
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [target], droppedNotices: 0 }),
+      ),
+    );
+    const sent = calls("PUT");
+    mount("/settings/agents");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Add a role" }),
+    );
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Product" },
+    });
+    fireEvent.click(dialog.getByRole("combobox", { name: "Namespace" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(dialog.getByRole("combobox", { name: "Held by" }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: "claude-code-24e2 on leo-work",
+      }),
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Add role" }));
+    await waitFor(() =>
+      expect(sent.map((c) => c.body)).toEqual([
+        { name: "Product", namespace: OA, agentId: target.id },
+      ]),
+    );
+  });
+
   it("Change holder PUTs the role at an agent open there", async () => {
     withBus();
     const sent = calls("PUT");

@@ -41,6 +41,8 @@ export const SavedSessionSchema = z.strictObject({
     .regex(/^[a-z0-9-]{1,32}$/)
     .optional(),
   nameChosen: z.literal(true).optional(),
+  /** Local title superseded by a hub rename. A later change is a new choice. */
+  sessionName: z.string().optional(),
   savedAt: z.number().int().nonnegative(),
 });
 export type SavedSession = z.infer<typeof SavedSessionSchema>;
@@ -132,6 +134,8 @@ export type LiveSessionSnapshot = {
   ref: string;
   kind: string;
   busName: string;
+  proposedName?: string;
+  sessionName?: string;
   cwd: string;
   namespace: string;
   global: boolean;
@@ -174,7 +178,12 @@ export function mergeRestoreSessions(
       namespace: a.namespace,
       global: a.global,
       ...(a.instance !== undefined ? { instance: a.instance } : {}),
-      ...(a.nameChosen || prev?.nameChosen
+      ...(a.sessionName &&
+      a.sessionName !== a.busName &&
+      a.proposedName === a.busName
+        ? { sessionName: a.sessionName }
+        : {}),
+      ...((a.nameChosen ?? prev?.nameChosen)
         ? { nameChosen: true as const }
         : {}),
       savedAt: now,

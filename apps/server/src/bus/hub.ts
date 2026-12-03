@@ -2223,9 +2223,10 @@ function agentUp(
     kind: string;
     live: number;
     global: number;
+    releasedName: string | null;
   }>(
     sql,
-    "select id, namespace, name, kind, live, global from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, kind, live, global, released_name as releasedName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
@@ -2270,6 +2271,20 @@ function agentUp(
         name_kind: undefined,
       }
     : frame;
+  if (
+    !moves &&
+    existing?.releasedName &&
+    candidateName(f.proposed_name).toLowerCase() === existing.releasedName
+  ) {
+    // A reconnect repeats the harness title that preceded the clear. An
+    // explicit rename still goes through the normal rename frame.
+    f = {
+      ...f,
+      proposed_name: existing.name,
+      name_chosen: undefined,
+      name_kind: undefined,
+    };
+  }
   if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
   // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both

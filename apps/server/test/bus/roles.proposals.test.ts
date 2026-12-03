@@ -9,10 +9,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import {
+  type ArtifactAgent,
   BUS_ROLE_PROPOSALS_PENDING_MAX,
   type BusRole,
   type BusRoleProposal,
   type BusRoles,
+  type CommentThread,
+  type Member,
   R,
 } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +26,8 @@ import type { BusHub } from "../../src/bus/hub.js";
 import { ROLE_CONFIRM_SCOPE } from "../../src/bus/role-confirm.js";
 import { formCsrf } from "../../src/http/pages.js";
 import { revokeAllGrants } from "../../src/mcp/oauth-api.js";
+import { publish } from "../../src/services/artifacts.js";
+import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { trial } from "../auth-helpers.js";
 import { accessSignIn } from "../fake-access.js";
@@ -39,6 +44,8 @@ import { confirmBrowser } from "./confirm-browser.js";
 import {
   type Daemon,
   daemon,
+  fence,
+  framesSeen,
   hubOf,
   machine,
   member,
@@ -54,7 +61,7 @@ const uniq = (t: string) => `${t}-${++seq}x${Date.now() % 1e8}`;
 type Who = { userId: string; cookie: string };
 
 /** A member with a connected machine (a daemon that said hello with the roles cap). */
-async function withBus(who?: Who) {
+async function withBus(who?: Who, notices = false) {
   const base = who ?? (await member());
   // A browser that just went through a forced sign-in (the re-auth marker):
   // what the confirm page needs (#1372).
@@ -71,7 +78,11 @@ async function withBus(who?: Who) {
     type: "hello",
     machine_label: "MacBook",
     client_version: "0.0.0",
-    caps: [BUS_CAPS.roles, BUS_CAPS.rename],
+    caps: [
+      BUS_CAPS.roles,
+      BUS_CAPS.rename,
+      ...(notices ? [BUS_CAPS.follow] : []),
+    ],
   });
   await waitFor(d, "hello_ok");
   const pat = (await createPat(env, m.userId, "agent")).token;
@@ -200,6 +211,129 @@ const auditRows = async (uid: string) =>
   ).results;
 
 describe("role proposals over MCP (#1372)", () => {
+  it.each(["confirm", "settings"])(
+    "keeps Product live and mentionable after %s and a stale join (#3755)",
+    async (path) => {
+      const { who, d, pat } = await withBus(undefined, true);
+      const namespace = ns("product");
+      const a = await open(who.userId, d, namespace);
+      const set = (name: string) =>
+        api(app, R.busRoles, who.cookie, {
+          method: "PUT",
+          body: { namespace, name, agentId: a.id },
+        });
+      expect((await set("OA Product L")).status).toBe(200);
+      await waitFor(d, "renamed");
+      const clear = proposed(
+        await propose(pat, {
+          action: "clear",
+          namespace,
+          name: "OA Product L",
+        }),
+      );
+      expect((await confirmInBrowser(who.cookie, clear.secret)).status).toBe(
+        200,
+      );
+      const personal = (await waitFor(d, "renamed")).bus_name;
+      expect(
+        await (await api(app, R.busAgents, who.cookie)).json(),
+      ).toMatchObject({
+        agents: [{ id: a.id, name: personal, unnamed: true, state: "live" }],
+      });
+      if (path === "confirm") {
+        const assign = proposed(
+          await propose(pat, {
+            action: "set",
+            namespace,
+            name: "Product",
+            agent: personal,
+          }),
+        );
+        expect((await confirmInBrowser(who.cookie, assign.secret)).status).toBe(
+          200,
+        );
+      } else {
+        expect((await set("Product")).status).toBe(200);
+      }
+      expect((await waitFor(d, "renamed")).bus_name).toBe("Product");
+      d.send({
+        v: 1,
+        type: "agent_up",
+        id: "rejoin",
+        kind: "opencode",
+        agent_ref: a.ref,
+        proposed_name: "OA Product L",
+        name_chosen: true,
+        global: false,
+        namespace,
+      });
+      const joined = await waitFor(d, "agent_ok");
+      const list = await (await api(app, R.busAgents, who.cookie)).json();
+      expect.soft(list).toMatchObject({
+        agents: expect.arrayContaining([
+          expect.objectContaining({
+            id: a.id,
+            name: "Product",
+            state: "live",
+          }),
+        ]),
+      });
+      const doc = await publish(
+        E(),
+        (await getUser(env, who.userId)) as Member,
+        {
+          title: "Product notes",
+          format: "html",
+          content: "<p>Notes</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      );
+      const menu = (await (
+        await api(app, R.artifactAgents(doc.id), who.cookie)
+      ).json()) as ArtifactAgent[];
+      expect
+        .soft(menu.filter((a) => a.name.includes("Product")))
+        .toMatchObject([{ name: "Product", online: true }]);
+      const entry = menu.find((a) => a.name === "Product");
+      if (entry) {
+        const post = await api(app, R.comments(doc.id), who.cookie, {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Product please review",
+            mentions: [{ key: entry.key }],
+          },
+        });
+        expect(post.status).toBe(201);
+        const thread = (await post.json()) as CommentThread;
+        await fence(d);
+        expect(
+          framesSeen(d).some(
+            (f) =>
+              f.type === "deliver" &&
+              f.to_ref === a.ref &&
+              f.body?.includes(thread.id),
+          ),
+        ).toBe(true);
+      }
+      const retry = await propose(pat, {
+        action: "set",
+        name: "Product",
+        namespace,
+        agent: joined.bus_name,
+      });
+      expect(textOf(retry)).toContain("The role already points at that agent");
+      expect.soft(joined.bus_name).toBe("Product");
+      expect
+        .soft(await roles(who.userId))
+        .toMatchObject([{ name: "Product", agentId: a.id, vacant: false }]);
+      d.close();
+    },
+  );
+
   it("a proposal changes nothing until the member confirms it in a browser; then it applies, once", async () => {
     const { who, d, pat } = await withBus();
     const n = ns("rp");

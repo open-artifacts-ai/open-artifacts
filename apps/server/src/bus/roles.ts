@@ -599,7 +599,7 @@ function moveAgentOffRoleName(
     global: agent.global === 1,
   });
   sql.exec(
-    `update agents set name = ?, updated_at = ?, name_chosen = 0,
+    `update agents set released_name = lower(name), name = ?, updated_at = ?, name_chosen = 0,
        takeover_role_id = null, takeover_route = null
      where id = ?`,
     route,

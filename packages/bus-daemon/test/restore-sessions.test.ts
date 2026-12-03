@@ -252,6 +252,45 @@ describe("daemon restore_state and launch handovers across restart (#3530)", () 
       caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
     });
 
+  it.each(["claude-code-ab12", "Product"])(
+    "restarts with the hub's %s despite the unchanged Claude title (#3755)",
+    async (expected) => {
+      const dir = mkdtempSync(join(tmpdir(), "ob-role-restart-"));
+      const restoreFile = join(dir, RESTORE_SESSIONS_FILE);
+      const opts = {
+        restoreFile,
+        attest: () => ({ ok: true as const, cwd: dir, pid: 1001 }),
+      };
+      const hello = {
+        kind: "claude-code" as const,
+        cwd: dir,
+        pid: 1001,
+        proposed_name: "OA Product L",
+        name_chosen: true,
+      } as const;
+      const h = await daemonHarness(opts);
+      sendHelloOk(h);
+      await h.adapter("cl-1", hello);
+      await h.next("agent_up");
+      for (const bus_name of new Set(["claude-code-ab12", expected])) {
+        h.toDaemon({
+          id: bus_name,
+          type: "renamed",
+          agent_ref: "cl-1",
+          bus_name,
+        });
+        await vi.waitFor(() =>
+          expect(readRestoreSessions(restoreFile)[0]?.name).toBe(bus_name),
+        );
+      }
+      await h.daemon.stop();
+      const restarted = await daemonHarness(opts);
+      sendHelloOk(restarted);
+      await restarted.adapter("cl-1", hello);
+      expect((await restarted.next("agent_up")).proposed_name).toBe(expected);
+    },
+  );
+
   it("persists Claude Code, Codex, and Pi across daemon restart and reports running vs to-restore", async () => {
     const home = mkdtempSync(join(tmpdir(), "ob-home-restore-"));
     const restoreFile = join(home, RESTORE_SESSIONS_FILE);
