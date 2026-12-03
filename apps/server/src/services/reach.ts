@@ -214,7 +214,9 @@ export async function shareReach(
       recipient: {
         canSignIn: false,
         reason: "no_sign_in_method",
-        status: row.status === "suspended" ? "suspended" : "removed",
+        // An unknown stored status reads as suspended, as members.ts statusOf
+        // fails closed (not imported: members.ts imports this file).
+        status: row.status === "removed" ? "removed" : "suspended",
       },
       role,
       ways,
