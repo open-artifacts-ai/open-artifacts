@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.313.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.4...v0.313.0) (2026-12-03)
+
+
+### Features
+
+* **agents:** the project rail ([#3533](https://github.com/open-artifacts-ai/open-artifacts/issues/3533) option C) ([#3663](https://github.com/open-artifacts-ai/open-artifacts/issues/3663)) ([f0f95c3](https://github.com/open-artifacts-ai/open-artifacts/commit/f0f95c3e33ea9341ffd3fb7c2aa8e1d7cd3db4d4))
+
+
+### Bug Fixes
+
+* **agents:** answer a comment in its thread only, never again in chat ([#3649](https://github.com/open-artifacts-ai/open-artifacts/issues/3649)) ([#3650](https://github.com/open-artifacts-ai/open-artifacts/issues/3650)) ([d21b9f8](https://github.com/open-artifacts-ai/open-artifacts/commit/d21b9f891b07b5fc1ff59e0b829914f6072def38))
+
 ## [0.312.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.3...v0.312.4) (2026-12-03)
 
 
