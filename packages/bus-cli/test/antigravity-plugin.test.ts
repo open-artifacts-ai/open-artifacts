@@ -53,7 +53,7 @@ import { type Fake, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 const BIN = ["/opt/node/bin/node", "/h/.oa-bus/bin/oa-bus.js"];
 const REF = "0b7e6a9c-1f2d-4c3b-9a8e-7d6c5b4a3f21";
 /** The default-home hook command an earlier build wrote: no pin, so it followed the agy process's OA_BUS_HOME. */
-const LEGACY_HOOK = `f="\${OA_BUS_HOME:-$HOME/.oa-bus}/antigravity/$PPID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null; then echo '{}'; else exec '/opt/node/bin/node' '/h/.oa-bus/bin/oa-bus.js' 'agy-hello'; fi`;
+const LEGACY_HOOK = `f="\${OA_BUS_HOME:-$HOME/.oa-bus}/antigravity/$PPID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null; then echo '{}'; else exec '/opt/node/bin/node' '/h/.oa-bus/bin/oa-bus.js' 'agy-hello'; fi`;
 
 function setup(env: Record<string, string> = {}): {
   h: string;
@@ -219,7 +219,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     // packages/bus-daemon/test/antigravity.starting.test.ts copies this shape
     // (pinnedHook); a change here must change it there.
     expect(agyHookCommand(["/bin/oa-bus"], "/tmp/it's here/.oa-bus")).toBe(
-      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!A-Za-z0-9_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && w="$d/$PPID.watch.json" && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$w" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && s=$(sed -n 's/.*"agyStart":"\\([^"]*\\)".*/\\1/p' "$w" 2>/dev/null) && c=$(sed -n 's/.*"procStart":"\\([^"]*\\)".*/\\1/p' "$f" 2>/dev/null) && [ -n "$s" ] && [ "$s" = "$c" ] && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; }; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
+      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && w="$d/$PPID.watch.json" && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$w" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && s=$(sed -n 's/.*"agyStart":"\\([^"]*\\)".*/\\1/p' "$w" 2>/dev/null) && c=$(sed -n 's/.*"procStart":"\\([^"]*\\)".*/\\1/p' "$f" 2>/dev/null) && [ -n "$s" ] && [ "$s" = "$c" ] && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; }; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
     );
   });
 
@@ -282,7 +282,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       JSON.stringify({ pid: process.pid, conversationId: "../evil" }),
     );
     const sub = join(h, "antigravity");
-    for (const id of ["../evil", "a/b", "..", "x.y", "a".repeat(129)]) {
+    for (const id of ["../evil", "a/b", "..", "x.y", "ABC", "a".repeat(129)]) {
       writeAgyConversation(h, {
         pid: process.pid,
         procStart: "t0",

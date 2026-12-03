@@ -147,12 +147,16 @@ export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
  * conversation here, so conversations alternating on one process each skip
  * Node without a re-join.
  */
-/** An id safe as a file name part; the hook's shell checks the same shape. */
-const FILE_SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * An id safe as a file name part on any volume: lowercase only, so two ids
+ * never differ by case alone on a case-insensitive one. The hook's shell
+ * checks the same shape.
+ */
+const FILE_SAFE_ID = /^[a-z0-9_-]{1,128}$/;
 
 /**
  * Every ref a join accepts (AgentRefSchema: dots and colons too) has a record.
- * A file-safe id is the name (`<pid>.conv.<id>.json`, which the hook's shell
+ * A file-safe (lowercase) id is the name (`<pid>.conv.<id>.json`, which the hook's shell
  * reads); any other is `<pid>.convx.<sha256 hex of the id>.json` (a hex of the
  * id itself could pass a file name's length limit), which the shell never
  * reads: it falls through to Node. The record names its id, which is checked.

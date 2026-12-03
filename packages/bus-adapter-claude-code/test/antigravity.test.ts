@@ -399,6 +399,40 @@ describe("oa-bus mcp antigravity", () => {
     await client.close();
   });
 
+  it("ids that differ only in case are two records, on any volume (#3593)", async () => {
+    const h = home();
+    writeAgyConversation(h, { ...conv, conversationId: "abc" }, () => true);
+    writeAgyConversation(h, { ...conv, conversationId: "ABC" }, () => true);
+    const names = readdirSync(agyStateDir(h)).sort();
+    // Distinct even when compared without case: a lowercase name and a hash.
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(names.length);
+    expect(names).toContain("200.conv.abc.json");
+    expect(readAgyConversation(h, 200, "abc")?.conversationId).toBe("abc");
+    expect(readAgyConversation(h, 200, "ABC")?.conversationId).toBe("ABC");
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
+    const un = await client.callTool({ name: "self", arguments: {} });
+    expect(textOf(un)).toContain("couldn't be attributed");
+    expect(hellos).toHaveLength(0);
+    for (const id of ["abc", "ABC"])
+      await client.callTool({
+        name: "self",
+        arguments: {},
+        _meta: { "antigravity.google/conversation_id": id },
+      });
+    expect(hellos.map((x) => x.agent_ref)).toEqual(["abc", "ABC"]);
+    await client.close();
+  });
+
   it("without _meta: no current record is not joined, and the one there is is used, not <pid>.json (#3593)", async () => {
     const h = home();
     const other = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
