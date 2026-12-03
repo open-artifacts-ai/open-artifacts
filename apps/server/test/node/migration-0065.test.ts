@@ -168,7 +168,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
 }, 60_000);
 
 it("applies the complete clean migration chain and rejects duplicate raw ALTERs", () => {
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:") as DatabaseSync & { close(): void };
   const migrations = join(import.meta.dirname, "../../migrations");
   try {
     db.exec("PRAGMA foreign_keys=ON");
@@ -177,7 +177,10 @@ it("applies the complete clean migration chain and rejects duplicate raw ALTERs"
       .sort())
       db.exec(readFileSync(join(migrations, name), "utf8"));
     for (const table of ["artifacts", "versions"]) {
-      const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Record<
+        string,
+        unknown
+      >[];
       assert.ok(
         columns.some(
           (column) =>
@@ -191,9 +194,10 @@ it("applies the complete clean migration chain and rejects duplicate raw ALTERs"
       db
         .prepare("PRAGMA table_info(versions)")
         .all()
-        .some(
-          (column) => column.name === "presenter_notes" && column.notnull === 0,
-        ),
+        .some((column) => {
+          const c = column as Record<string, unknown>;
+          return c.name === "presenter_notes" && c.notnull === 0;
+        }),
     );
     for (const name of ["0065_slides_format.sql", "0066_presenter_notes.sql"])
       assert.throws(
