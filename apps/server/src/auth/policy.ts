@@ -573,15 +573,17 @@ export function orgCan(
     case "teammates.read":
     case "github.read":
       return TEAM_ROLES.includes(m.role) && !capped;
+    // Custom-domain sites (#3313): the owner or an admin, never a capped
+    // caller. Its own return, above the owner-only group below, so it cannot
+    // join that fall-through.
+    case "sites.manage":
+      return ORG_ADMINS.includes(m.role) && !capped;
     case "directory.manage":
     // Disconnect: owner only too (the route also needs a cookie session).
     case "directory.disconnect":
     // The broker check: owner only (it spends broker rate limit).
     case "broker.check":
     // The version the instance tells its machines to run (#2552).
-    // Custom-domain sites (#3313): the owner or an admin, never a capped caller.
-    case "sites.manage":
-      return ORG_ADMINS.includes(m.role) && !capped;
     case "bus.run_version":
     case "bus.updates_paused":
     // Sign-in config problems: the owner, who can fix them (review item 35).
