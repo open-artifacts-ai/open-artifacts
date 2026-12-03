@@ -1377,17 +1377,21 @@ function canComment(
 }
 
 /**
- * `comments` after `can`, the schema's key order (responses are byte-equal to
- * their schema's parse).
+ * `comments`, `commenters` and `chat` after `can`, the schema's key order
+ * (responses are byte-equal to their schema's parse). #3624: chat rides here so
+ * every response puts it in the same place, whatever decorates the summary.
  */
 function commentsLast<T extends ArtifactSummary>(out: T): T {
   const c = out.comments;
-  if (c === undefined) return out;
+  const chat = out.chat;
+  if (c === undefined && chat === undefined) return out;
   const k = out.commenters;
   delete out.comments;
   delete out.commenters;
-  out.comments = c;
+  delete out.chat;
+  if (c !== undefined) out.comments = c;
   if (k !== undefined) out.commenters = k;
+  if (chat !== undefined) out.chat = chat;
   return out;
 }
 
