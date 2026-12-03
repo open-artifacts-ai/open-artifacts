@@ -49,18 +49,6 @@ export function mountSites(app: AppType): void {
 
   app.delete(`${R.sites}/:host`, async (c) => {
     const user = requireUser(c);
-    // biome-ignore lint/suspicious/noConsole: debug
-    console.log(
-      "SITE-WRITE",
-      c.req.method,
-      c.req.path,
-      "auth=",
-      c.get("authMethod"),
-      "authz=",
-      c.req.header("authorization") !== undefined,
-      "interactive=",
-      interactiveSession(c),
-    );
     if (!interactiveSession(c)) throw notFound();
     const host = siteHost(c.req.param("host") ?? "");
     if (host === null) throw notFound();
