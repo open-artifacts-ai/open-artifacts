@@ -65,8 +65,10 @@ export const SAVE_FAILED_RETRY = "Try again";
  */
 export const CANT_CONNECT =
   "Can't connect right now. You can read, and editing comes back when it reconnects.";
-/** How long "Reconnecting…" shows before CANT_CONNECT joins it. */
+/** Wait before the auth-resume or generic failed-connection notice. */
 export const STALLED_MS = 30_000;
+/** An opaque failed initial upgrade cannot identify HTTP status or retry time. */
+export const CONNECTION_DELAYED = "Connection delayed. Retrying automatically.";
 /** While logged out, how often to ask whether the viewer signed in again. */
 export const AUTH_POLL_MS = 15_000;
 /** Where LOG_IN goes: sign in, then back to this page. */
@@ -176,7 +178,7 @@ export interface DocSnapshot {
    * socket: it keeps retrying, read-only, until a hello.
    */
   reconnecting: boolean;
-  /** reconnecting for STALLED_MS or more. */
+  /** Auth-resume reconnect or opaque prehello failures delayed for STALLED_MS. */
   stalled: boolean;
 }
 
@@ -203,7 +205,8 @@ export function roomNotice(s: DocSnapshot): {
       : { text: LOGGED_OUT_UNSENT, login: LOG_IN, tone: "warning" };
   if (s.ended === "save_failed")
     return { text: SAVE_FAILED, retry: SAVE_FAILED_RETRY, tone: "warning" };
-  if (s.stalled) return { text: CANT_CONNECT };
+  if (s.stalled && !s.ended)
+    return { text: s.reconnecting ? CANT_CONNECT : CONNECTION_DELAYED };
   if (s.ended === "access_removed") return { text: ACCESS_REMOVED };
   if (s.ended === "not_found") return { text: NOT_FOUND };
   if (s.ended === "bad_frame") return { text: BAD_FRAME };
@@ -387,6 +390,15 @@ export function createDocRoom(
   // Resumed with nothing unsent and refused: see DocSnapshot.reconnecting.
   let reconnecting = false;
   let stalled = false;
+  // Separate the generic delay from the auth-resume notice/timer. Both use
+  // the existing snapshot flag, without changing authentication transitions.
+  let connectionDelayed = false;
+  let connectionDelayTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearConnectionDelay = () => {
+    clearTimeout(connectionDelayTimer);
+    connectionDelayTimer = undefined;
+    connectionDelayed = false;
+  };
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   const clearReconnecting = () => {
     reconnecting = false;
@@ -442,7 +454,7 @@ export function createDocRoom(
       ended,
       endSaved,
       reconnecting,
-      stalled,
+      stalled: stalled || connectionDelayed,
     };
     if (
       (Object.keys(next) as (keyof DocSnapshot)[]).every(
@@ -546,6 +558,7 @@ export function createDocRoom(
     ws.addEventListener?.("close", (ev) => {
       if (destroyed) return;
       const stop = (why: RoomEnd) => {
+        clearConnectionDelay();
         ended = why;
         provider.disconnect?.();
         publish();
@@ -561,6 +574,7 @@ export function createDocRoom(
       } else if (ev.code === 4404) stop("not_found");
       else if (ev.code === 4401) {
         // The reconnect (y-websocket's) re-authorizes with the cookie.
+        clearConnectionDelay();
         authProbe = true;
       } else if (authProbe && !welcomed.has(ws)) {
         if (!authChecking) {
@@ -629,6 +643,29 @@ export function createDocRoom(
             provider.disconnect?.();
             provider.connect?.();
           }, 0);
+      } else if (
+        ev.code === 1006 &&
+        !welcomed.has(ws) &&
+        !ended &&
+        !connectionDelayed &&
+        connectionDelayTimer === undefined
+      ) {
+        // A browser hides failed-upgrade HTTP status. Explain the delay,
+        // without claiming 429, inventing a countdown or changing retries.
+        connectionDelayTimer = setTimeout(() => {
+          connectionDelayTimer = undefined;
+          if (
+            destroyed ||
+            ended ||
+            synced ||
+            authProbe ||
+            probing ||
+            reconnecting
+          )
+            return;
+          connectionDelayed = true;
+          publish();
+        }, STALLED_MS);
       }
     });
     ws.onmessage = (e) => {
@@ -674,6 +711,7 @@ export function createDocRoom(
           probing = false;
           authProbe = false;
           resuming = false;
+          clearConnectionDelay();
           clearReconnecting();
           // The first frame: the role comes from the server only.
           role = frame.role === "edit" ? "edit" : "read";
@@ -807,6 +845,7 @@ export function createDocRoom(
   };
   const onSync = (state: boolean) => {
     synced = state;
+    if (state) clearConnectionDelay();
     // The sync exchange sends everything written while away, but only an
     // edit socket's edits are kept: a read socket's are dropped by the room
     // (#2490), so they are still unsent.
@@ -817,6 +856,7 @@ export function createDocRoom(
   // room lacks, so edits written before the cut (kept in this Y.Doc) arrive.
   // Stops for good (the socket's close handler has its own stop).
   function endRoom(why: RoomEnd) {
+    clearConnectionDelay();
     ended = why;
     provider.disconnect?.();
     publish();
@@ -874,6 +914,7 @@ export function createDocRoom(
     },
     destroy(discard = false) {
       destroyed = true;
+      clearTimeout(connectionDelayTimer);
       clearTimeout(stallTimer);
       clearTimeout(batchTimer);
       clearTimeout(drainTimer);

@@ -35,6 +35,7 @@ import {
   shortcutText,
   Toolbar,
 } from "../src/viewer/doc/Toolbar";
+import { CONNECTION_DELAYED, STALLED_MS } from "../src/viewer/doc/useDocRoom";
 import { installClock, settle } from "./clock";
 import { type FakeProvider, fakeProviders } from "./doc-fake-provider";
 
@@ -1016,6 +1017,48 @@ describe("DocEditor", () => {
     render(<DocEditor {...base} canEdit={false} makeProvider={p.make} />);
     const title = await screen.findByRole("textbox", { name: "Title" });
     expect(title).toHaveAttribute("readonly");
+  });
+
+  it("shows the generic delayed-connection status until a real hello, and unmount cancels it", async () => {
+    const p = fakeProviders();
+    const view = render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const f = p.made.last;
+    if (!f) throw new Error("provider missing");
+    f.refuse = true;
+    act(() => {
+      f.connect();
+      f.close(1006);
+    });
+    act(() => vi.advanceTimersByTime(STALLED_MS - 1));
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("status")).toHaveTextContent(CONNECTION_DELAYED);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    f.refuse = false;
+    act(() => f.connect(false));
+    await screen.findByRole("toolbar");
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    view.unmount();
+    act(() => vi.advanceTimersByTime(STALLED_MS * 2));
+    expect(f.destroyed).toBe(true);
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+  });
+
+  it("unmount cancels the pending delayed-connection notice", () => {
+    const p = fakeProviders();
+    const view = render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const f = p.made.last;
+    if (!f) throw new Error("provider missing");
+    f.refuse = true;
+    act(() => {
+      f.connect();
+      f.close(1006);
+    });
+    view.unmount();
+    act(() => vi.advanceTimersByTime(STALLED_MS * 2));
+    expect(f.destroyed).toBe(true);
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
   });
 
   describe("the wire spec", () => {
