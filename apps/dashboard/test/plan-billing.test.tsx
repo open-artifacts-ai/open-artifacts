@@ -529,6 +529,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(pay()).toBeNull();
   });
   it("trialing Solo with a customer: Pay buttons, no Manage billing", async () => {
+    pinNovember();
     mountHosted("/settings/plan", { billing: { ...TRIAL, hasCustomer: true } });
     await payShown();
   });

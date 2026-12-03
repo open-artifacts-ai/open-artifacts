@@ -75,7 +75,7 @@ describe("New doc (#1100)", () => {
       screen.getByRole("link", { name: "How to update this instance" }),
     ).toHaveAttribute(
       "href",
-      "https://open-artifacts.com/docs/self-hosting-costs",
+      "https://open-artifacts.com/llms.txt",
     );
     expect(
       screen.getByRole("link", { name: "See hosted plans" }),
