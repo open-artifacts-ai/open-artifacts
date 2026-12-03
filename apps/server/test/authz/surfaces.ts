@@ -1538,6 +1538,21 @@ export const SURFACES: readonly Surface[] = [
     })),
     "data",
   ),
+  mcp(
+    "list_chat",
+    "comments.read",
+    tool("list_chat", (id) => ({ id })),
+  ),
+  mcp(
+    "post_chat",
+    "comments.write",
+    tool(
+      "post_chat",
+      (id) => ({ id, text: "probe" }),
+      (o) =>
+        o.isError && /^forbidden: Only the page's linked agent/.test(o.text),
+    ),
+  ),
   // #682 comments over MCP. The write probes stop after the access rules at
   // a request that fails (an empty body; a thread that does not exist), so
   // nothing is written.

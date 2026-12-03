@@ -6627,6 +6627,36 @@ export class BusHub extends DurableObject<Env> {
     return "unbound";
   }
 
+  /** Resolve the page owner's selected session or role in this hub only. */
+  async chatTarget(ref: string) {
+    const role = ref.startsWith("role:");
+    const row = one<{
+      namespace: string;
+      name: string;
+      identityId: string;
+      machineId: string;
+      live: number;
+    }>(
+      this.ctx.storage.sql,
+      `select ${role ? "r.namespace" : "a.namespace"} as namespace, ${role ? "r.name" : "a.name"} as name, a.identity_id as identityId, a.machine_id as machineId, a.live
+         from agents a join machines m on m.id = a.machine_id
+         ${role ? "join roles r on r.org_id = a.org_id and r.agent_id = a.id" : ""}
+         where a.org_id = ? and m.revoked_at is null and a.identity_id is not null
+           and ${role ? "r.id" : "a.identity_id"} = ?
+         order by a.live desc, a.updated_at desc limit 1`,
+      OWNER_ORG_ID,
+      role ? ref.slice(5) : ref,
+    );
+    if (!row) return null;
+    const socket = row.live === 1 && liveSocket(this.ctx, row.machineId);
+    return {
+      namespace: row.namespace,
+      name: row.name,
+      identityId: row.identityId,
+      answering: !!socket && noticeGated(socket),
+    };
+  }
+
   /**
    * #1890: the identity of the agent at (namespace, name) in this member's own
    * hub, live or away, or null. Returns ONLY the opaque identity id and the
@@ -11577,7 +11607,7 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded) {
+    if (!roleId && !forwarded && n.kind !== "chat") {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (

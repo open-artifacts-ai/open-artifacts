@@ -21,6 +21,7 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
 /** `github` (#2619): a verified fixed-template GitHub event for a followed PR or repo. */
 export type NoticeKind =
+  | "chat"
   | "changed"
   | "comment"
   | "commented"
