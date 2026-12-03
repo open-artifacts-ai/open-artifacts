@@ -440,6 +440,8 @@ function notLinkedRefusal(
     structuredContent: { notLinked: line, retryable: true },
   };
 }
+/** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
+const PUBLISH_EXISTING = { artifact: "publish" } as const;
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -471,7 +473,19 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
         return guard(() => Promise.reject(e));
       }
       const refused = notLinkedRefusal(name, t);
-      if (refused) return refused;
+      if (refused) {
+        // #3593: an authorization denial wins over the link refusal. Only
+        // publish_artifact targets an existing artifact behind an org-level
+        // gate; check that artifact as edit_doc does before refusing.
+        const target = (args as { id?: unknown } | undefined)?.id;
+        if (name === "publish_artifact" && typeof target === "string")
+          try {
+            await enforce(PUBLISH_EXISTING, t.caller, t.env, () => target);
+          } catch (e) {
+            return guard(() => Promise.reject(e));
+          }
+        return refused;
+      }
       const r = (await withUnlinkedNote(name, t, run(tool, args, ctx))) as
         | CallToolResult
         | undefined;

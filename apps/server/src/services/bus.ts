@@ -418,8 +418,12 @@ export async function busPing(env: Env): Promise<boolean> {
   return (await within(hub.ping(), BUS_HUB_TIMEOUT_MS)) === true;
 }
 
-/** #3593: the most the link verdict RPC may delay a request. */
-export const LINK_VERDICT_MS = 400;
+/**
+ * #3593: the most the link verdict RPC may delay a request. The proof
+ * lookup's own bound: under CI load 400 ms made "unknown" verdicts, which
+ * refuse writes. Paid only when the hub is slow.
+ */
+export const LINK_VERDICT_MS = 1_500;
 
 /** #3593: what the hub said about a credential: linked before, never linked, or no answer. */
 export type LinkVerdict = "must" | "never" | "unknown";

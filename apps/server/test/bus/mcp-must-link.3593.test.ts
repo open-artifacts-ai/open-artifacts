@@ -239,6 +239,40 @@ describe("must-link when the hub cannot answer (#3593 review)", () => {
     }
   });
 
+  it("an authorization denial wins over the link refusal; the authorized write is still refused (#3593 review)", async () => {
+    // A: another member's private artifact.
+    const a = await member();
+    const aPat = await createPat(e, a.userId, "owner");
+    const ac = await connect(aPat.token, { env: e });
+    let aId: string;
+    try {
+      const r = await tool(ac, "publish_artifact", pub("Owner private"));
+      expect(r.isError, textOf(r)).toBeFalsy();
+      aId = (r.structuredContent as { id: string }).id;
+    } finally {
+      await close(ac);
+    }
+    // B: a member with a bus machine, hub down (verdict unknown).
+    const b = await bound(proofOf());
+    const bPat = await createPat(e, b.userId, "intruder");
+    const c = await connect(bPat.token, { env: downHub() });
+    try {
+      const denied = await tool(c, "publish_artifact", {
+        id: aId,
+        format: "markdown",
+        content: "v2",
+      });
+      expect(denied.isError).toBe(true);
+      expect(textOf(denied)).not.toMatch(/^not_linked: /);
+      expect(textOf(denied)).toMatch(/^(not_found|forbidden):/);
+      const own = await tool(c, "publish_artifact", pub("Own write"));
+      expect(own.isError).toBe(true);
+      expect(textOf(own)).toMatch(/^not_linked: /);
+    } finally {
+      await close(c);
+    }
+  });
+
   it("a member with no bus machine: nothing could have linked, so the write goes ahead", async () => {
     const m = await member();
     const pat = await createPat(e, m.userId, "no-machine");

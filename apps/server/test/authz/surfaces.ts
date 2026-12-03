@@ -3135,6 +3135,9 @@ export const PUBLIC_ROUTES: readonly string[] = [
   // handler) and its confirm page (the same rules); covered by
   // bus/reach.proposals.test.ts.
   "POST /api/v1/bus/reach/proposals",
+  // #3593: the member's link report for doctor (a machine token only,
+  // checked by the handler); covered by bus/link-report.3593.test.ts.
+  "GET /api/v1/bus/link-report",
   "GET /bus/reach/confirm",
   "GET /bus/reach/confirm/:token",
   "POST /bus/reach/confirm/view",
