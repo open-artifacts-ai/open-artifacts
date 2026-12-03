@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 
@@ -11,13 +12,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   writeFileSync(
     join(root, "wrangler.json"),
     JSON.stringify({
-      name: "slides-0063-rehearsal",
+      name: "slides-0065-rehearsal",
       compatibility_date: "2026-01-01",
       d1_databases: [
         {
           binding: "DB",
           database_name: "rehearsal",
-          database_id: "00000000-0000-0000-0000-000000000063",
+          database_id: "00000000-0000-0000-0000-000000000065",
         },
       ],
     }),
@@ -37,7 +38,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   };
   try {
     const names = readdirSync(migrations)
-      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0063_slides_format.sql")
+      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0065_slides_format.sql")
       .sort();
     for (const name of names.filter((n) => n.endsWith(".sql")))
       await apply(readFileSync(join(migrations, name), "utf8"));
@@ -93,7 +94,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     for (const table of ["artifacts", "versions"])
       for (const row of before[table] ?? []) row.slides = 0;
     await apply(
-      readFileSync(join(migrations, "0063_slides_format.sql"), "utf8"),
+      readFileSync(join(migrations, "0065_slides_format.sql"), "utf8"),
     );
     assert.deepEqual(await snapshot(), before);
     const afterSchema = await query(
@@ -140,7 +141,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       /CHECK constraint/,
     );
     await apply(
-      readFileSync(join(migrations, "0064_presenter_notes.sql"), "utf8"),
+      readFileSync(join(migrations, "0066_presenter_notes.sql"), "utf8"),
     );
     assert.deepEqual(
       await query(
@@ -165,3 +166,42 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     await platform.dispose();
   }
 }, 60_000);
+
+it("applies the complete clean migration chain and rejects duplicate raw ALTERs", () => {
+  const db = new DatabaseSync(":memory:");
+  const migrations = join(import.meta.dirname, "../../migrations");
+  try {
+    db.exec("PRAGMA foreign_keys=ON");
+    for (const name of readdirSync(migrations)
+      .filter((n) => /^\d{4}_.*\.sql$/.test(n))
+      .sort())
+      db.exec(readFileSync(join(migrations, name), "utf8"));
+    for (const table of ["artifacts", "versions"]) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+      assert.ok(
+        columns.some(
+          (column) =>
+            column.name === "slides" &&
+            column.notnull === 1 &&
+            column.dflt_value === "0",
+        ),
+      );
+    }
+    assert.ok(
+      db
+        .prepare("PRAGMA table_info(versions)")
+        .all()
+        .some(
+          (column) => column.name === "presenter_notes" && column.notnull === 0,
+        ),
+    );
+    for (const name of ["0065_slides_format.sql", "0066_presenter_notes.sql"])
+      assert.throws(
+        () => db.exec(readFileSync(join(migrations, name), "utf8")),
+        /duplicate column name/,
+      );
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    db.close();
+  }
+});
