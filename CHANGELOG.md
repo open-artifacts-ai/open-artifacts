@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.315.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.314.0...v0.315.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** pin HTML elements by heading or text ([#3644](https://github.com/open-artifacts-ai/open-artifacts/issues/3644)) ([#3675](https://github.com/open-artifacts-ai/open-artifacts/issues/3675)) ([884bc38](https://github.com/open-artifacts-ai/open-artifacts/commit/884bc382a8ec524acbebdcac39e8c323cf735038))
+* **sites:** custom-domain sites, Mode 1 ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313) Slice 1) ([#3674](https://github.com/open-artifacts-ai/open-artifacts/issues/3674)) ([a19812d](https://github.com/open-artifacts-ai/open-artifacts/commit/a19812d39fa8538828e5538068f754837f88f142))
+
 ## [0.314.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.313.0...v0.314.0) (2026-12-03)
 
 
