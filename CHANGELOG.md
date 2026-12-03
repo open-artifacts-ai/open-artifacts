@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.316.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.1...v0.316.0) (2026-12-03)
+
+
+### Features
+
+* **migrations:** drop the four dead notification settings columns ([#3024](https://github.com/open-artifacts-ai/open-artifacts/issues/3024) step 8) ([#3688](https://github.com/open-artifacts-ai/open-artifacts/issues/3688)) ([2498ff7](https://github.com/open-artifacts-ai/open-artifacts/commit/2498ff72f860e1e706fc3d9cf207d1fbf3f35f3d))
+
+
+### Bug Fixes
+
+* **billing:** let POST /seats through the billing gate ([#2580](https://github.com/open-artifacts-ai/open-artifacts/issues/2580)) ([#3693](https://github.com/open-artifacts-ai/open-artifacts/issues/3693)) ([b155c21](https://github.com/open-artifacts-ai/open-artifacts/commit/b155c21a7312c9bc92088ff109a829bced3bff86))
+
 ## [0.315.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.0...v0.315.1) (2026-12-03)
 
 
