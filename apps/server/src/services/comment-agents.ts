@@ -504,6 +504,7 @@ export function commentNoticeText(
   ownWords?: string,
   /** #3139: the comment your user typed (a mention, reply or question), so the agent needs no read. */
   typedText?: string,
+  workChoice = false,
 ): string {
   const both =
     ids?.threadId && ids.commentId && isId(ids.threadId) && isId(ids.commentId);
@@ -550,7 +551,9 @@ export function commentNoticeText(
             ? kind === "answered"
               ? ANSWERED_YOURS_TAIL
               : YOUR_USER_TAIL
-            : OTHERS_TAIL,
+            : kind === "answered" && workChoice
+              ? "A teammate decided. Follow the work choice only if answer.workChoice is true on this read."
+              : OTHERS_TAIL,
         ]),
   ].join("\n");
 }
@@ -671,6 +674,7 @@ export async function notifyAnswered(
   budgetMs = FANOUT_BUDGET_MS,
   /** #2895: the answer is the person's own words (their own user's, typed): sent in the text. */
   ownWords?: string,
+  workChoice = false,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
@@ -707,6 +711,8 @@ export async function notifyAnswered(
         { threadId, commentId, artifactId },
         fromYourUser,
         ownWords,
+        undefined,
+        workChoice,
       ),
       coalesceKey: `${artifactId}:${commentId}:answered`,
       notBefore: Date.now() + ANSWER_WINDOW_MS,

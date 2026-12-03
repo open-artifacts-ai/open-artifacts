@@ -1434,6 +1434,24 @@ export const maskBody = (body: string, pairs: [string, string][]): string => {
 const isTyped = (a: StoredActor): boolean =>
   a.kind === "user" && a.typed === true && !a.agent;
 
+/** A named teammate settled a work choice. The reading agent is checked separately. */
+export function teammateWorkChoice(ask: StoredAsk, askerId: string): boolean {
+  const answer = ask.answer;
+  return !!(
+    ask.decider &&
+    ask.decider !== askerId &&
+    answer &&
+    answer.by.ref === ask.decider &&
+    isTyped(answer.by) &&
+    answer.ownWords === undefined &&
+    !ask.replacedBy &&
+    !ask.withdrawn &&
+    !ask.confirm &&
+    !ask.options.some((option) => option.action) &&
+    ask.options.some((option) => option.id === answer.optionId)
+  );
+}
+
 /**
  * #2381: the decision this one changed: the decider's latest pick that is
  * not the current decision's option (none for a first decision).
@@ -1635,6 +1653,13 @@ const commentOfRaw = (
                     ...wasOf(c.ask),
                     ...(c.ask.answer.verified
                       ? { verified: c.ask.answer.verified }
+                      : {}),
+                    ...(viewer.agent &&
+                    c.author.kind === "user" &&
+                    c.author.ref === viewer.userId &&
+                    askedByViewer(c, viewer) &&
+                    teammateWorkChoice(c.ask, c.author.ref)
+                      ? { workChoice: true as const }
                       : {}),
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
@@ -2019,6 +2044,7 @@ export async function listComments(
           at: ans.at,
           by: ans.by.name,
           yes: ans.yes === true,
+          ...(ans.workChoice ? { workChoice: true } : {}),
         });
       if (m !== undefined && mentionHit(c, viewer, m, callerRoleIds))
         mentions.push({
@@ -3881,6 +3907,7 @@ export async function answerAsk(
           c.ask.answer.by.ref === c.author.ref
           ? ownWords
           : undefined,
+        decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
       ),
     );
   return commentView(env, c, viewer);
