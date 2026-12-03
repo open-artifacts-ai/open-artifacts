@@ -412,8 +412,15 @@ export async function busPing(env: Env): Promise<boolean> {
   return (await within(hub.ping(), BUS_HUB_TIMEOUT_MS)) === true;
 }
 
-/** `p`, or null once `ms` passes (the promise keeps running; its rejection is logged). */
-async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+/**
+ * `p`, or null once `ms` passes (the promise keeps running; its rejection is
+ * logged). `ms` null awaits `p` itself with no deadline (tests only, #2700).
+ */
+export async function within<T>(
+  p: Promise<T>,
+  ms: number | null,
+): Promise<T | null> {
+  if (ms === null) return await p;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => {
     timer = setTimeout(() => r(null), ms);
@@ -707,7 +714,7 @@ export async function agentIdentityOf(
           ? await hub.identityOf(address.namespace, address.name)
           : null;
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
   } catch (e) {
     logError("bus_identity_lookup_failed", e);
@@ -762,7 +769,7 @@ export async function agentFacesOf(
           await Promise.all(chunks.map((ids) => hub.namesOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const { identityId, ...face } of rows ?? []) out.set(identityId, face);
   } catch (e) {
@@ -797,7 +804,7 @@ export async function roleFacesOf(
           await Promise.all(chunks.map((ids) => hub.rolesOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const r of rows ?? []) out.set(r.roleId, r);
   } catch (e) {
@@ -827,7 +834,7 @@ export async function roleHolderFor(
         if (!hub) return null;
         return hub.roleHolderFor(identityId, originAt);
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
   } catch (e) {
     logError("bus_role_holder_lookup_failed", e);
@@ -860,7 +867,7 @@ export async function agentsWaitingOn(
           await Promise.all(chunks.map((ids) => hub.waitingOf(ids)))
         ).flat();
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     for (const r of rows ?? []) out.set(r.identityId, r.since);
   } catch (e) {
@@ -907,7 +914,7 @@ export async function agentsBusyOn(
         if (!hub) return null;
         return hub.busyOf({ identities, roles, names });
       })(),
-      LINK_LOOKUP_MS,
+      lookupBounds.link,
     );
     if (!res) return out;
     for (const r of res.identities) out.identities.set(r.id, r.since);
@@ -921,6 +928,14 @@ export async function agentsBusyOn(
 
 /** #1822: how long an identity or name lookup waits before it gives up. */
 export const LINK_LOOKUP_MS = 300;
+
+/**
+ * The bound the lookups above read at call time (#2700). Production never
+ * changes it, so a slow hub still fails soft after LINK_LOOKUP_MS. A test that
+ * asserts live faces sets `link` to null: the lookup then awaits the hub's
+ * actual reply, and the test runner's own timeout bounds a hung hub.
+ */
+export const lookupBounds: { link: number | null } = { link: LINK_LOOKUP_MS };
 
 /**
  * #2110: the most /mcp waits for a proof lookup (lookupProof only) before the

@@ -13,10 +13,11 @@ import {
   R,
   type VersionInfo,
 } from "@oa/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { faceOf } from "../../src/services/agent-display.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -102,7 +103,16 @@ async function rosterOf(artifactId: string, cookie: string | null) {
 
 describe("role-keyed agent entries carry the live holder's face (#3452)", () => {
   const clients: Awaited<ReturnType<typeof connect>>[] = [];
-  afterAll(() => Promise.all(clients.map((c) => close(c))));
+  // #2700: every face below needs a hub answer. Under the 300 ms production
+  // bound a loaded shard can answer late, and the view then drops the face
+  // (fail-soft), so this suite waits for the hub's answer instead of the clock.
+  beforeAll(() => {
+    lookupBounds.link = null;
+  });
+  afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
+    await Promise.all(clients.map((c) => close(c)));
+  });
 
   it("auto name-role publisher carries live holder's linked/product/animal in pageAgent, thread agents, mentions and @ menu, and follows handover", async () => {
     const owner = await member();
