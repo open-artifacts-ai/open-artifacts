@@ -33,6 +33,13 @@ import {
 } from "./follows.js";
 import { getUser } from "./users.js";
 
+/**
+ * #3649 (Leo, 2026-12-03): "If you respond in the artifact don't reply here as well", for any OA
+ * agent. Every comment notice that names its thread ends with this line.
+ */
+export const THREAD_ONLY =
+  "Reply in the thread only; say nothing about it in your chat.";
+
 /** Most members whose agents the roster reads (each is a few D1 reads and, listed, a hub read). */
 export const ROSTER_MEMBERS = 25;
 
@@ -517,9 +524,11 @@ export function commentNoticeText(
         ? [
             `Reply: add_comment ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, body: "..." })}`,
             `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
+            THREAD_ONLY,
           ]
         : [
             `Read just this thread: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
+            THREAD_ONLY,
           ]
       : [];
   return [
