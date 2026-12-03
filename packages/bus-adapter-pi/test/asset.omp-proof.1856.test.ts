@@ -315,7 +315,7 @@ describe("omp session proof on /mcp (#1856)", () => {
     expect(d.proofs()).toHaveLength(0);
   });
 
-  it("keeps the header across a lost link and replaces it at the next bind", async () => {
+  it("keeps the header across a lost link and the next bind offers the same proof (#3593)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const d = await daemon(["link"]);
     await bind(d);
@@ -324,24 +324,22 @@ describe("omp session proof on /mcp (#1856)", () => {
     // While the link is down the last header stays.
     await call(MCP, { headers: OWN });
     expect(headerOf(seen.at(-1) as Seen)).toBe(first);
-    // The link comes back after the retry delay (3 s) with a new proof.
+    // The link comes back after the retry delay (3 s), offering the same proof.
     let faked = 0;
     await vi.waitFor(
       async () => {
         await vi.advanceTimersByTimeAsync(500);
         faked += 500;
         expect(faked).toBeLessThanOrEqual(10_000);
-        await call(MCP, { headers: OWN });
-        const now = headerOf(seen.at(-1) as Seen);
-        expect(now).not.toBeNull();
-        expect(now).not.toBe(first);
+        expect(d.proofs()).toHaveLength(2);
       },
       { timeout: 5_000, interval: 5 },
     );
-    const second = headerOf(seen.at(-1) as Seen) as string;
+    await call(MCP, { headers: OWN });
+    expect(headerOf(seen.at(-1) as Seen)).toBe(first);
     expect(d.proofs().map((f) => f.hash)).toEqual([
       sha(first as string),
-      sha(second),
+      sha(first as string),
     ]);
   });
 

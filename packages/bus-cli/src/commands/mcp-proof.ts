@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  claudeSessionsDir,
+  daemonSocketPath,
+  readSessionFile,
+} from "@oa/bus-adapter-claude-code";
 import {
   claudePendingDir,
   claudeProcStartOf,
@@ -16,6 +20,7 @@ import {
   type LinkProofReply,
   systemTool,
 } from "@oa/bus-ipc";
+import { PS_TIMEOUT_MS } from "@oa/bus-ipc/process-start";
 import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
@@ -59,6 +64,120 @@ export function parsePs(out: string): { ppid: number; name: string } | null {
   return { ppid: Number(m[1]), name: isClaude(comm) ? comm : basename(comm) };
 }
 
+/** One row of the process table: parent, executable name, and start time as Claude writes procStart. */
+export type PsRow = { ppid: number; name: string; start: string };
+
+/**
+ * `ps -A -o pid=,ppid=,lstart=,comm=` output, one row per process. lstart is
+ * always five fields (`Wed Dec  3 10:00:00 2026`) and keeps its own spacing,
+ * the form Claude writes as procStart. Lines that do not parse are skipped.
+ */
+export function parsePsSnapshot(out: string): Map<number, PsRow> {
+  const rows = new Map<number, PsRow>();
+  for (const line of out.split("\n")) {
+    const m =
+      /^\s*(\d+)\s+(\d+)\s+(\S{3} \S{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.+)$/.exec(
+        line,
+      );
+    if (!m) continue;
+    const comm = (m[4] as string).trim();
+    rows.set(Number(m[1]), {
+      ppid: Number(m[2]),
+      name: isClaude(comm) ? comm : basename(comm),
+      start: m[3] as string,
+    });
+  }
+  return rows;
+}
+
+/**
+ * #3593: the whole process table from ONE `ps` (macOS and other non-Linux
+ * systems), bounded by PS_TIMEOUT_MS. Null when ps fails or times out. The
+ * helper used to fork `ps` once per ancestor and again per check (8 to 20
+ * forks), which a loaded Mac could not finish inside Claude's wait.
+ */
+function psSnapshot(): Map<number, PsRow> | null {
+  try {
+    const out = execFileSync(
+      systemTool("ps"),
+      ["-A", "-o", "pid=,ppid=,lstart=,comm="],
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+        // Claude writes procStart as `TZ=UTC LC_ALL=C ps -o lstart=`.
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      },
+    );
+    const rows = parsePsSnapshot(out);
+    return rows.size > 0 ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The procStart Claude wrote in its own `<pid>.json` (#3593 fallback: no fork). */
+export function sessionFileStart(
+  pid: number,
+  dir: string = claudeSessionsDir(),
+): string | null {
+  const f = readSessionFile(dir, pid);
+  if (f.state !== "ok") return null;
+  const start = f.rec.procStart;
+  return typeof start === "string" && start.length > 0 ? start : null;
+}
+
+/**
+ * #3593: the helper's process reads. Linux reads /proc (no fork). Elsewhere
+ * the first read takes one `ps` snapshot that every later read in this run
+ * uses; only when that snapshot fails does a read fall back to one `ps` for
+ * that pid. A start time falls back to the session file Claude wrote.
+ */
+export function processReads(
+  opts: {
+    linux?: boolean;
+    snapshot?: () => Map<number, PsRow> | null;
+    readProc?: (pid: number) => { ppid: number; name: string } | null;
+    procStart?: (pid: number) => string | null;
+    sessionStart?: (pid: number) => string | null;
+  } = {},
+): {
+  proc: ProofDeps["proc"];
+  procStart: (pid: number) => string | null;
+} {
+  const linux = opts.linux ?? process.platform === "linux";
+  const read = opts.readProc ?? readProc;
+  const liveStart = opts.procStart ?? claudeProcStartOf;
+  const fileStart =
+    opts.sessionStart ?? ((pid: number) => sessionFileStart(pid));
+  let snap: Map<number, PsRow> | null | undefined;
+  const table = () => {
+    if (snap === undefined) snap = (opts.snapshot ?? psSnapshot)();
+    return snap;
+  };
+  return {
+    proc: (pid) => {
+      if (linux) return read(pid);
+      const t = table();
+      if (!t) return read(pid);
+      const row = t.get(pid);
+      return row ? { ppid: row.ppid, name: row.name } : null;
+    },
+    procStart: (pid) => {
+      let start: string | null = null;
+      if (linux) {
+        try {
+          start = liveStart(pid);
+        } catch {}
+      } else {
+        start = table()?.get(pid)?.start ?? null;
+      }
+      return start ?? fileStart(pid);
+    },
+  };
+}
+
 /** `/proc` on Linux; `ps` elsewhere. */
 function readProc(pid: number): { ppid: number; name: string } | null {
   try {
@@ -75,7 +194,11 @@ function readProc(pid: number): { ppid: number; name: string } | null {
     const out = execFileSync(
       systemTool("ps"),
       ["-o", "ppid=,comm=", "-p", String(pid)],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
     ).trim();
     return parsePs(out);
   } catch {
@@ -123,8 +246,7 @@ export async function mcpProof(
   opts: { tokenFile?: string; instance?: string },
   ctx: Ctx,
   deps: ProofDeps = {
-    proc: readProc,
-    procStart: claudeProcStartOf,
+    ...processReads(),
     link: (pid, hash, instance) =>
       daemonLinkProofResult({
         path: daemonSocketPath(ctx.home),

@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -742,10 +743,6 @@ describe("oa-bus agy-watch (agy S3)", () => {
   });
 
   for (const [what, change] of [
-    [
-      "another conversation than the one the hook recorded",
-      { conversationId: "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f" },
-    ],
     ["a record of an earlier agy process with this pid", { procStart: "t-1" }],
   ] as const)
     it(`never hands agy a message for ${what}`, async () => {
@@ -763,6 +760,45 @@ describe("oa-bus agy-watch (agy S3)", () => {
       w.tick();
       await w.run;
     });
+
+  it("never hands agy a message for a conversation the hook never recorded for this process (#3593)", async () => {
+    const { ctx, conv, start, send, calls, up } = await setup();
+    const w = start(W1);
+    await up();
+    await until(() => expect(w.clients).toHaveLength(1));
+    // The hook's record of A is gone and only another conversation is recorded.
+    rmSync(
+      join(ctx.home, "antigravity", `${AGY}.conv.${conv.conversationId}.json`),
+    );
+    writeAgyConversation(
+      ctx.home,
+      { ...conv, conversationId: "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f" },
+      () => true,
+    );
+    const id = send();
+    await until(() => expect(w.failed).toContain(id));
+    expect(calls).toHaveLength(0);
+    starts.delete(AGY);
+    w.tick();
+    await w.run;
+  });
+
+  it("hands agy a message for a joined conversation that is not the one shown last (#3593)", async () => {
+    const { ctx, conv, start, send, calls, acked, up } = await setup();
+    const w = start(W1);
+    await up();
+    await until(() => expect(w.clients).toHaveLength(1));
+    // A subagent's hook ran after A's: B is the one shown last, A still joined.
+    const B = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    writeAgyConversation(ctx.home, { ...conv, conversationId: B }, () => true);
+    const id = send();
+    await until(() => expect(acked(id)).toBe(1));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ conversation: conv.conversationId });
+    starts.delete(AGY);
+    w.tick();
+    await w.run;
+  });
 
   it("a watcher that died is asked for again at the next model call, and the message held meanwhile arrives once", async () => {
     const { ctx, start, send, acked, calls, up } = await setup();

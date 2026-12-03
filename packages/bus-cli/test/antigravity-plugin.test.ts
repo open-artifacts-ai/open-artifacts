@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -17,6 +18,7 @@ import {
   busHome,
   daemonSocketPath,
   readAgyConversation,
+  writeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 import { HelloRefused, serveDaemon } from "@oa/bus-ipc";
@@ -51,7 +53,7 @@ import { type Fake, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 const BIN = ["/opt/node/bin/node", "/h/.oa-bus/bin/oa-bus.js"];
 const REF = "0b7e6a9c-1f2d-4c3b-9a8e-7d6c5b4a3f21";
 /** The default-home hook command an earlier build wrote: no pin, so it followed the agy process's OA_BUS_HOME. */
-const LEGACY_HOOK = `f="\${OA_BUS_HOME:-$HOME/.oa-bus}/antigravity/$PPID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null; then echo '{}'; else exec '/opt/node/bin/node' '/h/.oa-bus/bin/oa-bus.js' 'agy-hello'; fi`;
+const LEGACY_HOOK = `f="\${OA_BUS_HOME:-$HOME/.oa-bus}/antigravity/$PPID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null; then echo '{}'; else exec '/opt/node/bin/node' '/h/.oa-bus/bin/oa-bus.js' 'agy-hello'; fi`;
 
 function setup(env: Record<string, string> = {}): {
   h: string;
@@ -217,7 +219,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     // packages/bus-daemon/test/antigravity.starting.test.ts copies this shape
     // (pinnedHook); a change here must change it there.
     expect(agyHookCommand(["/bin/oa-bus"], "/tmp/it's here/.oa-bus")).toBe(
-      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$d/$PPID.json" 2>/dev/null && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$d/$PPID.watch.json" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
+      `export OA_BUS_HOME='/tmp/it'\\''s here/.oa-bus'; d="$OA_BUS_HOME/antigravity"; f="$d/$PPID.conv.$ANTIGRAVITY_CONVERSATION_ID.json"; if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ "\${#ANTIGRAVITY_CONVERSATION_ID}" -le 128 ] && case "$ANTIGRAVITY_CONVERSATION_ID" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) false;; *) true;; esac && grep -qF "\\"conversationId\\":\\"$ANTIGRAVITY_CONVERSATION_ID\\"" "$f" 2>/dev/null && w="$d/$PPID.watch.json" && p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' "$w" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && s=$(sed -n 's/.*"agyStart":"\\([^"]*\\)".*/\\1/p' "$w" 2>/dev/null) && c=$(sed -n 's/.*"procStart":"\\([^"]*\\)".*/\\1/p' "$f" 2>/dev/null) && [ -n "$s" ] && [ "$s" = "$c" ] && { cmp -s "$f" "$d/$PPID.json" 2>/dev/null || { cp "$f" "$d/$PPID.json.$$.tmp" 2>/dev/null && mv "$d/$PPID.json.$$.tmp" "$d/$PPID.json"; }; }; then echo '{}'; else exec '/bin/oa-bus' 'agy-hello'; fi`,
     );
   });
 
@@ -236,16 +238,13 @@ describe("the oa-bus agy plugin (agy S2)", () => {
         },
       }).trim();
     expect(run(REF)).toBe("ran agy-hello");
-    mkdirSync(join(h, "antigravity"), { recursive: true });
-    writeFileSync(
-      join(h, "antigravity", `${process.pid}.json`),
-      JSON.stringify({
-        pid: process.pid,
-        procStart: "t0",
-        conversationId: REF,
-        cwd: "/w",
-      }),
-    );
+    // The hook's own writer: the shown-last file and the conversation's own.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t0",
+      conversationId: REF,
+      cwd: "/w",
+    });
     // agy S3: recorded, but no watcher yet: Node asks the session to start it.
     expect(run(REF)).toBe("ran agy-hello");
     const watch = (pid: number) =>
@@ -264,6 +263,118 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     );
     watch(dead);
     expect(run(REF)).toBe("ran agy-hello");
+  });
+
+  it("an id that could leave the directory names no file and the hook falls through to Node (#3593)", () => {
+    const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
+    const cmd = agyHookCommand(["/bin/echo", "ran"], h);
+    const run = (conv: string) =>
+      execFileSync("/bin/sh", ["-c", cmd], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: h,
+          ANTIGRAVITY_CONVERSATION_ID: conv,
+        },
+      }).trim();
+    writeFileSync(
+      join(h, "evil.json"),
+      JSON.stringify({ pid: process.pid, conversationId: "../evil" }),
+    );
+    const sub = join(h, "antigravity");
+    for (const id of ["../evil", "a/b", "..", "x.y", "ABC", "a".repeat(129)]) {
+      writeAgyConversation(h, {
+        pid: process.pid,
+        procStart: "t0",
+        conversationId: id,
+        cwd: "/w",
+      });
+      writeFileSync(
+        join(sub, `${process.pid}.watch.json`),
+        `${JSON.stringify({ pid: process.pid, procStart: "w0", agyStart: "t0" })}\n`,
+      );
+      expect(run(id)).toBe("ran agy-hello");
+    }
+    // Only the shown-last file, the watch file, and hashed records (never a
+    // name made of the id) in the state dir; nothing outside it.
+    expect(
+      readdirSync(sub)
+        .filter((n) => !/\.convx\.[0-9a-f]{64}\.json$/.test(n))
+        .sort(),
+    ).toEqual([`${process.pid}.json`, `${process.pid}.watch.json`]);
+    expect(readdirSync(h).sort()).toEqual(["antigravity", "evil.json"]);
+  });
+
+  it("a record left by an earlier process on a reused pid never takes the fast path (#3593)", () => {
+    const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
+    const cmd = agyHookCommand(["/bin/echo", "ran"], h);
+    const run = (conv: string) =>
+      execFileSync("/bin/sh", ["-c", cmd], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: h,
+          ANTIGRAVITY_CONVERSATION_ID: conv,
+        },
+      }).trim();
+    // The old process's conversation record, left behind on this pid.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t-old",
+      conversationId: REF,
+      cwd: "/w",
+    });
+    // The new process (start t-new) has a live watcher of its own.
+    writeFileSync(
+      join(h, "antigravity", `${process.pid}.watch.json`),
+      `${JSON.stringify({ pid: process.pid, procStart: "w0", agyStart: "t-new" })}\n`,
+    );
+    expect(run(REF)).toBe("ran agy-hello");
+    // The shown-last file was not overwritten from the stale record either.
+    writeAgyConversation(h, {
+      pid: process.pid,
+      procStart: "t-new",
+      conversationId: "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f",
+      cwd: "/w",
+    });
+    expect(run(REF)).toBe("ran agy-hello");
+    expect(readAgyConversation(h, process.pid)?.procStart).toBe("t-new");
+  });
+
+  it("conversations alternating on one agy process each hit their own fast path, and the shell keeps the shown-last record current (#3593)", () => {
+    const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
+    const cmd = agyHookCommand(["/bin/echo", "ran"], h);
+    const OTHER = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
+    const run = (conv: string) =>
+      execFileSync("/bin/sh", ["-c", cmd], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: h,
+          ANTIGRAVITY_CONVERSATION_ID: conv,
+        },
+      }).trim();
+    const rec = (conversationId: string) => ({
+      pid: process.pid,
+      procStart: "t0",
+      conversationId,
+      cwd: "/w",
+    });
+    writeAgyConversation(h, rec(REF));
+    writeAgyConversation(h, rec(OTHER));
+    writeFileSync(
+      join(h, "antigravity", `${process.pid}.watch.json`),
+      `${JSON.stringify({ pid: process.pid, procStart: "w0", agyStart: "t0" })}\n`,
+    );
+    // The last join (OTHER) is the one shown; REF still has its own record.
+    expect(readAgyConversation(h, process.pid)?.conversationId).toBe(OTHER);
+    for (const c of [REF, OTHER, REF, OTHER]) {
+      expect(run(c)).toBe("{}");
+      expect(readAgyConversation(h, process.pid)?.conversationId).toBe(c);
+    }
+    // A conversation never joined goes to Node, and leaves the record alone.
+    expect(run("9a9a9a9a-0000-4000-8000-000000000001")).toBe("ran agy-hello");
+    expect(readAgyConversation(h, process.pid)?.conversationId).toBe(OTHER);
   });
 
   it("the daemon reads the home the hook sends sessions to: default, or the moved one (agy S2b)", () => {
