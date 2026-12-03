@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.329.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.328.1...v0.329.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** record unanimous team sign-offs ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3771](https://github.com/open-artifacts-ai/open-artifacts/issues/3771)) ([52ed2cf](https://github.com/open-artifacts-ai/open-artifacts/commit/52ed2cfae911b6f3e4d4aab8e7192acb299f44f7))
+
 ## [0.328.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.328.0...v0.328.1) (2026-12-03)
 
 
