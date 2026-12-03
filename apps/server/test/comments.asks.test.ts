@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type ArtifactAgent,
+  ASK_ACTIONS,
   AskInputSchema,
   type BusNotice,
   type Comment,
@@ -25,6 +26,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import type { StoredAsk } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -46,6 +48,7 @@ import {
   type CommentWho,
   listComments,
   takeBackAsk,
+  teammateWorkChoice,
 } from "../src/services/comments.js";
 import { follow } from "../src/services/follows.js";
 import { deferItem } from "../src/services/inbox.js";
@@ -1399,6 +1402,61 @@ describe("Decisions data (#2381 S2, #2323)", () => {
   });
 });
 
+describe("a teammate's work choice (#2381 S3)", () => {
+  const answer = {
+    optionId: "wide",
+    at: "2026-11-13T12:00:00Z",
+    by: { kind: "user", ref: "editor", typed: true },
+  } as const;
+  const ask: StoredAsk = {
+    question: "Which layout?",
+    options: OPTS,
+    to: [],
+    closed: false,
+    decider: "editor",
+    answer,
+  };
+
+  it.each(ASK_ACTIONS)(
+    "excludes the entire ask if any option names %s",
+    (action) => {
+      expect(
+        teammateWorkChoice(
+          {
+            ...ask,
+            options: [...OPTS, { id: "other", label: "Other", action }],
+          },
+          "owner",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("requires a current typed option from the named teammate on a work ask", () => {
+    expect(teammateWorkChoice(ask, "owner")).toBe(true);
+    const excluded: Partial<StoredAsk>[] = [
+      { confirm: "passkey" },
+      { replacedBy: "new" },
+      { withdrawn: { at: answer.at, by: answer.by } },
+      { decider: undefined },
+      { decider: "owner" },
+      { decider: "another" },
+      { answer: { ...answer, ownWords: "A different plan" } },
+      { answer: { ...answer, optionId: "unknown" } },
+      { answer: { ...answer, by: { kind: "user", ref: "editor" } } },
+      {
+        answer: {
+          ...answer,
+          by: { ...answer.by, agent: { name: "bot", via: null } },
+        },
+      },
+      { answer: { ...answer, by: { ...answer.by, kind: "guest" } } },
+    ];
+    for (const fields of excluded)
+      expect(teammateWorkChoice({ ...ask, ...fields }, "owner")).toBe(false);
+  });
+});
+
 describe("ask_answered notice (#1535)", () => {
   // The asker's address is read fresh from its owner's hub (#2224): stub hubs
   // and connected machines for this block only.
@@ -1811,6 +1869,45 @@ describe("ask_answered notice (#1535)", () => {
     expect(
       await yesFor({ name: "Other", version: null, via: via("tokA") }),
     ).toBe(false);
+  });
+
+  it("delivers the teammate’s typed work choice to the posting agent only", async () => {
+    const s = await setup();
+    const { t, cid } = await askFrom(owner, s.id, {
+      decider: { key: editor.userId },
+    });
+    const reader = (name: string): CommentViewer => {
+      const w = agentOf(owner, name, "ns-owner");
+      if (w.kind !== "user") throw new Error("expected an agent of the owner");
+      return { ...view(owner), agent: w.agent };
+    };
+    const posting = reader("Claude");
+    const result = async (v: CommentViewer) =>
+      (await listComments(E, s.id, "all", v)).threads.find((x) => x.id === t.id)
+        ?.comments[0]?.ask?.answer;
+    expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
+    expect(await result(posting)).toBeUndefined();
+    bus.clear();
+    expect((await answer(s.id, t.id, cid, editor, "wide")).status).toBe(200);
+    expect(answered()[0]?.notice.text).toContain("answer.workChoice");
+    const choice = { optionId: "wide", workChoice: true, yes: false };
+    expect(await result(posting)).toMatchObject(choice);
+    const compact = (await listComments(E, s.id, "all", posting, {
+      answeredSince: "1970-01-01T00:00:00Z",
+      compact: true,
+    })) as CompactCommentList;
+    expect(compact.answers).toMatchObject([choice]);
+    for (const v of [
+      reader("Other"),
+      view(owner),
+      view(editor),
+      { ...view(owner), agent: null },
+    ]) {
+      const other = await result(v);
+      expect(other?.optionId).toBe("wide");
+      expect(other?.workChoice).toBeUndefined();
+      expect(other?.yes).toBe(false);
+    }
   });
 
   it("answer.yes is true only for the agent that posted the ask (#2224)", async () => {

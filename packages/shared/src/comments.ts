@@ -226,6 +226,8 @@ export const CommentAskSchema = z
          * wrote (as themselves or through an agent). Never set by a client.
          */
         yes: z.boolean(),
+        /** The posting agent may follow this named teammate’s work choice. */
+        workChoice: z.literal(true).optional(),
       })
       .optional(),
     closed: z.boolean(),
@@ -451,6 +453,8 @@ export const CompactAnswerSchema = z.object({
   at: z.string(),
   by: z.string(),
   yes: z.boolean(),
+  /** The posting agent may follow this named teammate’s work choice. */
+  workChoice: z.literal(true).optional(),
 });
 export type CompactAnswer = z.infer<typeof CompactAnswerSchema>;
 
