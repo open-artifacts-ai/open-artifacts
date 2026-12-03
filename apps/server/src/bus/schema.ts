@@ -333,6 +333,22 @@ create table if not exists link_proposals (
 );
 create index if not exists link_proposals_machine on link_proposals(org_id, machine_id, created_at);
 
+-- #3593 must-link: the credentials (grant:<id> or token:<id>, ids only) that
+-- have proven a bus link, and a ring of the later proof-less write calls.
+-- New tables: create-if-not-exists adds them; wipe() deletes them.
+create table if not exists link_creds (
+  cred text primary key,
+  first_linked_at integer not null,
+  last_linked_at integer not null,
+  last_ref text
+);
+create table if not exists link_misses (
+  id integer primary key autoincrement,
+  at integer not null,
+  cred text not null,
+  why text not null
+);
+
 -- #1346 reach grants: what the member allowed a role to reach. One row per
 -- role (role_ns, lname) and target namespace; the holder is read from roles,
 -- so a vacant role gives no reach and a new holder inherits it. mode is

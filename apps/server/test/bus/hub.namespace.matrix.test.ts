@@ -656,6 +656,8 @@ describe("RPC surface", () => {
       "handOverRole",
       "identityOf",
       "installNow",
+      "linkReport",
+      "linkVerdict",
       "listLinks",
       "listReach",
       "listRoleProposals",

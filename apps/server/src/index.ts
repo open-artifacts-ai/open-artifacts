@@ -20,7 +20,7 @@ import {
   mcpUnauthorized,
 } from "./mcp/server.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
-import { busOn, hubNoticeDelivery } from "./services/bus.js";
+import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
@@ -88,6 +88,7 @@ async function mcpWithPatUnguarded(
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
+  const mustLink = await reportLink(env, user.id, `token:${pat.tokenId}`, link);
   const agent: AgentAttr = {
     name: pat.label,
     version: null,
@@ -95,6 +96,7 @@ async function mcpWithPatUnguarded(
     ...(link.late ? { [lateVersion]: link.late } : {}),
     ...(link.identity ? { identity: link.identity } : {}),
     ...(!link.identity && link.why ? { unlinked: link.why } : {}),
+    ...(mustLink ? { mustLink: true } : {}),
   };
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>

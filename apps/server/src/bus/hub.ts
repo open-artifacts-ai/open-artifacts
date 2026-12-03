@@ -111,6 +111,12 @@ import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
 import { PendingVersionLinks, type VersionTarget } from "./late-version.js";
 import {
+  type LinkReport,
+  type LinkVerdictArgs,
+  linkReport,
+  linkVerdict,
+} from "./link-creds.js";
+import {
   decideLinkProposal,
   expireLinkProposalsOfMachine,
   type LinkDecideResult,
@@ -6868,6 +6874,16 @@ export class BusHub extends DurableObject<Env> {
         since !== undefined ? { name, since } : { name },
       ),
     };
+  }
+
+  /** #3593: records whether a call of credential `cred` carried a valid link; answers whether the credential is must-link. Worker only. */
+  linkVerdict(a: LinkVerdictArgs): { mustLink: boolean } {
+    return linkVerdict(this.ctx.storage.sql, this.#now(), a);
+  }
+
+  /** #3593: the credentials that linked and the recent proof-less write calls (for `oa-bus doctor`). Worker only. */
+  linkReport(): LinkReport {
+    return linkReport(this.ctx.storage.sql);
   }
 
   /** #1299: answers true. Reads no member data and arms no alarm (the constructor still creates the schema); the hosted canary's liveness probe. */

@@ -35,6 +35,7 @@ import {
   type RoleTransferCounts,
 } from "@oa/shared";
 import type { Cred } from "../auth/cred.js";
+import type { LinkReport, LinkVerdictArgs } from "../bus/link-creds.js";
 import type {
   LinkDecideResult,
   LinkProposalAction,
@@ -74,6 +75,7 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo } from "../log.js";
 import { lookupUserGrant } from "../mcp/oauth-api.js";
+import { WRITE_TOOLS } from "../mcp/write-tools.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
 import {
@@ -160,6 +162,10 @@ export type BusHubRpc = {
     ticket?: string,
   ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }>;
   codexCallVerdict(thread: string, reason: CodexLinkReason): Promise<void>;
+  /** #3593: records whether a call of credential `cred` linked; answers whether it is must-link. */
+  linkVerdict(args: LinkVerdictArgs): Promise<{ mustLink: boolean }>;
+  /** #3593: the credentials that linked and the recent proof-less write calls. */
+  linkReport(): Promise<LinkReport>;
   /** True; reads no member data and arms no alarm (the reserved ping hub). */
   ping(): Promise<true>;
   /** #1317: one server notice for one address, sent as the reserved sender; see services/bus-delivery.ts. */
@@ -410,6 +416,56 @@ export async function busPing(env: Env): Promise<boolean> {
   if (!ns) throw new ApiError("not_found", "Not found");
   const hub = ns.get(ns.idFromName(BUS_PING_HUB_NAME)) as unknown as BusHubRpc;
   return (await within(hub.ping(), BUS_HUB_TIMEOUT_MS)) === true;
+}
+
+/** #3593: the most the link verdict RPC may delay a request. */
+export const LINK_VERDICT_MS = 400;
+
+/**
+ * #3593: tells the member's hub whether this call of credential `cred`
+ * ("grant:<id>" or "token:<id>") linked, and whether the credential is
+ * must-link (it has linked before). One RPC per request, skipped when there
+ * is nothing to record (not linked and not a write call). Never throws and
+ * never fails the request: any error or timeout answers false (not must-link).
+ */
+export async function reportLink(
+  env: Env,
+  userId: string,
+  cred: string,
+  link: { identity?: AgentIdentity; why?: UnlinkedWhy; writeCall?: boolean },
+): Promise<boolean> {
+  try {
+    if (!busOn(env)) return false;
+    const linked = link.identity !== undefined;
+    const call = link.writeCall === true;
+    if (!linked && !call) return false;
+    const hub = busHub(env, userId);
+    if (!hub) return false;
+    const r = await within(
+      hub.linkVerdict({
+        cred,
+        linked,
+        call,
+        ...(link.identity ? { ref: link.identity.identityId } : {}),
+        ...(link.why ? { why: link.why } : {}),
+      }),
+      LINK_VERDICT_MS,
+    );
+    return r?.mustLink === true;
+  } catch (e) {
+    logError("bus_link_verdict_failed", e);
+    return false;
+  }
+}
+
+/** #3593: the member's link report (credentials that linked, recent proof-less writes), or null without the bus. */
+export async function linkReportOf(
+  env: Env,
+  userId: string,
+): Promise<LinkReport | null> {
+  if (!busOn(env)) return null;
+  const hub = busHub(env, userId);
+  return hub ? await hub.linkReport() : null;
 }
 
 /** `p`, or null once `ms` passes (the promise keeps running; its rejection is logged). */
@@ -1129,6 +1185,25 @@ function takeProofArg(text: string): {
   }
 }
 
+/** #3593: whether a JSON-RPC body holds a tools/call of a write tool. Never throws. */
+function bodyHasWriteCall(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  try {
+    const msg: unknown = JSON.parse(text);
+    return (Array.isArray(msg) ? msg : [msg]).some((m) => {
+      if (m === null || typeof m !== "object") return false;
+      const r = m as { method?: unknown; params?: { name?: unknown } };
+      return (
+        r.method === "tools/call" &&
+        typeof r.params?.name === "string" &&
+        WRITE_TOOLS.has(r.params.name)
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** #2793 S3b: whether a JSON-RPC body (one message or a batch) holds a `tools/call`. Never throws. */
 function bodyHasToolsCall(text: string | undefined): boolean {
   if (text === undefined) return false;
@@ -1493,6 +1568,8 @@ export async function linkRequest(
   identity?: AgentIdentity;
   why?: UnlinkedWhy;
   late?: LateVersion;
+  /** #3593: the body holds a tools/call of a write tool. */
+  writeCall?: boolean;
 }> {
   const header = req.headers.get(LINK_PROOF_HEADER);
   const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
@@ -1540,13 +1617,14 @@ export async function linkRequest(
   }
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
+  const writeCall = bodyHasWriteCall(bodyText);
   const proof = header !== null ? header : argProof;
   if (proof === undefined) {
     if (busOn(env)) {
       const r = await linkWithoutProof(env, userId, bodyText, ctx);
       if (!r.identity && linkWhy !== undefined)
-        return { req: out, why: linkWhy };
-      return { req: out, ...r };
+        return { req: out, why: linkWhy, writeCall };
+      return { req: out, ...r, writeCall };
     }
     return { req: out };
   }
@@ -1557,7 +1635,7 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
-  return { req: out, ...r };
+  return { req: out, ...r, writeCall };
 }
 
 /**

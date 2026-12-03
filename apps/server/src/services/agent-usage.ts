@@ -39,6 +39,8 @@ export type AgentAttr = AgentRef & {
   identity?: AgentIdentity;
   /** Why this call carried no link (#2688): a fixed word, never an id or a hash. Server-internal; only a tool result's note reads it. */
   unlinked?: UnlinkedWhy;
+  /** #3593: this credential has linked before, so a proof-less write is refused (not_linked). Server-internal. */
+  mustLink?: boolean;
 };
 
 /** Why an MCP call is unlinked: the proof lookup's miss reasons (#2810, #2826), plus no_proof (none sent). */

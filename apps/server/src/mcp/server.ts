@@ -48,6 +48,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
+import { WRITE_TOOLS } from "./write-tools.js";
 
 export type McpContext = {
   env: Env;
@@ -394,6 +395,31 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
     set.every((k) => k === "id" || k === "visibility" || k === "message")
   );
 };
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  const a = t.agentNow();
+  if (!a?.mustLink || a.identity) return null;
+  const line =
+    unlinkedLine(a.unlinked) ?? "not linked: this call carried no link proof";
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `not_linked: This session has linked before but this call carried no valid link proof (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
+      },
+    ],
+    structuredContent: { notLinked: line, retryable: true },
+  };
+}
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -424,6 +450,8 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       } catch (e) {
         return guard(() => Promise.reject(e));
       }
+      const refused = notLinkedRefusal(name, t);
+      if (refused) return refused;
       const r = (await withUnlinkedNote(name, t, run(tool, args, ctx))) as
         | CallToolResult
         | undefined;

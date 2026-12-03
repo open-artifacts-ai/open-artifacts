@@ -560,6 +560,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     signed:
       "bus machine token (oa_machine_), D1; records a proposal only; its member under a plan cap is refused (#1299)",
   },
+  // #3593: `oa-bus doctor` reads the member's own hub link report.
+  "GET /api/v1/bus/link-report": {
+    signed:
+      "bus machine token (oa_machine_), D1; reads the member's own hub link report",
+  },
   "GET /bus/reach/confirm": {
     public:
       "reach confirm page, no secret in the request; hops to sign-in, interactive session",

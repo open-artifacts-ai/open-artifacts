@@ -104,6 +104,8 @@ const RPC_ALLOWLIST = [
   "identityOf",
   // #2552: a fieldless frame to one machine of the member; the named version changed.
   "installNow",
+  "linkReport",
+  "linkVerdict",
   "listLinks",
   "listReach",
   "listRoleProposals",

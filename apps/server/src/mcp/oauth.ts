@@ -57,7 +57,7 @@ import {
 } from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
-import { expireBusRoleProposalsOf } from "../services/bus.js";
+import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
@@ -175,6 +175,9 @@ async function apiFetch(
     const grantId = grantIdOf(
       (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
     );
+    const mustLink = grantId
+      ? await reportLink(env, user.id, `grant:${grantId}`, link)
+      : false;
     const agent: AgentAttr = {
       name: props?.clientName || "unknown agent",
       version: null,
@@ -182,6 +185,7 @@ async function apiFetch(
       ...(link.late ? { [lateVersion]: link.late } : {}),
       ...(link.identity ? { identity: link.identity } : {}),
       ...(!link.identity && link.why ? { unlinked: link.why } : {}),
+      ...(mustLink ? { mustLink: true } : {}),
     };
     let server: ReturnType<typeof createServer> | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
