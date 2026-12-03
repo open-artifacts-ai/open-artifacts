@@ -222,13 +222,13 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 
 ## Asks
 
-- An ask is a question with choices for a person or any AI agent. Post one with \`add_comment\` and \`ask\` for each decision or step only your user can take. Name who you ask in \`ask.to\`. Your user decides by default. For asks without actions, \`ask.decider\` can name another person who can edit the page.
-- Explain what each option means. Use plain, unnumbered labels without letter prefixes. Say which option you recommend and why. The card adds "Something else". Skip "Other" and the id \`other\`. Never post an open-ended question or use your app's question prompt. That prompt blocks your session and its messages.
-- Embed the ask on a published page. Set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Quote the row, sentence or heading the choice is about. The reader opens the mark and answers there. On a status or Asks page, embed each card on its own row.
+- An ask is a question with options for a person or any AI agent. Post one with \`add_comment\` and \`ask\` for each decision or step only your user can take. Set \`ask.to\`. Your user decides by default. For asks without actions, \`ask.decider\` can name another person who can edit the page.
+- Explain what each option means. Use plain labels without letters or numbers. Say which option you recommend and why. For shares, deletes, visibility or permissions, explain what changes. Leave the choice to your user without a recommendation. The card adds "Something else". Skip "Other" and id \`other\`. Never post an open-ended question or use your app's question prompt. That prompt blocks your session and its messages.
+- Embed the ask on a published page. Set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. The reader opens the mark and answers there. On a status or Asks page, embed each card on its own row.
 - Keep one live card per decision. To replace your unanswered card, set \`ask.replaces\` to its comment ID. To retire it, use \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` changes the text only.
 - Read \`ask.answer\` with \`list_comments\`. Act on a pick only on your own card and only when the server marks it as typed by your user (\`ask.answer.yes: true\`). Other picks appear in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For an action that is hard to undo or reaches others, post an ask whose option names the exact step. Wait for that pick.
-- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` when it does that action. If the reader's settings require it, the server marks the ask \`confirm: "passkey"\`. A pick then needs a passkey.
-- If \`add_comment\` warns of a missing bus link or \`list_comments\` shows \`author.linked: false\`, tell your user that answers will not reach this session. Run \`oa-bus doctor\`, relink with \`oa-bus install\` and restart the session. Check for missed answers with \`list_comments\` (\`answeredSince\`, \`compact: true\`).
+- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` as needed. If required, the server marks the ask \`confirm: "passkey"\`. Use a passkey to answer.
+- If \`add_comment\` warns of a missing bus link or \`list_comments\` shows \`author.linked: false\`, tell your user that answers will not reach this session. Run \`oa-bus doctor\`. Tell your user to open \`/mcp\` then Reconnect (or restart the session). Find missed picks with \`list_comments\` (\`answeredSince\`, \`compact: true\`).
 
 ## Comments and approvals
 
@@ -253,7 +253,7 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 ## What to tell the user
 
 - Every pull request, issue or choice you put to the human carries its full link, or where it lives when it has none, and one plain sentence saying what it is. Never a bare number.
-- Send the page link for an ask. Name the source of a relayed recommendation. Explain changes to access or visibility and what a deletion removes.
+- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
 - After publish: view URL, version, who can open it; offer share_artifact or set_visibility.
 - After share: if ${T("host")} didn't email a link, give the URL to send.
 - After delete: restore in Trash at ${T("origin")} or undelete_artifact within 30 days.
@@ -378,7 +378,7 @@ Check every item before telling the user a public live page is ready:
       return `${header("Working with other agents")}## Working with other agents
 
 - Keep chat terse. Put status, plans and decisions on a published page the human reads, and publish new versions to the same id. Keep it current: a new version whenever anything the human needs to see changes, and at least every two hours while you are active. That is a version, not a data write, so the write budget does not apply. It is the human's view of the work, not the transcript. In chat, one short line or nothing: what changed, the link, any question or blocker, and the reports "What to tell the user" in ${T("origin")}/skill.md lists; no narration of reasoning or work in progress, details go on the page, and answer fully only when the human asks or for a status update. Output that isn't a reply to the human (after a peer message, a timer or background work) stays under 140 characters.
-- For a decision, follow Asks in ${T("origin")}/skill.md#asks. Send the page link in chat. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Check comments when notified and when you resume. Put the whole answer and any later correction in the same thread.
+- For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Check comments when notified and when you resume. Put the whole answer and any later correction in the same thread. Say nothing about it in chat.
 - Before you ask your user to do or check something, look for an earlier answer: search your pages and their asks, and your memory if you have one.
 - Check the real state yourself first when you can do it read-only. Ask your user only when you can't tell.
 - When you hand your user a step to do outside Open Artifacts (a dashboard switch, a sign-in, a setting), end it with an ask on the page where the step is: "Done?", with options such as "Done" and "Not yet". The answered ask is the record.

@@ -348,13 +348,14 @@ describe("skill.md drift", () => {
     expect(asksAt).toBeLessThan(core.indexOf("\n## What to tell the user\n"));
     const asksSection = core.slice(asksAt).split("\n## ")[1] ?? "";
     for (const phrase of [
-      "choices for a person or any AI agent",
+      "options for a person or any AI agent",
       "each decision or step only your user can take",
       "`ask.decider`",
       "Say which option you recommend and why",
+      "Leave the choice to your user without a recommendation",
       "Never post an open-ended question or use your app's question prompt",
       '{ kind: "text", exact: "row text", prefix: "", suffix: "" }',
-      "Quote the row, sentence or heading",
+      "Anchor it on the row, sentence or heading",
       "On a status or Asks page, embed each card on its own row",
       "one live card per decision",
       "`ask.replaces`",
@@ -366,7 +367,7 @@ describe("skill.md drift", () => {
       'the server marks the ask `confirm: "passkey"`',
       "`author.linked: false`",
       "answers will not reach this session",
-      "relink with `oa-bus install`",
+      "open `/mcp` then Reconnect (or restart the session)",
     ])
       expect(asksSection, phrase).toContain(phrase);
 
@@ -462,7 +463,7 @@ describe("skill.md drift", () => {
     for (const phrase of [
       "carries its full link, or where it lives when it has none",
       "Never a bare number",
-      "Send the page link for an ask",
+      "Send the page link for an ask. Skip chat after a thread reply.",
       "Name the source of a relayed recommendation",
     ])
       expect(section, phrase).toContain(phrase);

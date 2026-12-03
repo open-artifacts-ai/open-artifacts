@@ -31,7 +31,7 @@ describe("the brief rules (#3043)", () => {
 
   it("sends each habit to the skill rather than repeating it", () => {
     expect(BRIEF_RULES).toContain("the bus skill");
-    expect(BRIEF_RULES).toContain("on the exact text it concerns");
+    expect(BRIEF_RULES).toContain("on the text it decides");
     expect(BRIEF_RULES).toContain("embed each card on its own row");
     // No letters in option labels: the card adds them (#3040).
     expect(BRIEF_RULES).toContain("no letters or numbers");
