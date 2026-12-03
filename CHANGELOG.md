@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.312.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.3...v0.312.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** a rename's name_chosen is not pi's alone ([#3652](https://github.com/open-artifacts-ai/open-artifacts/issues/3652)) ([#3655](https://github.com/open-artifacts-ai/open-artifacts/issues/3655)) ([faca183](https://github.com/open-artifacts-ai/open-artifacts/commit/faca183d2e1dc112c9697b0cde705725e383eacd))
+* **library:** ?agent= reads live names for every owner in a scan batch ([#2700](https://github.com/open-artifacts-ai/open-artifacts/issues/2700)) ([#3669](https://github.com/open-artifacts-ai/open-artifacts/issues/3669)) ([aaa40b8](https://github.com/open-artifacts-ai/open-artifacts/commit/aaa40b870d857d25454acc762fd7c049cb8994e4))
+
 ## [0.312.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.2...v0.312.3) (2026-12-03)
 
 
