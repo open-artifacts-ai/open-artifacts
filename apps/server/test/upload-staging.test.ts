@@ -388,7 +388,7 @@ it("prepares a maximum-count manifest without per-file publication R2 calls", {
     method: "POST",
     body: { artifactId: first.artifactId, path: "over.txt" },
   });
-  expect(rejected.status).toBe(429);
+  expect(rejected.status, await rejected.clone().text()).toBe(429);
   const operations = {
     get: 0,
     head: 0,
@@ -444,6 +444,22 @@ it("prepares a maximum-count manifest without per-file publication R2 calls", {
     counted,
   );
   expect(published.status, await published.clone().text()).toBe(201);
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from uploads where user_id = ? and stage_cell is not null",
+    )
+      .bind(userId)
+      .first("n"),
+  ).toBe(0);
+  expect(
+    await env.DB.prepare(
+      "select sum(stage_charge) n from uploads where user_id = ?",
+    )
+      .bind(userId)
+      .first("n"),
+  ).toBe(0);
+  // A full manifest frees every cell in its commit, before nightly cleanup.
+  await create(cookie, { artifactId: first.artifactId, path: "next.txt" });
   expect(operations.get).toBeLessThanOrEqual(3);
   expect(
     operations.put + operations.head + operations.delete + operations.list,
@@ -779,34 +795,114 @@ it("keeps each failed terminal DELETE charged until the atomic retry can reclaim
   });
 });
 
-it("rejects installation saturation without allocating a dangling reservation", async () => {
-  const { userId: seeder } = await owner();
-  const { cookie, userId } = await owner();
-  await env.DB.prepare(
-    `with recursive cells(cell) as (
-       select 0 union all select cell + 1 from cells where cell < 1999
-     )
-     insert into uploads (id, artifact_id, user_id, r2_key, size, content_type,
-       path, created_at, stage_cell, stage_phase, durable_key)
-     select 'filled-' || cell, 'filled', ?, 'inert-' || cell, 0, 'text/plain',
-       'full.txt', ?, cell, 'open', 'seed-' || cell
-     from cells where not exists (select 1 from uploads where stage_cell = cell)`,
-  )
-    .bind(seeder, Date.now())
-    .run();
-  const rejected = await api(app, R.uploads, cookie, {
-    method: "POST",
-    body: { path: "no-space.txt" },
-  });
-  expect(rejected.status).toBe(429);
-  expect(
-    await env.DB.prepare("select 1 from reserved_artifacts where user_id = ?")
-      .bind(userId)
-      .first(),
-  ).toBeNull();
+it("compat floor allows inline publication but refuses upload-backed publication", async () => {
+  const { cookie } = await owner();
+  const up = await create(cookie, { size: 3 });
+  expect((await put(up.url, "abc")).status).toBe(204);
+  const floor = { ...env, UPLOAD_STAGE_COMPAT_ONLY: "1" };
+  const ordinary = await api(
+    app,
+    R.artifacts,
+    cookie,
+    {
+      method: "POST",
+      body: {
+        title: "Inline compatibility",
+        format: "markdown",
+        content: "safe",
+      },
+    },
+    floor,
+  );
+  expect(ordinary.status, await ordinary.clone().text()).toBe(201);
+  const backed = await api(
+    app,
+    R.artifacts,
+    cookie,
+    {
+      method: "POST",
+      body: {
+        id: up.artifactId,
+        title: "Blocked",
+        files: { "a.txt": { uploadId: up.uploadId } },
+      },
+    },
+    floor,
+  );
+  expect(backed.status).toBe(409);
+  expect(await row(up.uploadId)).toMatchObject({ consumed: 0 });
+});
+
+it("two members exhausting their cells and rates cannot starve a third member", {
+  timeout: 120_000,
+}, async () => {
+  const saturated = await Promise.all([owner(), owner()]);
+  const now = Date.now();
+  for (const member of saturated) {
+    const first = await create(member.cookie);
+    for (let offset = 1; offset < LIMITS.filesPerVersion; offset += 20) {
+      await Promise.all(
+        Array.from(
+          { length: Math.min(20, LIMITS.filesPerVersion - offset) },
+          async (_, j) => {
+            expect(
+              await admitStage(env, {
+                id: newId(),
+                artifactId: first.artifactId,
+                userId: member.userId,
+                size: 0,
+                type: "text/plain",
+                path: `held-${offset + j}.txt`,
+                digest: null,
+                now,
+                reserve: false,
+              }),
+            ).toBe(true);
+          },
+        ),
+      );
+    }
+    // Refused attempts reach the same real admission path and saturate only
+    // this member. They must never debit a shared or another member bucket.
+    for (let offset = 0; offset < 6; offset++)
+      await Promise.all(
+        Array.from({ length: 20 }, async () => {
+          expect(
+            await admitStage(env, {
+              id: newId(),
+              artifactId: first.artifactId,
+              userId: member.userId,
+              size: 0,
+              type: "text/plain",
+              path: "over.txt",
+              digest: null,
+              now,
+              reserve: false,
+            }),
+          ).toBe(false);
+        }),
+      );
+    const rejected = await api(app, R.uploads, member.cookie, {
+      method: "POST",
+      body: { path: "over.txt" },
+    });
+    expect(rejected.status).toBe(429);
+  }
+  const fresh = await owner();
+  const accepted = await create(fresh.cookie);
+  expect(await row(accepted.uploadId)).toMatchObject({ stage_cell: 0 });
   expect(
     await env.DB.prepare(
-      "select count(*) as count from uploads where stage_cell is not null",
-    ).first("count"),
+      "select count(*) n from uploads where user_id in (?, ?) and stage_cell is not null",
+    )
+      .bind(saturated[0].userId, saturated[1].userId)
+      .first("n"),
   ).toBe(2000);
+  expect(
+    await env.DB.prepare(
+      "select starts from upload_admission_rate where member_id = ?",
+    )
+      .bind(fresh.userId)
+      .first("starts"),
+  ).toBe(1);
 });

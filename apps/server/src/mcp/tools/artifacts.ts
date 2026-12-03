@@ -61,6 +61,7 @@ import {
   utf8Bytes,
 } from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
+import { openComments } from "./comments.js";
 
 /** get_artifact inlines text files up to this size. */
 export const INLINE_TEXT_BYTES = 1024 * 1024;
@@ -247,10 +248,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const { artifact } = await authorize(env, caller, id, "comments.read");
         const comments =
           artifact.comments === 1
-            ? await listComments(env, id, "open", {
-                userId: user.id,
-                short: null,
-              })
+            ? await listComments(
+                env,
+                id,
+                "open",
+                (await openComments(t, id, "comments.read")).viewer,
+              )
             : { threads: [], truncated: false };
         return result("Design properties and open comments", {
           ...properties,

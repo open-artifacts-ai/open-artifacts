@@ -1143,7 +1143,7 @@ export const uploads = sqliteTable(
       .on(t.userId, t.stageCharge)
       .where(sql`${t.stageCell} is not null`),
     uniqueIndex("uploads_stage_cell_idx")
-      .on(t.stageCell)
+      .on(t.userId, t.stageCell)
       .where(sql`${t.stageCell} is not null`),
     uniqueIndex("uploads_durable_key_idx")
       .on(t.durableKey)
@@ -1157,6 +1157,7 @@ export const uploadLegacyGc = sqliteTable("upload_legacy_gc", {
 
 export const uploadPurgeFences = sqliteTable("upload_purge_fences", {
   artifactId: text("artifact_id").primaryKey().notNull(),
+  purgeNow: integer("purge_now").notNull().default(0),
 });
 
 export const uploadAdmissionRate = sqliteTable("upload_admission_rate", {

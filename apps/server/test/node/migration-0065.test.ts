@@ -7,8 +7,8 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0065_design_native.sql";
-const staging = "0066_upload_lifecycle.sql";
+const target = "0069_design_native.sql";
+const staging = "0067_upload_lifecycle.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
@@ -98,7 +98,7 @@ it.each(["fresh install", "upgrade from 0064"])(
       );
     try {
       for (const file of files) {
-        if (scenario === "fresh install" || file < target) await apply(file);
+        if (scenario === "fresh install" || file < "0065") await apply(file);
       }
       await DB.batch(
         [
@@ -171,10 +171,12 @@ it.each(["fresh install", "upgrade from 0064"])(
           ),
         ]).then((rows) =>
           rows.map(({ results }) =>
-            results.map(({ native_design, ...row }) => {
-              if (native_design !== undefined) expect(native_design).toBe(0);
-              return row;
-            }),
+            results.map(
+              ({ native_design, verification_generation, ...row }) => {
+                if (native_design !== undefined) expect(native_design).toBe(0);
+                return row;
+              },
+            ),
           ),
         );
       const before = await snapshot();
@@ -182,8 +184,8 @@ it.each(["fresh install", "upgrade from 0064"])(
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
       if (scenario === "upgrade from 0064") {
-        await apply(target);
-        await apply(staging);
+        for (const file of files.filter((file) => file >= "0065"))
+          await apply(file);
         expect(await snapshot()).toEqual(before);
       }
       expect(
@@ -339,7 +341,7 @@ it.each(["fresh install", "upgrade from 0064"])(
 it("adds a repository verification generation without rewriting existing rows", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    const fence = "0067_github_repo_verification_generation.sql";
+    const fence = "0068_github_repo_verification_generation.sql";
     for (const file of files.filter((file) => file < fence)) {
       db.exec(migration(file));
     }

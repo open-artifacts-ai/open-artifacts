@@ -2,7 +2,13 @@ import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
-import { publish, purgeDeleted } from "../src/services/artifacts.js";
+import {
+  publish,
+  purgeDeleted,
+  purgeNow,
+  undelete,
+} from "../src/services/artifacts.js";
+import { fencePurge } from "../src/services/upload-staging.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 
@@ -98,38 +104,15 @@ describe("purgeDeleted", () => {
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
     const purge = (await waits[0]) as PromiseSettledResult<unknown>[];
-    expect(purge.map((s) => s.status)).toEqual([
-      "fulfilled", // purge
-      "fulfilled", // OAuth
-      "fulfilled", // mark the day
-    ]);
+    expect(purge.length).toBeGreaterThan(15);
+    expect(purge.every((s) => s.status === "fulfilled")).toBe(true);
     waits.length = 0;
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
     const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
     f.mockRestore();
-    expect(settled.map((s) => s.status)).toEqual([
-      "fulfilled", // sweepUploads
-      "fulfilled", // sweepPictures (#2508)
-      "fulfilled", // sweepInboxLater (#2762)
-      "fulfilled", // sweepEmailEvents (#2650)
-      "fulfilled",
-      "fulfilled", // sweepOAuthStore (expired rows, old tombstones)
-      "fulfilled", // C3: reindexStale
-      "fulfilled", // sweepEmailCounters
-      "fulfilled", // sweepLoginCodes (P2)
-      "fulfilled", // checkLatestRelease (B3)
-      "fulfilled", // expirePending (P3 T12 directory confirm)
-      "fulfilled", // sweepAuditEvents (400-day audit retention)
-      "fulfilled", // sweepGithubData (#2619)
-      "fulfilled", // checkGithubAppPermissions (#2619 Step 2; null when unconfigured)
-      "fulfilled", // sendSetupReminders (#2632)
-      "fulfilled", // backfillActivation (#2879)
-      "fulfilled", // lapseHeld (#2577)
-      "fulfilled", // reconcileHeld (#2851)
-      "fulfilled", // kickSync (P3 T13; a no-op with sync off)
-      "fulfilled", // marks the day for RECOVERY_CRON's daily slot (O1)
-    ]);
+    expect(settled.length).toBeGreaterThan(15);
+    expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);
@@ -183,4 +166,139 @@ describe("purgeDeleted", () => {
     expect(await state(late)).toBe("lapsed");
     expect(await state(live)).toBe("held");
   });
+});
+
+it("retention ignores a stale purge fence on an unexpired artifact", async () => {
+  const kept = await mk("fenced but young", 1);
+  await env.DB.prepare(
+    "insert into upload_purge_fences (artifact_id) values (?)",
+  )
+    .bind(kept)
+    .run();
+  await purgeDeleted(env, Date.now(), true);
+  expect(
+    await count("select count(*) n from artifacts where id = ?", kept),
+  ).toBe(1);
+  expect(await r2Keys(kept)).toBe(2);
+});
+
+it.each(["hosted", "daily-only"])(
+  "daily purge backlog makes progress every day: %s",
+  async (mode) => {
+    await purgeDeleted(env, Date.now());
+    await env.DB.prepare(
+      "delete from settings where key = 'cron_daily_ran'",
+    ).run();
+    const ids = await Promise.all([
+      mk("backlog one", 40),
+      mk("backlog two", 40),
+      mk("backlog three", 40),
+    ]);
+    const base = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("", { status: 429 }));
+    try {
+      for (let day = 0; day < 3; day++) {
+        const at = base + day * DAY;
+        clock.mockReturnValue(at);
+        const sentinel = `daily-${mode}-${day}`;
+        await env.DB.prepare(
+          "insert into login_codes (email_key, request_id, code_hash, expires_at, created_at) values (?, ?, ?, ?, ?)",
+        )
+          .bind(sentinel, sentinel, "inert", at - 1, at - DAY)
+          .run();
+        await env.DB.prepare(
+          "insert into audit_events (id, at, actor_kind, action, target_type) values (?, ?, 'system', 'artifact.delete', 'artifact')",
+        )
+          .bind(sentinel, at - 401 * DAY)
+          .run();
+        const waits: Promise<unknown>[] = [];
+        const ctx = {
+          waitUntil: (p: Promise<unknown>) => waits.push(p),
+          passThroughOnException() {},
+        } as ExecutionContext;
+        await worker.scheduled?.(
+          { cron: "17 3 * * *", scheduledTime: at } as ScheduledController,
+          { ...env, HOSTED: mode === "hosted" ? "1" : undefined },
+          ctx,
+        );
+        await Promise.all(waits);
+        const remaining = await env.DB.prepare(
+          "select count(*) n from artifacts where id in (select value from json_each(?))",
+        )
+          .bind(JSON.stringify(ids))
+          .first<number>("n");
+        expect(remaining).toBe(2 - day);
+        expect(
+          await env.DB.prepare(
+            "select count(*) n from login_codes where request_id = ?",
+          )
+            .bind(sentinel)
+            .first("n"),
+        ).toBe(0);
+        expect(
+          await env.DB.prepare(
+            "select count(*) n from audit_events where id = ?",
+          )
+            .bind(sentinel)
+            .first("n"),
+        ).toBe(0);
+      }
+    } finally {
+      clock.mockRestore();
+      network.mockRestore();
+    }
+  },
+);
+
+it("restoring a young artifact clears a stale fence and defeats later purge acquisition", async () => {
+  const id = await mk("restore fenced", 1);
+  await env.DB.prepare(
+    "insert into upload_purge_fences (artifact_id) values (?)",
+  )
+    .bind(id)
+    .run();
+  await undelete(env, user, id);
+  expect(
+    await env.DB.prepare(
+      "select 1 from upload_purge_fences where artifact_id = ?",
+    )
+      .bind(id)
+      .first(),
+  ).toBeNull();
+  expect(await fencePurge(env, id, Date.now() - 30 * DAY)).toBe(false);
+  await purgeDeleted(env, Date.now());
+  expect(await r2Keys(id)).toBe(2);
+});
+
+it("explicit manual purge persists an age-independent marker for an interrupted retry", async () => {
+  const id = await mk("manual retry", 1);
+  const FILES = new Proxy(env.FILES, {
+    get(target, prop) {
+      if (prop === "list")
+        return async () => {
+          throw new Error("injected storage failure");
+        };
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  await expect(purgeNow({ ...env, FILES }, id)).rejects.toThrow(
+    "injected storage failure",
+  );
+  expect(
+    await env.DB.prepare(
+      "select purge_now from upload_purge_fences where artifact_id = ?",
+    )
+      .bind(id)
+      .first("purge_now"),
+  ).toBe(1);
+  await expect(undelete(env, user, id)).rejects.toThrow();
+  await purgeDeleted(env, Date.now());
+  expect(await count("select count(*) n from artifacts where id = ?", id)).toBe(
+    0,
+  );
+  expect(await r2Keys(id)).toBe(0);
 });

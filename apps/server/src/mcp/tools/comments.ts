@@ -193,33 +193,40 @@ function compact(
   };
 }
 
+export async function openComments(
+  t: ToolEnv,
+  id: string,
+  action: "comments.read" | "comments.write",
+) {
+  const { env, caller } = t;
+  const { level, artifact } = await authorize(env, caller, id, action);
+  if (artifact.comments !== 1)
+    throw new ApiError(
+      "comments_off",
+      "Comments are off for this artifact. The owner can turn them on in its settings.",
+    );
+  const viewer: CommentViewer = {
+    agent: t.agentNow() ?? null,
+    userId: t.user.id,
+    short: null,
+    guest: isGuestRole(t.user.role),
+    capped: capsReads(capOfCaller(caller)),
+    moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
+    caller,
+  };
+  const who: CommentWho = {
+    kind: "user",
+    id: t.user.id,
+    agent: t.agentNow(),
+  };
+  return { artifact, viewer, who };
+}
+
 export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
-  /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { level, artifact } = await authorize(env, caller, id, action);
-    if (artifact.comments !== 1)
-      throw new ApiError(
-        "comments_off",
-        "Comments are off for this artifact. The owner can turn them on in its settings.",
-      );
-    const viewer: CommentViewer = {
-      agent: t.agentNow() ?? null,
-      userId: t.user.id,
-      short: null,
-      guest: isGuestRole(t.user.role),
-      capped: capsReads(capOfCaller(caller)),
-      moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
-      caller,
-    };
-    const who: CommentWho = {
-      kind: "user",
-      id: t.user.id,
-      agent: t.agentNow(),
-    };
-    return { artifact, viewer, who };
-  }
+  const open = (id: string, action: "comments.read" | "comments.write") =>
+    openComments(t, id, action);
 
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {

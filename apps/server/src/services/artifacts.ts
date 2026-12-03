@@ -276,7 +276,7 @@ export async function publish(
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
   opts: { noCreator?: boolean; design?: DesignWrite } = {},
 ): Promise<PublishResult> {
-  const staged = await stagingActive(env);
+  const staged = await stagingActive(env, true);
   const { design } = opts;
   if (input.format === "design" && !design)
     throw new ApiError(
@@ -522,6 +522,8 @@ export async function publish(
   // the merged Design source and reuse the rest of the version's files.
   if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
+  if (plan.files.some(({ source }) => "uploadId" in source))
+    await stagingActive(env);
   const { manifest, written, uploadIds } = await materialize(
     env,
     id,
@@ -712,7 +714,9 @@ export async function publish(
     stmts.push(
       db
         .prepare(
-          `update uploads set consumed = 1, stage_revision = stage_revision + 1
+          `update uploads set consumed = 1, stage_revision = stage_revision + 1,
+             stage_cell = null, stage_charge = 0,
+             stage_phase = case when durable_key is not null then 'published' else stage_phase end
            where id in (select value from json_each(?)) and consumed = 0
              and exists (select 1 from artifacts where id = ? and deleted_at is null
                and native_design = ?${cas ? cas.after[0] : ""}
@@ -730,7 +734,7 @@ export async function publish(
 
   const cleanup = async () => {
     if (!written.length) return;
-    await stagingActive(env);
+    await stagingActive(env, true);
     return later(ctx, env.FILES.delete(written));
   };
   let version: number | undefined;
@@ -2873,7 +2877,7 @@ export async function undelete(
     const [r] = await env.DB.batch([
       env.DB.prepare(
         `update artifacts set deleted_at = null, updated_at = ?1 where id = ?2 and deleted_at >= ?3
-          and not exists (select 1 from upload_purge_fences where artifact_id = ?2)`,
+          and not exists (select 1 from upload_purge_fences where artifact_id = ?2 and purge_now = 1)`,
       ).bind(Date.now(), id, cutoff),
       // Only when this call restored it (#824).
       audit(
@@ -2890,6 +2894,11 @@ export async function undelete(
       seedSearchStmt(env.DB, id),
     ]);
     if (!r?.meta.changes) throw notFound();
+    await env.DB.prepare(
+      "delete from upload_purge_fences where artifact_id = ? and exists (select 1 from artifacts where id = ? and deleted_at is null)",
+    )
+      .bind(id, id)
+      .run();
     // thumb: every enqueue carries the thumbnail job, so text_indexed = 1
     // proves a non-pdf version's thumbnail job landed (sweepLostIndexJobs).
     await later(ctx, enqueueIndex(env, id, a.currentVersion, true));
@@ -2997,7 +3006,7 @@ export const purgeBackoff = (attempts: number) =>
 type PurgeBudget = { deletes: number; listed: number };
 const canPurge = (b: PurgeBudget) => b.deletes > 0 && b.listed > 0;
 const PURGE_ELIGIBLE = `deleted_at is not null and (deleted_at < ?1
-  or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id))
+  or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id and purge_now = 1))
   and (purge_after is null or purge_after <= ?2)`;
 
 /** Alternate purge with the other work on an actual callback, while eligible. */
@@ -3133,8 +3142,9 @@ async function purgeOne(
     ).bind(id, id),
     env.DB.prepare(
       `delete from artifacts where id = ? and deleted_at is not null
+         and (deleted_at < ?2 or exists (select 1 from upload_purge_fences where artifact_id = artifacts.id and purge_now = 1))
          and exists (select 1 from upload_purge_fences where artifact_id = artifacts.id)`,
-    ).bind(id),
+    ).bind(id, cutoff),
     // The trash sweep's own row, only when this run removed it (#824).
     audit(
       env,
@@ -3172,7 +3182,7 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
   await env.DB.batch([
     mark,
     env.DB.prepare(
-      "insert or ignore into upload_purge_fences (artifact_id) select id from artifacts where id = ?",
+      "insert into upload_purge_fences (artifact_id, purge_now) select id, 1 from artifacts where id = ? on conflict(artifact_id) do update set purge_now = 1",
     ).bind(id),
   ]);
   return purgeOne(env, id, row.rid, now + 1, {

@@ -8,21 +8,23 @@ import { sha256Sink } from "../util/digest.js";
 const cells = 2000;
 const memberSlots = LIMITS.filesPerVersion;
 const memberBytes = LIMITS.publishBytes * 4;
-const installationBytes = LIMITS.publishBytes * 8;
 const admissionStarts = memberSlots + 100;
 const markerBytes = 36;
 
 export const stagedUploadPrefix = (artifactId: string) =>
   `upload-durable/v1/${artifactId}/`;
 
-export async function stagingActive(env: Env): Promise<boolean> {
+export async function stagingActive(
+  env: Env,
+  readOnly = false,
+): Promise<boolean> {
   const version = await env.DB.prepare(
     "select value from settings where key = 'upload_protocol'",
   ).first<string>("value");
   if (
     version &&
     version !== "1" &&
-    (version !== "2" || env.UPLOAD_STAGE_COMPAT_ONLY === "1")
+    (version !== "2" || (env.UPLOAD_STAGE_COMPAT_ONLY === "1" && !readOnly))
   )
     throw new ApiError(
       "conflict",
@@ -55,7 +57,7 @@ export interface StagedUpload {
 }
 
 const stageKey = (row: StagedUpload, role: "envelope" | "verifier") =>
-  `upload-stage/v1/${row.stage_cell}/${role}`;
+  `upload-stage/v1/${row.user_id}/${row.stage_cell}/${role}`;
 const select = (env: Env, id: string) =>
   env.DB.prepare(
     "select * from uploads where id = ? and durable_key is not null",
@@ -64,9 +66,7 @@ const select = (env: Env, id: string) =>
     .first<StagedUpload>();
 
 const room = `and (select coalesce(sum(stage_charge), 0) from uploads
-  where stage_cell is not null and user_id = ?1) + ?2 <= ${memberBytes}
-  and (select coalesce(sum(stage_charge), 0) from uploads
-  where stage_cell is not null) + ?2 <= ${installationBytes}`;
+  where stage_cell is not null and user_id = ?1) + ?2 <= ${memberBytes}`;
 
 export async function admitStage(
   env: Env,
@@ -86,13 +86,13 @@ export async function admitStage(
     fields;
   const rate = env.DB.prepare(
     `insert into upload_admission_rate (member_id, minute, starts)
-     values (?1, ?2, 1), ('*', ?2, 1)
+     values (?1, ?2, 1)
      on conflict(member_id) do update set minute = excluded.minute,
        starts = case when minute = excluded.minute then starts + 1 else 1 end
      where minute < excluded.minute or (
-       minute = excluded.minute and starts < case when member_id = '*' then ?3 else ?4 end
+       minute = excluded.minute and starts < ?3
      )`,
-  ).bind(userId, Math.floor(now / 60000), admissionStarts * 2, admissionStarts);
+  ).bind(userId, Math.floor(now / 60000), admissionStarts);
   const insert = env.DB.prepare(
     `with recursive numbers(cell) as (
        select 0 union all select cell + 1 from numbers where cell + 1 < ${cells}
@@ -101,15 +101,16 @@ export async function admitStage(
        created_at, expected_sha256, stage_cell, stage_phase, stage_charge, durable_key)
      select ?3, ?4, ?1, ?5, ?6, ?7, ?8, ?9, ?10, cell, 'open', ?2, ?11
      from numbers
-     where changes() = 2
+     where changes() = 1
        and exists (select 1 from settings where key = 'upload_protocol' and value = '2')
        and not exists (select 1 from upload_purge_fences where artifact_id = ?4)
        and (?12 = 1 or exists (select 1 from artifacts where id = ?4 and deleted_at is null)
          or (not exists (select 1 from artifacts where id = ?4)
            and exists (select 1 from reserved_artifacts where id = ?4 and user_id = ?1)))
        and (select count(*) from uploads where stage_cell is not null and user_id = ?1) < ${memberSlots}
+       and (select count(*) from uploads where stage_cell is not null and artifact_id = ?4) < ${memberSlots}
        ${room}
-       and not exists (select 1 from uploads where stage_cell = cell)
+       and not exists (select 1 from uploads where stage_cell = cell and user_id = ?1)
      limit 1 returning id`,
   ).bind(
     userId,
@@ -301,9 +302,6 @@ export async function putStaged(
          and (select coalesce(sum(u.stage_charge), 0) from uploads u
               where u.stage_cell is not null and u.user_id = ?1)
               + (2 * ?3 - slot.stage_charge) <= ${memberBytes}
-         and (select coalesce(sum(u.stage_charge), 0) from uploads u
-              where u.stage_cell is not null)
-              + (2 * ?3 - slot.stage_charge) <= ${installationBytes}
        returning *`,
     )
       .bind(userId, attempt, len, id)
@@ -401,6 +399,23 @@ export async function putStaged(
   }
   if (!matches(copied, preparing, "payload") || copied?.size !== len)
     throw refused();
+  // Close raw staging writes before a ready intent can be consumed and its
+  // member cell reused. Conditional marker writes fence delayed old PUTs.
+  if (
+    !(await replaceMarker(
+      env,
+      stageKey(preparing, "envelope"),
+      preparing,
+      "idle",
+    )) ||
+    !(await replaceMarker(
+      env,
+      stageKey(preparing, "verifier"),
+      preparing,
+      "idle",
+    ))
+  )
+    throw refused();
   try {
     const result = await env.DB.prepare(
       `update uploads set received_at = ?, stage_phase = 'ready', stage_revision = stage_revision + 1
@@ -488,9 +503,9 @@ export async function reclaimStages(
        and (?1 is null or user_id = ?1)
        and (consumed in (1, 2) or created_at < case
           when stage_phase = 'ready' then ?2 else ?3 end)
-       order by stage_cell <= coalesce((
-         select cast(value as integer) from settings where key = ?4
-       ), -1), stage_cell limit ?5`,
+       order by case when ?1 is not null then stage_cell end, id <= coalesce((
+         select value from settings where key = ?4
+       ), ''), id limit ?5`,
   )
     .bind(
       member ?? null,
@@ -501,7 +516,7 @@ export async function reclaimStages(
     )
     .all<StagedUpload>();
   if (!member && results.length)
-    await setCounter(env, cursorKey, String(results.at(-1)?.stage_cell ?? -1));
+    await setCounter(env, cursorKey, results.at(-1)?.id ?? "");
   let removed = 0;
   for (const result of results) {
     try {
@@ -649,9 +664,9 @@ export async function fencePurge(env: Env, id: string, cutoff: number) {
     .run();
   return Boolean(
     await env.DB.prepare(
-      "select 1 from upload_purge_fences where artifact_id = ?",
+      "select 1 from upload_purge_fences f join artifacts a on a.id = f.artifact_id where a.id = ? and a.deleted_at is not null and (a.deleted_at < ? or f.purge_now = 1)",
     )
-      .bind(id)
+      .bind(id, cutoff)
       .first(),
   );
 }
