@@ -267,6 +267,7 @@ export function TitleBar({
   explicitVersion,
   authed,
   onShare,
+  onPrint,
   versionsOpen,
   onVersions,
   live,
@@ -304,6 +305,7 @@ export function TitleBar({
   explicitVersion: boolean;
   authed: boolean;
   onShare: () => void;
+  onPrint: () => void;
   /** The Versions panel is open (the chip's aria-expanded). */
   versionsOpen: boolean;
   /** The chip and ••• Versions: open the Versions panel, or close it. */
@@ -470,6 +472,7 @@ export function TitleBar({
         onSelect: () => void;
       }
   )[] = [
+    { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
     {
       label: "Copy link",
       onSelect: () =>

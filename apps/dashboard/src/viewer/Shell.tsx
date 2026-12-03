@@ -3,6 +3,7 @@ import {
   type Capabilities,
   isExpiredMessage,
   type Me,
+  onPrintShortcut,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -520,6 +521,21 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const print = useCallback(() => {
+    if (!isDoc) return bridge.current?.print();
+    const root = rootRef.current;
+    if (!root || root.hasAttribute("data-print-doc")) return;
+    root.setAttribute("data-print-doc", "");
+    window.addEventListener(
+      "afterprint",
+      () => root.removeAttribute("data-print-doc"),
+      { once: true },
+    );
+    window.print();
+  }, [isDoc]);
+  useEffect(() => {
+    if (shown && gone === null) return onPrintShortcut(print);
+  }, [shown, gone, print]);
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
@@ -947,6 +963,11 @@ function Viewer({
   return (
     <CommentsProvider value={cmt}>
       <div ref={rootRef} className="oa-viewer">
+        <p className="oa-print-hint">
+          {chromeless || !authed
+            ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
+            : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
+        </p>
         {!chromeless && (
           <>
             {role === "guest" && authed ? (
@@ -958,6 +979,7 @@ function Viewer({
               <Crumbs title={artifact.title} />
             )}
             <TitleBar
+              onPrint={print}
               meId={meId ?? null}
               org={org}
               outsider={authed && role === "guest"}
