@@ -214,6 +214,16 @@ function Row({
           },
         ]
       : []),
+    ...(ask.handoffs ?? []).map((move, i) => ({
+      key: `handoff-${i}`,
+      el: (
+        <span>
+          {move.takeBack
+            ? `${move.to.name} took the decision back`
+            : `Passed from ${move.from.name} to ${move.to.name}`}
+        </span>
+      ),
+    })),
     ...(w.n > 0
       ? [
           {

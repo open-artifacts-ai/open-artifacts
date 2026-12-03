@@ -74,6 +74,7 @@ export function useMentionCandidates(
   q: string | null,
   enabled: boolean,
   threadId?: string,
+  passCommentId?: string,
 ): { items: MentionCandidate[]; settled: boolean } {
   const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
@@ -90,14 +91,26 @@ export function useMentionCandidates(
     settled.length <= MENTION_CANDIDATES_Q_MAX;
   const res = useQuery<z.infer<typeof MentionCandidatesSchema>>({
     enabled: ask,
-    queryKey: ["mention-candidates", id, settled, scope],
+    queryKey: [
+      "mention-candidates",
+      id,
+      settled,
+      scope,
+      ...(passCommentId ? [threadId, passCommentId] : []),
+    ],
     retry: false,
     staleTime: isBare ? 5 * 60_000 : 30_000,
     queryFn: ({ signal }) =>
       api.send(
         "POST",
         R.artifactMentionCandidates(id),
-        scope ? { q: settled, threadId: scope } : { q: settled },
+        {
+          q: settled,
+          ...(scope ? { threadId: scope } : {}),
+          ...(passCommentId && threadId
+            ? { passFor: { threadId, commentId: passCommentId } }
+            : {}),
+        },
         MentionCandidatesSchema,
         signal,
       ),

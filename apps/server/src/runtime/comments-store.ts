@@ -33,7 +33,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  confirm text, decider text, replaces text, withdrawn text
+  confirm text, decider text, handoffs text, replaces text, withdrawn text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -153,6 +153,13 @@ export type StoredAsk = {
   confirm?: "passkey";
   /** #2381: the user id who decides when the asker named someone else; absent: the asker's own user. Taking the decision back clears it. */
   decider?: string;
+  handoffs?: {
+    from: string;
+    to: string;
+    at: string;
+    reason?: string;
+    takeBack?: true;
+  }[];
   /** #2323: the comment id of the ask this one replaces. */
   replaces?: string;
   /** #2323: the comment id of the ask that replaces this one (read from the other row, never stored here). */
@@ -216,7 +223,7 @@ export type StoredAgent = Extract<StoredParty, { kind: "agent" }>;
 export type NewExtras = {
   ask?: Omit<
     StoredAsk,
-    "answer" | "closed" | "history" | "replacedBy" | "withdrawn"
+    "answer" | "closed" | "history" | "replacedBy" | "withdrawn" | "handoffs"
   >;
   mentions?: StoredAgent[];
   /** #2577: the agents a direct ask is delivered to now (not held, not refused), stored as kind "asked": state only, apart from the public mentions. */
@@ -465,10 +472,20 @@ type AskRow = {
   answer: string | null;
   confirm: string | null;
   decider: string | null;
+  handoffs: string | null;
   replaces: string | null;
   withdrawn: string | null;
   status: string;
 };
+/** People already on an ask, including an implicit decider and the owners of named agents. */
+export function askMembers(ask: StoredAsk, asker: string): Set<string> {
+  return new Set([
+    asker,
+    ask.decider ?? asker,
+    ...ask.to.map((p) => (p.kind === "user" ? p.key : p.owner)),
+  ]);
+}
+
 type TargetRow = {
   comment_id: string;
   kind: string;
@@ -529,6 +546,9 @@ const askOf = (r: AskRow): StoredAsk => ({
       }
     : {}),
   to: JSON.parse(r.addressees) as StoredParty[],
+  ...(r.handoffs
+    ? { handoffs: JSON.parse(r.handoffs) as StoredAsk["handoffs"] }
+    : {}),
   ...(r.decider ? { decider: r.decider } : {}),
   ...(r.replaces ? { replaces: r.replaces } : {}),
   ...(r.withdrawn
@@ -554,7 +574,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.replaces, a.withdrawn, t.status
+    `select a.comment_id, a.question, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -1730,7 +1750,7 @@ export function askRow(
 ): { ask: StoredAsk; status: string; author: string; legacy: boolean } | null {
   const r = sql
     .exec<AskRow & { status: string; author: string }>(
-      `select a.comment_id, a.question, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.replaces, a.withdrawn, t.status, c.author
+      `select a.comment_id, a.question, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, t.status, c.author
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,

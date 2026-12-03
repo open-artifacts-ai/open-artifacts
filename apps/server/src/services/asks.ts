@@ -305,7 +305,8 @@ export const reconcileAsks = (
           }
           // The decision closes it for all; a weigh-in only for the one who made it (#2381).
           const answered =
-            c.ask.answer || c.ask.history?.some((p) => p.by.ref === who)
+            c.ask.answer ||
+            (who !== decider && c.ask.history?.some((p) => p.by.ref === who))
               ? 1
               : 0;
           const open = t.status === "open" && !answered ? 1 : 0;

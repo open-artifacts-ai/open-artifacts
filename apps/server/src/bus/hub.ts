@@ -11612,7 +11612,9 @@ export class BusHub extends DurableObject<Env> {
       // the ask time, in which case the asker cannot be established either.
       if (
         n.toIdentity === undefined &&
-        (n.kind === "ask_answered" || n.kind === "ask_later") &&
+        (n.kind === "ask_answered" ||
+          n.kind === "ask_later" ||
+          n.kind === "ask_passed") &&
         one(
           sql,
           "select 1 from freed_role_names where namespace = ? and lname = ? and (? is null or freed_at >= ?)",

@@ -14,7 +14,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { runtimeStub } from "../runtime/do.js";
-import { askerFaces, type CommentViewer } from "./comments.js";
+import { askerFaces, type CommentViewer, eligibleDecider } from "./comments.js";
 import { isOutsideUser } from "./mention-guards.js";
 import { getUsers } from "./users.js";
 
@@ -112,6 +112,7 @@ export async function mentionCandidates(
   rawQ: string,
   now = Date.now(),
   threadId?: string,
+  pass?: { within?: string[] },
 ): Promise<MentionCandidates> {
   const q = rawQ.trim().toLowerCase();
   if (q.length > MENTION_CANDIDATES_Q_MAX)
@@ -135,7 +136,13 @@ export async function mentionCandidates(
     const users = await getUsers(env, orderedIds);
     const people = orderedIds
       .map((uid) => users.get(uid))
-      .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+      .filter(
+        (u): u is Member =>
+          !!u &&
+          (pass
+            ? !pass.within || pass.within.includes(u.id)
+            : !isOutsideUser(env, u)),
+      );
     if (people.length === 0) return { items: [] };
     const levels = await accessLevels(
       env,
@@ -149,6 +156,8 @@ export async function mentionCandidates(
     const otherNonReaders: Member[] = [];
     for (let i = 0; i < people.length; i++) {
       const u = people[i] as Member;
+      const level = levels[i]?.level;
+      if (pass && !eligibleDecider(u, level)) continue;
       const canRead = Boolean(levels[i]?.artifact);
       if (canRead) readableIds.add(u.id);
       if (threadIds.has(u.id)) tierThread.push(u);
@@ -198,7 +207,13 @@ export async function mentionCandidates(
   );
   const people = results
     .map((r) => users.get(r.id))
-    .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+    .filter(
+      (u): u is Member =>
+        !!u &&
+        (pass
+          ? !pass.within || pass.within.includes(u.id)
+          : !isOutsideUser(env, u)),
+    );
   if (people.length === 0) return { items: [] };
   const levels = await accessLevels(
     env,
@@ -210,6 +225,8 @@ export async function mentionCandidates(
   const nonReaders: Member[] = [];
   for (let i = 0; i < people.length; i++) {
     const u = people[i] as Member;
+    const level = levels[i]?.level;
+    if (pass && !eligibleDecider(u, level)) continue;
     if (levels[i]?.artifact) readers.push(u);
     else nonReaders.push(u);
   }

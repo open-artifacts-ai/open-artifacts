@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   type Anchor,
+  ASK_PASSES_MAX,
+  ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
   DATA_LIMIT_DEFAULTS,
@@ -23,6 +25,7 @@ import {
   HELD_LAPSE_MS,
   LIMITS,
   type Page,
+  type PassAskBody,
   planOf,
   QUERY_TOO_LARGE_MESSAGE,
   type StorageEntry,
@@ -65,6 +68,7 @@ import {
   askAuthors,
   askedByOf,
   askerNoticeDue,
+  askMembers,
   askRow,
   bodyOk,
   COMMENTS_SCHEMA,
@@ -655,6 +659,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "confirm")
       )
         sql.exec("alter table comment_asks add column confirm text");
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "handoffs")
+      )
+        sql.exec("alter table comment_asks add column handoffs text");
       // #2381: comment_asks.decider, for DOs created before it (the picks table is in the schema).
       if (
         !sql
@@ -2679,6 +2692,67 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return out;
   }
 
+  commentsPass(
+    a: PassAskBody & {
+      threadId: string;
+      commentId: string;
+      by: StoredActor;
+      rate: string;
+    },
+  ): StoredComment {
+    this.ensureSchema();
+    const out = this.ctx.storage.transactionSync(() => {
+      this.countComment(a.rate, false);
+      const r = askRow(this.sql, a.threadId, a.commentId);
+      if (!r) fail("not_found", "Not found");
+      const ask = r.ask;
+      const from = ask.decider ?? r.author;
+      if (
+        a.by.kind !== "user" ||
+        !a.by.typed ||
+        a.by.agent ||
+        from !== a.by.ref
+      )
+        fail("forbidden", "Only the current decider can pass this ask");
+      if (ask.confirm || ask.options.some((o) => o.action))
+        fail("forbidden", "A risky ask cannot be passed on");
+      if (ask.replacedBy || ask.withdrawn || ask.closed || ask.answer)
+        fail("conflict", "Only an open, undecided ask can be passed on");
+      const moves = ask.handoffs ?? [];
+      if (moves.length !== a.expectedMoves)
+        fail("conflict", "The decider changed. Open the ask again.");
+      if (moves.filter((m) => !m.takeBack).length >= ASK_PASSES_MAX)
+        fail("conflict", "This ask has already been passed three times");
+      if (from === a.passTo)
+        fail("bad_request", "Choose someone else to decide");
+      const to = [...ask.to];
+      const members = askMembers(ask, r.author);
+      if (!members.has(a.passTo) && members.size >= ASK_TO_MAX)
+        fail(
+          "bad_request",
+          "This ask already has ten people. Choose someone already on it.",
+        );
+      for (const id of new Set([from, r.author, a.passTo]))
+        if (!to.some((p) => (p.kind === "user" ? p.key : p.owner) === id))
+          to.push({ kind: "user", key: id });
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set decider=?, addressees=?, handoffs=? where comment_id=?",
+        a.passTo,
+        JSON.stringify(to),
+        JSON.stringify([
+          ...moves,
+          { from, to: a.passTo, at, ...(a.reason ? { reason: a.reason } : {}) },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
+      return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
+    });
+    this.broadcastComments();
+    return out;
+  }
+
   /**
    * #2381: the asker's own user takes the decision back from the person the
    * asking agent named. Not found without an ask; forbidden unless the caller
@@ -2708,7 +2782,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (r.ask.answer) fail("already_decided", "This is already decided");
       if (!clearDecider(this.sql, a.commentId, r.ask.decider))
         fail("already_decided", "This is already decided");
-      touchThread(this.sql, a.threadId, this.iso());
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set handoffs=? where comment_id=?",
+        JSON.stringify([
+          ...(r.ask.handoffs ?? []),
+          { from: r.ask.decider, to: a.by.ref, at, takeBack: true },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
@@ -3366,6 +3449,7 @@ type RpcMethods =
   | "commentsAdd"
   | "commentsReply"
   | "commentsAnswer"
+  | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
   | "commentsTargetStates"

@@ -677,6 +677,31 @@ export const useTakeBackAsk = (id: string) =>
     ),
   );
 
+export const usePassAsk = (id: string) =>
+  useRefetching(
+    id,
+    false,
+    false,
+    (
+      v: {
+        thread: string;
+        comment: string;
+        passTo: string;
+        reason: string;
+        expectedMoves: number;
+      },
+      x,
+    ) =>
+      api.send(
+        "POST",
+        R.commentAskDecider(id, v.thread, v.comment),
+        { passTo: v.passTo, reason: v.reason, expectedMoves: v.expectedMoves },
+        CommentSchema,
+        undefined,
+        x,
+      ),
+  );
+
 export const useSetThreadStatus = (id: string, guest = false) =>
   useRefetching(
     id,
