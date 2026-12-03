@@ -32,7 +32,12 @@ import {
   useDeleteBusRole,
   usePutBusRole,
 } from "../../api/queries";
-import { roleHolderLabel, sessionLabel, shortDate } from "../../bus/format";
+import {
+  roleHolderLabel,
+  sessionLabel,
+  shortDate,
+  shortMachine,
+} from "../../bus/format";
 import { shortName } from "../../bus/namespaces";
 import { RoleCard } from "../../bus/RoleCard";
 import { LIVE_DOWN, StatusBadge } from "../../bus/ui";
@@ -230,7 +235,13 @@ function RoleDialog({
               }
               options={holders.map((a) => ({
                 value: a.id,
-                label: sessionLabel(a, true),
+                label:
+                  a.unnamed &&
+                  a.handedOver &&
+                  !a.privateSessionName &&
+                  !a.pendingRole
+                    ? `${a.name} on ${shortMachine(a.machineLabel)}`
+                    : sessionLabel(a, true),
               }))}
               onChange={setHolder}
             />

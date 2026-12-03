@@ -2347,17 +2347,12 @@ function agentUp(
         )?.s ?? null;
       const proposedLname = candidateName(f.proposed_name).toLowerCase();
       const existingLname = existing.name.toLowerCase();
-      const unsynced =
-        heldRole.autoName === 0 && existingLname !== heldRole.lname;
+      // agent_up replays a local title. Only a live rename changes an assigned role.
       const shouldSync =
+        heldRole.autoName === 0 ||
         (existingLname === heldRole.lname &&
           (f.name_chosen !== true ||
             f.name_kind === "default" ||
-            (superseded !== null && proposedLname === superseded))) ||
-        (unsynced &&
-          (f.name_chosen !== true ||
-            f.name_kind === "default" ||
-            proposedLname === existingLname ||
             (superseded !== null && proposedLname === superseded)));
       if (
         shouldSync &&

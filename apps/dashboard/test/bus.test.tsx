@@ -2200,6 +2200,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const sent = calls("DELETE");
     mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
+    const invalidations = vi.spyOn(lastClient, "invalidateQueries");
     expect(t).toHaveTextContent("manageroa-manageropen-artifacts");
     expect(t).toHaveTextContent("reviewerVacantopen-bus");
     fireEvent.click(screen.getByRole("button", { name: "Remove reviewer" }));
@@ -2208,6 +2209,9 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const id = fixtures.busRoles[1]?.id as string;
     await waitFor(() =>
       expect(sent.map((c) => c.path)).toEqual([R.busRole(id)]),
+    );
+    await waitFor(() =>
+      expect(invalidations).toHaveBeenCalledWith({ queryKey: qk.busAgents }),
     );
   });
 
@@ -2256,6 +2260,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const target = {
       ...agentNamed("oa-design"),
       name: "claude-code-24e2",
+      handedOver: true as const,
       unnamed: true as const,
     };
     server.use(
@@ -2269,9 +2274,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const dialog = within(
       await screen.findByRole("dialog", { name: "Add a role" }),
     );
-    fireEvent.change(dialog.getByLabelText("Name"), {
-      target: { value: "Product" },
-    });
+    expect(dialog.getByLabelText("Name")).toHaveValue("");
     fireEvent.click(dialog.getByRole("combobox", { name: "Namespace" }));
     fireEvent.click(
       await screen.findByRole("option", { name: "open-artifacts" }),
@@ -2282,6 +2285,10 @@ describe("Settings › Agents › Who can reach your agents", () => {
         name: "claude-code-24e2 on leo-work",
       }),
     );
+    expect(dialog.getByRole("button", { name: "Add role" })).toBeDisabled();
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Product" },
+    });
     fireEvent.click(dialog.getByRole("button", { name: "Add role" }));
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([

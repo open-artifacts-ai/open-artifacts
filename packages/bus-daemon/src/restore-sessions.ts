@@ -169,7 +169,6 @@ export function mergeRestoreSessions(
   for (const a of liveAgents) {
     if (!a.live || a.starting || !isRestorableKind(a.kind)) continue;
     if (!isAbsolute(a.cwd) || !a.busName) continue;
-    const prev = byRef.get(a.ref)?.entry;
     const entry: SavedSession = {
       ref: a.ref,
       kind: a.kind,
@@ -183,9 +182,7 @@ export function mergeRestoreSessions(
       a.proposedName === a.busName
         ? { sessionName: a.sessionName }
         : {}),
-      ...((a.nameChosen ?? prev?.nameChosen)
-        ? { nameChosen: true as const }
-        : {}),
+      ...(a.nameChosen ? { nameChosen: true as const } : {}),
       savedAt: now,
     };
     byRef.set(a.ref, { entry, live: true });

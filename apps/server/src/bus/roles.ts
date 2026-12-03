@@ -13,6 +13,7 @@
 // it again, which lasting mailboxes (#1295, #1349) build on.
 import {
   BusNameSchema,
+  isFallbackName,
   LIMITS,
   type RefusalReason,
   WireNamespaceSchema,
@@ -672,7 +673,12 @@ function renameAgentToRole(
   // when replacing a separately created role (`leaveFormer === false`), keep the
   // earlier superseded title if one was already recorded.
   const superseded =
-    !wasPrivate && leaveFormer && oldLname !== targetLname ? oldLname : null;
+    !wasPrivate &&
+    leaveFormer &&
+    oldLname !== targetLname &&
+    !isFallbackName(oldName, agent.kind)
+      ? oldLname
+      : null;
   sql.exec(
     `update agents set name = ?, updated_at = ?, name_chosen = 1,
        takeover_role_id = null, takeover_route = null,

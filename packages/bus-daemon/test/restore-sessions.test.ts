@@ -90,6 +90,26 @@ describe("restore-sessions persistence and availability (#3530)", () => {
     expect(merged[0]?.name).toBe("Builder");
   });
 
+  it("stores the live session's current name provenance after a clear", () => {
+    const saved = sample();
+    const [row] = mergeRestoreSessions(
+      [saved],
+      [
+        {
+          ref: saved.ref,
+          kind: saved.kind,
+          cwd: saved.cwd,
+          namespace: saved.namespace,
+          global: false,
+          live: true,
+          busName: "claude-code-ab12",
+        },
+      ],
+      { now: saved.savedAt },
+    );
+    expect(row?.nameChosen).toBeUndefined();
+  });
+
   it("checks saved session availability on disk for Claude Code, Codex, and Pi", () => {
     const root = mkdtempSync(join(tmpdir(), "ob-avail-"));
     const repo = join(root, "my-repo");
@@ -257,8 +277,28 @@ describe("daemon restore_state and launch handovers across restart (#3530)", () 
     async (expected) => {
       const dir = mkdtempSync(join(tmpdir(), "ob-role-restart-"));
       const restoreFile = join(dir, RESTORE_SESSIONS_FILE);
+      const sessionsDir = join(dir, "sessions");
+      mkdirSync(sessionsDir);
+      writeFileSync(
+        join(sessionsDir, "1001.json"),
+        JSON.stringify({
+          pid: 1001,
+          sessionId: "cl-1",
+          procStart: "t0",
+          cwd: dir,
+          name: "OA Product L",
+          nameSource: "user",
+          messagingSocketPath: "",
+        }),
+      );
       const opts = {
         restoreFile,
+        claude: {
+          sessionsDir,
+          socketsDir: join(dir, "r"),
+          isRunning: () => true,
+          procStart: () => "t0",
+        },
         attest: () => ({ ok: true as const, cwd: dir, pid: 1001 }),
       };
       const hello = {
@@ -283,11 +323,19 @@ describe("daemon restore_state and launch handovers across restart (#3530)", () 
           expect(readRestoreSessions(restoreFile)[0]?.name).toBe(bus_name),
         );
       }
+      h.daemon.syncNow();
+      expect(h.daemon.agents.byRef("cl-1")?.nameChosen).toBe(
+        expected === "Product",
+      );
       await h.daemon.stop();
       const restarted = await daemonHarness(opts);
       sendHelloOk(restarted);
       await restarted.adapter("cl-1", hello);
-      expect((await restarted.next("agent_up")).proposed_name).toBe(expected);
+      const announcement = await restarted.next("agent_up");
+      expect(announcement.proposed_name).toBe(expected);
+      expect(restarted.daemon.agents.byRef("cl-1")?.nameChosen === true).toBe(
+        expected === "Product",
+      );
     },
   );
 

@@ -262,12 +262,19 @@ describe("role proposals over MCP (#1372)", () => {
         id: "rejoin",
         kind: "opencode",
         agent_ref: a.ref,
-        proposed_name: "OA Product L",
+        proposed_name:
+          path === "confirm" ? "OA Product L" : "Another stale local title",
         name_chosen: true,
         global: false,
         namespace,
       });
       const joined = await waitFor(d, "agent_ok");
+      const reservations = (await (
+        await api(app, R.busRoles + "?reservedName=Product", who.cookie)
+      ).json()) as { reservations: { kind: string }[] };
+      expect
+        .soft(reservations.reservations.map((r) => r.kind))
+        .toEqual(["live"]);
       const list = await (await api(app, R.busAgents, who.cookie)).json();
       expect.soft(list).toMatchObject({
         agents: expect.arrayContaining([
