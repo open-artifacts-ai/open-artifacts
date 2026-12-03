@@ -1,5 +1,6 @@
 import type {
   ArtifactSummary,
+  ArtifactToShell,
   CommentThread,
   SelectionAnchor,
 } from "@oa/shared";
@@ -41,14 +42,14 @@ export type Lost = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type PinPoint = { x: number; y: number; page?: number };
+export type PinPoint = Extract<ArtifactToShell, { type: "comment.pin" }>["pin"];
 /** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
 export type Draft =
   | { anchor: SelectionAnchor; version?: number }
   | { pin: PinPoint }
   | null;
-/** Formats that take pins (#1490); the server refuses them on html. */
-export type PinFormat = "image" | "pdf";
+/** Images/PDFs use coordinate pins; protocol-9 HTML uses element anchors. */
+export type PinFormat = "image" | "pdf" | "html";
 
 export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
@@ -140,7 +141,7 @@ export type CommentsApi = {
   /** Bridge callbacks. Every argument is a hint from page code. */
   onSelect: (a: SelectionAnchor, version?: number) => void;
   onPositions: (
-    p: { id: string; state: FramePosition["state"]; top: number | null }[],
+    p: (FramePosition & { id: string })[],
     ghost?: { x: number; y: number },
   ) => void;
   onOpen: (id: string) => void;
@@ -220,7 +221,7 @@ export function useCommentsController({
   pinned,
   authed,
   readOnly = false,
-  pinFormat = null,
+  pinFormat: requestedFormat = null,
   contentHash = null,
   getBridge,
   openSurface,
@@ -297,6 +298,12 @@ export function useCommentsController({
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
+  const pinFormat =
+    requestedFormat === "html" && !getBridge()?.supportsElementPins?.()
+      ? null
+      : requestedFormat;
+  const formatRef = useRef(pinFormat);
+  formatRef.current = pinFormat;
   const pins = wantPin ?? pinFormat === "image";
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
@@ -340,15 +347,21 @@ export function useCommentsController({
     // `?.`: older test doubles of the bridge have no comment methods.
     b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
-    const pin =
-      draft && "pin" in draft
-        ? {
-            ...draft.pin,
-            badge: draftBadge(
-              authed ? (viewerName ?? "") : guestName.trim() || "Guest",
-            ),
-          }
-        : undefined;
+    let pin: Parameters<Bridge["setComments"]>[1];
+    if (draft && "pin" in draft) {
+      const point = draft.pin;
+      if ("kind" in point) {
+        if (pinFormat === "html")
+          pin = { path: point.path, x: point.x, y: point.y };
+      } else if (pinFormat === "image" || pinFormat === "pdf") {
+        pin = {
+          ...point,
+          badge: draftBadge(
+            authed ? (viewerName ?? "") : guestName.trim() || "Guest",
+          ),
+        };
+      }
+    }
     // #1834: the quote being written about stays highlighted while the
     // composer takes the page's selection away.
     const quote: SelectionAnchor | undefined =
@@ -359,8 +372,11 @@ export function useCommentsController({
           threads,
           active,
           contentHash,
-          pinFormat ? threadBadge(!authed || readOnly) : undefined,
+          pinFormat === "image" || pinFormat === "pdf"
+            ? threadBadge(!authed || readOnly)
+            : undefined,
           isAskForMe,
+          pinFormat === "html" ? version : undefined,
         ),
         pin,
         quote,
@@ -375,6 +391,7 @@ export function useCommentsController({
     heldQuote,
     contentHash,
     hello,
+    version,
     getBridge,
     pinFormat,
     authed,
@@ -475,6 +492,7 @@ export function useCommentsController({
     // Page code can send this any time: only a click in pin mode counts, and
     // only for a viewer who can comment.
     if (modeRef.current !== "pin" || !mayRef.current) return;
+    if ("kind" in pin !== (formatRef.current === "html")) return;
     if (!gates.current.pin()) return;
     if (draftRef.current && (dirty.current || typed.current)) {
       // Never swap the draft under typed words: show it, so it can be sent or discarded.
@@ -561,12 +579,16 @@ export function useCommentsController({
     const next = new Map<string, FramePosition>();
     // Only ids in the shell's own list count.
     for (const p of list)
-      if (ids.current.has(p.id)) next.set(p.id, { state: p.state, top: p.top });
+      if (ids.current.has(p.id))
+        next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
     setPositions((prev) =>
       prev.size === next.size &&
       [...next].every(
         ([k, v]) =>
-          prev.get(k)?.state === v.state && prev.get(k)?.top === v.top,
+          prev.get(k)?.state === v.state &&
+          prev.get(k)?.top === v.top &&
+          prev.get(k)?.x === v.x &&
+          prev.get(k)?.y === v.y,
       )
         ? prev
         : next,

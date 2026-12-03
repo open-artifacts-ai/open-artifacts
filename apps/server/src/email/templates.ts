@@ -641,3 +641,46 @@ export function directoryAlertEmail(p: {
     },
   );
 }
+
+const SEAT_LIMIT_TXT = `{{personEmail}} tried to join through your email domain, but {{instanceName}} is at its limit of {{limit}} members. Invite them, or raise the limit in Settings, Login.
+
+Open Login settings: {{settingsUrl}}
+
+{{appHost}}
+`;
+
+const SEAT_LIMIT_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Seat limit reached</title></head>
+<body style="margin:0;padding:24px;font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<p>{{personEmail}} tried to join through your email domain, but {{instanceName}} is at its limit of {{limit}} members. Invite them, or raise the limit in Settings, Login.</p>
+<p><a href="{{settingsUrl}}">Open Login settings</a></p>
+<p style="color:#5d636e">{{appHost}}</p>
+</body></html>
+`;
+
+/**
+ * #2580: to the owners when someone at the login domains was refused because
+ * the domain join's seat limit is reached (one a day at most). OA Product's
+ * words on #2580.
+ */
+export function seatLimitEmail(p: {
+  instance: string;
+  recipient: string;
+  appHost: string;
+  /** The refused person's address. */
+  person: string;
+  limit: number;
+}): EmailContent {
+  const { origin, values } = common({ ...p, inviter: p.instance });
+  return render(
+    SEAT_LIMIT_HTML,
+    SEAT_LIMIT_TXT,
+    "Someone couldn't join {{instanceName}}: seat limit reached",
+    {
+      ...values,
+      personEmail: oneLine(p.person, 320),
+      limit: String(p.limit),
+      settingsUrl: linkOn(origin, "/settings/login"),
+    },
+  );
+}

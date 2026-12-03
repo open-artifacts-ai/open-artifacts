@@ -3,6 +3,7 @@ import { type CommentThread, DesignCommitSchema, R } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { checkAnchor } from "../src/services/comments.js";
 import { api, login } from "./helpers.js";
 import { callWorker, close, connect, MCP_URL, tool } from "./mcp-helpers.js";
 
@@ -23,6 +24,10 @@ it("Design inspect shares list_comments masking and ask-answer agent visibility"
     });
     expect(created.isError, JSON.stringify(created)).toBeFalsy();
     const { id } = DesignCommitSchema.parse(created.structuredContent);
+    // HTML protocol-9 anchors must not treat native Design storage as HTML.
+    await expect(checkAnchor(env, { id, format: "html", currentVersion: 1 }, {
+      kind: "element", version: 1, path: "#heading", label: "Heading", x: 0.5, y: 0.5,
+    })).rejects.toMatchObject({ code: "invalid_anchor" });
     expect(
       (
         await api(app, R.artifact(id), owner.cookie, {

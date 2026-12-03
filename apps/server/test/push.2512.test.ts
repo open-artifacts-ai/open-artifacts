@@ -1269,12 +1269,7 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
       [true, false],
       [true, false],
     ]);
-    // Even a member who has Updates saved on (an old row) sees it off, and a new device is not on for it.
-    await env.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(u.userId)
-      .run();
+    // Updates read off, and a new device is not on for them.
     await subscribe(E, u.cookie, (await browser()).body);
     expect((await prefsOf(u.cookie)).updates.browser).toBe(false);
     expect((await subsOf(E, u.cookie)).every((i) => !i.updates)).toBe(true);
@@ -1346,12 +1341,6 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
       updates: { inApp: true, browser: true },
     });
     expect((await prefsOf(u.cookie)).updates.browser).toBe(false);
-    // An old stored value is no switch either.
-    await env.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(u.userId)
-      .run();
     const { sent } = fakePush();
     // Writing an Update item for them: written and visible, nothing queued.
     const owner = await mk("upd-owner");

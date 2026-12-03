@@ -549,7 +549,7 @@ const snip = (col: 1 | 2 | 3) =>
 const HIT = new RegExp(
   `${SNIPPET_MARK.open}[^${SNIPPET_MARK.open}${SNIPPET_MARK.close}]+${SNIPPET_MARK.close}`,
 );
-function pickSnippet(body: string, desc: string, title: string): string {
+export function pickSnippet(body: string, desc: string, title: string): string {
   for (const s of [body, desc, title]) if (HIT.test(s)) return s;
   // No real hit: never pass through stray markers.
   return stripMarks(body || desc || title);

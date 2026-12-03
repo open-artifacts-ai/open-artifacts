@@ -51,7 +51,7 @@ const HIDDEN =
 /** Raw text a browser shows as written: no character references are decoded (#1738). */
 const RAW = "xmp, plaintext";
 /** Elements that break a line: a space on both sides, so words don't fuse. */
-const BLOCKS =
+export const BLOCKS =
   "p, div, li, ul, ol, dl, dt, dd, h1, h2, h3, h4, h5, h6, br, hr, tr, td, th, table, section, article, header, footer, nav, aside, main, blockquote, pre, figure, figcaption, form, fieldset, address";
 
 /**

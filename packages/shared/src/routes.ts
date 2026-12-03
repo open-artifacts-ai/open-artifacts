@@ -193,6 +193,15 @@ export const R = {
    * Send BUS_MACHINES_PAUSED_HEADER: 1 (#2552) to also receive `updatesPaused`;
    * without it the answer is exactly `{ machines }`.
    */
+  /**
+   * GET -> Site[] (#3313): the hostnames this install serves as sites, their
+   * artifact and mode. PUT SitePutSchema on R.site(host) -> Site; DELETE -> 204.
+   * Org owner/admin only (an org policy, `sites.manage`); a write needs an
+   * interactive cookie session, never a PAT. Audited site.upsert / site.delete.
+   */
+  sites: "/api/v1/sites",
+  /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
+  site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
   busPing: "/api/v1/bus/ping",
   /**
@@ -296,12 +305,16 @@ export const R = {
   busReachGrant: (id: string) => `/api/v1/bus/reach/${seg(id)}`,
   /** POST (a bus machine token only) -> { confirmUrl, expiresAt }: an agent asks that its role reach namespaces (#1346). Grants nothing until the member confirms the URL in a browser. 409 details.reason: no_role, ambiguous, rate_limited, proposal_limit, no_bus. */
   busReachProposals: "/api/v1/bus/reach/proposals",
+  /** GET (a bus machine token only) -> { creds: { cred, first_linked_at, last_linked_at, last_ref }[], misses: { at, cred, why }[] }: the member's hub link report (#3593), for `oa-bus doctor`. 404 while the bus is off. */
+  busLinkReport: "/api/v1/bus/link-report",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
   /** GET -> LoginSettings (owner or admin); PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
+  /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
+  loginSeatLimit: "/api/v1/settings/login/seat-limit",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`
    * (invocations ending exceededCpu or exceededResources; limit 0) and
@@ -369,6 +382,8 @@ export const R = {
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */
   comments: (id: string) => `${A}/${seg(id)}/comments`,
+  /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
+  chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */

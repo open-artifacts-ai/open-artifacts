@@ -1,13 +1,11 @@
 import { Buffer } from "node:buffer";
 import {
   type Anchor,
-  type AnchorInput,
   type ArtifactAgent,
   ASK_TO_MAX,
   type AskInput,
   AskInputSchema,
   type AskOption,
-  anchorInputSchema,
   type BusAddress,
   BusAddressSchema,
   type Comment,
@@ -18,6 +16,7 @@ import {
   type CompactAnswer,
   type CompactCommentList,
   type CompactMention,
+  commentToolAnchorSchema,
   HELD_LAPSE_MS,
   isId,
   type KeyRef,
@@ -142,6 +141,7 @@ import {
   versionEntryHash,
   versionFormat,
 } from "./comment-anchor.js";
+import { resolveElement } from "./comment-element.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import {
   bindPictures,
@@ -359,13 +359,29 @@ export async function checkAnchor(
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
 ): Promise<CheckedAnchor> {
-  const p = anchorInputSchema.safeParse(raw);
+  const p = commentToolAnchorSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
-  const input: AnchorInput = p.data;
+  const input = p.data;
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
+  if (input.kind === "element") {
+    const format = await versionFormat(env, a.id, version);
+    if (!format)
+      throw new ApiError(
+        "anchor_not_in_version",
+        "That version does not exist",
+      );
+    if (format !== "html")
+      throw new ApiError("invalid_anchor", "Element anchors require HTML");
+    await beforeVerify?.();
+    const anchor =
+      "path" in input
+        ? { ...input, version }
+        : await resolveElement(env, a.id, version, input);
+    return { anchor, version };
+  }
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, version);
     if (format === null)

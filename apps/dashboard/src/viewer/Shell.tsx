@@ -386,13 +386,16 @@ function Viewer({
     pinned: explicitVersion,
     authed,
     readOnly,
-    pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
+    pinFormat:
+      pinFmt === "html" || pinFmt === "image" || pinFmt === "pdf"
+        ? pinFmt
+        : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     locateElement,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
-    besideOk: surface !== "dialog",
+    besideOk: pinFmt === "html" || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
     outsider: authed && role === "guest",
   });

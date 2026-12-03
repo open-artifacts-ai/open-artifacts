@@ -116,6 +116,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "passkey.remove_cancel": "security",
   "passkey.settings": "security",
   "audit.export": "security",
+  "site.upsert": "security",
+  "site.delete": "security",
   "settings.change": "security",
   "features.change": "security",
 
@@ -768,6 +770,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Exported the audit log (${rows} ${rows === 1 ? "row" : "rows"})`
       : "Exported the audit log";
   },
+  "site.upsert": () => "Pointed a custom domain at an artifact",
+  "site.delete": () => "Stopped serving a custom domain",
   "settings.change": (e) => {
     if (e.detail?.optoutRemoved === true)
       return "Removed an email opt-out for outside shares";
@@ -782,6 +786,13 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       const keys = Object.keys(changes);
       if (keys.length === 1) {
         const k = keys[0];
+        if (k === "seatLimit" && num(changes.seatLimit?.to) !== null) {
+          const from = num(changes.seatLimit?.from);
+          const to = num(changes.seatLimit?.to);
+          return from !== null
+            ? `Changed the seat limit for people who join by themselves from ${from} to ${to}`
+            : `Set the seat limit for people who join by themselves to ${to}`;
+        }
         if (k === "outsideSharing") {
           return changes.outsideSharing?.to === false
             ? "Turned off sharing with people outside"

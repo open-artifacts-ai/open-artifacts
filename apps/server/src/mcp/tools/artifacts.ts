@@ -596,7 +596,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
                 ? ` ${s.email} can't log in until an admin invites them as a member.`
                 : s.recipient.reason === "workspace_only"
                   ? ` ${s.email} can log in only if the address is a Google Workspace account.`
-                  : ` ${s.email} can't log in to this instance with the login methods it offers.`
+                  : s.recipient.status === "removed"
+                    ? ` ${s.email} was removed from this team, so they can't open it until an admin restores them in Settings › Members.`
+                    : s.recipient.status === "suspended"
+                      ? ` ${s.email}'s account is suspended, so they can't open it until an admin restores it in Settings › Members.`
+                      : ` ${s.email} can't log in to this instance with the login methods it offers.`
               : ""
           }`,
           s,

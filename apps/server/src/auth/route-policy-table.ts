@@ -160,6 +160,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/settings/login": { org: "members.manage" },
   "POST /api/v1/settings/login/first-invite-seen": { org: "members.manage" },
   "PUT /api/v1/settings/login": { org: "login.manage" },
+  "PUT /api/v1/settings/login/seat-limit": { org: "login.manage" },
   // P3 T9 spaces API: 404 without the spaces feature. Space routes admit any
   // signed-in caller; the service applies the per-space rule (member, the
   // space's manager, or an org admin; 404 otherwise, never 403 except the
@@ -370,6 +371,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
   [`POST ${ARTS}/comments`]: art("comments.write", { anon401: COMMENT }),
+  // #3624: a page's chat with its agent. It follows the page's comment
+  // settings (or its own chat setting): the handler applies chat_off, and a
+  // guest may read but never write.
+  [`GET ${ARTS}/chat`]: art("comments.read"),
+  [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
   }),
@@ -506,6 +512,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
   // #2552 the version the instance names: owner only, cookie session only (handler).
+  "GET /api/v1/sites": { org: "sites.manage" },
+  "PUT /api/v1/sites/:host": { org: "sites.manage" },
+  "DELETE /api/v1/sites/:host": { org: "sites.manage" },
   "PUT /api/v1/bus/run-version": { org: "bus.run_version" },
   "PUT /api/v1/bus/updates-paused": { org: "bus.updates_paused" },
   // #2552 "Install now" for the caller's own machine: browser session only (handler).
@@ -564,6 +573,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/bus/reach/proposals": {
     signed:
       "bus machine token (oa_machine_), D1; records a proposal only; its member under a plan cap is refused (#1299)",
+  },
+  // #3593: `oa-bus doctor` reads the member's own hub link report.
+  "GET /api/v1/bus/link-report": {
+    signed:
+      "bus machine token (oa_machine_), D1; reads the member's own hub link report",
   },
   "GET /bus/reach/confirm": {
     public:

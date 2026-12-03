@@ -1844,6 +1844,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       </div>
     );
   }
+  if (a.kind === "element") return <QuoteBar>{a.label}</QuoteBar>;
   const where = a.block?.page
     ? `Page ${a.block.page}`
     : a.block?.line
@@ -1996,7 +1997,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : "comment"}`
+                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : t.anchor.kind === "element" ? t.anchor.label : "comment"}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
@@ -2275,7 +2276,7 @@ function NewThread({
           const done = create.mutateAsync({
             anchor:
               "pin" in draft
-                ? { kind: "pin", version: api.version, ...draft.pin }
+                ? { kind: "pin", ...draft.pin, version: api.version }
                 : { ...draft.anchor, kind: "text", version: draftVersion },
             body,
             ...extrasBody(x),

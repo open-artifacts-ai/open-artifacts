@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StatusReply } from "@oa/bus-ipc";
+import { BUS_ROUTES } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "../context.ts";
+import { ago } from "../copy.ts";
 import { claudeConfigFile } from "./claude-proof.ts";
 import { safeText } from "./claude-proof-check.ts";
 
@@ -120,7 +122,7 @@ function matching(servers: unknown, origin: string, sse = false): string[] {
  * there. A session reaching the instance another way (a claude.ai connector,
  * another project's entry) is not one this check can judge.
  */
-function entryApplies(ctx: Ctx, origin: string, cwd: string): boolean {
+export function entryApplies(ctx: Ctx, origin: string, cwd: string): boolean {
   const doc = read(claudeConfigFile(ctx.userHome, ctx.env));
   if (isObj(doc)) {
     if (matching(doc.mcpServers, origin).length > 0) return true;
@@ -248,3 +250,114 @@ export const sseCheck = (ctx: Ctx, name: string): Line => ({
   head: `Claude Code: the ${safeText(name, 80)} entry is an sse entry, which can't be linked.`,
   notes: [`Fix: re-add it with the http type, then run ${ctx.busCmd} install`],
 });
+
+/** The server's own record of which credentials linked and the proof-less writes since (#3593). */
+export type LinkReport = {
+  creds: {
+    cred: string;
+    first_linked_at: number;
+    last_linked_at: number;
+    last_ref: string | null;
+  }[];
+  /** `outstanding`: the server says its credential has not linked since (event order). */
+  misses: { at: number; cred: string; why: string; outstanding: boolean }[];
+};
+
+const REPORT_MS = 4000;
+
+/** The member's link report from the hub (machine token), or undefined on any failure. Never throws. */
+export async function fetchLinkReport(
+  ctx: Ctx,
+  hub: string,
+  token: string,
+): Promise<LinkReport | undefined> {
+  try {
+    const res = await ctx.fetch(
+      new URL(BUS_ROUTES.linkReport, hub.replace(/^ws(s?):/, "http$1:")),
+      {
+        redirect: "error",
+        signal: AbortSignal.timeout(REPORT_MS),
+        headers: { authorization: `Bearer ${token}` },
+      },
+    );
+    if (!res.ok) return undefined;
+    const j: unknown = JSON.parse((await res.text()).slice(0, 100_000));
+    if (!isObj(j) || !Array.isArray(j.creds) || !Array.isArray(j.misses))
+      return undefined;
+    const num = (v: unknown): v is number =>
+      typeof v === "number" && Number.isFinite(v);
+    const creds: LinkReport["creds"] = [];
+    for (const r of j.creds)
+      if (
+        isObj(r) &&
+        typeof r.cred === "string" &&
+        num(r.first_linked_at) &&
+        num(r.last_linked_at)
+      )
+        creds.push({
+          cred: r.cred,
+          first_linked_at: r.first_linked_at,
+          last_linked_at: r.last_linked_at,
+          last_ref: typeof r.last_ref === "string" ? r.last_ref : null,
+        });
+    const misses: LinkReport["misses"] = [];
+    for (const r of j.misses)
+      if (
+        isObj(r) &&
+        typeof r.cred === "string" &&
+        typeof r.why === "string" &&
+        num(r.at)
+      )
+        misses.push({
+          at: r.at,
+          cred: r.cred,
+          why: r.why,
+          outstanding: r.outstanding === true,
+        });
+    return { creds, misses };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * #3593: the server's truth. FAILS when, in the last 24 h, a credential that
+ * had linked sent write calls with no link proof, and has not linked since
+ * (the connection Claude holds carries none; only /mcp Reconnect replaces
+ * it). `undefined` report = the server could not be asked: one warning.
+ */
+export function linkReportChecks(
+  ctx: Ctx,
+  report: LinkReport | undefined,
+  /** No warning when the server can't be asked (the daemon is down too: doctor already says so). */
+  quiet = false,
+): Line[] {
+  if (report === undefined)
+    return quiet
+      ? []
+      : [
+          {
+            level: "warn",
+            head: "Claude Code: could not ask the server which connections linked, so proof-less writes were not checked.",
+            notes: [],
+          },
+        ];
+  const now = ctx.now();
+  // The server says which misses are still outstanding (no link since, by
+  // event order), so a miss of a credential past the report's cred cap counts.
+  const bad = report.misses.filter(
+    (m) => m.outstanding === true && now - m.at < DAY_MS,
+  );
+  if (bad.length === 0) return [];
+  const last = bad.reduce((a, b) => (b.at > a.at ? b : a));
+  return [
+    {
+      level: "fail",
+      head: `Claude Code: the server saw ${bad.length} write${bad.length === 1 ? "" : "s"} from a linked connection with no link proof (last ${ago(last.at, now)}, ${safeText(last.why, 40)}).`,
+      notes: [
+        "Those writes were refused and nothing was written; the connection that linked has since lost its proof.",
+        "Fix: in Claude Code run /mcp and Reconnect (or restart the session).",
+      ],
+    },
+  ];
+}

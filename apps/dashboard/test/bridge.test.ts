@@ -775,6 +775,34 @@ describe("comments (#682)", () => {
     );
   });
 
+  it("withholds element threads and the draft path until the frame announces protocol 9", () => {
+    const b = mk();
+    const anchor = {
+      kind: "element",
+      version: 1,
+      path: "#heading",
+      label: "heading",
+      x: 0.2,
+      y: 0.3,
+    } as const;
+    const threads = [{ id: "p", anchor, n: 1 }];
+    const ghost = { path: anchor.path, x: anchor.x, y: anchor.y };
+    send({ oa: 1, type: "hello", protocol: 8, kind: "html" });
+    expect(b.supportsElementPins()).toBe(false);
+    b.setComments(threads, ghost);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads: [] },
+      "*",
+    );
+    send({ oa: 1, type: "hello", protocol: 9, kind: "html" });
+    expect(b.supportsElementPins()).toBe(true);
+    b.setComments(threads, ghost);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads, ghost },
+      "*",
+    );
+  });
+
   it("sends the mode, the threads and a focus to the frame", () => {
     const b = mk();
     b.setCommentsMode("select");
@@ -1545,6 +1573,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "setArtifact",
         "setComments",
         "setCommentsMode",
+        "supportsElementPins",
         "setTheme",
       ].sort(),
     );

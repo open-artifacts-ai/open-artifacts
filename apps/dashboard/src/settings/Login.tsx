@@ -2,10 +2,15 @@
 // in (invites, and the domain join), and what members and guests are. Design's
 // screens A and B. The data is PROVISIONAL (api/loginSettings.ts).
 import type { Me } from "@oa/shared";
-import { Badge } from "@oa/ui/shadcn";
+import { Badge, Button, Input, Label } from "@oa/ui/shadcn";
 import { type ReactNode, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
-import { type LoginSettings, useLoginSettings } from "../api/loginSettings";
+import {
+  type LoginSettings,
+  putSeatLimit,
+  useLoginSettings,
+  useSetLoginSettings,
+} from "../api/loginSettings";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
@@ -18,7 +23,9 @@ import {
   DOMAIN_ON,
   domainList,
   LOGIN,
+  SEAT_LIMIT,
   saveLine,
+  seatPrice,
 } from "./loginCopy";
 import { Switch } from "./spaces/Switch";
 import { errorText, muted, SettingsCard, STACK } from "./ui";
@@ -103,6 +110,8 @@ export type LoginView = {
   methods: { google: boolean; email: boolean };
   /** The domain the switch is about; null when there is none (a Gmail owner). */
   domain: string | null;
+  /** #2580: what one member adds a month ("$10", Business "$25"). */
+  price: string;
 };
 
 export const loginView = (
@@ -120,6 +129,7 @@ export const loginView = (
     email: providers.includes("email"),
   },
   domain: s.provable ?? s.domains[0] ?? null,
+  price: seatPrice(me.instance.billing?.tier),
 });
 
 export function Login() {
@@ -215,6 +225,11 @@ function DomainRow({
 }) {
   const [asking, setAsking] = useState<"on" | "off" | null>(null);
   const join = useDomainJoin();
+  // #2580: turning the join on asks for a limit, members + 10 by default.
+  const [onLimit, setOnLimit] = useState(() =>
+    String(s.seatLimit ?? defaultLimit(s.members)),
+  );
+  const onLimitN = parseLimit(onLimit);
   // Back from the login: ask again; nothing is sent until the owner confirms.
   const resume = owner && !s.autoJoin && join.resume !== null;
   useEffect(() => {
@@ -312,6 +327,7 @@ function DomainRow({
             {note.text}
           </p>
         )}
+        {s.autoJoin && <SeatLimitField s={s} v={v} owner={owner} />}
       </Row>
       <ConfirmDialog
         open={asking === "on"}
@@ -326,11 +342,21 @@ function DomainRow({
             <Notice tone="warning" compact>
               {DOMAIN_ON.warn}
             </Notice>
+            <LimitInput
+              id="oa-login-seat-limit-on"
+              value={onLimit}
+              onChange={setOnLimit}
+              price={v.price}
+              members={s.members}
+            />
             <p className={`m-0 ${muted}`}>{DOMAIN_ON.again}</p>
           </>
         }
         confirm={DOMAIN_ON.confirm}
-        onConfirm={() => join.change(joinBody(s, true))}
+        disabled={onLimitN === null}
+        onConfirm={() => {
+          if (onLimitN !== null) join.change(joinBody(s, true, onLimitN));
+        }}
       />
       <ConfirmDialog
         open={asking === "off"}
@@ -349,6 +375,148 @@ function DomainRow({
         onConfirm={() => join.change(joinBody(s, false))}
       />
     </>
+  );
+}
+
+const LIMIT_MAX = 100_000;
+/** #2580: the default limit, members now + 10 (the server's SEAT_LIMIT_HEADROOM). */
+const defaultLimit = (members: number) => members + 10;
+/** A whole number from 1 to LIMIT_MAX, else null. */
+const parseLimit = (raw: string): number | null => {
+  const t = raw.trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= LIMIT_MAX ? n : null;
+};
+
+/** The limit's label, number box, help and member count (#2580). */
+function LimitInput({
+  id,
+  value,
+  onChange,
+  price,
+  members,
+  disabled,
+}: {
+  id: string;
+  value: string;
+  onChange: (v: string) => void;
+  price: string;
+  members: number;
+  disabled?: boolean;
+}) {
+  const bad = parseLimit(value) === null;
+  return (
+    <div className="grid gap-[var(--oa-space-1)]">
+      <Label htmlFor={id}>{SEAT_LIMIT.label}</Label>
+      <Input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={LIMIT_MAX}
+        step={1}
+        value={value}
+        disabled={disabled}
+        aria-invalid={bad || undefined}
+        aria-describedby={`${id}-help`}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-[10ch]"
+      />
+      <p id={`${id}-help`} className={`m-0 ${muted}`}>
+        {SEAT_LIMIT.help(price)} {SEAT_LIMIT.now(members)}
+      </p>
+      {bad && (
+        <p role="alert" className={`m-0 ${errorText}`}>
+          {SEAT_LIMIT.invalid}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** #2580: the limit while the join is on. The owner changes it; an admin sees it. */
+function SeatLimitField({
+  s,
+  v,
+  owner,
+}: {
+  s: LoginSettings;
+  v: LoginView;
+  owner: boolean;
+}) {
+  const set = useSetLoginSettings();
+  // null: none saved (the join was on before #2580); the box suggests one.
+  const saved = s.seatLimit;
+  const [value, setValue] = useState(String(saved ?? defaultLimit(s.members)));
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">(
+    "idle",
+  );
+  const n = parseLimit(value);
+  if (!owner)
+    return (
+      <Line id="oa-login-seat-limit">
+        {saved === null
+          ? SEAT_LIMIT.unsetAdmin
+          : `${SEAT_LIMIT.label}: ${saved}.`}{" "}
+        {SEAT_LIMIT.now(s.members)} {SEAT_LIMIT.ownerOnly}
+      </Line>
+    );
+  const save = async () => {
+    if (n === null) return;
+    setState("saving");
+    try {
+      set(await putSeatLimit(n));
+      setState("saved");
+    } catch {
+      setState("failed");
+    }
+  };
+  return (
+    <form
+      className="grid gap-[var(--oa-space-2)] pt-[var(--oa-space-2)]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      {saved === null && (
+        <p id="oa-login-seat-limit-unset" className={`m-0 ${muted}`}>
+          {SEAT_LIMIT.unset}
+        </p>
+      )}
+      <LimitInput
+        id="oa-login-seat-limit"
+        value={value}
+        onChange={(x) => {
+          setValue(x);
+          setState("idle");
+        }}
+        price={v.price}
+        members={s.members}
+        disabled={state === "saving"}
+      />
+      <div className="flex items-center gap-[var(--oa-space-2)]">
+        <Button
+          type="submit"
+          size="sm"
+          variant="outline"
+          disabled={n === null || n === saved || state === "saving"}
+        >
+          {SEAT_LIMIT.save}
+        </Button>
+        {state === "saved" && (
+          <span role="status" className={muted}>
+            {SEAT_LIMIT.saved}
+          </span>
+        )}
+        {state === "failed" && (
+          <span role="alert" className={errorText}>
+            {SEAT_LIMIT.failed}
+          </span>
+        )}
+      </div>
+    </form>
   );
 }
 
