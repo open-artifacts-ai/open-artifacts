@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.314.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.313.0...v0.314.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** a page's chat with its agent, stored with the page ([#3624](https://github.com/open-artifacts-ai/open-artifacts/issues/3624) slice 1A) ([#3678](https://github.com/open-artifacts-ai/open-artifacts/issues/3678)) ([745b4c4](https://github.com/open-artifacts-ai/open-artifacts/commit/745b4c45da94d6884e02c0a9558c33bf449ea712))
+
 ## [0.313.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.4...v0.313.0) (2026-12-03)
 
 
