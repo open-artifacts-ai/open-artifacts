@@ -322,7 +322,7 @@ describe("oa-bus mcp antigravity", () => {
     expect(textOf(un)).toContain("couldn't be attributed");
     expect(hellos).toHaveLength(3);
     // Malformed ids are refused too, and nothing connects.
-    for (const bad of [42, null, "", "a/b", "..", "x".repeat(129), ["a"]]) {
+    for (const bad of [42, null, "", "a/b", "a b", "x".repeat(129), ["a"]]) {
       const m = await client.callTool({
         name: "self",
         arguments: {},
@@ -356,6 +356,46 @@ describe("oa-bus mcp antigravity", () => {
     });
     expect(textOf(m)).toContain("couldn't be attributed");
     expect(hellos).toHaveLength(0);
+    await client.close();
+  });
+
+  it("a dotted or colon id joins like any other: it counts, and a named call resolves to its own record (#3593)", async () => {
+    const h = home();
+    const dotted = "ses_1.2:3-x";
+    writeAgyConversation(h, conv, () => true);
+    writeAgyConversation(h, { ...conv, conversationId: dotted }, () => true);
+    // No file name made of the id leaves the state dir, and none is lost.
+    expect(readdirSync(agyStateDir(h)).sort()).toEqual([
+      `200.conv.${REF}.json`,
+      expect.stringMatching(/^200\.convx\.[0-9a-f]{64}\.json$/),
+      "200.json",
+    ]);
+    expect(readAgyConversation(h, 200, dotted)?.conversationId).toBe(dotted);
+    expect(readAgyConversation(h, 200, "ses_1.2:3-y")).toBeUndefined();
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
+    // Two joined, none named: refused before any daemon connection.
+    const un = await client.callTool({ name: "self", arguments: {} });
+    expect(textOf(un)).toContain("couldn't be attributed");
+    expect(hellos).toHaveLength(0);
+    await client.callTool({
+      name: "self",
+      arguments: {},
+      _meta: { "antigravity.google/conversation_id": dotted },
+    });
+    expect(hellos[0]?.agent_ref).toBe(dotted);
+    // A pid reused by another process drops the dotted record too.
+    writeAgyConversation(h, { ...conv, procStart: "t1" }, () => true);
+    expect(readAgyConversation(h, 200, dotted)).toBeUndefined();
     await client.close();
   });
 

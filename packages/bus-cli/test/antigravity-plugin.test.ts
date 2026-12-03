@@ -265,7 +265,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     expect(run(REF)).toBe("ran agy-hello");
   });
 
-  it("an id that could leave the directory writes no file and the hook falls through to Node (#3593)", () => {
+  it("an id that could leave the directory names no file and the hook falls through to Node (#3593)", () => {
     const h = mkdtempSync(join(tmpdir(), "ob-agyf-"));
     const cmd = agyHookCommand(["/bin/echo", "ran"], h);
     const run = (conv: string) =>
@@ -295,11 +295,13 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       );
       expect(run(id)).toBe("ran agy-hello");
     }
-    // Only the shown-last file exists: no per-conversation file, nothing outside.
-    expect(readdirSync(sub).sort()).toEqual([
-      `${process.pid}.json`,
-      `${process.pid}.watch.json`,
-    ]);
+    // Only the shown-last file, the watch file, and hashed records (never a
+    // name made of the id) in the state dir; nothing outside it.
+    expect(
+      readdirSync(sub)
+        .filter((n) => !/\.convx\.[0-9a-f]{64}\.json$/.test(n))
+        .sort(),
+    ).toEqual([`${process.pid}.json`, `${process.pid}.watch.json`]);
     expect(readdirSync(h).sort()).toEqual(["antigravity", "evil.json"]);
   });
 
