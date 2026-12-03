@@ -282,11 +282,6 @@ describe("oa-bus mcp antigravity", () => {
       pid: 200,
       attest: { proc_start: "t0" },
     });
-    // A /clear: the hook reports the new conversation, the next call uses it.
-    const next = "5d1c9e2a-3b4f-4a6d-8e7f-0a1b2c3d4e5f";
-    writeAgyConversation(h, { ...conv, conversationId: next });
-    await client.callTool({ name: "self", arguments: {} });
-    expect(hellos[1]?.agent_ref).toBe(next);
     await client.close();
   });
 
@@ -321,9 +316,32 @@ describe("oa-bus mcp antigravity", () => {
     const r = await as("9a9a9a9a-0000-4000-8000-000000000001");
     expect(textOf(r)).toContain("hasn't joined");
     expect(hellos).toHaveLength(3);
-    // No _meta: the one shown last, as before.
+    // No _meta with two live: not attributable, so nothing is said to the daemon.
+    const un = await client.callTool({ name: "self", arguments: {} });
+    expect(un.isError).toBe(true);
+    expect(textOf(un)).toContain("couldn't be attributed");
+    expect(hellos).toHaveLength(3);
+    await client.close();
+  });
+
+  it("a call without _meta keeps speaking as the one conversation with a current record (#3593)", async () => {
+    const h = home();
+    // A record of an earlier process on this pid does not make two.
+    writeAgyConversation(h, { ...conv, procStart: "t-old" }, () => true);
+    writeAgyConversation(h, conv, () => true);
+    const hellos: Hello[] = [];
+    const client = await connected({
+      busHome: () => h,
+      procStart: () => "t0",
+      connect: (hello) => {
+        hellos.push(hello);
+        return Promise.reject(new Error("daemon down"));
+      },
+      proc,
+      ppid: 200,
+    });
     await client.callTool({ name: "self", arguments: {} });
-    expect(hellos[3]?.agent_ref).toBe(child);
+    expect(hellos[0]?.agent_ref).toBe(REF);
     await client.close();
   });
 

@@ -260,6 +260,29 @@ export function readAgyConversation(
 }
 
 /**
+ * #3593: how many conversations of agy process `pid` (started at `procStart`)
+ * have a record now. Records of an earlier process on the pid don't count.
+ */
+export function countAgyConversations(
+  busHome: string,
+  pid: number,
+  procStart: string,
+): number {
+  let n = 0;
+  try {
+    for (const name of readdirSync(agyStateDir(busHome))) {
+      const m = /^(\d+)\.conv\.([^/]+)\.json$/.exec(name);
+      if (!m || Number(m[1]) !== pid) continue;
+      const c = readAgyConversation(busHome, pid, m[2] as string);
+      if (c?.procStart === procStart) n += 1;
+    }
+  } catch {
+    return 0;
+  }
+  return n;
+}
+
+/**
  * agy S3: `<bus home>/antigravity/<agy pid>.watch.json`, the watcher running
  * for that agy process: its own pid and start time, and the agy process's.
  * The hook reads it to tell whether the session still has to start one.
@@ -656,6 +679,10 @@ export const NOT_UNDER_AGY =
 /** agy started this server, but no conversation of it has joined yet. */
 export const AGY_NOT_JOINED = `oa-bus: this Antigravity session hasn't joined the bus yet. It joins at its first message, through the oa-bus plugin; run \`${BUS_CMD} doctor\` if it doesn't.`;
 
+/** #3593: several conversations of one agy are live and agy named none for this call. */
+export const AGY_UNATTRIBUTED =
+  "oa-bus: this call couldn't be attributed to one conversation: several Antigravity conversations are live and agy sent no conversation id with it. Nothing was done; try again once the others have ended.";
+
 const refused = (text: string): ToolResult => ({
   content: [{ type: "text", text }],
   isError: true,
@@ -700,6 +727,14 @@ export function antigravityServer(deps: AntigravityDeps): Server {
       const named = (req.params._meta as Record<string, unknown> | undefined)?.[
         AGY_META_CONVERSATION
       ];
+      // No conversation named and several live: the shown-last one may not be
+      // the caller (a parent after its subagent's hook), so fail closed.
+      if (
+        typeof named !== "string" &&
+        start !== null &&
+        countAgyConversations(deps.busHome(), agy, start) > 1
+      )
+        return refused(AGY_UNATTRIBUTED);
       const conv = readAgyConversation(
         deps.busHome(),
         agy,
