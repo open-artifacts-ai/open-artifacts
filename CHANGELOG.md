@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.322.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.321.0...v0.322.0) (2026-12-03)
+
+
+### Features
+
+* **staging:** serve staging-blog.open-artifacts.com as a site host ([#3313](https://github.com/open-artifacts-ai/open-artifacts/issues/3313)) ([#3719](https://github.com/open-artifacts-ai/open-artifacts/issues/3719)) ([28954a9](https://github.com/open-artifacts-ai/open-artifacts/commit/28954a99e4538d65cb5029ae88506326c7056d49))
+
 ## [0.321.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.320.0...v0.321.0) (2026-12-03)
 
 
