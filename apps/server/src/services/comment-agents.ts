@@ -505,6 +505,7 @@ export function commentNoticeText(
   /** #3139: the comment your user typed (a mention, reply or question), so the agent needs no read. */
   typedText?: string,
   workChoice = false,
+  pictureSummary?: string,
 ): string {
   const both =
     ids?.threadId && ids.commentId && isId(ids.threadId) && isId(ids.commentId);
@@ -536,6 +537,7 @@ export function commentNoticeText(
     } (version ${version}).`,
     url,
     ...idLine,
+    ...(pictureSummary ? [pictureSummary] : []),
     ...typed,
     ...readLine,
     // #3649: on every notice, ids or not, just before the tier tail (which stays last).
@@ -582,6 +584,7 @@ export async function notifyAgent(
   fromYourUser = false,
   /** #3139: that comment's text; sent only with `fromYourUser`. */
   typedText?: string,
+  pictureSummary?: string,
 ): Promise<DeliveryState> {
   const url = appOrigin(env) + viewerPath(artifactId);
   const roleId = roleIdFromKey(to.key);
@@ -607,6 +610,8 @@ export async function notifyAgent(
       fromYourUser,
       undefined,
       fromYourUser ? typedText : undefined,
+      false,
+      pictureSummary,
     ),
     // A reply to an ask's author coalesces per thread (#1614): replies sent
     // while its agent is away leave one waiting notice, never a pile.
@@ -675,6 +680,7 @@ export async function notifyAnswered(
   /** #2895: the answer is the person's own words (their own user's, typed): sent in the text. */
   ownWords?: string,
   workChoice = false,
+  pictureSummary?: string,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
@@ -713,6 +719,7 @@ export async function notifyAnswered(
         ownWords,
         undefined,
         workChoice,
+        pictureSummary,
       ),
       coalesceKey: `${artifactId}:${commentId}:answered`,
       notBefore: Date.now() + ANSWER_WINDOW_MS,
