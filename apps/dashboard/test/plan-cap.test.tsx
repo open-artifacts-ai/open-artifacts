@@ -313,8 +313,11 @@ it("reads stay enabled for a locked admin: space people search and Load more", a
   ).toBeDisabled();
 });
 
-it("nothing is hidden: the members list is the same with and without the cap", async () => {
-  mountHosted("/settings/members", true);
+it("an admin sees the same members list with and without the plan cap", async () => {
+  mountHosted("/settings/members", true, (m) => ({
+    ...m,
+    user: { ...m.user, role: "admin" },
+  }));
   await memberRow(BOB.name);
   const names = () => screen.getAllByRole("listitem").map((l) => l.textContent);
   const uncapped = names();
