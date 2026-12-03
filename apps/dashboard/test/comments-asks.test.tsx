@@ -355,16 +355,18 @@ describe("asks on the comments column", () => {
     expect(await within(c).findByText("Which layout?")).toBeInTheDocument();
     expect(within(c).getByText("Detail on its own screen")).toBeInTheDocument();
     expect(within(c).getByText("Recommended")).toBeInTheDocument();
-    expect(
-      within(c).getByText("Why B: Both stay in view."),
-    ).toBeInTheDocument();
+    const recommended = within(c).getByRole("button", { name: /Side by side/ });
+    expect(recommended.closest("li")).toHaveTextContent(
+      "Why: Both stay in view.",
+    );
+    expect(recommended).not.toHaveAccessibleName(/Both stay in view/);
     expect(within(c).getByText(/1 ask for you/)).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
     expect(await within(c).findByText(/You picked A/)).toBeInTheDocument();
   });
 
-  it("an agent asker keeps its agent tag in the header", async () => {
+  it("an agent asks once in the dated comment header", async () => {
     const base = askThread();
     serveThreads(() => [
       askThread({
@@ -388,8 +390,9 @@ describe("asks on the comments column", () => {
     const c = await col();
     await within(c).findByText("Which layout?");
     const head = c.querySelector("[data-ask-from]") as HTMLElement;
-    expect(head.textContent).toMatch(/^OA Product\s+agent\s+asks you$/);
-    expect(head.querySelector("[data-agent-tag]")).not.toBeNull();
+    expect(head.textContent).toMatch(/^OA Product asks you · /);
+    expect(c.querySelectorAll("[data-ask-from]")).toHaveLength(1);
+    expect(head.querySelector("[data-agent-tag]")).toBeNull();
   });
 
   it.each([
@@ -417,7 +420,9 @@ describe("asks on the comments column", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
-    expect(c.querySelector("[data-ask-from]")?.textContent).toBe(expected);
+    expect(c.querySelector("[data-ask-from]")?.textContent).toContain(
+      `${expected} · `,
+    );
   });
 
   it("says who asks, amber while it needs you, with a key badge per option and a Recommended tag", async () => {
@@ -426,7 +431,7 @@ describe("asks on the comments column", () => {
     const c = await col();
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-from]")?.textContent).toMatch(
-      / asks you$/,
+      / asks you · /,
     );
     expect(c.querySelector("[data-ask]")).toHaveAttribute("data-needs-you");
     const keys = [...c.querySelectorAll("[data-option-key]")].map(
@@ -441,7 +446,7 @@ describe("asks on the comments column", () => {
     ).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("shows letters on all options unless every id equals its label", async () => {
+  it("keeps letters on named options", async () => {
     serveThreads(() => [
       askThread(
         {},
@@ -463,7 +468,7 @@ describe("asks on the comments column", () => {
     expect(keys).toEqual(["A", "B"]);
   });
 
-  it("shows no letters when every id equals its label", async () => {
+  it("keeps option letters even when every id equals its label", async () => {
     serveThreads(() => [
       askThread(
         {},
@@ -479,7 +484,7 @@ describe("asks on the comments column", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
-    expect(c.querySelectorAll("[data-option-key]")).toHaveLength(0);
+    expect(c.querySelectorAll("[data-option-key]")).toHaveLength(2);
   });
 
   it("omits the letter from the decided line when it equals the label", async () => {
@@ -866,9 +871,8 @@ describe("#2381 deciders on the card", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    expect(await within(c).findByText("Maya decides")).toBeInTheDocument();
     expect(
-      within(c).getByText(/Pick an option to weigh in/),
+      await within(c).findByText("Maya decides; you can weigh in"),
     ).toBeInTheDocument();
     expect(within(c).getByText(/Priya weighed in/)).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
@@ -877,7 +881,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/decided/)).toBeNull();
   });
 
-  it("the decider's card says 'You decide'; the named decider's is 'asked ... to decide'", async () => {
+  it("names the other decider and keeps the weighers on your own ask", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
       {
@@ -897,8 +901,12 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    expect(await within(c).findByText("You decide")).toBeInTheDocument();
-    expect(within(c).getByText("You asked Sam to decide")).toBeInTheDocument();
+    expect(
+      await within(c).findByText("Sam decides; you can weigh in"),
+    ).toBeInTheDocument();
+    expect(within(c).getByText("Sam weighs in")).toBeInTheDocument();
+    expect(within(c).queryByText("You decide")).toBeNull();
+    expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
   });
 
   it("passes to an existing editor on a full ask with an optional reason", async () => {
@@ -1584,17 +1592,21 @@ describe("#2344 the comment body on an ask", () => {
     t.comments[0].body = body;
     return t;
   };
-  it("shows the body above the question, line breaks kept", async () => {
+  it("shows context below the question and expands it on request", async () => {
     serveThreads(() => [withBody(STEPS)]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText(/Open the page/);
     const body = c.querySelector("[data-ask-body]") as HTMLElement;
+    const more = within(c).getByRole("button", { name: "More" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
     expect(body.textContent).toContain("Steps:");
     expect(body.querySelectorAll("ol > li").length).toBe(2);
     const q = within(c).getByText("Which layout?");
     expect(
-      body.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_FOLLOWING,
+      q.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
   it("renders markdown in the ask body, links allowed, hostile text inert, option buttons link-free", async () => {
@@ -1625,6 +1637,7 @@ describe("#2344 the comment body on an ask", () => {
     const c = await col();
     await within(c).findByText("Which layout?");
     const body = c.querySelector("[data-ask-body]") as HTMLElement;
+    fireEvent.click(within(c).getByRole("button", { name: "More" }));
     expect(body.querySelectorAll("ul > li").length).toBe(2);
     expect(body.querySelector("li strong")?.textContent).toBe("first");
     expect(
@@ -1640,7 +1653,7 @@ describe("#2344 the comment body on an ask", () => {
       expect(b.querySelector("a")).toBeNull();
   });
   it("hides the body when it only repeats the question", async () => {
-    serveThreads(() => [withBody("  Which   layout?\n")]);
+    serveThreads(() => [withBody("Decision: **WHICH** layout!")]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
@@ -3222,17 +3235,20 @@ describe("asks for you in the toolbar and header (#1614)", () => {
       expect(id).toBeTruthy();
       return id;
     });
-    fireEvent.click(b);
+    fireEvent.click(await toolbar());
     await waitFor(() => expect(active()).not.toBe(first));
-    fireEvent.click(b);
+    fireEvent.click(await toolbar());
     await waitFor(() => expect(active()).toBe(first));
   });
 
-  it("the header count does the same", async () => {
+  it("the open column carries the only ask count and still steps through asks", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(viewerPath(OWNED));
     const c = await col();
     const h = await within(c).findByRole("button", { name: "2 asks for you" });
+    expect(
+      screen.getAllByRole("button", { name: "2 asks for you" }),
+    ).toHaveLength(1);
     fireEvent.click(h);
     await waitFor(() => expect(active()).toBeTruthy());
     const first = active();
@@ -3251,7 +3267,7 @@ describe("asks for you with a single ask (#1614)", () => {
       expect(document.querySelector("[data-thread][data-active]")).toBeTruthy(),
     );
     focus.mockClear();
-    fireEvent.click(b);
+    fireEvent.click(screen.getByRole("button", { name: "1 ask for you" }));
     await waitFor(() => expect(focus).toHaveBeenCalledWith("t-ask"));
   });
 });

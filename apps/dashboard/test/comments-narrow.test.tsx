@@ -255,7 +255,7 @@ describe("between phones and wide windows (#2486)", () => {
     const root = card.querySelector('[data-comment="c-ask"]') as HTMLElement;
     const from = root.querySelectorAll("[data-ask-from]");
     expect(from).toHaveLength(1);
-    expect(from[0]?.textContent).toMatch(/^OA Self-Serve agent asks you · /);
+    expect(from[0]?.textContent).toMatch(/^OA Self-Serve asks you · /);
     expect(root.querySelector("[data-author-name]")).toBeNull();
     expect(root.querySelector("[data-comment-body]")?.className).not.toContain(
       "pl-8",
@@ -335,17 +335,14 @@ describe("the compact ask header (#2503 review)", () => {
     );
   });
 
-  it("a closed ask uses the usual header, not 'asks you'", async () => {
+  it("a closed ask keeps its single ask header", async () => {
     serveAsk(() => ({ ask: { closed: true } }));
     mount(viewerPath(OWNED));
     const root = rootOf(await openPanel());
-    expect(root.querySelector("[data-ask-head]")).toBeNull();
-    expect(root.querySelector("[data-author-name]")).toHaveTextContent(
-      "OA Self-Serve",
+    expect(root.querySelector("[data-ask-head]")).toHaveTextContent(
+      "OA Self-Serve asks you",
     );
-    expect(root.querySelector("[data-comment-body]")?.className).toContain(
-      "pl-8",
-    );
+    expect(root.querySelectorAll("[data-ask-from]")).toHaveLength(1);
   });
 
   it("the asks row sticks while the list scrolls", async () => {
@@ -469,7 +466,7 @@ describe("the gold border follows [data-needs-you] (#2503 review)", () => {
 describe("wide windows are unchanged (#2486)", () => {
   beforeEach(() => viewport(1280));
 
-  it("the column keeps its band, full composer, ringed ask and top-bar pill", async () => {
+  it("the wide column keeps its band and composer and owns the ask border and count", async () => {
     mount(viewerPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     const c = await screen.findByRole("complementary", { name: "Comments" });
@@ -478,8 +475,8 @@ describe("wide windows are unchanged (#2486)", () => {
     expect(c.querySelector("[data-collapsed]")).toBeNull();
     expect(c.querySelector("[data-comments-header]")).toBeTruthy();
     expect(within(c).getByRole("button", { name: "Comment" })).toBeVisible();
-    expect(c.querySelector("[data-ask]")?.className).toContain("ring-1");
-    expect(topPill()).toBeTruthy();
+    expect(c.querySelector("[data-ask]")?.className).not.toContain("ring-1");
+    expect(topPill()).toBeNull();
   });
 
   it("the side panel's Comments tab has no count", async () => {
@@ -491,7 +488,7 @@ describe("wide windows are unchanged (#2486)", () => {
     expect(trigger).not.toBeNull();
     expect(trigger).not.toHaveAttribute("aria-label");
     expect(p.querySelector("[data-tab-count]")).toBeNull();
-    expect(topPill()).toBeTruthy();
+    expect(topPill()).toBeNull();
   });
 });
 
