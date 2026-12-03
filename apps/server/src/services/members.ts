@@ -31,11 +31,7 @@ import {
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
-import {
-  canDropContactSql,
-  contactIdSql,
-  pinBillingContact,
-} from "../billing/contact.js";
+import { contactIdSql, pinBillingContact } from "../billing/contact.js";
 import {
   billingOn,
   effectivePlan,
@@ -602,7 +598,7 @@ const OTHER_ACTIVE_OWNER = `exists (select 1 from users other
 const SET_STATUS = `update users set status = ?2, role = case when role = 'owner' then 'member' else role end, guest_lapsed = 0, status_changed_at = ?3,
   session_epoch = session_epoch + 1, removed_by_sync = ?5
   where id = ?1 and (role <> 'owner' or (?6 = 1 and ?2 = 'removed' and ${OTHER_ACTIVE_OWNER}
-    and ${canDropContactSql("?7", "?8")})) and (role <> 'admin' or ?4 = 1)
+    and (?7 = 0 or id <> ${contactIdSql("?8")}))) and (role <> 'admin' or ?4 = 1)
   and ((status <> ?2 and status <> 'removed')
     or (?2 = 'removed' and status = 'removed' and guest_lapsed = 1))`;
 // Only for a deactivation, and only while the row now has that status (never
@@ -687,10 +683,17 @@ export async function setUserStatus(
       why === "admin_remove" &&
       isInstanceOwner(await getRow(env, userId))
     ) {
-      if (billingOn(env))
+      if (
+        billingOn(env) &&
+        (
+          await stmt(env.DB, `select ${contactIdSql("?1")} as id`)
+            .bind(normalizeEmail(env.OWNER_EMAIL ?? "") ?? "")
+            .first<{ id: string }>()
+        )?.id === userId
+      )
         throw new ApiError(
           "conflict",
-          "Keep an active owner and hand billing over before leaving",
+          "You hold billing, so you can't leave yet.",
         );
       throw new ApiError("bad_request", "Another active owner must remain");
     }
@@ -717,9 +720,9 @@ const PROMOTE_RANK: Readonly<Record<string, number>> = {
   owner: 3,
 };
 
-const OWNER_ACTOR = `?3 = 1 and exists (select 1 from users actor
+const OWNER_ACTOR = `?7 = 1 and ?3 = 1 and exists (select 1 from users actor
   where actor.id = ?4 and actor.role = 'owner' and actor.status = 'active')`;
-const ROLE_TARGET = `(role <> 'owner' or (${canDropContactSql("?5", "?6")} and id <> ?4 and ${OWNER_ACTOR}
+const ROLE_TARGET = `(role <> 'owner' or ((?5 = 0 or id <> ${contactIdSql("?6")}) and id <> ?4 and ${OWNER_ACTOR}
   and ${OTHER_ACTIVE_OWNER})) and (role <> 'admin' or ?3 = 1)
   and (?2 <> 'owner' or (role <> 'guest' and status = 'active' and ${OWNER_ACTOR}))`;
 
@@ -744,11 +747,18 @@ export async function patchMember(
   patch: MemberPatch,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  interactive = false,
 ): Promise<Member> {
   const row = await getRow(env, id);
   const admins = adminsOk(actor);
   const by = auditActor(actor);
   const actorId = actor === SYSTEM_ACTOR ? null : actor.id;
+  if (
+    !interactive &&
+    (isInstanceOwner(patch) || isInstanceOwner(row)) &&
+    admins
+  )
+    throw new ApiError("not_found", "Not found");
   if (isInstanceOwner(patch)) {
     if (!admins || !actorId) throw ownerOnly();
     if (row.status !== "active" || isGuestRole(row.role as Role))
@@ -779,6 +789,7 @@ export async function patchMember(
     actorId,
     billingOn(env) ? 1 : 0,
     normalizeEmail(env.OWNER_EMAIL ?? "") ?? "",
+    interactive ? 1 : 0,
   ] as const;
   const pin =
     billingOn(env) && isInstanceOwner(patch) ? [pinBillingContact(env)] : [];
@@ -809,7 +820,7 @@ export async function patchMember(
     if (isInstanceOwner(row))
       throw new ApiError(
         "conflict",
-        "This owner must hand over billing or retain ownership",
+        "The billing contact must remain an owner.",
       );
     throw new ApiError("not_found", "Not found");
   }

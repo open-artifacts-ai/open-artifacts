@@ -866,12 +866,6 @@ export const MemberInviteResultSchema = MemberSchema.extend({
 });
 export type MemberInviteResult = z.infer<typeof MemberInviteResultSchema>;
 
-export const BillingContactChangeSchema = z.strictObject({
-  fromId: IdSchema,
-  toId: IdSchema,
-});
-export type BillingContactChange = z.infer<typeof BillingContactChangeSchema>;
-
 export const MemberPatchSchema = z.strictObject({
   role: MemberPatchRoleSchema,
 });

@@ -28,7 +28,6 @@ import { billingContext, errorCopy } from "../api/errorCopy";
 import { useLoginSettings } from "../api/loginSettings";
 import { SETUP, shortDate } from "../api/memberSetup";
 import {
-  useHandOverBilling,
   useInviteMember,
   useMembers,
   usePatchMember,
@@ -467,8 +466,6 @@ function Row({
   const [confirm, setConfirm] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [nextContact, setNextContact] = useState("");
-  const handOver = useHandOverBilling();
   const [moving, setMoving] = useState(false);
   const [restricting, setRestricting] = useState(false);
   const [lifting, setLifting] = useState(false);
@@ -590,14 +587,14 @@ function Row({
         )}
         {lastSeen(m.lastSeenAt)}
       </span>
-      {owner && (you || m.billingContact) && otherOwners.length > 0 ? (
+      {owner && you && (m.billingContact || otherOwners.length > 0) ? (
         <Button
           size="sm"
           variant="ghost"
           disabled={frozen}
           onClick={() => setLeaving(true)}
         >
-          {you ? "Leave instance" : "Change billing contact"}
+          Leave instance
         </Button>
       ) : locked ? (
         <span />
@@ -683,49 +680,20 @@ function Row({
       <ConfirmDialog
         open={leaving}
         onClose={() => setLeaving(false)}
-        title={you ? "Leave this instance?" : "Change billing contact?"}
+        title="Leave this instance?"
         body={
-          m.billingContact ? (
-            <label>
-              {you
-                ? "Hand billing to another owner before you leave."
-                : "Choose the owner who will receive billing emails."}
-              <select
-                aria-label="New billing contact"
-                value={nextContact}
-                onChange={(event) => setNextContact(event.target.value)}
-              >
-                <option value="">Choose an owner</option>
-                {otherOwners.map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {personName(person)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <p>
-              You will lose access. The other owners will keep managing the
-              instance.
-            </p>
-          )
+          <p>
+            {m.billingContact
+              ? "You hold billing, so you can't leave yet."
+              : "You will lose access. The other owners will keep managing the instance."}
+          </p>
         }
-        confirm={m.billingContact ? "Hand over billing" : "Leave instance"}
-        disabled={m.billingContact && !nextContact}
-        pending={m.billingContact ? "Handing over billing…" : "Leaving…"}
-        busy={handOver.isPending || remove.isPending}
+        confirm="Leave instance"
+        disabled={m.billingContact}
+        pending="Leaving…"
+        busy={remove.isPending}
         onConfirm={() => {
-          if (m.billingContact) {
-            handOver.mutate(
-              { fromId: m.id, toId: nextContact },
-              {
-                onSuccess: () => {
-                  if (!you) setLeaving(false);
-                },
-              },
-            );
-            return;
-          }
+          if (m.billingContact) return;
           void remove.mutateAsync(m.id).then(
             () => window.location.assign("/"),
             () => {},

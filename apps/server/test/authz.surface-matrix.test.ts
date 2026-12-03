@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../scripts/authz-probe.ts";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import {
   CONTENT_POLICY,
   ROUTE_POLICY,
@@ -74,7 +75,9 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { fetchAndWait } from "./helpers.js";
+import { machine } from "./bus/helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 let w: World;
 let target: OrgTarget;
@@ -650,6 +653,53 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
       expect(body.editable, `${who} by ${kind}`).toBe(HOSTED_RUN);
     }
   });
+});
+
+describe("ownership changes require a browser session", () => {
+  it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
+    "%s cannot promote, demote or leave",
+    async (kind) => {
+      const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
+      const actor = await login(email, "owner");
+      const second = await login(`second-${email}`, "owner");
+      const target = await login(`member-${email}`, "member");
+      const token =
+        kind === "PAT"
+          ? (await createPat(E, actor.userId, "ownership matrix")).token
+          : kind === "agent machine"
+            ? (await machine("ownership matrix", actor.userId)).token
+            : (await oauthToken(email, "Ownership Matrix", actor)).accessToken;
+      for (const [method, id, role] of [
+        ["PATCH", target.userId, "owner"],
+        ["PATCH", second.userId, "member"],
+        ["DELETE", actor.userId, undefined],
+      ] as const) {
+        const result = await fetchAndWait(
+          createApp(),
+          new Request(`${BASE}${R.member(id)}`, {
+            method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "x-oa-request": "1",
+              "content-type": "application/json",
+            },
+            body: role ? JSON.stringify({ role }) : undefined,
+          }),
+          E,
+        );
+        expect(
+          [401, 403, 404],
+          `${kind} ${method} ${role ?? "leave"}`,
+        ).toContain(result.status);
+      }
+      for (const [user, role] of [
+        [actor, "owner"],
+        [second, "owner"],
+        [target, "member"],
+      ] as const)
+        expect((await getUser(E, user.userId))?.role).toBe(role);
+    },
+  );
 });
 
 describe("directory disconnect: cookie sessions only, plus the platform system job", () => {

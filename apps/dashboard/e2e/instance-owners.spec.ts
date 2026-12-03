@@ -26,27 +26,11 @@ for (const width of [1280, 390]) {
         .getByText("Owner", { exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Leave instance" }).click();
-    await expect(
-      dialog.getByRole("button", { name: "Hand over billing" }),
-    ).toBeDisabled();
-    await dialog
-      .getByLabel("New billing contact")
-      .selectOption({ label: name });
-    await dialog.getByRole("button", { name: "Hand over billing" }).click();
+    await expect(dialog).toContainText(
+      "You hold billing, so you can't leave yet.",
+    );
     await expect(
       dialog.getByRole("button", { name: "Leave instance" }),
-    ).toBeVisible();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(
-      page.getByRole("listitem").filter({ hasText: name }),
-    ).toContainText("Billing contact");
-    await page.getByRole("button", { name: "Leave instance" }).click();
-    const left = page.waitForResponse(
-      (r) =>
-        r.request().method() === "DELETE" &&
-        r.url().includes("/api/v1/members/"),
-    );
-    await dialog.getByRole("button", { name: "Leave instance" }).click();
-    expect((await left).status()).toBe(204);
+    ).toBeDisabled();
   });
 }

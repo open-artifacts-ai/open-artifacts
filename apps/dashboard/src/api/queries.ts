@@ -7,7 +7,6 @@ import {
   AuditPageSchema,
   type AuditVia,
   type AwayRoleAction,
-  type BillingContactChange,
   BUS_MACHINES_PAUSED_HEADER,
   BUS_MACHINES_VERSIONS_HEADER,
   BusAgentsSchema,
@@ -877,15 +876,6 @@ export const usePatchMember = (
     onOwnerOnly && ((v) => onOwnerOnly(v.id)),
     onPlan && ((v, copy) => onPlan(v.id, copy)),
   );
-export function useHandOverBilling() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (change: BillingContactChange) =>
-      api.send("POST", R.billingContact, change),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.members }),
-    onError: (e) => failToast(e, "Couldn't hand over billing."),
-  });
-}
 export const useRemoveMember = (onOwnerOnly?: (id: string) => void) =>
   useOptimisticMembers(
     (id: string) => api.send("DELETE", R.member(id), undefined),

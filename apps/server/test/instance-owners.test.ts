@@ -37,67 +37,54 @@ it("concurrent departures protect the last owner and a departed founder cannot s
   ).toBeNull();
 });
 
-it("only owners can hand billing over, and the billing contact cannot leave or be demoted", async () => {
+it("keeps the hosted contact and both roles when a co-owner attempts billing handover", async () => {
   const payer = await login("payer@example.com", "owner");
-  const next = await login("next@example.com", "owner");
-  const admin = await login("staff@example.com", "admin");
-  const member = await login("ordinary@example.com", "member");
+  const second = await login("co-owner@example.com", "owner");
   const billing = fakeBilling();
   const e = { ...H, OWNER_EMAIL: "payer@example.com" };
   const props = { BILLING: billing.gate };
-  const handOver = (cookie: string) =>
-    send(props, R.billingContact, cookie, {
-      method: "POST",
-      body: { fromId: payer.userId, toId: next.userId },
-      e,
-    });
-  for (const person of [admin, member])
-    expect((await handOver(person.cookie)).status).toBe(404);
+  for (const actor of [second, payer]) {
+    const response = await send(
+      props,
+      "/api/v1/billing/contact",
+      actor.cookie,
+      {
+        method: "POST",
+        body: { fromId: payer.userId, toId: second.userId },
+        e,
+      },
+    );
+    expect(response.status).toBe(404);
+  }
   expect(billing.s.calls.filter((c) => c.path === "/contact")).toHaveLength(0);
-  const leave = (person: typeof payer) =>
-    send(props, R.member(person.userId), person.cookie, {
-      method: "DELETE",
-      e,
-    });
-  expect((await leave(payer)).status).toBe(409);
+  expect(
+    await e.DB.prepare(
+      "select value from settings where key = 'billing.contact_transfer'",
+    ).first(),
+  ).toBeNull();
+  const leave = await send(props, R.member(payer.userId), payer.cookie, {
+    method: "DELETE",
+    e,
+  });
+  expect(leave.status).toBe(409);
+  expect(
+    (await leave.json<{ error: { message: string } }>()).error.message,
+  ).toBe("You hold billing, so you can't leave yet.");
   expect(
     (
-      await send(props, R.member(payer.userId), next.cookie, {
+      await send(props, R.member(payer.userId), second.cookie, {
         method: "PATCH",
         body: { role: "admin" },
         e,
       })
     ).status,
   ).toBe(409);
-  // An ambiguous platform response pins both owners. Retrying the same
-  // handover uses the original request ID and then releases the former payer.
-  const calls: unknown[] = [];
-  let dropReply = true;
-  const gate = billing.gate;
-  props.BILLING = {
-    async fetch(request: Request) {
-      if (new URL(request.url).pathname !== "/contact")
-        return gate.fetch(request);
-      calls.push(
-        (await request.clone().json<{ requestId: string }>()).requestId,
-      );
-      const response = await gate.fetch(request);
-      if (dropReply) {
-        dropReply = false;
-        throw new Error("Response lost");
-      }
-      return response;
-    },
-  };
-  expect((await handOver(payer.cookie)).status).toBe(503);
-  expect((await leave(next)).status).toBe(409);
-  expect((await handOver(payer.cookie)).status).toBe(204);
-  expect(calls).toHaveLength(2);
-  expect(calls[0]).toBe(calls[1]);
-  expect(billing.s.calls.find((c) => c.path === "/contact")).toMatchObject({
-    status: 200,
-    body: { fromEmail: "payer@example.com", toEmail: "next@example.com" },
-  });
-  expect((await leave(payer)).status).toBe(204);
-  expect((await leave(next)).status).toBe(409);
+  expect(
+    (
+      await send(props, R.member(second.userId), second.cookie, {
+        method: "DELETE",
+        e,
+      })
+    ).status,
+  ).toBe(204);
 });

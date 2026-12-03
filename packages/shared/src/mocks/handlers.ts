@@ -65,7 +65,6 @@ import {
   AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
-  BillingContactChangeSchema,
   type BusAgent,
   type BusMachine,
   CopyArtifactInputSchema,
@@ -320,6 +319,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -1911,6 +1915,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
       if (r.data.role === "owner") {
         if (me.user.role !== "owner" || me.auth?.cap != null)
           return err("owner_only", "Only an owner can grant ownership");
@@ -1928,9 +1937,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
       if (
         members[i]?.role === "owner" &&
         (me.user.id !== params.id ||
@@ -1941,24 +1953,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
-      return noContent();
-    }),
-    http.post("*/api/v1/billing/contact", async ({ request }) => {
-      if (!opts.hosted || me.user.role !== "owner" || me.auth?.cap != null)
-        return notFound();
-      const parsed = await body(request, BillingContactChangeSchema);
-      if (parsed.error) return parsed.error;
-      const { fromId, toId } = parsed.data;
-      if (
-        !members.some((person) => person.id === fromId && person.billingContact)
-      )
-        return err("conflict", "The billing contact has changed");
-      const target = members.find(
-        (person) => person.id === toId && person.role === "owner",
-      );
-      if (!target) return badRequest("Choose an active owner");
-      for (const person of members) delete person.billingContact;
-      target.billingContact = true;
       return noContent();
     }),
     http.get("*/api/v1/tokens", () => HttpResponse.json(tokens)),

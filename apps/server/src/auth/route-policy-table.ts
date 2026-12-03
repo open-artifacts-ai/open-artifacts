@@ -462,7 +462,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // Self-serve billing: the uncapped org owner or admin (404 off hosted, the
   // handler). Each answers only a Stripe URL or this month's count.
   "POST /api/v1/billing/checkout": { org: "billing.manage" },
-  "POST /api/v1/billing/contact": { org: "billing.contact" },
   "POST /api/v1/billing/portal": { org: "billing.manage" },
   "POST /api/v1/billing/usage": { org: "billing.manage" },
   "GET /api/v1/audit": { org: "audit.read" },

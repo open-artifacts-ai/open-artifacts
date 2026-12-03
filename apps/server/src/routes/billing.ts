@@ -1,6 +1,5 @@
 import {
   BillingCheckoutInputSchema,
-  BillingContactChangeSchema,
   type BillingUrl,
   type BillingUsage,
   R,
@@ -14,7 +13,6 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
-import { handOverBilling } from "../billing/contact.js";
 import { creatorCount, monthOf, sendUsage } from "../billing/creators.js";
 import { billingActive } from "../billing/plan.js";
 import { memberCount } from "../billing/seats.js";
@@ -132,18 +130,6 @@ async function stripeUrl(
 }
 
 export function mountBilling(app: AppType): void {
-  app.post(R.billingContact, async (c) => {
-    const user = requireUser(c);
-    if (
-      !billingActive(c.env) ||
-      !interactiveSession(c) ||
-      !orgCan(user, "billing.contact", { cap: capOfCaller(caller(c)) })
-    )
-      throw new ApiError("not_found", "Not found");
-    const change = await jsonBody(c, BillingContactChangeSchema);
-    await handOverBilling(c.env, user.id, change);
-    return c.body(null, 204);
-  });
   app.post(R.billingCheckout, async (c) => {
     const user = requireBillingManager(c);
     const { tier, interval, seats } = await jsonBody(

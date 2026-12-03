@@ -2664,15 +2664,6 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: hostedOnlyAllow,
     },
   },
-  "POST /api/v1/billing/contact": {
-    real: {
-      req: () => ({
-        path: "",
-        body: { fromId: "aaaaaaaaaaaaaaaa", toId: "bbbbbbbbbbbbbbbb" },
-      }),
-      allow: hostedOnlyAllow,
-    },
-  },
   "POST /api/v1/billing/portal": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
@@ -3090,13 +3081,6 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   [
     "POST /api/v1/billing/checkout",
     org("billing.manage"),
-    [],
-    undefined,
-    HOSTED_ONLY,
-  ],
-  [
-    "POST /api/v1/billing/contact",
-    org("billing.contact"),
     [],
     undefined,
     HOSTED_ONLY,
