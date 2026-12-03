@@ -7,8 +7,8 @@
 -- safe. None is in an index, CHECK, foreign key or trigger, so SQLite drops
 -- each in place without a table rebuild.
 -- notification_prefs.needs_you_browser stays: it is still the fallback read
--- while interrupt is null (a later issue backfills, stops reading, then drops).
--- HOLD: the number is the next free one at merge time; merge needs Leo's pick.
+-- while interrupt is null (#3687 backfills, stops reading, then drops it).
+-- Leo picked this drop on 2026-12-03 for exactly these four columns.
 ALTER TABLE `notification_prefs` DROP COLUMN `updates_browser`;
 --> statement-breakpoint
 ALTER TABLE `notification_prefs` DROP COLUMN `phone_push`;
