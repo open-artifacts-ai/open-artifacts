@@ -286,21 +286,51 @@ describe("summary, patch, delete", () => {
       comments: false,
       chat: true,
     });
-    // Comments back on, its own switch still off.
+    // Changing comments alone after that keeps the override.
+    const back = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: true },
+    });
+    expect(summary(await back.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    const stored = await env.DB.prepare(
+      "select chat, comments from artifacts where id = ?",
+    )
+      .bind(id)
+      .first<{ chat: number | null; comments: number }>();
+    expect(stored).toEqual({ chat: 1, comments: 1 });
+    // The summary is what the chat route serves: chat is on for this page.
+    expect((await api(app, R.chat(id), owner.cookie)).status).toBe(200);
+  });
+
+  it("the chat switch is a sharing change: an editor is refused, the value stands (#3624)", async () => {
+    const before = (await (
+      await api(app, R.artifact(id), owner.cookie)
+    ).json()) as { chat?: boolean };
+    const refused = await api(app, R.artifact(id), editor.cookie, {
+      method: "PATCH",
+      body: { chat: !before.chat },
+    });
+    expect(refused.status).toBe(400);
+    expect(
+      ((await refused.json()) as { error: { message: string } }).error.message,
+    ).toMatch(/only the owner can change sharing/);
+    expect(
+      (
+        (await (await api(app, R.artifact(id), owner.cookie)).json()) as {
+          chat?: boolean;
+        }
+      ).chat,
+    ).toBe(before.chat);
+    // An owner may switch it either way.
     const own = await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
-      body: { comments: true, chat: false },
+      body: { chat: !before.chat },
     });
-    expect(summary(await own.json())).toMatchObject({
-      comments: true,
-      chat: false,
-    });
-    // Like the comments setting beside it, an editor may switch it.
-    const editorTry = await api(app, R.artifact(id), editor.cookie, {
-      method: "PATCH",
-      body: { chat: true },
-    });
-    expect(summary(await editorTry.json())).toMatchObject({ chat: true });
+    expect(own.status).toBe(200);
+    expect(((await own.json()) as { chat?: boolean }).chat).toBe(!before.chat);
   });
 
   it("PATCH: unknown field → 400; editor may retitle but not change sharing", async () => {

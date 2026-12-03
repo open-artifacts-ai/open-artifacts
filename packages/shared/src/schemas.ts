@@ -205,12 +205,6 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     comments: CommentsSettingSchema.optional(),
     /**
-     * #3624: whether this page has a chat with its agent. Boolean only. Absent
-     * leaves it as it is; a page that never set it follows its comments
-     * setting (the default), and any explicit value overrides that.
-     */
-    chat: z.boolean().optional(),
-    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403

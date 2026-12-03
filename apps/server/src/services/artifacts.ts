@@ -2414,7 +2414,9 @@ export async function patch(
     p.capabilities !== undefined ||
     p.dataWriters !== undefined ||
     p.allowAnonymousWrites !== undefined ||
-    p.comments !== undefined;
+    p.comments !== undefined ||
+    // #3624: the chat switch is a page setting, guarded like comments.
+    p.chat !== undefined;
   if (
     sharing &&
     !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
