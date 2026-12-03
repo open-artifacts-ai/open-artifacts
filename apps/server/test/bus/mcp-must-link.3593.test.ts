@@ -251,3 +251,78 @@ describe("must-link when the hub cannot answer (#3593 review)", () => {
     }
   });
 });
+
+/**
+ * #3593 review: proof lookup works but the must-link registration (the
+ * linkVerdict RPC) fails. The linked write must not be acknowledged, or the
+ * must-link state is lost and a later proof-less write goes through.
+ */
+const flakyVerdict = (state: { down: boolean }) => {
+  const real = e.BUS_HUB as unknown as DurableObjectNamespace;
+  return {
+    ...e,
+    BUS_HUB: {
+      idFromName: (n: string) => real.idFromName(n),
+      newUniqueId: () => real.newUniqueId(),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id) as unknown as Record<string, unknown>;
+        return new Proxy(stub, {
+          get: (t, k) => {
+            if (k === "linkVerdict" && state.down)
+              return () => Promise.reject(new Error("registration failed"));
+            // RPC stubs answer any name; call through the stub itself.
+            return typeof k === "string" && k !== "then"
+              ? (...args: unknown[]) =>
+                  (t as Record<string, (...a: unknown[]) => unknown>)[k]?.(
+                    ...args,
+                  )
+              : Reflect.get(t, k);
+          },
+        });
+      },
+    },
+  };
+};
+
+describe("must-link registration failure (#3593 review)", () => {
+  it("a linked write whose registration fails is refused; after recovery the link is recorded and a proof-less write is refused", async () => {
+    const proof = proofOf();
+    const m = await bound(proof);
+    const pat = await createPat(e, m.userId, "flaky-registration");
+    const state = { down: true };
+    const env = flakyVerdict(state);
+    const linked = await connect(pat.token, {
+      env,
+      headers: { [LINK_PROOF_HEADER]: proof },
+    });
+    const bare = await connect(pat.token, { env });
+    try {
+      const fault = await tool(linked, "publish_artifact", pub("Fault write"));
+      expect(fault.isError).toBe(true);
+      expect(textOf(fault)).toMatch(/^not_linked: /);
+      expect(textOf(fault)).toContain("Nothing was written");
+      expect(fault.structuredContent).toMatchObject({ retryable: true });
+      // Nothing recorded on the hub, nothing written.
+      expect((await (await hubOf(m.userId)).linkReport()).creds).toEqual([]);
+
+      state.down = false;
+      const ok = await tool(linked, "publish_artifact", pub("Recovered write"));
+      expect(ok.isError, textOf(ok)).toBeFalsy();
+      expect(
+        (await (await hubOf(m.userId)).linkReport()).creds.map((c) => c.cred),
+      ).toEqual([expect.stringMatching(/^token:/)]);
+
+      const anon = await tool(bare, "publish_artifact", pub("Bare write"));
+      expect(anon.isError).toBe(true);
+      expect(textOf(anon)).toMatch(/^not_linked: /);
+
+      const seen = await titles(bare);
+      expect(seen).toContain("Recovered write");
+      expect(seen).not.toContain("Fault write");
+      expect(seen).not.toContain("Bare write");
+    } finally {
+      await close(linked);
+      await close(bare);
+    }
+  });
+});

@@ -406,7 +406,25 @@ function notLinkedRefusal(
 ): CallToolResult | null {
   if (!name || !WRITE_TOOLS.has(name)) return null;
   const a = t.agentNow();
-  if (!a || a.identity || !(a.mustLink || a.linkUnknown)) return null;
+  if (!a) return null;
+  // #3593 review: a linked write whose must-link registration did not land
+  // (the verdict RPC failed) is refused too, so an acknowledged linked write
+  // always leaves durable must-link state behind it.
+  if (a.identity) {
+    if (!a.linkUnknown) return null;
+    const line = "not linked: the bus could not record this connection's link";
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `not_linked: This call's link proof was valid, but the bus could not record the link (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds.`,
+        },
+      ],
+      structuredContent: { notLinked: line, retryable: true },
+    };
+  }
+  if (!(a.mustLink || a.linkUnknown)) return null;
   const line = a.mustLink
     ? (unlinkedLine(a.unlinked) ??
       "not linked: this call carried no link proof")
