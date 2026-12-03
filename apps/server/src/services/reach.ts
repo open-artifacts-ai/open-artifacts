@@ -205,7 +205,17 @@ export async function shareReach(
       role,
       ways,
     };
-  if (row && row.status !== "active") return { methods: [], role, ways };
+  // A removed or suspended person (#3620): no offered method admits them, and
+  // no invite would either, so name the reason here instead of leaving the
+  // sharer with an empty list. The panel then warns; before this it promised a
+  // one-time code to someone whose code request is refused as ineligible.
+  if (row && row.status !== "active")
+    return {
+      methods: [],
+      recipient: { canSignIn: false, reason: "no_sign_in_method" } as const,
+      role,
+      ways,
+    };
   // In a verified domain: an invite as a member would let them in, unless
   // no offered method admits a member there either.
   // No domains at all: nothing is "outside" them, only an invite admits.
