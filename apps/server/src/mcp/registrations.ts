@@ -89,12 +89,11 @@ export async function markClientGranted(
 export async function sweepUngrantedClients(
   env: Env,
   now = Date.now(),
-  maxClients = SWEEP_BATCH,
 ): Promise<number> {
   const { results } = await env.DB.prepare(
     "select key from counters where key like 'client:%' and n = 0 and day < ? order by day limit ?",
   )
-    .bind(utcDay(now - DAY_MS), maxClients)
+    .bind(utcDay(now - DAY_MS), SWEEP_BATCH)
     .all<{ key: string }>();
   // Granted markers only matter while a client registration can live (90 days).
   await env.DB.prepare(

@@ -22,7 +22,7 @@ export type VersionInfo = {
 };
 
 /** The repo version: root package.json, else the release-please manifest. */
-export function repoVersion(ctx: Pick<Ctx, "root" | "fs">): string {
+export function repoVersion(ctx: Ctx): string {
   const json = (p: string) =>
     JSON.parse(ctx.fs.read(join(ctx.root, p)) ?? "{}");
   return (

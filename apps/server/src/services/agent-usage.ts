@@ -203,8 +203,9 @@ export function countVersionStmt(
   userId: string,
   artifactId: string,
   now: number,
+  nativeAllocation = false,
 ): D1PreparedStatement {
-  const wrote = `changes() > 0 and exists (select 1 from versions v join artifacts a
+  const wrote = `${nativeAllocation ? "changes() > 0 and " : ""}exists (select 1 from versions v join artifacts a
       on v.artifact_id = a.id and v.version = a.current_version
     where a.id = ? and v.agent_via = ? and v.created_at = ?)`;
   if (via.kind === "token")

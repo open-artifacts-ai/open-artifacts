@@ -7,8 +7,7 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0070_design_native.sql";
-const staging = "0068_upload_lifecycle.sql";
+const target = "0069_design_native.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
@@ -64,21 +63,21 @@ it("preserves the preceding schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0065"])(
+it.each(["fresh install", "upgrade from 0068"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0070-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0069-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0070",
+        name: "oa-mig0069",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0070",
-            database_id: "00000000-0000-0000-0000-000000000070",
+            database_name: "oa-mig0069",
+            database_id: "00000000-0000-0000-0000-000000000069",
           },
         ],
       }),
@@ -98,7 +97,7 @@ it.each(["fresh install", "upgrade from 0065"])(
       );
     try {
       for (const file of files) {
-        if (scenario === "fresh install" || file < "0066") await apply(file);
+        if (scenario === "fresh install" || file < target) await apply(file);
       }
       await DB.batch(
         [
@@ -172,7 +171,7 @@ it.each(["fresh install", "upgrade from 0065"])(
         ]).then((rows) =>
           rows.map(({ results }) =>
             results.map(
-              ({ native_design, verification_generation, ...row }) => {
+              ({ native_design, ...row }) => {
                 if (native_design !== undefined) expect(native_design).toBe(0);
                 return row;
               },
@@ -183,22 +182,20 @@ it.each(["fresh install", "upgrade from 0065"])(
       expect(before.map((rows) => rows.length)).toEqual([
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0065") {
-        for (const file of files.filter((file) => file >= "0066"))
+      if (scenario === "upgrade from 0068") {
+        for (const file of files.filter((file) => file >= target))
           await apply(file);
         expect(await snapshot()).toEqual(before);
       }
       expect(
         await prepare(
-          "select id, r2_key, consumed, received_at, stage_cell, durable_key from uploads where id = 'legacy-upload'",
+          "select id, r2_key, consumed, received_at from uploads where id = 'legacy-upload'",
         ).first(),
       ).toEqual({
         id: "legacy-upload",
         r2_key: "files/old/legacy",
         consumed: 0,
         received_at: -1,
-        stage_cell: null,
-        durable_key: null,
       });
       expect((await prepare("pragma foreign_key_check").all()).results).toEqual(
         [],
@@ -337,40 +334,3 @@ it.each(["fresh install", "upgrade from 0065"])(
   },
   60_000,
 );
-
-it("adds a repository verification generation without rewriting existing rows", () => {
-  const db = new DatabaseSync(":memory:");
-  try {
-    const fence = "0069_github_repo_verification_generation.sql";
-    for (const file of files.filter((file) => file < fence)) {
-      db.exec(migration(file));
-    }
-    db.exec("pragma recursive_triggers = on");
-    const insert = `insert into github_repos
-      (repo, visibility, installation_id, created_at, updated_at)
-      values ('fixture/repo', 'private', 1, 2, 3)`;
-    db.exec(insert);
-    db.exec(migration(fence));
-    const state = () =>
-      db
-        .prepare(
-          "select verification_generation as generation, updated_at as stamp from github_repos",
-        )
-        .get() as { generation: string | null; stamp: number };
-    expect(state()).toEqual({ generation: null, stamp: 3 });
-    db.exec("update github_repos set updated_at = 3");
-    const first = state().generation;
-    expect(first).toMatch(/^[a-f0-9]{32}$/);
-    db.exec("update github_repos set updated_at = 3");
-    const second = state().generation;
-    expect(second).toMatch(/^[a-f0-9]{32}$/);
-    expect(second).not.toBe(first);
-    db.exec("delete from github_repos");
-    db.exec(insert);
-    expect(state().generation).toMatch(/^[a-f0-9]{32}$/);
-    expect(state().generation).not.toBe(second);
-    expect(state().stamp).toBe(3);
-  } finally {
-    closeDb(db);
-  }
-});

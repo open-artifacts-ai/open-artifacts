@@ -235,10 +235,7 @@ describe("held sweep snooze: self-host with no sync FEATURES entry", () => {
     const ran = await env.DB.prepare("select value from settings where key = ?")
       .bind(DAILY_RAN_KEY)
       .first<{ value: string }>();
-    expect(JSON.parse(ran?.value ?? "null")).toMatchObject({
-      day: new Date(slot).toISOString().slice(0, 10),
-      state: "done",
-    });
+    expect(ran?.value).toBe(new Date(slot).toISOString().slice(0, 10));
 
     await drain(t0 + 122 * MIN);
     expect(await membersOf(a.gid)).toEqual(before);

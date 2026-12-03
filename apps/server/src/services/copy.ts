@@ -60,7 +60,6 @@ import { seedSearchStmt } from "./search.js";
 import { MAX_SHARES } from "./shares.js";
 import { requireSpaces } from "./spaces.js";
 import { thumbnailType } from "./thumbs.js";
-import { stagingActive } from "./upload-staging.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
@@ -199,7 +198,6 @@ export async function copyArtifact(
     written.length ? later(ctx, env.FILES.delete(written)) : undefined;
 
   try {
-    await stagingActive(env);
     if (asDoc) {
       entry = DOC_ENTRY;
       if (srcVersionNum === orig.currentVersion && env.DOC_ROOM) {
@@ -453,7 +451,13 @@ export async function copyArtifact(
       );
     }
 
-    stmts.push(seedSearchStmt(env.DB, newArtifactId));
+    stmts.push(
+      seedSearchStmt(
+        env.DB,
+        newArtifactId,
+        format === "design" ? manifest : undefined,
+      ),
+    );
     const creator = creatorStmt(
       env,
       user.id,
@@ -466,10 +470,24 @@ export async function copyArtifact(
 
     // A lost D1 reply can follow a committed copy. Keep files that may
     // already be referenced by its immutable manifest.
-    mayBeCommitted = true;
-    const res = await env.DB.batch<{ current_version: number }>(stmts);
+    mayBeCommitted = format === "design";
+    const res = await env.DB.batch<{ current_version: number }>(stmts).catch(
+      (error) => {
+        // Only this allocation's definitive rejection proves rollback.
+        // A later ancillary failure must not delete a committed native copy.
+        if (
+          format === "design" &&
+          /\b(?:UNIQUE|CHECK|NOT NULL|FOREIGN KEY) constraint failed\b/.test(
+            String((error as Error)?.message),
+          )
+        )
+          mayBeCommitted = false;
+        throw error;
+      },
+    );
     const createdVersion = res[bump]?.results[0]?.current_version;
     if (createdVersion === undefined) {
+      if (format !== "design") await cleanup();
       mayBeCommitted = false;
       throw new ApiError(
         "conflict",

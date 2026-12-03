@@ -448,24 +448,45 @@ export async function indexVersionOrThrow(
  * empty body (searchable by title before its body is indexed). A no-op when a
  * row exists; joins the publish/undelete batch.
  */
-export const seedSearchStmt = (db: D1Database, id: string) =>
+export const seedSearchStmt = (
+  db: D1Database,
+  id: string,
+  nativeManifest?: string,
+  afterAllocation = false,
+) =>
   db
     .prepare(
       `insert into artifact_search (rowid, artifact_id, title, description, body)
        select rowid, id, ${UNMARKED}, '' from artifacts a
-       where id = ? and deleted_at is null
+       where id = ? and deleted_at is null${
+         nativeManifest === undefined
+           ? ""
+           : ` and a.native_design = 1
+             and exists (select 1 from versions v where v.artifact_id = a.id
+               and v.version = a.current_version and v.native_design = 1 and v.manifest = ?)`
+       }${afterAllocation ? " and changes() > 0" : ""}
          and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`,
     )
-    .bind(id);
+    .bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
-export const syncTitleStmt = (env: Env, id: string) =>
+export const syncTitleStmt = (
+  env: Env,
+  id: string,
+  nativeManifest?: string,
+) =>
   env.DB.prepare(
     `update artifact_search set
        title = (select ${unmarkSql("title")} from artifacts where id = ?1),
        description = (select ${unmarkSql("description")} from artifacts where id = ?1)
-     where rowid = (select rowid from artifacts where id = ?1 and deleted_at is null)`,
-  ).bind(id);
+     where rowid = (select rowid from artifacts a where id = ?1 and deleted_at is null${
+       nativeManifest === undefined
+         ? ""
+         : ` and a.native_design = 1
+           and exists (select 1 from versions v where v.artifact_id = a.id
+             and v.version = a.current_version and v.native_design = 1 and v.manifest = ?2)`
+     })`,
+  ).bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
 
 /**
  * Viewer+ (else 404; a version that doesn't exist → 404). Applies only if the

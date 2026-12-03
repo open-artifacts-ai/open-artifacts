@@ -644,45 +644,16 @@ export async function reconcileTargets(
 export async function reconcileHeld(
   env: Env,
   now = Date.now(),
-  limits: { pages: number; targets: number; fair?: boolean } = {
-    pages: RECONCILE_PAGES,
-    targets: RECONCILE_TARGETS,
-  },
 ): Promise<number> {
   let written = 0;
-  const cursorKey = "cron_held_reconcile_cursor";
-  let previous: string | null = null;
-  let visited: string | undefined;
   try {
-    const read = (after: string) =>
-      stmt(
-        env.DB,
-        "select key,value from settings where key >= ?1 and key < ?2 and key > ?3 order by key limit ?4",
-      )
-        .bind(
-          RECONCILE_PREFIX,
-          `${RECONCILE_PREFIX}\uffff`,
-          after,
-          limits.pages,
-        )
-        .all<{ key: string; value: string }>();
-    if (limits.fair)
-      previous = await stmt(env.DB, "select value from settings where key=?1")
-        .bind(cursorKey)
-        .first<string>("value");
-    let { results } = limits.fair
-      ? await read(previous ?? "")
-      : await stmt(
-          env.DB,
-          "select key,value from settings where key like ?1 order by key limit ?2",
-        )
-          .bind(`${RECONCILE_PREFIX}%`, limits.pages)
-          .all<{ key: string; value: string }>();
-    if (limits.fair && !results.length && previous)
-      results = (await read("")).results;
-    if (limits.fair && !results.length) visited = "";
+    const { results } = await stmt(
+      env.DB,
+      `select key, value from settings where key like ?1 order by key limit ?2`,
+    )
+      .bind(`${RECONCILE_PREFIX}%`, RECONCILE_PAGES)
+      .all<{ key: string; value: string }>();
     for (const m of results) {
-      if (limits.fair) visited = m.key;
       const artifactId = m.key.slice(RECONCILE_PREFIX.length);
       const note = parseNote(m.value);
       const done = () =>
@@ -693,13 +664,12 @@ export async function reconcileHeld(
           continue;
         }
         // One page of the page's held targets per run, oldest first, after the note's cursor.
-        const scanned = await call(() =>
+        const targets = await call(() =>
           stub(env, artifactId).commentsHeldScan({
-            limit: limits.targets + (limits.fair ? 1 : 0),
+            limit: RECONCILE_TARGETS,
             after: note.cursor,
           }),
         );
-        const targets = scanned.slice(0, limits.targets);
         const r = await reconcileTargets(env, artifactId, targets, now);
         written += r.written;
         const failed = note.failed || !r.complete;
@@ -708,13 +678,7 @@ export async function reconcileHeld(
           stmt(env.DB, "update settings set value = ?2 where key = ?1")
             .bind(m.key, JSON.stringify(n))
             .run();
-        if (
-          (limits.fair
-            ? scanned.length > limits.targets
-            : targets.length >= limits.targets) &&
-          last &&
-          r.complete
-        )
+        if (targets.length >= RECONCILE_TARGETS && last && r.complete)
           await save({
             since: note.since,
             cursor: { at: last.at, commentId: last.commentId, key: last.key },
@@ -732,15 +696,6 @@ export async function reconcileHeld(
     logWarn("held_reconcile_failed", {
       code: e instanceof Error ? e.name : "error",
     });
-  }
-  if (limits.fair && visited !== undefined) {
-    await stmt(
-      env.DB,
-      "insert into settings(key,value) values (?1,?2) on conflict(key) do update set value=excluded.value where settings.value is ?3",
-    )
-      .bind(cursorKey, visited, previous)
-      .run()
-      .catch((e) => logWarn("held_reconcile_cursor", e));
   }
   return written;
 }

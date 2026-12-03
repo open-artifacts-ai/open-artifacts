@@ -45,9 +45,6 @@ export const SHAPE = {
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
-  upload_legacy_gc: 500, // expired legacy objects waiting for a sweep
-  upload_purge_fences: 200, // artifacts being permanently purged
-  upload_admission_rate: 5_000, // recent uploaders with a per-minute counter
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
@@ -371,7 +368,6 @@ export const RULES: Record<string, Rule> = {
                 pdf: 0.5,
                 image: 0.5,
               }),
-        archived: i % 20 === 0 ? 1 : 0,
         visibility: c.weighted({ private: 6, team: 3, public: 1 }),
         current_version: 1 + (i % 4),
         capabilities: '{"db":false,"viewer":false,"storage":false}',
@@ -562,32 +558,6 @@ export const RULES: Record<string, Rule> = {
         consumed: c.rand() < 0.95 ? 1 : 0,
         received_at: c.rand() < 0.97 ? c.time() : null,
       };
-    },
-  },
-  upload_legacy_gc: {
-    rows: (c) => c.count("upload_legacy_gc"),
-    row(_i, c) {
-      return { r2_key: `uploads/${c.id("expired-up")}` };
-    },
-  },
-  upload_purge_fences: {
-    rows: (c) => c.count("upload_purge_fences"),
-    row(i, c) {
-      const a = c.artifacts[i];
-      return a ? { artifact_id: a.id } : null;
-    },
-  },
-  upload_admission_rate: {
-    rows: (c) => c.count("upload_admission_rate"),
-    row(i, c) {
-      const u = c.users[i];
-      return u
-        ? {
-            member_id: u.id,
-            minute: Math.floor(c.time() / 60_000),
-            starts: 1 + c.int(6),
-          }
-        : null;
     },
   },
   comment_pictures: {
