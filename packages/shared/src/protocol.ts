@@ -480,6 +480,7 @@ export const ShellToArtifactSchema = z.union([
     event: z.literal("db.offline"),
     collection: DataNameSchema,
   }),
+  z.strictObject({ oa: z.literal(1), type: z.literal("print") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("thumb.request") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("theme"), theme: Theme }),
   /** After a live swap: scroll to where the previous version's frame was. */

@@ -716,6 +716,9 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    print() {
+      reply({ oa: 1, type: "print" });
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;
