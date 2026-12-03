@@ -35,9 +35,6 @@ import {
   laterWhen,
   recordLater,
 } from "./inbox-later.js";
-import { getSettings } from "./members.js";
-import { setUpNoticeKey } from "./onboarding.js";
-import { getUser } from "./users.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -112,6 +109,10 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
     .where(
       and(
         forMe(caller),
+        // #3024 step 5: only what the list can show. A row written before
+        // #2512 has no question, asker or time: the list leaves it out (it is
+        // repaired on read), so the red dot must not count it.
+        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
       ),
     );
@@ -361,52 +362,6 @@ async function itemsOf(
   });
 }
 
-/** How long a "member is set up" line stays (there is no read state for it yet). */
-const SET_UP_DAYS = 30;
-
-/**
- * #2632: "{name} is set up in {org}." for each member whose setup finished and
- * whose inviter (else the owner) is the caller; written once, at that moment.
- */
-export async function memberSetUpUpdates(
-  env: Env,
-  caller: Me,
-): Promise<InboxItem[]> {
-  const rows = (
-    await env.DB.prepare(
-      "select key, value from settings where substr(key, 1, length(?1)) = ?1 order by cast(value as integer) desc limit 50",
-    )
-      .bind(setUpNoticeKey(caller.user.id, ""))
-      .all<{ key: string; value: string }>()
-  ).results;
-  const since = Date.now() - SET_UP_DAYS * 86_400_000;
-  const fresh = rows
-    .map((r) => ({
-      memberId: r.key.slice(setUpNoticeKey(caller.user.id, "").length),
-      at: Number(r.value),
-    }))
-    .filter((r) => r.at >= since);
-  if (!fresh.length) return [];
-  const org = (await getSettings(env).catch(() => null))?.name ?? "your team";
-  const out: InboxItem[] = [];
-  for (const r of fresh) {
-    const u = await getUser(env, r.memberId);
-    if (!u) continue;
-    out.push({
-      id: `member_set_up:${u.id}`,
-      level: "update",
-      kind: "member_set_up",
-      artifact: null,
-      actor: { kind: "user", id: u.id, name: u.name ?? u.email, me: false },
-      text: `${u.name ?? u.email} is set up in ${org}.`,
-      href: "/settings/members",
-      createdAt: new Date(r.at).toISOString(),
-      readAt: null,
-    });
-  }
-  return out;
-}
-
 /** Requests to the caller's agents that wait for them, not quieted by "Not now": one row each. */
 const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
   const rows = (
@@ -508,7 +463,7 @@ export async function inboxOf(
   caller: Me,
   cursor?: string,
 ): Promise<Inbox> {
-  const [asks, requests, roles, mentionRows, page, unread, setUp, awayRow] =
+  const [asks, requests, roles, mentionRows, page, unread, awayRow] =
     await Promise.all([
       needsYou(env, caller),
       heldRequestItems(env, caller).catch((e) => {
@@ -526,13 +481,6 @@ export async function inboxOf(
       }),
       updatesPage(env, caller, cursor),
       unreadUpdateCount(env, caller),
-      // #2632: synthesized lines (no stored row), on the first page only.
-      cursor
-        ? Promise.resolve([] as InboxItem[])
-        : memberSetUpUpdates(env, caller).catch((e) => {
-            logWarn("inbox_member_set_up_failed", e);
-            return [] as InboxItem[];
-          }),
       // "While you were away": the quiet-hours summary, on the first page only.
       cursor
         ? Promise.resolve(null)
@@ -591,8 +539,8 @@ export async function inboxOf(
     (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
   );
   const list = [...back, ...rest].slice(0, NEEDS_YOU_MAX);
-  const updates = [...(await itemsOf(env, caller, page.rows)), ...setUp].sort(
-    (x, y) => y.createdAt.localeCompare(x.createdAt),
+  const updates = [...(await itemsOf(env, caller, page.rows))].sort((x, y) =>
+    y.createdAt.localeCompare(x.createdAt),
   );
   // The summary leads the Updates; the rows it sums up stay listed below it,
   // so it adds nothing to the unread count.
@@ -602,7 +550,7 @@ export async function inboxOf(
     later: laterList,
     updates,
     cursor: page.next,
-    counts: { needsYou: list.length, unreadUpdates: unread + setUp.length },
+    counts: { needsYou: list.length, unreadUpdates: unread },
   };
 }
 
