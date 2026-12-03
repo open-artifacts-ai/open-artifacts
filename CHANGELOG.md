@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.320.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.319.0...v0.320.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** a named teammate's pick settles a work choice ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3708](https://github.com/open-artifacts-ai/open-artifacts/issues/3708)) ([b4c81f0](https://github.com/open-artifacts-ai/open-artifacts/commit/b4c81f062dd6908d1c4f035a2ab60ed9a40bf3de))
+
 ## [0.319.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.318.1...v0.319.0) (2026-12-03)
 
 
