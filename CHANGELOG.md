@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.316.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.316.0...v0.316.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **share:** a removed or suspended recipient is told to be restored, not replaced ([#3633](https://github.com/open-artifacts-ai/open-artifacts/issues/3633) follow-up) ([#3682](https://github.com/open-artifacts-ai/open-artifacts/issues/3682)) ([9ed0832](https://github.com/open-artifacts-ai/open-artifacts/commit/9ed0832ea74b676f38243984a1d19e96eefa8bc0))
+
 ## [0.316.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.315.1...v0.316.0) (2026-12-03)
 
 
