@@ -73,10 +73,7 @@ describe("New doc (#1100)", () => {
     expect(screen.queryByText(AGENT_LINE)).toBeNull();
     expect(
       screen.getByRole("link", { name: "How to update this instance" }),
-    ).toHaveAttribute(
-      "href",
-      "https://open-artifacts.com/llms.txt",
-    );
+    ).toHaveAttribute("href", "https://open-artifacts.com/llms.txt");
     expect(
       screen.getByRole("link", { name: "See hosted plans" }),
     ).toHaveAttribute("href", "https://open-artifacts.com");
