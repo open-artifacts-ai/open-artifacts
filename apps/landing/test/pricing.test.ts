@@ -45,19 +45,19 @@ describe("pricing", () => {
     expect(pricing).toContain("<b>Free</b>");
   });
 
-  it("says per creator, and what is billed yearly, under each price", () => {
+  it("says per member, and what is billed yearly, under each price", () => {
     expect(pricing).toContain("<small>a month</small>");
-    expect(pricing.match(/<small>per creator a month<\/small>/g)).toHaveLength(
+    expect(pricing.match(/<small>per member a month<\/small>/g)).toHaveLength(
       2,
     );
     expect(pricing).toContain(
       'data-m="Billed monthly" data-y="$10 billed yearly">$10 billed yearly</i>',
     );
     expect(pricing).toContain(
-      'data-m="Billed monthly" data-y="$100 per creator, billed yearly">$100 per creator, billed yearly</i>',
+      'data-m="Billed monthly" data-y="$100 per member, billed yearly">$100 per member, billed yearly</i>',
     );
     expect(pricing).toContain(
-      'data-m="Billed monthly" data-y="$250 per creator, billed yearly">$250 per creator, billed yearly</i>',
+      'data-m="Billed monthly" data-y="$250 per member, billed yearly">$250 per member, billed yearly</i>',
     );
     expect(pricing).toContain('<i class="bill">Open source, MIT</i>');
   });
@@ -68,13 +68,13 @@ describe("pricing", () => {
     expect(perMonth(250)).toBe(20.83);
     expect(money(10)).toBe("$10");
     expect(money(0.83)).toBe("$0.83");
-    expect(
-      priceStrings({ monthly: 10, yearly: 100, perCreator: true }),
-    ).toEqual({
-      price: { m: "$10", y: "$8.33" },
-      bill: { m: "Billed monthly", y: "$100 per creator, billed yearly" },
-      unit: "per creator a month",
-    });
+    expect(priceStrings({ monthly: 10, yearly: 100, perMember: true })).toEqual(
+      {
+        price: { m: "$10", y: "$8.33" },
+        bill: { m: "Billed monthly", y: "$100 per member, billed yearly" },
+        unit: "per member a month",
+      },
+    );
   });
 
   it("has the Monthly / Yearly toggle with real, pressed buttons, Yearly pressed", () => {
@@ -87,13 +87,13 @@ describe("pricing", () => {
     expect(pricing).toContain("2 months free");
   });
 
-  it("keeps the note under the table and the free-viewers line", () => {
-    expect(pricing).toContain("Viewers and sharing are free on every plan.");
+  it("keeps the note under the table and the free-guests line", () => {
+    expect(pricing).toContain("Guests and sharing are free on every plan.");
     expect(pricing).toContain(
-      "Solo is per account; Team and Business are per creator.",
+      "Solo is per account; Team and Business are per member.",
     );
     expect(pricing).toContain(
-      "A creator is someone who publishes or edits; viewers and commenters are free.",
+      "A member is anyone who can publish, whether or not they do. Guests read and comment for free.",
     );
   });
 

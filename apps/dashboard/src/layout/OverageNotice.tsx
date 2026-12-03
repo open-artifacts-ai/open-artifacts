@@ -1,4 +1,4 @@
-// #2246: extra-creator charges that failed. A notice on every page and on
+// #2246: extra-member charges that failed. A notice on every page and on
 // Plan and billing for owners and admins (the server sends the field to no one
 // else). It never changes access. "Update payment method" opens the billing portal.
 
@@ -41,7 +41,7 @@ export function monthList(months: string[]): string {
 }
 
 export function overageCopy(due: NonNullable<PlanView["overageDue"]>): string {
-  return `Extra creators for ${monthList(due.months)} are waiting to be charged (${dollars(due.amountCents)}). Check your card to settle it.`;
+  return `Extra members for ${monthList(due.months)} are waiting to be charged (${dollars(due.amountCents)}). Check your card to settle it.`;
 }
 
 export function OverageNotice({

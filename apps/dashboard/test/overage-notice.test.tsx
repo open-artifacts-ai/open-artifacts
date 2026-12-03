@@ -1,4 +1,4 @@
-// #2246: the failed extra-creator charge notice. Owners and admins see it with
+// #2246: the failed extra-member charge notice. Owners and admins see it with
 // the months and one total; "Update payment method" opens the billing portal; absent
 // field, no banner; a member sees nothing.
 
@@ -22,7 +22,7 @@ const TEAM = {
 };
 const asMember = (m: Me): Me => ({ ...m, user: { ...m.user, role: "member" } });
 
-describe("extra-creator charge notice (#2246)", () => {
+describe("extra-member charge notice (#2246)", () => {
   it("absent field: no notice", async () => {
     mountHosted("/settings/plan", { billing: TEAM });
     await screen.findByText("Plan and billing");
@@ -39,7 +39,7 @@ describe("extra-creator charge notice (#2246)", () => {
     const n = within(await screen.findByTestId("overage-notice"));
     expect(
       n.getByText(
-        "Extra creators for October are waiting to be charged ($42). Check your card to settle it.",
+        "Extra members for October are waiting to be charged ($42). Check your card to settle it.",
       ),
     ).toBeVisible();
   });
@@ -54,7 +54,7 @@ describe("extra-creator charge notice (#2246)", () => {
     const n = within(await screen.findByTestId("overage-notice"));
     expect(
       n.getByText(
-        "Extra creators for September and October are waiting to be charged ($118.50). Check your card to settle it.",
+        "Extra members for September and October are waiting to be charged ($118.50). Check your card to settle it.",
       ),
     ).toBeVisible();
   });
@@ -72,7 +72,7 @@ describe("extra-creator charge notice (#2246)", () => {
     const n = within(await screen.findByTestId("overage-notice"));
     expect(
       n.getByText(
-        "Extra creators for August, September and October are waiting to be charged ($150). Check your card to settle it.",
+        "Extra members for August, September and October are waiting to be charged ($150). Check your card to settle it.",
       ),
     ).toBeVisible();
   });

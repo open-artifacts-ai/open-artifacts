@@ -1,5 +1,5 @@
 // The plan prices (#2237), in cents: one table for the dashboard's cards and
-// the seat dialog's total. Team and Business are per creator. The charge itself
+// the seat dialog's total. Team and Business are per member. The charge itself
 // is Stripe's price; this is what we display.
 /** Where "Contact us" about Business goes (#2404). A mailto for now; it switches to the signup.open-artifacts.app/contact form when OA Self-Serve says it is live. */
 export const BUSINESS_CONTACT_URL =
@@ -28,14 +28,14 @@ export const planPriceDisplay = (
   tier: PricedTier,
   interval: PriceInterval,
 ): { big: string; unit: string; sub: string | null } => {
-  const perCreator = tier !== "solo";
-  const unit = perCreator ? "per creator a month" : "a month";
+  const perMember = tier !== "solo";
+  const unit = perMember ? "per member a month" : "a month";
   if (interval === "month")
     return { big: formatCents(PLAN_PRICES[tier].month), unit, sub: null };
   const year = PLAN_PRICES[tier].year;
   return {
     big: formatCents(Math.floor(year / 12)),
     unit,
-    sub: `${formatCents(year)}${perCreator ? " per creator," : ""} billed yearly`,
+    sub: `${formatCents(year)}${perMember ? " per member," : ""} billed yearly`,
   };
 };

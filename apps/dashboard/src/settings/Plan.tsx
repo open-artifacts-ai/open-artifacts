@@ -9,6 +9,8 @@ import {
   type BillingTier,
   BillingUrlSchema,
   BUSINESS_CONTACT_URL,
+  formatCents,
+  PLAN_PRICES,
   type PlanView,
   R,
 } from "@oa/shared";
@@ -16,11 +18,13 @@ import { Badge, Button } from "@oa/ui/shadcn";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
+import { useMembers } from "../api/queries";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { billedMembers } from "./billedMembers";
 import { formatDate, formatShortDate } from "./date";
 import { type Column, PlanCompare } from "./PlanCompare";
 import { muted, SettingsCard, STACK } from "./ui";
@@ -41,8 +45,8 @@ const PRICE: Record<BillingTier, string> = {
   free: "$1 a month or $10 a year",
   solo: "$1 a month or $10 a year",
   trial: "Free for 30 days",
-  team: "$10 per creator per month",
-  business: "$25 per creator per month",
+  team: "$10 per member per month",
+  business: "$25 per member per month",
 };
 /** The tier's column in the comparison; the invite trial is Team until it ends (#2113). */
 const COLUMN: Record<BillingTier, Column> = {
@@ -63,19 +67,19 @@ type Status = {
 const cancelsInFuture = (b: PlanView): boolean =>
   !!b.cancelsAt && Date.parse(b.cancelsAt) > Date.now();
 
-/** What each tier bills per interval (#2135); Team and Business are per creator. */
+/** What each tier bills per interval (#2135); Team and Business are per member. */
 const PRICE_BY_INTERVAL: Record<
   "solo" | "team" | "business",
   Record<"month" | "year", string>
 > = {
   solo: { month: "$1 a month", year: "$10 a year" },
   team: {
-    month: "$10 per creator per month",
-    year: "$100 per creator per year",
+    month: "$10 per member per month",
+    year: "$100 per member per year",
   },
   business: {
-    month: "$25 per creator per month",
-    year: "$250 per creator per year",
+    month: "$25 per member per month",
+    year: "$250 per member per year",
   },
 };
 
@@ -162,6 +166,7 @@ export function Plan() {
   useDocumentTitle("Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
+  const people = useMembers();
   // Checkout and the portal answer a Stripe-hosted URL; we only open it.
   const go = useMutation({
     mutationFn: (to: Buy | "portal") =>
@@ -244,6 +249,20 @@ export function Plan() {
           PRICE_BY_INTERVAL[tierKey][billing.interval]
         : `${PRICE_BY_INTERVAL[tierKey][billing.interval]}, renews ${date(billing.renewsAt)}`
       : PRICE[billing.tier];
+  // #2580: the members line, from the members list (the server's own count).
+  const memberTotal = people.data ? billedMembers(people.data) : undefined;
+  const memberLine =
+    memberTotal === undefined
+      ? undefined
+      : `${memberTotal} ${memberTotal === 1 ? "member" : "members"}${
+          (billing.tier === "team" || billing.tier === "business") &&
+          (billing.interval ?? "month") === "month"
+            ? ` · ${formatCents(PLAN_PRICES[billing.tier].month * memberTotal)} a month`
+            : (billing.tier === "team" || billing.tier === "business") &&
+                billing.interval === "year"
+              ? ` · ${formatCents(PLAN_PRICES[billing.tier].year * memberTotal)} a year`
+              : ""
+        }`;
   return (
     <div className={STACK}>
       <SettingsCard id="plan-card" title="Plan and billing">
@@ -257,10 +276,10 @@ export function Plan() {
         </div>
         {note && <Notice tone={note.tone}>{note.text}</Notice>}
         <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-[var(--oa-space-4)] gap-y-[var(--oa-space-1)]">
-          {!solo && billing.creatorsThisMonth !== undefined && (
+          {!solo && memberLine !== undefined && (
             <>
-              <dt className={muted}>Creators this month</dt>
-              <dd className="m-0">{billing.creatorsThisMonth}</dd>
+              <dt className={muted}>Members</dt>
+              <dd className="m-0">{memberLine}</dd>
             </>
           )}
           {!ended && !operatorPlan && (
@@ -375,7 +394,7 @@ export function Plan() {
         seatsDefault={
           operatorPlan || lapsedPaid || portal
             ? undefined
-            : Math.max(1, billing.creatorsThisMonth ?? 1)
+            : Math.max(1, memberTotal ?? 1)
         }
       />
     </div>

@@ -71,7 +71,7 @@ const cardPrice = (
     unit: d.unit,
     lines: [
       hasYearly
-        ? `or ${formatCents(PLAN_PRICES[c].year)}${c === "solo" ? "" : " per creator"} a year`
+        ? `or ${formatCents(PLAN_PRICES[c].year)}${c === "solo" ? "" : " per member"} a year`
         : "Billed monthly",
     ],
   };
@@ -84,7 +84,7 @@ const POINTS: Record<Column, string[]> = {
   ],
   team: [
     "Everything in Solo",
-    "Invite people; viewers are free",
+    "Invite people; guests are free",
     "Shared spaces and company login",
     "Audit log (30 days)",
   ],
@@ -224,7 +224,7 @@ const parseSeats = (raw: string): number | null => {
   return n >= 1 && n <= SEATS_MAX ? n : null;
 };
 
-/** The yearly seat count: yearly Team and Business bill a fixed number of creators. */
+/** The yearly seat count: yearly Team and Business bill a fixed number of members. */
 function SeatStep({
   tier,
   initial,
@@ -275,13 +275,13 @@ function SeatStep({
           }}
         >
           <DialogHeader>
-            <DialogTitle>How many creators on {NAMES[tier]}?</DialogTitle>
+            <DialogTitle>How many members on {NAMES[tier]}?</DialogTitle>
             <DialogDescription>
-              Creators are people who publish or edit live data. Viewers are
-              free. You can change this later in billing.
+              A member is anyone who can publish, whether or not they do. Guests
+              are free. You can change this later in billing.
             </DialogDescription>
           </DialogHeader>
-          <Label htmlFor="seat-count">Creators</Label>
+          <Label htmlFor="seat-count">Members</Label>
           <Input
             id="seat-count"
             ref={input}
@@ -307,7 +307,7 @@ function SeatStep({
             {showError
               ? `Enter a whole number from 1 to ${SEATS_MAX.toLocaleString("en-US")}.`
               : seats !== null
-                ? `${seats.toLocaleString("en-US")} ${seats === 1 ? "creator" : "creators"} × $${each} = $${(seats * each).toLocaleString("en-US")} a year`
+                ? `${seats.toLocaleString("en-US")} ${seats === 1 ? "member" : "members"} × $${each} = $${(seats * each).toLocaleString("en-US")} a year`
                 : "Whole numbers from 1 to 10,000."}
           </p>
           <DialogFooter>
@@ -568,8 +568,8 @@ export function PlanCompare({
         </Table>
       </ScrollFade>
       <p className={`m-0 ${muted}`}>
-        Team and Business bill per creator: people who publish or edit live data
-        in a month. Viewers are free.
+        Team and Business bill per member: anyone who can publish, whether or
+        not they do. Guests are free.
       </p>
     </section>
   );
