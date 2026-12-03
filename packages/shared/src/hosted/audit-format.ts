@@ -770,8 +770,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Exported the audit log (${rows} ${rows === 1 ? "row" : "rows"})`
       : "Exported the audit log";
   },
-  "site.upsert": (e) => `Pointed ${e.target.id} at an artifact`,
-  "site.delete": (e) => `Stopped serving ${e.target.id}`,
+  "site.upsert": () => "Pointed a custom domain at an artifact",
+  "site.delete": () => "Stopped serving a custom domain",
   "settings.change": (e) => {
     if (e.detail?.optoutRemoved === true)
       return "Removed an email opt-out for outside shares";
