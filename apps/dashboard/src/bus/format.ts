@@ -1,11 +1,36 @@
 import type { BusAgent, BusRole } from "@oa/shared";
 import { appName } from "./AgentApp";
+import { parseNamespace } from "./namespaces";
+
+/**
+ * The short machine name: a host label loses its domain, so
+ * "leonardos-macbook-pro.tailb6503e.ts.net" reads as "leonardos-macbook-pro"
+ * (#3533 option C). One helper, used everywhere a machine host is shown: the
+ * bus keeps the full label, and the details panel shows it under the short one.
+ */
+export function shortMachine(label: string, fallback = "machine"): string {
+  return label.split(".")[0]?.trim() || fallback;
+}
+
+/**
+ * The short folder: a repository's path loses its host, so
+ * "github.com/open-artifacts-ai/open-artifacts" reads as
+ * "open-artifacts-ai/open-artifacts" (#3533 option C: "The folder is short.
+ * ... with no github.com and no wrap"). Another host keeps its own name, as
+ * `shortName` does, and a plain folder keeps its own.
+ */
+export function shortFolder(ns: string, fallback = "folder"): string {
+  const p = parseNamespace(ns);
+  if (p.kind === "folder") return p.ns.trim() || fallback;
+  return `${p.owner}/${p.repo}`;
+}
 
 /** Label the session by its app and machine when its routing name is private. */
 export function sessionLabel(agent: BusAgent, withMachine = false): string {
+  const machine = shortMachine(agent.machineLabel);
   if (agent.privateSessionName || agent.pendingRole || agent.handedOver)
-    return `${appName(agent)} on ${agent.machineLabel}`;
-  return withMachine ? `${agent.name} on ${agent.machineLabel}` : agent.name;
+    return `${appName(agent)} on ${machine}`;
+  return withMachine ? `${agent.name} on ${machine}` : agent.name;
 }
 
 export function roleHolderLabel(role: BusRole, agent?: BusAgent): string {

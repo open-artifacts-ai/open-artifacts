@@ -8,7 +8,7 @@
 // unit-tested without a browser.
 import { type BusAgent, busAgentStarting } from "@oa/shared";
 import { appName } from "./AgentApp";
-import { dayTime } from "./format";
+import { dayTime, shortFolder, shortMachine } from "./format";
 import { parseNamespace, shortName } from "./namespaces";
 import type { Status } from "./ui";
 
@@ -19,8 +19,42 @@ import type { Status } from "./ui";
  */
 export const agentLabel = (a: BusAgent): string =>
   a.pendingRole || a.handedOver || (a.privateSessionName && !a.role)
-    ? `Session on ${a.machineLabel}`
+    ? `Session on ${shortMachine(a.machineLabel, "a machine")}`
     : (a.role ?? a.name);
+
+/**
+ * The role chip a row shows, if any. A row names itself by the role it holds
+ * (`agentLabel`), so a chip of that same role only says the name twice
+ * (#3533 option C: "Names said twice"). It stays for the one case where the
+ * two differ, and the panel always says the role in words.
+ */
+export const roleChip = (r: Pick<AgentRow, "role" | "label">): string | null =>
+  r.role && r.role !== r.label ? r.role : null;
+
+/**
+ * The status words a row's second line starts with (#3533 option C, "Rows say
+ * what the agent is doing"): the honest status, so a row always reads Live,
+ * Away 3 h, Queued or Waiting for your OK. Never blank.
+ */
+export const statusWords = (r: Pick<AgentRow, "status">): string =>
+  r.status.text ?? r.status.status;
+
+/**
+ * A row's second line in full: the status words, then the agent's own words
+ * when it reported any. This is the row's status said once, never a line plus
+ * a pill (#3663, Design).
+ */
+export function statusLine(r: Pick<AgentRow, "status" | "says">): string {
+  const words = statusWords(r);
+  return r.says ? `${words} · ${r.says}` : words;
+}
+
+/**
+ * The line that opens the unnamed sessions (#3533 option C, "Unnamed sessions
+ * are calm"): a count, the words, a middot and the one verb.
+ */
+export const unnamedToggle = (n: number, open = false): string =>
+  `${n} ${n === 1 ? "has" : "have"} no name yet · ${open ? "Hide" : "Show"}`;
 
 /** "away 3 h": how long ago an away session closed. */
 export function awayAge(since: string | null | undefined, now = Date.now()) {
@@ -82,11 +116,16 @@ export type AgentRow = {
   label: string;
   /** The app it runs ("Claude Code"). */
   app: string;
+  /** The machine's full label: what the rail and the chips filter by. */
   machine: string;
+  /** The same machine with its domain trimmed, for showing (#3533 option C). */
+  machineShort: string;
   /** The project: the repository, or the folder name. */
   project: string;
   /** The folder it started in, as the bus records it (a repository's path). */
   folder: string;
+  /** The same folder with any host dropped, for showing (#3533 option C). */
+  folderShort: string;
   role?: string;
   /** No person-chosen name or role yet (#2311): listed behind a toggle. */
   unnamed: boolean;
@@ -126,8 +165,10 @@ export function agentRow(
     label: agentLabel(a),
     app: appName(a),
     machine: a.machineLabel,
+    machineShort: shortMachine(a.machineLabel, "a machine"),
     project: shortName(a.namespace, all),
     folder: a.namespace,
+    folderShort: shortFolder(a.namespace, "a folder"),
     ...(a.role && { role: a.role }),
     unnamed: a.unnamed === true,
     dup,
@@ -209,9 +250,10 @@ export function chipCounts(rows: readonly AgentRow[]): ChipCount[] {
       label: value,
       count: n((r) => r.app === value),
     })),
+    // The chip matches the full label and shows the short one.
     ...machines.map((value) => ({
       chip: { kind: "machine", value } as Chip,
-      label: value,
+      label: shortMachine(value),
       count: n((r) => r.machine === value),
     })),
   ];
@@ -279,8 +321,12 @@ export const selectedRow = (
 export type PanelInfo = {
   label: string;
   app: string;
+  /** The short machine name, and the full label the bus records. */
   machine: string;
+  machineFull: string;
+  /** The short folder, and the path the bus records. */
   folder: string;
+  folderFull: string;
   project: string;
   /** "today at 9:41 AM", or "" when the server doesn't say (#3143). */
   started: string;
@@ -299,8 +345,10 @@ export function panelInfo(row: AgentRow, rows: readonly AgentRow[]): PanelInfo {
   return {
     label: row.label,
     app: row.app,
-    machine: row.machine,
-    folder: row.folder,
+    machine: row.machineShort,
+    machineFull: row.machine,
+    folder: row.folderShort,
+    folderFull: row.folder,
     project: row.project,
     started: row.started,
     ...(row.role && { role: row.role }),

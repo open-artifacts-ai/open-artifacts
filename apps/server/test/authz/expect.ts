@@ -412,6 +412,11 @@ function guardExpected(
     // The cap doesn't hide settings from members (read only).
     case "settings.read":
       return yes(t.team);
+    // #3313: custom-domain sites: the uncapped owner or admin. A write also
+    // needs a cookie session, which the handler enforces. Its own return, so
+    // it cannot join the owner-only group below.
+    case "sites.manage":
+      return yes((t.role === "owner" || t.role === "admin") && !t.capped);
     case "directory.manage":
     // Cookie sessions only: the handler refuses a PAT or grant (tested in
     // directory.disconnect.test.ts; the matrix probes writes by cookie).

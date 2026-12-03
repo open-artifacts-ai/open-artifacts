@@ -44,7 +44,22 @@ const text = {
 describe("frameThreads", () => {
   it("carries only ids, anchors and numbers: never comment text or names", () => {
     const out = frameThreads(
-      [thread("a", text), thread("bb", { kind: "note" })],
+      [
+        thread("a", text),
+        thread("bb", { kind: "note" }),
+        thread(
+          "c",
+          {
+            kind: "element",
+            path: "#section",
+            label: "private label",
+            x: 0.5,
+            y: 0.5,
+            version: 1,
+          },
+          { createdAt: "2026-11-06T00:00:00Z" },
+        ),
+      ],
       "a",
     );
     expect(out).toEqual([{ id: "a", anchor: text, n: 1, active: true }]);

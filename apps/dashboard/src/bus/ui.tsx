@@ -24,6 +24,23 @@ const TONE = {
 } as const;
 export type Status = keyof typeof TONE;
 
+/**
+ * The status as a word in its own colour, for a row's status line: the same
+ * tones the pill uses, so a status reads without one (#3663, Design).
+ */
+export function statusTone(status: Status): string {
+  switch (status) {
+    case "Live":
+      return "font-medium text-[var(--oa-success-fg)]";
+    case "Queued":
+    case "Away":
+    case "Waiting for your OK":
+      return "font-medium text-[var(--oa-warning)]";
+    default:
+      return "text-muted-foreground";
+  }
+}
+
 /** A dot plus a word: never colour alone. */
 export function StatusBadge({
   status,
