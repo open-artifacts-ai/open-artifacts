@@ -170,6 +170,20 @@ const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 class EmailTimeout extends Error {}
 
+/** Single-recipient admission refusals, not transport/delivery uncertainty.
+ * https://developers.cloudflare.com/email-service/configuration/send-bindings/
+ * Suppression can concern the sender: do not infer recipient scope from it.
+ */
+export function isUnsentEmailRejection(error: unknown): boolean {
+  const code =
+    error !== null && typeof error === "object"
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return (
+    code === "E_RECIPIENT_NOT_ALLOWED" || code === "E_RECIPIENT_PLAN_RESTRICTED"
+  );
+}
+
 /** A short code for logs; never the message, which may name the recipient. */
 function failReason(e: unknown): string {
   if (e instanceof EmailTimeout) return "timeout";
@@ -270,6 +284,8 @@ export async function sendEmail(
   render: () => EmailContent | Promise<EmailContent>,
   opts: {
     kind: EmailKind;
+    /** Bounded setup delivery: release quotas only after a definitive failure. */
+    refundOnFailure?: boolean;
     artifactId?: string;
     /** The inviter's/sharer's address; dropped unless one plain address. */
     replyTo?: string;
@@ -284,6 +300,8 @@ export async function sendEmail(
     /** Set to `{ limited: true }` when a daily cap refused the send (the caller may count what it left out); `reason` names the extra cap that did. `timedOut`: the send timed out, so the email may still arrive. `skipped`: the render declined (EmailSkipped). `messageId`: the provider's id for the sent email. */
     outcome?: {
       limited?: boolean;
+      limitIndex?: number;
+      acceptance?: "rejected" | "unknown";
       reason?: string;
       timedOut?: boolean;
       messageId?: string;
@@ -295,9 +313,14 @@ export async function sendEmail(
 ): Promise<boolean> {
   const now = opts.now ?? Date.now();
   const { EMAIL, EMAIL_FROM } = env;
-  if (!EMAIL || !EMAIL_FROM || !SINGLE_ADDRESS.test(to)) return false;
+  if (!EMAIL || !EMAIL_FROM || !SINGLE_ADDRESS.test(to)) {
+    if (opts.refundOnFailure && opts.outcome)
+      opts.outcome.acceptance = "rejected";
+    return false;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let content: EmailContent;
+  let chargedCaps: Cap[] = [];
   try {
     let caps = opts.caps;
     if (!caps) {
@@ -328,17 +351,22 @@ export async function sendEmail(
     if (refused !== -1) {
       if (opts.outcome) {
         opts.outcome.limited = true;
+        opts.outcome.limitIndex = refused;
         if (refused < extra.length)
           opts.outcome.reason = extra[refused]?.reason;
       }
       logFailed(opts.kind, "rate_limited");
       return false;
     }
+    chargedCaps = caps;
     try {
       content = await render();
     } catch (e) {
       // Nothing was sent: the slots go back.
       await refundAll(env, caps).catch(() => {});
+      chargedCaps = [];
+      if (opts.refundOnFailure && opts.outcome)
+        opts.outcome.acceptance = "rejected";
       if (e instanceof EmailSkipped) {
         if (opts.outcome) opts.outcome.skipped = true;
         return false;
@@ -375,6 +403,13 @@ export async function sendEmail(
     return true;
   } catch (e) {
     if (e instanceof EmailTimeout && opts.outcome) opts.outcome.timedOut = true;
+    if (opts.refundOnFailure) {
+      const definite = isUnsentEmailRejection(e);
+      if (opts.outcome)
+        opts.outcome.acceptance = definite ? "rejected" : "unknown";
+      if (definite && chargedCaps.length)
+        await refundAll(env, chargedCaps).catch(() => {});
+    }
     logFailed(opts.kind, failReason(e));
     return false;
   } finally {

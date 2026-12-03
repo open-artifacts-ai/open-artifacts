@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import {
   publish,
@@ -46,6 +46,12 @@ beforeAll(async () => {
   const u = await getUser(env, l.userId);
   if (!u) throw new Error("no user");
   user = u;
+});
+
+beforeEach(async () => {
+  await env.DB.prepare(
+    "delete from settings where key in ('cron_daily_ran','upload_purge_artifact_cursor')",
+  ).run();
 });
 
 describe("purgeDeleted", () => {
@@ -103,16 +109,26 @@ describe("purgeDeleted", () => {
     // and calls cron's scheduled.
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
-    const purge = (await waits[0]) as PromiseSettledResult<unknown>[];
-    expect(purge.length).toBeGreaterThan(15);
-    expect(purge.every((s) => s.status === "fulfilled")).toBe(true);
+    const purge = (await waits[0]) as any;
+    expect(purge.boundaries.map((r: any) => r.boundary).sort()).toEqual([
+      "delivery",
+      "purge",
+      "retention",
+      "uploads",
+    ]);
+    expect(purge.complete).toBe(true);
+    expect(purge.parent.census.statements).toBeLessThanOrEqual(48);
+    for (const child of purge.boundaries)
+      expect(child.census.statements).toBeLessThanOrEqual(48);
+    expect(
+      purge.every(
+        (s: PromiseSettledResult<unknown>) => s.status === "fulfilled",
+      ),
+    ).toBe(true);
     waits.length = 0;
     await worker.scheduled?.({} as ScheduledController, env, ctx);
-    expect(waits).toHaveLength(1);
-    const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
+    expect(waits).toHaveLength(0); // The same completed UTC day is idempotent.
     f.mockRestore();
-    expect(settled.length).toBeGreaterThan(15);
-    expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);

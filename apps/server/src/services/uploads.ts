@@ -419,25 +419,10 @@ export async function sweepUploads(
     .bind(cutoff)
     .run();
   if (staged && maintenance !== "legacy") {
-    // Daily-only schedulers alternate between one lease and a marker page.
-    // Persist the turn so a missed invocation cannot starve either queue.
-    const queue =
-      maintenance === "daily"
-        ? await db
-            .prepare(
-              `insert into settings (key, value) values ('upload_daily_queue', 'lease')
-               on conflict (key) do update set value =
-                 case settings.value when 'lease' then 'markers' else 'lease' end
-               returning value`,
-            )
-            .first<string>("value")
-        : undefined;
-    if (maintenance === "all" || queue === "lease")
-      deleted += await reclaimStages(env, now, undefined, {
-        nightly: queue === "lease",
-      });
-    if (maintenance === "all" || queue === "markers")
-      await sweepUploadMarkers(env, true);
+    deleted += await reclaimStages(env, now, undefined, {
+      nightly: maintenance === "daily",
+    });
+    await sweepUploadMarkers(env, true);
   }
   await sweepLegacyJournal(env, staged);
   return deleted;

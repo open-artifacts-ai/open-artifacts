@@ -33,7 +33,6 @@ const app = createApp();
 const APP = "http://app.localhost";
 const BROKER = "https://auth.hosted.test";
 const SESSION = sessionCookieName(env);
-const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
 
 /** A permissive RL stub for the broker's own rate-limit bindings. */
 const brokerRl = () => ({
@@ -264,13 +263,13 @@ describe("Google through the broker", () => {
     const { sess } = await signIn(e, "&reauth=1", 6 * 3600);
     const marked = (await readSession(e, sess))?.a ?? 0;
     expect(Math.abs(marked - Date.now())).toBeLessThan(60_000);
-    const begun = await app.fetch(
+    const begun = await fetchAndWait(
+      app,
       new Request(`${APP}${R.passkeyRegisterBegin}`, {
         method: "POST",
         headers: { cookie: `${SESSION}=${sess}`, origin: APP },
       }),
       e,
-      ctx,
     );
     expect(begun.status).not.toBe(401);
   });

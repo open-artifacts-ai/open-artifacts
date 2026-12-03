@@ -320,7 +320,10 @@ async function backfillCandidates(env: Env): Promise<Candidate[]> {
  * per run; when all are done the marker is written and it never runs again.
  * Best effort: never throws.
  */
-export async function backfillActivation(env: Env): Promise<void> {
+export async function backfillActivation(
+  env: Env,
+  dailyBatch?: number,
+): Promise<void> {
   if (!analyticsOn(env)) return;
   try {
     const done = await stmt(
@@ -330,9 +333,33 @@ export async function backfillActivation(env: Env): Promise<void> {
       .bind(BACKFILL_KEY)
       .first();
     if (done) return;
+    let candidates = await backfillCandidates(env);
+    let sliced = false;
+    if (dailyBatch !== undefined && candidates.length) {
+      // Filter before the bounded daily claim loop: previously claimed firsts
+      // must not consume the next day's budget or starve later members.
+      const selected = await stmt(
+        env.DB,
+        `select json_extract(j.value,'$.userId') as userId,
+           json_extract(j.value,'$.event') as event, json_extract(j.value,'$.at') as at
+         from json_each(?1) j where not exists (
+           select 1 from settings s where s.key = 'analytics:first:' ||
+             json_extract(j.value,'$.event') || ':' || json_extract(j.value,'$.userId'))
+         order by cast(j.key as integer) limit ?2`,
+      )
+        .bind(JSON.stringify(candidates), dailyBatch)
+        .all<Candidate>();
+      candidates = selected.results;
+      sliced = candidates.length >= dailyBatch;
+    }
     let sent = 0;
-    for (const c of await backfillCandidates(env)) {
-      if (sent >= BACKFILL_BATCH) return;
+    let attempted = 0;
+    for (const c of candidates) {
+      if (
+        sent >= (dailyBatch ?? BACKFILL_BATCH) ||
+        (dailyBatch !== undefined && attempted++ >= dailyBatch)
+      )
+        return;
       const r = await stmt(env.DB, SET_FIRST)
         .bind(memberFirstKey(c.event, c.userId), String(c.at))
         .run();
@@ -341,7 +368,10 @@ export async function backfillActivation(env: Env): Promise<void> {
       await sendActivation(env, c.event, c.userId, Date.now(), c.at);
       sent++;
     }
-    await stmt(env.DB, SET_FIRST).bind(BACKFILL_KEY, String(Date.now())).run();
+    if (!sliced)
+      await stmt(env.DB, SET_FIRST)
+        .bind(BACKFILL_KEY, String(Date.now()))
+        .run();
   } catch (e) {
     logWarn("analytics_backfill_failed", {
       code: e instanceof Error ? e.name : "error",

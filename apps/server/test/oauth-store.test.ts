@@ -1003,7 +1003,7 @@ describe("#769 and revocation", () => {
       await env.DB.prepare(
         "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
       )
-        .bind(n, prefix, nowS() - 10)
+        .bind(n, prefix, 1)
         .run();
       const installationIds = Array.from({ length: 25 }, (_, i) => 300 + i);
       let githubEnv: Record<string, unknown> = {};
@@ -1075,6 +1075,7 @@ describe("#769 and revocation", () => {
           (select count(*) from github_read_cache where cache_key = 'cron-cache') as cache`).first();
         expect(row).toEqual({ deliveries: 0, events: 0, cache: 0 });
       };
+      let dailyReports: any;
       const fire = async (
         cron: string,
         scheduledTime: number,
@@ -1085,17 +1086,25 @@ describe("#769 and revocation", () => {
           waitUntil: (p: Promise<unknown>) => waits.push(p),
           passThroughOnException() {},
         } as unknown as ExecutionContext;
-        await scheduled(
-          { cron, scheduledTime },
-          inMode("d1", { ...githubEnv, DB: db }),
-          ctx,
-        );
-        for (const result of await Promise.all(waits))
-          if (Array.isArray(result) && result.some((r) => r?.status))
-            expect(result.every((r) => r.status === "fulfilled")).toBe(true);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(scheduledTime);
+        try {
+          await scheduled(
+            { cron, scheduledTime },
+            inMode("d1", { ...githubEnv, DB: db }),
+            ctx,
+          );
+          for (const result of await Promise.all(waits)) {
+            if (Array.isArray(result) && "boundaries" in result)
+              dailyReports = result;
+            if (Array.isArray(result) && result.some((r) => r?.status))
+              expect(result.every((r) => r.status === "fulfilled")).toBe(true);
+          }
+        } finally {
+          clock.mockRestore();
+        }
       };
       const day = 86_400_000;
-      const slot = 20_000 * day + (3 * 60 + 18) * 60_000;
+      const slot = Math.floor(Date.now() / day) * day + (3 * 60 + 18) * 60_000;
       const tickOnly = path === "regular recovery tick";
       const standalone = !tickOnly && path !== "winning daily slot";
       const cron = !standalone
@@ -1147,150 +1156,103 @@ describe("#769 and revocation", () => {
         });
       try {
         await fire(cron, at, c.db);
-        const oauthQueries = tickOnly
-          ? 0
-          : standalone
-            ? configured
-              ? 2
-              : 3
-            : OAUTH_SWEEP_QUERIES;
-        expect(c.oauthKv()).toHaveLength(oauthQueries);
-        if (configured)
-          console.log("CONFIGURED CRON CENSUS", path, c.sqls.length);
-        expect(c.sqls.length).toBeLessThanOrEqual(50);
-        if (tickOnly) expect(c.sqls.length).toBeLessThanOrEqual(queries);
-        else
-          expect(c.sqls).toHaveLength(
-            queries + (configured && path === "winning daily slot" ? 4 : 0),
-          );
-        expect(
-          c.sqls.filter((sql) => sql.includes("and changes() = 1")),
-        ).toHaveLength(leases);
-        expect(
-          c.sqls.filter((sql) =>
-            sql.includes("select 1 from uploads where durable_key = ?"),
+        console.warn(
+          "RPC_DAILY_CENSUS",
+          path,
+          configured,
+          JSON.stringify(
+            dailyReports && {
+              complete: dailyReports.complete,
+              parent: dailyReports.parent,
+              boundaries: dailyReports.boundaries,
+            },
           ),
-        ).toHaveLength(markers);
-        if (configured && path === "winning daily slot")
+        );
+        expect(dailyReports?.parent.census.statements).toBeLessThanOrEqual(50);
+        expect(
+          dailyReports?.boundaries.map((r: any) => r.boundary).sort(),
+        ).toEqual(
+          tickOnly ? ["stages"] : ["delivery", "purge", "retention", "uploads"],
+        );
+        for (const report of dailyReports.boundaries)
+          expect(report.census.statements).toBeLessThanOrEqual(50);
+        expect(dailyReports.complete).toBe(true);
+        if (configured && !tickOnly) {
           await assertVerification();
-        else expect(installationChecks).toBe(0);
-        if (configured && !tickOnly) await assertGithubRetention();
-        const held = (await remainingLeases()).results;
-        expect(held).toHaveLength(stageIds.length - leases);
-        for (const row of held)
-          expect(row).toMatchObject({ consumed: 0, stage_charge: 6 });
-        expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
-        const left = await env.DB.prepare(
-          "select count(*) n from oauth_kv where key like ?",
-        )
-          .bind(`${prefix}%`)
-          .first<number>("n");
-        expect(left).toBe(n - oauthQueries * 1000);
-        for (const key of legacyKeys.slice(0, 2))
-          expect(Boolean(await env.FILES.head(key))).toBe(tickOnly);
-        const purgeRemaining = () =>
-          env.DB.prepare(
-            "select id from artifacts where id in (select value from json_each(?))",
-          )
-            .bind(JSON.stringify(purgeIds))
-            .all<{ id: string }>();
-
-        const separateVerifier = configured && standalone;
-        if (separateVerifier) {
-          await env.DB.prepare(
-            "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
-          )
-            .bind(n, `${prefix}verify:`, nowS() - 10)
-            .run();
-          const verification = countingDb(env.DB);
-          await fire(cron, at + day, verification.db);
-          expect(verification.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
-          expect(verification.sqls).toHaveLength(11);
-          expect(verification.sqls.length).toBeLessThanOrEqual(50);
-          console.log(
-            "CONFIGURED CRON CENSUS standalone verification",
-            verification.sqls.length,
-          );
-          await assertVerification();
-          expect((await remainingLeases()).results).toHaveLength(
-            stageIds.length - leases,
-          );
-          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
+          await assertGithubRetention();
         }
-        if (purgeBacklog) {
-          expect((await purgeRemaining()).results).toHaveLength(2);
-          if (standalone) {
+        if (backlog && tickOnly) {
+          expect(dailyReports.boundaries[0].progress).toBeGreaterThan(0);
+          expect((await remainingLeases()).results.length).toBeLessThan(
+            stageIds.length,
+          );
+          expect(await remainingMarkers()).toBeLessThan(orphanKeys.length);
+          expect(
             await env.DB.prepare(
-              "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
-            )
-              .bind(oauthQueries * 1000, `${prefix}purge:`, nowS() - 10)
-              .run();
-          }
-          const next = countingDb(env.DB);
-          await fire(cron, at + (standalone ? 2 * day : 2 * 60_000), next.db);
-          expect(next.sqls.length).toBeLessThanOrEqual(50);
-          expect(next.oauthKv()).toHaveLength(
-            standalone ? OAUTH_SWEEP_QUERIES : 0,
-          );
-          console.log("PURGE CENSUS", path, next.sqls.length);
-          expect((await purgeRemaining()).results.map(({ id }) => id)).toEqual([
-            purgeIds[1],
-          ]);
-          expect(
-            (await env.FILES.list({ prefix: `files/${purgeIds[0]}/` })).objects,
-          ).toHaveLength(0);
-          expect(
-            (await env.FILES.list({ prefix: stagedUploadPrefix(purgeIds[0]) }))
-              .objects,
-          ).toHaveLength(0);
-          expect((await remainingLeases()).results).toHaveLength(
-            stageIds.length - leases,
-          );
-          expect(await remainingMarkers()).toBe(orphanKeys.length - markers);
-          // Skip dates to verify the persisted turns are independent of
-          // calendar parity, and keep counting every separate invocation.
-          for (let i = 2; i <= (separateVerifier ? 20 : 10); i++) {
-            const follow = countingDb(env.DB);
-            await fire(
-              cron,
-              at + i * (standalone ? 2 * day : 2 * 60_000),
-              follow.db,
-            );
-            expect(follow.sqls.length).toBeLessThanOrEqual(50);
-          }
-          expect((await purgeRemaining()).results).toHaveLength(0);
-          expect(
-            (await env.FILES.list({ prefix: `files/${purgeIds[1]}/` })).objects,
-          ).toHaveLength(0);
-          expect((await remainingLeases()).results).toHaveLength(0);
-          expect(await remainingMarkers()).toBe(0);
-          // Regular ticks reserve OAuth for the next winning daily slot.
-          if (tickOnly) {
-            const nextSlot = countingDb(env.DB);
-            await fire(cron, slot + day, nextSlot.db);
-            expect(nextSlot.sqls.length).toBeLessThanOrEqual(50);
-            expect(nextSlot.oauthKv()).toHaveLength(OAUTH_SWEEP_QUERIES);
-            if (configured) {
-              await assertVerification();
-              await assertGithubRetention();
-            }
-            for (const key of legacyKeys.slice(0, 2))
-              expect(await env.FILES.head(key)).toBeNull();
-          }
-          const oauthLeft = () =>
-            env.DB.prepare(
-              "select count(*) as n from oauth_kv where key like ?",
+              "select count(*) n from oauth_kv where key like ?",
             )
               .bind(`${prefix}%`)
-              .first<number>("n");
-          if (!standalone) {
-            expect(await oauthLeft()).toBe(1);
-            const finalSlot = countingDb(env.DB);
-            await fire(cron, slot + 2 * day, finalSlot.db);
-            expect(finalSlot.sqls.length).toBeLessThanOrEqual(50);
-            expect(finalSlot.oauthKv()).toHaveLength(1);
+              .first("n"),
+          ).toBe(OAUTH_SWEEP_QUERIES * 1000 + 1);
+        }
+        if (backlog && !tickOnly) {
+          expect(
+            dailyReports.boundaries.find((r: any) => r.boundary === "uploads")
+              .progress,
+          ).toBeGreaterThan(0);
+          expect(await remainingMarkers()).toBe(1);
+          const left = await env.DB.prepare(
+            "select count(*) n from oauth_kv where key like ?",
+          )
+            .bind(`${prefix}%`)
+            .first<number>("n");
+          expect(left).toBe(1);
+          for (const key of legacyKeys.slice(0, 2))
+            expect(await env.FILES.head(key)).toBeNull();
+          // Each day is a complete sweep, not alternating lease/marker/purge turns.
+          // The purge cursor rotates through both artifacts even while the first has staging work.
+          for (let d = 1; d <= 12; d++) {
+            await fire(DAILY_CRON, at + d * day);
+            expect(dailyReports.complete).toBe(true);
+            expect(dailyReports.parent.census.statements).toBeLessThanOrEqual(
+              50,
+            );
+            expect(dailyReports.boundaries).toHaveLength(4);
+            for (const report of dailyReports.boundaries)
+              expect(report.census.statements).toBeLessThanOrEqual(50);
+            console.warn(
+              "RPC_DAILY_PROGRESS",
+              path,
+              d,
+              JSON.stringify({
+                parent: dailyReports.parent,
+                boundaries: dailyReports.boundaries,
+              }),
+            );
           }
-          expect(await oauthLeft()).toBe(0);
+          expect((await remainingLeases()).results).toHaveLength(0);
+          expect(await remainingMarkers()).toBe(0);
+          expect(
+            await env.DB.prepare(
+              "select count(*) n from oauth_kv where key like ?",
+            )
+              .bind(`${prefix}%`)
+              .first("n"),
+          ).toBe(0);
+          for (const id of purgeIds) {
+            expect(
+              await env.DB.prepare("select id from artifacts where id = ?")
+                .bind(id)
+                .first(),
+            ).toBeNull();
+            expect(
+              (await env.FILES.list({ prefix: `files/${id}/` })).objects,
+            ).toHaveLength(0);
+            expect(
+              (await env.FILES.list({ prefix: stagedUploadPrefix(id) }))
+                .objects,
+            ).toHaveLength(0);
+          }
         }
       } finally {
         f.mockRestore();
@@ -1348,7 +1310,7 @@ describe("#769 and revocation", () => {
           ]);
         }
         await env.DB.prepare(
-          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery', 'cron_github_turn')",
+          "delete from settings where key in ('upload_protocol', 'upload_stage_cursor', 'upload_marker_gc_cursor', 'upload_legacy_gc_cursor', 'upload_daily_queue', 'cron_daily_ran', 'cron_purge_turn_daily', 'cron_purge_turn_recovery', 'cron_github_turn', 'cron_daily_completed', 'upload_purge_artifact_cursor')",
         ).run();
       }
     },

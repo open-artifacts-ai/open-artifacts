@@ -3,6 +3,7 @@ import { R, UploadCreatedSchema } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { purgeNow } from "../src/services/artifacts.js";
+import { runMaintenance } from "../src/services/maintenance.js";
 import { api, fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
@@ -112,64 +113,81 @@ it("stolen staged intents cannot cross members or artifacts even with editor acc
   expect((await consume(a.cookie, first.id, held.uploadId)).status).toBe(201);
 });
 
-it("a restore racing the final manual-purge transaction cannot resurrect deleted assets", async () => {
-  const a = await owner();
-  await activate();
-  const { id } = await page(a.cookie);
-  let signal!: () => void, release!: () => void;
-  const reached = new Promise<void>((r) => {
-    signal = r;
-  });
-  const resume = new Promise<void>((r) => {
-    release = r;
-  });
-  const DB = new Proxy(env.DB, {
-    get(target, key) {
-      if (key === "batch")
-        return async (statements: D1PreparedStatement[]) => {
-          if (statements.length === 9) {
-            signal();
-            await resume;
-          }
-          return target.batch(statements);
-        };
-      const value = Reflect.get(target, key, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  const purging = purgeNow({ ...env, DB }, id);
-  await Promise.race([
-    reached,
-    purging.then(() => {
-      throw new Error("Purge missed final transaction gate");
-    }),
-  ]);
-  try {
-    const restore = await api(app, R.restoreDeleted(id), a.cookie, {
-      method: "POST",
+it.each(["manual", "age"] as const)(
+  "a restore racing the final %s-purge transaction cannot resurrect deleted assets",
+  async (mode) => {
+    const a = await owner();
+    await activate();
+    const { id } = await page(a.cookie);
+    let signal!: () => void, release!: () => void;
+    const reached = new Promise<void>((r) => {
+      signal = r;
     });
-    expect(restore.status, await restore.clone().text()).toBe(404);
+    const resume = new Promise<void>((r) => {
+      release = r;
+    });
+    const DB = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (statements.length === 9) {
+              signal();
+              await resume;
+            }
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    if (mode === "age")
+      await env.DB.prepare("update artifacts set deleted_at=? where id=?")
+        .bind(Date.now() - 31 * 86400000, id)
+        .run();
+    const purging =
+      mode === "manual"
+        ? purgeNow({ ...env, DB }, id)
+        : runMaintenance({ ...env, DB }, "purge", { at: Date.now() });
+    await Promise.race([
+      reached,
+      purging.then(() => {
+        throw new Error("Purge missed final transaction gate");
+      }),
+    ]);
+    try {
+      const restore = await api(app, R.restoreDeleted(id), a.cookie, {
+        method: "POST",
+      });
+      expect(restore.status, await restore.clone().text()).toBe(404);
+      expect(
+        await env.DB.prepare(
+          "select purge_now from upload_purge_fences where artifact_id = ?",
+        )
+          .bind(id)
+          .first("purge_now"),
+      ).toBe(mode === "manual" ? 1 : 0);
+    } finally {
+      release();
+    }
+    const result = await purging;
+    if (typeof result === "boolean") expect(result).toBe(true);
+    else {
+      expect(result.complete).toBe(true);
+      expect(result.progress).toBe(1);
+      expect(result.census.statements).toBeLessThanOrEqual(48);
+      console.warn("PURGE_AGE_RESTORE_RACE", JSON.stringify(result));
+    }
+    expect(
+      await env.DB.prepare("select id from artifacts where id = ?")
+        .bind(id)
+        .first(),
+    ).toBeNull();
     expect(
       await env.DB.prepare(
-        "select purge_now from upload_purge_fences where artifact_id = ?",
+        "select artifact_id from upload_purge_fences where artifact_id = ?",
       )
         .bind(id)
-        .first("purge_now"),
-    ).toBe(1);
-  } finally {
-    release();
-  }
-  expect(await purging).toBe(true);
-  expect(
-    await env.DB.prepare("select id from artifacts where id = ?")
-      .bind(id)
-      .first(),
-  ).toBeNull();
-  expect(
-    await env.DB.prepare(
-      "select artifact_id from upload_purge_fences where artifact_id = ?",
-    )
-      .bind(id)
-      .first(),
-  ).toBeNull();
-});
+        .first(),
+    ).toBeNull();
+  },
+);

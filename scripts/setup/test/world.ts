@@ -140,6 +140,7 @@ type World = {
   subscriptions?: Obj[];
   /** The deployed Worker's settings omit the send_email binding. */
   dropSendEmail?: boolean;
+  dropDirectorySync?: boolean;
   /** GET worker settings answers 403 (a token without Workers Scripts Read). */
   settingsForbidden?: boolean;
   /** GET worker settings answers 500. */
@@ -989,6 +990,15 @@ export function world(w: World = {}) {
           ...(w.dropSendEmail ? [] : (full?.send_email ?? [])).map(
             (b: { name: string }) => ({ type: "send_email", name: b.name }),
           ),
+          ...(full?.durable_objects?.bindings ?? [])
+            .filter(
+              (b: { name: string }) =>
+                !w.dropDirectorySync || b.name !== "DIRECTORY_SYNC",
+            )
+            .map((b: { name: string }) => ({
+              type: "durable_object_namespace",
+              name: b.name,
+            })),
           ...(full?.browser
             ? [{ type: "browser", name: full.browser.binding }]
             : []),

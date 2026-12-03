@@ -1,14 +1,8 @@
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { run } from "../src/index.ts";
 import { ROOT } from "./fakes.ts";
 import { HOSTS, world } from "./world.ts";
-
-// Conditional protocol/rollback regression tests. Actual foundation activation
-// refusal is replayed without this dependency seam in upload-foundation.test.ts.
-vi.mock("../../../apps/server/src/maintenance-capability.ts", () => ({
-  UPLOAD_MAINTENANCE_READY: true,
-}));
 
 type W = ReturnType<typeof world>;
 type Opts = NonNullable<Parameters<typeof world>[0]>;
@@ -17,7 +11,11 @@ const line = (w: W, s: string) =>
   w.lines.map((l) => JSON.parse(l)).find((j) => j.step === s);
 const deploys = (w: W) => w.ops.filter((o) => o === "deploy").length;
 const installed = async (o: Opts = {}) => {
-  const opts: Opts = { stableBundle: "bundle-v1", ...o };
+  const opts: Opts = {
+    stableBundle:
+      "bundle-v1 cron_daily_report maintenance_statement_budget_exhausted invalid_maintenance_request maintenance()",
+    ...o,
+  };
   const w = world(opts);
   expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
   w.lines.length = 0;
@@ -97,6 +95,11 @@ describe("upload activation and remote rollback", () => {
     }
     expect(await rollback).toBe(0);
     expect(await activate(w, before)).toBe(2);
+    expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
+    // Rollback cleared the recorded bundle fingerprint. A fresh compatible
+    // setup build must be recorded before an activation proof is accepted.
+    expect(await activate(w, epochOf(w))).toBe(2);
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
     expect(await run([...HOSTS, activation], w.deps, ROOT)).toBe(2);
     expect(await activate(w, epochOf(w))).toBe(0);
   });
