@@ -7,7 +7,7 @@
  */
 import { ChatPostBodySchema, ChatSchema, isId } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller } from "../auth/authz.js";
+import { authorize, caller, interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -40,6 +40,10 @@ export function mountChat(app: AppType): void {
     // Writing needs a person: a signed-out visitor reads along, and the route
     // table turns this 404 into the 401 an anonymous write deserves.
     if (who.kind !== "user") throw new ApiError("not_found", "Not found");
+    // #3624: what the shell's box sends counts as typed by that person, so only
+    // a person in a browser may write it. A token or an agent grant would store
+    // its words as the person's own; it gets the same 404 as elsewhere.
+    if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
     const msg = await postChat(
       c.env,
       artifact,

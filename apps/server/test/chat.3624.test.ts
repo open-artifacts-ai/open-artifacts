@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { ChatSchema, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
@@ -161,6 +162,21 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     expect(
       ((await edited.json()) as { suggestedByPage: boolean }).suggestedByPage,
     ).toBe(false);
+  });
+
+  it("only a person in a browser writes: a token's words are never the person's (#3624)", async () => {
+    const owner = await mk("own8");
+    const id = await mkPage(owner);
+    const pat = (await createPat(E, owner.userId, "chat")).token;
+    // A token is refused like a page it cannot write: 404, and nothing stored.
+    const r = await say(id, pat, { text: "written by an agent" });
+    expect(r.status).toBe(404);
+    expect((await r.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: "not_found" },
+    });
+    const list = await chat(id, owner.cookie);
+    expect(list.status).toBe(200);
+    expect((ChatSchema.parse(await list.json()).messages ?? []).length).toBe(0);
   });
 
   it("the conversation follows the page: a deleted page has none", async () => {
