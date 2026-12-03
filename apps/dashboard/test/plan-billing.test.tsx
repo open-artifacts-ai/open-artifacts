@@ -1191,8 +1191,6 @@ describe("yearly Team and Business seat step", () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({
       source: "dashboard",
       instance: "app.example.com",
-      email: "ada@example.com",
-      name: "Ada Lovelace",
     });
     expect(link).not.toHaveAttribute("target");
     expect(screen.queryByLabelText("Creators")).toBeNull();

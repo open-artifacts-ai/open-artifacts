@@ -9,8 +9,6 @@ export function businessContactHref(me?: Me | null): string {
       url.hostname = "signup.open-artifacts-staging.app";
     }
     url.searchParams.set("instance", host);
-    url.searchParams.set("email", me.user.email);
-    if (me.user.name) url.searchParams.set("name", me.user.name);
   }
   return url.href;
 }
