@@ -7,15 +7,15 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0069_design_native.sql";
-const staging = "0067_upload_lifecycle.sql";
+const target = "0070_design_native.sql";
+const staging = "0068_upload_lifecycle.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
 const migration = (file: string) => readFileSync(join(dir, file), "utf8");
 
 // D1 does not authorize integrity_check. Inspect the same migration in SQLite.
-it("preserves the post-0064 schema except for native Design support", () => {
+it("preserves the preceding schema except for native Design support", () => {
   const db = new DatabaseSync(":memory:");
   try {
     for (const file of files.filter((file) => file < target)) {
@@ -64,21 +64,21 @@ it("preserves the post-0064 schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0064"])(
+it.each(["fresh install", "upgrade from 0065"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0065-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0070-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0065",
+        name: "oa-mig0070",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0065",
-            database_id: "00000000-0000-0000-0000-000000000065",
+            database_name: "oa-mig0070",
+            database_id: "00000000-0000-0000-0000-000000000070",
           },
         ],
       }),
@@ -98,7 +98,7 @@ it.each(["fresh install", "upgrade from 0064"])(
       );
     try {
       for (const file of files) {
-        if (scenario === "fresh install" || file < "0065") await apply(file);
+        if (scenario === "fresh install" || file < "0066") await apply(file);
       }
       await DB.batch(
         [
@@ -183,8 +183,8 @@ it.each(["fresh install", "upgrade from 0064"])(
       expect(before.map((rows) => rows.length)).toEqual([
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0064") {
-        for (const file of files.filter((file) => file >= "0065"))
+      if (scenario === "upgrade from 0065") {
+        for (const file of files.filter((file) => file >= "0066"))
           await apply(file);
         expect(await snapshot()).toEqual(before);
       }
@@ -341,7 +341,7 @@ it.each(["fresh install", "upgrade from 0064"])(
 it("adds a repository verification generation without rewriting existing rows", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    const fence = "0068_github_repo_verification_generation.sql";
+    const fence = "0069_github_repo_verification_generation.sql";
     for (const file of files.filter((file) => file < fence)) {
       db.exec(migration(file));
     }
