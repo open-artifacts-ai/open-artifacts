@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.312.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.312.0...v0.312.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** check Codex thread locks every sync on Linux ([#3642](https://github.com/open-artifacts-ai/open-artifacts/issues/3642)) ([42a8ef8](https://github.com/open-artifacts-ai/open-artifacts/commit/42a8ef8ed328f38fcadd199f204246558aa9aad2))
+
 ## [0.312.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.311.0...v0.312.0) (2026-12-03)
 
 
