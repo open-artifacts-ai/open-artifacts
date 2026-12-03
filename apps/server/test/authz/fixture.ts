@@ -747,6 +747,8 @@ export async function buildWorld(): Promise<World> {
     },
     email: async () => uniq("mx-invite"),
     successorId: async () => u("otherMember"),
+    // #3313: the world's public html artifact, for a site put.
+    publicArtifactId: async () => ids.personalPublic,
   };
   const orgReal = async (
     who: CallerName,

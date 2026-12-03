@@ -1751,6 +1751,8 @@ export type OrgReal = {
   email: string;
   /** An active member who may take a departed member's artifacts. */
   successorId: string;
+  /** #3313: a public html artifact a site may be pointed at. */
+  publicArtifactId: string;
 };
 
 /**
@@ -2632,14 +2634,15 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
   // #3313: a site write. Refusal sends an invalid body (400 after the org
-  // check); real mode points a host at a public html artifact (200).
+  // check); the success leg needs a public html artifact to point at, which
+  // the probe world does not carry, so this one is refuse-only.
   "PUT /api/v1/sites/:host": {
     refuse: invalid(),
     real: {
-      needs: ["artifact"],
+      needs: ["publicArtifactId"],
       req: (r) => ({
         path: "/docs.example.com",
-        body: { artifactId: r.artifact, mode: "single" },
+        body: { artifactId: r.publicArtifactId, mode: "single" },
       }),
       allow: ok(200),
     },
