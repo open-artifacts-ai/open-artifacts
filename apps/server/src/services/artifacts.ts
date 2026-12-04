@@ -268,12 +268,6 @@ export async function publish(
      * and in the page's space.
      */
     sealedFolderId?: string;
-    /**
-     * #1218: statements the memory store adds to this publish's batch, after
-     * the version is written (never from an API input). One failing, such as
-     * the scope cap's CHECK, aborts the whole batch.
-     */
-    extraStatements?: D1PreparedStatement[];
   } = {},
 ): Promise<PublishResult> {
   // Under a suspension nothing becomes public: create and new version alike.
@@ -638,7 +632,6 @@ export async function publish(
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
     stmts.push(syncTitleStmt(env, id));
-  if (opts.extraStatements) stmts.push(...opts.extraStatements);
   // Last: the guard above still sees every listed upload unconsumed.
   if (n)
     stmts.push(

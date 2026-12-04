@@ -2,7 +2,7 @@ import { ApiError } from "../http/errors.js";
 
 /**
  * #1218: the scope cap is a CHECK (memory_scope_cap) on memory_scopes, kept by
- * triggers on artifacts and versions (migration 0072), so any write that would
+ * triggers on artifacts and versions (migration 0073), so any write that would
  * push a sealed folder's live bytes past it aborts its own statement or batch.
  * SQLite names a failed constraint by its name.
  */
