@@ -773,6 +773,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
+    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -793,7 +794,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     if (input.description !== undefined) a.description = input.description;
     // #3828: comments and the page's own chat switch, as the server does.
     const cs = commentsSettingOf(input.comments);
-    if (cs.comments === false && input.chat === undefined)
+    // The pin is for turning comments off on an existing page; a new page
+    // with chat unset follows its comments setting.
+    if (!creating && cs.comments === false && input.chat === undefined)
       a.chat ??= a.comments !== false;
     if (cs.comments !== undefined) a.comments = cs.comments;
     if (input.chat !== undefined) a.chat = input.chat;
@@ -1382,7 +1385,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, r.data, true);
     }),
     http.get(
       A,

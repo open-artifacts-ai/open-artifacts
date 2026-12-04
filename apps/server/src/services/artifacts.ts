@@ -2616,6 +2616,7 @@ export async function publishSettings(
     dataWriters,
     allowAnonymousWrites,
     comments,
+    chat,
   } = input;
   const p: ArtifactPatch = Object.fromEntries(
     Object.entries({
@@ -2627,6 +2628,7 @@ export async function publishSettings(
       dataWriters,
       allowAnonymousWrites,
       comments,
+      chat,
     }).filter(([, v]) => v !== undefined),
   );
   if (input.expectedVersion !== undefined)
@@ -2647,7 +2649,7 @@ export async function publishSettings(
   if (Object.keys(p).length === 0)
     throw new ApiError(
       "bad_request",
-      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters or comments to update the artifact in place",
+      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters, comments or chat to update the artifact in place",
       { path: "id", reason: "missing" },
     );
   // An id the caller reserved (create_upload) with no artifact yet: only the

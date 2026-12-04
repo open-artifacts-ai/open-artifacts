@@ -56,3 +56,45 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   });
 }
+
+// A new page with comments off and chat omitted starts with chat off.
+test("creating with comments off and chat omitted: chat_off", async ({
+  page,
+}) => {
+  await page.goto("/?mock=bus");
+  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  const out = await page.evaluate(async () => {
+    const h = { "Content-Type": "application/json", "X-OA-Request": "1" };
+    const created = await fetch("/api/v1/artifacts", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({
+        title: "n",
+        format: "html",
+        content: "x",
+        comments: "off",
+      }),
+    });
+    const { id } = await created.json();
+    const summary = await (await fetch(`/api/v1/artifacts/${id}`)).json();
+    const chat = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ text: "hi" }),
+    });
+    return {
+      created: created.status,
+      comments: summary.comments,
+      chat: summary.chat,
+      post: chat.status,
+      code: (await chat.json()).error?.code,
+    };
+  });
+  expect(out).toEqual({
+    created: 201,
+    comments: false,
+    chat: false,
+    post: 403,
+    code: "chat_off",
+  });
+});

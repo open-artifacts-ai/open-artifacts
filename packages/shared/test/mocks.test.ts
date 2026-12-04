@@ -1415,4 +1415,42 @@ describe("publish with comments off and chat on (#3828)", () => {
     expect(c.status).toBe(403);
     expect(Err.parse(await c.json()).error.code).toBe("chat_off");
   });
+  it("a new page published comments off with chat omitted starts with chat off", async () => {
+    fresh();
+    const r = await call("POST", R.artifacts, {
+      title: "t",
+      format: "html",
+      content: "x",
+      comments: "off",
+    });
+    expect(r.status).toBe(201);
+    const { id } = PublishResultSchema.parse(await r.json());
+    const s = ArtifactSummarySchema.parse(
+      await (await call("GET", R.artifact(id))).json(),
+    );
+    expect(s).toMatchObject({ comments: false, chat: false });
+    const c = await call("POST", R.chat(id), { text: "hi" });
+    expect(c.status).toBe(403);
+    expect(Err.parse(await c.json()).error.code).toBe("chat_off");
+  });
+
+  it("turning comments off on an existing page keeps its chat on", async () => {
+    fresh();
+    const r = await call("POST", R.artifacts, {
+      title: "t",
+      format: "html",
+      content: "x",
+    });
+    const { id } = PublishResultSchema.parse(await r.json());
+    const v = await call("POST", R.versions(id), {
+      format: "html",
+      content: "y",
+      comments: "off",
+    });
+    expect(v.status).toBe(201);
+    const s = ArtifactSummarySchema.parse(
+      await (await call("GET", R.artifact(id))).json(),
+    );
+    expect(s).toMatchObject({ comments: false, chat: true });
+  });
 });
