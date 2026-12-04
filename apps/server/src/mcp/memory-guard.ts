@@ -63,9 +63,9 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // withdraws the card there, which writes to it.
   add_comment: { targets: ["id", "ask.replaces.artifactId"] },
   resolve_comment: { targets: ["id"] },
-  // `replacedBy.artifactId` is only read (checkCrossReplace); see
-  // IGNORED_ID_FIELDS in the classify test.
-  withdraw_ask: { targets: ["id"] },
+  // `replacedBy.artifactId` is only read (checkCrossReplace), but its
+  // reference is persisted on the withdrawn card, so it is a target too.
+  withdraw_ask: { targets: ["id", "replacedBy.artifactId"] },
   edit_comment: { targets: ["id"] },
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
@@ -156,7 +156,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/ask/decider":
     { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
-    { targets: ID },
+    { targets: ["param.id", "body.replacedBy.artifactId"] },
   "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
   "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
     targets: ID,
@@ -187,6 +187,12 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/sites/:host": {
     exempt: "unbinds a host; writes nothing to any artifact",
   },
+  // The caller's own notification settings that name a page (scope "page" /
+  // kind "agent"). The mute body's `{ kind, id }` form can also name a page by
+  // `id`; that form depends on `kind` and is not statically a target.
+  "POST /api/v1/me/agent-listens": { targets: ["body.artifactId"] },
+  "POST /api/v1/me/inbox/mutes": { targets: ["body.artifactId"] },
+  "DELETE /api/v1/me/inbox/mutes": { targets: ["body.artifactId"] },
 };
 
 /** Walk a dotted path through plain objects; undefined when it breaks. */

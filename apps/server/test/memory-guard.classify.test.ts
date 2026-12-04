@@ -1,7 +1,13 @@
 // #1218: the memory guard's classification (not wired; the runtime check comes
 // with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
-import { PlaceAskBodySchema, SitePutSchema } from "@oa/shared";
+import {
+  InboxMuteBodySchema,
+  ListenAddBodySchema,
+  PlaceAskBodySchema,
+  SitePutSchema,
+  WithdrawBodySchema,
+} from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { ROUTE_POLICY, TOOL_POLICY } from "../src/auth/route-policy.js";
 import {
@@ -56,8 +62,6 @@ const idPaths = (schema: Z, prefix = "", depth = 0): string[] => {
 /** Id-like input fields that name no artifact the tool writes, with the reason. */
 const IGNORED_ID_FIELDS: Record<string, string> = {
   "add_comment.ask.options.id": "the id of an answer option, not an artifact",
-  "withdraw_ask.replacedBy.artifactId":
-    "only read by checkCrossReplace, which verifies the replacing card; nothing is written there",
 };
 
 /** Write routes that can touch an artifact: under /artifacts or /uploads. */
@@ -72,6 +76,9 @@ const BULK_MEMBER_ROUTES = [
 const BODY_TARGET_ROUTES = [
   "PUT /api/v1/sites/:host",
   "DELETE /api/v1/sites/:host",
+  "POST /api/v1/me/agent-listens",
+  "POST /api/v1/me/inbox/mutes",
+  "DELETE /api/v1/me/inbox/mutes",
 ];
 
 const touchesArtifact = (key: string): boolean => {
@@ -167,6 +174,11 @@ const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
+  "POST /api/v1/me/agent-listens": ListenAddBodySchema,
+  "POST /api/v1/me/inbox/mutes": InboxMuteBodySchema,
+  "DELETE /api/v1/me/inbox/mutes": InboxMuteBodySchema,
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
+    WithdrawBodySchema,
 };
 
 describe("memory guard route classification (#1218)", () => {
@@ -330,6 +342,30 @@ describe("memoryTargets (#1218)", () => {
     expect(new Set(viaTool)).toEqual(new Set(["A1", "H1"]));
     expect(new Set(viaRoute)).toEqual(new Set(viaTool));
     expect(viaRoute).toHaveLength(2);
+  });
+  it("withdraw names its replacement artifact on MCP and REST, and only the source without one", () => {
+    const route =
+      "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw";
+    const ref = { artifactId: "M1", threadId: "t", commentId: "c" };
+    const params = { id: "A1", threadId: "t", commentId: "c" };
+    expect(
+      new Set(
+        memoryTargets("tool", "withdraw_ask", {
+          input: { id: "A1", threadId: "t", commentId: "c", replacedBy: ref },
+        }),
+      ),
+    ).toEqual(new Set(["A1", "M1"]));
+    expect(
+      new Set(
+        memoryTargets("route", route, { params, body: { replacedBy: ref } }),
+      ),
+    ).toEqual(new Set(["A1", "M1"]));
+    expect(
+      memoryTargets("tool", "withdraw_ask", {
+        input: { id: "A1", threadId: "t", commentId: "c" },
+      }),
+    ).toEqual(["A1"]);
+    expect(memoryTargets("route", route, { params, body: {} })).toEqual(["A1"]);
   });
   it("ignores non-string values", () => {
     expect(
