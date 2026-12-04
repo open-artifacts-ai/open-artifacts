@@ -508,12 +508,41 @@ export function createCommentMock({
         ],
       });
       // Your agent asked Sam to decide: take it back.
-      add("Monthly or yearly shown first?", mine(), {
+      const yearlyOpts = [
+        {
+          id: "yearly",
+          label: "Yearly first",
+          detail: "The lower monthly figure leads.",
+        },
+        {
+          id: "monthly",
+          label: "Monthly first",
+          detail: "The simpler number leads.",
+        },
+      ];
+      // #3801: your own agent chose Sam: the asker is your Claude, so take it back.
+      const myClaude: CommentAuthor = {
+        ...agentOf(mine().name),
+        me: true,
+      };
+      add("Monthly or yearly shown first?", myClaude, {
+        options: yearlyOpts,
+        recommended: { optionId: "yearly", why: "" },
         to: [other, mine()],
         decider: other,
-        chosenBy: mine(),
+        chosenBy: myClaude,
         role: "weigh",
         canTakeBack: true,
+        picks: [],
+      });
+      // #3801: someone else's agent chose Sam, and you weigh in.
+      add("Monthly or yearly on the annual plan page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        role: "weigh",
         picks: [],
       });
     }

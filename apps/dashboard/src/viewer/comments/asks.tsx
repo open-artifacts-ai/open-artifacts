@@ -1587,25 +1587,6 @@ export function AskBlock({
               )}
             </div>
           )}
-          {ask.canTakeBack && !risky && (
-            <p className={TXT}>
-              <Button
-                size="xs"
-                variant="link"
-                className="h-auto p-0 font-normal text-primary underline"
-                disabled={takeBack.isPending}
-                onClick={() => {
-                  setErr(null);
-                  takeBack.mutate(
-                    { thread: thread.id, comment: c.id },
-                    { onError: setErr },
-                  );
-                }}
-              >
-                I'll decide this
-              </Button>
-            </p>
-          )}
           {bars && !risky && (
             <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
               {views.length} of {people} weighed in. The tally decides nothing.
@@ -1840,6 +1821,25 @@ export function AskBlock({
             >
               {showUnpicked ? "Hide other options" : "Show other options"}
             </Button>
+          )}
+          {ask.canTakeBack && !risky && (
+            <p className={TXT}>
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto p-0 font-normal text-primary underline"
+                disabled={takeBack.isPending}
+                onClick={() => {
+                  setErr(null);
+                  takeBack.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setErr },
+                  );
+                }}
+              >
+                I'll decide this
+              </Button>
+            </p>
           )}
           {ask.handoffs?.map((move) => (
             <div
