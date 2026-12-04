@@ -254,7 +254,8 @@ describe("members API", () => {
       method: "PATCH",
       body: { role: "owner" },
     });
-    expect(promote.status).toBe(400);
+    expect(promote.status).toBe(403);
+    expect(await errCode(promote)).toBe("owner_only");
     const missing = await call(R.member(newId()), admin.cookie, {
       method: "PATCH",
       body: { role: "member" },
