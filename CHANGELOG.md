@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.341.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.0...v0.341.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** chat has its own setting; comments off keeps chat and its history ([#3828](https://github.com/open-artifacts-ai/open-artifacts/issues/3828)) ([#3872](https://github.com/open-artifacts-ai/open-artifacts/issues/3872)) ([55b1178](https://github.com/open-artifacts-ai/open-artifacts/commit/55b117816467032a4c6f9626244f60fe7f567ceb))
+
 ## [0.341.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.340.0...v0.341.0) (2026-12-04)
 
 
