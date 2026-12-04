@@ -110,6 +110,7 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
+import { signInHref } from "./signInHref";
 import { ThreadAgents } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import {
@@ -291,9 +292,7 @@ function SignInLink({ box = false }: { box?: boolean }) {
           ? `${TXT} flex min-h-9 w-full items-center justify-center rounded-md border border-[var(--oa-border)] px-3 text-[var(--oa-accent-fg)] underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]`
           : `${TXT} text-[var(--oa-accent-fg)] underline`
       }
-      href={`/sign-in?next=${encodeURIComponent(
-        `${window.location.pathname}${window.location.search}`,
-      )}`}
+      href={signInHref()}
       target={isEmbed() ? "_blank" : undefined}
       rel="noopener noreferrer"
     >

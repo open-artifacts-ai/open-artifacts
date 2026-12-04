@@ -207,8 +207,17 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           </article>
         ))}
       </div>
-      {!comments.guest && !comments.outsider && !comments.chatCanWrite && (
-        <ChatReadOnly />
+      {!comments.chatCanWrite && (
+        <ChatReadOnly
+          who={
+            comments.guest
+              ? "signed-out"
+              : comments.outsider
+                ? "guest"
+                : "member"
+          }
+          agent={conversation.agent}
+        />
       )}
       {comments.chatCanWrite && (
         <form

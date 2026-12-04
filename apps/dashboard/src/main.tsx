@@ -563,10 +563,10 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded and chat-private-viewer (#3825): a short conversation, for shots of a chat someone may only read.
+  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
   if (
-    params.get("mock") === "chat-seeded" ||
-    params.get("mock") === "chat-private-viewer"
+    params.getAll("mock").includes("chat-seeded") ||
+    params.getAll("mock").includes("chat-private-viewer")
   )
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>
