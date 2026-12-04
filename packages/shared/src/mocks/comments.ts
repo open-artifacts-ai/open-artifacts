@@ -584,33 +584,56 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [{ by: priya, optionId: "a", at: at(30), typed: true }],
       });
-      // #3794: two people weigh in on the same option, open and decided. The mock
-      // draws both faces on one line, then "Priya Nair, Sam Rivera".
-      add("Which nav layout goes on the dashboard?", agentOf("Maya"), {
-        to: [maya, priya, sam, mine()],
-        role: "weigh",
-        picks: [
-          { by: priya, optionId: "a", at: at(30), typed: true },
-          { by: sam, optionId: "a", at: at(20), typed: true },
-        ],
-      });
-      add("Which nav layout shipped on the dashboard?", agentOf("Maya"), {
-        to: [maya, priya, sam, mine()],
-        role: "weigh",
-        closed: true,
-        answer: {
-          optionId: "b",
-          by: maya,
-          at: at(10),
-          typed: true,
-          yes: false,
-        },
-        picks: [
-          { by: priya, optionId: "a", at: at(30), typed: true },
-          { by: sam, optionId: "a", at: at(20), typed: true },
-          { by: maya, optionId: "b", at: at(10), typed: true },
-        ],
-      });
+      // #3794: two people weigh in on the same option, open and decided, for each
+      // kind of viewer. The mock draws both faces on one line, then "Priya Nair,
+      // Sam Rivera" (or "You" for the viewer).
+      const two = (
+        word: string,
+        who: "weigher" | "decider" | "reader" | "asker",
+      ) => {
+        const open = word === "goes";
+        const q = `Which ${who} layout ${open ? "goes" : "shipped"} on the dashboard?`;
+        const decider = who === "decider" ? mine() : maya;
+        const decided = open
+          ? {}
+          : {
+              closed: true,
+              answer: {
+                optionId: "b",
+                by: decider,
+                at: at(10),
+                typed: true,
+                yes: false,
+              },
+            };
+        add(q, who === "asker" ? mine() : agentOf("Maya"), {
+          to:
+            who === "reader"
+              ? [maya, priya, sam]
+              : who === "decider"
+                ? [mine(), priya, sam]
+                : [maya, priya, sam, mine()],
+          decider,
+          role:
+            who === "decider"
+              ? "decide"
+              : who === "weigher"
+                ? "weigh"
+                : undefined,
+          ...decided,
+          picks: [
+            { by: priya, optionId: "a", at: at(30), typed: true },
+            { by: sam, optionId: "a", at: at(20), typed: true },
+            ...(open
+              ? []
+              : [{ by: decider, optionId: "b", at: at(10), typed: true }]),
+          ],
+        });
+      };
+      for (const who of ["weigher", "decider", "reader", "asker"] as const) {
+        two("goes", who);
+        two("shipped", who);
+      }
       // Your own agent asked you to decide (asker and decider are one person), open.
       add("Which toast position do we ship?", mine(), {
         to: [mine(), priya, sam],

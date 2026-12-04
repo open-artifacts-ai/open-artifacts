@@ -139,43 +139,60 @@ for (const width of [1280, 390]) {
 }
 
 // #3794 reviewer: two people on the same option share one faces row, as the
-// mock's Try it draws it (".faces": faces first, then "Priya Nair, Sam Rivera").
+// mock's Try it draws it (".faces": faces first, then "Priya Nair, Sam Rivera"),
+// open and decided, for the decider, a weigher, a reader and the asker.
 for (const width of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
-    test(`two weigh-ins on one option are one faces row at ${width}px in ${theme}`, async ({
-      page,
-    }) => {
-      await open(page, width, theme);
-      const c = card(page, "Which nav layout goes on the dashboard?");
-      const a = box(c, "a");
-      await expect(a.locator("[data-weigh-ins]")).toHaveCount(1);
-      const row = a.locator("[data-weigh-ins]");
-      await expect(row.locator("[data-avatar]")).toHaveCount(2);
-      await expect(row).toHaveText(/^PSPriya Nair, Sam Rivera$/);
-      await expect(row).toHaveCSS("display", "flex");
-      // Both faces sit on one line: same top, not 24px apart.
-      const [f1, f2] = await row
-        .locator("[data-avatar]")
-        .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
-      expect(f1).toBe(f2);
-      await shot(c, `product-two-open-${width}-${theme}`);
-      await page
-        .getByRole("tab", { name: /Decisions/ })
-        .first()
-        .click();
-      await page
-        .locator("[data-decision]")
-        .filter({ hasText: "Which nav layout shipped on the dashboard?" })
-        .getByRole("button")
-        .click();
-      const done = page.locator("[data-decision-thread]");
-      await done.locator("[data-ask-decided]").click();
-      const drow = box(done, "a").locator("[data-weigh-ins]");
-      await expect(drow).toHaveCount(1);
-      await expect(drow.locator("[data-avatar]")).toHaveCount(2);
-      await expect(drow).toHaveText(/^PSPriya Nair, Sam Rivera weighed in$/);
-      await shot(done, `product-two-decided-${width}-${theme}`);
-    });
+    for (const who of ["weigher", "decider", "reader", "asker"]) {
+      test(`two weigh-ins on one option are one faces row as ${who} at ${width}px in ${theme}`, async ({
+        page,
+      }) => {
+        await open(page, width, theme);
+        const c = card(page, `Which ${who} layout goes on the dashboard?`);
+        const a = box(c, "a");
+        // Zero on B, two on A, drawn on one line.
+        await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(0);
+        await expect(a.locator("[data-avatar]")).toHaveCount(2);
+        await a.scrollIntoViewIfNeeded();
+        const [f1, f2] = await a
+          .locator("[data-avatar]")
+          .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+        expect(f1).toBe(f2);
+        await expect(a.locator("[data-avatar]").first()).toBeVisible();
+        await expect(a.locator("[data-avatar]").last()).toBeVisible();
+        const row = a.locator("[data-weigh-ins]");
+        await expect(row).toHaveCount(1);
+        await expect(row).toHaveText(/^PSPriya Nair, Sam Rivera$/);
+        await expect(row).toHaveCSS("display", "flex");
+        await shot(c, `product-${who}-two-open-${width}-${theme}`);
+        await page
+          .getByRole("tab", { name: /Decisions/ })
+          .first()
+          .click();
+        await page
+          .locator("[data-decision]")
+          .filter({
+            hasText: `Which ${who} layout shipped on the dashboard?`,
+          })
+          .getByRole("button")
+          .click();
+        const done = page.locator("[data-decision-thread]");
+        await done.locator("[data-ask-decided]").click();
+        const da = box(done, "a");
+        await expect(da.locator("[data-avatar]")).toHaveCount(2);
+        const drow = da.locator("[data-weigh-ins]");
+        await expect(drow).toHaveCount(1);
+        await expect(drow).toHaveText(/^PSPriya Nair, Sam Rivera weighed in$/);
+        // The chosen box holds the tick and no weigh-in row (the decider's pick is the tick).
+        await expect(done.locator("[data-decided-tag]")).toHaveCount(1);
+        await expect(box(done, "b").locator("[data-decided-tag]")).toHaveCount(
+          1,
+        );
+        await expect(box(done, "b").locator("[data-weigh-ins]")).toHaveCount(0);
+        await expect(da.locator("[data-decided-tag]")).toHaveCount(0);
+        await shot(done, `product-${who}-two-decided-${width}-${theme}`);
+      });
+    }
   }
 }
 
