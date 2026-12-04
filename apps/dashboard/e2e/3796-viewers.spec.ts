@@ -172,7 +172,7 @@ const rows: Row[] = [
   },
 ];
 
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     for (const r of rows) {
       test(`${r.viewer} ${r.state} at ${w}px in ${theme}`, async ({ page }) => {
