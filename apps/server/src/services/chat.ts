@@ -174,7 +174,7 @@ export async function listChat(
 ): Promise<Chat> {
   if (!chatOn(artifact))
     return { messages: [], agent: null, answering: false, unread: null };
-  const agent = await chatAgentOf(env, artifact.id);
+  const { target: agent, storedName } = await chatAgentLookup(env, artifact.id);
   const { results } = await stmt(
     env.DB,
     `select id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at
@@ -201,31 +201,82 @@ export async function listChat(
   }
   return {
     messages,
-    agent: agent?.name ?? null,
+    // #3823: an agent that is known but not live (stopped) keeps its stored
+    // name with answering false; null means the page has no agent at all.
+    agent: agent?.name ?? storedName,
     answering: agent?.answering ?? false,
     unread: agent?.answering ? await unreadOf(env, artifact.id, now) : null,
   };
 }
 
-/** The owner-selected binding takes precedence over the original verified publisher. */
 async function chatAgentOf(env: Env, artifactId: string) {
+  return (await chatAgentLookup(env, artifactId)).target;
+}
+
+/**
+ * The owner-selected binding takes precedence over the original verified
+ * publisher. `target` is what the hub knows now; `storedName` is the name saved
+ * when the agent was bound or first resolved (#3823), so a stopped agent, or one
+ * whose machine is offline, still has a name.
+ */
+async function chatAgentLookup(env: Env, artifactId: string) {
+  const none = { target: null, storedName: null as string | null };
   const page = await stmt(
     env.DB,
-    `select a.owner_id as owner, a.chat_agent as ref, v.agent_identity as publisher
+    `select a.owner_id as owner, a.chat_agent as ref, a.chat_agent_name as storedName, v.agent_identity as publisher
     from artifacts a left join versions v on v.artifact_id = a.id and v.version = 1 and v.created_by = a.owner_id
     where a.id = ? and a.deleted_at is null`,
   )
     .bind(artifactId)
-    .first<{ owner: string; ref: string | null; publisher: string | null }>();
-  if (!page || !busOn(env)) return null;
-  const ref = page.ref ?? parseVersionIdentity(page.publisher)?.identityId;
-  if (!ref) return null;
+    .first<{
+      owner: string;
+      ref: string | null;
+      storedName: string | null;
+      publisher: string | null;
+    }>();
+  if (!page) return none;
+  const publisher = parseVersionIdentity(page.publisher);
+  const ref = page.ref ?? publisher?.identityId;
+  if (!ref) return none;
+  // Without the bus no agent can be named; with it, only a bound or publishing one.
+  if (!busOn(env)) return none;
+  // With no explicit binding the verified publisher is the effective one, so
+  // its recorded name stands in until a lookup has cached one. A page never
+  // bound and with no publisher returned `none` above.
+  const storedName =
+    page.storedName || (page.ref ? null : (publisher?.name ?? null));
   try {
-    if (!(await hasConnectedMachine(env, page.owner))) return null;
+    if (!(await hasConnectedMachine(env, page.owner)))
+      return { target: null, storedName };
     const hub = busHub(env, page.owner);
+    const found = hub && (await within(hub.chatTarget(ref), lookupBounds.link));
+    if (!found) return { target: null, storedName };
+    if (found.name !== storedName)
+      await stmt(
+        env.DB,
+        // Only while the binding is still the one looked up: a slow reply
+        // must not overwrite the name of a newer pick.
+        "update artifacts set chat_agent_name = ? where id = ? and chat_agent is ?",
+      )
+        .bind(found.name, artifactId, page.ref)
+        .run();
+    return {
+      target: { ...found, owner: page.owner, ref },
+      storedName: found.name,
+    };
+  } catch (e) {
+    logError("chat_target_lookup_failed", e);
+    return { target: null, storedName };
+  }
+}
+
+/** The name of the agent behind a binding, saved next to it (#3823). */
+export async function chatAgentName(env: Env, owner: string, ref: string) {
+  try {
+    const hub = busOn(env) && busHub(env, owner);
     const target =
       hub && (await within(hub.chatTarget(ref), lookupBounds.link));
-    return target && { ...target, owner: page.owner, ref };
+    return target ? target.name : null;
   } catch (e) {
     logError("chat_target_lookup_failed", e);
     return null;
