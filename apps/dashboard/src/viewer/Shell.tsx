@@ -62,6 +62,8 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  type Held,
+  type PanelView,
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
@@ -202,6 +204,8 @@ function Viewer({
   org = "",
   chromeless,
   colState,
+  viewState,
+  chatTextState,
   slot,
   newer = false,
   gone = null,
@@ -219,6 +223,9 @@ function Viewer({
   chromeless: boolean;
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
+  viewState: Held<PanelView>;
+  chatTextState: Held<string>;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -330,6 +337,8 @@ function Viewer({
     besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
     outsider: authed && role === "guest",
+    viewState,
+    chatTextState,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
@@ -1269,6 +1278,10 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
+  // unsent words; without this a new version reopened on Comments.
+  const viewState = useState<PanelView>("comments");
+  const chatTextState = useState("");
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -1398,6 +1411,8 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              viewState={viewState}
+              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}

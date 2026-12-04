@@ -75,7 +75,8 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
   const chat = useChat(id, "open");
   const qc = useQueryClient();
-  const [text, setText] = useState("");
+  const text = comments.chatText;
+  const setText = comments.setChatText;
   const [picking, setPicking] = useState(false);
   const drawer = usePictureDrawer(id, "chat");
   const camera = useRef<HTMLInputElement>(null);

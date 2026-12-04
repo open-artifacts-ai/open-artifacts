@@ -1532,6 +1532,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(message, { status: 201 });
       }),
     ),
+    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
+    // a spec can have an agent reply arrive while a person has Chat open.
+    http.post(
+      `${A}/chat/__mock-agent`,
+      withArt(async (a, ctx) => {
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const message: ChatMessage = {
+          id: newId(),
+          text: r.data.text,
+          author: { kind: "agent", id: "mock-agent", name: "manager" },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: true,
+          suggestedByPage: false,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
