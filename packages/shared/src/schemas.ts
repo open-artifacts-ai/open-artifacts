@@ -205,6 +205,17 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     comments: CommentsSettingSchema.optional(),
     /**
+     * #3828: the page's own chat switch (owner only, like comments). Absent: a
+     * new page follows its comments setting; turning comments off keeps chat as
+     * it was. true gives the page a chat with its agent even with comments off.
+     */
+    chat: z
+      .boolean()
+      .optional()
+      .describe(
+        "Chat with the page's agent on or off, separate from comments. A page without this follows its comments setting, and turning comments off keeps chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+      ),
+    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403

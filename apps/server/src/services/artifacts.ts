@@ -299,6 +299,8 @@ export async function publish(
   let visCas = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** #3828: the existing page's comments switch while its chat follows it (null chat). */
+  let priorChat: number | undefined;
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -327,12 +329,16 @@ export async function publish(
       if (asDoc) throw notConvertible();
       title ??= a.title;
       seen = a.currentVersion;
+      // #3828: a page that follows its comments setting keeps its chat when the
+      // owner turns comments off: pin the effective value in the same update.
+      if (a.chat === null) priorChat = a.comments;
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined;
+        input.comments !== undefined ||
+        input.chat !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       await refusePublicLinksOff(env, a, input.visibility);
@@ -506,8 +512,8 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${guard}`,
         )
@@ -528,6 +534,8 @@ export async function publish(
           newComments.comments === false ? 0 : 1,
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
+          // #3828: null follows the comments setting; true/false is the page's own.
+          input.chat === undefined ? null : input.chat ? 1 : 0,
           asDoc ? 1 : 0,
           now,
           now,
@@ -563,6 +571,16 @@ export async function publish(
             : 0,
       ],
       ["comment_access", newComments.commenters],
+      [
+        "chat",
+        input.chat !== undefined
+          ? input.chat
+            ? 1
+            : 0
+          : newComments.comments === false
+            ? priorChat
+            : undefined,
+      ],
       // Kept in step for one release (#681): a rollback reads it.
       [
         "allow_anonymous_writes",
@@ -2488,6 +2506,9 @@ export async function patch(
   // #3624: the page's own chat switch. It is set explicitly from here on; a
   // page that never sets it keeps following its comments setting.
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
+  // #3828: turning comments off keeps a following chat (and its history) on.
+  else if (cs.comments === false && a.chat === null)
+    set("chat = ?", a.comments);
   if (p.chatAgent !== undefined) {
     if (!canSelectChatAgent(user, a)) throw notFound();
     set(

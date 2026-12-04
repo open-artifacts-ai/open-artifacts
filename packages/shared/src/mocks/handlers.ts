@@ -748,6 +748,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    // #3828: comments and the page's own chat switch, as the server does.
+    const cs = commentsSettingOf(input.comments);
+    if (cs.comments === false && input.chat === undefined)
+      a.chat ??= a.comments !== false;
+    if (cs.comments !== undefined) a.comments = cs.comments;
+    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -1562,6 +1568,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           }
         }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
+        // #3828: turning comments off keeps a following chat (and its history) on.
+        if (rest.comments === false && rest.chat === undefined)
+          rest.chat = a.chat ?? a.comments !== false;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
