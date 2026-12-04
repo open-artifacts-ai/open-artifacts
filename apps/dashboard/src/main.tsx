@@ -898,6 +898,7 @@ async function startMocks() {
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
     commentDeciders: params.get("mock") === "deciders",
+    commentBarsAs: params.get("barsas") ?? undefined,
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
     // ?mock=withdrawn (#2511): asks in each withdrawn state.
