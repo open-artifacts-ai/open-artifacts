@@ -1858,11 +1858,11 @@ export function AskBlock({
             </Button>
           )}
           {ask.canTakeBack && !risky && (
-            <p className={TXT}>
+            <p className={`${TXT} mt-2.5 mb-0`}>
               <Button
                 size="xs"
                 variant="link"
-                className="h-auto p-0 font-normal text-primary underline"
+                className="h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline"
                 disabled={takeBack.isPending}
                 onClick={() => {
                   setErr(null);
