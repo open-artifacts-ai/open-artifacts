@@ -53,6 +53,7 @@ export const ERROR_CODES = [
   // Member erase (#1204).
   "member_owns_artifacts",
   "member_erased",
+  "erase_in_progress",
   // Runtime data query.
   "cursor_stale",
   "query_too_large",
@@ -214,6 +215,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   member_owns_artifacts: 409,
   /** POST R.memberRestore(id) on an erased person (R.memberErase): invite them instead. */
   member_erased: 409,
+  /** POST R.memberErase(id) that purged a bounded batch of a removed person's Memory and has more to purge: call it again until 204. Also POST R.memberRestore(id) on a person whose erase has begun. Nothing recoverable is left to restore once it has. */
+  erase_in_progress: 409,
   /** db.query cursor whose anchor doc changed since the page was read (long sort values only): restart without a cursor. */
   cursor_stale: 409,
   /** db query() with where/orderBy on a collection over LIMITS.queryCollectionBytes; message QUERY_TOO_LARGE_MESSAGE. */

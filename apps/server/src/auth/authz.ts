@@ -722,7 +722,22 @@ export async function authorize(
     prefetched.getStore()?.set(accessKey(c, artifactId, opts), r);
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
-  const ctx = actionCtx(c, r, opts.ctx);
+  assertAction(c, r, action, opts.ctx);
+  return r;
+}
+
+/**
+ * The refusal half of `authorize`, for a caller that read the Access itself
+ * (in the same snapshot as other reads): 404 unless `r.level` takes `action`.
+ * `c` is the caller `sharingCaller` returned.
+ */
+export function assertAction(
+  c: Caller,
+  r: Access,
+  action: PolicyAction,
+  extra?: { firstThumbnail?: boolean },
+): void {
+  const ctx = actionCtx(c, r, extra);
   if (!can(r.level, action, ctx)) {
     // A sealed folder's refusal names its reason: the caller already holds
     // access to the page (rule 11).
@@ -738,7 +753,6 @@ export async function authorize(
         : null);
     throw e ?? new ApiError("not_found", "Not found");
   }
-  return r;
 }
 
 /**

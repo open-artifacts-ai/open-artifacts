@@ -12,7 +12,6 @@ import {
   type MemberRemovedDetails,
   type MemberStatus,
   orderSignInMethods,
-  planOf,
   type Role,
   type Settings,
   type SettingsPatch,
@@ -228,6 +227,12 @@ const addressReleased = () =>
 /** An erased person (#1204): never restored. */
 const erasedMember = () =>
   new ApiError("member_erased", "This person was erased. Invite them instead.");
+
+const eraseInProgress = () =>
+  new ApiError(
+    "erase_in_progress",
+    "Erasing this account has begun, so it can't be restored. Erase again to finish.",
+  );
 
 const guestLapsed = () =>
   new ApiError(
@@ -844,7 +849,7 @@ const RESTORE_SET = `update users set status = 'active',
   guest_lapsed = 0, removed_by_sync = 0,
   status_changed_at = ?2, session_epoch = session_epoch + 1`;
 const RESTORE_TARGET = `id = ?1 and status = 'removed' and guest_lapsed = 0
-  and role <> 'owner' and (role <> 'admin' or ?3 = 1)`;
+  and erase_claimed_at is null and role <> 'owner' and (role <> 'admin' or ?3 = 1)`;
 // An admin's restore: never a directory removal while sync manages the
 // install (?4 = 1), never a row whose address was released (?5, placeholder).
 // ?6 = 1: restore as a guest whatever the row held (an invite that asked for
@@ -902,6 +907,7 @@ export async function restoreMember(
   if (statusOf(row.status) !== "removed" || row.role === "owner")
     throw new ApiError("member_active", "This member isn't removed");
   if (row.erasedAt !== null) throw erasedMember();
+  if (row.eraseClaimedAt !== null) throw eraseInProgress();
   if (row.guestLapsed) throw guestLapsed();
   const synced = (await syncManages(env)) ? 1 : 0;
   if (synced && row.removedBySync) throw directoryManaged();
@@ -935,6 +941,7 @@ export async function restoreMember(
     if (synced && statusOf(now.status) === "removed" && now.removedBySync)
       throw directoryManaged();
     if (now.erasedAt !== null) throw erasedMember();
+    if (now.eraseClaimedAt !== null) throw eraseInProgress();
     if (now.email === placeholder(id)) throw addressReleased();
     throw new ApiError("member_active", "This member isn't removed");
   }
@@ -995,8 +1002,19 @@ const NOTHING_LEFT = `not exists (select 1 from artifacts
     where space_id = ?1 and deleted_at is null)
   and not exists (select 1 from artifacts
     where space_id = ?1 and deleted_at is not null)`;
-const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW})
+// A claimed erase (erase_claimed_at): restore and revive refuse a claimed row,
+// so once the claim is held nothing can bring the person back mid-purge.
+const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW}
+    and erase_claimed_at is not null)
   and ${NOTHING_LEFT}`;
+// Takes the erase before anything is purged (?4 = now). A retry keeps the
+// first claim time. Changes no row unless the person is still erasable, so a
+// restore that committed first leaves their pages and runtime untouched.
+const ERASE_CLAIM = `update users set erase_claimed_at = coalesce(erase_claimed_at, ?4)
+  where id = ?1 and ${ERASABLE_ROW}`;
+// Gives the claim back when the erase refuses before it purged anything.
+const ERASE_UNCLAIM = `update users set erase_claimed_at = null
+  where id = ?1 and erased_at is null`;
 // Shares are keyed by address only (email-move.ts): the shares a person
 // holds are those on their current address, read before it changes.
 const ERASE_WIPES = [
@@ -1062,7 +1080,8 @@ const ERASE_USER = `update users set email = ?4, name = '', display_name = null,
   last_seen_at = null, removed_by_sync = 0, guest_lapsed = 0, google_relink = 0,
   restricted_manual = 0, session_epoch = session_epoch + 1,
   status_changed_at = ?5, erased_at = ?5
-  where id = ?1 and ${ERASABLE_ROW} and ${NOTHING_LEFT}`;
+  where id = ?1 and ${ERASABLE_ROW} and erase_claimed_at is not null
+  and ${NOTHING_LEFT}`;
 const ERASE_COUNTS = `select
     (select count(*) from artifacts where space_id = ?1 and deleted_at is null) as live,
     (select count(*) from artifacts where space_id = ?1 and deleted_at is not null) as deleted`;
@@ -1100,53 +1119,58 @@ async function checkNothingLeft(
     );
 }
 
-/**
- * Pages purged per erase call; a person with more finishes on the retry.
- * Each page is about 3 D1 queries (its row, the trash stamp, the purge
- * batch) beside R2 and Durable Object calls, and a Workers Free invocation
- * has 50 D1 queries, so Free takes a small slice and answers the retryable
- * 409 `member_owns_artifacts` instead of failing the request.
- */
-export const SEALED_PURGE_MAX = { free: 10, paid: 200 } as const;
+/** The most work one erase call does; a person with more finishes on a retry. */
+export type SealedPurgeLimits = { pages: number; folders: number };
+export const SEALED_PURGE_LIMITS: SealedPurgeLimits = {
+  pages: 200,
+  // Three statements per folder in one D1 batch.
+  folders: 50,
+};
 
 /**
  * Erasing a removed person takes their sealed folders with them (memory,
  * #1218): no transfer ever moves those pages (transferPersonal skips them), so
  * without this a person holding only Memory could never be erased. Their
  * sealed pages, live or trashed, are purged as the seeded Welcome is (files,
- * runtime, search row), then the sealed folders and their rows. Call it only
- * after checkNothingLeft(transferableOnly): nothing here is recoverable.
- * Whatever is left over (a page past the bound, the R2 budget) makes the
- * final checkNothingLeft refuse, and the retry continues.
+ * runtime, search row), then the sealed folders and their rows, one bounded
+ * batch of each per call (`limits`). Call it only with the erase claimed
+ * (users.erase_claimed_at) and after checkNothingLeft(transferableOnly):
+ * nothing here is recoverable. Resolves true when nothing sealed is left;
+ * false when a bound or the R2 budget stopped it, and the retry resumes.
  */
-async function purgeSealed(env: Env, userId: string): Promise<void> {
-  const max = SEALED_PURGE_MAX[planOf(env.PLAN)];
+export async function purgeSealed(
+  env: Env,
+  userId: string,
+  limits: SealedPurgeLimits = SEALED_PURGE_LIMITS,
+): Promise<boolean> {
   const { results } = await stmt(
     env.DB,
     `select a.id from artifacts a where a.space_id = ?1
       and exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
       limit ?2`,
   )
-    .bind(userId, max + 1)
+    .bind(userId, limits.pages)
     .all<{ id: string }>();
-  for (const r of results.slice(0, max))
-    if (!(await purgeNow(env, r.id))) return;
-  // More than this call's share: the sealed folders wait for the retry (the
-  // final checkNothingLeft refuses with the retryable 409 until then).
-  if (results.length > max) return;
+  for (const r of results) if (!(await purgeNow(env, r.id))) return false;
+  // A full batch may have left pages behind: folders wait for them.
+  if (results.length >= limits.pages) return false;
+  // Deepest first: a folder's children sort before it, so a bounded batch
+  // never takes a parent without its children in this or an earlier call.
   const { results: fs } = await stmt(
     env.DB,
-    "select id from folders where space_id = ?1 and kind = 'sealed' order by depth desc",
+    `select id from folders where space_id = ?1 and kind = 'sealed'
+      order by depth desc limit ?2`,
   )
-    .bind(userId)
+    .bind(userId, limits.folders)
     .all<{ id: string }>();
-  if (!fs.length) return;
+  if (!fs.length) return true;
   await env.DB.batch(
     fs.flatMap(({ id }) => [
       stmt(
         env.DB,
         `delete from share_rows where resource_kind = 'folder' and resource_id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)`,
+          and not exists (select 1 from artifacts where folder_id = ?1)
+          and not exists (select 1 from folders where parent_id = ?1)`,
       ).bind(id),
       stmt(
         env.DB,
@@ -1162,6 +1186,32 @@ async function purgeSealed(env: Env, userId: string): Promise<void> {
       ).bind(id),
     ]),
   );
+  const left = await stmt(
+    env.DB,
+    "select 1 as x from folders where space_id = ?1 and kind = 'sealed' limit 1",
+  )
+    .bind(userId)
+    .first();
+  return !left;
+}
+
+/**
+ * Takes the erase of `id` (users.erase_claimed_at) before anything is purged:
+ * true when this call holds the claim (a retry's too). False when the row is
+ * no longer erasable (restored, erased) and nothing was purged or claimed.
+ * Restore, directory revive and a lapsed guest's share revive refuse a
+ * claimed row, so exactly one of a restore and the purge ever wins.
+ */
+export async function claimErase(
+  env: Env,
+  id: string,
+  admins: 0 | 1,
+  ownerEmail: string,
+): Promise<boolean> {
+  const r = await stmt(env.DB, ERASE_CLAIM)
+    .bind(id, admins, ownerEmail, Date.now())
+    .run();
+  return (r.meta.changes ?? 0) > 0;
 }
 
 /**
@@ -1172,7 +1222,9 @@ async function purgeSealed(env: Env, userId: string): Promise<void> {
  * The row id stays (authorship), with its Google identity. 404 unknown; 403
  * owner_only for an admin target unless the actor is the owner; 409
  * member_active when not removed, the owner, or the owner's configured
- * address; 409 member_owns_artifacts { live, deleted }. Idempotent: an
+ * address; 409 member_owns_artifacts { live, deleted }; 409
+ * erase_in_progress when a bounded purge of their sealed folders left more
+ * (the claim holds, restore is refused, the retry resumes). Idempotent: an
  * erased row resolves with nothing written. The route allows only an
  * interactive cookie session; SYSTEM_ACTOR is the test hooks' people purge
  * (#2680), audited as system.
@@ -1197,9 +1249,30 @@ export async function eraseMember(
     throw active();
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
   if (row.erasedAt !== null) return wipeUserBus(env, id);
-  await purgeSeededWelcome(env, id);
-  await checkNothingLeft(env, id, true);
-  await purgeSealed(env, id);
+  // Claim first: from here a restore or revive is refused, so nothing purged
+  // below can belong to a person who came back. A claim that does not take
+  // means they did (or were erased): nothing was touched.
+  if (!(await claimErase(env, id, admins, ownerEmail))) {
+    await raceCheck(env, id, admins);
+    const now = await getRow(env, id);
+    if (now.erasedAt !== null) return;
+    throw active();
+  }
+  try {
+    await purgeSeededWelcome(env, id);
+    await checkNothingLeft(env, id, true);
+  } catch (e) {
+    // Refused before any Memory was purged: a fresh claim is given back, so
+    // the person can still be restored. A resumed one stays.
+    if (row.eraseClaimedAt === null)
+      await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
+    throw e;
+  }
+  if (!(await purgeSealed(env, id)))
+    throw new ApiError(
+      "erase_in_progress",
+      "Erasing this account isn't finished. Erase again to continue.",
+    );
   await checkNothingLeft(env, id);
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([

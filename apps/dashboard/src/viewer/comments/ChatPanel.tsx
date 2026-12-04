@@ -17,6 +17,16 @@ import "./chat/chat.css";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
+/** First entry per id, so one agent or role is never offered twice. */
+function uniqueById<T extends { id: string }>(items: T[] | undefined): T[] {
+  const seen = new Set<string>();
+  return (items ?? []).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
 function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
   const agents = useBusAgents();
   const roles = useBusRoles();
@@ -41,20 +51,28 @@ function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
         >
           <option value="">Choose an agent or role</option>
           <optgroup label="Roles">
-            {roles.data?.roles.map((role) => (
+            {uniqueById(
+              // Auto-name roles mirror a live session (it is listed under
+              // Agents) and outlive it; vacant and away roles cannot answer.
+              roles.data?.roles.filter(
+                (role) => !role.autoName && !role.vacant && !role.awayHolder,
+              ),
+            ).map((role) => (
               <option key={role.id} value={`role:${role.id}`}>
                 {role.name} ({role.namespace})
               </option>
             ))}
           </optgroup>
           <optgroup label="Agents">
-            {agents.data?.agents
-              .filter((agent) => agent.linked)
-              .map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.namespace})
-                </option>
-              ))}
+            {uniqueById(
+              agents.data?.agents.filter(
+                (agent) => agent.linked && agent.state === "live",
+              ),
+            ).map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} ({agent.namespace})
+              </option>
+            ))}
           </optgroup>
         </select>
       </label>
@@ -76,13 +94,14 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
   const chat = useChat(id, "open");
   const qc = useQueryClient();
-  const [text, setText] = useState("");
+  const text = comments.chatText;
+  const setText = comments.setChatText;
   const [picking, setPicking] = useState(false);
   const drawer = usePictureDrawer(id, "chat");
   const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (words: string) =>
+    mutationFn: ({ words }: { words: string; draftId: number }) =>
       api.send(
         "POST",
         R.chat(id),
@@ -92,14 +111,21 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => {
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
       for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
-      setText("");
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
       return refresh();
     },
   });
   const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
+    (text.trim() || drawer.refs.length > 0) &&
+    drawer.ready &&
+    !say.isPending &&
+    !comments.chatSending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
@@ -194,7 +220,8 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (canSend) say.mutate(text);
+            if (canSend)
+              say.mutate({ words: text, draftId: comments.chatDraftId });
           }}
         >
           <Textarea

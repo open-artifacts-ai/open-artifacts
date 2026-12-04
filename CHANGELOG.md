@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.336.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.1...v0.336.0) (2026-12-04)
+
+
+### Features
+
+* **decisions:** recall recorded words by meaning, with a keyword fallback (Part C) ([#3856](https://github.com/open-artifacts-ai/open-artifacts/issues/3856)) ([2062c0a](https://github.com/open-artifacts-ai/open-artifacts/commit/2062c0acf75be51e1875c6ced765faef7bf1d987))
+
+
+### Bug Fixes
+
+* **chat:** keep the open Chat tab and unsent words across a new page version ([#3821](https://github.com/open-artifacts-ai/open-artifacts/issues/3821)) ([#3863](https://github.com/open-artifacts-ai/open-artifacts/issues/3863)) ([229732b](https://github.com/open-artifacts-ai/open-artifacts/commit/229732b26a8830d582e6d41601090926e082dcbf))
+
+## [0.335.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.0...v0.335.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** the agent picker lists each live agent once and no gone sessions ([#3851](https://github.com/open-artifacts-ai/open-artifacts/issues/3851)) ([e281098](https://github.com/open-artifacts-ai/open-artifacts/commit/e281098c394cd0f00a2f89a597b49ec2d27cb9e4))
+
 ## [0.335.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.334.0...v0.335.0) (2026-12-04)
 
 

@@ -101,6 +101,12 @@ export const users = sqliteTable(
      */
     erasedAt: integer("erased_at"),
     /**
+     * When an erase of this removed person began (ms; null = none under way,
+     * #1499). Set before the purge; restore and revive refuse while set, and
+     * the erase retry resumes from it.
+     */
+    eraseClaimedAt: integer("erase_claimed_at"),
+    /**
      * 0 after the person turned off comment emails (#1467), in the dashboard
      * or by the unsubscribe link in one. New rows default to on.
      */

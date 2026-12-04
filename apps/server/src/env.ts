@@ -131,6 +131,17 @@ export interface Env {
    * it came and the tool serves the original up to its byte limit.
    */
   IMAGES?: ImagesBinding;
+  /**
+   * Embeds recorded words for recall by meaning (services/user-word-recall.ts).
+   * Optional: without this or RECALL_INDEX, list_user_decisions with q matches
+   * by keyword only.
+   */
+  AI?: Ai;
+  /**
+   * The vector index that holds those embeddings (created with
+   * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
+   */
+  RECALL_INDEX?: Vectorize;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**
