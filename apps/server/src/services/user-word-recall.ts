@@ -319,6 +319,7 @@ export async function embedUserWords(
     if ((await recallPausedUntil(env, now)) !== null) return;
     await flushDeletes(env, index);
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
+      // page-read-ok: system embedding job over the member's own words
       const { results } = await env.DB.prepare(
         `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at, ${revisionSql("w")} as rev,
           w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.rev as vrev, v.fa as vfa, v.ga as vga
@@ -412,6 +413,7 @@ export async function embedUserWords(
           // (when it wins) and this one (when it loses or the entry is gone).
           const keyOf = (r: QueueRow) =>
             [r.artifact_id, r.comment_id, r.user_id, r.kind] as const;
+          // page-read-ok: system embedding job over the member's own words
           const LIVE = `exists (select 1 from user_words w where w.artifact_id=?2 and w.comment_id=?3 and w.user_id=?4 and w.kind=?5 and ${revisionSql("w")}=?10)`;
           await env.DB.batch(
             ok.flatMap((r, i) => [
@@ -455,6 +457,7 @@ export async function embedUserWords(
           attempts: r.attempts + 1,
         });
       const retry = failed.filter((r) => !park.includes(r));
+      // page-read-ok: system embedding job over the member's own words
       await env.DB.batch([
         // Leave a row queued when it changed while we worked: the current
         // revision must still be the one we handled (empty when the entry is

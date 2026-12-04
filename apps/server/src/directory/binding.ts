@@ -1,13 +1,23 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { newId } from "@oa/shared";
 import { authConfig } from "../auth/config.js";
+import {
+  canOffboardOwnerSql,
+  configuredOwnerEmail,
+} from "../billing/contact.js";
+import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { audit } from "../services/audit.js";
-import { SYSTEM_ACTOR, setUserStatus } from "../services/members.js";
+import {
+  auditDirectoryOwnerDemotion,
+  SYSTEM_ACTOR,
+  setUserStatus,
+} from "../services/members.js";
+import { alertOwners } from "./alert.js";
 import { type GoogleUser, listUsers } from "./google.js";
 import { K, putInitial, readInitial } from "./store.js";
 
@@ -267,19 +277,19 @@ export const RETIRE_BATCH = 50;
 
 /** The next directory-bound users (the previous Workspace's, at confirm). */
 const BOUND_PAGE = `select i.user_id as id,
-    (u.status = 'active' and u.role <> 'owner') as suspend from identities i
+    u.status = 'active' as suspend from identities i
   join users u on u.id = i.user_id
   where i.provider = 'google' and i.directory_bound = 1
   order by i.user_id limit ${RETIRE_BATCH}`;
 /**
- * Suspends the listed users (never the owner): their sessions end
+ * Suspends one eligible user and ends their sessions
  * (session_epoch), and a grant issued before status_changed_at is refused
  * (mcp/oauth.ts).
  */
 const RETIRE_SUSPEND = `update users set status = 'suspended', guest_lapsed = 0,
+  role = case when role = 'owner' then 'member' else role end,
   status_changed_at = ?2, session_epoch = session_epoch + 1
-  where id in (select value from json_each(?1)) and role <> 'owner'
-    and status = 'active'`;
+  where id = ?1 and status = 'active' and (role <> 'owner' or ${canOffboardOwnerSql("?1", "?3", "?4")})`;
 const RETIRE_PATS = `update tokens set revoked_at = ?2
   where revoked_at is null and user_id in (select value from json_each(?1))
     and exists (select 1 from users u where u.id = tokens.user_id
@@ -297,7 +307,7 @@ const SYNC_ACTOR = { kind: "sync", id: null } as const;
  */
 const RECORD_RETIRED = `insert into directory_state (key, value)
   values (?1, (select json_group_array(value) from
-    (select value from json_each(?2) limit ?3)))
+    (select id as value from users where id in (select value from json_each(?2)) and status = 'suspended' and status_changed_at = ?4 limit ?3)))
   on conflict (key) do update set value = (select json_group_array(v) from (
     select j.value as v from json_each(directory_state.value) j
     union select k.value from json_each(excluded.value) k
@@ -308,7 +318,8 @@ const RETIRED_IDS = "select value as ids from directory_state where key = ?";
  * A confirm swapped in a different Google Workspace (customer) than the one
  * bound before (HOSTED_CONTRACT pendingCustomerChange): every user bound to
  * the previous one is retired for good, before the new binding pass links
- * anyone. Each batch suspends them (the org owner exempt: break-glass),
+ * anyone. Each batch preserves the last active owner and the hosted billing contact,
+ * suspends the other active users,
  * ends their sessions, revokes their PATs and unbinds their Google
  * identity, in one D1 batch, so the denial no longer rests on the
  * customer_mismatch sync.state the new binding clears. The new binding
@@ -334,30 +345,40 @@ export async function retireTenant(
     if (results.length === 0) break;
     const now = Date.now();
     const ids = JSON.stringify(results.map((r) => r.id));
-    // The rows RETIRE_SUSPEND changes (the owner is exempt): audited.
     const active = results.filter((r) => r.suspend === 1);
-    await env.DB.batch([
-      stmt(env.DB, RETIRE_SUSPEND).bind(ids, now),
-      ...active.map((r) =>
+    // Each guarded update sees the preceding departures in this transaction.
+    const writes = await env.DB.batch([
+      ...active.flatMap((r) => [
+        auditDirectoryOwnerDemotion(env, r.id, "directory_suspend"),
+        stmt(env.DB, RETIRE_SUSPEND).bind(
+          r.id,
+          now,
+          billingOn(env) ? 1 : 0,
+          configuredOwnerEmail(env),
+        ),
         audit(env, "user.status", { type: "user", id: r.id }, SYNC_ACTOR, {
           reason: "directory_suspend",
           detail: { status: "suspended", previousCustomerId },
-          when: {
-            sql: "exists (select 1 from users where id = ? and status = 'suspended' and status_changed_at = ?)",
-            args: [r.id, now],
-          },
+          when: { sql: "changes() > 0", args: [] },
         }),
-      ),
+      ]),
       stmt(env.DB, RETIRE_PATS).bind(ids, now),
       stmt(env.DB, RECORD_RETIRED).bind(
         K.retired,
         JSON.stringify(active.map((r) => r.id)),
         revokeFanoutCap(env),
+        now,
       ),
       stmt(env.DB, UNBIND).bind(ids),
     ]);
     unbound += results.length;
-    suspended.push(...active.map((r) => r.id));
+    const changed = active.filter((_, i) => writes[i * 3 + 1]?.meta.changes);
+    suspended.push(...changed.map((r) => r.id));
+    if (active.some((_, i) => writes[i * 3]?.meta.changes)) {
+      await alertOwners(env, "owner_offboarded").catch((err) =>
+        logWarn("directory_owner_alert", err),
+      );
+    }
   }
   // Everyone this change suspended, an interrupted earlier attempt's too
   // (they are unbound now, so the loop above no longer finds them).
