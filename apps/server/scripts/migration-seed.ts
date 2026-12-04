@@ -46,6 +46,7 @@ export const SHAPE = {
   reserved_artifacts: 1_000,
   uploads: 100_000,
   user_words: 12_000,
+  user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
@@ -647,6 +648,23 @@ export const RULES: Record<string, Rule> = {
         keywords: JSON.stringify([...new Set(body.split(" "))]),
         guest_keywords: JSON.stringify([...new Set(body.split(" "))]),
         eligible: 0,
+      };
+    },
+  },
+  user_word_vectors: {
+    rows: (c) => c.count("user_word_vectors"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        vector_id: `w:${c.id("vec")}`,
+        artifact_id: a.id,
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        model: "seed",
       };
     },
   },
@@ -1329,6 +1347,8 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
+        n !== "user_word_vector_deletes" && // 0071: filled only by the drain, empty at migration time.
+        n !== "user_words_embed_queue" && // 0071 fills the queue from user_words by trigger.
         n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
         n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.
         !virtual.some((v) => n.startsWith(`${v}_`)),
