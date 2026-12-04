@@ -950,6 +950,9 @@ async function startMocks() {
     // ?mock=asks (#1535): the "Landing page" artifact carries two asks.
     // &asks=1: the same asks with another mock (e.g. ?mock=doc, #1100).
     optionPicture: params.get("optionPicture") === "1",
+    // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
+    picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||
