@@ -52,6 +52,7 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
+import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
@@ -126,7 +127,7 @@ import {
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
-import { openFolder } from "./folder-access.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import {
   type ManifestEntry,
@@ -243,6 +244,14 @@ export function versionEvent(
  */
 export type PublishMode = "create" | "version" | "any";
 
+/** 400 for a create-mode id that is neither reserved for the caller nor theirs to publish to. */
+const notReserved = () =>
+  new ApiError(
+    "bad_request",
+    "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
+    { path: "id", reason: "not_reserved" },
+  );
+
 /**
  * Creates an artifact or adds a version (editor+; sharing fields owner-only).
  * Everything happens in one D1 batch (a transaction). The version number comes
@@ -334,7 +343,17 @@ export async function publish(
             .first();
     if (exists) {
       const who = callerOf(user);
-      const access = await authorize(env, who, id, "publish");
+      // Create mode (with spaceId or folderId) answers an artifact the caller
+      // cannot publish to like a missing, unreserved id: no oracle for ids.
+      const access = await authorize(env, who, id, "publish").catch((e) => {
+        if (
+          mode === "create" &&
+          e instanceof ApiError &&
+          e.code === "not_found"
+        )
+          throw notReserved();
+        throw e;
+      });
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
@@ -401,12 +420,7 @@ export async function publish(
         .bind(id, user.id)
         .first();
       if (!r) {
-        if (mode === "create")
-          throw new ApiError(
-            "bad_request",
-            "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
-            { path: "id", reason: "not_reserved" },
-          );
+        if (mode === "create") throw notReserved();
         throw notFound();
       }
       reserved = true;
@@ -1828,7 +1842,8 @@ export async function list(
   env: Env,
   caller: Caller,
   qIn: ListQuery,
-  opts?: { maxBytes?: number },
+  /** `folder`: the folder as already opened for this request (listFolderChildren). */
+  opts?: { maxBytes?: number; folder?: FolderAccess },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1836,13 +1851,9 @@ export async function list(
   if (q.folderId !== undefined) {
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
-    const { folder } = await openFolder(env, caller, q.folderId);
-    if (q.spaceId !== undefined && q.spaceId !== folder.spaceId)
-      throw new ApiError("bad_request", "That folder is in another space", {
-        path: "spaceId",
-        reason: "folder_space_mismatch",
-      });
-    q = { ...q, scope: "all", spaceId: folder.spaceId };
+    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    await checkFolderSpace(env, caller, access, q.spaceId);
+    q = { ...q, scope: "all", spaceId: access.folder.spaceId };
   } else if (q.spaceId !== undefined) {
     await checkListSpace(env, caller, q.spaceId);
     // mine is the caller's personal space: inside a shared one it can only

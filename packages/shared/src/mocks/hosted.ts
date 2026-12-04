@@ -1264,7 +1264,6 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     },
     artifacts,
     hidden: (id) => hidden.has(id),
-    withShareCount: (a) => a,
   });
 
   // ---- publish hook (used by POST R.artifacts) -----------------------------

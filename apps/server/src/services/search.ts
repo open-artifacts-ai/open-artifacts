@@ -41,7 +41,7 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
-import { openFolder } from "./folder-access.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
 import { imageThumbnail } from "./thumbs.js";
 
@@ -600,7 +600,13 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  /**
+   * `folderSpaceId`: the space of `folderId`, set with it. The space check
+   * goes inside the subtree set, not the outer filter, so the set drives the
+   * query (a space equality outside makes the planner read every live page of
+   * the space instead).
+   */
+  filters: Partial<SearchQuery> & { folderSpaceId?: string } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -650,7 +656,7 @@ export function searchQuery(
         // #1499: the whole subtree, by the closure table (one uncorrelated set).
         filters.folderId === undefined
           ? undefined
-          : sql`${artifacts.id} in (select fa.id from folder_paths fp cross join artifacts fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${filters.folderId})`,
+          : sql`${artifacts.id} in (select fa.id from folder_paths fp cross join artifacts fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${filters.folderId} and fa.space_id = ${filters.folderSpaceId ?? ""})`,
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
@@ -680,7 +686,7 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & { maxBytes?: number; folderSpaceId?: string },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -691,14 +697,12 @@ export async function search(
   if (opts?.folderId !== undefined) {
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
-    const { folder } = await openFolder(env, caller, opts.folderId);
-    if (spaceId !== undefined && spaceId !== folder.spaceId)
-      throw new ApiError("bad_request", "That folder is in another space", {
-        path: "spaceId",
-        reason: "folder_space_mismatch",
-      });
-    spaceId = folder.spaceId;
-    opts = { ...opts, scope: "all" };
+    const access = await openFolder(env, caller, opts.folderId);
+    await checkFolderSpace(env, caller, access, spaceId);
+    // The folder's space is checked inside the subtree set (searchQuery), not
+    // as a space filter on every page of the space.
+    spaceId = undefined;
+    opts = { ...opts, scope: "all", folderSpaceId: access.folder.spaceId };
   } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
   if (opts?.scope === "space" && !spaceId)
     throw bad("space scope requires spaceId", "spaceId");

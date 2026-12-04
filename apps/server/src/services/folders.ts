@@ -11,12 +11,15 @@ import {
   type Caller,
   callerOf,
   capOfCaller,
+  planOfMember,
   RANK_ROLE,
   roleRankQuery,
+  suspendedMember,
 } from "../auth/authz.js";
 import { type FolderAccess, folderLevel } from "../auth/folders.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
+import { planError } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
@@ -24,6 +27,7 @@ import { requestDrain, withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { enqueueIndex, publish, purgeNow } from "./artifacts.js";
 import { invalidateAskSlotsCacheAll } from "./ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
+import { checkFolderSpace } from "./folder-access.js";
 import { seedSearchWhereSql } from "./search.js";
 import { removeGuestIfUnshared } from "./shares.js";
 import { spacesOn } from "./spaces.js";
@@ -288,12 +292,9 @@ export async function folderTarget(
   spaceId?: string,
 ): Promise<FolderRow> {
   const who = callerOf(user);
-  const { folder } = await accessFor(env, who, user, folderId);
-  if (spaceId !== undefined && spaceId !== folder.spaceId)
-    throw new ApiError("bad_request", "That folder is in another space", {
-      path: "spaceId",
-      reason: "folder_space_mismatch",
-    });
+  const access = await accessFor(env, who, user, folderId);
+  const { folder } = access;
+  await checkFolderSpace(env, who, access, spaceId);
   await requireRight(env, who, user, folder.spaceId, 2, true);
   if (folder.kind === "sealed") throw sealedRefusal("takes nothing in");
   if (folder.deletedAt !== null) throw parentInTrash();
@@ -325,6 +326,10 @@ async function requireRight(
     // The owner of My Artifacts. A plan lock treats a folder write like the
     // owner's own page edit; guests and restricted members are capped.
     if (cap !== null && cap !== "plan") throw ownerOnly();
+    // Not under a suspension (an operator's stop): REST refuses it in
+    // readOnlyCap, and MCP and any other caller must answer the same.
+    const lock = planOfMember(user)?.lock;
+    if (cap === "plan" && suspendedMember(user) && lock) throw planError(lock);
     return;
   }
   if (!spacesOn(env)) throw notFound();
@@ -370,11 +375,7 @@ export async function makeFolder(
   if (input.parentId) {
     const access = await accessFor(env, who, user, input.parentId);
     parent = access.folder as FolderRow;
-    if (input.spaceId !== undefined && input.spaceId !== parent.spaceId)
-      throw new ApiError("bad_request", "That folder is in another space", {
-        path: "spaceId",
-        reason: "folder_space_mismatch",
-      });
+    await checkFolderSpace(env, who, access, input.spaceId);
     spaceId = parent.spaceId;
   }
   await requireRight(env, who, user, spaceId, 2, parent !== null);

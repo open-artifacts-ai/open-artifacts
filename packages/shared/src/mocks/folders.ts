@@ -58,7 +58,18 @@ export type FolderMockDeps = {
   roleIn: (spaceId: string) => SpaceRole | null;
   artifacts: ArtifactSummary[];
   hidden: (id: string) => boolean;
-  withShareCount: (a: ArtifactSummary) => ArtifactSummary;
+};
+
+/**
+ * What the handlers' list owns and the folder mock reuses, bound once they
+ * exist: the per-request page decoration (`shareCount`, redaction) and the
+ * list filters (format, visibility, owner, audience, agent ...), so a folder's
+ * pages are decorated and filtered exactly as the flat list's.
+ */
+export type FolderPageRules = {
+  decorate: (a: ArtifactSummary, req: Request) => ArtifactSummary;
+  /** The flat list's filter, scope forced to all (the folder fixes the space). */
+  filter: (a: ArtifactSummary, q: URLSearchParams) => boolean;
 };
 
 const DEPTH = 20;
@@ -66,6 +77,7 @@ const RANK = { viewer: 1, editor: 2, manager: 3 } as const;
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 export function createFolderMock(d: FolderMockDeps) {
+  let rules: FolderPageRules = { decorate: (a) => a, filter: () => true };
   const folders: Rec[] = [];
   /** Page id -> the folder it sits in. */
   const pageFolder = new Map<string, string>();
@@ -250,18 +262,25 @@ export function createFolderMock(d: FolderMockDeps) {
       ? { data: r.data as z.infer<T> }
       : { error: d.err("bad_request", "Invalid query", r.error.issues) };
   };
-  /** The page of children after `cursor` (o<N>: entries already served). */
-  const childrenPage = (f: Rec, req: Request) => {
-    // GET R.artifacts?folderId carries the list's other filters too: only the page window counts.
+  /**
+   * The page of children after `cursor` (o<N>: entries already served).
+   * `filtered`: the request is the flat list's (`GET R.artifacts?folderId`),
+   * which carries its other filters; the pages are filtered like its items.
+   */
+  const childrenPage = (f: Rec, req: Request, filtered = false) => {
+    // GET R.artifacts?folderId carries the list's other filters too: only the page window counts here.
     const q = query(req, FolderChildrenQuerySchema, ["cursor", "limit"]);
     if (q.error) return q.error;
     const start = q.data.cursor ? Number(q.data.cursor.replace(/^o/, "")) : 0;
     if (!Number.isInteger(start) || start < 0)
       return d.err("bad_request", "Invalid cursor", { path: "cursor" });
     const { kids, pages } = children(f);
+    const params = new URL(req.url).searchParams;
     const all: (Folder | ArtifactSummary)[] = [
       ...kids.map(view),
-      ...pages.map((a) => d.withShareCount(a)),
+      ...pages
+        .filter((a) => !filtered || rules.filter(a, params))
+        .map((a) => rules.decorate(a, req)),
     ];
     const slice = all.slice(start, start + q.data.limit);
     const end = start + slice.length;
@@ -502,19 +521,45 @@ export function createFolderMock(d: FolderMockDeps) {
     /** Files a new page in a folder. */
     file: (artifactId: string, folderId: string) =>
       pageFolder.set(artifactId, folderId),
-    /** GET R.artifacts?folderId: that folder's children, or the 404. */
-    list: (folderId: string, req: Request): Response => {
-      const o = open(folderId);
-      return o instanceof Response ? o : childrenPage(o.f, req);
+    /** Binds the handlers' page decoration and list filter (once they exist). */
+    bind: (r: FolderPageRules) => {
+      rules = r;
     },
-    /** Search by folderId: the folder's whole subtree, or the 404. */
-    subtreePages: (folderId: string): Set<string> | Response => {
+    /**
+     * GET R.artifacts?folderId: that folder's children, or the 404, then the
+     * 400 when `spaceId` names another space (the server's order).
+     */
+    list: (folderId: string, req: Request, spaceId?: string): Response => {
       const o = open(folderId);
       if (o instanceof Response) return o;
+      if (spaceId !== undefined && spaceId !== o.f.spaceId) return mismatch();
+      return childrenPage(o.f, req, true);
+    },
+    /**
+     * Search by folderId: the folder's whole subtree, or the 404, then the
+     * 400 when `spaceId` names another space.
+     */
+    subtreePages: (
+      folderId: string,
+      spaceId?: string,
+    ): Set<string> | Response => {
+      const o = open(folderId);
+      if (o instanceof Response) return o;
+      if (spaceId !== undefined && spaceId !== o.f.spaceId) return mismatch();
       const ids = new Set<string>();
       for (const x of subtree(o.f.id))
         if (x.deletedAt === null) for (const a of pagesIn(x.id)) ids.add(a.id);
       return ids;
+    },
+    /** 409 parent_in_trash when a trashed page's folder is in the trash (a page comes back with its folder). */
+    undeleteRefusal: (pageId: string): Response | null => {
+      const f = byId(pageFolder.get(pageId) ?? "");
+      return f && f.deletedAt !== null
+        ? d.err(
+            "parent_in_trash",
+            "Its folder is in the trash. Restore the folder first.",
+          )
+        : null;
     },
     spaceOf: (folderId: string) => byId(folderId)?.spaceId,
   };

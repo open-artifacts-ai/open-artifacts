@@ -27,8 +27,11 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
-import { toFolder } from "../../services/folder-access.js";
-import { getFolder, listFolderChildren } from "../../services/folder-read.js";
+import { openFolderRead, toFolder } from "../../services/folder-access.js";
+import {
+  folderDetail,
+  listFolderChildren,
+} from "../../services/folder-read.js";
 import {
   makeFolder,
   renameFolder,
@@ -365,7 +368,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
     guard(async () => {
-      const detail = await getFolder(env, caller, input.id);
+      // One snapshot answers the folder and its children (read once).
+      const read = await openFolderRead(env, caller, input.id);
+      const detail = folderDetail(read, caller);
       const kids = await listFolderChildren(
         env,
         caller,
@@ -374,9 +379,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           cursor: input.cursor,
           limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT,
         },
-        input.limit === undefined
-          ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
-          : undefined,
+        {
+          read,
+          ...(input.limit === undefined
+            ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
+            : {}),
+        },
       );
       return ok(
         `Folder "${detail.name}": ${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}`,

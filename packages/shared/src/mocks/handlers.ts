@@ -879,6 +879,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  // #1499: a folder's pages are filtered and decorated as the flat list's items.
+  h?.folders.bind({
+    decorate: withShareCount,
+    filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
+  });
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -1244,7 +1249,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return err("bad_request", "Invalid query", p.error.issues);
       // #1499: one folder's direct children, folders then pages.
       if (h && p.data.folderId !== undefined)
-        return h.folders.list(p.data.folderId, request);
+        return h.folders.list(
+          p.data.folderId,
+          request,
+          q.get("spaceId") ?? undefined,
+        );
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       return paginate(
@@ -1269,8 +1278,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const refused = formatRefusal(r.data);
       if (refused) return refused;
+      // A page the caller cannot see answers like a missing id (the server's
+      // create mode: no oracle for ids, with or without a spaceId or folderId).
       const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id)
+        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
         : undefined;
       const placed = h?.checkPublish(r.data, existing);
       if (placed instanceof Response) return placed;
@@ -1656,7 +1667,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const managed = typeof scope === "function" ? scope(a) : null;
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
+      // #1499: a page in a trashed folder comes back with the folder, never alone.
+      if (h && a.deletedAt !== null) {
+        const refused = h.folders.undeleteRefusal(a.id);
+        if (refused) return refused;
+      }
       a.deletedAt = null;
+      (a as { deletedVia?: string }).deletedVia = undefined;
       return HttpResponse.json(a);
     }),
     http.get(
@@ -1979,20 +1996,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!parsed.success)
         return err("bad_request", "Invalid query", parsed.error.issues);
       const filters = parsed.data;
-      const inSpace = filters.spaceId
-        ? h?.listScope("space", filters.spaceId)
-        : null;
-      if (inSpace instanceof Response) return inSpace;
-      // #1499: the folder's whole subtree (404 for a folder the caller cannot open).
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot
+      // open, 400 for another space). The folder fixes the space and the
+      // scope is all, as on the server: no space or scope filter then.
       const inFolder =
         h && filters.folderId !== undefined
-          ? h.folders.subtreePages(filters.folderId)
+          ? h.folders.subtreePages(filters.folderId, filters.spaceId)
           : null;
       if (inFolder instanceof Response) return inFolder;
+      const inSpace =
+        filters.spaceId && !inFolder
+          ? h?.listScope("space", filters.spaceId)
+          : null;
+      if (inSpace instanceof Response) return inSpace;
       const scope = filters.scope ?? "all";
-      const inScope = h?.listScope(scope, filters.spaceId);
+      const inScope = inFolder ? null : h?.listScope(scope, filters.spaceId);
       if (inScope instanceof Response) return inScope;
-      const criteria = inScope ? withScope(q, "all") : q;
+      const criteria = inScope || inFolder ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>

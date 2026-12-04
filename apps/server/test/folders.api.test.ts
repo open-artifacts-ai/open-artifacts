@@ -605,7 +605,10 @@ describe("publish and copy with folderId", () => {
     expect(bad.status).toBe(404);
   });
 
-  it("a plan-locked owner still makes, renames, trashes, restores and files in My Artifacts", async () => {
+  it("a plan-locked owner still makes, renames, trashes and restores in My Artifacts", async () => {
+    // Creating a page is artifact.create's, not folder.file's: publish and copy
+    // with folderId are unchanged under the cap (folders.plan-cap.test.ts
+    // pins the REST, PAT and MCP answers).
     const locked = withCap(own.m, "plan");
     const f = await makeFolder(env, locked, { name: `lock-${tag}` });
     const r = await renameFolder(env, locked, f.id, `lock2-${tag}`);
@@ -613,15 +616,6 @@ describe("publish and copy with folderId", () => {
     await trashFolder(env, locked, f.id);
     const back = await restoreFolder(env, locked, f.id);
     expect(back.deletedAt).toBeNull();
-    const res = await publish(
-      env,
-      locked,
-      { title: "p", format: "markdown", content: "x", folderId: f.id },
-      null,
-      undefined,
-      "create",
-    );
-    expect(res.id).toBeTruthy();
   });
 
   it("a restricted or guest caller cannot make or add", async () => {

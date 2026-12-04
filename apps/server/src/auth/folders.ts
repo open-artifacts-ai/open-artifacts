@@ -44,7 +44,9 @@ export async function folderLevel(
   return (await readFolder(env, c, folderId, opts))?.access ?? null;
 }
 
-type TrailRow = FolderRef & { held: number };
+export type TrailRow = FolderRef & { held: number };
+/** One snapshot of a folder: the caller's access and the live ancestor trail. */
+export type FolderRead = { access: FolderAccess; trail: TrailRow[] };
 
 /**
  * Authority and the live ancestor trail in ONE statement, so one snapshot
@@ -53,12 +55,12 @@ type TrailRow = FolderRef & { held: number };
  * folders from the top of the space down to the target, each with whether
  * the caller's email holds a row on it.
  */
-async function readFolder(
+export async function readFolder(
   env: Env,
   c: Caller,
   folderId: string,
   opts: { allowDeleted?: boolean } = {},
-): Promise<{ access: FolderAccess; trail: TrailRow[] } | null> {
+): Promise<FolderRead | null> {
   const user = c.kind === "user" && c.user.id ? c.user : null;
   if (!user) return null;
   const email = callerEmail(user) || null;
@@ -146,7 +148,19 @@ export async function folderRefs(
   inSpace?: string | null,
 ): Promise<FolderRefs | null> {
   const read = await readFolder(env, c, folderId);
-  if (!read || c.kind !== "user") return null;
+  return read ? refsOf(read, c, inSpace) : null;
+}
+
+/**
+ * `folderRefs` from a snapshot already read (one `readFolder` per request):
+ * the same rule, the same answer.
+ */
+export function refsOf(
+  read: FolderRead,
+  c: Caller,
+  inSpace?: string | null,
+): FolderRefs | null {
+  if (c.kind !== "user") return null;
   const { access, trail: all } = read;
   if (inSpace !== undefined && access.folder.spaceId !== inSpace) return null;
   const first = access.viaSpace ? 0 : all.findIndex((r) => r.held === 1);

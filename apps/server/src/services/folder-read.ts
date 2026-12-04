@@ -6,11 +6,11 @@ import type {
   Page,
 } from "@oa/shared";
 import { type Caller, checkListSpace } from "../auth/authz.js";
-import { folderRefs } from "../auth/folders.js";
+import { type FolderRead, refsOf } from "../auth/folders.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { list } from "./artifacts.js";
-import { openFolder, toFolder } from "./folder-access.js";
+import { checkFolderSpace, openFolderRead, toFolder } from "./folder-access.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: reading folders. Access is the folder level (rule 9),
@@ -27,25 +27,37 @@ const FOLDER_COLS = `id, space_id as spaceId, parent_id as parentId, name, kind,
 
 type FolderCols = Parameters<typeof toFolder>[0];
 
-/** One folder, the caller's level on it and the breadcrumb they may see (rule 10). */
-export async function getFolder(
-  env: Env,
-  caller: Caller,
-  id: string,
-): Promise<FolderDetail> {
-  const access = await openFolder(env, caller, id);
-  const refs = await folderRefs(env, caller, id);
+/**
+ * One folder, the caller's level on it and the breadcrumb they may see (rule
+ * 10), from one snapshot (`read`). Depth counts from the highest folder a
+ * row-only caller can open, never the folders above it they cannot see.
+ */
+export function folderDetail(read: FolderRead, caller: Caller): FolderDetail {
+  const access = read.access;
   const f = access.folder;
+  const refs = refsOf(read, caller);
   const self = { id: f.id, name: f.name, parentId: null as string | null };
   const trail = refs?.trail ?? [
     { ...self, parentId: access.viaSpace ? f.parentId : null },
   ];
   const parentId = trail[trail.length - 1]?.parentId ?? null;
   return {
-    ...toFolder(f, { viaSpace: access.viaSpace, parentId }),
+    ...toFolder(f, {
+      viaSpace: access.viaSpace,
+      parentId,
+      depth: trail.length,
+    }),
     access: access.level,
     breadcrumb: trail,
   };
+}
+
+export async function getFolder(
+  env: Env,
+  caller: Caller,
+  id: string,
+): Promise<FolderDetail> {
+  return folderDetail(await openFolderRead(env, caller, id), caller);
 }
 
 /** Cursor of the folder part: the last folder returned, "f." + base64url JSON (UTF-8). */
@@ -74,10 +86,23 @@ const PAGES_START = "p.";
 
 type Window = { folders: Folder[]; more: boolean };
 
+const CHILD_FOLDERS_HEAD = `select ${FOLDER_COLS} from folders
+      where space_id = ?1 and coalesce(parent_id, '') = ?2 and deleted_at is null`;
 /**
- * The live child folders of `parentId` in `spaceId`, by name then id (the
- * sibling index), after `after`. `limit` + 1 are read to know whether more
- * remain.
+ * The first page of child folders, by name (the sibling index
+ * `folders_sibling_name_live`, which holds a live name once per place, so the
+ * name alone orders them). Pinned in query-plans.test.ts.
+ */
+export const CHILD_FOLDERS_SQL = `${CHILD_FOLDERS_HEAD}
+      order by name collate nocase limit ?3`;
+/** The pages after the cursor: a range on the same index, so a later page seeks. */
+export const CHILD_FOLDERS_AFTER_SQL = `${CHILD_FOLDERS_HEAD}
+        and name collate nocase > ?4 collate nocase
+      order by name collate nocase limit ?3`;
+
+/**
+ * The live child folders of `parentId` in `spaceId`, by name, after `after`.
+ * `limit` + 1 are read to know whether more remain.
  */
 async function childFolders(
   env: Env,
@@ -87,14 +112,11 @@ async function childFolders(
   limit: number,
   shape: (r: FolderCols) => Folder,
 ): Promise<Window> {
+  const base = [spaceId, parentId ?? "", limit + 1];
   const { results } = await env.DB.prepare(
-    `select ${FOLDER_COLS} from folders
-      where space_id = ?1 and coalesce(parent_id, '') = ?2 and deleted_at is null
-        and (?3 is null or name collate nocase > ?3 collate nocase
-          or (name collate nocase = ?3 collate nocase and id > ?4))
-      order by name collate nocase, id limit ?5`,
+    after === null ? CHILD_FOLDERS_SQL : CHILD_FOLDERS_AFTER_SQL,
   )
-    .bind(spaceId, parentId ?? "", after?.n ?? null, after?.i ?? "", limit + 1)
+    .bind(...(after === null ? base : [...base, after.n]))
     .all<FolderCols>();
   return {
     folders: results.slice(0, limit).map(shape),
@@ -112,19 +134,23 @@ export async function listFolderChildren(
   caller: Caller,
   folderId: string,
   q: Pick<ListQuery, "cursor" | "limit"> & Partial<ListQuery>,
-  opts?: { maxBytes?: number },
+  /** `read`: the folder as already opened for this request (get_folder), so it is read once. */
+  opts?: { maxBytes?: number; read?: FolderRead },
 ): Promise<FolderChildren> {
-  const access = await openFolder(env, caller, folderId);
+  const read = opts?.read ?? (await openFolderRead(env, caller, folderId));
+  const access = read.access;
   const f = access.folder;
-  if (q.spaceId !== undefined && q.spaceId !== f.spaceId)
-    throw new ApiError("bad_request", "That folder is in another space", {
-      path: "spaceId",
-      reason: "folder_space_mismatch",
-    });
+  await checkFolderSpace(env, caller, access, q.spaceId);
   // Everyone who can open a folder opens every live folder in it (rows only
-  // add), so the children show whole. A row-only caller gets no space id.
+  // add), so the children show whole. A row-only caller gets no space id and
+  // a depth counted from the highest folder they can open.
+  const top = access.viaSpace ? 0 : (refsOf(read, caller)?.trail.length ?? 1);
   const shape = (r: FolderCols) =>
-    toFolder(r, { viaSpace: access.viaSpace, parentId: f.id });
+    toFolder(r, {
+      viaSpace: access.viaSpace,
+      parentId: f.id,
+      depth: top + r.depth - f.depth,
+    });
   let folders: Folder[] = [];
   let pageCursor: string | undefined;
   let room = q.limit;
@@ -160,7 +186,7 @@ export async function listFolderChildren(
       cursor: pageCursor,
       limit: room,
     } as ListQuery,
-    opts,
+    { maxBytes: opts?.maxBytes, folder: access },
   );
   return { folders, items: pages.items, nextCursor: pages.nextCursor };
 }

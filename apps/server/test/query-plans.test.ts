@@ -13,6 +13,10 @@ import {
   SPACE_COVER_COUNT_SQL,
 } from "../src/services/agent-requests.js";
 import { encodeCursor, listQuery } from "../src/services/artifacts.js";
+import {
+  CHILD_FOLDERS_AFTER_SQL,
+  CHILD_FOLDERS_SQL,
+} from "../src/services/folder-read.js";
 import { subtreePages } from "../src/services/folders.js";
 import { myGuestShares } from "../src/services/notices.js";
 import { searchQuery } from "../src/services/search.js";
@@ -252,37 +256,49 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     ),
   },
   // #1499: search by folderId walks the closure by its ancestor key, then the
-  // pages by artifacts_folder_live; never a scan of folder_paths or artifacts.
+  // pages by artifacts_folder_live; never a scan of folder_paths or artifacts,
+  // and never every live page of the space. The shape is the one search()
+  // runs: no outer spaceId (it would make the planner read the whole space),
+  // the space check inside the set.
   "search by folderId reaches pages through the closure": {
     q: () =>
       searchQuery(env, user(), null, 0, 25, undefined, undefined, {
         folderId: newId(),
+        folderSpaceId: newId(),
+        scope: "all",
       }).toSQL(),
     plan: s(
       "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1 \\(id=\\?\\)",
       "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
-      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\?",
+      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
     ),
+    not: /artifacts_space_live_idx|MULTI-INDEX OR/,
   },
   "search by folderId with words reaches pages through the closure": {
     q: () =>
       searchQuery(env, user(), '"hello"', 0, 25, undefined, undefined, {
         folderId: newId(),
+        folderSpaceId: newId(),
+        scope: "all",
       }).toSQL(),
     plan: s(
       "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
-      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\?",
+      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
     ),
   },
-  // #1499: a folder's child folders ride the live sibling-name index.
+  // #1499: a folder's child folders ride the live sibling-name index, the
+  // statements folder-read.ts runs. A later page seeks (`name>?`), it does not
+  // walk the siblings from the first name.
   "folder children ride the sibling-name index": {
-    q: () => ({
-      sql: `select id from folders where space_id = ?1 and coalesce(parent_id, '') = ?2 and deleted_at is null
-        and (?3 is null or name collate nocase > ?3 collate nocase or (name collate nocase = ?3 collate nocase and id > ?4))
-        order by name collate nocase, id limit ?5`,
-      params: ["s", "p", null, "", 26],
-    }),
+    q: () => ({ sql: CHILD_FOLDERS_SQL, params: ["s", "p", 26] }),
     plan: s("SEARCH folders USING (COVERING )?INDEX folders_sibling_name_live"),
+    not: /USE TEMP B-TREE/,
+  },
+  "folder children after a cursor seek on the sibling-name index": {
+    q: () => ({ sql: CHILD_FOLDERS_AFTER_SQL, params: ["s", "p", 26, "m"] }),
+    plan: s(
+      "SEARCH folders USING (COVERING )?INDEX folders_sibling_name_live \\(space_id=\\? AND <expr>=\\? AND name>\\?\\)",
+    ),
     not: /USE TEMP B-TREE/,
   },
   "purge cron": {
