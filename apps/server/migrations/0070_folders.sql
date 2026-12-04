@@ -27,6 +27,9 @@ CREATE TABLE folders (
 -- coalesce: NULLs are distinct in a unique index, so top folders need it.
 CREATE UNIQUE INDEX folders_sibling_name_live ON folders (space_id, coalesce(parent_id, ''), name COLLATE NOCASE) WHERE deleted_at IS NULL;
 --> statement-breakpoint
+-- One top-level sealed folder (the Memory root, #1218) per owner's space.
+CREATE UNIQUE INDEX folders_sealed_root ON folders (space_id) WHERE kind = 'sealed' AND parent_id IS NULL AND deleted_at IS NULL;
+--> statement-breakpoint
 CREATE INDEX folders_parent_live ON folders (parent_id) WHERE parent_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX folders_space_deleted ON folders (space_id, deleted_at) WHERE deleted_at IS NOT NULL;
@@ -67,3 +70,17 @@ ALTER TABLE artifacts ADD deleted_via TEXT;
 CREATE INDEX artifacts_folder_live ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX artifacts_deleted_via ON artifacts (deleted_via) WHERE deleted_via IS NOT NULL;
+
+--> statement-breakpoint
+-- Who and what to close after a write that shrinks access, written in that
+-- write's own batch before it mutates anything, drained after commit.
+CREATE TABLE revoke_outbox (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('user', 'artifact')),
+  target_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+--> statement-breakpoint
+CREATE INDEX revoke_outbox_created ON revoke_outbox (created_at);

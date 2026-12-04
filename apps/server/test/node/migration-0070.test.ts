@@ -169,7 +169,7 @@ describe("0070 folders migration", () => {
     expect(db.prepare("select * from shares order by rowid").all()).toEqual(
       shares,
     );
-    for (const t of ["folders", "folder_paths", "share_rows"])
+    for (const t of ["folders", "folder_paths", "share_rows", "revoke_outbox"])
       expect(db.prepare(`select count(*) c from ${t}`).get()).toEqual({ c: 0 });
   });
 
@@ -222,6 +222,37 @@ describe("0070 folders migration", () => {
       expect(() => put(21, "normal")).toThrow(/CHECK/);
       expect(() => put(5, "other")).toThrow(/CHECK/);
       put(20, "sealed");
+    });
+
+    it("allows one live top-level sealed folder per space, and sealed folders below it", () => {
+      const db = migrated();
+      const put = (
+        id: string,
+        parent: string | null,
+        depth: number,
+        deletedAt: number | null = null,
+      ) =>
+        db
+          .prepare(
+            "insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at, deleted_at) values (?, 'u-owner', ?, ?, 'sealed', ?, 'u-owner', 1, 1, ?)",
+          )
+          .run(id, parent, id, depth, deletedAt);
+      put("mem", null, 1);
+      put("mem-proj", "mem", 2);
+      expect(() => put("mem2", null, 1)).toThrow(/UNIQUE/);
+      // A trashed root does not block a new one.
+      db.prepare("update folders set deleted_at = 5 where id = 'mem'").run();
+      put("mem3", null, 1);
+    });
+
+    it("refuses an unknown revoke outbox kind", () => {
+      const db = migrated();
+      const put = db.prepare(
+        "insert into revoke_outbox (id, kind, target_id, reason, created_at) values (?, ?, 'x', 'test', 1)",
+      );
+      put.run("o1", "user");
+      put.run("o2", "artifact");
+      expect(() => put.run("o3", "group")).toThrow(/CHECK/);
     });
 
     const row = (

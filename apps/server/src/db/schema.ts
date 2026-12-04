@@ -1456,6 +1456,12 @@ export const folders = sqliteTable(
         sql`${t.name} collate nocase`,
       )
       .where(sql`${t.deletedAt} is null`),
+    // One top-level sealed folder (the Memory root, #1218) per space.
+    uniqueIndex("folders_sealed_root")
+      .on(t.spaceId)
+      .where(
+        sql`${t.kind} = 'sealed' and ${t.parentId} is null and ${t.deletedAt} is null`,
+      ),
     index("folders_parent_live")
       .on(t.parentId)
       .where(sql`${t.parentId} is not null and ${t.deletedAt} is null`),
@@ -1750,5 +1756,26 @@ export const githubReadCache = sqliteTable(
   (t) => [
     index("github_read_cache_repo_idx").on(t.repo),
     index("github_read_cache_expires_idx").on(t.expiresAt),
+  ],
+);
+
+/**
+ * #1499: who and what to close after a write that shrinks access. The write
+ * inserts these rows in its own batch, before it mutates anything; a drainer
+ * closes them and deletes only the ones it closed.
+ */
+export const revokeOutbox = sqliteTable(
+  "revoke_outbox",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    targetId: text("target_id").notNull(),
+    reason: text("reason").notNull(),
+    createdAt: integer("created_at").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [
+    index("revoke_outbox_created").on(t.createdAt),
+    check("revoke_outbox_kind_check", inList("kind", ["user", "artifact"])),
   ],
 );

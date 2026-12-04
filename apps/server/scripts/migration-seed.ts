@@ -56,6 +56,7 @@ export const SHAPE = {
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
+  revoke_outbox: 100, // drained after each write; a few left by a lost drain
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -836,6 +837,22 @@ export const RULES: Record<string, Rule> = {
         role: ["viewer", "commenter", "editor"][i % 3],
         created_by: f ? f.id : u.id,
         created_at: c.time(),
+      };
+    },
+  },
+  // #1499: a few undrained entries, as after a lost drain.
+  revoke_outbox: {
+    rows: (c) => c.count("revoke_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: `rvk-${i}`,
+        kind: "user",
+        target_id: u.id,
+        reason: "folder_unshare",
+        created_at: c.time(),
+        attempts: 0,
       };
     },
   },
