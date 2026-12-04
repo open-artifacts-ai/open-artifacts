@@ -5,10 +5,11 @@
 // call into the artifact ids it names. No imports (like write-tools.ts), so
 // Node can load it.
 //
-// Not wired. The runtime check (a refusal in enforceToolPolicy and
-// enforcePolicy) comes with folders slice 1 (sealed folders), because memory
-// lives only in a sealed folder. Until then there is no memory marker of any
-// kind: no tag, column, table, title prefix, KV key or reserved space.
+// Wired in src/auth/memory-guard-check.ts (memoryPredicate, refuseMemoryWrite),
+// called from enforceToolPolicy (src/mcp/server.ts) and enforcePolicy
+// (src/auth/route-policy.ts). Memory lives only in a sealed folder, and that
+// folder's kind is the one marker: no tag, column, table, title prefix, KV key
+// or reserved space stands in for it.
 //
 // Read tools are classified once, by READ_TOOLS in write-tools.ts, and GET
 // and HEAD routes by their method; neither appears here.
@@ -27,9 +28,8 @@ export type MemoryGuardEntry =
   | { readonly exempt: string };
 
 /**
- * The implementation comes with folders slice 1 (sealed folders) and must not
- * exist before: it may not read a tag, column, title prefix, KV key or
- * reserved space as a stand-in for the folder.
+ * Implemented in src/auth/memory-guard-check.ts. It reads only the folder's
+ * kind: never a tag, column, title prefix, KV key or reserved space.
  */
 export type MemoryPredicate = {
   isMemoryArtifact(env: unknown, id: string): Promise<boolean>;

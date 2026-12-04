@@ -5,16 +5,19 @@ import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, resolveSession } from "../http/middleware.js";
+import { MEMORY_GUARD_ROUTES, memoryTargets } from "../mcp/memory-guard.js";
 import {
   accessLevel,
   authorize,
   type Caller,
   caller,
   capOfCaller,
+  interactiveSession,
   planOfMember,
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
+import { refuseMemoryWrite } from "./memory-guard-check.js";
 import { orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
@@ -249,6 +252,34 @@ export const enforcePolicy = (
         () => paramAt(c, t.index, "id"),
         t.method !== "GET" && t.method !== "HEAD",
       );
+      // #1218: no token route writes a memory item. A person in the dashboard
+      // (interactive session) keeps delete, undelete and restore version.
+      const key = `${t.method} ${t.path}`;
+      const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
+        ? MEMORY_GUARD_ROUTES[key]
+        : undefined;
+      if (
+        t.method !== "GET" &&
+        t.method !== "HEAD" &&
+        entry &&
+        "targets" in entry &&
+        !interactiveSession(c)
+      ) {
+        const params = Object.fromEntries(
+          entry.targets
+            .filter((x) => x.startsWith("param."))
+            .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
+        );
+        const body = entry.targets.some((x) => x.startsWith("body."))
+          ? ((await c.req.raw
+              .clone()
+              .json()
+              .catch(() => null)) as Record<string, unknown> | null)
+          : null;
+        const ids = memoryTargets("route", key, { params, body });
+        if (ids.length)
+          await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);
+      }
       await next();
     });
   });
