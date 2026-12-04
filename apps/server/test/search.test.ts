@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { patch, publish } from "../src/services/artifacts.js";
 import {
+  closeMatchQuery,
   extractText,
   INDEX_INPUT_BYTES,
   indexVersionOrThrow,
@@ -75,6 +76,28 @@ describe("sanitizeQuery", () => {
     expect(sanitizeQuery("( % --")).toBeNull();
     const many = Array.from({ length: 30 }, (_, i) => `t${i}`).join(" ");
     expect(sanitizeQuery(many)?.split(" AND ")).toHaveLength(16);
+  });
+});
+
+describe("closeMatchQuery", () => {
+  it("ORs distinct lower-cased words from title and summary, no prefix star", () => {
+    expect(closeMatchQuery("Deploy Notes", "How to deploy the app")).toBe(
+      '"deploy" OR "notes" OR "how" OR "app"',
+    );
+  });
+  it("drops stop words, controls and unsearchable words", () => {
+    expect(closeMatchQuery("the and of", "( % --")).toBeNull();
+    expect(closeMatchQuery("", "  ")).toBeNull();
+    expect(closeMatchQuery("a\u0000b c\u0002", "")).toBe('"ab" OR "c"');
+  });
+  it("doubles inner quotes so operators stay inert", () => {
+    expect(closeMatchQuery('he"llo', "x NOT y")).toBe(
+      '"he""llo" OR "x" OR "not" OR "y"',
+    );
+  });
+  it("caps at 16 words", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `t${i}`).join(" ");
+    expect(closeMatchQuery(many, "")?.split(" OR ")).toHaveLength(16);
   });
 });
 

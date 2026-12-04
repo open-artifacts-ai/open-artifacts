@@ -1,0 +1,214 @@
+import { z } from "zod";
+import { IdSchema } from "./schemas.js";
+
+/**
+ * Pure contracts for the memory tools (#1218). No storage lives here: the
+ * schemas, the project key rules and the size-cap checks only.
+ */
+
+// ------------------------------------------------------------- project key
+
+export const MEMORY_LIMITS = {
+  /** Characters (not bytes) of the always-on block. */
+  alwaysOnChars: 1500,
+  /** UTF-8 bytes of one item. */
+  itemBytes: 4096,
+  /** UTF-8 bytes of all items in one project. */
+  projectBytes: 25600,
+  /** UTF-8 bytes of all global items. */
+  globalBytes: 25600,
+  titleMax: 80,
+  summaryMax: 200,
+} as const;
+
+const KEY_MAX_CHARS = 200;
+const KEY_MAX_SEGMENTS = 5;
+const KEY_SEGMENT = /^[a-z0-9._-]+$/;
+
+/**
+ * 1 to 200 characters; 1 to 5 segments of `[a-z0-9._-]` joined by `/`; no `.`
+ * or `..` segment; lower case only.
+ */
+export const ProjectKeySchema = z
+  .string()
+  .min(1)
+  .max(KEY_MAX_CHARS)
+  .refine((k) => {
+    const segs = k.split("/");
+    return (
+      segs.length <= KEY_MAX_SEGMENTS &&
+      segs.every((s) => KEY_SEGMENT.test(s) && s !== "." && s !== "..")
+    );
+  }, "invalid project key");
+export type ProjectKey = z.infer<typeof ProjectKeySchema>;
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * A git remote (scp form or ssh/https URL) to a project key
+ * `host/owner/repo`: the whole key lower-cased, user, port and `.git`
+ * dropped. Returns null, never a truncated key, when the result is not a
+ * valid ProjectKey (local paths, junk, `..` segments, too long, odd
+ * characters).
+ */
+export function normalizeProjectKey(remote: string): string | null {
+  const s = remote.trim();
+  if (
+    !s ||
+    s.startsWith("/") ||
+    s.startsWith(".") ||
+    s.startsWith("~") ||
+    s.startsWith("file:") ||
+    s.includes("\\") ||
+    s.split(/[/:]/).includes("..") // URL parsing would resolve it silently
+  )
+    return null;
+  let host: string;
+  let path: string;
+  if (SCHEME.test(s)) {
+    let u: URL;
+    try {
+      u = new URL(s);
+    } catch {
+      return null;
+    }
+    host = u.hostname;
+    path = u.pathname;
+  } else {
+    // scp form `[user@]host:path`. Without a user the host must look like a
+    // domain, so `foo:bar` and `C:/x` are not taken for remotes.
+    const scp = /^(?:([^@/\s]+)@)?([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(s);
+    if (!scp) return null;
+    const [, user, h, p] = scp;
+    if (!user && !/\.[A-Za-z]{2,}$/.test(h as string)) return null;
+    host = h as string;
+    path = p as string;
+  }
+  const segs: string[] = [];
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    segs.push(seg);
+  }
+  const last = segs.length - 1;
+  if (last >= 0)
+    segs[last] = (segs[last] as string).replace(/(?:\.git)+$/i, "");
+  if (!host || !segs.length || segs.some((x) => !x)) return null;
+  const key = [host, ...segs].join("/").toLowerCase();
+  return ProjectKeySchema.safeParse(key).success ? key : null;
+}
+
+// ---------------------------------------------------------- tool contracts
+
+export const LoadMemoryInputSchema = z
+  .object({ project: ProjectKeySchema.optional() })
+  .strict();
+export type LoadMemoryInput = z.infer<typeof LoadMemoryInputSchema>;
+
+export const ForgetMemoryInputSchema = z
+  .object({
+    id: IdSchema,
+    expectedVersion: z.number().int().min(1),
+    reason: z.string().max(200).optional(),
+  })
+  .strict();
+export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
+
+// NOTE: there is deliberately no SaveMemoryInputSchema yet. Its `alwaysOn`
+// and `projectFolder` fields are open questions; add it with them.
+
+/** One remembered item as the tools show it. */
+export interface MemoryItemView {
+  id: string;
+  version: number;
+  title: string;
+  summary: string;
+  /** UTF-8 bytes of the stored item. */
+  bytes: number;
+  /** Null for a global item. */
+  project: ProjectKey | null;
+}
+
+export interface LoadMemoryOutput {
+  /** The project the call resolved to, or null for global items only. */
+  project: ProjectKey | null;
+  /** Items shown in full on every connection. */
+  alwaysOn: Array<MemoryItemView & { body: string }>;
+  /** The rest, as an index: read one by id when it matters. */
+  items: MemoryItemView[];
+}
+
+export interface SaveMemoryOutput {
+  id: string;
+  version: number;
+  created: boolean;
+  item: MemoryItemView;
+}
+
+export interface ForgetMemoryOutput {
+  id: string;
+  /** The version that was forgotten. */
+  version: number;
+  forgotten: true;
+}
+
+// -------------------------------------------------------------- size caps
+
+export interface MemoryCapItem {
+  id: string;
+  title: string;
+  /** UTF-8 bytes. */
+  bytes: number;
+}
+
+export interface MemoryCapCandidate {
+  title: string;
+  /** UTF-8 bytes of the candidate as it would be stored. */
+  bytes: number;
+  scope: "project" | "global";
+}
+
+export type MemoryCapResult =
+  | { ok: true; totalBytes: number }
+  | { ok: false; code: "too_large"; bytes: number; limit: number }
+  | {
+      ok: false;
+      code: "memory_full";
+      /** Bytes in the scope with the candidate counted. */
+      totalBytes: number;
+      limit: number;
+      /** The largest existing items (without the replaced one): merge or forget these. */
+      largest: MemoryCapItem[];
+    };
+
+const NAMED_LARGEST = 3;
+
+/**
+ * Size checks for one save, over the items already in the same scope. Refuses
+ * and never truncates. `replacingId` marks an update: the candidate counts in
+ * place of that item's old size.
+ */
+export function checkMemoryCaps(
+  existing: readonly MemoryCapItem[],
+  candidate: MemoryCapCandidate,
+  replacingId?: string,
+): MemoryCapResult {
+  if (candidate.bytes > MEMORY_LIMITS.itemBytes)
+    return {
+      ok: false,
+      code: "too_large",
+      bytes: candidate.bytes,
+      limit: MEMORY_LIMITS.itemBytes,
+    };
+  const others = existing.filter((i) => i.id !== replacingId);
+  const totalBytes = others.reduce((n, i) => n + i.bytes, 0) + candidate.bytes;
+  const limit =
+    candidate.scope === "project"
+      ? MEMORY_LIMITS.projectBytes
+      : MEMORY_LIMITS.globalBytes;
+  if (totalBytes <= limit) return { ok: true, totalBytes };
+  const largest = [...others]
+    .sort((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
+    .slice(0, NAMED_LARGEST);
+  return { ok: false, code: "memory_full", totalBytes, limit, largest };
+}
