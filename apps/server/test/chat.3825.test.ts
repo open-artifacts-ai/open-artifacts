@@ -47,7 +47,7 @@ const can = async (id: string, cookie: string) =>
   ).can;
 
 describe("can.chat (#3825)", () => {
-  it("a member with a viewer share reads the chat, cannot send, and is told so", async () => {
+  it("a member with only a viewer share (private page) reads the chat, cannot send, and is told so", async () => {
     const owner = await mk("own");
     const id = await mkPage(owner);
     const viewer = await mk("view");
@@ -66,6 +66,28 @@ describe("can.chat (#3825)", () => {
     const c = await can(id, viewer.cookie);
     expect(c?.chat).toBe(false);
     expect(c?.comment).toBe(false);
+  });
+
+  it("a viewer share on a team-visible page: can.chat and POST agree (inherited team access)", async () => {
+    const owner = await mk("own6");
+    const id = await mkPage(owner);
+    const viewer = await mk("tview");
+    await share(id, owner, `tview-${tag}@x.com`, "viewer");
+    await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { visibility: "team" },
+    });
+    const c = await can(id, viewer.cookie);
+    expect(c?.chat).toBe(true);
+    expect(c?.comment).toBe(true);
+    expect(
+      (
+        await api(app, R.chat(id), viewer.cookie, {
+          method: "POST",
+          body: { text: "hello" },
+        })
+      ).status,
+    ).toBe(201);
   });
 
   it("a commenter share can write in the chat", async () => {
