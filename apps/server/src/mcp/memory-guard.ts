@@ -168,13 +168,13 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // memory item out of them; the sealed-folder SQL in transferPersonal and the
   // erase path must leave sealed folders out (folders share-row design).
   "POST /api/v1/members/:id/transfer": {
-    exempt: BULK_MEMBER + "; rewrites owner and space of personal artifacts",
+    exempt: `${BULK_MEMBER}; rewrites owner and space of personal artifacts`,
   },
   "POST /api/v1/members/:id/erase": {
-    exempt: BULK_MEMBER + "; deletes the member's personal artifacts",
+    exempt: `${BULK_MEMBER}; deletes the member's personal artifacts`,
   },
   "DELETE /api/v1/members/:id": {
-    exempt: BULK_MEMBER + "; only drops the member's shares on others' pages",
+    exempt: `${BULK_MEMBER}; only drops the member's shares on others' pages`,
   },
 };
 

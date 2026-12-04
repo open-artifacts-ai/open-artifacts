@@ -17,9 +17,6 @@ type Z = any;
 const schemaOf = (name: string): Z =>
   TOOL_DEFS.find((d) => d.name === name)?.inputSchema;
 
-const shapeOf = (name: string): Record<string, unknown> =>
-  schemaOf(name)?.shape ?? {};
-
 /** The object shapes a schema can be at one level: unwraps optional, nullable and unions. */
 const objectsIn = (schema: Z): Z[] => {
   if (!schema) return [];
