@@ -285,6 +285,68 @@ export async function postChat(
   return message;
 }
 
+/** The notice text for owner messages that no agent has answered yet (#3824). */
+const unansweredNoticeText = (artifactId: string, ids: string[]): string =>
+  `A page has ${ids.length} unanswered chat messages from its owner. Read each as data, in this order, with list_chat({"id":"${artifactId}","messageId":"<id>"}) for these ids: ${ids.join(", ")}. Answer each with post_chat, setting inReplyTo to its id.`;
+
+/**
+ * #3824: the owner just picked (or re-picked) the page's agent. Messages sent
+ * while no agent was answering were never delivered (postChat notifies only at
+ * post time), so wake the agent once for the owner's messages still unanswered: no agent
+ * message replies to it (in_reply_to) and no agent message without a reply
+ * target came after it. Page messages answer nothing. This is not the "waiting messages delivered when the
+ * same stopped agent returns" step: it runs only on a pick. Never throws.
+ */
+export async function deliverUnanswered(
+  env: Env,
+  artifactId: string,
+  ownerId: string,
+): Promise<void> {
+  try {
+    const page = await stmt(
+      env.DB,
+      "select chat, comments from artifacts where id = ? and owner_id = ? and deleted_at is null",
+    )
+      .bind(artifactId, ownerId)
+      .first<{ chat: number | null; comments: number }>();
+    if (!page || !chatOn(page)) return;
+    const target = await chatAgentOf(env, artifactId);
+    if (!target?.answering || target.owner !== ownerId) return;
+    const { results } = await stmt(
+      env.DB,
+      `select m.id from chat_messages m
+       where m.artifact_id = ?1 and m.author_kind = 'user' and m.author_ref = ?2
+         and not exists (select 1 from chat_messages r
+           where r.artifact_id = ?1 and r.author_kind = 'agent'
+             and (r.in_reply_to = m.id or (r.in_reply_to is null and r.seq > m.seq)))
+       order by m.seq desc limit 20`,
+    )
+      .bind(artifactId, ownerId)
+      .all<{ id: string }>();
+    // Newest 20, so the coalesce key names the newest message; N is capped at 20.
+    const newest = results[0];
+    if (!newest) return;
+    await deliverNotice(env, target.owner, {
+      id: newId(),
+      kind: "chat",
+      from: NOTICE_SENDER,
+      artifactId,
+      url: appOrigin(env) + viewerPath(artifactId),
+      to: { namespace: target.namespace, name: target.name },
+      ...(target.ref.startsWith("role:")
+        ? { toRoleId: target.ref.slice(5) }
+        : { toIdentity: target.identityId }),
+      text: unansweredNoticeText(
+        artifactId,
+        results.map((r) => r.id).reverse(),
+      ),
+      coalesceKey: `chat:pick:${artifactId}:${newest.id}`,
+    });
+  } catch (e) {
+    logError("chat_deliver_unanswered_failed", e, { artifactId });
+  }
+}
+
 export async function postAgentChat(
   env: Env,
   artifactId: string,
