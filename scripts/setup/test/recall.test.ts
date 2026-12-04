@@ -118,6 +118,14 @@ describe("recall step", () => {
     expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
   });
 
+  it("an 'already exists' answer from create-metadata-index counts as done", async () => {
+    const w = world({ metaAlreadyExists: true });
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    expect(line(w, "recall").message).not.toContain("recall by meaning is off");
+    expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
+    expect(JSON.parse(w.files.get(STATE) ?? "").recall).toBe(true);
+  });
+
   it("a token without Vectorize permission keeps recall off and setup continues", async () => {
     const w = world({ vectorizeFails: "Authentication error (10000)" });
     expect(await run(HOSTS, w.deps, ROOT)).toBe(0);

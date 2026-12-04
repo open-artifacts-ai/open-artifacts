@@ -57,6 +57,8 @@ type World = {
   vectorize?: { name: string; meta?: Record<string, string> }[];
   /** Every `wrangler vectorize` call fails with this stderr (a token without Vectorize permission). */
   vectorizeFails?: string;
+  /** create-metadata-index answers 'already exists' and changes nothing. */
+  metaAlreadyExists?: boolean;
   /** Access organization: 403s for the wrangler token, or none at all. */
   org?: "forbidden" | "none" | "404";
   policies?: Obj[];
@@ -542,12 +544,18 @@ export function world(w: World = {}) {
         const vm = a.match(
           /^vectorize create-metadata-index ([\w-]+) --property-name=(\w+) --type=(\w+)$/,
         );
-        const vl = a.match(/^vectorize list-metadata-index ([\w-]+)$/);
+        const vl = a.match(/^vectorize list-metadata-index ([\w-]+) --json$/);
         if (a === "vectorize list --json")
           stdout = ` ⛅️ wrangler 4.151.1\n${JSON.stringify(vec.map((v) => ({ name: v.name })))}`;
         else if (vc) {
           vectorizeOps.push(a);
           vec.push({ name: vc[1] as string, meta: {} });
+        } else if (vm && w.metaAlreadyExists) {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: "vectorize.metadata_index.already_exists: already exists",
+          };
         } else if (vm) {
           vectorizeOps.push(a);
           const idx = vec.find((v) => v.name === vm[1]);
@@ -556,11 +564,15 @@ export function world(w: World = {}) {
         } else if (vl) {
           const idx = vec.find((v) => v.name === vl[1]);
           if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
-          stdout = `📋 Fetching metadata indexes...\n┌──────────────┬────────┐\n│ propertyName │ type   │\n├──────────────┼────────┤\n${Object.entries(
-            idx.meta,
-          )
-            .map(([k, t]) => `│ ${k} │ ${t} │`)
-            .join("\n")}\n└──────────────┴────────┘\n`;
+          // Real wrangler: --json prints [{ propertyName, indexType }] with no banner.
+          stdout = JSON.stringify(
+            Object.entries(idx.meta).map(([k, t]) => ({
+              propertyName: k,
+              indexType: t,
+            })),
+            null,
+            2,
+          );
         } else return { code: 1, stdout: "", stderr: `unknown: ${a}` };
       } else if (a.startsWith("secret list ")) {
         if (!secrets)

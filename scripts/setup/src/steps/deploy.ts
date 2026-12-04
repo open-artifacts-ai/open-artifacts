@@ -91,6 +91,8 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
     out.push(
       `${lost.join(" and ")} (thumbnails): pass --browser to keep them, or --no-browser to remove them`,
     );
+  // Binding type strings "ai" and "vectorize" match what wrangler uploads in
+  // the Worker metadata (wrangler source, bindings for AI and Vectorize).
   const recallLost = [
     has("ai", "AI") && cfg.ai?.binding !== "AI" && "AI",
     has("vectorize", "RECALL_INDEX") &&

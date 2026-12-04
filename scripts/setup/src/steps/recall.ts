@@ -28,11 +28,18 @@ async function look(ctx: Ctx) {
   ) as { name: string }[];
   if (!list.some((i) => i.name === name))
     return { name, exists: false, have: new Set<string>() };
-  const out = await ctx.wrangler(["vectorize", "list-metadata-index", name]);
-  // A table row: │ u │ String │
-  const have = new Set(
-    [...out.matchAll(/^\W*(\w+)\s*[│|]\s*\w+/gm)].map((m) => m[1] as string),
-  );
+  // Real wrangler (checked in its source): --json prints a bare array of
+  // { propertyName, indexType } with no banner.
+  const out = await ctx.wrangler([
+    "vectorize",
+    "list-metadata-index",
+    name,
+    "--json",
+  ]);
+  const rows = JSON.parse(out.replace(/^[^[{]*(?=[[{])/, "")) as {
+    propertyName: string;
+  }[];
+  const have = new Set(rows.map((r) => r.propertyName));
   return { name, exists: true, have };
 }
 
@@ -92,13 +99,18 @@ export const recall: Step = {
         ]);
       for (const [prop, type] of RECALL_META)
         if (!r.have.has(prop))
-          await ctx.wrangler([
-            "vectorize",
-            "create-metadata-index",
-            n,
-            `--property-name=${prop}`,
-            `--type=${type}`,
-          ]);
+          await ctx
+            .wrangler([
+              "vectorize",
+              "create-metadata-index",
+              n,
+              `--property-name=${prop}`,
+              `--type=${type}`,
+            ])
+            .catch((e: Error) => {
+              // Already created (a rerun, or a listing that lagged): fine.
+              if (!/already exists/i.test(e.message)) throw e;
+            });
       ctx.opts.recall = true;
       state.recall = true;
       if (r.exists && RECALL_META.every(([p]) => r.have.has(p)))
