@@ -12,7 +12,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
-import { list, publish } from "../src/services/artifacts.js";
+import { list, publish, softDelete } from "../src/services/artifacts.js";
 import {
   createSealedFolder,
   createSealedPage,
@@ -40,6 +40,7 @@ let userId: string;
 let client: Client;
 let memId: string;
 let normalId: string;
+let trashedMemId: string;
 
 beforeAll(async () => {
   const l = await login(`mx-${tag}@x.com`);
@@ -69,6 +70,14 @@ beforeAll(async () => {
     null,
   );
   normalId = normal.id;
+  const tm = await createSealedPage(E, member, proj.id, {
+    title: `Trashed memory ${word}`,
+    format: "markdown",
+    content: `${word} forgotten`,
+    comments: "everyone",
+  } as never);
+  trashedMemId = tm.id;
+  await softDelete(E, member, trashedMemId);
   // Last published by a named agent, so the agent-scan path reaches it.
   await env.DB.prepare(
     "update versions set agent_name=?, agent_via='g:memtest' where artifact_id=?",
@@ -111,8 +120,20 @@ describe("MCP list_artifacts", () => {
         }),
       );
       expect(ids(r)).not.toContain(memId);
+      expect(ids(r)).not.toContain(trashedMemId);
       expect(ids(r)).toContain(normalId);
     }
+    // Control: the session-side service list does include the trashed one.
+    const open = await list(
+      E,
+      callerOf(member),
+      ListQuerySchema.parse({
+        scope: "mine",
+        includeDeleted: true,
+        limit: 100,
+      }),
+    );
+    expect(ids(open)).toContain(trashedMemId);
   });
 
   it("never returns it on the agent-scan path either", async () => {
@@ -166,6 +187,16 @@ describe("REST", () => {
     expect(ids(await get(cookie, searchPath))).toContain(memId);
   });
 
+  it("the trash list hides a trashed memory page from a token, not from the session", async () => {
+    const get = async (auth: string) => {
+      const r = await api(app, R.trash, auth);
+      expect(r.status).toBe(200);
+      return (await r.json()) as { items: { id: string }[] };
+    };
+    expect(ids(await get(token))).not.toContain(trashedMemId);
+    expect(ids(await get(cookie))).toContain(trashedMemId);
+  });
+
   it("the service flag is server-set: the query schema carries no excludeMemory", () => {
     expect(
       ListQuerySchema.parse({ excludeMemory: false } as never),
@@ -194,10 +225,19 @@ describe("MCP list_user_decisions", () => {
       await tool(client, "list_user_decisions", { q: "paprika" }),
     );
     expect(r.entries).toEqual([]);
+    // Control: the same query through MCP finds a word typed on a normal page.
+    await api(app, R.comments(normalId), cookie, {
+      method: "POST",
+      body: { body: `Typed ${word} paprika`, anchor: { kind: "note" } },
+    });
+    const ctl = sc<{ entries: unknown[] }>(
+      await tool(client, "list_user_decisions", { q: "paprika" }),
+    );
+    expect(ctl.entries).toHaveLength(1);
     const { listUserDecisions } = await import("../src/services/user-words.js");
     const open = await listUserDecisions(E, callerOf(member), null, {
       q: "paprika",
     } as never);
-    expect(open.entries).toHaveLength(1);
+    expect(open.entries).toHaveLength(2);
   });
 });

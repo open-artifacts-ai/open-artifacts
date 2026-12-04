@@ -67,6 +67,7 @@ export async function listTrash(
   env: Env,
   c: Caller,
   q: TrashQuery,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Page<TrashItem>> {
   if (c.kind !== "user") throw new ApiError("unauthorized", "Login required");
   const { user } = c;
@@ -108,6 +109,8 @@ export async function listTrash(
       and(
         eq(artifacts.ownerId, user.id),
         sql`+${artifacts.spaceId} = ${user.id}`,
+        // Agents and tokens never list the owner's memory items (#1218).
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
       ) as SQL,
     );
   // A sealed page (memory) is its personal owner's alone: a shared space's

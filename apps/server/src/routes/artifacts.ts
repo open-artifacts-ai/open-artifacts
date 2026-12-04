@@ -182,7 +182,11 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {
