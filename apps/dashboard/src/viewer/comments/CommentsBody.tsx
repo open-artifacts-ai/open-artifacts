@@ -1490,25 +1490,25 @@ function CommentComposer({
           const surface = slot ? "" : actions;
           const row =
             buttonsRight || personal ? (
-            <div
-              data-oa-actions=""
-              className={`flex flex-col gap-2 ${surface}`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                data-oa-actions=""
+                className={`flex flex-col gap-2 ${surface}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
                   {attach && !personal && <AttachButton d={pics} />}
-                {typeof lead === "function"
-                  ? lead({
+                  {typeof lead === "function"
+                    ? lead({
                         agentMentioned: mentionedNow.some(
                           (k) => !isPersonKey(k),
                         ),
-                      picturesOnly:
-                        text.trim() === "" && attach && pics.items.length > 0,
-                    })
-                  : lead}
-                {attach && <UploadStatus d={pics} />}
+                        picturesOnly:
+                          text.trim() === "" && attach && pics.items.length > 0,
+                      })
+                    : lead}
+                  {attach && <UploadStatus d={pics} />}
                   {card && !personal && !(attach && pics.uploading > 0) && (
-                  <SendHint id={hintId} />
-                )}
+                    <SendHint id={hintId} />
+                  )}
                   <div
                     className={
                       personal
@@ -1516,38 +1516,38 @@ function CommentComposer({
                         : "ml-auto flex items-center gap-2"
                     }
                   >
-                  {extra}
+                    {extra}
                     {personal && attach && <AttachButton d={pics} />}
-                  {cancelBtn}
-                  <Button
-                    size="xs"
-                    className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy || waitingSubmit}
-                    onClick={() => void go()}
-                  >
-                    {checking || waitingSubmit ? "Checking names…" : submit}
-                  </Button>
+                    {cancelBtn}
+                    <Button
+                      size="xs"
+                      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+                      disabled={!canSend || busy || waitingSubmit}
+                      onClick={() => void go()}
+                    >
+                      {checking || waitingSubmit ? "Checking names…" : submit}
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div
-              data-oa-actions=""
-              className={`flex flex-wrap items-center gap-2 ${surface}`}
-            >
-              {attach && <AttachButton d={pics} />}
-              {attach && <UploadStatus d={pics} />}
-              <Button
-                size="xs"
-                disabled={!canSend || busy || waitingSubmit}
-                onClick={() => void go()}
+            ) : (
+              <div
+                data-oa-actions=""
+                className={`flex flex-wrap items-center gap-2 ${surface}`}
               >
-                {checking || waitingSubmit ? "Checking names…" : submit}
-              </Button>
-              {extra}
-              {cancelBtn}
-            </div>
-          );
+                {attach && <AttachButton d={pics} />}
+                {attach && <UploadStatus d={pics} />}
+                <Button
+                  size="xs"
+                  disabled={!canSend || busy || waitingSubmit}
+                  onClick={() => void go()}
+                >
+                  {checking || waitingSubmit ? "Checking names…" : submit}
+                </Button>
+                {extra}
+                {cancelBtn}
+              </div>
+            );
           return slot ? createPortal(row, slot) : row;
         })()}
     </div>

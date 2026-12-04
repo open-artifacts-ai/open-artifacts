@@ -16,7 +16,7 @@ const shot = async (
 
 test.use({ timezoneId: "UTC" });
 
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`${w} ${theme}: decided ask stays a card`, async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));

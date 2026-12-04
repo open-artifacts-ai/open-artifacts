@@ -79,7 +79,7 @@ async function open(page: Page, url: string, w: number) {
 
 test.use({ timezoneId: "UTC" });
 
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     for (const v of VIEWERS) {
       test(`${v.name} ${w} ${theme}`, async ({ page }) => {
@@ -138,7 +138,7 @@ for (const w of [1280, 390]) {
 }
 
 // The decider decides live on the open card, then adds to the answer.
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`decider live ${w} ${theme}`, async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
@@ -301,7 +301,9 @@ test.describe("decided card per viewer", () => {
     page,
   }) => {
     const c = await card(page, U, "Monthly or yearly on the invoice?");
-    await expect(c.locator("[data-ask-decider]")).toContainText("decides");
+    await expect(c.locator("[data-ask-decider]")).toContainText(
+      "asked Sam Rivera to decide",
+    );
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
     await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
   });
