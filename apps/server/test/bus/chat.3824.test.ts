@@ -20,7 +20,7 @@ import {
 import { listChat, pageChatOn } from "../../src/services/chat.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { clearBilling, fakeBilling } from "../billing-helpers.js";
-import { api } from "../helpers.js";
+import { api, fetchAndWait } from "../helpers.js";
 import { close, connect, E, textOf, tool } from "../mcp-helpers.js";
 import {
   daemon,
@@ -358,6 +358,14 @@ describe("page chat is off unless FEATURES includes page_chat (#3910)", () => {
         chat: true,
         can: { chat: true },
       });
+      // Reserve a picture while chat is on; the signed PUT must still refuse once off.
+      const reserved = await api(app, R.chatPictures(s.id), s.owner.cookie, {
+        method: "POST",
+        body: { type: "image/png", bytes: 10 },
+      });
+      expect(reserved.status).toBe(201);
+      const { url: signedUpload } = (await reserved.json()) as { url: string };
+      const signed = new URL(signedUpload);
 
       // Off: each chat route is refused as chat off.
       const refusedCode = async (r: Response) => {
@@ -387,6 +395,22 @@ describe("page chat is off unless FEATURES includes page_chat (#3910)", () => {
             R.chatPictures(s.id),
             s.owner.cookie,
             { method: "POST", body: { type: "image/png", bytes: 10 } },
+            off,
+          ),
+        ),
+      ).toBe("chat_off");
+      expect(
+        await refusedCode(
+          await fetchAndWait(
+            app,
+            new Request(
+              `http://app.localhost${signed.pathname}${signed.search}`,
+              {
+                method: "PUT",
+                headers: { "content-length": "10" },
+                body: new Uint8Array(10),
+              },
+            ),
             off,
           ),
         ),
