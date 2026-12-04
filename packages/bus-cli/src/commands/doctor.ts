@@ -330,10 +330,13 @@ export async function doctor(ctx: Ctx): Promise<number> {
   }
 
   if (hub !== undefined) {
-    const { error, problem } = await health();
+    const { error, problem, recall } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
     else fail(c.hubNotReachable(hostOf(hub), error, "doctor"));
     if (problem !== undefined) fail(c.hubProblem(problem));
+    // An instance without the field predates recall by meaning: keywords only.
+    if (error === undefined && problem === undefined)
+      say(ctx, c.hubRecall(recall === "hybrid"));
   }
 
   const wiring = checkAdapters({

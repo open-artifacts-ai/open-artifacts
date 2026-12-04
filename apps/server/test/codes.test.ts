@@ -709,6 +709,22 @@ describe("loginCodeEmail", () => {
     expect(m.subject).not.toContain("1234");
   });
 
+  it.each([
+    ["github", "GitHub"],
+    ["microsoft", "Microsoft"],
+    ["apple", "Apple"],
+    ["google", "Google"],
+  ] as const)("names the method being added for %s", (provider, label) => {
+    const msg = loginCodeEmail({
+      code: "12345678",
+      instance: "Acme",
+      appHost: "a.test",
+      minutes: 10,
+      link: { provider, email: "member@a.test" },
+    });
+    for (const part of [msg.text, msg.html])
+      expect(part).toContain(`add ${label} as a sign-in method`);
+  });
   it("escapes the instance name", () => {
     const m = loginCodeEmail({
       code: "12345678",
