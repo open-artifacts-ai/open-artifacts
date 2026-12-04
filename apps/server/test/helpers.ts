@@ -7,10 +7,14 @@ import {
 import { env } from "cloudflare:workers";
 import { normalizeEmail } from "@oa/auth-core";
 import { newId, type Role } from "@oa/shared";
+import { callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { getDb } from "../src/db/client.js";
 import { users } from "../src/db/schema.js";
+import type { Env } from "../src/env.js";
+import { authorizePage } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import { getUser } from "../src/services/users.js";
 
 /** Inserts the user and mints a session cookie for them. */
 export async function login(
@@ -131,3 +135,23 @@ export const doAsPaid = (stub: unknown) =>
   runInDurableObject(stub as DurableObjectStub, (i) => {
     (i as unknown as { env: object }).env = PAID_ENV;
   });
+
+/**
+ * A comments proof minted for the page's owner, for tests whose viewer is a
+ * display persona with no access of its own (a guest mask, another member's
+ * faces): the viewer only shapes what is masked, the proof is who may read.
+ */
+export async function ownerProof<A extends "comments.read" | "comments.write">(
+  id: string,
+  action: A,
+) {
+  const E = env as unknown as Env;
+  const row = await E.DB.prepare(
+    "select owner_id as o from artifacts where id = ?",
+  )
+    .bind(id)
+    .first<{ o: string }>();
+  const owner = row ? await getUser(E, row.o) : null;
+  if (!owner) throw new Error(`no owner for ${id}`);
+  return authorizePage(E, callerOf(owner), id, action);
+}

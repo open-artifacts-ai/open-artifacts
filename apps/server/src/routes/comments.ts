@@ -42,6 +42,7 @@ import { readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
+import { authorizePage } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
@@ -134,15 +135,17 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
  * Authorization shared by every comment route: access for `action` (404
  * otherwise), then no embeds (403), then comments on (403 comments_off).
  */
-export async function open(
+export async function open<A extends PolicyAction>(
   c: Context<AppEnv>,
-  action: PolicyAction,
+  action: A,
   /** A write even though the policy floor is read access (delete). */
   write = action === "comments.write",
 ) {
   const id = c.req.param("id") ?? "";
   const who = caller(c);
-  const { level, artifact } = await authorize(c.env, who, id, action);
+  // The proof travels to the readers that release page content (page-reads).
+  const proof = await authorizePage(c.env, who, id, action);
+  const { level, artifact } = proof;
   if (isEmbedRequest(c.req.raw) || c.req.header("x-oa-embed") === "1")
     throw new ApiError("forbidden", "Comments are not available in an embed");
   if (artifact.comments !== 1)
@@ -151,7 +154,7 @@ export async function open(
   // (anonymous id header included) may read but never write.
   if (write && artifact.commentAccess === "signed-in" && !c.var.user)
     throw new ApiError("comments_signed_in_only", "Log in to comment.");
-  return { id, who, level, artifact };
+  return { id, who, level, artifact, proof };
 }
 
 /** The signed-in person, or a signed-out visitor's anonymous identity (minted when `mint`). */
@@ -374,6 +377,7 @@ export function mountComments(app: AppType): void {
       who: cw,
       level,
       artifact: art,
+      proof,
     } = await open(c, "comments.read");
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
@@ -403,9 +407,9 @@ export function mountComments(app: AppType): void {
         capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
-      return c.json(await listComments(c.env, id, q.data.status, v));
+      return c.json(await listComments(c.env, proof, q.data.status, v));
     return c.json(
-      await listComments(c.env, id, q.data.status, v, {
+      await listComments(c.env, proof, q.data.status, v, {
         ...(answeredSince !== undefined ? { answeredSince } : {}),
         ...(mentionedSince !== undefined ? { mentionedSince } : {}),
         ...(compact ? { compact } : {}),
@@ -458,7 +462,7 @@ export function mountComments(app: AppType): void {
     const loadHome = async (homeId: string): Promise<LoadedHome | null> => {
       if (homes.has(homeId)) return homes.get(homeId) ?? null;
       if (read >= ASK_SLOT_HOMES_MAX) return null;
-      const home = await authorize(c.env, who, homeId, "comments.read", {
+      const home = await authorizePage(c.env, who, homeId, "comments.read", {
         allowDeleted: true,
       }).catch(() => null);
       if (!home || home.artifact.deletedAt != null) {
@@ -477,7 +481,7 @@ export function mountComments(app: AppType): void {
       read += 1;
       const moderator = modOf(who, home.level, home.artifact);
       const { viewer } = await identity(c, homeId, false, moderator);
-      const list = await listComments(c.env, homeId, "all", {
+      const list = await listComments(c.env, home, "all", {
         ...viewer,
         owner: meetsLevel(home.level, "owner"),
       });
@@ -705,7 +709,13 @@ export function mountComments(app: AppType): void {
   });
 
   app.patch(THREAD, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const raw = StatusPatch.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
@@ -728,7 +738,7 @@ export function mountComments(app: AppType): void {
     }
     const out = await setStatus(
       c.env,
-      id,
+      proof,
       threadId,
       who,
       { ...viewer, owner: level === "owner" },

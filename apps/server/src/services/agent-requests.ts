@@ -16,7 +16,6 @@ import {
   type ListenAddBody,
   type ListenAddResult,
   type ListenEntry,
-  type ListensList,
   newId,
 } from "@oa/shared";
 import {
@@ -31,6 +30,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { listensFor } from "../page-reads/index.js";
 import type { HeldAgent } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -281,61 +281,6 @@ type ListenRow = {
   created_at: number;
 };
 
-/** The member's live "listens to" entries (not removed, not ended), newest first, with who and where by name. */
-export async function listListens(
-  env: Env,
-  ownerId: string,
-  now = Date.now(),
-): Promise<ListensList> {
-  const { results } = await stmt(
-    env.DB,
-    `select id, member_id, scope, artifact_id, space_id, until, created_at from agent_listens
-      where owner_id = ?1 and removed_at is null and until > ?2
-      order by created_at desc, id limit 500`,
-  )
-    .bind(ownerId, now)
-    .all<ListenRow>();
-  const entries: ListenEntry[] = [];
-  for (const r of results) {
-    // The held list's form: the name, else the email's local part, else "Someone".
-    const m = await stmt(
-      env.DB,
-      "select id, name, display_name as displayName, email from users where id = ?1",
-    )
-      .bind(r.member_id)
-      .first<{
-        id: string;
-        name: string | null;
-        displayName: string | null;
-        email: string;
-      }>();
-    if (!m) continue;
-    const art = r.artifact_id
-      ? await stmt(env.DB, "select id, title from artifacts where id = ?1")
-          .bind(r.artifact_id)
-          .first<{ id: string; title: string }>()
-      : null;
-    const sp = r.space_id
-      ? await stmt(env.DB, "select id, name from spaces where id = ?1")
-          .bind(r.space_id)
-          .first<{ id: string; name: string }>()
-      : null;
-    entries.push({
-      id: r.id,
-      member: {
-        id: m.id,
-        name: personName(m),
-      },
-      scope: r.scope,
-      artifact: art ?? null,
-      space: sp ?? null,
-      until: r.until,
-      createdAt: r.created_at,
-    });
-  }
-  return { entries };
-}
-
 const NO_LISTEN = "No such entry";
 
 async function ownEntry(
@@ -395,11 +340,13 @@ export async function removeListen(
  */
 export async function shortenListen(
   env: Env,
-  ownerId: string,
+  who: Caller,
   id: string,
   until: number,
   now = Date.now(),
 ): Promise<ListenEntry> {
+  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
+  const ownerId = who.user.id;
   const r = await ownEntry(env, ownerId, id, now);
   if (until <= now || until >= r.until)
     throw new ApiError(
@@ -427,9 +374,8 @@ export async function shortenListen(
       },
     ),
   ]);
-  const e = (await listListens(env, ownerId, now)).entries.find(
-    (x) => x.id === id,
-  );
+  // The entry as the list shows it: through the page-reads module.
+  const e = (await listensFor(env, who, now)).entries.find((x) => x.id === id);
   if (!e) throw new ApiError("not_found", NO_LISTEN);
   return e;
 }

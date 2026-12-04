@@ -47,6 +47,15 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  authorizePage,
+  type PageProof,
+  pageOf,
+  readableTitles,
+  readCommentThreads,
+  setThreadStatus,
+  storeCall,
+} from "../page-reads/index.js";
+import {
   askMembers,
   bodyOk,
   type HeldAgent,
@@ -59,6 +68,7 @@ import {
   type StoredAsk,
   type StoredComment,
   type StoredIdentity,
+  type StoredList,
   type StoredParticipant,
   type StoredParty,
   type StoredPick,
@@ -66,7 +76,7 @@ import {
   type StoredThread,
   signoffState,
 } from "../runtime/comments-store.js";
-import { runtimeCall, runtimeStub } from "../runtime/do.js";
+import { runtimeStub } from "../runtime/do.js";
 import {
   agentFace,
   agentOwnedBy,
@@ -315,27 +325,8 @@ const actorOf = (w: CommentWho): StoredActor =>
       }
     : { kind: "guest", ref: w.short, name: cleanGuestName(w.name) };
 
-/** Seconds in a "[retry:N]" the DO put on a rate_limited message. */
-const RETRY = /\s*\[retry:(\d+)\]$/;
-
 /** A DO call, its errors as ApiError; a 429 carries Retry-After. */
-async function call<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await runtimeCall(fn);
-  } catch (e) {
-    if (e instanceof ApiError && e.code === "rate_limited") {
-      const m = RETRY.exec(e.message);
-      if (m)
-        throw new ApiError(
-          "rate_limited",
-          e.message.replace(RETRY, ""),
-          e.details,
-          { "retry-after": m[1] as string },
-        );
-    }
-    throw e;
-  }
-}
+const call = storeCall;
 
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 
@@ -2026,7 +2017,7 @@ export async function listThread(
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  target: string | PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: {
@@ -2040,18 +2031,30 @@ export async function listComments(
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  target: string | PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since: CommentsSince,
 ): Promise<CommentList | CompactCommentList>;
 export async function listComments(
   env: Env,
-  artifactId: string,
+  target: string | PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
+  // A page id (tests, jobs) is authorized here for the viewer's caller; the
+  // routes and MCP pass the proof they minted.
+  const proof =
+    typeof target === "string"
+      ? await authorizePage(
+          env,
+          await viewerCaller(env, viewer),
+          target,
+          "comments.read",
+        )
+      : target;
+  const artifactId = pageOf(proof, "comments.read");
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
   const withCursor = since?.withCursor === true || sinceIso !== undefined;
@@ -2060,10 +2063,29 @@ export async function listComments(
   // compared with. Skip on a `since` delta read: partial threads are not the full set.
   const fullRead = status === "all" && sinceIso === undefined;
   const rows = fullRead ? await askRows(env, artifactId) : null;
-  const r = await call(() =>
-    stub(env, artifactId).commentsList(status, sinceIso),
+  // The threads come from the page-reads module: what this returns is
+  // released only after its recheck of the caller as they are now.
+  return readCommentThreads(
+    env,
+    proof,
+    { status, ...(sinceIso !== undefined ? { since: sinceIso } : {}) },
+    async (r) => {
+      if (rows)
+        await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
+      return presentList(env, artifactId, viewer, since, withCursor, r);
+    },
   );
-  if (rows) await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
+}
+
+/** listComments' response from the stored list, masked for the viewer. */
+async function presentList(
+  env: Env,
+  artifactId: string,
+  viewer: CommentViewer,
+  since: CommentsSince | undefined,
+  withCursor: boolean,
+  r: StoredList,
+): Promise<CommentList | CompactCommentList> {
   const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
   const m = since?.mentionedSince;
@@ -4536,37 +4558,59 @@ async function fillReplacedTitles(
   if (!user) return;
   // The request's own caller (its cap included), never a fresh uncapped one.
   const caller = viewer.caller ?? callerOf(user);
-  const titles = new Map<string, string | null>();
+  // The title only where the caller may read that page now, in the statement
+  // that returns it (page-reads module).
+  const titles = await readableTitles(
+    env,
+    caller,
+    refs.map((r) => r.artifactId),
+  );
   for (const r of refs) {
-    if (!titles.has(r.artifactId)) {
-      const a = await accessLevel(env, caller, r.artifactId);
-      titles.set(r.artifactId, a ? a.artifact.title : null);
-    }
     const title = titles.get(r.artifactId);
     if (title) r.title = title;
   }
 }
 
-/** Resolve or reopen. */
+/**
+ * Resolve or reopen. The thread it returns comes through the page-reads
+ * module: released only after a recheck of the caller as they are now. A page
+ * id (tests, jobs) is authorized here for the viewer's caller first.
+ */
 export async function setStatus(
   env: Env,
-  artifactId: string,
+  target: string | PageProof<"comments.write">,
   threadId: string,
   who: CommentWho,
   viewer: CommentViewer,
   status: CommentStatus,
 ): Promise<Thread> {
-  const t = await call(() =>
-    stub(env, artifactId).commentsStatus({
-      threadId,
-      status,
-      actor: actorOf(who),
-      rate: rateKeyOf(who),
-    }),
+  const proof =
+    typeof target === "string"
+      ? await authorizePage(
+          env,
+          await viewerCaller(env, viewer),
+          target,
+          "comments.write",
+        )
+      : target;
+  const artifactId = pageOf(proof, "comments.write");
+  return setThreadStatus(
+    env,
+    proof,
+    { threadId, status, actor: actorOf(who), rate: rateKeyOf(who) },
+    async (t) => {
+      await indexStatus(env, artifactId, threadId, status);
+      invalidateAskSlotsCache(artifactId);
+      return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
+    },
   );
-  await indexStatus(env, artifactId, threadId, status);
-  invalidateAskSlotsCache(artifactId);
-  return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
+}
+
+/** The viewer's caller: the request's own, else the user as loaded, else signed out. */
+async function viewerCaller(env: Env, viewer: CommentViewer): Promise<Caller> {
+  if (viewer.caller) return viewer.caller;
+  if (viewer.userId === null) return { kind: "anonymous" };
+  return callerOf(await getUser(env, viewer.userId));
 }
 
 /**

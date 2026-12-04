@@ -48,7 +48,7 @@ import { follow } from "../src/services/follows.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
-import { login } from "./helpers.js";
+import { login, ownerProof } from "./helpers.js";
 
 // #2577: the server-data gaps: held editedAt and the allow's Undo entry id
 // (both opt-in), the asker's request facts, and an agent reply's askedBy.
@@ -190,7 +190,8 @@ const held = async (id: string, details = false) =>
     (r) => r.artifact.id === id,
   );
 const threadsAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads;
+  (await listComments(E, await ownerProof(id, "comments.read"), "all", v))
+    .threads;
 const firstAs = async (id: string, v: CommentViewer) =>
   (await threadsAs(id, v))[0]?.comments[0];
 /** The daemon's ack of a mention. */
