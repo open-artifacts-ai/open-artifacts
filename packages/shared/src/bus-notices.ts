@@ -81,9 +81,10 @@ export type BusNotice = {
   /**
    * `comment` notices (#1752): the comment target (with `artifactId` and
    * `commentId`) whose delivery state the hub updates when the daemon acks
-   * or refuses the notice.
+   * or refuses the notice. `answer` is the decision notice to the asking
+   * agent (#3797): its key names the decision it tells.
    */
-  target?: { kind: "mention" | "asker" | "reply"; key: string };
+  target?: { kind: "mention" | "asker" | "reply" | "answer"; key: string };
 };
 
 const BUS_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$/;

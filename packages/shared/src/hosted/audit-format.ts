@@ -28,6 +28,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
 export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   // Logins
   "auth.signin": "logins",
+  "auth.method_removed": "logins",
   "auth.broker_check": "logins",
 
   // Members and roles
@@ -365,6 +366,24 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     if (provider === "code") return "Signed in with an email code";
     if (provider === "access") return "Signed in with Cloudflare Access";
     return "Signed in";
+  },
+  "auth.method_removed": (e) => {
+    const provider = str(e.detail?.provider);
+    const name =
+      provider === "google"
+        ? "Google"
+        : provider === "microsoft"
+          ? "Microsoft"
+          : provider === "github"
+            ? "GitHub"
+            : provider === "apple"
+              ? "Apple"
+              : provider === "access"
+                ? "Cloudflare Access"
+                : null;
+    return name
+      ? `Removed the ${name} sign-in method`
+      : "Removed a sign-in method";
   },
   "auth.broker_check": () =>
     "Checked the sign-in and directory broker connection",

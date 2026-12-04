@@ -8,6 +8,7 @@ import { ChatReadOnly } from "./chat/ChatReadOnly";
 import "./chat/chat.css";
 import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
 import { ChatMessages } from "./chat/ChatMessages";
+import { ChatStopped } from "./chat/ChatStopped";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
@@ -120,7 +121,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       aria-label="Chat"
       className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4"
     >
-      {!conversation.answering && (
+      {!conversation.answering && conversation.agent === null && (
         <div className="flex flex-col items-start gap-2">
           <p>No agent is answering.</p>
           {comments.chatOwner &&
@@ -151,6 +152,36 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         ownerId={comments.chatOwnerId}
         ownerName={comments.chatOwnerName}
       />
+      {/* #3823: after the messages, as the mock draws it. */}
+      {!conversation.answering && conversation.agent !== null && (
+        <>
+          <ChatStopped
+            agent={conversation.agent}
+            owner={!!comments.chatOwner}
+            action={
+              !comments.capped &&
+              !picking && (
+                <button
+                  type="button"
+                  className="btn p"
+                  onClick={() => setPicking(true)}
+                >
+                  Pick an agent
+                </button>
+              )
+            }
+          />
+          {comments.chatOwner && !comments.capped && picking && (
+            <AgentPicker
+              id={id}
+              onSaved={() => {
+                setPicking(false);
+                void refresh();
+              }}
+            />
+          )}
+        </>
+      )}
       {!comments.chatCanWrite && (
         <ChatReadOnly
           who={

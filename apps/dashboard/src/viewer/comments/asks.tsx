@@ -958,7 +958,10 @@ function OptionWeighIns({
               <WeighFace a={p.by} />
             </span>
           ))}
-          <span data-weigh-names="">
+          <span
+            data-weigh-names=""
+            className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+          >
             {plain.map(name).join(", ")}
             {decided ? " weighed in" : ""}
           </span>
@@ -972,14 +975,20 @@ function OptionWeighIns({
           data-own-words-row=""
           data-faces={1}
           data-view-by={p.by.id ?? p.by.name}
-          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+          className={`mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
-          <span data-weigh-names="">
+          <span
+            data-weigh-names=""
+            className="max-w-full min-w-0 [overflow-wrap:anywhere]"
+          >
             {name(p)}
             {decided ? " weighed in" : ""}
           </span>
-          <q data-own-words-text="" className="whitespace-pre-wrap">
+          <q
+            data-own-words-text=""
+            className="max-w-full min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
             {textOf(p)}
           </q>
         </span>
@@ -1483,7 +1492,28 @@ export function AskBlock({
   const canAnswer = mine && !ask.closed;
   // "Something else", always drawn last; an agent's own "Other" stays a normal option.
   const ownId = OWN_ID;
-  const options = optionsWithOwn(ask);
+  // #3796 (mock 72J9, "Only the decider gets them"): only the decider is
+  // offered "Something else": role "decide", or a personal ask the viewer was
+  // asked and decides. Weighers, unaddressed readers (role absent), the
+  // asker's user when not the decider, guests and signed-out get no row. A
+  // recorded own-words decision still draws its row to show the decision.
+  const isDecider =
+    ask.role === "decide" ||
+    (ask.role === undefined &&
+      ask.to.some((a) => a.me) &&
+      (!ask.decider || !!ask.decider.me));
+  // Never on a risky ask, and not once an option is the decision (Change
+  // reopens the options, and the row with them).
+  const offerOwn =
+    isDecider &&
+    !isRiskyAsk(ask) &&
+    (!ask.answer || isSendingAnswer(ask.answer) || changing);
+  const options =
+    offerOwn ||
+    textOf(ask.answer) !== undefined ||
+    (ask.picks ?? []).some((p) => textOf(p))
+      ? optionsWithOwn(ask)
+      : ask.options;
   const pickedIdx = options.findIndex((o) => o.id === picked);
   const pickedOpt = options[pickedIdx];
   // The decision itself (the decider's pick), for the closed line and the tick.
@@ -1528,7 +1558,6 @@ export function AskBlock({
   const letters = showLetters(ask.options);
   // the decider's own words are the decision: one green card, the options folded.
   const ownDecided =
-    !weighing &&
     !!ask.answer &&
     optionIdOf(ask.answer) === ownId &&
     !!answerWords &&
@@ -1702,7 +1731,7 @@ export function AskBlock({
             >
               <span
                 data-own-words-text=""
-                className="font-semibold break-words whitespace-pre-wrap"
+                className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
               >
                 {answerWords}
               </span>
@@ -1717,6 +1746,13 @@ export function AskBlock({
                     : `${ask.answer.by.name}'s own words, not one of the options.`}
               </span>
             </div>
+          )}
+          {ownDecided && (
+            // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
+            <OptionWeighIns
+              views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
+              decided
+            />
           )}
           <Fold on={ownDecided} n={ask.options.length}>
             <ul
@@ -1734,6 +1770,22 @@ export function AskBlock({
                 )
                   return null;
                 const isOwn = o.id === ownId;
+                // The green box above is the written decision; the fold lists only the original options.
+                if (isOwn && ownDecided) return null;
+                // Not offered here (#3796), but weigh-ins in own words keep their author rows (#3794).
+                if (isOwn && !offerOwn && textOf(ask.answer) === undefined) {
+                  const typed = views.filter(
+                    (p) => optionIdOf(p) === o.id && textOf(p),
+                  );
+                  return typed.length === 0 ? null : (
+                    <li key={o.id}>
+                      <OptionWeighIns
+                        views={typed}
+                        decided={!!ask.answer && !isSendingAnswer(ask.answer)}
+                      />
+                    </li>
+                  );
+                }
                 const rec = ask.recommended?.optionId === o.id;
                 const why = rec ? ask.recommended?.why : undefined;
                 const whyId = why ? `${qid}-why` : undefined;
@@ -1744,7 +1796,9 @@ export function AskBlock({
                   !isSendingAnswer(ask.answer);
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
-                const ownDecided = (p: NonNullable<AskT["picks"]>[number]) =>
+                const isOwnDecisionPick = (
+                  p: NonNullable<AskT["picks"]>[number],
+                ) =>
                   !!(
                     optBox &&
                     isDecision &&
@@ -1900,7 +1954,9 @@ export function AskBlock({
                           {!bars && (
                             <OptionWeighIns
                               views={views.filter(
-                                (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                                (p) =>
+                                  optionIdOf(p) === o.id &&
+                                  !isOwnDecisionPick(p),
                               )}
                               decided={
                                 !!ask.answer && !isSendingAnswer(ask.answer)
@@ -1963,7 +2019,8 @@ export function AskBlock({
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
                         views={views.filter(
-                          (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                          (p) =>
+                            optionIdOf(p) === o.id && !isOwnDecisionPick(p),
                         )}
                         total={views.length}
                         bars={bars}

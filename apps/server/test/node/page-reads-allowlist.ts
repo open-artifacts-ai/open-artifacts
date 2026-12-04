@@ -36,6 +36,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       loadAccess: 1,
       publishTarget: 9,
       rankSql: 1,
+      readableTitles: 13,
       readsSharesSql: 2,
       requireAccess: 2,
       roleRankQuery: 8,
@@ -68,7 +69,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [155308161aad] export const ROUTE_POLICY: Readonly<Record<string, Po...": 9,
+      "ROUTE_POLICY [83197a90415b] export const ROUTE_POLICY: Readonly<Record<string, Po...": 9,
       "TOOL_POLICY [46080d1597e7] export const TOOL_POLICY: Readonly<Record<string, Pol...": 3,
     },
   },
@@ -321,9 +322,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      "renderSkillPartTemplate [1c575cbfa413] export function renderSkillPartTemplate( part: SkillP...": 1,
+      "renderSkillPartTemplate [46cd498d41b8] export function renderSkillPartTemplate( part: SkillP...": 1,
       'renderSkillPartTemplate [49f76f4dd245] return `${header("Formats, uploads, sharing and error...': 1,
-      'renderSkillPartTemplate [9051eb63e8e4] return `${header("Working with other agents")}## Work...': 1,
+      'renderSkillPartTemplate [7bec959db6f6] return `${header("Working with other agents")}## Work...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [df5669aa5e18] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [e8ba9a5cc724] return `${header("Import artifacts from past chats")}...': 4,
@@ -335,8 +336,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [aa03d7f4cad5] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [ef6d14b782c9] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [ad4f752261f9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [f42868b79a77] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [9cfbcac37b24] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [7e674073e071] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -402,7 +403,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       "NO_SPACES_TEXT [3f0a078f5207] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 3,
-      'TOOL_DEFS [dccc4d0b8205] export const TOOL_DEFS = [ { name: "publish_artifact"...': 10,
+      'TOOL_DEFS [338eb0e20b2c] export const TOOL_DEFS = [ { name: "publish_artifact"...': 10,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
@@ -668,6 +669,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "services/chat.ts": {
     tag: "not yet moved",
     units: {
+      chatAgentLookup: 2,
       chatAgentOf: 1,
       deliverUnanswered: 4,
       getChatPicture: 3,
@@ -680,7 +682,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "services/comment-agents.ts": {
     tag: "not yet moved",
     units: {
+      "<imports>": 1,
       agentRoster: 2,
+      notifyAskPick: 3,
     },
   },
   "services/comment-anchor.ts": {
@@ -850,8 +854,12 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       admitLinkOnly: 2,
       codeEligibility: 2,
       codeRule: 1,
+      emailUsable: 2,
       linkEligibility: 3,
+      listSignInMethods: 2,
+      removeSignInMethod: 3,
       SHARED: 1,
+      signInMethodsFor: 2,
       UNSHARED: 1,
       unsharedGuest: 1,
     },

@@ -202,13 +202,25 @@ async function identity(
     const short = await readAnonId(c.env, artifactId, token);
     return {
       who: null,
-      viewer: { userId: null, short, moderator, guest: true },
+      viewer: {
+        userId: null,
+        short,
+        moderator,
+        guest: true,
+        caller: requestCaller(c),
+      },
       issued: null,
     };
   }
   const anon = await resolveAnonId(c.env, artifactId, token, true);
   if (!anon) throw new Error("anonId not minted");
-  const viewer = { userId: null, short: anon.short, moderator, guest: true };
+  const viewer = {
+    userId: null,
+    short: anon.short,
+    moderator,
+    guest: true,
+    caller: requestCaller(c),
+  };
   // The per-IP key the DO limits by (10 a minute): an IPv6 address by its /64.
   const key = ipKey(c.req.header("cf-connecting-ip") ?? "");
   if (!key)
