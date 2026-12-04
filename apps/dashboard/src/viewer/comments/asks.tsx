@@ -9,7 +9,11 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { ASK_PASS_REASON_MAX, viewerPath } from "@oa/shared";
+import {
+  ASK_PASS_REASON_MAX,
+  PRESENCE_PALETTE_SIZE,
+  viewerPath,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
@@ -900,6 +904,42 @@ function OptionViews({
 }
 
 /**
+ * #3794, mock 72J9 ".av.sm": a weigh-in face is an 18px filled round avatar
+ * with one white letter. People have no colour of their own, so it comes from
+ * the presence palette, stable per person. An agent keeps its tile.
+ */
+function WeighFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") {
+    return (
+      <FaceStack
+        faces={[
+          {
+            key: String(a.id ?? a.name),
+            round: false,
+            el: <AuthorFace a={a} small />,
+          },
+        ]}
+      />
+    );
+  }
+  const key = String(a.id ?? a.name);
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      style={{
+        backgroundColor: `var(--oa-presence-${h % PRESENCE_PALETTE_SIZE})`,
+      }}
+      className="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white"
+    >
+      {Array.from(a.name.trim())[0]?.toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
+/**
  * #3794, mock 72J9 "1 Decider": who weighed in on an option, as a face and a
  * name inside that option's box. Once it is decided the line reads "Priya
  * weighed in"; before, just "Priya". Four or more people draw bars instead.
@@ -921,15 +961,7 @@ function OptionWeighIns({
           data-view-by={p.by.id ?? p.by.name}
           className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
         >
-          <FaceStack
-            faces={[
-              {
-                key: String(p.by.id ?? p.by.name),
-                round: p.by.kind !== "agent",
-                el: <AuthorFace a={p.by} small />,
-              },
-            ]}
-          />
+          <WeighFace a={p.by} />
           {p.by.me ? "You" : p.by.name}
           {p.guest ? " (guest)" : ""}
           {decided ? " weighed in" : ""}
@@ -1700,11 +1732,13 @@ export function AskBlock({
                         variant="outline"
                         size="sm"
                         className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                          isDecision
-                            ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                            : sel
-                              ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                              : ""
+                          weighing && !sel
+                            ? "disabled:opacity-100"
+                            : isDecision
+                              ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
+                              : sel
+                                ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                : ""
                         }`}
                         disabled={
                           !canAnswer ||
@@ -1895,9 +1929,10 @@ export function AskBlock({
           {weighing && myPick && !answer.isPending && (
             <p className={TXT} data-ask-answer="">
               Your view is in.
+              {decider && !decider.me && !risky && ` ${decider.name} decides.`}
               {canAnswer && locked && (
                 <>
-                  {" · "}
+                  {" "}
                   <Button
                     size="xs"
                     variant="link"

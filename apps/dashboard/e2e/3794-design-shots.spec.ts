@@ -39,18 +39,38 @@ for (const width of [1280, 390]) {
       // Sam sees: weighing in. Priya's view is in A, as a face and a name.
       const weigh = card(page, "Which pricing table goes on the landing page?");
       await expect(box(weigh, "a").locator("[data-view-by=priya]")).toHaveText(
-        /^[A-Z]{1,2}Priya Nair$/,
+        /^PPriya Nair$/,
       );
       await expect(box(weigh, "a")).not.toContainText("weighed in");
       await expect(weigh.locator("[data-option-views]")).toHaveCount(0);
       await expect(weigh).not.toContainText("weighed in");
       await shot(weigh, `product-weighing-${width}-${theme}`);
+      // The face is the mock's .av.sm: 18px, filled, one letter.
+      const face = box(weigh, "a").locator(
+        "[data-view-by=priya] [data-avatar]",
+      );
+      await expect(face).toHaveCSS("width", "18px");
+      await expect(face).toHaveText("P");
+
+      // After picking B: your view sits in B, A keeps full contrast, and the
+      // footer reads "Your view is in. Maya decides. Change".
+      await box(weigh, "b").click();
+      const foot = weigh.locator("[data-ask-answer]");
+      await expect(foot).toHaveText(
+        /^Your view is in\. [\w ]+ decides\. Change$/,
+      );
+      await expect(foot).not.toContainText("·");
+      await expect(box(weigh, "b").locator("[data-view-by]")).toContainText(
+        "You",
+      );
+      await expect(box(weigh, "a")).toHaveCSS("opacity", "1");
+      await shot(weigh, `product-weighed-${width}-${theme}`);
 
       // Maya sees: deciding. Both views sit in the options they were made for.
       const decide = card(page, "Which hero image goes on the launch post?");
       await expect(box(decide, "a").locator("[data-view-by]")).toHaveCount(1);
       await expect(box(decide, "b").locator("[data-view-by=priya]")).toHaveText(
-        /^[A-Z]{1,2}Priya Nair$/,
+        /^PPriya Nair$/,
       );
       await expect(decide.locator("[data-option-views]")).toHaveCount(0);
       await shot(decide, `product-deciding-${width}-${theme}`);
@@ -68,10 +88,10 @@ for (const width of [1280, 390]) {
       const done = page.locator("[data-decision-thread]");
       await done.locator("[data-ask-decided]").click();
       await expect(box(done, "a").locator("[data-view-by=priya]")).toHaveText(
-        /^[A-Z]{1,2}Priya Nair weighed in$/,
+        /^PPriya Nair weighed in$/,
       );
       await expect(box(done, "b").locator("[data-view-by=dana]")).toHaveText(
-        /^[A-Z]{1,2}Dana Ortiz \(guest\) weighed in$/,
+        /^DDana Ortiz \(guest\) weighed in$/,
       );
       await expect(
         done.locator("[data-option-views] [data-view-by]"),
