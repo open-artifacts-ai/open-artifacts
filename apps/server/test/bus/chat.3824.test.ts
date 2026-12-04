@@ -101,13 +101,21 @@ async function scene() {
       method: "PATCH",
       body: { chatAgent },
     });
-  const seed = (kind: "agent" | "page" | "user", ref: string, text: string) =>
-    e.DB.prepare(
+  const seed = async (
+    kind: "agent" | "page" | "user",
+    ref: string,
+    text: string,
+    inReplyTo: string | null = null,
+  ) => {
+    const mid = newId();
+    await e.DB.prepare(
       `insert into chat_messages (id, artifact_id, seq, author_kind, author_ref, author_name, text, in_reply_to, done, suggested_by_page, created_at)
-       select ?, ?, coalesce(max(seq), 0) + 1, ?, ?, 'x', ?, null, 0, 0, ? from chat_messages where artifact_id = ?`,
+       select ?, ?, coalesce(max(seq), 0) + 1, ?, ?, 'x', ?, ?, 0, 0, ? from chat_messages where artifact_id = ?`,
     )
-      .bind(newId(), id, kind, ref, text, Date.now(), id)
+      .bind(mid, id, kind, ref, text, inReplyTo, Date.now(), id)
       .run();
+    return mid;
+  };
   return {
     owner,
     d,
@@ -147,7 +155,7 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
     }
   });
 
-  it("does not count messages an agent answered, a page message cutoff, or other people", async () => {
+  it("does not count messages a general agent reply answered, or other people", async () => {
     sent.length = 0;
     const s = await scene();
     try {
@@ -158,11 +166,61 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
       expect((await s.pick(s.live)).status).toBe(200);
       expect(sent).toHaveLength(1);
       expect(sent[0]?.text).toContain("has 1 unanswered");
-      // Nothing unanswered: a later pick sends nothing.
-      sent.length = 0;
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("counts both messages on a first pick after an unrelated page event", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      const m1 = await s.seed("user", s.owner.userId, "first");
+      const m2 = await s.seed("user", s.owner.userId, "second");
       await s.seed("page", "page", "the page spoke");
       expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text).toContain("has 2 unanswered");
+      expect(sent[0]?.coalesceKey).toBe(`chat:pick:${s.id}:${m2}`);
+      expect(m1).not.toBe(m2);
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("re-pick after only the first was answered notices the second; after both, nothing", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      const m1 = await s.seed("user", s.owner.userId, "first");
+      const m2 = await s.seed("user", s.owner.userId, "second");
+      await s.seed("agent", "someone", "re first", m1);
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text).toContain("has 1 unanswered");
+      expect(sent[0]?.coalesceKey).toBe(`chat:pick:${s.id}:${m2}`);
+      await s.seed("agent", "someone", "re second", m2);
+      sent.length = 0;
+      expect((await s.pick(s.live)).status).toBe(200);
       expect(sent).toHaveLength(0);
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("an agent message without inReplyTo clears the messages before it only", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      await s.seed("user", s.owner.userId, "first");
+      await s.seed("user", s.owner.userId, "second");
+      await s.seed("agent", "someone", "general reply");
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(0);
+      const m3 = await s.seed("user", s.owner.userId, "third");
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.coalesceKey).toBe(`chat:pick:${s.id}:${m3}`);
     } finally {
       await close(s.client);
     }
