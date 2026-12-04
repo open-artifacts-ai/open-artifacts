@@ -976,6 +976,53 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-own-words]")).toBeNull();
   });
 
+  it("#3795: a person weighing in never sees the decision action, before or after their pick", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          picks: [pick(priya, "b")],
+        },
+      ),
+    ]);
+    server.use(
+      http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, async () =>
+        HttpResponse.json({}),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Maya decides; you can weigh in");
+    const noDecisionAction = () => {
+      expect(
+        within(c).queryByRole("button", { name: "Decide: my own answer" }),
+      ).toBeNull();
+      expect(within(c).queryByText(/Something else/)).toBeNull();
+      expect(c.querySelector("[data-own-words-box]")).toBeNull();
+      expect(c.querySelector("[data-own-words-box]")).toBeNull();
+    };
+    noDecisionAction();
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    await waitFor(() => expect(within(c).queryByText(/decided/)).toBeNull());
+    noDecisionAction();
+  });
+
+  it("#3795: an unaddressed reader never sees the decision action", async () => {
+    serveThreads(() => [
+      askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(
+      within(c).queryByRole("button", { name: "Decide: my own answer" }),
+    ).toBeNull();
+    expect(c.querySelector("[data-own-words-box]")).toBeNull();
+  });
+
   it("#3796: the asker's user who is not the decider gets no Something else row", async () => {
     serveThreads(() => [
       askThread(
