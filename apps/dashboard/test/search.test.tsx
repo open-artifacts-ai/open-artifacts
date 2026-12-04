@@ -55,6 +55,43 @@ describe("Search", () => {
     expect(card.querySelector("mark")?.textContent).toBe("hit");
   });
 
+  it("finds collaborative docs beyond a page of other formats on legacy Markdown links", async () => {
+    const artifact = arts[0] as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/search", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        return cursor
+          ? page(
+              [
+                {
+                  ...artifact,
+                  format: "doc",
+                  title: "Collaborative writing",
+                  snippet: "",
+                },
+              ],
+              null,
+            )
+          : page(
+              [
+                {
+                  ...artifact,
+                  format: "code",
+                  title: "Code sample",
+                  snippet: "",
+                },
+              ],
+              "next",
+            );
+      }),
+    );
+    mount("/search?format=markdown");
+    expect(
+      await screen.findByRole("link", { name: "Collaborative writing" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Code sample" })).toBeNull();
+  });
+
   it("keeps ?q=007 as text", async () => {
     mount("/search?q=007");
     await waitFor(() => expect(searchReqs()).toHaveLength(1));

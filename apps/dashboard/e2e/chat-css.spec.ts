@@ -53,5 +53,57 @@ for (const scheme of ["light", "dark"] as const) {
       );
     }, Object.keys(tokens[scheme]));
     expect(got).toEqual(tokens[scheme]);
+
+    // The rendered rules, not just the tokens: TUC's .top strip and bubbles.
+    const rgb = (hex: string) => {
+      const h =
+        hex.length === 4
+          ? hex
+              .slice(1)
+              .split("")
+              .map((c) => c + c)
+              .join("")
+          : hex.slice(1);
+      const [r, g, b] = [0, 2, 4].map((i) =>
+        Number.parseInt(h.slice(i, i + 2), 16),
+      );
+      return `rgb(${r}, ${g}, ${b})`;
+    };
+    const rules = await page.evaluate(() => {
+      const panel = document.querySelector("#oa-panel-chat");
+      const bar = document.createElement("div");
+      bar.className = "oa-chat-bar";
+      bar.innerHTML = "<span>Fuel</span><span>Comments · <b>Chat</b></span>";
+      document.body.append(bar);
+      const me = document.createElement("div");
+      me.className = "b me";
+      me.innerHTML = "<small>You</small>hi";
+      panel?.append(me);
+      const s = getComputedStyle(bar);
+      const m = getComputedStyle(me);
+      const out = {
+        barFont: s.fontSize,
+        barPadding: s.padding,
+        barBorder: `${s.borderBottomWidth} ${s.borderBottomStyle} ${s.borderBottomColor}`,
+        barWeight: s.fontWeight,
+        boldColor: getComputedStyle(bar.querySelector("b") as Element).color,
+        meBackground: m.backgroundColor,
+        meRadius: m.borderRadius,
+        mePadding: m.padding,
+      };
+      bar.remove();
+      me.remove();
+      return out;
+    });
+    expect(rules).toEqual({
+      barFont: "12.5px",
+      barPadding: "8px 12px",
+      barBorder: `1px solid ${rgb(tokens[scheme]["--oa-chat-line"])}`,
+      barWeight: "600",
+      boldColor: rgb(tokens[scheme]["--oa-chat-fg"]),
+      meBackground: rgb(tokens[scheme]["--oa-chat-me"]),
+      meRadius: "12px",
+      mePadding: "7px 10px",
+    });
   });
 }

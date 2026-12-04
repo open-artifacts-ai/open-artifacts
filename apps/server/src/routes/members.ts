@@ -1,4 +1,5 @@
 import {
+  IdentityProviderSchema,
   type Member,
   MemberInviteSchema,
   MemberPatchSchema,
@@ -163,11 +164,17 @@ export function mountMembers(app: AppType): void {
     );
   });
 
-  // Literal so Hono infers :id; must equal R.memberIdentity(id, "google").
-  // Clears an identity_conflict: the member's next Google sign-in links afresh.
-  app.delete("/api/v1/members/:id/identities/google", async (c) => {
+  app.delete("/api/v1/members/:id/identities/:provider", async (c) => {
     const actor = requireManager(c);
-    await resetIdentity(c.env, actor, c.req.param("id"), execCtx(c));
+    const provider = IdentityProviderSchema.safeParse(c.req.param("provider"));
+    if (!provider.success) throw new ApiError("not_found", "Not found");
+    await resetIdentity(
+      c.env,
+      actor,
+      c.req.param("id"),
+      execCtx(c),
+      provider.data,
+    );
     return c.body(null, 204);
   });
 }
