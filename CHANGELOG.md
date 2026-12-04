@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.341.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.1...v0.341.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** remove Record as a decision and HTML pin comments ([#3931](https://github.com/open-artifacts-ai/open-artifacts/issues/3931)) ([bf292b2](https://github.com/open-artifacts-ai/open-artifacts/commit/bf292b2f021235514f53228648caafee7afdba10))
+
 ## [0.341.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.0...v0.341.1) (2026-12-04)
 
 
