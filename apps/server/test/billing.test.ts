@@ -951,6 +951,43 @@ describe("plan enforcement", () => {
     await client.close();
   });
 
+  it("caps a co-owner under solo and lapsed plans while preserving the billing contact", async () => {
+    await cache({});
+    const second = await login(`co-owner-${tag}@a.com`, "member");
+    const promoted = await send(R.member(second.userId), owner.cookie, {
+      method: "PATCH",
+      body: { role: "owner" },
+    });
+    expect(promoted.status).toBe(200);
+    try {
+      const cookie = `${sessionCookieName(env)}=${await signSession(
+        env,
+        second.userId,
+        Date.now(),
+        { provider: "access", epoch: 1 },
+      )}`;
+      await cache({ tier: "solo", trialEndsAt: mid - DAY, version: 2 });
+      expect((await getMe(cookie)).auth).toMatchObject({
+        readOnly: true,
+        cap: "plan",
+      });
+      expect((await publish(cookie)).status).toBe(403);
+      expect((await publish(owner.cookie)).status).toBe(201);
+      await readOnly();
+      expect((await getMe(cookie)).auth).toMatchObject({
+        readOnly: true,
+        cap: "plan",
+      });
+      expect((await publish(cookie)).status).toBe(403);
+      expect((await getMe(owner.cookie)).auth?.cap).toBeNull();
+    } finally {
+      await send(R.member(second.userId), owner.cookie, {
+        method: "PATCH",
+        body: { role: "member" },
+      });
+    }
+  });
+
   it("free: everyone but the owner is read-only (cap plan); the owner's own artifacts stay writable", async () => {
     await cache({ tier: "solo", trialEndsAt: mid - DAY, version: 2 });
     const me = await getMe(member.cookie);
