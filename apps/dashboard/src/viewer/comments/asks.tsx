@@ -768,7 +768,9 @@ export function AskHeader({ c }: { c: CommentT }) {
       <AuthorFace a={c.author} />
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
-          <b className="text-foreground">{c.author.name}</b> asks{who}
+          <b className="text-foreground">{c.author.name}</b>{" "}
+          {ask.answer && !isSendingAnswer(ask.answer) ? "asked" : "asks"}
+          {who}
           <span title={exactDate(c.createdAt)}>
             {" "}
             · {versionDate(c.createdAt)}
