@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.332.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.1...v0.332.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **auth:** enforce provider link and session safeguards ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#3774](https://github.com/open-artifacts-ai/open-artifacts/issues/3774)) ([264d8fe](https://github.com/open-artifacts-ai/open-artifacts/commit/264d8fe40bec14cd81f109d914d637cd43957abf))
+
 ## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
 
 
