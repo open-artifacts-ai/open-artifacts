@@ -20,12 +20,8 @@ import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logWarn } from "../log.js";
-import {
-  GRANT_TARGETS,
-  requestDrain,
-  withRevokeDrain,
-} from "../runtime/revoke-outbox.js";
+import { logError } from "../log.js";
+import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { enqueueIndex, publish, purgeNow } from "./artifacts.js";
 import { invalidateAskSlotsCacheAll } from "./ask-slots-cache.js";
@@ -55,22 +51,18 @@ export const RESTORE_ENQUEUE_MAX = 200;
 /** Trashed folders one purge pass removes. */
 export const PURGE_FOLDER_BATCH = 100;
 /**
- * D1 queries one purgeFolders call starts, leaf selects, batches and its
- * one drain included. A batch counts as one query; the
- * nightly cron shares 50 per invocation on Workers Free with every other
- * task (see OAUTH_SWEEP_QUERIES), so Free takes a small slice and a deep
- * tree empties over several nights. Paid has 1000.
+ * D1 queries one purgeFolders call may start, at most: a cap by plan. Each pass
+ * costs PURGE_PASS_QUERIES (the leaf select and the one batch, counted per
+ * statement as the nightly test counts), so Free empties one level a night
+ * and a deep tree takes several nights; the rest waits for the next call.
+ * Inside the nightly cron the call is also held to what is left of
+ * NIGHTLY_FOLDER_QUERIES (cron.ts), which it shares with the outbox backstop.
+ * An idle night costs one query. The purge starts no drain: the alarm its
+ * writes armed drains, and the nightly backstop runs after it with what is left.
  */
-export const PURGE_QUERIES = { free: 20, paid: 200 } as const;
-/**
- * The awaited drain at the end of a purge: its picks, ack and hasEntries,
- * and for each lapsed guest it takes (GRANT_TARGETS a run) the listing and
- * revoke of their OAuth grants, counted as two.
- */
-const PURGE_DRAIN_QUERIES = {
-  free: 6 + 2 * GRANT_TARGETS.free,
-  paid: 6 + 2 * GRANT_TARGETS.paid,
-} as const;
+export const PURGE_QUERIES = { free: 10, paid: 400 } as const;
+/** One pass: the leaf select, then the one batch of nine statements. */
+export const PURGE_PASS_QUERIES = 10;
 const DAY = 86_400_000;
 
 export type FolderRow = {
@@ -797,18 +789,25 @@ async function restoreIndex(
  * tree empties from the bottom, one level per pass.
  *
  * Bounded by PURGE_QUERIES D1 queries per call, counted as it goes: a pass
- * that cannot finish inside what is left stops BEFORE it deletes anything, and
- * the next call (tomorrow's cron) takes up where this left off. One awaited
- * drain at the end, never one per pass. Returns the number purged.
+ * that cannot finish inside what is left stops BEFORE it selects anything, and
+ * the next call (tomorrow's cron) takes up where this left off. Returns the
+ * number purged.
  */
-export async function purgeFolders(env: Env, now: number): Promise<number> {
+export async function purgeFolders(
+  env: Env,
+  now: number,
+  /** Queries to hold to (the nightly cron passes its slot), and a counter the caller reads after. */
+  budget: { queries?: number; spent?: { n: number } } = {},
+): Promise<number> {
   const cutoff = now - LIMITS.softDeleteDays * DAY;
-  let left =
-    PURGE_QUERIES[planOf(env.PLAN)] - PURGE_DRAIN_QUERIES[planOf(env.PLAN)];
+  const cap = PURGE_QUERIES[planOf(env.PLAN)];
+  let left = Math.min(cap, budget.queries ?? cap);
+  const spent = budget.spent ?? { n: 0 };
   let purged = 0;
   for (let pass = 0; pass < MAX_FOLDER_DEPTH; pass++) {
-    if (left < 2) break; // the leaf select and the batch
+    if (left < PURGE_PASS_QUERIES) break;
     left -= 1;
+    spent.n += 1;
     const { results } = await env.DB.prepare(
       `select f.id as id, f.space_id as spaceId from folders f
         where f.deleted_at is not null and f.deleted_at < ?1
@@ -821,12 +820,12 @@ export async function purgeFolders(env: Env, now: number): Promise<number> {
       .all<{ id: string; spaceId: string }>();
     if (!results.length) break;
     const ids = JSON.stringify(results.map((r) => r.id));
-    left -= 1;
+    left -= PURGE_PASS_QUERIES - 1;
+    spent.n += PURGE_PASS_QUERIES - 1;
     const out = await purgeFolderIds(env, ids, cutoff);
     purged += out;
     if (out === 0) break;
   }
-  if (purged > 0) await requestDrain(env, undefined);
   return purged;
 }
 
