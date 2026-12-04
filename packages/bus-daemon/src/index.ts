@@ -225,6 +225,7 @@ import {
 import { proposeReach, REACH_COPY } from "./reach.ts";
 import {
   isRestorableKind,
+  isStartableKind,
   mergeRestoreSessions,
   PendingLaunches,
   RESTORE_MAX_AGE_MS,
@@ -961,7 +962,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     replaces?: string;
     fromLaunch?: "replace" | "start";
   } => {
-    if (isRestorableKind(kind)) {
+    if (isStartableKind(kind)) {
       const prev = agents.byRef(ref);
       if (
         prev?.kind === kind &&
@@ -973,7 +974,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           nameChosen: prev.nameChosen === true,
         };
     }
-    if (!hasPrev && isRestorableKind(kind)) {
+    if (!hasPrev && isStartableKind(kind)) {
       const saved = restoreRows.find((r) => r.ref === ref && r.kind === kind);
       if (saved) {
         if (saved.sessionName === baseProposed)
@@ -2012,10 +2013,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     name: string,
     chosen: boolean,
   ) => {
-    const was = rec.sessionName ?? rec.proposedName;
+    const was =
+      rec.kind === "opencode" && chosen
+        ? rec.proposedName
+        : (rec.sessionName ?? rec.proposedName);
     if (name === "" || (rec.kind !== "codex" && name === rec.kind && !chosen))
       return;
     rec.sessionName = name;
+    // OpenCode's automatic first-turn title can arrive after a named launch.
+    if (rec.kind === "opencode" && rec.nameChosen && !chosen) return;
     if (name === was) {
       // A person can choose the existing title. Report the new provenance
       // once, without sending a duplicate rename.
@@ -4052,24 +4058,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }),
         ),
       );
-      const saved = restoreRows
-        .filter(
-          (s) =>
-            !liveRefs.has(s.ref) &&
-            !liveRoleKeys.has(roleScopeKey(s)) &&
-            now - s.savedAt <= RESTORE_MAX_AGE_MS,
+      const saved = restoreRows.flatMap((s) => {
+        if (
+          !isRestorableKind(s.kind) ||
+          liveRefs.has(s.ref) ||
+          liveRoleKeys.has(roleScopeKey(s)) ||
+          now - s.savedAt > RESTORE_MAX_AGE_MS
         )
-        .map((s) => ({
-          ref: s.ref,
-          kind: s.kind,
-          name: s.name,
-          cwd: s.cwd,
-          namespace: s.namespace,
-          global: s.global,
-          ...(s.instance !== undefined ? { instance: s.instance } : {}),
-          ...(s.nameChosen ? { name_chosen: true } : {}),
-          saved_at: s.savedAt,
-        }));
+          return [];
+        return [
+          {
+            ref: s.ref,
+            kind: s.kind,
+            name: s.name,
+            cwd: s.cwd,
+            namespace: s.namespace,
+            global: s.global,
+            ...(s.instance !== undefined ? { instance: s.instance } : {}),
+            ...(s.nameChosen ? { name_chosen: true } : {}),
+            saved_at: s.savedAt,
+          },
+        ];
+      });
 
       let cwdNs: Namespace | undefined;
       let cwdInst: string | undefined;
