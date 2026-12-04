@@ -820,6 +820,33 @@ describe("sealed folders", () => {
     ).toBe("not_found");
   });
 
+  it("a guest has no Memory: createSealedFolder and createSealedPage refuse with the 404 a non-member gets", async () => {
+    const g = await person("memguest", { role: "guest", cap: "guest" });
+    const stranger = await code(
+      createSealedFolder(OFF, "no-such-user", null, "Memory"),
+    );
+    expect(stranger).toBe("not_found");
+    expect(await code(createSealedFolder(OFF, g.id, null, "Memory"))).toBe(
+      stranger,
+    );
+    const rows = await OFF.DB.prepare(
+      "select count(*) as n from folders where space_id = ?",
+    )
+      .bind(g.id)
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+    const owner = await person("memhost");
+    const root = await createSealedFolder(OFF, owner.id, null, "Memory");
+    expect(
+      await code(
+        createSealedPage(OFF, g.m, root.id, {
+          title: "t",
+          format: "html",
+        } as never),
+      ),
+    ).toBe("not_found");
+  });
+
   it("a normal folder holding the name is folder_name_taken", async () => {
     const u = await person("mem3");
     await makeFolder(OFF, u.m, { name: "Memory" });
@@ -1520,7 +1547,7 @@ describe("a plan lock and the sealed root", () => {
         if (k === "prepare")
           return (sql: string) => {
             const preRead =
-              /select 1 from folders where space_id = \? and kind = 'sealed'/.test(
+              /select 1 from folders where space_id = \? and folders\.kind = 'sealed'/.test(
                 sql,
               ) || /collate nocase/.test(sql);
             if (preRead && !seen.has(sql)) {

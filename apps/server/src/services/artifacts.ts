@@ -67,7 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedRaw } from "../auth/sealed.js";
+import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -526,6 +526,7 @@ export async function publish(
       spaceId !== user.id
         ? roleRankQuery(env, callerOf(user), spaceId)
         : { sql: "", params: [] as unknown[] };
+    // page-read-ok: writer the create's insert re-checks in the statement that the sealed folder is live, in the caller's space and sealed; a boolean, no words
     stmts.push(
       db
         .prepare(
@@ -535,7 +536,7 @@ export async function publish(
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${
              opts.sealedFolderId
-               ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'sealed')"
+               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})`
                : ""
            }${guard}`,
         )
@@ -3088,22 +3089,23 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts from artifacts
+    `select id, rowid as rid, purge_attempts as attempts,
+       ${sealedRaw("artifacts")} as sealed from artifacts
      where deleted_at is not null and deleted_at < ?
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
   )
     .bind(cutoff, now, PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number }>();
+    .all<{ id: string; rid: number; attempts: number; sealed: number }>();
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   };
   let purged = 0;
-  for (const { id, rid, attempts } of results) {
+  for (const { id, rid, attempts, sealed } of results) {
     if (!canPurge(budget)) break;
     try {
-      if (await purgeOne(env, id, rid, cutoff, budget)) purged++;
+      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget)) purged++;
     } catch (e) {
       // One bad artifact must not block the rest; it is retried after a backoff.
       logError("purge_failed", e, { artifactId: id });
@@ -3126,6 +3128,7 @@ async function purgeOne(
   env: Env,
   id: string,
   rid: number,
+  sealed: boolean,
   cutoff: number,
   budget: PurgeBudget,
 ): Promise<boolean> {
@@ -3146,12 +3149,8 @@ async function purgeOne(
   }
   await destroyRuntime(env, id);
   // Memory leaves no trace in the audit log (#1499): a sealed page's purge
-  // writes no row and drops the rows it had. Read before the page goes.
-  const sealed = !!(await env.DB.prepare(
-    `select 1 as x from artifacts a where a.id = ? and ${sealedRaw("a")}`,
-  )
-    .bind(id)
-    .first());
+  // writes no row and drops the rows it had. `sealed` came with the page's
+  // row (the purge listing, or purgeNow's read), so it costs no call here.
   await env.DB.batch([
     ...(sealed ? [dropAuditOfPage(env, id)] : []),
     env.DB.prepare("delete from artifact_search where rowid = ?").bind(rid),
@@ -3191,10 +3190,10 @@ async function purgeOne(
  */
 export async function purgeNow(env: Env, id: string): Promise<boolean> {
   const row = await env.DB.prepare(
-    "select rowid as rid from artifacts where id = ?",
+    `select rowid as rid, ${sealedRaw("artifacts")} as sealed from artifacts where id = ?`,
   )
     .bind(id)
-    .first<{ rid: number }>();
+    .first<{ rid: number; sealed: number }>();
   if (!row) return true;
   const now = Date.now();
   await env.DB.prepare(
@@ -3202,7 +3201,7 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
   )
     .bind(now, id)
     .run();
-  return purgeOne(env, id, row.rid, now + 1, {
+  return purgeOne(env, id, row.rid, !!row.sealed, now + 1, {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   });

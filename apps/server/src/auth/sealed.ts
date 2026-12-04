@@ -51,6 +51,15 @@ export const sealedOkRaw = (alias: string, viewerId: string): string =>
 export const sealedRaw = (alias: string): string =>
   `exists (select 1 from folders sf where sf.id = ${alias}.folder_id and sf.kind = 'sealed')`;
 
+/** The kind word of a sealed folder, and the folder kinds: the one TypeScript home of the literal. */
+export const SEALED_KIND = "sealed" as const;
+export type FolderKind = "normal" | typeof SEALED_KIND;
+export const isSealedKind = (kind: string): boolean => kind === SEALED_KIND;
+
+/** The raw "this folder row is sealed" over a folders alias (or `folders` itself): a folder test, not a page read. */
+export const sealedKindRaw = (alias: string): string =>
+  `${alias}.kind = '${SEALED_KIND}'`;
+
 /** Earlier names, kept so every importer of the services path still works. */
 export const notSealedSql = notSealedRaw;
 export const sealedOkSql = sealedOkRaw;
