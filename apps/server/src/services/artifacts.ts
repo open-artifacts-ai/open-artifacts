@@ -104,7 +104,7 @@ import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
-import { resolveChatBinding } from "./chat.js";
+import { deliverUnanswered, resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -117,7 +117,7 @@ import {
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
-import { deleteFollowsStmt, notifyChanged } from "./follows.js";
+import { notifyChanged } from "./follows.js";
 import {
   type ManifestEntry,
   materialize,
@@ -1365,22 +1365,49 @@ function canComment(
   shareRole: ShareRole | null,
   spaceRank: number,
 ): boolean {
-  const cap = capOfCaller(caller);
   if (
-    !can(level, "comments.write", {
-      personal: false,
-      cap,
-      shareRole,
-      inheritedCommentAccess: inheritedCommentAccess(
-        caller,
-        out.visibility,
-        spaceRank,
-      ),
-    }) ||
+    !mayWriteComments(caller, level, out.visibility, shareRole, spaceRank) ||
     out.comments === false
   )
     return false;
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
+}
+
+/** The route policy's own check for comments.write (chat and comments share it). */
+function mayWriteComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+): boolean {
+  return can(level, "comments.write", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
+/**
+ * #3825: whether the caller may write in the page's chat. The same
+ * comments.write check the chat route enforces (a 404 otherwise), without the
+ * page's comments switch (chat has its own, #3828), and never for a signed-out
+ * visitor or a guest: guests read the chat but never write in it.
+ */
+function canChat(
+  caller: Caller,
+  level: AccessLevel,
+  out: Pick<ArtifactSummary, "visibility">,
+  shareRole: ShareRole | null,
+  spaceRank: number,
+): boolean {
+  if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
+  return mayWriteComments(caller, level, out.visibility, shareRole, spaceRank);
 }
 
 /**
@@ -1442,6 +1469,7 @@ export function withSpace<T extends ArtifactSummary>(
     dataWriters: out.dataWriters,
   });
   out.can.comment = canComment(caller, level, out, shareRole, sp?.rank ?? 0);
+  out.can.chat = canChat(caller, level, out, shareRole, sp?.rank ?? 0);
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0));
 }
@@ -1494,6 +1522,7 @@ export function withCan<T extends ArtifactSummary>(
     move: false,
     transfer: false,
     comment: canComment(caller, level, out, shareRole, spaceRank),
+    chat: canChat(caller, level, out, shareRole, spaceRank),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true));
@@ -2540,6 +2569,9 @@ export async function patch(
     }
     invalidateAskSlotsCache(id);
   }
+  // #3824: messages sent while no agent was picked go to the agent just picked.
+  if (typeof p.chatAgent === "string")
+    await later(ctx, deliverUnanswered(env, id, user.id));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
@@ -2643,22 +2675,69 @@ export async function publishSettings(
   };
 }
 
-/** Owner only (others 404). Sets deleted_at and drops the search row. */
+/** Longest `reason` a soft delete keeps in its audit row. */
+export const SOFT_DELETE_REASON_MAX = 200;
+
+/**
+ * Owner only (others 404). Sets deleted_at and drops the search row.
+ * `expectedVersion` makes the delete a compare-and-set on current_version in
+ * the same UPDATE (like #1216 on publish): a stale value is version_conflict
+ * naming the current version, a row that is gone is not_found. `reason` is
+ * kept in the audit row's detail (`note`; `reason` itself is reserved there).
+ */
 export async function softDelete(
   env: Env,
   user: Member,
   id: string,
   ctx?: Ctx,
+  opts: { expectedVersion?: number; reason?: string } = {},
 ): Promise<void> {
+  const { expectedVersion: ev, reason } = opts;
+  if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
+    throw bad("expectedVersion is a positive whole number.", "expectedVersion");
+  if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
+    throw bad(
+      `reason is at most ${SOFT_DELETE_REASON_MAX} characters.`,
+      "reason",
+    );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
-  await env.DB.batch([
+  const cas = ev !== undefined;
+  const now = Date.now();
+  // The authority the check above relied on: who owns it and which space it
+  // is in. A transfer or move changes these without bumping current_version,
+  // so every write below pins them (a lost race is a no-op, then not_found).
+  const held = "owner_id is ? and space_id is ?";
+  const heldArgs = [a.ownerId, a.spaceId];
+  // The delete right itself, re-read in SQL (the check above is a snapshot).
+  // It mirrors can("delete") (policy.ts: level owner or manager, uncapped).
+  // decide() gives owner only to the personal-space owner (space_id = their
+  // id, pinned above) and manager only through a shared-space manager role
+  // (own or Every-space or all-members, rank 3 via roleRankQuery, the helper
+  // publish's create path uses). Ownership of the row grants nothing: an
+  // Editor-role creator cannot delete. No org-admin or instance-admin path
+  // exists. The cap and status come from the users row: active, same role as
+  // at the check (guest and team roles differ), not restricted. The billing
+  // plan lock is not a stored right and stays as read at the check.
+  const role =
+    a.spaceId && a.spaceId !== user.id
+      ? roleRankQuery(env, callerOf(user), a.spaceId)
+      : null;
+  const can = `${
+    role ? ` and ${role.sql} >= 3` : ""
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)`;
+  const canArgs = [...(role ? role.params : []), user.id, user.role];
+  // After the UPDATE, only for the row this call just trashed: deleted_at is
+  // this call's stamp and the authority still matches.
+  const mine = `id = ? and deleted_at = ? and ${held}`;
+  const mineArgs = [id, now, ...heldArgs];
+  const res = await env.DB.batch([
     env.DB.prepare(
-      "delete from artifact_search where rowid = (select rowid from artifacts where id = ?)",
-    ).bind(id),
-    env.DB.prepare(
-      "update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null",
-    ).bind(Date.now(), id),
-    // Only when this call moved it to the trash (#824).
+      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
+        cas ? " and current_version = ?" : ""
+      }`,
+    ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
+    // Only when this call moved it to the trash (#824). Right after the
+    // UPDATE: it reads changes().
     audit(
       env,
       "artifact.delete",
@@ -2666,13 +2745,37 @@ export async function softDelete(
       userActor(user.id),
       {
         spaceId: a.spaceId,
+        ...(reason !== undefined && { detail: { note: reason } }),
         when: { sql: "changes() > 0", args: [] },
       },
     ),
+    env.DB.prepare(
+      `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
+    ).bind(...mineArgs),
     // #1292: deleting an artifact deletes its follows; an undelete doesn't
-    // bring them back. After the audit row, which reads changes().
-    deleteFollowsStmt(env, id),
+    // bring them back.
+    env.DB.prepare(
+      `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
+    ).bind(id, ...mineArgs),
   ]);
+  if (!res[0]?.meta.changes) {
+    // Nothing changed. Read it back with the same authority pin so a caller
+    // who lost authority learns nothing (no currentVersion).
+    const row = await env.DB.prepare(
+      `select current_version as v from artifacts where id = ? and deleted_at is null and ${held}${can}`,
+    )
+      .bind(id, ...heldArgs, ...canArgs)
+      .first<{ v: number }>();
+    if (cas) throw row ? versionConflict(row.v) : notFound();
+    // Plain delete: already trashed is a quiet no-op as before; a live row
+    // we no longer hold is not_found.
+    const live = await env.DB.prepare(
+      "select 1 from artifacts where id = ? and deleted_at is null",
+    )
+      .bind(id)
+      .first();
+    if (live) throw notFound();
+  }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id);
 }
