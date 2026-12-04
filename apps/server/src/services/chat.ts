@@ -241,8 +241,9 @@ const unansweredNoticeText = (artifactId: string, n: number): string =>
 /**
  * #3824: the owner just picked (or re-picked) the page's agent. Messages sent
  * while no agent was answering were never delivered (postChat notifies only at
- * post time), so wake the agent once for the owner's messages after the newest
- * agent or page message. This is not the "waiting messages delivered when the
+ * post time), so wake the agent once for the owner's messages still unanswered: no agent
+ * message replies to it (in_reply_to) and no agent message without a reply
+ * target came after it. Page messages answer nothing. This is not the "waiting messages delivered when the
  * same stopped agent returns" step: it runs only on a pick. Never throws.
  */
 export async function deliverUnanswered(
@@ -262,11 +263,12 @@ export async function deliverUnanswered(
     if (!target?.answering || target.owner !== ownerId) return;
     const { results } = await stmt(
       env.DB,
-      `select id from chat_messages
-       where artifact_id = ?1 and author_kind = 'user' and author_ref = ?2
-         and seq > coalesce((select max(seq) from chat_messages
-           where artifact_id = ?1 and author_kind in ('agent', 'page')), 0)
-       order by seq desc limit 20`,
+      `select m.id from chat_messages m
+       where m.artifact_id = ?1 and m.author_kind = 'user' and m.author_ref = ?2
+         and not exists (select 1 from chat_messages r
+           where r.artifact_id = ?1 and r.author_kind = 'agent'
+             and (r.in_reply_to = m.id or (r.in_reply_to is null and r.seq > m.seq)))
+       order by m.seq desc limit 20`,
     )
       .bind(artifactId, ownerId)
       .all<{ id: string }>();
