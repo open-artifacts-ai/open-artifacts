@@ -589,7 +589,9 @@ describe("asks on the comments column", () => {
         ],
       });
       expect(
-        within(c).getByText("Not decided. It's decided when Ada changes to Ready."),
+        within(c).getByText(
+          "Not decided. It's decided when Ada changes to Ready.",
+        ),
       ).toBeInTheDocument();
     });
     it("lets the asker close and ask one person while a signer is pending", async () => {

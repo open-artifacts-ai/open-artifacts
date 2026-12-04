@@ -28,13 +28,16 @@ const nameOf = (txt: string): string => {
 test("viewer matrix shots", async ({ page }) => {
   test.setTimeout(240_000);
   const facts: string[] = [];
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 720, 390]) {
     for (const theme of ["light", "dark"] as const) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
-      await page.getByRole("button", { name: /asks? for you$/ }).click();
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
       const cards = page
         .locator("[data-comment]")
         .filter({ has: page.locator("[data-signoff-head]") });
@@ -56,13 +59,16 @@ test("viewer matrix shots", async ({ page }) => {
     }
   }
   // Signed out: the page chrome is the visitor's; the server sends the card the reader's data (no `me`, no canSignOff).
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 720, 390]) {
     for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&as=signed-out`);
       await expect(page.getByText("Log in").first()).toBeVisible();
-      await page.getByRole("button", { name: /asks? for you$/ }).click();
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
       const cards = page
         .locator("[data-comment]")
         .filter({ has: page.locator("[data-signoff-head]") });
@@ -88,7 +94,10 @@ test("viewer matrix shots", async ({ page }) => {
 test("viewer actions", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
-  await page.getByRole("button", { name: /asks? for you$/ }).click();
+  await page
+    .getByRole("button", { name: /asks? for you$|comments/i })
+    .first()
+    .click();
   const cards = page
     .locator("[data-comment]")
     .filter({ has: page.locator("[data-signoff-head]") });

@@ -1,4 +1,5 @@
 // #3798 review: a split with a signer who has not answered. Real clicks, mock API.
+import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
@@ -27,7 +28,9 @@ test("Ready, Waiting, Not yet: the card names everyone still needed", async ({
   await expect(card.locator("[data-signoff-undecided]")).toHaveCount(0);
 
   await card.getByRole("button", { name: "Not yet", exact: true }).click();
-  await card.getByLabel("What needs to change?").fill("Review the approval email.");
+  await card
+    .getByLabel("What needs to change?")
+    .fill("Review the approval email.");
   await card.getByRole("button", { name: "Send reason" }).click();
 
   // Split, and the unanswered signer still reads Waiting.
@@ -73,5 +76,58 @@ test("the asker closes and asks one person on a split with an unanswered signer"
   );
   expect(tags).toEqual(["✓ Ready", "Waiting", "Not yet"]);
   await card.getByRole("button", { name: "Close and ask one person" }).click();
-  await expect(card.getByRole("button", { name: "Close and ask one person" })).toHaveCount(0);
+  await expect(
+    card.getByRole("button", { name: "Close and ask one person" }),
+  ).toHaveCount(0);
 });
+
+// Shots of the reviewer's scenario at each width and theme; PNGs only when DESIGN_SHOTS_DIR is set.
+const OUT = process.env.DESIGN_SHOTS_DIR;
+for (const width of [1280, 720, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`scenario shots at ${width}px in ${theme}`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
+      const card0 = page
+        .locator("[data-comment]")
+        .filter({ has: page.locator("[data-signoff-head]") })
+        .filter({
+          has: page
+            .locator("[data-signoff-row]", { hasText: "(you)" })
+            .filter({ hasText: "✓ Ready" }),
+        })
+        .filter({ hasText: "2 of 3" });
+      await expect(card0).toHaveCount(1);
+      const id = await card0.getAttribute("data-comment");
+      const card = page.locator(`[data-comment="${id}"]`);
+      const shot = async (name: string) => {
+        if (OUT) {
+          mkdirSync(OUT, { recursive: true });
+          await card.screenshot({
+            path: `${OUT}/product-${name}-${width}-${theme}.png`,
+          });
+        }
+      };
+      await shot("scenario-1-start");
+      await card.getByRole("button", { name: "Not yet", exact: true }).click();
+      await card
+        .getByLabel("What needs to change?")
+        .fill("Review the approval email.");
+      await card.getByRole("button", { name: "Send reason" }).click();
+      await expect(card.locator("[data-signoff-undecided]")).toBeVisible();
+      await shot("scenario-2-notyet");
+      await card.getByRole("button", { name: "Ready", exact: true }).click();
+      await expect(card.locator("[data-signoff-head]")).toContainText("2 of 3");
+      await shot("scenario-3-back");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
+  }
+}
