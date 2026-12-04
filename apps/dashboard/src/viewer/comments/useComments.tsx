@@ -66,6 +66,8 @@ export type CommentsApi = {
   chatEnabled?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
+  /** The page owner's user id: only the owner's own messages are bubbles (#3830). */
+  chatOwnerId?: string;
   /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
   viewerId?: string | null;
   canComment: boolean;
@@ -690,6 +692,7 @@ export function useCommentsController({
       chatEnabled,
       chatOwner: authed && !outsider && artifact.access === "owner",
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
+      chatOwnerId: artifact.owner.id,
       viewerId,
       canComment: mayComment,
       // #3376: any signed-in non-guest member who can comment may @-mention

@@ -155,6 +155,56 @@ it("draws the viewer's messages as a right bubble labelled You, matched by user 
   ).toBeVisible();
 });
 
+it("keeps a non-owner editor's own message plain on the shared draft, with no bubble", async () => {
+  const draft = arts.find((a) => a.title === "Shared draft");
+  if (!draft) throw new Error("Missing shared draft fixture");
+  const meId = fixtures.me.user.id;
+  expect(draft.access).toBe("editor");
+  expect(draft.owner.id).not.toBe(meId);
+  server.use(
+    http.get(`*${R.artifact(draft.id)}`, () =>
+      HttpResponse.json({ ...draft, chat: true }),
+    ),
+    http.get(`*${R.chat(draft.id)}`, () =>
+      HttpResponse.json({
+        agent: "Coach",
+        answering: true,
+        messages: [
+          {
+            ...note,
+            id: "editor-own",
+            author: { kind: "user", id: meId, name: "Editor me" },
+            text: "Editor note",
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "ag",
+            author: { kind: "agent", id: "session", name: "Coach" },
+            text: "Agent hi",
+            suggestedByPage: false,
+          },
+        ],
+      }),
+    ),
+  );
+  mount(`/a/${draft.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Chat" }), {
+    button: 0,
+  });
+  const log = await screen.findByRole("log", { name: "Messages" });
+  await within(log).findByText("Editor note");
+  expect(within(log).getByText("Editor note").closest(".b")).toBeNull();
+  expect(
+    within(
+      within(log).getByText("Editor note").closest("article") as HTMLElement,
+    ).getByText("Editor me", { selector: "strong" }),
+  ).toBeVisible();
+  expect(within(log).queryByText("You")).toBeNull();
+  expect(within(log).getByText("Agent hi").closest(".b")).toHaveClass("ag");
+});
+
 it("lists each live agent once and leaves out gone sessions in the agent picker", async () => {
   const base = fixtures.busAgents[0];
   const role = fixtures.busRoles[0];

@@ -3,21 +3,24 @@ import { useEffect, useRef } from "react";
 
 /**
  * The message log, ported from the design of record (Q4sDbMHTGRbFn2LC,
- * TUCoH3j1CB6Bs2pA): the viewer's own messages are right-aligned `.b.me`
+ * TUCoH3j1CB6Bs2pA): the page owner's own messages, seen by the owner, are right-aligned `.b.me`
  * bubbles labelled "You"; the chat agent's are left `.b.ag` bubbles labelled
- * with its name. Own is decided by the author's user id, never by name or
- * email. The mock draws no other sender: page-authored messages and other
- * members' messages keep their earlier rendering (article, strong author).
+ * with its name. Own is decided by the author's user id (the owner's, and the viewer is
+ * that owner), never by name or email. The mock draws no other sender:
+ * page-authored messages and other members' messages, even a non-owner
+ * member viewing their own, keep their earlier rendering (article, strong author).
  */
 export function ChatMessages({
   artifactId,
   messages,
   viewerId,
+  ownerId,
   ownerName,
 }: {
   artifactId: string;
   messages: ChatMessage[];
   viewerId: string | null | undefined;
+  ownerId: string | undefined;
   ownerName: string | undefined;
 }) {
   const byId = new Map(messages.map((m) => [m.id, m]));
@@ -31,7 +34,10 @@ export function ChatMessages({
     <div role="log" aria-label="Messages" className="chat-log">
       {messages.map((m, i) => {
         const own = Boolean(
-          viewerId && m.author.kind === "user" && m.author.id === viewerId,
+          viewerId &&
+            m.author.kind === "user" &&
+            m.author.id === viewerId &&
+            m.author.id === ownerId,
         );
         const label = own
           ? "You"

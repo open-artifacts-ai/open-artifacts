@@ -165,6 +165,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         artifactId={id}
         messages={conversation.messages}
         viewerId={comments.viewerId}
+        ownerId={comments.chatOwnerId}
         ownerName={comments.chatOwnerName}
       />
       {!comments.guest && !comments.outsider && !comments.capped && (

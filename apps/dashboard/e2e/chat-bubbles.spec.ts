@@ -139,3 +139,29 @@ for (const scheme of ["light", "dark"] as const)
       }
     });
   }
+
+// #3830 round 2: a member who is not the page owner keeps the plain rendering,
+// even viewing their own message. The shared draft is owned by someone else
+// and the mock viewer is its editor.
+test("a non-owner editor's own message on the shared draft is plain, no bubble", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.goto("/a/JkBnPqRsTu5vWxYz?mock=bus");
+  await page
+    .getByRole("button", { name: /^Comments/ })
+    .first()
+    .click();
+  await page.getByRole("tab", { name: "Chat", exact: true }).click();
+  await page.getByRole("textbox", { name: "Message" }).fill("dinner");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeEnabled();
+  await send.click();
+  const log = page.getByRole("log", { name: "Messages" });
+  const mine = log.locator("article", { hasText: "dinner" });
+  await expect(mine).toBeVisible();
+  await expect(mine).not.toHaveClass(/\bb\b/);
+  await expect(log.locator(".b")).toHaveCount(0);
+  await expect(log.locator(".b.me")).toHaveCount(0);
+  await expect(log).not.toContainText("You");
+});
