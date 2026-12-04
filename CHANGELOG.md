@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.343.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.1...v0.343.0) (2026-12-04)
+
+
+### Features
+
+* **folders:** data model and access resolution ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3875](https://github.com/open-artifacts-ai/open-artifacts/issues/3875)) ([41af0e2](https://github.com/open-artifacts-ai/open-artifacts/commit/41af0e258306e3944abc4328011921e273fee79f))
+
 ## [0.342.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.0...v0.342.1) (2026-12-04)
 
 
