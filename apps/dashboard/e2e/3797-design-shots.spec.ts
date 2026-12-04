@@ -48,8 +48,10 @@ for (const w of [1280, 390]) {
       await expect(card.locator("[data-ask-decided-foot]")).toHaveText(
         "Decided 11:00.",
       );
-      await expect(card.getByText("Recommended")).toHaveCount(0);
-      await expect(card.getByText(/^Why:/)).toHaveCount(0);
+      // The mock's decided card drops the option detail lines.
+      await expect(
+        card.getByText("Solo, Team and Business side by side."),
+      ).toHaveCount(0);
       await shot(card, `product-decided-${w}-${theme}`);
 
       // Own words: the decision card, then the foot line.

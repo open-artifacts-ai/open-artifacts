@@ -1621,8 +1621,7 @@ export function AskBlock({
               const isOwn = o.id === ownId;
               // A decided card draws no "Something else" row; an own-words decision folds its options.
               if (isOwn && decided && !ownDecided) return null;
-              // The mock's decided card has no Recommended chip or why line.
-              const rec = !decided && ask.recommended?.optionId === o.id;
+              const rec = ask.recommended?.optionId === o.id;
               const why = rec ? ask.recommended?.why : undefined;
               const whyId = why ? `${qid}-why` : undefined;
               const sel = picked === o.id;
@@ -1714,7 +1713,7 @@ export function AskBlock({
                             <DecidedTag by={actor(ask.answer.by, "You")} />
                           )}
                         </span>
-                        {o.detail && (
+                        {o.detail && !decided && (
                           <span className={`block font-normal ${MUTED}`}>
                             <MarkdownInline body={o.detail} links={false} />
                           </span>

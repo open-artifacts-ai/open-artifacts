@@ -74,12 +74,12 @@ for (const width of [1280, 800, 390]) {
         .filter({ hasText: "Which plan card is shown first?" });
       await decision.getByRole("button").click();
       const thread = page.locator("[data-decision-thread]");
-      // #3797: a decided ask stays a card, with no summary bar and no Recommended chip.
+      // #3797: a decided ask stays a card, with no summary bar to open.
       await expect(thread.locator("[data-ask-decided]")).toHaveCount(0);
       await expect(thread.locator("[data-decided-tag]")).toHaveCount(1);
       await expect(
         thread.getByRole("button", { name: /Recommended/ }),
-      ).toHaveCount(0);
+      ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
       await page.getByRole("button", { name: /^Comments/ }).click();
