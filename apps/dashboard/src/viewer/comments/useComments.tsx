@@ -51,7 +51,7 @@ export type PanelView = "comments" | "decisions" | "chat";
 /** A piece of state the shell owns, so it outlives a version swap (#3821). */
 export type Held<T> = [T, (v: T) => void];
 /** #3821: the chat box's unsent words; each edit gets a new id, so a send clears only the draft it sent. */
-export type ChatDraft = { text: string; id: number };
+export type ChatDraft = { text: string; id: number; sending?: boolean };
 export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
 let draftSeq = 0;
 export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
@@ -150,6 +150,10 @@ export type CommentsApi = {
   chatDraftId: number;
   /** Empty the draft only if it is still the one with this id. */
   clearChatDraft: (id: number) => void;
+  /** The draft with this id has a send in flight (held by the shell, so it outlives a panel swap). */
+  chatSending: boolean;
+  /** Mark or unmark the draft with this id as sending; a newer draft is left alone. */
+  markChatSending: (id: number, sending: boolean) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -325,6 +329,12 @@ export function useCommentsController({
   const chatDraftId = chatDraft.id;
   const setChatText = useCallback(
     (text: string) => setChatDraft({ text, id: ++draftSeq }),
+    [setChatDraft],
+  );
+  const chatSending = chatDraft.sending === true;
+  const markChatSending = useCallback(
+    (id: number, sending: boolean) =>
+      setChatDraft((d) => (d.id === id ? { ...d, sending } : d)),
     [setChatDraft],
   );
   const clearChatDraft = useCallback(
@@ -746,6 +756,8 @@ export function useCommentsController({
       setChatText,
       chatDraftId,
       clearChatDraft,
+      chatSending,
+      markChatSending,
       decisions,
       openDecision,
       setOpenDecision,
@@ -821,6 +833,8 @@ export function useCommentsController({
       setChatText,
       chatDraftId,
       clearChatDraft,
+      chatSending,
+      markChatSending,
     ],
   );
 }

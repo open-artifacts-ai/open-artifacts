@@ -92,6 +92,9 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         },
         ChatMessageSchema,
       ),
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
     onSuccess: (_message, { draftId }) => {
       for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
       // Only the draft that was sent: words typed since (even the same ones) stay.
@@ -100,7 +103,10 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
     },
   });
   const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
+    (text.trim() || drawer.refs.length > 0) &&
+    drawer.ready &&
+    !say.isPending &&
+    !comments.chatSending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;

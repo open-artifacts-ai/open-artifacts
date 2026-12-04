@@ -106,7 +106,7 @@ for (const width of [1280, 390]) {
 
 // A send still in flight when the version swaps must clear only the draft it
 // sent: words typed in the new version's Chat survive, even the same words.
-const swapWhileSending = async (page: Page) => {
+const swapWhileSending = async (page: Page, outcome: "ok" | "fail" = "ok") => {
   await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
   await page.goto(`/a/${LANDING}?mock=bus`);
   await page
@@ -118,27 +118,40 @@ const swapWhileSending = async (page: Page) => {
   await box.fill("message already sent");
   // Hold the send's response until the test releases it. The mock API runs
   // inside the page, so the hold wraps the page's own fetch.
-  await page.evaluate(() => {
+  await page.evaluate((failing) => {
     const w = window as unknown as {
       __chatHeld?: boolean;
       __chatRelease?: () => void;
+      __chatPosts?: number;
     };
+    w.__chatPosts = 0;
+    let first = true;
     const real = window.fetch.bind(window);
     const gate = new Promise<void>((r) => {
       w.__chatRelease = r;
     });
     window.fetch = async (input, init) => {
       const req = new Request(input, init);
-      const held = req.method === "POST" && /\/chat$/.test(req.url);
-      if (held) {
+      const isSend = req.method === "POST" && /\/chat$/.test(req.url);
+      if (isSend) w.__chatPosts = (w.__chatPosts ?? 0) + 1;
+      // Only the first send is held; a retry goes straight through.
+      if (isSend && first) {
+        first = false;
         w.__chatHeld = true;
+        if (failing) {
+          await gate;
+          return new Response(JSON.stringify({ error: "boom" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
         const response = await real(req);
         await gate;
         return response;
       }
       return real(req);
     };
-  });
+  }, outcome === "fail");
   await box.press("Enter");
   await page.waitForFunction(
     () => (window as unknown as { __chatHeld?: boolean }).__chatHeld === true,
@@ -151,12 +164,19 @@ const swapWhileSending = async (page: Page) => {
   await expect(
     page.locator(".oa-vlayer iframe.oa-vframe").first(),
   ).toBeVisible();
+  // The new panel is up: its textarea is not locked by the old panel's pending send.
+  await expect(box).toBeEnabled();
   const release = () =>
     page.evaluate(() =>
       (window as unknown as { __chatRelease: () => void }).__chatRelease(),
     );
   return { box, release };
 };
+
+const posts = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __chatPosts: number }).__chatPosts,
+  );
 
 const sentLog = (page: Page) =>
   page.getByRole("log").getByText("message already sent", { exact: true });
@@ -184,4 +204,36 @@ test("A send that finishes after a version swap still clears an untouched box", 
   await page.clock.fastForward(5000);
   await expect(sentLog(page)).toBeVisible();
   await expect(box).toHaveValue("");
+});
+
+test("The same in-flight draft cannot be sent again after a version swap", async ({
+  page,
+}) => {
+  const { box, release } = await swapWhileSending(page);
+  await expect(box).toHaveValue("message already sent");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeDisabled();
+  await box.press("Enter");
+  await send.click({ force: true });
+  expect(await posts(page)).toBe(1);
+  await release();
+  await page.clock.fastForward(5000);
+  await expect(sentLog(page)).toHaveCount(1);
+  await expect(box).toHaveValue("");
+  expect(await posts(page)).toBe(1);
+});
+
+test("A send that fails after a version swap can be retried once", async ({
+  page,
+}) => {
+  const { box, release } = await swapWhileSending(page, "fail");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeDisabled();
+  await release();
+  await expect(send).toBeEnabled();
+  await expect(box).toHaveValue("message already sent");
+  await send.click();
+  await page.clock.fastForward(5000);
+  await expect(sentLog(page)).toHaveCount(1);
+  expect(await posts(page)).toBe(2);
 });
