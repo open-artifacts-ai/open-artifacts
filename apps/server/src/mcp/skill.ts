@@ -106,6 +106,9 @@ export const busSetupLine = (origin: string): string =>
 const FIRST_PAGE_HABIT =
   '- Setup is unfinished only when the `list_artifacts` tool with `scope: "mine"` shows no pages of your person on this instance (colleagues\' pages don\'t count). Only then, even in a new session, finish it now: ask your person what to call you (suggest a short name from the project) and check the bus `self` tool shows it. If they already have pages, never re-run setup or ask for a name again. Then publish the first page: a short page about the project you\'re in, with `visibility: "private"`. Right after publishing it, post a comment ("I\'m {name}, your agent. Type @{name} in any comment and I\'ll answer in the thread. Try it here.") and an ask to `me` ("What should I publish next?", options fitted to the project, such as "A status page for this project", "A summary of the README", "Nothing for now"). When they pick, do it and reply in the thread; "Nothing for now" gets a one-line reply. Do this once, never on later pages. Then tell your person Open Artifacts is connected, with the address and the page\'s link. Use your session name if they skipped naming, and follow that page so the mention and the pick reach you.';
 
+export const FOLLOW_PR_LINE =
+  "- When you open a pull request in a connected GitHub repository, call the bus `follow` tool with the pull request URL as `target` to get notices.\n";
+
 export const busLine = (on: boolean, origin: string): string =>
   on
     ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp), and reply by that name: your harness's own session list does not show agents on other machines.\n" +
@@ -217,6 +220,7 @@ const fillSkillTokens = (
       version: VERSION,
       upgradeLine: upgradeLine(env),
       busPeers: busLine(bus, origin),
+      followPr: bus ? FOLLOW_PR_LINE : "",
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.

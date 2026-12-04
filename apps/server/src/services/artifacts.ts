@@ -28,7 +28,7 @@ import {
   VisibilitySchema,
   viewerPath,
 } from "@oa/shared";
-import { and, desc, eq, gte, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
   accessLevel,
@@ -1134,7 +1134,7 @@ const agentCandidateSql = (caller: Caller, agent: string) => {
  * non-scrubbed OAuth grants (`g:`) whose stored client name equals `agent`.
  * Private PAT labels of other users and scrubbed rows (`r:`) never match.
  */
-function matchesAgentFilter(
+export function matchesAgentFilter(
   pub: string | null | undefined,
   lastAgent: AgentRef | null,
   agent: string,
@@ -1563,6 +1563,67 @@ export function decodeCursor(s: string): Cursor {
 const ISO_DATE =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
+type ArtifactFilters = Pick<
+  ListQuery,
+  | "format"
+  | "owner"
+  | "owners"
+  | "agent"
+  | "agentVia"
+  | "updatedSince"
+  | "updatedBefore"
+  | "madeByAgent"
+>;
+
+export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
+  const conds: SQL[] = [];
+  // #1100: a doc is stored as markdown with doc = 1.
+  if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
+  else if (q.format)
+    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+  // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
+  if (q.agent !== undefined)
+    conds.push(
+      ...(hidesAgents(caller)
+        ? [sql`0`]
+        : [agentCandidateSql(caller, q.agent)]),
+    );
+  if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
+  if (q.owners) conds.push(inArray(artifacts.ownerId, q.owners.split(",")));
+  // owner "me" (any case) is the caller; anything else is an email.
+  if (q.owner !== undefined && q.owner.trim().toLowerCase() === "me") {
+    if (caller.kind !== "user") throw bad("Invalid owner email", "owner");
+    conds.push(eq(artifacts.ownerId, caller.user.id));
+  } else if (q.owner !== undefined) {
+    const e = normalizeEmail(q.owner);
+    if (!e) throw bad("Invalid owner email", "owner");
+    conds.push(
+      sql`${artifacts.ownerId} = (select u.id from users u where u.email = ${e})`,
+    );
+  }
+  for (const key of ["updatedSince", "updatedBefore"] as const) {
+    const date = q[key];
+    if (date === undefined) continue;
+    const time = ISO_DATE.test(date) ? Date.parse(date) : NaN;
+    if (Number.isNaN(time)) throw bad(`Invalid ${key}`, key);
+    conds.push(
+      key === "updatedSince"
+        ? gte(artifacts.updatedAt, time)
+        : sql`${artifacts.updatedAt} < ${time}`,
+    );
+  }
+  if (q.madeByAgent) {
+    conds.push(
+      hidesAgents(caller)
+        ? sql`0`
+        : sql`exists (select 1 from versions v
+      where v.artifact_id = ${artifacts.id} and v.version = ${artifacts.currentVersion}
+      and v.agent_name is not null and (v.agent_via is null or v.agent_via <> ${SCRUBBED_VIA}))`,
+    );
+  }
+  return conds;
+}
+
 /**
  * The list SELECT (exported for the EXPLAIN test). The visibility filter is
  * listFilterSql, whose per-branch `deleted_at is null` lets SQLite use the
@@ -1577,10 +1638,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
-  // #1100: a doc is stored as markdown with doc = 1.
-  if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
-  else if (q.format)
-    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+  conds.push(...artifactFilterConditions(caller, q));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
@@ -1598,36 +1656,12 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       eq(artifacts.visibility, "private"),
       sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}))`,
     );
-  // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
-  if (q.agent !== undefined)
-    conds.push(
-      ...(hidesAgents(caller)
-        ? [sql`0`]
-        : [agentCandidateSql(caller, q.agent)]),
-    );
-  if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
-  // owner "me" (any case) is the caller; anything else is an email.
-  if (q.owner !== undefined && q.owner.trim().toLowerCase() === "me") {
-    if (caller.kind !== "user") throw bad("Invalid owner email", "owner");
-    conds.push(eq(artifacts.ownerId, caller.user.id));
-  } else if (q.owner !== undefined) {
-    const e = normalizeEmail(q.owner);
-    if (!e) throw bad("Invalid owner email", "owner");
-    conds.push(
-      sql`${artifacts.ownerId} = (select u.id from users u where u.email = ${e})`,
-    );
-  }
   // #1623: open asks addressed to the caller, from the asks index. The row's
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
-  if (q.updatedSince !== undefined) {
-    const t = ISO_DATE.test(q.updatedSince) ? Date.parse(q.updatedSince) : NaN;
-    if (Number.isNaN(t)) throw bad("Invalid updatedSince", "updatedSince");
-    conds.push(gte(artifacts.updatedAt, t));
-  }
   // Full-text over title/description/body (same sanitizer as search).
   if (q.q?.trim()) conds.push(ftsFilter(q.q));
   if (q.cursor !== undefined) {

@@ -33,7 +33,7 @@ import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
-import { AskBlock, asksForMe, showsAskBody } from "../viewer/comments/asks";
+import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
   failedToast,
@@ -1016,18 +1016,7 @@ function AskView({
             artifactId={page}
             thread={thread}
             c={c}
-            face={
-              c.author.kind === "agent" ? (
-                <AuthorFace a={c.author} />
-              ) : undefined
-            }
-            body={
-              c.ask && showsAskBody(c.body, c.ask.question) ? (
-                <div className="text-[13.5px] break-words text-[var(--oa-text-2)]">
-                  <Markdown body={c.body} />
-                </div>
-              ) : undefined
-            }
+            body={<Markdown body={c.body} />}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

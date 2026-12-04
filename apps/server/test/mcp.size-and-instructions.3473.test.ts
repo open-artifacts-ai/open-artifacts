@@ -218,13 +218,14 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     }
 
     // 4. Seed an artifact with 20 comment threads (~1 KiB per thread => ~20 KiB total).
+    const heading = "頁".repeat(150);
     const commArt = await publish(
       env,
       member,
       {
         title: `P3 Comments ${tag}`,
-        format: "markdown",
-        content: "# Comments page\n\nBody.",
+        format: "html",
+        content: `<h2>${heading}</h2>`,
       },
       null,
     );
@@ -233,6 +234,7 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     for (let i = 0; i < 20; i++) {
       const res = await tool(client, "add_comment", {
         id: commentsArtifactId,
+        anchor: { kind: "element", heading },
         body: `Thread ${String(i).padStart(2, "0")}: ${bodyPad}`,
       });
       expect(res.isError, textOf(res)).toBeFalsy();

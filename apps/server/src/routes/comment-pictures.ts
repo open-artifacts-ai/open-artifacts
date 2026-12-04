@@ -3,11 +3,13 @@ import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
+import { getChatPicture } from "../services/chat.js";
 import {
   getPicture,
   putPicture,
   reservePicture,
 } from "../services/comment-pictures.js";
+import { openChat } from "./chat.js";
 import { open } from "./comments.js";
 import type { AppType } from "./index.js";
 
@@ -15,9 +17,6 @@ import type { AppType } from "./index.js";
 // agents, never a guest or a signed-out visitor); the signed PUT stores the
 // checked bytes; the GET serves them to whoever may read the page's comments,
 // checked on every request.
-
-const PICTURES = "/api/v1/artifacts/:id/pictures";
-const PICTURE = `${PICTURES}/:pictureId`;
 
 /** What a served picture must never be: the type is the server's, the browser may not sniff or run it. */
 const SERVED = {
@@ -28,19 +27,34 @@ const SERVED = {
 } as const;
 
 export function mountCommentPictures(app: AppType): void {
-  app.post(PICTURES, async (c) => {
-    const { id } = await open(c, "comments.write");
+  mountPictures(app, "comment");
+  mountPictures(app, "chat");
+}
+function mountPictures(app: AppType, kind: "chat" | "comment") {
+  const chat = kind === "chat";
+  const table = chat ? "chat_pictures" : "comment_pictures";
+  const pictures = chat
+    ? "/api/v1/artifacts/:id/chat/pictures"
+    : "/api/v1/artifacts/:id/pictures";
+  const picture = `${pictures}/:pictureId`;
+  app.post(pictures, async (c) => {
+    const { id } = chat ? await openChat(c) : await open(c, "comments.write");
     const input = await jsonBody(c, CommentPictureReserveSchema);
+    if (chat && !interactiveSession(c))
+      throw new ApiError("not_found", "Not found");
     const user = c.var.user;
     // Guests and signed-out visitors can't add pictures (yet). After the body
     // check, so every caller the policy admits answers a bad body the same.
     if (!user || isGuestRole(user.role))
       throw new ApiError("forbidden", "Log in as a member to add pictures");
-    return c.json(await reservePicture(c.env, user, id, input), 201);
+    return c.json(
+      await reservePicture(c.env, user, id, input, Date.now(), table),
+      201,
+    );
   });
 
   // Authorized by its signature alone (app.ts exempts the session and CSRF).
-  app.put(PICTURE, async (c) => {
+  app.put(picture, async (c) => {
     const pic = await putPicture(
       c.env,
       c.req.param("id") ?? "",
@@ -48,24 +62,29 @@ export function mountCommentPictures(app: AppType): void {
       c.req.query("exp") ?? "",
       c.req.query("sig") ?? "",
       c.req.raw,
+      Date.now(),
+      table,
     );
     return c.json(pic, 200);
   });
 
-  app.get(PICTURE, async (c) => {
-    const { id } = await open(c, "comments.read");
+  app.get(picture, async (c) => {
+    const { id } = chat ? await openChat(c) : await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
-    const hit = await getPicture(
-      c.env,
-      id,
-      pictureId,
-      c.var.user?.id ?? null,
-      interactiveSession(c) ? "browser" : "agent",
-    );
+    const hit = chat
+      ? await getChatPicture(c.env, id, pictureId)
+      : await getPicture(
+          c.env,
+          id,
+          pictureId,
+          c.var.user?.id ?? null,
+          interactiveSession(c) ? "browser" : "agent",
+        );
     return new Response(hit.body, {
       status: 200,
       headers: {
         ...SERVED,
+        ...(chat ? { "cache-control": "private, no-store" } : {}),
         "content-type": hit.type,
         "content-length": String(hit.bytes),
       },

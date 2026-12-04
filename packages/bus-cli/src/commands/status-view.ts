@@ -23,6 +23,7 @@ export type StatusAgent = {
   kind: string;
   machine: string;
   state: "live" | "queued";
+  name_chosen?: boolean | undefined;
   status?: string | undefined;
   status_label?: string | undefined;
   status_at?: string | undefined;
@@ -141,7 +142,8 @@ const DEFAULT_NAME =
  */
 export function isUnnamedHidden(a: StatusAgent): boolean {
   if (a.waiting?.kind === "permission") return false;
-  if (!DEFAULT_NAME.test(a.name.trim())) return false;
+  // Older daemons omit name origin, so keep their default-name fallback.
+  if (a.name_chosen ?? !DEFAULT_NAME.test(a.name.trim())) return false;
   if (!a.status) return true;
   if (a.status === "idle") {
     const label = a.status_label?.trim() ?? "";

@@ -118,15 +118,19 @@ const THREAD_AGENTS: ThreadAgent[] = [
 
 type Deps = {
   artifacts: ArtifactSummary[];
-  me: { user: { id: string; name: string | null; email: string } };
+  me: {
+    user: { id: string; name: string | null; email: string };
+  };
   err: (code: ErrorCode, message: string) => Response;
   emit: (id: string, open: number) => void;
   /** Every write answers 429 with this Retry-After (seconds). */
   rateLimit?: number;
+  guestShare?: "viewer" | "commenter";
   /** The hash of a version's content, which the server stamps on a pin (#1490). */
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
   seedAsk?: boolean;
+  seedOptionPicture?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
@@ -167,8 +171,10 @@ export function createCommentMock({
   err,
   emit,
   rateLimit,
+  guestShare,
   contentHash,
   seedAsk,
+  seedOptionPicture,
   seedDeciders,
   seedDecisions,
   seedWithdrawn,
@@ -218,7 +224,7 @@ export function createCommentMock({
   });
   const moderates = (id: string) => {
     const a = artifacts.find((x) => x.id === id);
-    return a?.owner.id === me.user.id || a?.can?.edit === true;
+    return !guestShare && (a?.owner.id === me.user.id || a?.can?.edit === true);
   };
   const seed = (id: string): CommentThread[] => {
     const m = moderates(id);
@@ -236,7 +242,14 @@ export function createCommentMock({
     d.ask = {
       question: "Which layout do we ship?",
       options: [
-        { id: "wide", label: "Wide hero", detail: "Full-bleed image" },
+        {
+          id: "wide",
+          label: "Wide hero",
+          detail: "Full-bleed image",
+          ...(seedOptionPicture
+            ? { picture: { pictureId: "Pc5mXc7KpR4tWbZ2" } }
+            : {}),
+        },
         { id: "compact", label: "Compact hero" },
       ],
       recommended: { optionId: "compact", why: "Loads faster on mobile." },
@@ -421,6 +434,30 @@ export function createCommentMock({
           comments: [c],
         });
       };
+      add("Is the waitlist ready to open?", mine(), {
+        shape: "signoff",
+        canSignOff: true,
+        canReask: true,
+        signoffState: "split",
+        recommended: undefined,
+        decider: undefined,
+        to: [maya, other, mine()],
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        picks: [
+          { by: maya, optionId: "ready", at: at(12), typed: true },
+          { by: other, optionId: "ready", at: at(8), typed: true },
+          {
+            by: mine(),
+            optionId: "not_yet",
+            reason: "Check the approval email in Apple Mail.",
+            at: at(3),
+            typed: true,
+          },
+        ],
+      });
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],
@@ -1072,6 +1109,7 @@ export function createCommentMock({
       c.createdAt = new Date(Date.now() - 4 * 60_000).toISOString();
       c.ask = {
         question: "Ship the landing with the waitlist?",
+        recommended: { optionId: "ship", why: "The landing page is ready." },
         options: [
           {
             id: "ship",
@@ -1154,6 +1192,7 @@ export function createCommentMock({
     const a = art(id);
     if (!a) return err("not_found", "Not found");
     if (a.comments === false) return err("comments_off", "Comments are off");
+    if (write && guestShare === "viewer") return err("not_found", "Not found");
     if (write && rateLimit !== undefined)
       return HttpResponse.json(
         { error: { code: "rate_limited", message: "Too many comments" } },
@@ -1199,7 +1238,9 @@ export function createCommentMock({
   };
   const closeAsks = (t: CommentThread) => {
     for (const c of t.comments)
-      if (c.ask) c.ask.closed = t.status === "resolved";
+      if (c.ask)
+        c.ask.closed =
+          t.status === "resolved" || c.ask.signoffState === "ready";
   };
   const A = "*/api/v1/artifacts/:id/comments";
   const base = A;
@@ -1328,6 +1369,32 @@ export function createCommentMock({
         at: iso(),
         typed: true,
       };
+      if (c.ask.shape === "signoff") {
+        if (
+          !c.ask.canSignOff ||
+          (pick.optionId === "not_yet") !== !!j.data.reason
+        )
+          return err("bad_request", "Pick Ready or give a reason for Not yet");
+        c.ask.picks = [
+          ...(c.ask.picks ?? []).filter((p) => !p.by.me),
+          { ...pick, reason: j.data.reason },
+        ];
+        const ready = c.ask.picks.filter((p) => p.optionId === "ready").length;
+        c.ask.signoffState =
+          ready === c.ask.to.length
+            ? "ready"
+            : ready && c.ask.picks.some((p) => p.optionId === "not_yet")
+              ? "split"
+              : "waiting";
+        c.ask.canReask = c.ask.signoffState === "split" && c.author.me;
+        if (c.ask.signoffState === "ready") {
+          c.ask.closed = true;
+          c.ask.canSignOff = false;
+          c.ask.answer = { ...pick, yes: false };
+        }
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      }
       // #2381: a weigh-in is kept beside the decision, never the decision.
       c.ask.picks = [...(c.ask.picks ?? []).filter((p) => !p.by.me), pick];
       if (c.ask.role !== "weigh") c.ask.answer = { ...pick, yes: c.author.me };
@@ -1344,10 +1411,33 @@ export function createCommentMock({
           ?.comments.find((x) => x.id === params.cid);
         if (!c?.ask) return err("not_found", "Not found");
         const body = (await request.json()) as {
+          reaskTo?: string;
           passTo?: string;
           reason?: string;
           expectedMoves?: number;
         };
+        if (body.reaskTo) {
+          if (!c.ask.canReask || body.reaskTo !== other.id)
+            return err("conflict", "Open the ask again");
+          const next = comment(c.ask.question, mine());
+          next.ask = {
+            question: c.ask.question,
+            options: c.ask.options,
+            to: [mine(), other],
+            decider: other,
+            role: "weigh",
+            closed: false,
+            replaces: c.id,
+          };
+          c.ask.replacedBy = next.id;
+          c.ask.canReask = false;
+          c.ask.canSignOff = false;
+          list(String(params.id))
+            .find((t) => t.id === params.tid)
+            ?.comments.push(next);
+          emit(String(params.id), open(String(params.id)));
+          return HttpResponse.json(next);
+        }
         if (body.passTo) {
           if (
             !c.ask.canPass ||
@@ -1559,7 +1649,16 @@ export function createCommentMock({
       const c = t?.comments.find((x) => x.id === params.cid);
       if (!t || !c) return err("not_found", "Not found");
       if (!c.can.delete) return err("forbidden", "Not yours to delete");
-      if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
+      if (
+        guestShare === "commenter" &&
+        t.comments[0] === c &&
+        t.comments.length > 1
+      ) {
+        c.body = "Comment deleted";
+        c.can = { edit: false, delete: false };
+        c.editedAt = null;
+        delete c.pictures;
+      } else if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
       else t.comments.splice(t.comments.indexOf(c), 1);
       emit(String(params.id), open(String(params.id)));
       return new HttpResponse(null, { status: 204 });

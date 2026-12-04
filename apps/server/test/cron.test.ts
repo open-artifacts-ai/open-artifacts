@@ -103,6 +103,7 @@ describe("purgeDeleted", () => {
       "fulfilled",
       "fulfilled",
       "fulfilled", // sweepPictures (#2508)
+      "fulfilled", // sweepPictures for chat uploads (#3625)
       "fulfilled", // sweepInboxLater (#2762)
       "fulfilled", // sweepEmailEvents (#2650)
       "fulfilled",

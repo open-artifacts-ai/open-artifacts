@@ -8,6 +8,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  askPictureSummary,
   type BusAddress,
   BusAddressSchema,
   type Comment,
@@ -63,6 +64,7 @@ import {
   type StoredPick,
   type StoredTarget,
   type StoredThread,
+  signoffState,
 } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import {
@@ -135,8 +137,8 @@ import {
   type CommentNoticeKind,
   type DeliveryState,
   notifyAgent,
-  notifyAnswered,
   notifyAskPassed,
+  notifyAskPick,
   observedAway,
   type RosterAgent,
   roleIdFromKey,
@@ -163,6 +165,7 @@ import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
   cleanGuestName,
+  GUEST_EDIT_MS,
 } from "./comment-rules.js";
 import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
@@ -983,7 +986,9 @@ async function threadViews(
     out.flatMap((t) => t.comments),
     new Set(
       threads.flatMap((t) =>
-        t.comments.filter((c) => maskedFor(c, viewer)).map((c) => c.id),
+        t.comments
+          .filter((c) => c.deleted || maskedFor(c, viewer))
+          .map((c) => c.id),
       ),
     ),
   );
@@ -1287,7 +1292,10 @@ async function withPictures(
   );
   for (const c of comments) {
     const p: CommentPicture[] | undefined = by.get(c.id);
-    if (p?.length) c.pictures = p;
+    if (!p?.length) continue;
+    const optionIds = new Set(c.ask?.options.map((o) => o.picture?.pictureId));
+    const commentPictures = p.filter((pic) => !optionIds.has(pic.id));
+    if (commentPictures.length) c.pictures = commentPictures;
   }
 }
 
@@ -1327,6 +1335,7 @@ const roleOf = (
   viewer: CommentViewer,
 ): "decide" | "weigh" | undefined => {
   if (viewer.userId === null || viewer.agent !== undefined) return undefined;
+  if (ask.shape === "signoff") return undefined;
   if ((ask.decider ?? c.author.ref) === viewer.userId) return "decide";
   const risky = ask.options.some((o) => o.action);
   const asked = ask.to.some(
@@ -1507,10 +1516,34 @@ const deciderFields = (
     !ask.confirm &&
     !ask.options.some((o) => o.action) &&
     moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
+  const state = ask.shape ? signoffState(ask) : undefined;
   const members = askMembers(ask, c.author.ref);
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
-    decider: authorView({ kind: "user", ref: who }, viewer, users),
+    ...(ask.shape
+      ? {
+          shape: ask.shape,
+          signoffState: state,
+          canReask:
+            state === "split" &&
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            viewer.interactive === true &&
+            viewer.moderator === true &&
+            !outsider(viewer) &&
+            c.author.ref === viewer.userId,
+          canSignOff:
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            !viewer.readOnly &&
+            !outsider(viewer) &&
+            viewer.interactive === true &&
+            viewer.agent === undefined &&
+            ask.to.some((p) => p.key === viewer.userId),
+        }
+      : { decider: authorView({ kind: "user", ref: who }, viewer, users) }),
     ...(role === "decide" &&
     viewer.moderator &&
     !viewer.readOnly &&
@@ -1552,6 +1585,7 @@ const deciderFields = (
       : {}),
     picks: latestPicks(ask.history ?? []).map((p) => ({
       by: authorView(p.by, viewer, users, p.at),
+      ...(p.reason ? { reason: maskBody(p.reason, pairs) } : {}),
       ...(p.ownWords !== undefined
         ? { ownWords: { text: maskBody(p.ownWords, pairs) } }
         : { optionId: p.optionId }),
@@ -1593,6 +1627,10 @@ const maskHeld = (v: Comment): Comment => {
             picks: [],
             handoffs: undefined,
             passWithin: undefined,
+            canReask: undefined,
+            canSignOff: undefined,
+            shape: undefined,
+            signoffState: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -1653,10 +1691,17 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    typed: isTyped(c.author),
+    typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
-      : { edit: author.me, delete: author.me || viewer.moderator === true },
+      : {
+          edit:
+            !c.deleted &&
+            author.me &&
+            (!(viewer.userId && viewer.guest) ||
+              Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
+          delete: (!c.deleted && author.me) || viewer.moderator === true,
+        },
     ...(c.ask
       ? {
           ask: {
@@ -1728,6 +1773,7 @@ const commentOfRaw = (
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
                     yes:
+                      !c.ask.shape &&
                       c.ask.answer.ownWords === undefined &&
                       !c.ask.replacedBy &&
                       !c.ask.withdrawn &&
@@ -1828,7 +1874,11 @@ async function commentView(
     await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
   );
   await fillReplacedTitles(env, [out], viewer);
-  await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
+  await withPictures(
+    env,
+    [out],
+    new Set(c.deleted || maskedFor(c, viewer) ? [c.id] : []),
+  );
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
@@ -2095,6 +2145,7 @@ export async function listComments(
           threadId: t.id,
           commentId: c.id,
           question: v.ask.question,
+          ...(v.ask.shape ? { shape: v.ask.shape } : {}),
           ...(ans.startedFromOptionId
             ? { startedFromOptionId: ans.startedFromOptionId }
             : {}),
@@ -2269,6 +2320,7 @@ export type ExtrasOpts = {
   moderator?: boolean;
   /** #3376 part 2: caller has "share" permission on the artifact. */
   canShare?: boolean;
+  reaskSplit?: boolean;
   /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
   allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
@@ -2708,6 +2760,8 @@ async function resolveExtras(
       if (to.some((p) => p.key === key)) continue;
       const a = await find(key);
       if (a) {
+        if (askIn.shape)
+          throw new ApiError("bad_request", "Name people for a sign-off");
         to.push(storedAgent(a));
         asked.push(a);
         continue;
@@ -2719,6 +2773,11 @@ async function resolveExtras(
       if (!user || !(await accessLevel(env, callerOf(user), artifactId)))
         throw unknownKey(key);
       if (to.some((p) => p.key === user.id)) continue;
+      if (
+        askIn.shape &&
+        (isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
+      )
+        throw new ApiError("bad_request", "Guests cannot sign off");
       to.push({ kind: "user", key: user.id });
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
@@ -2764,8 +2823,11 @@ async function resolveExtras(
       );
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
+      ...(askIn.shape ? { shape: askIn.shape } : {}),
       question: askIn.question,
-      options: askIn.options,
+      options: askIn.options.sort(
+        (a, b) => Number(!!b.picture) - Number(!!a.picture),
+      ),
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
       ...(decider ? { decider } : {}),
@@ -2860,6 +2922,7 @@ async function resolveExtras(
   return {
     extras: {
       ...(ask ? { ask } : {}),
+      ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
         ? { mentions: mentioned.map((m) => storedAgent(m)) }
         : {}),
@@ -2947,6 +3010,7 @@ async function deliver(
               // Only a comment a person typed, to an agent of that same person.
               isTyped(c.author) && c.author.ref === agent.userId,
               c.body,
+              askPictureSummary(c.ask),
             ),
             late,
           ]),
@@ -3077,6 +3141,27 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   };
 }
 
+function claimCommentPictures(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  pictures: CommentPictureRef[],
+  ask?: { options: AskOption[]; confirm?: "passkey" },
+) {
+  const options =
+    ask?.options.flatMap((o) => (o.picture ? [o.picture] : [])) ?? [];
+  if (!pictures.length && !options.length) return null;
+  if (who.kind !== "user" || viewer.guest)
+    throw new ApiError("forbidden", "Log in as a member to add pictures");
+  if (options.length && ask?.confirm)
+    throw new ApiError(
+      "bad_request",
+      "A passkey ask cannot carry option pictures",
+    );
+  return claimPictures(env, artifactId, who.id, pictures, options);
+}
+
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
@@ -3178,10 +3263,14 @@ async function addThreadInner(
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, a.id, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    a.id,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
     t = await call(() =>
@@ -3244,7 +3333,7 @@ async function addThreadInner(
       t.id,
       root.id,
       root.ask.to,
-      root.ask.decider ?? root.author.ref,
+      root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
       askInfo(root),
       heldAskOwners(r.held),
     );
@@ -3541,6 +3630,7 @@ async function threadReply(
                 agent,
                 isTyped(c.author) && c.author.ref === agent.userId,
                 c.body,
+                askPictureSummary(c.ask),
               ),
               late,
             ]),
@@ -3649,10 +3739,14 @@ async function addReplyInner(
       sessionKey = await agentKey(artifactId, who.id, addr);
   }
   // #2508: claimed before the write, given back if it never happens.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, artifactId, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    artifactId,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let c: StoredComment;
   try {
     c = await call(() =>
@@ -3719,7 +3813,7 @@ async function addReplyInner(
       threadId,
       c.id,
       c.ask.to,
-      c.ask.decider ?? c.author.ref,
+      c.ask.shape ? undefined : (c.ask.decider ?? c.author.ref),
       askInfo(c),
       heldAskOwners(r.held),
     );
@@ -3821,6 +3915,7 @@ export async function answerAsk(
   _pick: PickAuth,
   /** #2381: the caller may edit the page (the decider must), and is a guest-role member. */
   caps: { canDecide: boolean; guest: boolean },
+  reason?: string,
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
@@ -3865,6 +3960,7 @@ export async function answerAsk(
         : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
+      ...(reason ? { reason } : {}),
       canDecide: caps.canDecide,
       guest: caps.guest,
     }),
@@ -3952,10 +4048,15 @@ export async function answerAsk(
       await noteMemberFirst(env, who.id, "first_ask_answered", after?.ctx);
   // The answer is stored: the asker's following agents hear of it, in the
   // background, and a failure never fails the answer (inBackground catches).
-  if (after && !unchanged && c.author.kind === "user")
+  if (
+    after &&
+    !unchanged &&
+    c.author.kind === "user" &&
+    (decided || (!ask.shape && !stored))
+  )
     await inBackground(
       after.ctx,
-      notifyAnswered(
+      notifyAskPick(
         env,
         artifactId,
         Math.max(1, after.version),
@@ -3963,11 +4064,10 @@ export async function answerAsk(
         commentId,
         c.author.ref,
         await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
-        // Only an answer the asker picked themselves in the web app.
-        decided &&
-          c.ask?.answer !== undefined &&
-          isTyped(c.ask.answer.by) &&
-          c.ask.answer.by.ref === c.author.ref,
+        !ask.shape &&
+          who.kind === "user" &&
+          who.id === c.author.ref &&
+          isTyped(actorOf(who)),
         undefined,
         // #2895: their own words ride along, only when they are their own user's.
         decided &&
@@ -3978,6 +4078,12 @@ export async function answerAsk(
           ? c.ask.answer.ownWords
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
+        askPictureSummary(c.ask),
+        !decided
+          ? "weighed_in"
+          : ask.shape === "signoff"
+            ? "signed_off"
+            : "answered",
       ),
     );
   return commentView(env, c, viewer);
@@ -4007,6 +4113,7 @@ async function tellAskerOfPass(
     c.author.ref,
     agent,
     decider,
+    c.ask?.handoffs?.length ?? 0,
   );
 }
 
@@ -4019,6 +4126,62 @@ export function eligibleDecider(
     !capsReads(capOfCaller(callerOf(person))) &&
     !!level &&
     meetsLevel(level, "editor")
+  );
+}
+
+export async function reaskSplit(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  decider: string,
+  after: Announce,
+) {
+  const { ask, author } = await storedAsk(env, artifactId, threadId, commentId);
+  if (
+    !viewer.interactive ||
+    !viewer.moderator ||
+    outsider(viewer) ||
+    who.kind !== "user" ||
+    who.id !== author ||
+    who.agent
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only the person who asked can close this sign-off",
+    );
+  if (
+    ask.shape !== "signoff" ||
+    ask.closed ||
+    ask.withdrawn ||
+    ask.replacedBy ||
+    signoffState(ask) !== "split"
+  )
+    throw new ApiError("conflict", "Only an open split can be re-asked");
+  const member = await getUser(env, decider);
+  const targetLevel =
+    member && (await accessLevel(env, callerOf(member), artifactId));
+  if (!member || !eligibleDecider(member, targetLevel?.level))
+    throw new ApiError("bad_request", "Choose a member who can edit this page");
+  return addReply(
+    env,
+    artifactId,
+    threadId,
+    who,
+    viewer,
+    ask.question,
+    {
+      ask: {
+        question: ask.question,
+        options: ask.options,
+        to: [{ key: decider }],
+        decider: { key: decider },
+        replaces: commentId,
+      },
+    },
+    { moderator: true, reaskSplit: true, after },
   );
 }
 
@@ -4651,6 +4814,7 @@ export async function editComment(
       commentId,
       by: { kind: a.kind, ref: a.ref },
       body: text,
+      guestShare: !!(viewer.userId && viewer.guest),
       typed: a.kind === "user" && a.typed === true,
       rate: rateKeyOf(who),
     }),
@@ -4669,7 +4833,7 @@ export async function editComment(
 /**
  * Deletes a comment. `who` is the caller as an author (null: a guest with no
  * id); `moderator`: the caller's level may delete anyone's (editor and up).
- * The root takes the whole thread with it, permanently.
+ * A shared guest leaves the root as a placeholder when it has replies.
  */
 export async function deleteComment(
   env: Env,
@@ -4678,6 +4842,7 @@ export async function deleteComment(
   commentId: string,
   who: CommentWho | null,
   moderator: boolean,
+  guestShare = false,
 ): Promise<void> {
   const a = who ? actorOf(who) : null;
   // `r` is undefined from an older DO mid-deploy: the delete stands, the index heals on read.
@@ -4687,6 +4852,7 @@ export async function deleteComment(
       commentId,
       by: a ? { kind: a.kind, ref: a.ref } : null,
       moderator,
+      guestShare,
       ...(who ? { rate: rateKeyOf(who) } : {}),
     }),
   );

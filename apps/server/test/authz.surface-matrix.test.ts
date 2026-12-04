@@ -40,6 +40,7 @@ import {
   type CallerName,
   expected,
   FOREIGN_CALLERS,
+  GUEST_CAPPED_WRITES,
   orgExpected,
   spaceExpected,
   TRAITS,
@@ -183,33 +184,36 @@ describe("coverage (derived from the router and the registries)", () => {
         .sort(),
     );
   });
-  it("CAPPED_WRITES is readOnlyCap's own list (a capped caller's open writes)", async () => {
-    const member = await getUser(
-      env as never,
-      w.users.restrictedContractor as string,
-    );
-    if (!member) throw new Error("no restricted member");
-    const app = new Hono<AppEnv>();
-    app.use(async (c, next) => {
-      c.set("user", member);
-      await next();
-    });
-    app.use(readOnlyCap());
-    app.all("*", (c) => c.text("open"));
-    const open: string[] = [];
-    for (const k of Object.keys(ROUTE_POLICY)) {
-      const [m = "", path = ""] = k.split(" ");
-      if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
-        continue;
-      const r = await app.request(
-        path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
-        { method: m },
-        env,
-      );
-      if ((await r.text()) === "open") open.push(k);
-    }
-    expect(open.sort()).toEqual([...CAPPED_WRITES].sort());
-  });
+  it.each([
+    ["restrictedContractor", CAPPED_WRITES],
+    ["guestShared", GUEST_CAPPED_WRITES],
+  ] as const)(
+    "CAPPED_WRITES matches readOnlyCap for %s",
+    async (who, writes) => {
+      const member = await getUser(env as never, w.users[who] as string);
+      if (!member) throw new Error("missing matrix caller");
+      const app = new Hono<AppEnv>();
+      app.use(async (c, next) => {
+        c.set("user", member);
+        await next();
+      });
+      app.use(readOnlyCap());
+      app.all("*", (c) => c.text("open"));
+      const open: string[] = [];
+      for (const k of Object.keys(ROUTE_POLICY)) {
+        const [m = "", path = ""] = k.split(" ");
+        if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
+          continue;
+        const r = await app.request(
+          path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
+          { method: m },
+          env,
+        );
+        if ((await r.text()) === "open") open.push(k);
+      }
+      expect(open.sort()).toEqual([...writes].sort());
+    },
+  );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
     // offWhen (feature-off 404s, T19) is not an access rule.
     for (const s of ORG_SURFACES) {
@@ -1170,6 +1174,7 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   const SIGNED = [
     "PUT /api/v1/uploads/:uploadId",
     "PUT /api/v1/artifacts/:id/pictures/:pictureId",
+    "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   ];
   const routes = Object.keys(ROUTE_POLICY).filter(
     (k) => WRITE.test(k) && !SIGNED.includes(k),

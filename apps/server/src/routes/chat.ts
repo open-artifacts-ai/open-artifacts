@@ -16,7 +16,7 @@ import { chatOn, listChat, postChat } from "../services/chat.js";
 import type { AppType } from "./index.js";
 
 /** The page, the caller's level on it, and its row; chat off is a refusal here. */
-async function open(c: Context<AppEnv>) {
+export async function openChat(c: Context<AppEnv>) {
   const id = c.req.param("id") ?? "";
   if (!isId(id)) throw new ApiError("not_found", "Not found");
   const who = caller(c);
@@ -28,12 +28,12 @@ async function open(c: Context<AppEnv>) {
 
 export function mountChat(app: AppType): void {
   app.get("/api/v1/artifacts/:id/chat", async (c) => {
-    const { artifact } = await open(c);
+    const { artifact } = await openChat(c);
     return c.json(ChatSchema.parse(await listChat(c.env, artifact)));
   });
 
   app.post("/api/v1/artifacts/:id/chat", async (c) => {
-    const { who, artifact } = await open(c);
+    const { who, artifact } = await openChat(c);
     // The body is checked before who may write, so a malformed request is the
     // same 400 for every caller the policy admits (as comments do).
     const body = await jsonBody(c, ChatPostBodySchema);

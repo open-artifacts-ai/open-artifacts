@@ -2,6 +2,10 @@ import {
   CHAT_MAX_BYTES,
   type Chat,
   type ChatMessage,
+  type ChatPostBody,
+  COMMENT_PICTURE_PENDING_TTL_MS,
+  type CommentPictureRef,
+  isId,
   NOTICE_SENDER,
   newId,
   viewerPath,
@@ -19,6 +23,36 @@ import {
   within,
 } from "./bus.js";
 import { deliverNotice } from "./bus-delivery.js";
+
+import {
+  asPicture,
+  cleanAlt,
+  uploadedAndUnclaimed,
+} from "./comment-pictures.js";
+
+type ChatPictureRow = Parameters<typeof asPicture>[0] & {
+  message_id: string;
+  r2_key: string;
+};
+
+export async function getChatPicture(
+  env: Env,
+  artifactId: string,
+  pictureId: string,
+) {
+  if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
+  const row = await stmt(
+    env.DB,
+    `select p.* from chat_pictures p join chat_messages m
+    on m.id = p.message_id and m.artifact_id = p.artifact_id
+    where p.artifact_id = ? and p.id = ? and p.received_at > 0`,
+  )
+    .bind(artifactId, pictureId)
+    .first<ChatPictureRow>();
+  const obj = row && (await env.FILES.get(row.r2_key));
+  if (!row || !obj) throw new ApiError("not_found", "Not found");
+  return { ...asPicture(row), body: obj.body };
+}
 
 type ChatRow = {
   id: string;
@@ -76,8 +110,25 @@ export async function listChat(
   )
     .bind(artifact.id, CHAT_LIST_MAX, ...(messageId ? [messageId] : []))
     .all<ChatRow>();
+  const messages = results.reverse().map(toMessage);
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  if (messages.length) {
+    const { results: pictures } = await stmt(
+      env.DB,
+      `select * from chat_pictures where artifact_id = ? and message_id in (select value from json_each(?)) order by position`,
+    )
+      .bind(artifact.id, JSON.stringify([...byId.keys()]))
+      .all<ChatPictureRow>();
+    for (const picture of pictures) {
+      const message = byId.get(picture.message_id);
+      if (message) {
+        message.pictures ??= [];
+        message.pictures.push(asPicture(picture));
+      }
+    }
+  }
   return {
-    messages: results.reverse().map(toMessage),
+    messages,
     agent: agent?.name ?? null,
     answering: agent?.answering ?? false,
   };
@@ -133,7 +184,7 @@ export async function postChat(
   env: Env,
   artifact: { id: string; chat: number | null; comments: number },
   author: { id: string; name: string; guest: boolean },
-  body: { text: string; suggested?: string },
+  body: ChatPostBody,
   now = Date.now(),
 ): Promise<ChatMessage | { skipped: "empty" }> {
   if (!chatOn(artifact))
@@ -141,7 +192,7 @@ export async function postChat(
   if (author.guest)
     throw new ApiError("forbidden", "Guests can read the chat but not write");
   const text = body.text.trim();
-  if (text.length === 0) return { skipped: "empty" };
+  if (text.length === 0 && !body.pictures?.length) return { skipped: "empty" };
   const suggested =
     body.suggested !== undefined && body.suggested === body.text;
   if (utf8(text) > CHAT_MAX_BYTES)
@@ -160,6 +211,7 @@ export async function postChat(
       suggestedByPage: suggested,
     },
     now,
+    body.pictures,
   );
   const target = await chatAgentOf(env, artifact.id);
   // Step 1 wakes only the publisher's own session. Cross-member held requests are #3626.
@@ -226,31 +278,65 @@ async function insertMessage(
   artifactId: string,
   message: Omit<ChatMessage, "id" | "createdAt">,
   now: number,
+  pictures: CommentPictureRef[] = [],
 ): Promise<ChatMessage> {
   const id = newId();
-  const row = await stmt(
+  const photoCheck = `and (select count(*) from chat_pictures
+    where artifact_id = ?2 and user_id = ?4 and ${uploadedAndUnclaimed("chat_pictures")}
+      and created_at >= ?14 and id in (select value from json_each(?12))) = ?13`;
+  const insert = stmt(
     env.DB,
     `insert into chat_messages
     (id, artifact_id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at)
     select ?1, ?2, coalesce(max(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
     from chat_messages where artifact_id = ?2
-    having ?8 is null or exists(select 1 from chat_messages where artifact_id = ?2 and id = ?8)
+    having (?8 is null or exists(select 1 from chat_messages where artifact_id = ?2 and id = ?8))
+    ${pictures.length ? photoCheck : ""}
     returning *`,
-  )
-    .bind(
-      id,
-      artifactId,
-      message.author.kind,
-      message.author.id,
-      message.author.name,
-      message.text,
-      JSON.stringify(message.data) ?? null,
-      message.inReplyTo,
-      Number(message.done),
-      Number(message.suggestedByPage),
-      now,
-    )
-    .first<ChatRow>();
+  ).bind(
+    id,
+    artifactId,
+    message.author.kind,
+    message.author.id,
+    message.author.name,
+    message.text,
+    JSON.stringify(message.data) ?? null,
+    message.inReplyTo,
+    Number(message.done),
+    Number(message.suggestedByPage),
+    now,
+    ...(pictures.length
+      ? [
+          JSON.stringify(pictures.map((p) => p.pictureId)),
+          pictures.length,
+          now - COMMENT_PICTURE_PENDING_TTL_MS,
+        ]
+      : []),
+  );
+  if (pictures.length) {
+    // All reservations must qualify for the insert. Bind them in the same D1 transaction.
+    const [posted, ...claimed] = await env.DB.batch<ChatRow | ChatPictureRow>([
+      insert,
+      ...pictures.map((p, index) =>
+        stmt(
+          env.DB,
+          `update chat_pictures set message_id = ?1, alt = ?2, position = ?4 where id = ?3
+        and exists(select 1 from chat_messages where id = ?1) returning *`,
+        ).bind(id, cleanAlt(p.alt) ?? null, p.pictureId, index),
+      ),
+    ]);
+    const message = posted?.results[0] as ChatRow | undefined;
+    if (!message)
+      throw new ApiError(
+        "bad_request",
+        "Select your own unused uploads from this chat.",
+      );
+    return {
+      ...toMessage(message),
+      pictures: claimed.map((r) => asPicture(r.results[0] as ChatPictureRow)),
+    };
+  }
+  const row = await insert.first<ChatRow>();
   if (!row)
     throw new ApiError(
       "bad_request",

@@ -368,6 +368,13 @@ export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
 export type RestorableKind = z.infer<typeof RestorableKindSchema>;
 
+/** OpenCode launch names are persisted for reconnect, without offering terminal restore. */
+export const StartableKindSchema = z.enum([
+  ...RestorableKindSchema.options,
+  "opencode",
+]);
+export type StartableKind = z.infer<typeof StartableKindSchema>;
+
 /**
  * #3530: local CLI (`oa-bus restore` / `oa-bus start`) asking the daemon for
  * live count, saved restorable sessions, and existing role names. No hello:
@@ -384,16 +391,18 @@ export type RestoreStateRequest = z.infer<typeof RestoreStateRequest>;
  * #3530: local CLI registering a short-lived local launch handover before
  * opening a terminal tab for `"Start replacement"` or `oa-bus start`.
  */
-export const RegisterLaunchRequest = z.strictObject({
-  ...base,
-  type: z.literal("register_launch"),
-  mode: z.enum(["replace", "start"]),
-  kind: RestorableKindSchema,
-  role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
-  cwd: z.string().min(1).max(4096),
-  /** Required when `mode === "replace"`: the saved session ref to take over. */
-  replaces_ref: AGENT_REF.optional(),
-});
+export const RegisterLaunchRequest = z
+  .strictObject({
+    ...base,
+    type: z.literal("register_launch"),
+    mode: z.enum(["replace", "start"]),
+    kind: StartableKindSchema,
+    role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
+    cwd: z.string().min(1).max(4096),
+    /** Required when `mode === "replace"`: the saved session ref to take over. */
+    replaces_ref: AGENT_REF.optional(),
+  })
+  .refine((r) => r.mode === "start" || r.kind !== "opencode");
 export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
 
 /**
@@ -481,6 +490,7 @@ export const AgentInfo = z.object({
   /** #2029: mail pending to an `away` agent, capped at 100. */
   waiting: z.number().int().min(1).max(100).optional(),
   global: z.boolean(),
+  name_chosen: z.boolean().optional(),
   /** The agent's machine (B13); absent when the hub is older. */
   machine_label: MachineLabelSchema.optional(),
   /** The agent's own status claim, from the hub. */
@@ -675,6 +685,7 @@ export const StatusReply = z.object({
         z.object({
           name: z.string(),
           kind: KIND_TOKEN,
+          name_chosen: z.boolean().optional(),
           /** Empty when the hub does not say which machine. */
           machine: z.string(),
           state: z.enum(["live", "queued"]),

@@ -105,14 +105,25 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
+const optionPicture = z.strictObject({ pictureId: IdSchema });
+
 export const AskOptionSchema = z.object({
   id: key,
   label: z.string().min(1).max(ASK_LABEL_MAX),
   detail: z.string().max(ASK_DETAIL_MAX).optional(),
+  picture: optionPicture.optional(),
   /** #2263: the risky action this option carries out. Only the author sets it; a pick on an ask whose options name an action the picker's switches cover needs their passkey. */
   action: AskActionSchema.optional(),
 });
 export type AskOption = z.infer<typeof AskOptionSchema>;
+
+/** Text-only summary for notices, email, and Decisions. */
+export function askPictureSummary(ask?: {
+  options?: AskOption[];
+}): string | undefined {
+  const count = ask?.options?.filter((o) => o.picture).length ?? 0;
+  if (count) return `${count} picture${count === 1 ? "" : "s"}`;
+}
 
 const optionRules = <T extends z.ZodType<{ id: string }>>(item: T) =>
   z
@@ -151,6 +162,7 @@ export type ReplacesRef = z.infer<typeof ReplacesRefSchema>;
 
 /** #2381: one person's current pick on an ask: a weigh-in, or the decision when `by` is the decider. */
 export const AskPickSchema = z.object({
+  reason: z.string().optional(),
   by: CommentAuthorSchema,
   /** Absent on an answer in the person's own words (`ownWords`). */
   optionId: key.optional(),
@@ -169,6 +181,10 @@ export type AskPick = z.infer<typeof AskPickSchema>;
 export const CommentAskSchema = z
   .object({
     question: z.string().min(1).max(ASK_QUESTION_MAX),
+    shape: z.literal("signoff").optional(),
+    canReask: z.boolean().optional(),
+    canSignOff: z.boolean().optional(),
+    signoffState: z.enum(["waiting", "split", "ready"]).optional(),
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
@@ -305,7 +321,7 @@ export const COMMENT_PICTURE_PENDING_MAX = 20;
 export const COMMENT_PICTURE_PENDING_TTL_MS = 60 * 60 * 1000;
 /** unsupported_format message for a HEIC photo as a comment picture (OA Product). */
 export const COMMENT_PICTURE_HEIC_MESSAGE =
-  "This photo is in HEIC format. Save it as JPEG and try again.";
+  "Convert this HEIC photo to JPEG locally before uploading it. See /skill/files.md#heic-pictures.";
 
 export const CommentPictureTypeSchema = z.enum([
   "image/png",
@@ -462,6 +478,7 @@ export type CommentList = z.infer<typeof CommentListSchema>;
 
 /** #2688: one answer to an ask of yours, in the compact catch-up read. */
 export const CompactAnswerSchema = z.object({
+  shape: z.literal("signoff").optional(),
   threadId: z.string(),
   commentId: z.string(),
   question: z.string(),
@@ -531,13 +548,26 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
  */
 export const AskInputSchema = z
   .object({
+    shape: z.literal("signoff").optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
-    options: optionRules(AskInputOptionSchema).refine(
-      (o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID),
-      {
+    options: optionRules(AskInputOptionSchema)
+      .refine(
+        (options) =>
+          options.every((option) => !option.picture || option.detail?.trim()),
+        {
+          message: "An option with a picture needs a description",
+        },
+      )
+      .refine(
+        (options) =>
+          !options.some((o) => o.picture) || !options.some((o) => o.action),
+        {
+          message: "An ask with an action cannot carry option pictures",
+        },
+      )
+      .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
         message: `The option id "${OWN_WORDS_OPTION_ID}" is reserved: every ask already offers "Something else"`,
-      },
-    ),
+      }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
@@ -555,7 +585,21 @@ export const AskInputSchema = z
       .regex(/^[a-z0-9-]{1,64}$/)
       .optional(),
   })
-  .refine(recommendedIsAnOption, recommendedMsg);
+  .refine(recommendedIsAnOption, recommendedMsg)
+  .refine(
+    (a) =>
+      !a.shape ||
+      (!a.recommended &&
+        !a.decider &&
+        a.options.length === 2 &&
+        a.options.some((o) => o.id === "ready" && o.label === "Ready") &&
+        a.options.some((o) => o.id === "not_yet" && o.label === "Not yet") &&
+        a.options.every((o) => !o.action && !o.picture && !o.detail)),
+    {
+      message:
+        "Sign-off requires just Ready (ready) and Not yet (not_yet), with no decider or recommendation",
+    },
+  );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
 /** Shared by NewThreadBody and ReplyBody (no ask: MCP-only in v1). mentions: owner and editors only (403 forbidden). */
@@ -619,6 +663,7 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  reason: z.string().trim().min(1).max(280).optional(),
   /** Append to this answer timestamp only. */
   addToAnswer: z.string().min(1).max(40).optional(),
   /** Either `optionId` or `ownWords`, never both (#2895). */

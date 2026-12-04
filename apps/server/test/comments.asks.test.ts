@@ -41,7 +41,7 @@ import {
 import {
   ANSWER_WINDOW_MS,
   commentNoticeText,
-  notifyAnswered,
+  notifyAskPick,
   OWN_WORDS_TAIL,
 } from "../src/services/comment-agents.js";
 import {
@@ -1653,7 +1653,7 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     const sent = answered();
     // The owner's Claude; the editor's Codex (another member's) hears nothing.
     expect(sent).toHaveLength(1);
@@ -1768,11 +1768,11 @@ describe("ask_answered notice (#1535)", () => {
     const a = await askFrom(owner, s.id);
     const b = await askFrom(owner, s.id);
     bus.clear();
-    await answer(s.id, a.t.id, a.cid, viewer, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "wide");
     // A retry or double click: the same option, nothing new to tell.
-    await answer(s.id, a.t.id, a.cid, viewer, "wide");
-    await answer(s.id, a.t.id, a.cid, viewer, "compact");
-    await answer(s.id, b.t.id, b.cid, viewer, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "compact");
+    await answer(s.id, b.t.id, b.cid, owner, "wide");
     const keys = answered().map((x) => x.notice.coalesceKey);
     expect(keys).toEqual([
       `${s.id}:${a.cid}:answered`,
@@ -1786,7 +1786,7 @@ describe("ask_answered notice (#1535)", () => {
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
     const before = Date.now();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     const n = answered()[0]?.notice;
     expect(n?.notBefore).toBeGreaterThanOrEqual(before + ANSWER_WINDOW_MS);
     expect(n?.notBefore).toBeLessThanOrEqual(Date.now() + ANSWER_WINDOW_MS);
@@ -1796,28 +1796,18 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    await notifyAnswered(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, -1);
+    await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, -1);
     expect(answered()).toHaveLength(0);
     // Exactly at the boundary (clock frozen, budget 0) is still in time.
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
-      await notifyAnswered(
-        E,
-        s.id,
-        1,
-        t.id,
-        cid,
-        owner.userId,
-        ASKER,
-        false,
-        0,
-      );
+      await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, 0);
     } finally {
       now.mockRestore();
     }
     expect(answered()).toHaveLength(1);
     bus.clear();
-    await notifyAnswered(E, s.id, 1, t.id, cid, owner.userId, ASKER);
+    await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER);
     expect(answered()).toHaveLength(1);
   });
 
@@ -1825,7 +1815,7 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id, {}, {}, who(owner));
     bus.clear();
-    expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     expect(answered()).toHaveLength(0);
   });
 
@@ -1840,7 +1830,7 @@ describe("ask_answered notice (#1535)", () => {
     );
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     expect(answered().map((x) => x.notice.to)).toEqual([
       { namespace: "ns-owner", name: "Claude" },
     ]);
@@ -1860,11 +1850,11 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     expect(answered()).toHaveLength(0);
   });
 
-  /** An ask by the owner's Runner (ns-rn), then answered by the viewer; returns the notices. */
+  /** An ask by the owner's Runner (ns-rn), then answered by its decider; returns the notices. */
   async function runnerAnswered(
     between: (runner: { identityId: string }) => void = () => {},
   ) {
@@ -1873,7 +1863,7 @@ describe("ask_answered notice (#1535)", () => {
     const { t, cid } = await askFrom(owner, s.id, {}, {}, runner);
     between({ identityId: "id-ns-rn-Runner" });
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     return answered().map((x) => x.notice.to);
   }
 
@@ -2029,8 +2019,20 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     expect(response.status).toBe(200);
+    const next = await api(
+      app,
+      R.commentAskDecider(s.id, t.id, cid),
+      editor.cookie,
+      {
+        method: "POST",
+        body: { passTo: owner.userId, expectedMoves: 1 },
+      },
+    );
+    expect(next.status).toBe(200);
     const notices = bus.sent.filter((n) => n.notice.kind === "ask_passed");
-    expect(notices).toHaveLength(1);
+    expect(notices.map((n) => n.notice.to)).toEqual([ASKER, ASKER]);
+    expect(new Set(notices.map((n) => n.notice.text)).size).toBe(2);
+    expect(new Set(notices.map((n) => n.notice.coalesceKey)).size).toBe(2);
     expect(notices[0]?.notice).toMatchObject({
       to: ASKER,
       userId: editor.userId,
@@ -2043,6 +2045,7 @@ describe("ask_answered notice (#1535)", () => {
   it("delivers the teammate’s typed work choice to the posting agent only", async () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id, {
+      to: [{ key: viewer.userId }, { key: owner.userId }],
       decider: { key: editor.userId },
     });
     const reader = (name: string): CommentViewer => {
@@ -2056,8 +2059,19 @@ describe("ask_answered notice (#1535)", () => {
         ?.comments[0]?.ask?.answer;
     expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
     expect(await result(posting)).toBeUndefined();
+    expect(bus.sent.at(-1)?.notice.text).toMatch(
+      /weighed in.*still needs a decision/i,
+    );
+    expect(bus.sent.at(-1)?.notice).toMatchObject({
+      kind: "ask_weighed_in",
+      to: ASKER,
+    });
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
+    expect(bus.sent.at(-1)?.notice.text).toContain("your user weighed in");
+    expect(await result(posting)).toBeUndefined();
     bus.clear();
     expect((await answer(s.id, t.id, cid, editor, "wide")).status).toBe(200);
+    expect(answered()[0]?.notice.text).toContain("has an answer");
     expect(answered()[0]?.notice.text).toContain("answer.workChoice");
     const choice = { optionId: "wide", workChoice: true, yes: false };
     expect(await result(posting)).toMatchObject(choice);
@@ -2160,7 +2174,7 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "x");
+    await answer(s.id, t.id, cid, owner, "x");
     const n = answered()[0]?.notice;
     expect(n).toBeDefined();
     const all = JSON.stringify(n);
@@ -2211,7 +2225,7 @@ describe("ask_answered notice (#1535)", () => {
       { canDecide: true, guest: false },
     );
     expect(out.ask?.picks?.[0]?.optionId).toBe("wide");
-    expect(answered()).toHaveLength(0);
+    expect(bus.sent).toHaveLength(0);
   });
 
   it("a follower whose member can no longer hold a bus hears nothing, and keeps the follow", async () => {
@@ -2229,7 +2243,7 @@ describe("ask_answered notice (#1535)", () => {
       .run();
     bus.clear();
     expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
-    expect(answered()).toHaveLength(0);
+    expect(bus.sent).toHaveLength(0);
     const n = await E.DB.prepare(
       "select count(*) as n from follows where user_id = ? and artifact_id = ?",
     )
@@ -2282,12 +2296,12 @@ describe("ask_answered notice (#1535)", () => {
       { moderator: true },
     );
     bus.clear();
-    await answer(s.id, root.id, r.id, viewer, "wide");
+    await answer(s.id, root.id, r.id, owner, "wide");
     await answer(
       s.id,
       viaAgent.id,
       (viaAgent.comments[0] as Comment).id,
-      viewer,
+      owner,
       "wide",
     );
     expect(answered().map((x) => x.notice.coalesceKey)).toEqual([
@@ -2311,6 +2325,145 @@ describe("ask_answered notice (#1535)", () => {
         commentId: good,
       }),
     ).toContain(`Thread ${good}, comment ${good}.`);
+  });
+});
+
+describe("everyone signs off (#2381 S6)", () => {
+  const options = [
+    { id: "ready", label: "Ready" },
+    { id: "not_yet", label: "Not yet" },
+  ];
+
+  it.each(ASK_ACTIONS)(
+    "rejects an action (%s) even when its label is Ready",
+    (action) => {
+      expect(
+        AskInputSchema.safeParse({
+          shape: "signoff",
+          question: "Open?",
+          to: [{ key: "me" }],
+          options: [{ ...options[0], action }, options[1]],
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it("keeps the asking agent's own person's final Ready a record only, including retries", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], {
+      shape: "signoff",
+      options,
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const ready = async () =>
+      (await (await answer(s.id, t.id, cid, owner, "ready")).json()) as Comment;
+    const first = await ready();
+    expect(first.ask?.answer).toMatchObject({ yes: false, typed: true });
+    expect(first.ask?.answer?.workChoice).toBeUndefined();
+    expect((await ready()).ask?.answer).toEqual(first.ask?.answer);
+  });
+
+  it("only the asker can replace a split, and preserves both records", async () => {
+    const s = await setup();
+    const t = await addThread(
+      E,
+      { id: s.id, format: "html", currentVersion: 1 } as never,
+      agentOf(owner, "Claude", "ns-owner"),
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Proposal",
+        ask: {
+          shape: "signoff",
+          question: "Open?",
+          to: [{ key: owner.userId }, { key: editor.userId }],
+          options,
+        },
+      },
+      { moderator: true },
+    );
+    const cid = (t.comments[0] as Comment).id;
+    const vote = (auth: string, optionId: string, reason?: string) =>
+      api(app, R.commentAnswer(s.id, t.id, cid), auth, {
+        method: "POST",
+        body: { optionId, reason },
+      });
+    const reask = (auth: string) =>
+      api(app, R.commentAskDecider(s.id, t.id, cid), auth, {
+        method: "POST",
+        body: { reaskTo: editor.userId },
+      });
+    const pat = await createPat(E, owner.userId, "signoff");
+    expect((await vote(pat.token, "ready")).status).toBe(403);
+    expect((await vote(viewer.cookie, "ready")).status).toBe(403);
+    expect((await reask(owner.cookie)).status).toBe(409);
+    expect((await vote(editor.cookie, "not_yet", "Review needed")).status).toBe(
+      200,
+    );
+    expect((await vote(owner.cookie, "ready")).status).toBe(200);
+    expect((await reask(editor.cookie)).status).toBe(403);
+    expect((await reask(pat.token)).status).toBe(403);
+    const res = await reask(owner.cookie);
+    expect(res.status).toBe(200);
+    const next = (await res.json()) as Comment;
+    expect(next.ask).toMatchObject({
+      replaces: cid,
+      decider: { id: editor.userId },
+    });
+    expect(next.ask?.shape).toBeUndefined();
+    const listed = await listComments(E, s.id, "all", view(owner));
+    expect(
+      listed.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask,
+    ).toMatchObject({
+      replacedBy: next.id,
+      signoffState: "split",
+    });
+    expect((await reask(owner.cookie)).status).toBe(409);
+    expect((await vote(editor.cookie, "ready")).status).toBe(409);
+  });
+
+  it("waits for all named people and records unanimity without approval", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId, editor.userId], {
+      shape: "signoff",
+      recommended: undefined,
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const vote = async (u: U, optionId: string, reason?: string) =>
+      api(app, R.commentAnswer(s.id, t.id, cid), u.cookie, {
+        method: "POST",
+        body: { optionId, reason },
+      });
+    const first = (await (await vote(owner, "ready")).json()) as Comment;
+    expect(first.ask?.answer).toBeUndefined();
+    expect((await vote(editor, "not_yet")).status).toBe(400);
+    const split = (await (
+      await vote(editor, "not_yet", "Awaiting review")
+    ).json()) as Comment;
+    expect(split.ask).toMatchObject({
+      shape: "signoff",
+      signoffState: "split",
+    });
+    expect(split.ask?.picks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          optionId: "not_yet",
+          reason: "Awaiting review",
+        }),
+      ]),
+    );
+    const all = (await (await vote(editor, "ready")).json()) as Comment;
+    expect(all.ask).toMatchObject({
+      closed: true,
+      signoffState: "ready",
+      answer: { yes: false },
+    });
+    expect((await vote(owner, "not_yet", "Late")).status).toBe(409);
   });
 });
 

@@ -1,9 +1,18 @@
 import { ChatMessageSchema, R } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
+import {
+  AttachButton,
+  AttachedThumbs,
+  filesOf,
+  hasFiles,
+  PictureNotes,
+  UploadStatus,
+  usePictureDrawer,
+} from "./pictures/drawer";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
@@ -68,15 +77,28 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const qc = useQueryClient();
   const [text, setText] = useState("");
   const [picking, setPicking] = useState(false);
+  const drawer = usePictureDrawer(id, "chat");
+  const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
     mutationFn: (words: string) =>
-      api.send("POST", R.chat(id), { text: words }, ChatMessageSchema),
+      api.send(
+        "POST",
+        R.chat(id),
+        {
+          text: words,
+          ...(drawer.refs.length ? { pictures: drawer.refs } : {}),
+        },
+        ChatMessageSchema,
+      ),
     onSuccess: () => {
+      for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
       setText("");
       return refresh();
     },
   });
+  const canSend =
+    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
@@ -125,6 +147,25 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
                 {messages.get(m.inReplyTo)?.text}
               </blockquote>
             )}
+            {m.inReplyTo &&
+              messages.get(m.inReplyTo)?.pictures?.map((p, index) => (
+                <a
+                  className="block underline"
+                  key={p.id}
+                  href={R.chatPicture(id, p.id)}
+                >
+                  View referenced photo {index + 1}
+                </a>
+              ))}
+            {m.pictures?.map((p, index) => (
+              <a key={p.id} href={R.chatPicture(id, p.id)}>
+                <img
+                  className="max-h-40 max-w-full rounded"
+                  src={R.chatPicture(id, p.id)}
+                  alt={p.alt ?? `Photo ${index + 1}`}
+                />
+              </a>
+            ))}
             <p className="whitespace-pre-wrap">
               {m.text || (m.done ? "Handled without a reply." : "")}
             </p>
@@ -135,9 +176,24 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       {!comments.guest && !comments.outsider && !comments.capped && (
         <form
           className="flex flex-col items-start gap-2"
+          onPaste={(e) => {
+            if (!say.isPending && hasFiles(e.clipboardData)) {
+              e.preventDefault();
+              void drawer.add(filesOf(e.clipboardData));
+            }
+          }}
+          onDragOver={(e) => {
+            if (hasFiles(e.dataTransfer)) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (hasFiles(e.dataTransfer)) {
+              e.preventDefault();
+              if (!say.isPending) void drawer.add(filesOf(e.dataTransfer));
+            }
+          }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (text.trim() && !say.isPending) say.mutate(text);
+            if (canSend) say.mutate(text);
           }}
         >
           <Textarea
@@ -161,7 +217,36 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
               }
             }}
           />
-          <Button size="sm" disabled={!text.trim() || say.isPending}>
+          <fieldset
+            disabled={say.isPending}
+            className="flex items-center gap-2"
+          >
+            <AttachButton d={drawer} />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => camera.current?.click()}
+            >
+              Take photo
+            </Button>
+            <input
+              ref={camera}
+              hidden
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                const files = Array.from(e.currentTarget.files ?? []);
+                e.currentTarget.value = "";
+                void drawer.add(files);
+              }}
+            />
+          </fieldset>
+          <AttachedThumbs d={drawer} />
+          <UploadStatus d={drawer} />
+          <PictureNotes d={drawer} needWords={false} />
+          <Button size="sm" disabled={!canSend}>
             Send
           </Button>
           {say.error && <p role="alert">{say.error.message}</p>}

@@ -1,5 +1,95 @@
 # Changelog
 
+## [0.332.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.331.0...v0.332.0) (2026-12-04)
+
+
+### Features
+
+* **search:** add multi-owner and date filters to Search ([#3790](https://github.com/open-artifacts-ai/open-artifacts/issues/3790)) ([6f4d30b](https://github.com/open-artifacts-ai/open-artifacts/commit/6f4d30b5550f8797776d7ad382955503919bb4d0))
+
+## [0.331.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.1...v0.331.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** convert HEIC attachments to JPEG (Part of [#2510](https://github.com/open-artifacts-ai/open-artifacts/issues/2510)) ([#3781](https://github.com/open-artifacts-ai/open-artifacts/issues/3781)) ([d026232](https://github.com/open-artifacts-ai/open-artifacts/commit/d026232b6cc1ce24ab04689d470980bc1b42e29f))
+
+## [0.330.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.0...v0.330.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **pictures:** guide agents through local HEIC conversion ([#3782](https://github.com/open-artifacts-ai/open-artifacts/issues/3782)) ([9ec0554](https://github.com/open-artifacts-ai/open-artifacts/commit/9ec055412d46f007be19897738a767c8c1f34e33))
+
+## [0.330.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.329.0...v0.330.0) (2026-12-03)
+
+
+### Features
+
+* **chat:** attach photos and link them in agent replies ([#3768](https://github.com/open-artifacts-ai/open-artifacts/issues/3768)) ([9919270](https://github.com/open-artifacts-ai/open-artifacts/commit/99192702b4beb6313b0f38c7436da5c00fb31fd1))
+
+## [0.329.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.328.1...v0.329.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** record unanimous team sign-offs ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3771](https://github.com/open-artifacts-ai/open-artifacts/issues/3771)) ([52ed2cf](https://github.com/open-artifacts-ai/open-artifacts/commit/52ed2cfae911b6f3e4d4aab8e7192acb299f44f7))
+
+## [0.328.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.328.0...v0.328.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **comments:** keep the recommendation reason inside its option ([#3773](https://github.com/open-artifacts-ai/open-artifacts/issues/3773)) ([7121a08](https://github.com/open-artifacts-ai/open-artifacts/commit/7121a08939d9ff8d28489d364d3b07a9ca18f571))
+
+## [0.328.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.2...v0.328.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** merge ask cards into their comments ([#3752](https://github.com/open-artifacts-ai/open-artifacts/issues/3752)) ([d562766](https://github.com/open-artifacts-ai/open-artifacts/commit/d56276643152b3e6fae7da258d6562a56822c572))
+
+
+### Bug Fixes
+
+* **bus:** keep confirmed role names across reconnects ([#3756](https://github.com/open-artifacts-ai/open-artifacts/issues/3756)) ([f534f44](https://github.com/open-artifacts-ai/open-artifacts/commit/f534f44a883a71c953f0918a063824c3ed8ea459))
+* **comments:** number only element pins and hide resolved HTML marks ([#3761](https://github.com/open-artifacts-ai/open-artifacts/issues/3761)) ([#3762](https://github.com/open-artifacts-ai/open-artifacts/issues/3762)) ([23c8024](https://github.com/open-artifacts-ai/open-artifacts/commit/23c8024b62e31767c66cf809c1afebebb77e87f0))
+
+## [0.327.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.1...v0.327.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **skill:** follow pull requests you open ([#2619](https://github.com/open-artifacts-ai/open-artifacts/issues/2619)) ([#3753](https://github.com/open-artifacts-ai/open-artifacts/issues/3753)) ([fd04ea5](https://github.com/open-artifacts-ai/open-artifacts/commit/fd04ea564a6b0d94889c00b3eacffa3e7563997c))
+
+## [0.327.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.327.0...v0.327.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bus:** count auto-named Claude sessions as unnamed in status ([#3757](https://github.com/open-artifacts-ai/open-artifacts/issues/3757)) ([1eee826](https://github.com/open-artifacts-ai/open-artifacts/commit/1eee8264ec1d2da2dfda2c04128063413e93f616))
+
+## [0.327.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.326.0...v0.327.0) (2026-12-03)
+
+
+### Features
+
+* **search:** add filters and sort to Search and search_artifacts ([#3747](https://github.com/open-artifacts-ai/open-artifacts/issues/3747)) ([b35655b](https://github.com/open-artifacts-ai/open-artifacts/commit/b35655b86ecdef48f643547994ceb30c30905eb7))
+
+## [0.326.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.325.0...v0.326.0) (2026-12-03)
+
+
+### Features
+
+* **comments:** support pictures on ask options ([#3731](https://github.com/open-artifacts-ai/open-artifacts/issues/3731)) ([a8e601d](https://github.com/open-artifacts-ai/open-artifacts/commit/a8e601d544e11babfbfed0e31215bf58238617ff))
+
+
+### Bug Fixes
+
+* **mcp:** quote element anchor labels in list_comments text ([#3743](https://github.com/open-artifacts-ai/open-artifacts/issues/3743)) ([9adf224](https://github.com/open-artifacts-ai/open-artifacts/commit/9adf224d0b0c335daabffc2c777c365918ee0306))
+* **skill:** show existing asks in page slots ([#2968](https://github.com/open-artifacts-ai/open-artifacts/issues/2968)) ([#3736](https://github.com/open-artifacts-ai/open-artifacts/issues/3736)) ([447d58c](https://github.com/open-artifacts-ai/open-artifacts/commit/447d58c97c63523ac1e639c9fc4ddf9d6af1b76b))
+* **viewer:** print the full artifact ([#3745](https://github.com/open-artifacts-ai/open-artifacts/issues/3745)) ([305e544](https://github.com/open-artifacts-ai/open-artifacts/commit/305e544ef3fc4e19011c1456b93a42e74ed43e2e))
+
 ## [0.325.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.324.1...v0.325.0) (2026-12-03)
 
 

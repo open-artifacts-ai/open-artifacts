@@ -90,6 +90,26 @@ describe("restore-sessions persistence and availability (#3530)", () => {
     expect(merged[0]?.name).toBe("Builder");
   });
 
+  it("stores the live session's current name provenance after a clear", () => {
+    const saved = sample();
+    const [row] = mergeRestoreSessions(
+      [saved],
+      [
+        {
+          ref: saved.ref,
+          kind: saved.kind,
+          cwd: saved.cwd,
+          namespace: saved.namespace,
+          global: false,
+          live: true,
+          busName: "claude-code-ab12",
+        },
+      ],
+      { now: saved.savedAt },
+    );
+    expect(row?.nameChosen).toBeUndefined();
+  });
+
   it("checks saved session availability on disk for Claude Code, Codex, and Pi", () => {
     const root = mkdtempSync(join(tmpdir(), "ob-avail-"));
     const repo = join(root, "my-repo");
@@ -251,6 +271,130 @@ describe("daemon restore_state and launch handovers across restart (#3530)", () 
       server_version: "1",
       caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
     });
+
+  it.each(["opencode", "pi"] as const)(
+    "keeps a %s start name on the wire and after daemon restart",
+    async (kind) => {
+      const dir = mkdtempSync(join(tmpdir(), "ob-start-name-"));
+      const opts = {
+        restoreFile: join(dir, RESTORE_SESSIONS_FILE),
+        attest: () => ({ ok: true as const, cwd: dir, pid: 1234 }),
+      };
+      const h = await daemonHarness(opts);
+      sendHelloOk(h);
+      const roleName = "OA Docs";
+      const hello = {
+        kind,
+        pid: 1234,
+        cwd: dir,
+        proposed_name: kind === "pi" ? roleName : "First message title",
+        ...(kind === "pi"
+          ? { name_chosen: true as const }
+          : { attest: { proc_start: "t0" }, caps: ["rename", "mailbox"] }),
+      };
+      expect(
+        await daemonRegisterLaunch({
+          path: h.socketPath,
+          mode: "start",
+          kind,
+          roleName,
+          cwd: dir,
+        }),
+      ).toEqual({ ok: true });
+      await h.adapter("ses_docs", hello);
+      expect(await h.next("agent_up")).toMatchObject({
+        proposed_name: roleName,
+        name_chosen: true,
+      });
+      if (kind === "opencode") {
+        // v1 pushes later automatic titles on the socket's rename route.
+        await h.adapter("ses_docs", {
+          ...hello,
+          proposed_name: "Updated title",
+        });
+        expect(h.daemon.agents.byRef("ses_docs")?.proposedName).toBe(roleName);
+      }
+      await h.quiet();
+      expect(readRestoreSessions(opts.restoreFile)).toContainEqual(
+        expect.objectContaining({ name: roleName, nameChosen: true }),
+      );
+      await h.daemon.stop();
+      const restarted = await daemonHarness(opts);
+      sendHelloOk(restarted);
+      await restarted.adapter("ses_docs", hello);
+      expect(await restarted.next("agent_up")).toMatchObject({
+        proposed_name: roleName,
+        name_chosen: true,
+      });
+    },
+  );
+
+  it.each(["claude-code-ab12", "Product"])(
+    "restarts with the hub's %s despite the unchanged Claude title (#3755)",
+    async (expected) => {
+      const dir = mkdtempSync(join(tmpdir(), "ob-role-restart-"));
+      const restoreFile = join(dir, RESTORE_SESSIONS_FILE);
+      const sessionsDir = join(dir, "sessions");
+      mkdirSync(sessionsDir);
+      writeFileSync(
+        join(sessionsDir, "1001.json"),
+        JSON.stringify({
+          pid: 1001,
+          sessionId: "cl-1",
+          procStart: "t0",
+          cwd: dir,
+          name: "OA Product L",
+          nameSource: "user",
+          messagingSocketPath: "",
+        }),
+      );
+      const opts = {
+        restoreFile,
+        claude: {
+          sessionsDir,
+          socketsDir: join(dir, "r"),
+          isRunning: () => true,
+          procStart: () => "t0",
+        },
+        attest: () => ({ ok: true as const, cwd: dir, pid: 1001 }),
+      };
+      const hello = {
+        kind: "claude-code" as const,
+        cwd: dir,
+        pid: 1001,
+        proposed_name: "OA Product L",
+        name_chosen: true,
+      } as const;
+      const h = await daemonHarness(opts);
+      sendHelloOk(h);
+      await h.adapter("cl-1", hello);
+      await h.next("agent_up");
+      for (const bus_name of new Set(["claude-code-ab12", expected])) {
+        h.toDaemon({
+          id: bus_name,
+          type: "renamed",
+          agent_ref: "cl-1",
+          bus_name,
+        });
+        await vi.waitFor(() =>
+          expect(readRestoreSessions(restoreFile)[0]?.name).toBe(bus_name),
+        );
+      }
+      h.daemon.syncNow();
+      expect(h.daemon.agents.byRef("cl-1")?.nameChosen).toBe(
+        expected === "Product",
+      );
+      await h.daemon.stop();
+      const restarted = await daemonHarness(opts);
+      sendHelloOk(restarted);
+      await restarted.adapter("cl-1", hello);
+      const announcement = await restarted.next("agent_up");
+      expect(announcement.proposed_name).toBe(expected);
+      expect(restarted.daemon.agents.byRef("cl-1")?.nameChosen === true).toBe(
+        expected === "Product",
+      );
+    },
+  );
 
   it("persists Claude Code, Codex, and Pi across daemon restart and reports running vs to-restore", async () => {
     const home = mkdtempSync(join(tmpdir(), "ob-home-restore-"));

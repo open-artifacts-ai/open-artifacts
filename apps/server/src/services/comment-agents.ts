@@ -459,16 +459,19 @@ const WHAT: Record<CommentNoticeKind, string> = {
   thread_reply: "someone replied in a comment thread you're in",
 };
 
-/** What a notice text can be about: a comment notice kind, or `answered` (an ask got its answer). */
-export type CommentTextKind = CommentNoticeKind | "answered";
+/** Comment notices and updates on an ask the receiving agent posted. */
+export type CommentTextKind = CommentNoticeKind | "answered" | "weighed_in";
 
 const WHAT_TEXT: Record<CommentTextKind, string> = {
   ...WHAT,
+  weighed_in:
+    "someone weighed in on your question. The ask still needs a decision",
   answered: "a question you asked on an artifact has an answer",
 };
 
 /** What the "your user" tier says it is, per kind (#1797). */
 const WHAT_YOURS: Record<CommentTextKind, string> = {
+  weighed_in: "weighed in on your question. The ask still needs a decision",
   ask: "asked you a question",
   mention: "mentioned you in a comment on an artifact",
   answered: "answered your question",
@@ -505,6 +508,7 @@ export function commentNoticeText(
   /** #3139: the comment your user typed (a mention, reply or question), so the agent needs no read. */
   typedText?: string,
   workChoice = false,
+  pictureSummary?: string,
 ): string {
   const both =
     ids?.threadId && ids.commentId && isId(ids.threadId) && isId(ids.commentId);
@@ -536,6 +540,7 @@ export function commentNoticeText(
     } (version ${version}).`,
     url,
     ...idLine,
+    ...(pictureSummary ? [pictureSummary] : []),
     ...typed,
     ...readLine,
     // #3649: on every notice, ids or not, just before the tier tail (which stays last).
@@ -582,6 +587,7 @@ export async function notifyAgent(
   fromYourUser = false,
   /** #3139: that comment's text; sent only with `fromYourUser`. */
   typedText?: string,
+  pictureSummary?: string,
 ): Promise<DeliveryState> {
   const url = appOrigin(env) + viewerPath(artifactId);
   const roleId = roleIdFromKey(to.key);
@@ -607,6 +613,8 @@ export async function notifyAgent(
       fromYourUser,
       undefined,
       fromYourUser ? typedText : undefined,
+      false,
+      pictureSummary,
     ),
     // A reply to an ask's author coalesces per thread (#1614): replies sent
     // while its agent is away leave one waiting notice, never a pile.
@@ -643,13 +651,13 @@ export async function notifyAgent(
 export const ANSWER_WINDOW_MS = 10_000;
 
 /**
- * `ask_answered` (#1535): a person answered the ask at (`threadId`,
+ * A decision or weigh-in on the ask at (`threadId`,
  * `commentId`). It goes only to the agent that posted the ask (`asker`, its
  * bus address; #2224), never to followers or the member's other agents. A
  * person-authored ask, or an agent with no bus address, gets nothing. The member is
  * re-checked at send time as the follows fan-out does (a lapsed one loses
  * their follows on the artifact and hears nothing). The coalesce key is one
- * per ask comment (a thread can hold two asks). A notice is sent after
+ * per ask comment (a thread can hold two asks). A decision notice is sent after
  * ANSWER_WINDOW_MS (#1752), so answers changed within it, for a live or an
  * offline agent, leave one waiting notice that the newer answer replaces (and
  * restarts the window). The caller skips an answer whose
@@ -659,7 +667,7 @@ export const ANSWER_WINDOW_MS = 10_000;
  * (commentsAnswer), and the send goes to one address, so it reads no follow
  * rows. Text is fixed, with no question, option or name. Never throws.
  */
-export async function notifyAnswered(
+export async function notifyAskPick(
   env: Env,
   artifactId: string,
   version: number,
@@ -675,16 +683,19 @@ export async function notifyAnswered(
   /** #2895: the answer is the person's own words (their own user's, typed): sent in the text. */
   ownWords?: string,
   workChoice = false,
+  pictureSummary?: string,
+  outcome: "answered" | "signed_off" | "weighed_in" = "answered",
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
   const scope = newDeliveryScope();
+  const kind = outcome === "weighed_in" ? "weighed_in" : "answered";
   const deadline = Date.now() + budgetMs;
   for (const [i, to] of targets.entries()) {
     if (Date.now() > deadline) {
       logInfo("fanout_out_of_time", {
-        kind: "answered",
+        kind,
         artifactId,
         skipped: targets.length - i,
       });
@@ -692,7 +703,7 @@ export async function notifyAnswered(
     }
     const n: BusNotice = {
       id: newId(),
-      kind: "ask_answered",
+      kind: kind === "answered" ? "ask_answered" : "ask_weighed_in",
       from: NOTICE_SENDER,
       artifactId,
       version,
@@ -704,23 +715,31 @@ export async function notifyAnswered(
           ? { toIdentity: to.identityId }
           : {}),
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      text: commentNoticeText(
-        "answered",
-        version,
-        url,
-        { threadId, commentId, artifactId },
-        fromYourUser,
-        ownWords,
-        undefined,
-        workChoice,
-      ),
+      text:
+        commentNoticeText(
+          kind,
+          version,
+          url,
+          { threadId, commentId, artifactId },
+          fromYourUser,
+          ownWords,
+          undefined,
+          workChoice,
+          pictureSummary,
+        ) +
+        (outcome === "signed_off"
+          ? " Everyone is Ready. This sign-off records readiness only."
+          : ""),
+      // Replace any held weigh-in with the decision. Agent removal also withdraws this key.
       coalesceKey: `${artifactId}:${commentId}:answered`,
-      notBefore: Date.now() + ANSWER_WINDOW_MS,
+      ...(kind === "answered"
+        ? { notBefore: Date.now() + ANSWER_WINDOW_MS }
+        : {}),
       threadId,
       commentId,
     };
     const out = await deliverNotice(env, askerId, n, scope);
-    logInfo("comment_notice", { artifactId, kind: "answered", outcome: out });
+    logInfo("comment_notice", { artifactId, kind, outcome: out });
   }
 }
 
@@ -773,6 +792,7 @@ export async function notifyAskPassed(
   askerId: string,
   asker: AskerAddress | null,
   userId: string,
+  moveCount: number,
 ) {
   await sendAskUpdate(
     env,
@@ -785,8 +805,8 @@ export async function notifyAskPassed(
     {
       kind: "ask_passed",
       userId,
-      text: `The decider changed. Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
-      coalesceKey: `${artifactId}:${commentId}:passed`,
+      text: `The decider changed (handoff ${moveCount}). Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
+      coalesceKey: `${artifactId}:${commentId}:passed:${moveCount}`,
     },
   );
 }

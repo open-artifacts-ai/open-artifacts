@@ -9,6 +9,7 @@ import type {
   BusRoleProposal,
   RoleCard as RoleCardData,
 } from "@oa/shared";
+import { BusNameLookupSchema, R } from "@oa/shared";
 import {
   Button,
   Input,
@@ -21,16 +22,22 @@ import {
   TableRow,
   useIsMobile,
 } from "@oa/ui/shadcn";
+import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "@tanstack/react-router";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ApiClientError } from "../../api/client";
+import { ApiClientError, api } from "../../api/client";
 import {
   useBusAgents,
   useBusRoles,
   useDeleteBusRole,
   usePutBusRole,
 } from "../../api/queries";
-import { roleHolderLabel, sessionLabel, shortDate } from "../../bus/format";
+import {
+  roleHolderLabel,
+  sessionLabel,
+  shortDate,
+  shortMachine,
+} from "../../bus/format";
 import { shortName } from "../../bus/namespaces";
 import { RoleCard } from "../../bus/RoleCard";
 import { LIVE_DOWN, StatusBadge } from "../../bus/ui";
@@ -54,6 +61,11 @@ const INVALID = "Use lowercase letters, numbers, dots, dashes or underscores.";
 export function roleError(e: unknown): string {
   if (e instanceof ApiClientError) {
     const reason = (e.details as { reason?: unknown } | undefined)?.reason;
+    if (
+      reason === "name_taken" &&
+      Array.isArray((e.details as { reservations?: unknown }).reservations)
+    )
+      return e.message;
     if (typeof reason === "string" && ROLE_REFUSALS[reason])
       return ROLE_REFUSALS[reason];
     if (e.code === "bad_request") return INVALID;
@@ -223,7 +235,13 @@ function RoleDialog({
               }
               options={holders.map((a) => ({
                 value: a.id,
-                label: sessionLabel(a, true),
+                label:
+                  a.unnamed &&
+                  a.handedOver &&
+                  !a.privateSessionName &&
+                  !a.pendingRole
+                    ? `${a.name} on ${shortMachine(a.machineLabel)}`
+                    : sessionLabel(a, true),
               }))}
               onChange={setHolder}
             />
@@ -259,6 +277,87 @@ function RoleDialog({
         />
       )}
     </>
+  );
+}
+
+function ReservedNameLookup() {
+  const [input, setInput] = useState("");
+  const [name, setName] = useState("");
+  const lookup = useQuery({
+    queryKey: ["bus", "reservedName", name],
+    queryFn: ({ signal }) =>
+      api.get(
+        `${R.busRoles}?reservedName=${encodeURIComponent(name)}`,
+        BusNameLookupSchema,
+        signal,
+      ),
+    enabled: name !== "",
+    retry: false,
+  });
+  return (
+    <form
+      className="grid gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (input.trim() === name) void lookup.refetch();
+        else setName(input.trim());
+      }}
+    >
+      <Label htmlFor="reserved-bus-name">Check a reserved name</Label>
+      <div className="flex items-center gap-2">
+        <Input
+          className="min-w-0"
+          id="reserved-bus-name"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          disabled={!input.trim() || lookup.isFetching}
+        >
+          Check name
+        </Button>
+      </div>
+      {name && (
+        <div
+          role="status"
+          aria-label="Name reservations"
+          className="break-words text-sm"
+        >
+          {lookup.isFetching ? (
+            "Checking…"
+          ) : lookup.isError ? (
+            lookup.error.message
+          ) : lookup.data?.reservations.length ? (
+            <ul>
+              {lookup.data.reservations.map((r) => (
+                <li key={JSON.stringify(r)}>
+                  <strong>{r.name}</strong> · {r.namespace ?? "All projects"} ·{" "}
+                  {r.holder}
+                  {r.machine && ` on ${r.machine}`}
+                  {r.expiresAt ? (
+                    <>
+                      {" "}
+                      until{" "}
+                      <time dateTime={r.expiresAt}>
+                        {new Date(r.expiresAt).toLocaleString()}
+                      </time>
+                    </>
+                  ) : r.kind === "minted" ? (
+                    " · No expiry"
+                  ) : (
+                    " · While live"
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            `No active name reservations for ${name}.`
+          )}
+        </div>
+      )}
+    </form>
   );
 }
 
@@ -433,6 +532,7 @@ export function RolesAndAccess() {
             </TableBody>
           </Table>
         )}
+        <ReservedNameLookup />
       </SettingsCard>
       {/* #3533: the section's own heading comes first, so a proposal sits
           under the list it would change. */}
