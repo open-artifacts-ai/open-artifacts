@@ -1793,6 +1793,7 @@ export function AskBlock({
                           <Button
                             type="submit"
                             size="xs"
+                            className="h-auto rounded-lg border border-[var(--oa-accent)] bg-[var(--oa-accent)] px-3 py-1.5 text-[13.5px] font-semibold text-white hover:bg-[var(--oa-accent)] hover:opacity-90 dark:text-[#0d1220]"
                             disabled={!ownText.trim() || answer.isPending}
                           >
                             Decide: my own answer
