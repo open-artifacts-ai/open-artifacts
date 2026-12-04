@@ -321,7 +321,7 @@ export const COMMENT_PICTURE_PENDING_MAX = 20;
 export const COMMENT_PICTURE_PENDING_TTL_MS = 60 * 60 * 1000;
 /** unsupported_format message for a HEIC photo as a comment picture (OA Product). */
 export const COMMENT_PICTURE_HEIC_MESSAGE =
-  "This photo is in HEIC format. Save it as JPEG and try again.";
+  "Convert this HEIC photo to JPEG locally before uploading it. See /skill/files.md#heic-pictures.";
 
 export const CommentPictureTypeSchema = z.enum([
   "image/png",

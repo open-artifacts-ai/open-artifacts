@@ -200,10 +200,13 @@ describe("reserve and upload", () => {
     const id = await pub();
     const h = await reserve(owner, id, { type: "image/heic", bytes: 100 });
     expect(h.status).toBe(400);
-    expect(await errOf(h)).toMatchObject({
+    const heicError = {
       code: "unsupported_format",
-      message: "This photo is in HEIC format. Save it as JPEG and try again.",
-    });
+      message:
+        "Convert this HEIC photo to JPEG locally before uploading it. See /skill/files.md#heic-pictures.",
+      details: { reason: "heic" },
+    };
+    expect(await errOf(h)).toMatchObject(heicError);
     const s = await reserve(owner, id, { type: "image/svg+xml", bytes: 100 });
     expect((await errOf(s)).code).toBe("unsupported_format");
     // HEIC bytes reserved as a PNG.
@@ -213,7 +216,7 @@ describe("reserve and upload", () => {
     ).json()) as CommentPictureReserved;
     const ph = await put(rh.url, hb);
     expect(ph.status).toBe(400);
-    expect((await errOf(ph)).code).toBe("unsupported_format");
+    expect(await errOf(ph)).toMatchObject(heicError);
     // SVG bytes reserved as a PNG.
     const sb = svg();
     const rs = (await (
@@ -850,7 +853,7 @@ describe("delete and storage", () => {
 
 it("binds an option picture to its ask without duplicating it in the comment gallery", async () => {
   const id = await pub({ visibility: "private" });
-  const { pic } = await upload(owner, id);
+  const { pic } = await upload(owner, id, "image/jpeg");
   const client = await connect(
     (await createPat(env, owner.userId, "pictured ask")).token,
   );
