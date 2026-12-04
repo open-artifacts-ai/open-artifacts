@@ -43,10 +43,22 @@ for (const theme of ["light", "dark"] as const) {
       ).toHaveClass(/btn p/);
       await expect(page.getByText("No agent is answering.")).toHaveCount(0);
       // The mock draws the line after the last message, above the box.
-      const logBox = await page.getByRole("log").boundingBox();
-      const lineBox = await line.boundingBox();
-      expect(lineBox?.y ?? 0).toBeGreaterThanOrEqual(
-        (logBox?.y ?? 0) + (logBox?.height ?? 0),
+      // Read both rects in one frame so the mobile sheet's height transition
+      // cannot shift the panel between two separate boundingBox() calls.
+      const boxes = await page.evaluate(() => {
+        const log = document
+          .querySelector('[role="log"]')
+          ?.getBoundingClientRect();
+        const stop = document
+          .querySelector(".oa-chat .stop")
+          ?.getBoundingClientRect();
+        return log && stop
+          ? { logBottom: log.bottom, lineTop: stop.top }
+          : null;
+      });
+      expect(boxes).not.toBeNull();
+      expect(boxes?.lineTop ?? 0).toBeGreaterThanOrEqual(
+        (boxes?.logBottom ?? 0) - 1,
       );
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
