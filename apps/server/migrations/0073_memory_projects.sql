@@ -1,3 +1,5 @@
+-- oa:non-additive
+-- oa:verify The checker cannot tell that the trigger bodies UPDATE only the new memory_scopes table. On a populated fixture, no existing table or row changes: the new tables are empty and the triggers fire only for pages in sealed folders.
 -- #1218: one project key = one sealed folder under the person's Memory root, the scope cap row, and the forget note.
 -- Additive: new tables and indexes only, no backfill, no write to an existing row.
 CREATE TABLE memory_projects (
