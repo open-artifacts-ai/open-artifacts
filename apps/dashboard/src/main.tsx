@@ -546,8 +546,8 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded (#3825): a short conversation, for shots of a chat someone may only read.
-  if (params.get("mock") === "chat-seeded")
+  // ?mock=chat-seeded (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
+  if (params.getAll("mock").includes("chat-seeded"))
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>
         HttpResponse.json({
