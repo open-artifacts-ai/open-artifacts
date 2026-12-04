@@ -4770,6 +4770,64 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     });
   }
 
+  it("wraps a long unbroken written weigh-in inside its row", async () => {
+    const priya = {
+      kind: "user",
+      id: "priya",
+      name: "Priya Nair",
+      me: false,
+    };
+    const maya = { kind: "user", id: "maya", name: "Maya", me: false };
+    const meA = { kind: "user", id: "me", name: "Me", me: true };
+    const long = `https://example.org/${"a".repeat(250)}`;
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          decider: maya,
+          to: [maya, priya, meA],
+          picks: [
+            {
+              by: priya,
+              at: "2026-11-05T10:00:00Z",
+              typed: true,
+              ownWords: { text: long },
+            },
+          ],
+          answer: {
+            by: maya,
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: long },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const quote = await waitFor(() => {
+      const el = c.querySelector("[data-own-words-row] [data-own-words-text]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(quote.textContent).toBe(long);
+    expect(quote.className).toContain("[overflow-wrap:anywhere]");
+    expect(quote.className).toContain("min-w-0");
+    expect(
+      c.querySelector("[data-own-decided] [data-own-words-text]")?.className,
+    ).toContain("[overflow-wrap:anywhere]");
+    const fold = c.querySelector("[data-unpicked]") as HTMLElement;
+    expect(fold.querySelectorAll("li")).toHaveLength(2);
+    // A long display name wraps too: the author may shrink and breaks anywhere.
+    const author = c.querySelector(
+      "[data-own-words-row] [data-weigh-names]",
+    ) as HTMLElement;
+    for (const cls of ["min-w-0", "max-w-full", "[overflow-wrap:anywhere]"])
+      expect(author.className).toContain(cls);
+    expect(author.className).not.toContain("shrink-0");
+  });
+
   it("others see it with the person's name, in the green box", async () => {
     serveThreads(() => [
       askThread(

@@ -1202,7 +1202,10 @@ function OptionWeighIns({
               <WeighFace a={p.by} />
             </span>
           ))}
-          <span data-weigh-names="">
+          <span
+            data-weigh-names=""
+            className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+          >
             {plain.map(name).join(", ")}
             {decided ? " weighed in" : ""}
           </span>
@@ -1216,14 +1219,20 @@ function OptionWeighIns({
           data-own-words-row=""
           data-faces={1}
           data-view-by={p.by.id ?? p.by.name}
-          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+          className={`mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
-          <span data-weigh-names="">
+          <span
+            data-weigh-names=""
+            className="max-w-full min-w-0 [overflow-wrap:anywhere]"
+          >
             {name(p)}
             {decided ? " weighed in" : ""}
           </span>
-          <q data-own-words-text="" className="whitespace-pre-wrap">
+          <q
+            data-own-words-text=""
+            className="max-w-full min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
             {textOf(p)}
           </q>
         </span>
@@ -1850,7 +1859,7 @@ export function AskBlock({
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span
             data-own-words-text=""
-            className="font-semibold break-words whitespace-pre-wrap"
+            className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
           >
             {answerWords}
           </span>

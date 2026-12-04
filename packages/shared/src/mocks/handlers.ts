@@ -657,6 +657,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
+    // #3823: a page shared with the signed-in person, and the first page they
+    // own, are already bound to the away role, so Chat shows the stopped line
+    // (an away role is no longer offered by the picker, and only the owner can
+    // bind a page, so neither state is reachable by clicking).
+    const shared = artifacts.find((x) => x.access !== "owner");
+    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
+    const owned = artifacts.find((x) => x.access === "owner");
+    if (owned) chatBindings.set(owned.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {

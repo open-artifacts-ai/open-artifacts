@@ -1494,6 +1494,9 @@ const deciderFields = (
       ? {
           shape: ask.shape,
           signoffState: state,
+          ...(ask.signoffAction
+            ? { signoffAction: maskBody(ask.signoffAction, pairs) }
+            : {}),
           canReask:
             state === "split" &&
             !ask.closed &&
@@ -1602,9 +1605,11 @@ const maskHeld = (v: Comment): Comment => {
             canSignOff: undefined,
             shape: undefined,
             signoffState: undefined,
+            signoffAction: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
+            answerDelivery: undefined,
           },
         }
       : {}),
@@ -1708,6 +1713,20 @@ const commentOfRaw = (
                 }
               : {}),
             ...deciderFields(c, c.ask, viewer, users, pairs),
+            // #3797: members only; only for the current decision, and only once the hub recorded the ack.
+            ...(c.answerNotice?.state === "delivered" &&
+            c.answerNotice.at &&
+            c.ask.answer &&
+            c.answerNotice.key === `answer@${c.ask.answer.at}` &&
+            !outsider(viewer) &&
+            viewer.userId !== null
+              ? {
+                  answerDelivery: {
+                    state: "delivered" as const,
+                    at: c.answerNotice.at,
+                  },
+                }
+              : {}),
             ...(c.ask.answer
               ? {
                   answer: {
@@ -2789,6 +2808,7 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
+      ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -4054,6 +4074,7 @@ export async function answerAsk(
           : ask.shape === "signoff"
             ? "signed_off"
             : "answered",
+        decided ? c.ask?.answer?.at : undefined,
       ),
     );
   return commentView(env, c, viewer);
