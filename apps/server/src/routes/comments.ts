@@ -21,8 +21,9 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { z } from "zod";
-import type { ArtifactRow } from "../auth/authz.js";
+import type { Access, ArtifactRow } from "../auth/authz.js";
 import {
+  accessCtx,
   accessLevel,
   authorize,
   caller,
@@ -48,7 +49,6 @@ import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getCachedAskSlots,
-  pageTitles,
   placeAskSlot,
   removeAskSlot,
   setCachedAskSlots,
@@ -404,9 +404,7 @@ export function mountComments(app: AppType): void {
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
     if (viewer.guest && viewer.userId)
-      viewer.readOnly =
-        (await accessLevel(c.env, cw, id))?.shareRole !== "commenter" ||
-        capOfCaller(cw) !== "guest";
+      viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
       return c.json(await listComments(c.env, proof, q.data.status, v));
@@ -475,11 +473,8 @@ export function mountComments(app: AppType): void {
         homes.set(homeId, null);
         return null;
       }
-      const title = (await pageTitles(c.env, [homeId])).get(homeId);
-      if (title === undefined) {
-        homes.set(homeId, null);
-        return null;
-      }
+      // The title comes with the access check, never a second read.
+      const title = home.artifact.title;
       read += 1;
       const moderator = modOf(who, home.level, home.artifact);
       const { viewer } = await identity(c, homeId, false, moderator);
@@ -616,11 +611,17 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(COMMENTS, async (c) => {
-    const { id, artifact, who: cw, level } = await open(c, "comments.write");
+    const {
+      id,
+      artifact,
+      who: cw,
+      level,
+      proof,
+    } = await open(c, "comments.write");
     const raw = NewThreadBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const fields = personExtras(c, raw.data, moderator);
@@ -659,12 +660,18 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(REPLIES, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const raw = ReplyBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const fields = personExtras(c, raw.data, moderator);
@@ -923,7 +930,13 @@ export function mountComments(app: AppType): void {
   // comment sees only their own agents; guests, outside members and read-only
   // viewers see none.
   app.get(AGENTS, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.read");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.read");
     if (modOf(cw, level, artifact)) {
       return c.json(
         await artifactAgents(
@@ -938,7 +951,9 @@ export function mountComments(app: AppType): void {
     if (
       !user ||
       isGuestRole(user.role) ||
-      !can(level, "comments.write", canCtx(cw, artifact))
+      // The full ctx: the merged grant and inherited comment access, never
+      // the bare canCtx (which reads as "no Viewer grant" and fails open).
+      !can(level, "comments.write", accessCtx(cw, proof))
     )
       return c.json([]);
     return c.json(
@@ -1136,11 +1151,8 @@ const modOf = (
 ): boolean => can(level, "comments.moderate", canCtx(who, artifact));
 
 /** Whether the caller's level may share the artifact. */
-const shareOf = (
-  who: ReturnType<typeof caller>,
-  level: AccessLevel,
-  artifact: ArtifactRow,
-): boolean => can(level, "share", canCtx(who, artifact));
+const shareOf = (who: ReturnType<typeof caller>, access: Access): boolean =>
+  can(access.level, "share", accessCtx(who, access));
 
 /** The per-IP rate key of a signed-out write; the same refusal as identity() without one. */
 function guestRate(c: Context<AppEnv>): string {

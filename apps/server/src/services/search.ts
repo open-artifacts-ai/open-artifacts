@@ -16,10 +16,11 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  sealedSql,
 } from "../auth/authz.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -376,6 +377,7 @@ export async function indexVersionOrThrow(
   artifactId: string,
   version: number,
 ): Promise<void> {
+  // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
     `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
@@ -396,6 +398,7 @@ export async function indexVersionOrThrow(
     if (entry) await imageThumbnail(env, artifactId, version, entry);
   } else if (pdf) {
     if (row.text_indexed === 1) {
+      // page-read-ok: system FTS indexing job
       const old = await env.DB.prepare(
         "select body from artifact_search where rowid = ?",
       )
@@ -405,6 +408,7 @@ export async function indexVersionOrThrow(
     }
   } else {
     // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
+    // page-read-ok: system FTS indexing job
     const obj = entry
       ? await env.FILES.get(
           entry.key,
@@ -416,6 +420,7 @@ export async function indexVersionOrThrow(
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     // One FTS write instead of delete + insert (#248: each bills a row), and
     // none when the row already holds this text and title/description.
@@ -440,6 +445,7 @@ export async function indexVersionOrThrow(
  * empty body (searchable by title before its body is indexed). A no-op when a
  * row exists; joins the publish/undelete batch.
  */
+// page-read-ok: system FTS indexing job
 export const seedSearchStmt = (db: D1Database, id: string) =>
   db
     .prepare(
@@ -451,6 +457,7 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
     .bind(id);
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
+// page-read-ok: system FTS indexing job
 export const syncTitleStmt = (env: Env, id: string) =>
   env.DB.prepare(
     `update artifact_search set
@@ -479,9 +486,11 @@ export async function putExtractedText(
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LIMITS.searchBodyChars);
+  // page-read-ok: system FTS indexing job
   const ok = `exists (select 1 from versions where artifact_id = ? and version = ? and text_indexed = 0)
     and exists (select 1 from artifacts where id = ? and current_version = ? and format = 'pdf' and deleted_at is null)`;
   const args = [id, v, id, v] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     env.DB.prepare(
       `delete from artifact_search where rowid = (select rowid from artifacts where id = ?) and ${ok}`,
@@ -594,6 +603,7 @@ export function searchQuery(
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
+  // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const base = getDb(env)
     .select({
       a: artifacts,
@@ -602,7 +612,9 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
@@ -733,6 +745,9 @@ export async function search(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
+      r.sealed === 1,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {

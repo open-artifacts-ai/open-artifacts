@@ -1,12 +1,13 @@
 import { normalizeEmail } from "@oa/auth-core";
 import type { CapReason } from "@oa/shared";
 import { and, eq, type SQL, sql } from "drizzle-orm";
-import { type Caller, callerOf, levelSql } from "../auth/authz.js";
+import { type Caller, callerOf } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
 import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUser } from "../services/users.js";
+import { levelSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
 
 // The access predicate, private to this module. levelSql reads the

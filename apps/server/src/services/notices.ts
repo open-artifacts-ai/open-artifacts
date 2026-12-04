@@ -18,8 +18,7 @@ import {
   type MeNotices,
   type NoticeId,
 } from "@oa/shared";
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/sqlite-core";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { readsSharesSql } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { orgCan } from "../auth/policy.js";
@@ -28,6 +27,11 @@ import { getDb } from "../db/client.js";
 import { artifacts, settings, shares, spaces, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import {
+  ABOVE_VIEWER_GRANTS,
+  GUEST_OWNERS_SQL,
+  ownerGrantsSql,
+} from "../page-reads/index.js";
 import { statusOf } from "./members.js";
 
 /** The settings row that marks guest_summary dismissed for this install. */
@@ -63,10 +67,10 @@ export async function dismissNotice(
  * at its first Access sign-in, upsertOnLogin). myGuestShares repeats these
  * conditions as a drizzle query: change both.
  */
-const GUEST_SHARE = `from shares s
+const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
   join artifacts a on a.id = s.artifact_id
   left join users u on u.email = s.email
-  where s.role <> 'viewer' and a.deleted_at is null
+  where a.deleted_at is null
     and (u.id is null or (u.role = 'guest' and u.status = 'active'))`;
 
 /**
@@ -77,52 +81,55 @@ const GUEST_SHARE = `from shares s
  * says more.
  */
 // The conditions must stay GUEST_SHARE's, or the summary and this list differ.
-function myGuestShares(env: Env, user: Member, limit: number) {
-  const guest = alias(shares, "guest_share");
+export function myGuestShares(env: Env, user: Member, limit: number) {
+  const guest = {
+    artifactId: sql`guest_share.artifact_id`,
+    email: sql`guest_share.email`,
+    createdAt: sql`guest_share.created_at`,
+  };
   const email = normalizeEmail(user.email);
-  return getDb(env)
-    .select({
-      artifactId: guest.artifactId,
-      title: artifacts.title,
-      guestEmail: guest.email,
-    })
-    .from(guest)
-    .innerJoin(artifacts, eq(artifacts.id, guest.artifactId))
-    .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .leftJoin(users, eq(users.email, guest.email))
-    .where(
-      and(
-        eq(artifacts.ownerId, user.id),
-        isNull(artifacts.deletedAt),
-        ne(guest.role, "viewer"),
-        or(
-          isNull(users.id),
-          and(eq(users.role, "guest"), eq(users.status, "active")),
+  return (
+    getDb(env)
+      .select({
+        artifactId: sql<string>`${guest.artifactId}`,
+        title: artifacts.title,
+        guestEmail: sql<string>`${guest.email}`,
+      })
+      .from(ownerGrantsSql(user.id))
+      .innerJoin(artifacts, sql`${artifacts.id} = ${guest.artifactId}`)
+      .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
+      .leftJoin(
+        shares,
+        and(
+          eq(shares.artifactId, artifacts.id),
+          email ? eq(shares.email, email) : sql`0`,
         ),
-        readsSharesSql(user),
-      ),
-    )
-    .orderBy(desc(guest.createdAt), guest.artifactId, guest.email)
-    .limit(limit);
+      )
+      .leftJoin(users, sql`${users.email} = ${guest.email}`)
+      .where(
+        and(
+          eq(artifacts.ownerId, user.id),
+          isNull(artifacts.deletedAt),
+          or(
+            isNull(users.id),
+            and(eq(users.role, "guest"), eq(users.status, "active")),
+          ),
+          readsSharesSql(user),
+        ),
+      )
+      // A pair held on the page and on a folder (or on two folders) is one row,
+      // with the newest time: ABOVE_VIEWER_GRANTS' own grouping, over this
+      // owner's few pairs only.
+      .groupBy(guest.artifactId, guest.email)
+      .orderBy(sql`max(${guest.createdAt}) desc`, guest.artifactId, guest.email)
+      .limit(limit)
+  );
 }
 
 const SUMMARY_COUNTS = `select count(*) as shares, count(distinct a.owner_id) as owners
   ${GUEST_SHARE}`;
 
-/** Guests (any status) with live artifacts in their personal space. */
-const GUEST_OWNERS = `select u.id as userId, u.email as email, u.status as status, count(*) as artifacts
-  from users u join artifacts a on a.space_id = u.id and a.owner_id = u.id
-  where u.role = 'guest' and a.deleted_at is null
-  group by u.id
-  order by artifacts desc, u.email
-  limit ?1`;
+const GUEST_OWNERS = GUEST_OWNERS_SQL;
 
 type ShareRow = { artifactId: string; title: string; guestEmail: string };
 type OwnerRow = {

@@ -1,3 +1,4 @@
+import { stripNameControls } from "@oa/shared";
 import type { Env } from "../env.js";
 import type {
   LatestActivity,
@@ -9,6 +10,7 @@ import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
 import { recheck } from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
+import { sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
@@ -75,4 +77,41 @@ export async function setThreadStatus<T>(
   const page = pageOf(proof, "comments.write");
   const t = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
   return release(env, page, proof, t, present);
+}
+
+/**
+ * Loads ask option labels for audit events, skipping sealed pages (Memory, #1218)
+ * so a sealed page's thread is never fetched and no option label is ever emitted.
+ */
+export async function loadAuditAskThreads(
+  env: Env,
+  askThreads: Map<string, { artifactId: string; threadId: string }>,
+  cache: Map<string, Map<string, string> | null>,
+): Promise<void> {
+  if (askThreads.size === 0) return;
+  const ids = [...new Set([...askThreads.values()].map((t) => t.artifactId))];
+  const sealed = await sealedArtifactIds(env, ids);
+  for (const [key, { artifactId }] of [...askThreads])
+    if (sealed.has(artifactId)) {
+      askThreads.delete(key);
+      cache.set(key, null);
+    }
+  if (askThreads.size === 0 || !env.ARTIFACT_RUNTIME) return;
+  await Promise.all(
+    [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
+      try {
+        const t = await runtimeStub(env, artifactId).commentsGet(threadId);
+        const map = new Map<string, string>();
+        for (const c of t?.comments ?? []) {
+          for (const o of c.ask?.options ?? []) {
+            const lbl = stripNameControls(o.label ?? "").trim();
+            if (lbl) map.set(`${c.id}:${o.id}`, lbl);
+          }
+        }
+        cache.set(key, map);
+      } catch {
+        cache.set(key, null);
+      }
+    }),
+  );
 }
