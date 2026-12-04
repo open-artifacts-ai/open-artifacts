@@ -104,7 +104,7 @@ import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
-import { resolveChatBinding } from "./chat.js";
+import { deliverUnanswered, resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -2570,6 +2570,9 @@ export async function patch(
     }
     invalidateAskSlotsCache(id);
   }
+  // #3824: messages sent while no agent was picked go to the agent just picked.
+  if (typeof p.chatAgent === "string")
+    await later(ctx, deliverUnanswered(env, id, user.id));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
