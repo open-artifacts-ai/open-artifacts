@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
 const OUT = process.env.CHAT_SHOTS_DIR;
-const GUIDE = "HjAmNpQrSt2uVwXy"; // Onboarding guide: Me is a viewer
+const GUIDE = "HjAmNpQrSt2uVwXy"; // Onboarding guide: Me is a viewer (team-visible, explicit viewer share)
 const LANDING = "Cd5fGhJkLm6nPqRs"; // Landing page: Me is the owner
 const LINE =
   "You can read this chat. Your access to this page doesn't let you write in it.";
@@ -20,12 +20,12 @@ async function openChat(page: Page, id: string, query = "") {
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [1280, 390]) {
-    test(`${theme} ${width}px: a viewer-share member reads the chat and gets a line, no box`, async ({
+    test(`${theme} ${width}px: a viewer-only member (private page) reads the chat and gets a line, no box`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 844 });
-      await openChat(page, GUIDE, "?mock=chat-seeded");
+      await openChat(page, GUIDE, "?mock=chat-private-viewer");
       await expect(
         page.getByRole("log").getByText("Where do I start?").first(),
       ).toBeVisible();
@@ -82,10 +82,10 @@ test("a refused Send reads as a sentence, not a bare Not found", async ({
   );
 });
 
-test("the mock refuses a Send from a viewer-share member (404)", async ({
+test("the mock refuses a Send from a viewer-only member on a private page (404)", async ({
   page,
 }) => {
-  await openChat(page, GUIDE, "?mock=chat-seeded");
+  await openChat(page, GUIDE, "?mock=chat-private-viewer");
   const status = await page.evaluate(async (id) => {
     const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
       method: "POST",
@@ -95,6 +95,29 @@ test("the mock refuses a Send from a viewer-share member (404)", async ({
     return res.status;
   }, GUIDE);
   expect(status).toBe(404);
+});
+
+test("a team-visible page with an explicit viewer share keeps the box: inherited team access (server inheritedCommentAccess)", async ({
+  page,
+}) => {
+  await openChat(page, GUIDE);
+  await expect(page.getByText(LINE, { exact: true })).toHaveCount(0);
+  const box = page.getByRole("textbox", { name: "Message" });
+  await expect(box).toBeVisible();
+  await box.fill("hello from a team member");
+  await box.press("Enter");
+  await expect(
+    page.getByRole("log").getByText("hello from a team member").first(),
+  ).toBeVisible();
+  const status = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "again" }),
+    });
+    return res.status;
+  }, GUIDE);
+  expect(status).toBe(201);
 });
 
 test("a commenter-share member (same access level as a viewer share) gets the box and sends", async ({

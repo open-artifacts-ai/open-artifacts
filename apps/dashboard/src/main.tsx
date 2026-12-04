@@ -30,11 +30,13 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
-  // ?mock=chat-commenter-share (#3825): the Onboarding guide's share is a commenter one (same access level as a viewer share, told apart by shareRole), so the chat box is offered.
-  if (params.get("mock") === "chat-commenter-share") {
-    const g = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
-    if (g) g.shareRole = "commenter";
-  }
+  // #3825: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows). ?mock=chat-private-viewer makes it private (a viewer grant alone: read-only line); ?mock=chat-commenter-share makes the share a commenter one.
+  const guideMock = params.get("mock");
+  const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
+  if (guide && guideMock === "chat-private-viewer")
+    guide.visibility = "private";
+  if (guide && guideMock === "chat-commenter-share")
+    guide.shareRole = "commenter";
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
   const docMock = params.get("mock");
@@ -551,8 +553,11 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded (#3825): a short conversation, for shots of a chat someone may only read.
-  if (params.get("mock") === "chat-seeded")
+  // ?mock=chat-seeded and chat-private-viewer (#3825): a short conversation, for shots of a chat someone may only read.
+  if (
+    params.get("mock") === "chat-seeded" ||
+    params.get("mock") === "chat-private-viewer"
+  )
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>
         HttpResponse.json({
