@@ -37,6 +37,7 @@ import {
   type ArtifactRow,
   type Authorized,
   accessLevel,
+  authorizedPage,
   type Caller,
   callerOf,
   capOfCaller,
@@ -1981,7 +1982,7 @@ export async function listThread(
   commentId?: string,
   opts?: { withCursor?: boolean },
 ): Promise<CommentList> {
-  const artifactId = access.artifact.id;
+  const artifactId = authorizedPage(access, "comments.read");
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -2056,7 +2057,7 @@ export async function listComments(
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
-  const artifactId = access.artifact.id;
+  const artifactId = authorizedPage(access, "comments.read");
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
   const withCursor = since?.withCursor === true || sinceIso !== undefined;

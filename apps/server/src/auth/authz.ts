@@ -768,19 +768,39 @@ export async function authorize<A extends PolicyAction>(
         : null);
     throw e ?? new ApiError("not_found", "Not found");
   }
-  return r as Authorized<A>;
+  return {
+    ...r,
+    [authorizedFor]: Object.freeze({ action, pageId: r.artifact.id }),
+  };
 }
 
-declare const authorizedFor: unique symbol;
+const authorizedFor: unique symbol = Symbol("oa.authorized");
 /**
- * An Access that authorize() returned for `A` (a type-level brand, no runtime
- * field). Readers of data outside D1 (comment threads, doc text, version
- * files, pictures) take this, so the read cannot be written before the check:
- * a bare artifact id does not compile.
+ * The proof that authorize() passed `action` on one page: the Access plus a
+ * required, frozen brand that names the action and the page id. Only
+ * authorize() mints it (a plain Access, a proof for another action, or an
+ * object literal does not compile, and authorizedPage refuses one that was
+ * cast). Readers of data outside D1 (comment threads, doc text, version
+ * files, pictures) take the proof and read the page the proof names: there is
+ * no separate page id to pass, so a proof for page X cannot read page Y.
  */
 export type Authorized<A extends PolicyAction = PolicyAction> = Access & {
-  readonly [authorizedFor]?: A;
+  readonly [authorizedFor]: {
+    readonly action: A;
+    readonly pageId: string;
+  };
 };
+
+/** The page id of a proof, after checking it was minted for `action` (a cast fails here). */
+export function authorizedPage<A extends PolicyAction>(
+  proof: Authorized<A>,
+  action: A,
+): string {
+  const b = (proof as Partial<Authorized<A>>)[authorizedFor];
+  if (!b || b.action !== action)
+    throw new Error(`access was not authorized for "${action}"`);
+  return b.pageId;
+}
 
 /**
  * Does `level` satisfy `min`? "owner" is exact: a space "manager" (hosted M1,

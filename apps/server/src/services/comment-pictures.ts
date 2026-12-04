@@ -22,7 +22,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import type { Authorized } from "../auth/authz.js";
+import { type Authorized, authorizedPage } from "../auth/authz.js";
 import { contentKey } from "../auth/keys.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { stmt } from "../db/stmt.js";
@@ -542,7 +542,7 @@ export async function getPicture(
   userId: string | null,
   mode: PictureReadMode,
 ): Promise<PictureHit> {
-  const artifactId = access.artifact.id;
+  const artifactId = authorizedPage(access, "comments.read");
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
   const row = await stmt(
     env.DB,

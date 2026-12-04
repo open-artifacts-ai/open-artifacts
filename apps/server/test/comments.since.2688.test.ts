@@ -167,15 +167,15 @@ const answerIt = (id: string, t: { threadId: string; commentId: string }) =>
     body: { optionId: "wide" },
   });
 const iso = (ms: number) => new Date(ms).toISOString();
-const compact = (
+const compact = async (
   id: string,
   v: CommentViewer,
   since: { answeredSince?: string; mentionedSince?: string },
 ) =>
-  listComments(E, readerOf(id), "all", v, {
+  (await listComments(E, await readerOf(id), "all", v, {
     ...since,
     compact: true,
-  }) as Promise<CompactCommentList>;
+  })) as CompactCommentList;
 
 describe("answeredSince (#2688)", () => {
   it("lists answers to the caller's own asks after T; T equal to answer.at is excluded; another member's agent never appears", async () => {
@@ -207,7 +207,7 @@ describe("answeredSince (#2688)", () => {
     ).toBe(200);
     const all = (await listComments(
       E,
-      readerOf(id),
+      await readerOf(id),
       "all",
       viewerOf(owner, mine),
     )) as CommentList;
@@ -302,7 +302,7 @@ describe("answeredSince (#2688)", () => {
     await answerIt(id, a);
     const out = (await listComments(
       E,
-      readerOf(id),
+      await readerOf(id),
       "all",
       viewerOf(owner, mine),
       {

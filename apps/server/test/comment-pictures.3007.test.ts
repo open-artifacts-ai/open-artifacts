@@ -322,7 +322,7 @@ describe("the read path after the resize (#3007)", () => {
     await thread(id, [{ pictureId: pic.id }]);
     const hit = await getPicture(
       env,
-      readerOf(id),
+      await readerOf(id),
       pic.id,
       owner.userId,
       "agent",
@@ -346,7 +346,7 @@ describe("the read path after the resize (#3007)", () => {
     await thread(id, [{ pictureId: pic.id }]);
     const hit = await getPicture(
       env,
-      readerOf(id),
+      await readerOf(id),
       pic.id,
       owner.userId,
       "agent",
@@ -370,7 +370,7 @@ describe("the read path after the resize (#3007)", () => {
     await thread(id, [{ pictureId: pic.id }]);
     const hit = await getPicture(
       env,
-      readerOf(id),
+      await readerOf(id),
       pic.id,
       owner.userId,
       "agent",

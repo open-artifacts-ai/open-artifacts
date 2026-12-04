@@ -184,7 +184,7 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, readerOf(id), "all", v)).threads;
+  (await listComments(E, await readerOf(id), "all", v)).threads;
 
 // #2577 S2: the switch and the "listens to" list routes, and the gate with the switch off.
 /** #2868: a member with no real name reads "Someone", never the email or its local part. */
