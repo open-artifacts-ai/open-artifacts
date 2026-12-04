@@ -162,6 +162,12 @@ import {
   releasePictures,
 } from "./comment-pictures.js";
 import {
+  isTyped,
+  maskBody,
+  matchesAsker,
+  personalPick,
+} from "./comment-provenance.js";
+import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
   cleanGuestName,
@@ -260,18 +266,13 @@ export type CommentViewer = {
   interactive?: boolean;
 };
 
+export { maskBody } from "./comment-provenance.js";
+
 /** #2224: the viewer may take an answer on this ask as its yes: not an agent, or the agent that posted it. */
 const askedByViewer = (c: StoredComment, viewer: CommentViewer): boolean => {
   if (viewer.agent === undefined) return true;
   const mine = c.author.kind === "user" ? c.author.agent : undefined;
-  if (!mine || !viewer.agent) return false;
-  if (mine.identity)
-    return mine.identity.identityId === viewer.agent.identity?.identityId;
-  return (
-    !viewer.agent.identity &&
-    mine.name === viewer.agent.name &&
-    mine.via === (viewer.agent.via ? viaKey(viewer.agent.via) : null)
-  );
+  return matchesAsker(mine, viewer.agent);
 };
 
 /** Anonymous, guest-role, or capped to guest or restricted: never wakes an agent without an @. */
@@ -1425,37 +1426,6 @@ const agentName = (
     ? agentOwnedBy(owner, clash)
     : plainAgentName(bus);
 
-const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * A body with each "@<stored name>" of a mention swapped for the
- * name shown (one pass), whatever the case. An "@" inside a word, an email or
- * a URL is not a mention, and a longer name wins over its prefix. A name
- * with more letters after it is masked too, so no bus name stays visible.
- */
-export const maskBody = (body: string, pairs: [string, string][]): string => {
-  const changed = pairs.filter(([from, to]) => from !== to);
-  if (changed.length === 0) return body;
-  const re = new RegExp(
-    `(?<![\\p{L}\\p{N}_.+\\-/])(?:${changed
-      .map(([f]) => `@${escRe(f)}`)
-      .sort((x, y) => y.length - x.length)
-      .join("|")})`,
-    "giu",
-  );
-  const exact = new Map(changed.map(([f, t]) => [`@${f}`.toLowerCase(), t]));
-  return body.replace(re, (m) => {
-    const t =
-      exact.get(m.toLowerCase()) ??
-      changed.find(([f]) => new RegExp(`^@${escRe(f)}$`, "iu").test(m))?.[1];
-    return t === undefined ? m : `@${t}`;
-  });
-};
-
-/** A stored actor a person typed in the web app (#1797); an agent row or an old row is not. */
-const isTyped = (a: StoredActor): boolean =>
-  a.kind === "user" && a.typed === true && !a.agent;
-
 /** A named teammate settled a work choice. The reading agent is checked separately. */
 export function teammateWorkChoice(ask: StoredAsk, askerId: string): boolean {
   const answer = ask.answer;
@@ -1616,6 +1586,7 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
+    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1695,6 +1666,7 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
+    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
     typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
@@ -1777,15 +1749,7 @@ const commentOfRaw = (
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
                     yes:
-                      !c.ask.shape &&
-                      c.ask.answer.ownWords === undefined &&
-                      !c.ask.replacedBy &&
-                      !c.ask.withdrawn &&
-                      viewer.userId !== null &&
-                      isTyped(c.ask.answer.by) &&
-                      c.ask.answer.by.ref === viewer.userId &&
-                      c.author.kind === "user" &&
-                      c.author.ref === viewer.userId &&
+                      personalPick(c, viewer.userId) &&
                       askedByViewer(c, viewer),
                   },
                 }
@@ -2306,8 +2270,9 @@ const emailPeople = (
       )
     : undefined;
 
-/** What a comment may carry besides its body (#1535). `ask` is for the MCP tool: no REST body takes it. */
+/** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
+  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2636,7 +2601,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: undefined,
+    extras: x.recordDecision ? { recordDecision: true } : undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -2800,7 +2765,7 @@ async function resolveExtras(
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
       const dl = du ? await accessLevel(env, callerOf(du), artifactId) : null;
-      if (!du || !dl || !meetsLevel(dl.level, "editor"))
+      if (!du || !eligibleDecider(du, dl?.level))
         throw new ApiError(
           "bad_request",
           "A decider must be a member who can edit this page",
@@ -2926,6 +2891,7 @@ async function resolveExtras(
   // mentioned agent through thread_reply participants (#1900).
   return {
     extras: {
+      ...none.extras,
       ...(ask ? { ask } : {}),
       ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
@@ -3013,7 +2979,9 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              isTyped(c.author) && c.author.ref === agent.userId,
+              !c.recordedAt &&
+                isTyped(c.author) &&
+                c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3633,7 +3601,9 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
+                !c.recordedAt &&
+                  isTyped(c.author) &&
+                  c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -4781,6 +4751,20 @@ async function withdrawHeldFor(
   } catch (e) {
     logError("comment_withdraw_held_failed", e);
   }
+}
+
+export async function recordComment(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  userId: string,
+  viewer: CommentViewer,
+): Promise<Comment> {
+  const comment = await call(() =>
+    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
+  );
+  return commentView(env, comment, viewer);
 }
 
 /** Edits a comment's body: its author only (403 forbidden). */

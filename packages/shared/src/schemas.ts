@@ -817,6 +817,8 @@ export const MemberSetupSchema = z.object({
 export type MemberSetup = z.infer<typeof MemberSetupSchema>;
 
 export const MemberSchema = z.object({
+  /** On the hosted billing contact in the Members list. */
+  billingContact: z.literal(true).optional(),
   id: z.string(),
   /** A stored value, never input: `removed+<id>@invalid` after a directory deletion or an erase (R.memberErase). */
   email: z.string(),
@@ -853,8 +855,8 @@ export type Member = z.infer<typeof MemberSchema>;
 
 /** The roles an invite may name (#2520: a guest invite too). */
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
-/** The roles a role change may name: an invite's, but never guest. */
-export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
+/** Roles available for a member role change. Only an owner may grant ownership. */
+export const MemberPatchRoleSchema = RoleSchema.exclude(["guest"]);
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
