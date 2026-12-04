@@ -1571,29 +1571,6 @@ describe("#2381 S2 the Decisions tab", () => {
     return c;
   };
 
-  it("lists a recorded comment alongside decisions and opens its thread", async () => {
-    const t = askThread();
-    const recorded = {
-      ...t.comments[0],
-      ask: undefined,
-      author: maya,
-      typed: true,
-      body: "Use the compact layout.",
-      recordedAt: "2026-11-05T12:00:00Z",
-    };
-    serveThreads(() => [
-      { ...t, comments: [recorded] },
-      decided("other", "Next?", "2026-11-05T11:00:00Z"),
-    ]);
-    const c = await open();
-    const row = await within(c).findByRole("button", {
-      name: /Use the compact layout.*Maya decided.*Recorded/,
-    });
-    expect(c.querySelector("[data-decision]")).toContainElement(row);
-    fireEvent.click(row);
-    expect(await within(c).findByText("Recorded")).toBeInTheDocument();
-  });
-
   it("two tabs with counts; Decisions lists waiting asks then decisions newest first and hides the composer", async () => {
     serveThreads(() => [
       askThread({}, {}),
@@ -2362,33 +2339,31 @@ const noteBox = async () => {
 };
 
 describe("the person ask composer", () => {
-  it("submits a checked decision as the person's own comment", async () => {
-    serveThreads(() => []);
-    let body: unknown;
-    server.use(
-      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
-        body = await request.json();
-        return HttpResponse.json(askThread(), { status: 201 });
-      }),
-    );
+  it("does not show Record as a decision in composers or comment action menus", async () => {
+    const t = askThread();
+    const plain = {
+      ...t.comments[0],
+      ask: undefined,
+      body: "Just a note.",
+      typed: true,
+      can: { edit: true, delete: true },
+    };
+    serveThreads(() => [{ ...t, comments: [plain] }]);
     mount(viewerPath(OWNED));
     const c = await col();
     const box = await within(c).findByRole("textbox", {
       name: "Comment on the whole page",
     });
     fireEvent.focus(box);
-    fireEvent.change(box, { target: { value: "We chose compact." } });
+    expect(
+      within(c).queryByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeNull();
     fireEvent.click(
-      await within(c).findByRole("checkbox", { name: "Record as a decision" }),
+      await within(c).findByRole("button", { name: "Comment actions" }),
     );
-    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() =>
-      expect(body).toMatchObject({
-        body: "We chose compact.",
-        recordDecision: true,
-      }),
-    );
-    expect(body).not.toHaveProperty("personAsk");
+    expect(
+      within(c).queryByRole("button", { name: "Record as a decision" }),
+    ).toBeNull();
   });
   it("sends a work choice with two labels and a decider", async () => {
     serveThreads(() => []);

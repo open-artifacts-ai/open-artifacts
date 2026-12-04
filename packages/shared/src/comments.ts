@@ -1,8 +1,6 @@
 import { z } from "zod";
 import {
-  ANCHOR_LIMITS,
   anchorSchema,
-  elementAnchorSchema,
   noteAnchorSchema,
   pinAnchorSchema,
   textAnchorSchema,
@@ -395,8 +393,6 @@ export const CommentSchema = z.object({
   author: CommentAuthorSchema,
   createdAt: z.string(),
   editedAt: z.string().nullable(),
-  /** The author recorded their own decision in this comment. Context for agents. */
-  recordedAt: z.string().optional(),
   /**
    * #1797: typed by a person in the web app (a browser session, no token, no
    * MCP). Set by the server from the credential; no client input can. Old
@@ -533,12 +529,9 @@ export type CompactCommentList = z.infer<typeof CompactCommentListSchema>;
 
 export type CommentStatusFilter = "open" | "resolved" | "all";
 
-/** An anchor as a client sends it: `version` is optional on text, element and pin (the current version). */
+/** An anchor as a client sends it: `version` is optional on text and pin (the current version). */
 export const anchorInputSchema = z.discriminatedUnion("kind", [
   noteAnchorSchema,
-  elementAnchorSchema.extend({
-    version: elementAnchorSchema.shape.version.optional(),
-  }),
   textAnchorSchema.extend({
     version: textAnchorSchema.shape.version.optional(),
   }),
@@ -661,7 +654,6 @@ export type PersonAsk = z.infer<typeof personAsk>;
 
 const extras = {
   personAsk: personAsk.optional(),
-  recordDecision: z.literal(true).optional(),
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   /**
    * #2770: people to @mention, by user id (R.artifactMentionCandidates lists them). Owner and
@@ -860,28 +852,12 @@ export type GetCommentPictureInput = z.infer<
   typeof GetCommentPictureInputSchema
 >;
 
-/** MCP can also name an element by its visible text in the stored HTML. */
-const lookupText = z
-  .string()
-  .min(1)
-  .max(ANCHOR_LIMITS.exact)
-  .regex(/^[^\p{Cc}\p{Cf}]+$/u)
-  .refine((s) => s.trim().length > 0);
-const elementQuery = {
-  kind: z.literal("element"),
-  version: elementAnchorSchema.shape.version.optional(),
-};
-export const commentToolAnchorSchema = z.union([
-  anchorInputSchema,
-  z.strictObject({ ...elementQuery, heading: lookupText }),
-  z.strictObject({ ...elementQuery, text: lookupText }),
-]);
 /** MCP add_comment: a reply when `threadId` is given, else a new thread (anchor defaults to a note on the whole artifact). */
 export const AddCommentInputSchema = z.strictObject({
   id: IdSchema,
   body: z.string(),
   threadId: IdSchema.optional(),
-  anchor: commentToolAnchorSchema.optional(),
+  anchor: anchorInputSchema.optional(),
   /** Turns the comment into an ask (#1535): owner and editors only. */
   ask: AskInputSchema.optional(),
   /**

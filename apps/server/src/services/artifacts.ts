@@ -137,6 +137,16 @@ import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
+/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
+const PIN_CHAT = Symbol("pin-chat");
+/**
+ * The pin itself, run in the same UPDATE as the comments change: only a chat
+ * still unset on a page whose STORED comments are on (an on-to-off change)
+ * takes its effective value (on). An off-to-off update leaves chat unset, so
+ * it keeps following comments. SET reads the row's old values.
+ */
+const PIN_CHAT_SQL =
+  "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
@@ -304,6 +314,8 @@ export async function publish(
   let visCas = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** #3828: the existing page's chat follows its comments setting (null chat). */
+  let followsComments = false;
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -332,12 +344,16 @@ export async function publish(
       if (asDoc) throw notConvertible();
       title ??= a.title;
       seen = a.currentVersion;
+      // #3828: a page that follows its comments setting keeps its chat when the
+      // owner turns comments off: pin the effective value in the same update.
+      if (a.chat === null) followsComments = true;
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined;
+        input.comments !== undefined ||
+        input.chat !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       await refusePublicLinksOff(env, a, input.visibility);
@@ -511,8 +527,8 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${guard}`,
         )
@@ -533,6 +549,8 @@ export async function publish(
           newComments.comments === false ? 0 : 1,
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
+          // #3828: null follows the comments setting; true/false is the page's own.
+          input.chat === undefined ? null : input.chat ? 1 : 0,
           asDoc ? 1 : 0,
           now,
           now,
@@ -568,6 +586,18 @@ export async function publish(
             : 0,
       ],
       ["comment_access", newComments.commenters],
+      [
+        "chat",
+        input.chat !== undefined
+          ? input.chat
+            ? 1
+            : 0
+          : newComments.comments === false
+            ? followsComments
+              ? PIN_CHAT
+              : undefined
+            : undefined,
+      ],
       // Kept in step for one release (#681): a rollback reads it.
       [
         "allow_anonymous_writes",
@@ -849,6 +879,11 @@ export function allocateVersion(
   ];
   const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
   for (const [col, v] of extra) {
+    if (v === PIN_CHAT) {
+      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
+      sets.push(PIN_CHAT_SQL);
+      continue;
+    }
     sets.push(`${col} = ?`);
     vals.push(v);
   }
@@ -2535,6 +2570,9 @@ export async function patch(
   // #3624: the page's own chat switch. It is set explicitly from here on; a
   // page that never sets it keeps following its comments setting.
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
+  // #3828: turning comments off keeps a following chat (and its history) on
+  // (pinned only on an on-to-off change; see PIN_CHAT_SQL).
+  else if (cs.comments === false && a.chat === null) sets.push(PIN_CHAT_SQL);
   if (p.chatAgent !== undefined) {
     if (!canSelectChatAgent(user, a)) throw notFound();
     const binding =
@@ -2635,6 +2673,7 @@ export async function publishSettings(
     dataWriters,
     allowAnonymousWrites,
     comments,
+    chat,
   } = input;
   const p: ArtifactPatch = Object.fromEntries(
     Object.entries({
@@ -2646,6 +2685,7 @@ export async function publishSettings(
       dataWriters,
       allowAnonymousWrites,
       comments,
+      chat,
     }).filter(([, v]) => v !== undefined),
   );
   if (input.expectedVersion !== undefined)
@@ -2666,7 +2706,7 @@ export async function publishSettings(
   if (Object.keys(p).length === 0)
     throw new ApiError(
       "bad_request",
-      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters or comments to update the artifact in place",
+      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters, comments or chat to update the artifact in place",
       { path: "id", reason: "missing" },
     );
   // An id the caller reserved (create_upload) with no artifact yet: only the
