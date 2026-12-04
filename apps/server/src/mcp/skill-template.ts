@@ -228,6 +228,7 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
+- Check \`list_user_decisions\` on that page first; a meaning match is never a yes.
 - Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
 - Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\`. When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).
@@ -264,11 +265,11 @@ ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply.
 ## More
 
 - ${T("origin")}/skill/setup.md: OAuth/PAT, curl, bus doctor.
-- ${T("origin")}/skill/tools.md: tool params and examples.
-- ${T("origin")}/skill/files.md: formats, uploads, pages, sharing.
-- ${T("origin")}/skill/live-data.md: live data, window.openArtifacts, public pages.
-- ${T("origin")}/skill/agents.md: peers, status, bus, handoffs.
-- ${T("origin")}/skill/import.md: import artifacts from past chats, wrapping React components as working pages.
+- ${T("origin")}/skill/tools.md: tool examples.
+- ${T("origin")}/skill/files.md: formats, uploads, sharing.
+- ${T("origin")}/skill/live-data.md: live data and public pages.
+- ${T("origin")}/skill/agents.md: peers and handoffs.
+- ${T("origin")}/skill/import.md: import chats and React pages.
 `;
 }
 

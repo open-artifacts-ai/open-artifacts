@@ -1,7 +1,10 @@
+import { inDomains } from "@oa/auth-core";
 import type { DirectoryMode, Member } from "@oa/shared";
 import { brokerTransportKind } from "../auth/broker-transport.js";
+import { authConfig } from "../auth/config.js";
 import { scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
+import { stmt } from "../db/stmt.js";
 import { directoryClient } from "../directory/client.js";
 import { directorySignIn, SignInRefused } from "../directory/signin.js";
 import { readBinding } from "../directory/store.js";
@@ -21,13 +24,39 @@ import { directoryMode } from "./spaces.js";
  * lets the sign-in proceed (fail static, decided inside directorySignIn);
  * anything unexpected that escapes it is a refusal (fail closed).
  */
-export async function onGoogleSignIn(env: Env, user: Member): Promise<void> {
+export async function checkDirectorySignIn(
+  env: Env,
+  user: Member,
+): Promise<void> {
   try {
     await directorySignIn(env, user);
   } catch (e) {
     if (e instanceof SignInRefused) throw e;
     logWarn("directory_signin", e);
     throw new SignInRefused("unverified");
+  }
+}
+
+/** A linked method inherits the tenant of the bound Google directory identity. */
+export async function directoryAllowsLinkedSignIn(
+  env: Env,
+  user: Member,
+): Promise<boolean> {
+  const bound = await stmt(
+    env.DB,
+    "select tenant from identities where user_id = ?1 and provider = 'google' and directory_bound = 1",
+  )
+    .bind(user.id)
+    .first<{ tenant: string }>();
+  if (!bound) return true;
+  const { domains } = authConfig(env);
+  if (domains.length && !inDomains(domains, bound.tenant)) return false;
+  try {
+    await checkDirectorySignIn(env, user);
+    return true;
+  } catch (e) {
+    if (e instanceof SignInRefused) return false;
+    throw e;
   }
 }
 

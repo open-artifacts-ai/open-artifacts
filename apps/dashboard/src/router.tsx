@@ -2,6 +2,7 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
 } from "@oa/shared";
@@ -169,6 +170,8 @@ const search = createRoute({
   validateSearch: (s: Record<string, unknown>) => ({
     q: s.q == null ? "" : String(s.q),
     owner: str(s.owner),
+    owners: OwnerIdsSchema.safeParse(s.owners).data,
+    formats: str(s.formats),
     format: FormatSchema.safeParse(s.format).data,
     scope: SearchQuerySchema.shape.scope.safeParse(s.scope).data,
     agent: str(s.agent),
